@@ -643,6 +643,41 @@ describe("Vdom", () => {
       assert.equal(container.querySelector("script"), serverScript);
     });
 
+    // The server encodes a carriage return in an SVG script, so the DOM keeps it.
+    it("adopts each of two SVG scripts whose code differs only in line endings", () => {
+      const scriptVnode = (code) =>
+        vnode(
+          "script",
+          {
+            attrs: {},
+            hologramScript: {code: code, src: null},
+            key: `__hologramScript__:${code}`,
+          },
+          [],
+        );
+
+      const {container, patched} = adopt(
+        [
+          vnode("svg", {attrs: {}}, [
+            scriptVnode("a();\r\nb();"),
+            scriptVnode("a();\nb();"),
+          ]),
+        ],
+        "<svg><script>a();&#13;\nb();</script><script>a();\nb();</script></svg>",
+      );
+
+      const scripts = Array.from(container.querySelectorAll("script"));
+
+      assert.equal(scripts[0].textContent, "a();\r\nb();");
+
+      patched();
+
+      assert.deepStrictEqual(
+        Array.from(container.querySelectorAll("script")),
+        scripts,
+      );
+    });
+
     it("adopts each of two identical links, though the render numbers the repeat's key", () => {
       const linkVnode = () =>
         vnode(

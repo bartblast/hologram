@@ -1465,8 +1465,11 @@ export default class Vdom {
     }
 
     if (tagName === "script" && domNode.textContent) {
-      // Make sure the script is executed if the code changes.
-      return `__hologramScript__:${domNode.textContent}`;
+      // Make sure the script is executed if the code changes. Line endings are read the way
+      // #renderedResourceKey() reads the rendered code, since the parser turns a carriage return in
+      // an HTML script into a line feed but keeps one the server encoded in an SVG script. Two
+      // scripts that differ only in line endings then share the key, and pair in order.
+      return `__hologramScript__:${$.#withLineFeeds(domNode.textContent)}`;
     }
 
     return null;
