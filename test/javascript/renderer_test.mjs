@@ -382,6 +382,51 @@ describe("Renderer", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    // The client would take the comment for one a trusted HTML range is printed between.
+    it("spelled like the comment a trusted HTML range starts with", () => {
+      // <!--hologram-html-->
+      const node = Type.tuple([
+        Type.atom("public_comment"),
+        Type.list([
+          Type.tuple([Type.atom("text"), Type.bitstring("hologram-html")]),
+        ]),
+      ]);
+
+      const result = Renderer.renderDom(
+        node,
+        context,
+        slots,
+        defaultTarget,
+        parentTagName,
+      );
+
+      assert.deepStrictEqual(result, vnode("!", "hologram&#45;html"));
+    });
+
+    it("spelled like the comment a trusted HTML range ends with", () => {
+      // <!--/hologram-{"html"}-->
+      const node = Type.tuple([
+        Type.atom("public_comment"),
+        Type.list([
+          Type.tuple([Type.atom("text"), Type.bitstring("/hologram-")]),
+          Type.tuple([
+            Type.atom("expression"),
+            Type.tuple([Type.bitstring("html")]),
+          ]),
+        ]),
+      ]);
+
+      const result = Renderer.renderDom(
+        node,
+        context,
+        slots,
+        defaultTarget,
+        parentTagName,
+      );
+
+      assert.deepStrictEqual(result, vnode("!", "/hologram&#45;html"));
+    });
+
     it("with a value that isn't valid UTF-8", () => {
       // <!--a{<<0xFF>>}b-->
       const node = Type.tuple([

@@ -1144,6 +1144,19 @@ defmodule Hologram.Template.Renderer do
     end)
   end
 
+  # A public comment spelled like one a trusted HTML range is printed between would be taken by the
+  # client for one (see HTMLNormalizer), so its hyphen is written as an entity, which the text of a
+  # comment keeps as it is.
+  #
+  # WARNING: must match the client renderer's #escapeRangeMarker (renderer.mjs).
+  defp escape_range_marker(text) do
+    if text in [HTMLNormalizer.range_start_marker(), HTMLNormalizer.range_end_marker()] do
+      String.replace(text, "-", "&#45;")
+    else
+      text
+    end
+  end
+
   # Writes the first character of an escaped value as an escape when the value completes a guarded
   # sequence the text before it starts, or goes on with it to its end, so that what follows could
   # complete it.
@@ -1777,7 +1790,12 @@ defmodule Hologram.Template.Renderer do
   end
 
   defp print_node({:public_comment, children}, _parent_tag_name, print_opts) do
-    "<!--#{print_node(children, nil, print_opts)}-->"
+    text =
+      children
+      |> print_node(nil, print_opts)
+      |> escape_range_marker()
+
+    "<!--#{text}-->"
   end
 
   defp print_node({:text, text}, parent_tag_name, %{context: :html})

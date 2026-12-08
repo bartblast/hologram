@@ -21,7 +21,11 @@ import StringOrder from "./string_order.mjs";
 import Throttler from "./throttler.mjs";
 import Type from "./type.mjs";
 import Utils from "./utils.mjs";
-import Vdom, {TRUSTED_HTML_SEL} from "./vdom.mjs";
+import Vdom, {
+  TRUSTED_HTML_RANGE_END,
+  TRUSTED_HTML_RANGE_START,
+  TRUSTED_HTML_SEL,
+} from "./vdom.mjs";
 
 import {h as vnode} from "./vendor/snabbdom/build/index.js";
 
@@ -1974,6 +1978,15 @@ export default class Renderer {
           )
         : child,
     );
+  }
+
+  // Based on escape_range_marker/1
+  //
+  // WARNING: must match escape_range_marker/1 on the server.
+  static #escapeRangeMarker(text) {
+    return text === TRUSTED_HTML_RANGE_START || text === TRUSTED_HTML_RANGE_END
+      ? text.replaceAll("-", "&#45;")
+      : text;
   }
 
   // Based on stringify_for_script_interpolation/1
@@ -4394,7 +4407,7 @@ export default class Renderer {
       .filter((child) => typeof child === "string")
       .join("");
 
-    return vnode("!", $.#escapeCommentText(commentText));
+    return vnode("!", $.#escapeRangeMarker($.#escapeCommentText(commentText)));
   }
 
   // The key an element carries for the place it holds in its template, or null when it has none.

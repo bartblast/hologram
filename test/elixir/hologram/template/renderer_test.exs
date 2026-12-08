@@ -3372,6 +3372,21 @@ defmodule Hologram.Template.RendererTest do
       assert render_dom(node, @env, @server) == {"<!-- abc &lt; xyz -->", %{}, @server}
     end
 
+    # The client would take the comment for one a trusted HTML range is printed between.
+    test "public comment spelled like the comment a trusted HTML range starts with" do
+      # <!--hologram-html-->
+      node = {:public_comment, [text: "hologram-html"]}
+
+      assert render_dom(node, @env, @server) == {"<!--hologram&#45;html-->", %{}, @server}
+    end
+
+    test "public comment spelled like the comment a trusted HTML range ends with" do
+      # <!--/hologram-{"html"}-->
+      node = {:public_comment, [text: "/hologram-", expression: {"html"}]}
+
+      assert render_dom(node, @env, @server) == {"<!--/hologram&#45;html-->", %{}, @server}
+    end
+
     test "text inside attribute" do
       # <div class="abc < xyz"></div>
       node = {:element, "div", [{"class", [text: "abc < xyz"]}], []}
