@@ -66,8 +66,8 @@ defmodule Hologram.Migration.CheckerTest do
 
       expected_msg =
         "#{Path.relative_to_cwd(path)} is a migration draft that defines " <>
-          "no draft module - finalize it with mix holo.gen.migration --finalize, or delete it, " <>
-          "before merging"
+          "no draft module - restore its draft module and finalize it with mix holo.gen.migration " <>
+          "--finalize, or delete it, before merging"
 
       assert_error RuntimeError, expected_msg, fn ->
         check!([], nil, Model.empty(), dir: dir)

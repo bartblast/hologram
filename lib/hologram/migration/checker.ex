@@ -40,7 +40,8 @@ defmodule Hologram.Migration.Checker do
 
     if File.exists?(path) do
       raise "#{Path.relative_to_cwd(path)} is a migration draft that defines no draft module - " <>
-              "finalize it with mix holo.gen.migration --finalize, or delete it, before merging"
+              "restore its draft module and finalize it with mix holo.gen.migration --finalize, " <>
+              "or delete it, before merging"
     end
 
     :ok
