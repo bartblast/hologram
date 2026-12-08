@@ -1367,8 +1367,17 @@ export default class Hologram {
       }
     };
 
+    // A script with the address of one that has its functions defined, like one another tool adds
+    // with a query string of its own, says nothing about the code Hologram has. Marked failed, its
+    // file would be fetched again on the next need, and left out of a copy of the page saved
+    // meanwhile.
     const markFailed = (src) =>
-      withInitialDigest(src, (digest) => ScriptRegistry.markFailed(digest));
+      withInitialDigest(
+        src,
+        (digest) =>
+          !ScriptRegistry.isLoaded([digest]) &&
+          ScriptRegistry.markFailed(digest),
+      );
 
     const markFailedUnlessAnnounced = (src) =>
       withInitialDigest(src, (digest) =>

@@ -11245,6 +11245,25 @@ describe("Hologram", () => {
       assert.deepStrictEqual(Array.from(Hologram.deadEpochs), [pageEpoch()]);
     });
 
+    // Another tool can add a script with the same file under a query string of its own.
+    it("keeps a document's own script loaded when a script with its path fails later", () => {
+      requireInitialScripts();
+      ScriptRegistry.statuses.set("CCCCCCCC", "loaded");
+
+      Hologram.trackInitialScripts();
+
+      const errors = errorsRaisedLater(() =>
+        errorListener()({target: scriptWithSrc(`${chunkUrl}?v=2`)}),
+      );
+
+      assert.deepStrictEqual(errors, []);
+
+      assert.deepStrictEqual(statuses(), [
+        ["my_page_digest", "requested"],
+        ["CCCCCCCC", "loaded"],
+      ]);
+    });
+
     it("marks failed the document's own scripts that failed before it, from the URLs the shell recorded", () => {
       globalThis.Hologram._failedScripts = [chunkUrl, pageUrl];
 
