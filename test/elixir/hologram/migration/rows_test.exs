@@ -1876,6 +1876,66 @@ defmodule Hologram.Migration.RowsTest do
              }
     end
 
+    test "stamps the copy a widened list takes of a row a create links like the row itself" do
+      widening = """
+        update_entity_type MyApp.Trip do
+          update_relationship :leader, type: MyApp.Guide
+          update_relationship :leader, type: [MyApp.Guide]
+        end
+      """
+
+      base_extra = """
+
+      update_entity_type MyApp.Tag do
+        add_relationship :guide, MyApp.Guide, optional: true
+      end
+
+      update_entity_type MyApp.Trip do
+        add_relationship :leader, MyApp.Tag, optional: true
+      end
+      """
+
+      given_at = ~U[2026-01-01 00:00:00.000000Z]
+      tag = %{guide: %{name: "Ann", server_updated_at: given_at}, guide_id: "ann", label: "Art"}
+      row = %{leader: %{id: "ann", label: "Lead"}, tags: [tag]}
+
+      linking = """
+      update_entity_type MyApp.Guide do
+        add_relationship :badge, MyApp.Tag, backfill: create(label: name)
+      end
+
+      #{widening}
+      """
+
+      linking_context = context(linking, base_extra)
+
+      assert %{
+               leader: [%{server_updated_at: copy_at}],
+               tags: [%{guide: %{server_updated_at: at}}]
+             } = Rows.migrate(linking_context, MyApp.Trip, row)
+
+      assert DateTime.after?(at, given_at)
+      assert copy_at == at
+
+      dropping = """
+      update_entity_type MyApp.Guide do
+        add_relationship :badge, MyApp.Tag, optional: true, backfill: create(label: name)
+      end
+
+      #{widening}
+      update_entity_type MyApp.Guide do
+        delete_relationship :badge
+      end
+      """
+
+      dropping_context = context(dropping, base_extra)
+
+      assert %{
+               leader: [%{server_updated_at: ^given_at}],
+               tags: [%{guide: %{server_updated_at: ^given_at}}]
+             } = Rows.migrate(dropping_context, MyApp.Trip, row)
+    end
+
     test "widens nil into no link" do
       assert migrate(@widen, MyApp.Trip, %{guide_id: nil}) == %{guide: []}
       assert migrate(@widen, MyApp.Trip, %{guide: nil}) == %{guide: []}

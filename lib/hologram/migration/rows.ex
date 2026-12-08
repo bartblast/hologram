@@ -991,7 +991,18 @@ defmodule Hologram.Migration.Rows do
         shown = Map.put(fields, :id, id)
         {copy, graph} = put_id_row(graph, node.type, shown, Map.delete(node.internal, :id))
 
-        {copy, put_in(graph.nodes[copy].slots, node.slots)}
+        graph =
+          put_in(
+            graph.nodes[copy],
+            Map.merge(graph.nodes[copy], Map.take(node, [:slots, :linked]))
+          )
+
+        # The copy holds the links to the rows a create made the original holds, so the migrator
+        # stamps it with them.
+        copied_links =
+          for {^key, made_key, written_at} <- graph.linked, do: {copy, made_key, written_at}
+
+        {copy, %{graph | linked: copied_links ++ graph.linked}}
 
       _shown_or_stub ->
         {key, graph}
