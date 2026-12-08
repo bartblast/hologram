@@ -289,23 +289,23 @@ defmodule Hologram.Sync.Lens.OldRowTest do
       "MyApp.Trip has no field :title right after the migration - a row is given in the shape " <>
         "the model has there"
 
-    assert_raise ArgumentError, message, fn -> old_row(ops, @trip, %{title: "Paris"}) end
+    assert_raise Hologram.MisuseError, message, fn -> old_row(ops, @trip, %{title: "Paris"}) end
   end
 
   test "a field of a nested row the type doesn't have raises, though the row is withheld" do
     ops = [%{op: :create_entity_type, entity_type: @place}]
 
-    assert_raise ArgumentError, ~r/MyApp.Place has no field :city/, fn ->
+    assert_raise Hologram.MisuseError, ~r/MyApp.Place has no field :city/, fn ->
       old_row(ops, @place, %{city: "Lyon"})
     end
 
-    assert_raise ArgumentError, ~r/MyApp.Stop has no field :town/, fn ->
+    assert_raise Hologram.MisuseError, ~r/MyApp.Stop has no field :town/, fn ->
       old_row([@add_snack], @trip, %{stops: [%{kind: :snack, town: "Lyon"}]})
     end
   end
 
   test "a {Type, ref} key naming no to-one at the type raises" do
-    assert_raise ArgumentError, ~r/MyApp.Trip has no field \{MyApp.Stop, :city\}/, fn ->
+    assert_raise Hologram.MisuseError, ~r/MyApp.Trip has no field \{MyApp.Stop, :city\}/, fn ->
       old_row([], @trip, %{{@stop, :city} => []})
     end
   end
@@ -313,7 +313,7 @@ defmodule Hologram.Sync.Lens.OldRowTest do
   test "a type the model doesn't have right after the migration raises" do
     ops = [%{op: :rename_entity_type, from: @trip, to: MyApp.Journey}]
 
-    assert_raise ArgumentError,
+    assert_raise Hologram.MisuseError,
                  "there is no entity type MyApp.Trip right after the migration",
                  fn ->
                    old_row(ops, @trip, %{})
@@ -321,7 +321,7 @@ defmodule Hologram.Sync.Lens.OldRowTest do
   end
 
   test "a row that isn't a plain map raises" do
-    assert_raise ArgumentError,
+    assert_raise Hologram.MisuseError,
                  ~r/expected a MyApp.Trip row as a map, got: ~D\[2026-01-01\]/,
                  fn ->
                    old_row([], @trip, ~D[2026-01-01])
@@ -329,15 +329,15 @@ defmodule Hologram.Sync.Lens.OldRowTest do
   end
 
   test "a to-one or a to-many of the wrong shape raises" do
-    assert_raise ArgumentError, ~r/:trip of a MyApp.Stop row is a to-one/, fn ->
+    assert_raise Hologram.MisuseError, ~r/:trip of a MyApp.Stop row is a to-one/, fn ->
       old_row([], @stop, %{trip: "t1"})
     end
 
-    assert_raise ArgumentError, ~r/:stops of a MyApp.Trip row is a list of rows/, fn ->
+    assert_raise Hologram.MisuseError, ~r/:stops of a MyApp.Trip row is a list of rows/, fn ->
       old_row([], @trip, %{stops: %{}})
     end
 
-    assert_raise ArgumentError, ~r/:stops of a MyApp.Trip row holds rows as maps/, fn ->
+    assert_raise Hologram.MisuseError, ~r/:stops of a MyApp.Trip row holds rows as maps/, fn ->
       old_row([], @trip, %{stops: ["s1"]})
     end
   end
@@ -437,7 +437,7 @@ defmodule Hologram.Sync.Lens.OldRowTest do
 
       message = ~r/the only row under :owner gives no :id/
 
-      assert_raise ArgumentError, message, fn ->
+      assert_raise Hologram.MisuseError, message, fn ->
         old_row(ops, @trip, %{owner: [%{name: "Ann"}]})
       end
     end
@@ -462,19 +462,19 @@ defmodule Hologram.Sync.Lens.OldRowTest do
     test "a field a member is computed from that the row doesn't give raises" do
       ops = [delete_note(expression({:name, [:creator, :name]}))]
 
-      assert_raise ArgumentError,
+      assert_raise Hologram.MisuseError,
                    "a MyApp.Trip row gives no [:creator, :name], which what old tabs get for " <>
                      ":note is computed from - give it in the row",
                    fn -> old_row(ops, @trip, %{creator: %{id: "p1"}}) end
 
-      assert_raise ArgumentError, ~r/a MyApp.Trip row gives no :creator,/, fn ->
+      assert_raise Hologram.MisuseError, ~r/a MyApp.Trip row gives no :creator,/, fn ->
         old_row(ops, @trip, %{creator_id: "p1"})
       end
 
       counted = expression({:count, {:referencing, @stop, :trip}})
       count = [trip_op(:delete_attribute, name: :rank, opts: [old_clients_get: counted])]
 
-      assert_raise ArgumentError, ~r/gives no \{MyApp.Stop, :trip\}/, fn ->
+      assert_raise Hologram.MisuseError, ~r/gives no \{MyApp.Stop, :trip\}/, fn ->
         old_row(count, @trip, %{id: "t1"})
       end
     end

@@ -757,14 +757,14 @@ defmodule Hologram.Sync.Lens.StandIn do
   defp missing(:lenient, _key), do: :none
 
   defp missing(:strict, key) do
-    raise ArgumentError,
+    raise Hologram.MisuseError,
           "the row gives no #{inspect(key)}, which what old tabs get is computed from - give it " <>
             "in the row"
   end
 
   # A row of an app's test holding one row only of a to-many that was a to-one has to give its id.
   defp refuse_no_id!(key) do
-    raise ArgumentError,
+    raise Hologram.MisuseError,
           "the only row under #{inspect(key)} gives no :id, which what old tabs get is - give it " <>
             "in the row"
   end
