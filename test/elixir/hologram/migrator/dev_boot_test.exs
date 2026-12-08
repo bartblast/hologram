@@ -681,6 +681,47 @@ defmodule Hologram.Migrator.DevBootTest do
       end)
     end
 
+    # Ops applying while it converges, as a refresh's, forget the plan the way this test does.
+    test "leaves the plan unstored when ops applied while it converged", %{
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      model = fold([@create])
+      test_pid = self()
+
+      route(scratch, fn ->
+        :in_step = boot([@create], nil, model, @context)
+
+        # An open transaction holding the task table pauses the index build.
+        {:ok, blocker} = Postgrex.start_link(scratch_opts)
+        Postgrex.query!(blocker, "BEGIN", [])
+
+        Postgrex.query!(
+          blocker,
+          ~s{LOCK TABLE "hologram_data"."my_app_task" IN ROW EXCLUSIVE MODE},
+          []
+        )
+
+        converging =
+          Task.async(fn ->
+            route(scratch, fn ->
+              send(test_pid, :converging)
+              converge_plan(plan(model), [@create])
+            end)
+          end)
+
+        assert_receive :converging
+        wait_for_blocked_sessions(scratch_opts, 1)
+
+        :persistent_term.put({Hologram.Migrator.Dev, :plan_generation}, make_ref())
+        Postgrex.query!(blocker, "ROLLBACK", [])
+
+        assert Task.await(converging, 30_000) == :ok
+        assert index_exists?(@index)
+        assert :persistent_term.get({Hologram.Migrator.Dev, :plan}, nil) == nil
+      end)
+    end
+
     test "skips a plan it converged to already", %{scratch: scratch} do
       model = fold([@create])
 

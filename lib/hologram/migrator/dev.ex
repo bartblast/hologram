@@ -40,6 +40,10 @@ defmodule Hologram.Migrator.Dev do
 
   @plan_key {__MODULE__, :plan}
 
+  # A reference made anew each time the plan is forgotten, so a converge storing its plan once it's
+  # done can tell ops replaced tables since it began.
+  @plan_generation_key {__MODULE__, :plan_generation}
+
   @status_key {__MODULE__, :status}
 
   # The hash of the data model the stored status was computed against, kept beside it.
@@ -495,9 +499,8 @@ defmodule Hologram.Migrator.Dev do
       {applied_ops, ops} = Enum.split(draft.ops, applied_count)
       pre_model = Model.fold(finalized_model, applied_ops)
 
-      forget_plan()
-
       Migrator.with_migration_lock(fn ->
+        forget_plan()
         Migrator.create_missing_indexes(pre_model)
         Migrator.apply_draft_ops!(draft, ops, pre_model, context)
       end)
@@ -621,8 +624,12 @@ defmodule Hologram.Migrator.Dev do
   end
 
   # Ops about to apply can drop or replace the tables the stored plan's indexes stand on, so the
-  # next converge_plan/2 converges the plan again, even when it's the one stored.
+  # next converge_plan/2 converges the plan again, even when it's the one stored, and a converge
+  # that began before doesn't store its plan once done. Called under the migration lock, before the
+  # ops apply: a converge beginning after it takes each step under the lock, so it's done only once
+  # the ops applied.
   defp forget_plan do
+    :persistent_term.put(@plan_generation_key, make_ref())
     :persistent_term.erase(@plan_key)
   end
 
@@ -646,8 +653,11 @@ defmodule Hologram.Migrator.Dev do
   end
 
   # A step that fails, like an index over values too long for it, is logged and the plan left
-  # unstored, so the next boot or reload tries it again: the boot never raises on data.
+  # unstored, so the next boot or reload tries it again: the boot never raises on data. So is a plan
+  # converged while ops replaced tables its indexes may stand on (see forget_plan/0).
   defp converge_and_store(plan, migrations) do
+    generation = :persistent_term.get(@plan_generation_key, nil)
+
     outcome =
       Migrator.with_migration_connection(fn ->
         Connection.with_timeout(:infinity, fn ->
@@ -657,7 +667,9 @@ defmodule Hologram.Migrator.Dev do
 
     case outcome do
       :ok ->
-        :persistent_term.put(@plan_key, plan)
+        if :persistent_term.get(@plan_generation_key, nil) == generation do
+          :persistent_term.put(@plan_key, plan)
+        end
 
       {:undone, step} ->
         Logger.error(
