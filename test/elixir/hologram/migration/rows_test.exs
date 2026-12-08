@@ -303,6 +303,39 @@ defmodule Hologram.Migration.RowsTest do
 
       assert migrate(body, MyApp.Trip, %{title: "Paris"}) == %{name: "Paris", title: "Untitled"}
     end
+
+    test "refuses a struct where a row goes, and takes one as an attribute value" do
+      context =
+        context(
+          """
+          update_entity_type MyApp.Trip do
+            rename_attribute :starts_on, :start_date
+          end
+          """,
+          """
+
+          update_entity_type MyApp.Trip do
+            add_attribute :starts_on, :date, optional: true
+          end
+          """
+        )
+
+      assert_raise Hologram.MisuseError, ~r/expected a row as a map, got: ~D\[2026-01-01\]/, fn ->
+        Rows.migrate(context, MyApp.Trip, ~D[2026-01-01])
+      end
+
+      assert_raise Hologram.MisuseError, ~r/:guide of a MyApp.Trip row is a to-one/, fn ->
+        Rows.migrate(context, MyApp.Trip, %{guide: ~D[2026-01-01]})
+      end
+
+      assert_raise Hologram.MisuseError, ~r/:tags of a MyApp.Trip row holds rows as maps/, fn ->
+        Rows.migrate(context, MyApp.Trip, %{tags: [~D[2026-01-01]]})
+      end
+
+      assert Rows.migrate(context, MyApp.Trip, %{starts_on: ~D[2026-01-01]}) == %{
+               start_date: ~D[2026-01-01]
+             }
+    end
   end
 
   describe "migrate/3 adds" do

@@ -162,7 +162,7 @@ defmodule Hologram.Migration.Rows do
   or retargeted, are checked. What an Elixir fn backfill raises goes through.
   """
   @spec migrate(context, module, row) :: row | :deleted
-  def migrate(context, entity_type, row) when is_map(row) do
+  def migrate(context, entity_type, row) when is_map(row) and not is_struct(row) do
     {top, given} =
       put_row(
         %{
@@ -353,7 +353,8 @@ defmodule Hologram.Migration.Rows do
 
   # A nested to-one row is the row its reference points at: the reference given goes with the row,
   # and one not given is worked out from the row, for the graph alone.
-  defp put_one(node, graph, model, target, name, value) when is_map(value) or is_nil(value) do
+  defp put_one(node, graph, model, target, name, value)
+       when (is_map(value) and not is_struct(value)) or is_nil(value) do
     reference_field = reference_field(name)
 
     case {Map.fetch(node.fields, reference_field), value} do
@@ -399,7 +400,7 @@ defmodule Hologram.Migration.Rows do
 
     {keys, graph} =
       Enum.map_reduce(rows, graph, fn
-        row, graph when is_map(row) ->
+        row, graph when is_map(row) and not is_struct(row) ->
           refuse_unnamed_holder!(graph, node, target, field, row)
           put_row(graph, model, target, row, implied, holder)
 
