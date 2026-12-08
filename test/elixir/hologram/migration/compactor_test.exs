@@ -599,6 +599,22 @@ defmodule Hologram.Migration.CompactorTest do
       """)
     end
 
+    test "keeps a constant backfill from moving past rows made with a piped create" do
+      refute_compacts("""
+      update_entity_type MyApp.Trip do
+        add_attribute :city, :string, optional: true
+      end
+
+      update_entity_type MyApp.Hotel do
+        add_relationship :address, MyApp.Address, backfill: [street: "Main"] |> create()
+      end
+
+      update_entity_type MyApp.Trip do
+        update_attribute :city, optional: false, backfill: "Paris"
+      end
+      """)
+    end
+
     test "keeps a default from moving past rows made with create" do
       refute_compacts("""
       update_entity_type MyApp.Trip do
@@ -1307,6 +1323,16 @@ defmodule Hologram.Migration.CompactorTest do
       refute_compacts("""
       create_entity_type MyApp.Address do
         add_relationship :owner, MyApp.User, optional: true, backfill: create(name: "x")
+      end
+
+      delete_entity_type MyApp.Address
+      """)
+    end
+
+    test "stays when a statement on the type makes rows with a piped create" do
+      refute_compacts("""
+      create_entity_type MyApp.Address do
+        add_relationship :owner, MyApp.User, optional: true, backfill: [name: "x"] |> create()
       end
 
       delete_entity_type MyApp.Address

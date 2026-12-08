@@ -1159,8 +1159,9 @@ defmodule Hologram.Migration.Compactor do
     Enum.map(entry.opts, fn {key, pair} -> {key, strip_lines(pair)} end)
   end
 
+  # Direct, as create(street: name), or piped, as [street: name] |> create().
   defp creates_rows?(entry) do
-    contains?(entry.ast, &match?({:create, _meta, [_pairs]}, &1))
+    contains?(entry.ast, &match?({:create, _meta, args} when is_list(args), &1))
   end
 
   defp literal?({:__block__, _meta, [value]}, value), do: true
