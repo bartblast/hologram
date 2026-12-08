@@ -984,13 +984,21 @@ defmodule Hologram.Controller do
   # The error page's run starts from the server struct the failed run started from, so nothing the
   # failed run put on its own reaches the error page or the response.
   @spec answer_exception(
+          Plug.Conn.t(),
           Server.t(),
           :error | :exit | :throw,
           term,
           Exception.stacktrace(),
           (module, Server.t(), [[Diagnostic.segment()]] | nil -> Plug.Conn.t())
         ) :: no_return
-  defp answer_exception(server_struct, kind, reason, stacktrace, build_error_page_response) do
+  defp answer_exception(
+         initial_conn,
+         server_struct,
+         kind,
+         reason,
+         stacktrace,
+         build_error_page_response
+       ) do
     terminal_server_struct = %{server_struct | status: 500}
 
     build_response = fn error_page ->
@@ -998,9 +1006,9 @@ defmodule Hologram.Controller do
       build_error_page_response.(error_page, terminal_server_struct, server_error)
     end
 
-    with %Plug.Conn{} = built_conn <-
-           build_exception_response(terminal_server_struct, build_response),
-         %Plug.Conn{} = sent_conn <- send_exception_response(built_conn) do
+    with response when response != nil <-
+           build_exception_response(initial_conn, terminal_server_struct, build_response),
+         %Plug.Conn{} = sent_conn <- send_exception_response(response) do
       maybe_log_exception(kind, reason, stacktrace)
 
       WrapperError.reraise(sent_conn, kind, reason, stacktrace)
@@ -1108,7 +1116,14 @@ defmodule Hologram.Controller do
         end
 
       {:exception, kind, reason, stacktrace} ->
-        answer_exception(server_struct, kind, reason, stacktrace, build_error_page_response)
+        answer_exception(
+          initial_conn,
+          server_struct,
+          kind,
+          reason,
+          stacktrace,
+          build_error_page_response
+        )
     end
   end
 
@@ -1217,27 +1232,35 @@ defmodule Hologram.Controller do
 
   # The response with the error page shown for an exception, nil when there is no such error page or
   # when it can't be built. What goes wrong here is logged rather than raised, so it doesn't take the
-  # place of the exception the error page is shown for.
-  defp build_exception_response(terminal_server_struct, build_response) do
-    if error_page = await_error_page(terminal_server_struct) do
-      try do
-        build_response.(error_page)
-      catch
-        kind, reason ->
-          log_error_page_exception(
-            "#{inspect(error_page)} raised while rendering the error page for an exception",
-            kind,
-            reason,
-            __STACKTRACE__
-          )
+  # place of the exception the error page is shown for. A save during the wait for the error page's
+  # bundle can leave the dev database out of step, and the error page waits behind the notice then,
+  # as one shown for a response does: {:notice, initial_conn} stands for the notice document.
+  defp build_exception_response(initial_conn, terminal_server_struct, build_response) do
+    error_page = await_error_page(terminal_server_struct)
 
-          nil
-      end
+    cond do
+      error_page == nil -> nil
+      DevNotice.paused?() -> {:notice, initial_conn}
+      true -> build_error_page_for_exception(error_page, build_response)
     end
   catch
     kind, reason ->
       log_error_page_exception(
         "Looking up the error page for an exception raised",
+        kind,
+        reason,
+        __STACKTRACE__
+      )
+
+      nil
+  end
+
+  defp build_error_page_for_exception(error_page, build_response) do
+    build_response.(error_page)
+  catch
+    kind, reason ->
+      log_error_page_exception(
+        "#{inspect(error_page)} raised while rendering the error page for an exception",
         kind,
         reason,
         __STACKTRACE__
@@ -2177,9 +2200,24 @@ defmodule Hologram.Controller do
     |> Plug.Conn.halt()
   end
 
-  # Sends the response with the error page shown for an exception, and returns nil when that fails, as
-  # when the client is gone or a before_send callback raises. What goes wrong here is logged rather than
-  # raised, so it doesn't take the place of the exception the error page is shown for.
+  # Sends the response with the error page shown for an exception, or the notice document that takes
+  # its place (see build_exception_response/3), and returns nil when that fails, as when the client
+  # is gone or a before_send callback raises. What goes wrong here is logged rather than raised, so it
+  # doesn't take the place of the exception the error page is shown for.
+  defp send_exception_response({:notice, initial_conn}) do
+    DevNotice.send_document(initial_conn)
+  catch
+    kind, reason ->
+      log_error_page_exception(
+        "Sending the notice document for an exception failed",
+        kind,
+        reason,
+        __STACKTRACE__
+      )
+
+      nil
+  end
+
   defp send_exception_response(built_conn) do
     send_built_response(built_conn)
   catch

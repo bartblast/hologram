@@ -4869,6 +4869,35 @@ defmodule Hologram.ControllerTest do
       assert body =~ "ErrorPage7, status = 500"
     end
 
+    test "in dev, answers an exception with the notice document when the database falls behind during the error page's bundle wait" do
+      put_hologram_env("dev")
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+
+      pid = start_live_reload()
+      pass_ref = start_pass(pid, [ErrorPage7])
+
+      request =
+        Task.async(fn ->
+          assert_raise WrapperError, fn ->
+            request_page(Module70, "/hologram-test-fixtures-controller-module70/abc")
+          end
+        end)
+
+      wait_until(fn -> Map.has_key?(:sys.get_state(pid).waiters, ErrorPage7) end)
+
+      # The pass leaves the dev database out of step with the code.
+      :persistent_term.put({Dev, :status}, :mismatch)
+      send(pid, {pass_ref, :ok})
+
+      assert %WrapperError{
+               conn: %Plug.Conn{halted: true, state: :sent, status: 503} = conn,
+               reason: %RuntimeError{message: "expected middleware error"}
+             } = Task.await(request)
+
+      assert conn.resp_body =~ ~s(id="hologram-database-notice")
+      refute conn.resp_body =~ "ErrorPage7"
+    end
+
     test "shows the error page for an exception raised in the page's init/3, then raises it again" do
       error =
         assert_raise WrapperError, fn ->
