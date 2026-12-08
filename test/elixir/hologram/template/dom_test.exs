@@ -196,14 +196,6 @@ defmodule Hologram.Template.DOMTest do
       end
     end
 
-    test "doesn't decode HTML entities when the tag name has uppercase letters" do
-      tags = [{:start_tag, {"sCRIPT", []}}, {:text, "a &amp; b"}, {:end_tag, "sCRIPT"}]
-
-      assert build_ast(tags) == [
-               {:{}, [line: 1], [:element, "script", [key(tags, 0)], [text: "a &amp; b"]]}
-             ]
-    end
-
     test "decodes HTML entities in a component whose name spells script" do
       tags = [{:start_tag, {"Script", []}}, {:text, "a &amp; b"}, {:end_tag, "Script"}]
 
@@ -276,11 +268,6 @@ defmodule Hologram.Template.DOMTest do
         assert [_svg, {:{}, _meta, [:element, _tag_name, _attributes, [text: "g &gt; path"]]}] =
                  build_ast(tags)
       end
-    end
-
-    test "tag names with uppercase letters" do
-      assert text_in(["sVG", "sTYLE"], "g &gt; path") == "g > path"
-      assert text_in(["svg", "foreignobject", "style"], "g &gt; path") == "g &gt; path"
     end
 
     test "in a component in svg, decodes HTML entities" do
@@ -1105,39 +1092,18 @@ defmodule Hologram.Template.DOMTest do
       end
     end)
 
-    # A tag whose first char is uppercase is a component, so the element branch only ever sees a
-    # name that starts lowercase. That is where the case a template wrote can still differ from the
-    # case the parser produces.
-    test "element node with uppercase chars in its tag name" do
-      # <dIV></dIV>
-      tags = [{:start_tag, {"dIV", []}}, {:end_tag, "dIV"}]
-
-      assert build_ast(tags) == [
-               {:{}, [line: 1], [:element, "div", [key(tags, 0)], []]}
-             ]
-    end
-
-    test "element node with an SVG tag name that lost its case" do
+    test "element node keeps its tag name as written" do
       # <lineargradient></lineargradient>
       tags = [{:start_tag, {"lineargradient", []}}, {:end_tag, "lineargradient"}]
 
       assert build_ast(tags) == [
-               {:{}, [line: 1], [:element, "linearGradient", [key(tags, 0)], []]}
+               {:{}, [line: 1], [:element, "lineargradient", [key(tags, 0)], []]}
              ]
     end
 
     test "element node with an SVG tag name already spelled the way the parser spells it" do
       # <linearGradient></linearGradient>
       tags = [{:start_tag, {"linearGradient", []}}, {:end_tag, "linearGradient"}]
-
-      assert build_ast(tags) == [
-               {:{}, [line: 1], [:element, "linearGradient", [key(tags, 0)], []]}
-             ]
-    end
-
-    test "self-closing element node with an SVG tag name that lost its case" do
-      # <lineargradient />
-      tags = [{:self_closing_tag, {"lineargradient", []}}]
 
       assert build_ast(tags) == [
                {:{}, [line: 1], [:element, "linearGradient", [key(tags, 0)], []]}
@@ -5181,31 +5147,31 @@ defmodule Hologram.Template.DOMTest do
   end
 
   describe "build_ast/1, tag pairing" do
-    test "element end tag spelled in another case closes the element" do
+    test "raises on an element end tag spelled in another case" do
       # <div>a</DIV>
       tags = [{:start_tag, {"div", []}}, {:text, "a"}, {:end_tag, "DIV"}]
 
-      assert build_ast(tags) == [
-               {:{}, [line: 1], [:element, "div", [key(tags, 0)], [text: "a"]]}
-             ]
+      assert_error Hologram.TemplateSyntaxError,
+                   "</DIV> has to be written </div>, like its start tag",
+                   fn -> build_ast(tags) end
     end
 
-    test "element end tag spelled in lowercase closes an element whose name has case" do
+    test "raises on an element end tag in lowercase for an element whose name has case" do
       # <foreignObject></foreignobject>
       tags = [{:start_tag, {"foreignObject", []}}, {:end_tag, "foreignobject"}]
 
-      assert build_ast(tags) == [
-               {:{}, [line: 1], [:element, "foreignObject", [key(tags, 0)], []]}
-             ]
+      assert_error Hologram.TemplateSyntaxError,
+                   "</foreignobject> has to be written </foreignObject>, like its start tag",
+                   fn -> build_ast(tags) end
     end
 
-    test "void element end tag closes a start tag the parser didn't read as void" do
+    test "raises on a misspelled start tag before its end tag" do
       # <iNPUT></input>
       tags = [{:start_tag, {"iNPUT", []}}, {:end_tag, "input"}]
 
-      assert build_ast(tags) == [
-               {:{}, [line: 1], [:element, "input", [key(tags, 0)], []]}
-             ]
+      assert_error Hologram.TemplateSyntaxError,
+                   "<iNPUT> has to be written <input>",
+                   fn -> build_ast(tags) end
     end
 
     test "dynamic tag closed with the same expression spaced differently" do
@@ -5301,12 +5267,12 @@ defmodule Hologram.Template.DOMTest do
                    fn -> build_ast(tags) end
     end
 
-    test "raises on the end tag of a void element spelled in another case" do
+    test "raises on a misspelled end tag of a void element" do
       # <input></iNPUT>
       tags = [{:self_closing_tag, {"input", []}}, {:end_tag, "iNPUT"}]
 
       assert_error Hologram.TemplateSyntaxError,
-                   "</iNPUT> isn't allowed, since <iNPUT> has no end tag",
+                   "</iNPUT> has to be written </input>",
                    fn -> build_ast(tags) end
     end
 
@@ -5721,15 +5687,6 @@ defmodule Hologram.Template.DOMTest do
       assert build_markup("<table>&#32;&#10;</table>")
     end
 
-    test "closes a void element whose end tag is written" do
-      assert_error Hologram.TemplateSyntaxError,
-                   "<tr> can't be inside <table>, since the browser's HTML parser wraps it in a <tbody>: " <>
-                     "<table> on line 1 and <tr> on line 1 of lib/a.ex",
-                   fn ->
-                     build_markup(~s(<table><iNPUT type="hidden"></input><tr></tr></table>))
-                   end
-    end
-
     test "allows an input in a table whose type a spread may set" do
       assert build_markup(~s(<table><input ...{@attrs}><tbody></tbody></table>))
       assert build_markup(~s(<table><input type="text" ...{@attrs}><tbody></tbody></table>))
@@ -5854,12 +5811,6 @@ defmodule Hologram.Template.DOMTest do
                    fn -> build_markup(~s(<p>\n<div class="a" id="b" class="c"></div></p>)) end
     end
 
-    test "refuses an element attribute written twice in a different case" do
-      assert_error Hologram.TemplateSyntaxError,
-                   "the CLASS attribute is written twice on <div>: <div> on line 1 of lib/a.ex",
-                   fn -> build_markup(~s(<div class="a" CLASS="b"></div>)) end
-    end
-
     test "accepts element attribute names that differ only in the case of a non-ASCII letter" do
       assert build_markup(~s(<div data-É="a" data-é="b"></div>))
     end
@@ -5896,6 +5847,190 @@ defmodule Hologram.Template.DOMTest do
 
     test "allows the same attribute on two tags" do
       assert build_markup(~s(<div class="a"><span class="b"></span></div>))
+    end
+  end
+
+  describe "build_ast/2, name spelling" do
+    test "refuses an upper-case HTML attribute name, with its location" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "the CLASS attribute on <span> has to be written class: <span> on line 2 of lib/a.ex",
+                   fn -> build_markup(~s(<div>\n<span CLASS="a"></span></div>)) end
+    end
+
+    test "refuses a mixed-case HTML attribute name" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "the tabIndex attribute on <div> has to be written tabindex: <div> on line 1 of lib/a.ex",
+                   fn -> build_markup(~s(<div tabIndex="0"></div>)) end
+    end
+
+    test "refuses a misspelled attribute name on a self-closing tag" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "the SRC attribute on <img> has to be written src: <img> on line 1 of lib/a.ex",
+                   fn -> build_markup(~s(<img SRC="a" />)) end
+    end
+
+    test "allows an SVG attribute name spelled with its case on an SVG element" do
+      assert build_markup(~s(<div><svg viewBox="0 0 1 1"></svg></div>))
+    end
+
+    test "refuses an SVG attribute name in lower case on an SVG element" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "the viewbox attribute on <svg> has to be written viewBox in SVG: <svg> on line 1 of lib/a.ex",
+                   fn -> build_markup(~s(<div><svg viewbox="0 0 1 1"></svg></div>)) end
+    end
+
+    test "refuses an SVG attribute name spelled with its case on an HTML element" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "the viewBox attribute on <a> has to be written viewbox outside SVG: <a> on line 1 of lib/a.ex",
+                   fn -> build_markup(~s(<div><a viewBox="0 0 1 1"></a></div>)) end
+    end
+
+    test "refuses an SVG attribute name spelled with its case in a foreignObject" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "the viewBox attribute on <a> has to be written viewbox outside SVG: <a> on line 1 of lib/a.ex",
+                   fn ->
+                     build_markup(
+                       ~s(<div><svg><foreignObject><a viewBox="0 0 1 1"></a></foreignObject></svg></div>)
+                     )
+                   end
+    end
+
+    test "allows the MathML attribute name spelled with its case on a MathML element" do
+      assert build_markup(~s(<div><math definitionURL="a"></math></div>))
+    end
+
+    test "refuses the MathML attribute name in lower case on a MathML element" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "the definitionurl attribute on <math> has to be written definitionURL in MathML: <math> on line 1 of lib/a.ex",
+                   fn -> build_markup(~s(<div><math definitionurl="a"></math></div>)) end
+    end
+
+    test "refuses the MathML attribute name spelled with its case on an HTML element" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "the definitionURL attribute on <a> has to be written definitionurl outside MathML: <a> on line 1 of lib/a.ex",
+                   fn -> build_markup(~s(<div><a definitionURL="a"></a></div>)) end
+    end
+
+    test "refuses an element tag name with upper-case letters" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "<dIV> has to be written <div>: <dIV> on line 1 of lib/a.ex",
+                   fn -> build_markup(~s(<dIV></dIV>)) end
+    end
+
+    test "refuses an SVG tag name in lower case inside svg" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "<lineargradient> has to be written <linearGradient> in SVG: <lineargradient> on line 1 of lib/a.ex",
+                   fn ->
+                     build_markup(~s(<div><svg><lineargradient></lineargradient></svg></div>))
+                   end
+    end
+
+    test "allows an SVG tag name spelled with its case inside svg" do
+      assert build_markup(~s(<div><svg><linearGradient></linearGradient></svg></div>))
+    end
+
+    test "refuses an SVG tag name spelled with its case outside svg" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "<linearGradient> has to be written <lineargradient> outside SVG: <linearGradient> on line 1 of lib/a.ex",
+                   fn -> build_markup(~s(<div><linearGradient></linearGradient></div>)) end
+    end
+
+    test "allows either spelling of a namespace-dependent name where the template doesn't tell the namespace" do
+      assert build_markup(~s(<path viewBox="0 0 1 1" />))
+      assert build_markup(~s(<path viewbox="0 0 1 1" />))
+      assert build_markup(~s(<linearGradient></linearGradient>))
+      assert build_markup(~s(<lineargradient></lineargradient>))
+    end
+
+    test "allows either spelling of a namespace-dependent name in a component's content" do
+      assert build_markup(~s(<div><MyComponent><path viewBox="0 0 1 1" /></MyComponent></div>))
+
+      assert build_markup(
+               ~s(<div><svg><MyComponent><path viewbox="0 0 1 1" /></MyComponent></svg></div>)
+             )
+    end
+
+    test "refuses a name spelled wrong in every namespace where the template doesn't tell the namespace" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "the tabIndex attribute on <path> has to be written tabindex: <path> on line 1 of lib/a.ex",
+                   fn -> build_markup(~s(<path tabIndex="0" />)) end
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "the VIEWBOX attribute on <path> has to be written viewBox in SVG and viewbox outside it: " <>
+                     "<path> on line 1 of lib/a.ex",
+                   fn -> build_markup(~s(<path VIEWBOX="0 0 1 1" />)) end
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "<lINEARGRADIENT> has to be written <linearGradient> in SVG and <lineargradient> outside it: " <>
+                     "<lINEARGRADIENT> on line 1 of lib/a.ex",
+                   fn -> build_markup(~s(<lINEARGRADIENT></lINEARGRADIENT>)) end
+    end
+
+    test "takes an element whose start tag ends SVG content to be in HTML" do
+      assert build_markup(~s(<a viewBox="0 0 1 1"></a>))
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "the viewBox attribute on <div> has to be written viewbox outside SVG: <div> on line 1 of lib/a.ex",
+                   fn -> build_markup(~s(<div viewBox="0 0 1 1"></div>)) end
+    end
+
+    test "leaves component props, dynamic tag attributes and event bindings alone" do
+      assert build_markup(~s(<MyComponent tabIndex="a" viewBox="b" />))
+      assert build_markup(~s(<{@tag} tabIndex="a"></{@tag}>))
+      assert build_markup(~s(<div><button $click="a"></button></div>))
+    end
+
+    test "checks an element's attributes and children for the namespaces its name is spelled for" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "the viewbox attribute on <linearGradient> has to be written viewBox in SVG: " <>
+                     "<linearGradient> on line 1 of lib/a.ex",
+                   fn -> build_markup(~s(<linearGradient viewbox="a"></linearGradient>)) end
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "the viewbox attribute on <stop> has to be written viewBox in SVG: <stop> on line 1 of lib/a.ex",
+                   fn ->
+                     build_markup(~s(<linearGradient><stop viewbox="a" /></linearGradient>))
+                   end
+    end
+
+    test "takes a font in SVG whose color only the render knows to be in SVG" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "the viewbox attribute on <font> has to be written viewBox in SVG: <font> on line 1 of lib/a.ex",
+                   fn ->
+                     build_markup(~s(<div><svg><font color={@c} viewbox="a"></font></svg></div>))
+                   end
+
+      assert build_markup(~s(<div><svg><font color={@c} viewBox="a"></font></svg></div>))
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "the viewbox attribute on <font> has to be written viewBox in SVG: <font> on line 1 of lib/a.ex",
+                   fn ->
+                     build_markup(~s(<div><svg><font ...{@attrs} viewbox="a"></font></svg></div>))
+                   end
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "the viewbox attribute on <a> has to be written viewBox in SVG: <a> on line 1 of lib/a.ex",
+                   fn ->
+                     build_markup(
+                       ~s(<div><svg><font color={@c}><a viewbox="a"></a></font></svg></div>)
+                     )
+                   end
+
+      assert_error Hologram.TemplateSyntaxError,
+                   "<foreignobject> has to be written <foreignObject> in SVG: <foreignobject> on line 1 of lib/a.ex",
+                   fn ->
+                     build_markup(
+                       ~s(<div><svg><font color={@c}><foreignobject><div></div></foreignobject></font></svg></div>)
+                     )
+                   end
+    end
+
+    test "takes a font in SVG with a literal color to be in HTML" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "the viewBox attribute on <font> has to be written viewbox outside SVG: <font> on line 1 of lib/a.ex",
+                   fn ->
+                     build_markup(~s(<div><svg><font color="red" viewBox="a"></font></svg></div>))
+                   end
     end
   end
 

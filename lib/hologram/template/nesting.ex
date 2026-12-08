@@ -250,6 +250,31 @@ defmodule Hologram.Template.Nesting do
   end
 
   @doc """
+  Whether the start tag of an element with the given tag name and attributes ends SVG or
+  MathML content around it, so that the browser's HTML parser puts the element in HTML. An
+  attribute value is nil when it isn't literal, and then doesn't count, since a nil or false value
+  leaves the attribute out.
+
+  ## Examples
+
+      iex> foreign_breakout?("div", [])
+      true
+
+      iex> foreign_breakout?("font", [{"color", nil}])
+      false
+  """
+  @spec foreign_breakout?(String.t(), [{String.t(), String.t() | nil}]) :: boolean
+  def foreign_breakout?(tag_name, attrs)
+
+  def foreign_breakout?("font", attrs) do
+    Enum.any?(attrs, fn {name, value} ->
+      value != nil and String.downcase(name) in @font_breakout_attrs
+    end)
+  end
+
+  def foreign_breakout?(tag_name, _attrs), do: foreign_breakout_tag?(tag_name)
+
+  @doc """
   Adds to an element with its normalized tag name, namespace and children context the scopes its
   children find from where they sit, given the ancestors the element itself sits in. Only the
   innermost ancestor is read, so building the ancestors one element at a time costs the same at any
@@ -605,15 +630,6 @@ defmodule Hologram.Template.Nesting do
       true -> find_in_table_scope(rest, tag_names, index + 1)
     end
   end
-
-  # An attribute whose value isn't literal doesn't count, since a nil or false value leaves it out.
-  defp foreign_breakout?("font", attrs) do
-    Enum.any?(attrs, fn {name, value} ->
-      value != nil and String.downcase(name) in @font_breakout_attrs
-    end)
-  end
-
-  defp foreign_breakout?(tag_name, _attrs), do: foreign_breakout_tag?(tag_name)
 
   # The parser pops foreign elements until it reaches an HTML element or an integration point, so
   # this is the outermost ancestor of the unbroken run of foreign content around the node - an <svg>

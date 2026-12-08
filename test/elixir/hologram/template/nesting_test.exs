@@ -23,6 +23,22 @@ defmodule Hologram.Template.NestingTest do
     end)
   end
 
+  describe "foreign_breakout?/2" do
+    test "tag whose start tag ends foreign content" do
+      assert foreign_breakout?("div", [])
+    end
+
+    test "tag whose start tag doesn't end foreign content" do
+      refute foreign_breakout?("a", [])
+    end
+
+    test "font with a literal color, face or size" do
+      assert foreign_breakout?("font", [{"color", "red"}])
+      refute foreign_breakout?("font", [{"color", nil}])
+      refute foreign_breakout?("font", [{"title", "a"}])
+    end
+  end
+
   describe "check_element/3, unknown parent" do
     test "an element is accepted" do
       assert check_element("tr", [], []) == :ok

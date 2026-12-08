@@ -43,6 +43,102 @@ defmodule Hologram.Template.HelpersTest do
     "textpath" => "textPath"
   }
 
+  # Kept as a separate copy of the table in lib, for the same reason.
+  @svg_adjusted_attribute_names %{
+    "attributename" => "attributeName",
+    "attributetype" => "attributeType",
+    "basefrequency" => "baseFrequency",
+    "baseprofile" => "baseProfile",
+    "calcmode" => "calcMode",
+    "clippathunits" => "clipPathUnits",
+    "diffuseconstant" => "diffuseConstant",
+    "edgemode" => "edgeMode",
+    "filterunits" => "filterUnits",
+    "glyphref" => "glyphRef",
+    "gradienttransform" => "gradientTransform",
+    "gradientunits" => "gradientUnits",
+    "kernelmatrix" => "kernelMatrix",
+    "kernelunitlength" => "kernelUnitLength",
+    "keypoints" => "keyPoints",
+    "keysplines" => "keySplines",
+    "keytimes" => "keyTimes",
+    "lengthadjust" => "lengthAdjust",
+    "limitingconeangle" => "limitingConeAngle",
+    "markerheight" => "markerHeight",
+    "markerunits" => "markerUnits",
+    "markerwidth" => "markerWidth",
+    "maskcontentunits" => "maskContentUnits",
+    "maskunits" => "maskUnits",
+    "numoctaves" => "numOctaves",
+    "pathlength" => "pathLength",
+    "patterncontentunits" => "patternContentUnits",
+    "patterntransform" => "patternTransform",
+    "patternunits" => "patternUnits",
+    "pointsatx" => "pointsAtX",
+    "pointsaty" => "pointsAtY",
+    "pointsatz" => "pointsAtZ",
+    "preservealpha" => "preserveAlpha",
+    "preserveaspectratio" => "preserveAspectRatio",
+    "primitiveunits" => "primitiveUnits",
+    "refx" => "refX",
+    "refy" => "refY",
+    "repeatcount" => "repeatCount",
+    "repeatdur" => "repeatDur",
+    "requiredextensions" => "requiredExtensions",
+    "requiredfeatures" => "requiredFeatures",
+    "specularconstant" => "specularConstant",
+    "specularexponent" => "specularExponent",
+    "spreadmethod" => "spreadMethod",
+    "startoffset" => "startOffset",
+    "stddeviation" => "stdDeviation",
+    "stitchtiles" => "stitchTiles",
+    "surfacescale" => "surfaceScale",
+    "systemlanguage" => "systemLanguage",
+    "tablevalues" => "tableValues",
+    "targetx" => "targetX",
+    "targety" => "targetY",
+    "textlength" => "textLength",
+    "viewbox" => "viewBox",
+    "viewtarget" => "viewTarget",
+    "xchannelselector" => "xChannelSelector",
+    "ychannelselector" => "yChannelSelector",
+    "zoomandpan" => "zoomAndPan"
+  }
+
+  describe "attribute_name_spelling/2" do
+    test "HTML attribute name" do
+      assert attribute_name_spelling("tabIndex", :html) == "tabindex"
+      assert attribute_name_spelling("viewBox", :html) == "viewbox"
+      assert attribute_name_spelling("definitionURL", :html) == "definitionurl"
+    end
+
+    test "SVG attribute name whose case the parser restores" do
+      assert attribute_name_spelling("viewbox", :svg) == "viewBox"
+      assert attribute_name_spelling("VIEWBOX", :svg) == "viewBox"
+    end
+
+    test "SVG attribute name the parser leaves in lower case" do
+      assert attribute_name_spelling("strokeWidth", :svg) == "strokewidth"
+      assert attribute_name_spelling("definitionURL", :svg) == "definitionurl"
+    end
+
+    test "MathML attribute name" do
+      assert attribute_name_spelling("definitionurl", :math) == "definitionURL"
+      assert attribute_name_spelling("viewBox", :math) == "viewbox"
+    end
+
+    test "leaves non-ASCII letters alone, as the parser does" do
+      assert attribute_name_spelling("data-É", :html) == "data-É"
+    end
+
+    test "every SVG attribute name whose case the parser restores" do
+      for {lowercased, restored} <- @svg_adjusted_attribute_names do
+        assert attribute_name_spelling(lowercased, :svg) == restored
+        assert attribute_name_spelling(restored, :html) == lowercased
+      end
+    end
+  end
+
   describe "normalize_tag_name/1" do
     test "HTML tag name with uppercase chars" do
       assert normalize_tag_name("DIV") == "div"
@@ -72,6 +168,29 @@ defmodule Hologram.Template.HelpersTest do
       for {lowercased, restored} <- @svg_adjusted_tag_names do
         assert normalize_tag_name(lowercased) == restored
         assert normalize_tag_name(restored) == restored
+      end
+    end
+  end
+
+  describe "tag_name_spelling/2" do
+    test "HTML tag name" do
+      assert tag_name_spelling("dIV", :html) == "div"
+      assert tag_name_spelling("linearGradient", :html) == "lineargradient"
+    end
+
+    test "MathML tag name" do
+      assert tag_name_spelling("linearGradient", :math) == "lineargradient"
+    end
+
+    test "SVG tag name" do
+      assert tag_name_spelling("lineargradient", :svg) == "linearGradient"
+      assert tag_name_spelling("PATH", :svg) == "path"
+    end
+
+    test "every SVG tag name whose case the parser restores" do
+      for {lowercased, restored} <- @svg_adjusted_tag_names do
+        assert tag_name_spelling(lowercased, :svg) == restored
+        assert tag_name_spelling(restored, :html) == lowercased
       end
     end
   end
