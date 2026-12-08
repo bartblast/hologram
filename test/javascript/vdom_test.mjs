@@ -2181,6 +2181,47 @@ describe("Vdom", () => {
             return result;
           };
 
+          // The best score of every pairing of the rendered elements with the page elements, both
+          // from the given index on, each pairing listed in turn: every rendered element is either
+          // left out or paired with a page element after the one the element before it took.
+          const listedBest = (fromIndex) => {
+            let bestScore = null;
+
+            const visit = (i, j, score) => {
+              if (i === renderedItems.length || j === pageItems.length) {
+                if (bestScore === null || compare(score, bestScore) > 0) {
+                  bestScore = score;
+                }
+
+                return;
+              }
+
+              visit(i + 1, j, score);
+
+              for (let k = j; k < pageItems.length; k += 1) {
+                const pairScore = itemScore(renderedItems[i], pageItems[k]);
+
+                if (pairScore !== null) {
+                  visit(i + 1, k + 1, {
+                    differences: score.differences + pairScore.differences,
+                    exactPairs: score.exactPairs + (pairScore.exact ? 1 : 0),
+                    pairs: score.pairs + 1,
+                    shared: score.shared + pairScore.shared,
+                  });
+                }
+              }
+            };
+
+            visit(fromIndex, fromIndex, {
+              differences: 0,
+              exactPairs: 0,
+              pairs: 0,
+              shared: 0,
+            });
+
+            return bestScore;
+          };
+
           let i = leadCount;
           let j = leadCount;
 
@@ -2196,6 +2237,19 @@ describe("Vdom", () => {
             } else {
               i += 1;
             }
+          }
+
+          // On small pages, the score the search found is checked against the best of every
+          // pairing listed one by one, which makes no choice between pairings as it goes, so a
+          // choice the search and the pairing both get wrong is caught.
+          if (
+            renderedItems.length - leadCount <= 6 &&
+            pageItems.length - leadCount <= 12
+          ) {
+            assert.equal(
+              compare(best(leadCount, leadCount), listedBest(leadCount)),
+              0,
+            );
           }
 
           return indexes;
