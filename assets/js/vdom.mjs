@@ -1360,11 +1360,12 @@ export default class Vdom {
   // rendered element can't stand for the DOM one (see #correspondsTo).
   //
   // The differences are the attribute names one side lacks or whose values differ (see
-  // #comparableAttrs), plus one for a <style> whose text differs and one for a script without a
-  // resource key whose URL or code differs. The shared attributes are the names with equal values.
+  // #comparableAttrs), plus one for a <style> whose text differs. The shared attributes are the
+  // names with equal values.
   //
-  // A pair is exact when it has no differences, and a link or script with a resource key always
-  // makes an exact pair with an element loading the same thing (see #renderedResourceKey): it can
+  // A pair is exact when it has no differences, a <style> always makes an exact pair with one of
+  // the same CSS, and a link or script with a resource key always makes an exact pair with an
+  // element loading the same thing (see #renderedResourceKey): it can
   // change its own attributes before the first render, like a stylesheet loaded with media="print"
   // switching itself on, and taking it for another tool's would have the patch load or run it
   // again. Its differences still count, so of two elements loading the same thing, like a preload
@@ -1414,11 +1415,12 @@ export default class Vdom {
       return null;
     }
 
-    if (
-      domInfo.localName === "style" &&
-      renderedInfo.styleText !== domInfo.textContent
-    ) {
-      differences += 1;
+    // A style is what its CSS says, as a link or script is what it loads: a style with the same
+    // CSS is this one whatever attributes it gained, while one with other CSS is another tool's.
+    if (renderedInfo.styleText !== null) {
+      return renderedInfo.styleText === domInfo.textContent
+        ? {differences, exact: true, shared}
+        : {differences: differences + 1, exact: false, shared};
     }
 
     return {differences, exact: differences === 0, shared};

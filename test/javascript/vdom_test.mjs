@@ -1070,6 +1070,22 @@ describe("Vdom", () => {
         assert.equal(layoutStyle.textContent, "body { color: red; }");
       });
 
+      it("adopts a layout style that gained attributes over a foreign style placed after it", () => {
+        const {element, patched} = adoptIn(
+          "head",
+          [vnode("style", {attrs: {}, key: "k1"}, ["a {}"])],
+          '<style data-x-tool="1" media="all">a {}</style><style>.x-tool {}</style>',
+        );
+
+        const [layoutStyle, foreignStyle] = element.children;
+
+        const booted = patched();
+
+        assert.equal(booted.children[0].elm, layoutStyle);
+        assert.equal(layoutStyle.textContent, "a {}");
+        assert.equal(foreignStyle.textContent, ".x-tool {}");
+      });
+
       it("adopts a layout element carrying a nonce", () => {
         const {element, patched} = adoptIn(
           "head",
@@ -1937,7 +1953,8 @@ describe("Vdom", () => {
 
         // How a rendered element and a page element pair, worked out from what generated them: the
         // attributes that differ, plus one for a <style> whose text differs. A link pairs only with
-        // a link of its URL, and always as an exact pair, and an input's value isn't compared.
+        // a link of its URL, and always as an exact pair, a <style> pairs exactly with one of its
+        // text, and an input's value isn't compared.
         const itemScore = (renderedItem, pageItem) => {
           if (
             renderedItem.tag !== pageItem.tag ||
@@ -1969,11 +1986,10 @@ describe("Vdom", () => {
             return {differences, exact: true, shared};
           }
 
-          if (
-            renderedItem.tag === "style" &&
-            renderedItem.text !== pageItem.text
-          ) {
-            differences += 1;
+          if (renderedItem.tag === "style") {
+            return renderedItem.text === pageItem.text
+              ? {differences, exact: true, shared}
+              : {differences: differences + 1, exact: false, shared};
           }
 
           return {differences, exact: differences === 0, shared};
