@@ -295,8 +295,9 @@ defmodule Hologram.DB.IndexPlan do
   otherwise starts one of its own. An index whose columns lead
   another's, holding those columns NULLS FIRST as the longer one does, is dropped, the longer one
   serving all it does. A need naming a table or a column the mapping doesn't hold is left out,
-  since a live reload brings the database along before the build writes fresh needs, and so is one
-  naming a raw string column: no plan index ever holds one.
+  since a live reload updates the mapping before the build writes fresh needs, and so is one naming
+  a raw string column: no plan index ever holds one. The needs are checked against the mapping, not
+  the database, which catches up with the mapping only while it's in step.
 
   Each index is named `<table segments>_<columns>_$idx`, a column it holds NULLS FIRST as
   `<column>$nf`, fitted the way every derived name is (see `Hologram.DB.Mapper.fit_identifier/3`).
@@ -481,10 +482,11 @@ defmodule Hologram.DB.IndexPlan do
     }
   end
 
-  # A need naming a column the table doesn't hold is stale: a live reload brings the database
-  # along before the build writes fresh needs. So is one naming a raw string: the needs name one only
+  # A need naming a column the table doesn't hold is stale: a live reload updates the mapping
+  # before the build writes fresh needs. So is one naming a raw string: the needs name one only
   # when a unique index serves them, which bounds it to what fits that index alone, so a need a
-  # model change left behind must never build an index over it.
+  # model change left behind must never build an index over it. The needs are checked against the
+  # mapping, not the database, which catches up with the mapping only while it's in step.
   defp known_need?(need, tables) do
     case Map.fetch(tables, need.table) do
       {:ok, %{columns: columns, raw_strings: raw_strings}} ->
