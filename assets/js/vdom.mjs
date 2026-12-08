@@ -623,7 +623,7 @@ export default class Vdom {
   // Leftover DOM nodes are NOT consumed here: only the element owning the list knows the span is
   // exhausted, so #mirrorNode appends them after this returns.
   //
-  // Claims, when given, are the DOM elements the rendered elements claimed (see
+  // Claims, when given, are the indexes of the DOM elements the rendered elements claimed (see
   // #claimChildNodes): an element then takes only its own claim.
   static #mirrorChildren(renderedChildren, domNodes, cursor, claims = null) {
     const mirroredChildren = [];
@@ -635,7 +635,7 @@ export default class Vdom {
       // over are mirrored as they are, for the patch to match or remove.
       const domIndex =
         claims !== null && $.#isElementVnode(renderedChild)
-          ? $.#claimedIndex(renderedChild, domNodes, cursor, claims)
+          ? $.#claimedIndex(renderedChild, cursor, claims)
           : $.#correspondingIndex(renderedChild, domNodes, cursor);
 
       if (domIndex === -1) {
@@ -871,8 +871,8 @@ export default class Vdom {
   // #segmentClaims). An element inside a range is never claimed, so a rendered element can't take
   // a range's content.
   //
-  // Returns the claims, a map from rendered element to DOM element, and the DOM nodes the mirror
-  // runs on: every text node and comment, since nothing tells another tool's apart from
+  // Returns the claims, a map from rendered element to the index of the DOM element it claimed
+  // among the DOM nodes, and the DOM nodes the mirror runs on: every text node and comment, since nothing tells another tool's apart from
   // Hologram's, every claimed element, and every node inside a trusted HTML range, since a range's
   // content is HTML Hologram printed, whatever it holds.
   static #claimChildNodes(renderedChildren, domNode) {
@@ -919,34 +919,39 @@ export default class Vdom {
       }
     }
 
-    const claims = new Map();
+    const claimants = new Map();
 
     for (const {renderedElements, domElements} of segments) {
       for (const [renderedVnode, domElement] of $.#segmentClaims(
         renderedElements,
         domElements,
       )) {
-        claims.set(renderedVnode, domElement);
+        claimants.set(domElement, renderedVnode);
       }
     }
-
-    const claimedNodes = new Set(claims.values());
 
     const domNodes = domChildren.filter(
       (node, index) =>
         node.nodeType !== Node.ELEMENT_NODE ||
-        claimedNodes.has(node) ||
+        claimants.has(node) ||
         inRangeIndexes.has(index),
     );
+
+    const claims = new Map();
+
+    domNodes.forEach((node, index) => {
+      if (claimants.has(node)) {
+        claims.set(claimants.get(node), index);
+      }
+    });
 
     return {claims, domNodes};
   }
 
   // The index of the DOM node the rendered element claimed, or -1 when it claimed none or the
   // cursor is already past it.
-  static #claimedIndex(renderedVnode, domNodes, cursor, claims) {
-    const claim = claims.get(renderedVnode);
-    const index = claim === undefined ? -1 : domNodes.indexOf(claim);
+  static #claimedIndex(renderedVnode, cursor, claims) {
+    const index = claims.get(renderedVnode) ?? -1;
 
     return index < cursor.index ? -1 : index;
   }
@@ -1270,13 +1275,16 @@ export default class Vdom {
     let searchIndex = 0;
 
     for (const renderedVnode of renderedElements) {
-      const index = domElements.findIndex(
-        (domElement, domIndex) =>
-          domIndex >= searchIndex &&
-          $.#matchesExactly(renderedVnode, domElement),
-      );
+      let index = searchIndex;
 
-      if (index === -1) {
+      while (
+        index < domElements.length &&
+        !$.#matchesExactly(renderedVnode, domElements[index])
+      ) {
+        index += 1;
+      }
+
+      if (index === domElements.length) {
         break;
       }
 
