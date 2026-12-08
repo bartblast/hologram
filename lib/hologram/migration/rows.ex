@@ -532,6 +532,7 @@ defmodule Hologram.Migration.Rows do
   defp row_id(node), do: Map.get(node.fields, :id, node.internal[:id])
 
   # A name of the model, of which there are few.
+  # sobelow_skip ["DOS.BinToAtom"]
   # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
   defp reference_field(name), do: :"#{name}_id"
 
