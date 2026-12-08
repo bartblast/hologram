@@ -1386,6 +1386,283 @@ describe("Vdom", () => {
 
         assert.equal(element.innerHTML, '<div id="app"><p></p></div>');
       });
+
+      it("adopts and fixes a layout element whose attributes changed before boot", () => {
+        const {element, patched} = adoptIn(
+          "body",
+          [vnode("div", {attrs: {class: "root"}, key: "k1"}, [])],
+          '<div id="x-tool-start"></div>' +
+            '<div class="root" style="color: red;"></div>' +
+            '<div id="x-tool-end"></div>',
+        );
+
+        const divs = Array.from(element.children);
+
+        patched();
+
+        assert.deepStrictEqual(Array.from(element.children), divs);
+
+        assert.equal(
+          element.innerHTML,
+          '<div id="x-tool-start"></div><div class="root"></div><div id="x-tool-end"></div>',
+        );
+      });
+
+      it("adopts a details element closed before boot and opens it again", () => {
+        const {element, patched} = adoptIn(
+          "body",
+          [vnode("details", {attrs: {open: true}, key: "k1"}, [])],
+          '<div id="x-tool"></div><details></details>',
+        );
+
+        const nodes = Array.from(element.children);
+
+        patched();
+
+        assert.deepStrictEqual(Array.from(element.children), nodes);
+        assert.isTrue(nodes[1].hasAttribute("open"));
+      });
+
+      it("adopts each of two identical layout elements when another tool changed the first", () => {
+        const {element, patched} = adoptIn(
+          "body",
+          [
+            vnode("div", {attrs: {}, key: "k1"}, []),
+            vnode("div", {attrs: {}, key: "k2"}, []),
+          ],
+          "<div data-x-tool></div><div></div>",
+        );
+
+        const divs = Array.from(element.children);
+
+        patched();
+
+        assert.deepStrictEqual(Array.from(element.children), divs);
+        assert.equal(element.innerHTML, "<div></div><div></div>");
+      });
+
+      it("adopts its own node for a bare layout element after a foreign one when a layout tag changed", () => {
+        const {element, patched} = adoptIn(
+          "body",
+          [
+            vnode("div", {attrs: {}, key: "k1"}, []),
+            vnode("details", {attrs: {open: true}, key: "k2"}, []),
+          ],
+          '<div id="x-tool"></div><div></div><details></details>',
+        );
+
+        const nodes = Array.from(element.children);
+
+        patched();
+
+        assert.deepStrictEqual(Array.from(element.children), nodes);
+
+        assert.equal(
+          element.innerHTML,
+          '<div id="x-tool"></div><div></div><details open=""></details>',
+        );
+      });
+
+      it("adopts the element sharing more attributes when the differences tie", () => {
+        const {element, patched} = adoptIn(
+          "body",
+          [vnode("div", {attrs: {class: "root"}, key: "k1"}, [])],
+          '<div class="x-tool"></div><div class="root" style="color: red;"></div>',
+        );
+
+        const divs = Array.from(element.children);
+
+        patched();
+
+        assert.deepStrictEqual(Array.from(element.children), divs);
+
+        assert.equal(
+          element.innerHTML,
+          '<div class="x-tool"></div><div class="root"></div>',
+        );
+      });
+
+      it("doesn't pair a script without a resource key with a script loading something else", () => {
+        const {element, patched} = adoptIn(
+          "head",
+          [
+            vnode(
+              "script",
+              {attrs: {}, hologramScript: {code: "", src: null}, key: "k1"},
+              [],
+            ),
+          ],
+          '<script src="/x-tool.js"></script><script></script>',
+        );
+
+        const nodes = Array.from(element.children);
+        const booted = patched();
+
+        assert.deepStrictEqual(Array.from(element.children), nodes);
+        assert.equal(booted.children[0].elm, nodes[1]);
+      });
+
+      it("doesn't pair a script without a resource key with a script running other code", () => {
+        const {element, patched} = adoptIn(
+          "head",
+          [
+            vnode(
+              "script",
+              {attrs: {}, hologramScript: {code: "", src: null}, key: "k1"},
+              [],
+            ),
+          ],
+          "<script>xTool();</script><script></script>",
+        );
+
+        const nodes = Array.from(element.children);
+        const booted = patched();
+
+        assert.deepStrictEqual(Array.from(element.children), nodes);
+        assert.equal(booted.children[0].elm, nodes[1]);
+      });
+
+      it("pairs with the fewest differences before the most shared attributes", () => {
+        const {element, patched} = adoptIn(
+          "body",
+          [
+            vnode("div", {attrs: {class: "a"}, key: "k1"}, []),
+            vnode("details", {attrs: {open: true}, key: "k2"}, []),
+          ],
+          '<div class="other"></div><div class="a" data-x data-y></div><details></details>',
+        );
+
+        const nodes = Array.from(element.children);
+        const booted = patched();
+
+        assert.deepStrictEqual(Array.from(element.children), nodes);
+        assert.equal(booted.children[0].elm, nodes[0]);
+      });
+
+      it("keeps an exact match rather than pairing a missing layout element with a foreign one", () => {
+        const {element, patched} = adoptIn(
+          "body",
+          [
+            vnode("div", {attrs: {class: "a"}, key: "k1"}, []),
+            vnode("div", {attrs: {class: "b"}, key: "k2"}, []),
+          ],
+          '<div id="ext-root"><p>x-tool</p></div><div class="a"></div>',
+        );
+
+        const [foreignDiv, layoutDiv] = element.children;
+
+        patched();
+
+        assert.equal(
+          element.innerHTML,
+          '<div id="ext-root"><p>x-tool</p></div><div class="a"></div><div class="b"></div>',
+        );
+
+        assert.equal(element.children[0], foreignDiv);
+        assert.equal(element.children[1], layoutDiv);
+      });
+
+      it("keeps an exact match rather than pairing a missing layout element with a foreign one after it", () => {
+        const {element, patched} = adoptIn(
+          "body",
+          [
+            vnode("div", {attrs: {class: "b"}, key: "k1"}, []),
+            vnode("div", {attrs: {class: "a"}, key: "k2"}, []),
+          ],
+          '<div class="a"></div><div id="ext-root"><p>x-tool</p></div>',
+        );
+
+        const [layoutDiv, foreignDiv] = element.children;
+
+        patched();
+
+        assert.equal(
+          element.innerHTML,
+          '<div class="b"></div><div class="a"></div><div id="ext-root"><p>x-tool</p></div>',
+        );
+
+        assert.equal(element.children[1], layoutDiv);
+        assert.equal(element.children[2], foreignDiv);
+      });
+
+      // Known limit: nothing tells a missing layout element apart from one whose attributes all
+      // changed, so the foreign element in its place is taken for it and rewritten.
+      it("pairs a missing layout element with a foreign one in its place when no exact match is at stake", () => {
+        const {element, patched} = adoptIn(
+          "body",
+          [
+            vnode("div", {attrs: {class: "a"}, key: "k1"}, []),
+            vnode("div", {attrs: {class: "b"}, key: "k2"}, []),
+          ],
+          '<div class="a"></div><div id="ext-root"><p>x-tool</p></div>',
+        );
+
+        const nodes = Array.from(element.children);
+
+        patched();
+
+        assert.deepStrictEqual(Array.from(element.children), nodes);
+
+        assert.equal(
+          element.innerHTML,
+          '<div class="a"></div><div class="b"></div>',
+        );
+      });
+
+      // Known limit: nothing tells the two apart, so the content shows twice. The changed details
+      // element has the pairing run.
+      it("takes a foreign element identical to the layout's and placed before it for the layout's", () => {
+        const {element, patched} = adoptIn(
+          "body",
+          [
+            vnode("div", {attrs: {}, key: "k1"}, ["my_content"]),
+            vnode("details", {attrs: {open: true}, key: "k2"}, []),
+          ],
+          "<div></div><div>my_content</div><details></details>",
+        );
+
+        const [foreignDiv, layoutDiv, details] = element.children;
+
+        patched();
+
+        assert.deepStrictEqual(Array.from(element.children), [
+          foreignDiv,
+          layoutDiv,
+          details,
+        ]);
+
+        assert.equal(foreignDiv.textContent, "my_content");
+        assert.equal(layoutDiv.textContent, "my_content");
+      });
+
+      it("doesn't pair a layout element with an element on the other side of a trusted HTML range", () => {
+        const html =
+          '<div class="root" style="color: red;"></div>' +
+          "<!--hologram-html--><b>x</b><!--/hologram-html-->" +
+          '<div class="root" style="color: blue;"></div>';
+
+        const {element, patched} = adoptIn(
+          "body",
+          [
+            Vdom.trustedHtmlVnode("<b>x</b>", null),
+            vnode("div", {attrs: {class: "root"}, key: "k1"}, []),
+          ],
+          html,
+        );
+
+        const nodes = Array.from(element.childNodes);
+
+        patched();
+
+        assert.deepStrictEqual(Array.from(element.childNodes), nodes);
+
+        assert.equal(
+          element.innerHTML,
+          '<div class="root" style="color: red;"></div>' +
+            "<!--hologram-html--><b>x</b><!--/hologram-html-->" +
+            '<div class="root"></div>',
+        );
+      });
     });
 
     describe("attributes of html, head and body", () => {
