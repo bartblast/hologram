@@ -10937,6 +10937,33 @@ describe("Hologram", () => {
       ]);
     });
 
+    it("marks failed the document's own scripts served under a path of the app's own", () => {
+      globalThis.Hologram._failedScripts = [
+        url("/app/hologram/chunk-CCCCCCCC.js"),
+      ];
+
+      Hologram.trackInitialScripts();
+
+      assert.deepStrictEqual(statuses(), [
+        ["CCCCCCCC", "failed"],
+        ["my_page_digest", "requested"],
+      ]);
+    });
+
+    it("leaves the document's own scripts as they are when another tool's script whose file name ends with the same digest fails", () => {
+      globalThis.Hologram._failedScripts = [url("/assets/widget-CCCCCCCC.js")];
+
+      Hologram.trackInitialScripts();
+
+      const onError = errorListener();
+      onError({target: scriptWithSrc(url("/assets/widget-CCCCCCCC.js"))});
+
+      assert.deepStrictEqual(statuses(), [
+        ["CCCCCCCC", "requested"],
+        ["my_page_digest", "requested"],
+      ]);
+    });
+
     it("marks failed the document's own scripts that fail after it", () => {
       Hologram.trackInitialScripts();
 

@@ -1334,16 +1334,19 @@ export default class Hologram {
   // syntax error does (see ScriptRegistry.markFailedUnlessAnnounced). The ones that failed before
   // this point are read from what the shell recorded (see Hologram.UI.Runtime), the rest as they
   // fail. A script's error and load events don't bubble, so they are caught in the capture phase,
-  // and a load event never reaches the window. A script is told by its digest, which its file
-  // name ends with, the way it reads its own digest when it announces itself.
+  // and a load event never reaches the window. A script is told by its path, which the URL's path
+  // ends with, so that a script of another tool whose file name ends with the same digest isn't
+  // taken for it. By its end, since the app can be served under a path of its own.
   static trackInitialScripts() {
-    const initialDigests = new Set($.#initialScriptDigests());
+    const initialScripts = $.#initialScripts();
 
     const withInitialDigest = (src, callback) => {
-      const digest = src.split(/[?#]/)[0].match(/-([^-/]+)\.js$/)?.[1];
+      const urlPath = new URL(src, document.baseURI).pathname;
 
-      if (initialDigests.has(digest)) {
-        callback(digest);
+      const script = initialScripts.find(({path}) => urlPath.endsWith(path));
+
+      if (script !== undefined) {
+        callback(script.digest);
       }
     };
 
