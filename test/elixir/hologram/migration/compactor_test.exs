@@ -756,10 +756,10 @@ defmodule Hologram.Migration.CompactorTest do
         add_attribute :city, :string, optional: true
       end
 
-      defp city(trip), do: trip.destination
+      defp city(destination), do: String.trim(destination)
 
       update_entity_type MyApp.Trip do
-        update_attribute :city, optional: false, backfill: &city/1
+        update_attribute :city, optional: false, backfill: fn destination -> city(destination) end
         delete_attribute :city
       end
       """)
