@@ -1537,12 +1537,16 @@ defmodule Hologram.Migrator.DevRunTest do
       add_title = migration("20260814091522000", [add_attribute(:title, 3)])
       migrations = [@create, add_title]
 
-      route(scratch, fn ->
-        assert run(migrations, nil, model_after(add_title.ops), @context, opts) ==
-                 :nothing_to_do
+      # Renaming the column the finalized migration adds, so the draft applies only after it.
+      ops = [%{op: :rename_attribute, entity_type: MyApp.Task, from: :title, to: :note, line: 3}]
+      draft = saved_draft(opts, ops)
 
-        assert column_exists?("title")
+      route(scratch, fn ->
+        assert run(migrations, draft, model_after(add_title.ops ++ ops), @context, opts) == :done
         assert MapSet.member?(Migrator.applied_versions(), add_title.version)
+        assert draft_ops() == [:rename_attribute]
+        assert column_exists?("note")
+        refute column_exists?("title")
       end)
     end
 
