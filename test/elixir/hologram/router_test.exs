@@ -811,10 +811,10 @@ defmodule Hologram.RouterTest do
       assert %{"error" => _error} = Jason.decode!(conn.resp_body)
     end
 
-    test "refuses a mutation request in dev while the database is behind" do
+    test "refuses a write request in dev while the database is behind" do
       conn =
         :post
-        |> Plug.Test.conn("/hologram/mutation", "")
+        |> Plug.Test.conn("/hologram/write", "")
         |> Plug.Test.init_test_session(%{})
         |> call([])
 
@@ -907,12 +907,12 @@ defmodule Hologram.RouterTest do
     end
 
     # Answered 403 for the missing CSRF token, past the gate.
-    test "lets a mutation request through outside dev, whatever status is stored" do
+    test "lets a write request through outside dev, whatever status is stored" do
       System.delete_env("HOLOGRAM_ENV")
 
       conn =
         :post
-        |> Plug.Test.conn("/hologram/mutation", "")
+        |> Plug.Test.conn("/hologram/write", "")
         |> Plug.Test.init_test_session(%{})
         |> call([])
 
