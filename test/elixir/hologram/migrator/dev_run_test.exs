@@ -152,6 +152,13 @@ defmodule Hologram.Migrator.DevRunTest do
     List.flatten(rows)
   end
 
+  defp zips do
+    {:ok, %{rows: rows}} =
+      Connection.query(~s|SELECT "zip" FROM "hologram_data"."my_app_task"|)
+
+    List.flatten(rows)
+  end
+
   # A draft of MyApp.Task updated by the given body.
   defp task_draft_text(opts, body) do
     """
@@ -177,6 +184,36 @@ defmodule Hologram.Migrator.DevRunTest do
       |> Generator.compile_draft()
 
     Migrator.apply_draft_ops!(draft, draft.ops, model, @context)
+  end
+
+  # The run asking which values the rows get for the given attribute, answered with the given
+  # default, the value the dev database gave the rows, as the backfill of the attribute's add.
+  defp answer_backfill(opts, name, default) do
+    path = draft_path(opts)
+    draft = Generator.compile_draft(path)
+    rows = {cities(), Migrator.draft_row().ops}
+
+    assert {:question, ^path, line} =
+             run([@create], draft, model_after(draft.ops), @context, opts)
+
+    lines =
+      opts
+      |> read_draft()
+      |> String.split("\n")
+
+    assert Enum.at(lines, line - 1) =~ "resolve! :backfill, attribute: #{inspect(name)}"
+    assert {cities(), Migrator.draft_row().ops} == rows
+
+    answered =
+      lines
+      |> List.delete_at(line - 1)
+      |> Enum.join("\n")
+      |> String.replace(
+        "add_attribute #{inspect(name)}, :string, default: #{default}\n",
+        "add_attribute #{inspect(name)}, :string, default: #{default}, backfill: #{default}\n"
+      )
+
+    File.write!(path, answered)
   end
 
   # The run applying the given second line of a draft past the given first one, which the dev
@@ -1249,6 +1286,80 @@ defmodule Hologram.Migrator.DevRunTest do
 
         assert Enum.at(lines, line - 1) =~ "resolve! :backfill, attribute: :city"
         assert length(Migrator.draft_row().ops) == 1
+        assert cities() == ["Rome"]
+      end)
+    end
+
+    test "asks which values the rows get for each of two columns whose defaults changed, one run at a time",
+         %{model: model, scratch: scratch} do
+      opts = opts!("asks_backfill_two_columns")
+      path = draft_path(opts)
+
+      route(scratch, fn ->
+        apply_first_run(
+          opts,
+          task_draft_text(opts, """
+              add_attribute :city, :string, default: "Rome"
+              add_attribute :zip, :string, default: "00100"\
+          """),
+          model
+        )
+
+        File.write!(
+          path,
+          task_draft_text(opts, """
+              add_attribute :city, :string, default: "Rome"
+              add_attribute :zip, :string, default: "00100"
+              update_attribute :city, default: "Paris"
+              update_attribute :zip, default: "20100"\
+          """)
+        )
+
+        answer_backfill(opts, :city, ~s("Rome"))
+        answer_backfill(opts, :zip, ~s("00100"))
+
+        draft = Generator.compile_draft(path)
+
+        assert run([@create], draft, model_after(draft.ops), @context, opts) == :done
+        assert cities() == ["Rome"]
+        assert zips() == ["00100"]
+        assert length(Migrator.draft_row().ops) == 4
+      end)
+
+      assert stored_status() == :in_step
+    end
+
+    test "fails, saying how to go on, when production would refuse the rows the runs filled", %{
+      model: model,
+      scratch: scratch
+    } do
+      opts = opts!("production_refuses_rows")
+      path = draft_path(opts)
+
+      route(scratch, fn ->
+        apply_first_run(opts, city_draft_text(opts), model)
+
+        text =
+          task_draft_text(opts, """
+              add_attribute :city, :string, default: "Rome"
+              update_attribute :city, default: nil\
+          """)
+
+        File.write!(path, text)
+        draft = Generator.compile_draft(path)
+
+        assert {:failed, reason} = run([@create], draft, model_after(draft.ops), @context, opts)
+
+        assert reason ==
+                 "the finalized migration would refuse MyApp.Task rows that existed before the " <>
+                   "draft, over the :city values the dev database gave them: production applies " <>
+                   "line 6 together with the lines above it, the dev database applied it on its " <>
+                   "own. Keep the change for a migration of its own: undo it in the code and take " <>
+                   "line 6 out of the draft, run mix holo.gen.migration --finalize, then make the " <>
+                   "change again and run mix holo.gen.migration"
+
+        assert length(Migrator.draft_row().ops) == 1
+        assert read_draft(opts) == text
         assert cities() == ["Rome"]
       end)
     end

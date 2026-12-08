@@ -26,7 +26,7 @@ defmodule Hologram.Migration.DraftFillsTest do
 
     refute RowEffects.same?(dev, production)
 
-    DraftFills.backfill_answer(applied ++ new, length(applied), model, dev, production)
+    DraftFills.backfill_answer(applied ++ new, applied, model, dev, production)
   end
 
   describe "backfill_answer/5" do
@@ -194,6 +194,32 @@ defmodule Hologram.Migration.DraftFillsTest do
                )
 
       assert %{dev: :draft, op: %{op: :add_attribute, name: :phase}} = answer
+    end
+
+    test "answers one of two columns whose defaults changed, then the other once it's answered" do
+      assert {:ok, %{member: {:attribute, :city}, dev: "Rome", production: {:value, "Paris"}}} =
+               answer(
+                 ~s(update_entity_type MyApp.Address do
+                      add_attribute :city, :string, default: "Rome"
+                      add_attribute :zip, :string, default: "00100"
+                    end),
+                 ~s(update_entity_type MyApp.Address do
+                      update_attribute :city, default: "Paris"
+                      update_attribute :zip, default: "20100"
+                    end)
+               )
+
+      assert {:ok, %{member: {:attribute, :zip}, dev: "00100", production: {:value, "20100"}}} =
+               answer(
+                 ~s(update_entity_type MyApp.Address do
+                      add_attribute :city, :string, default: "Rome", backfill: "Rome"
+                      add_attribute :zip, :string, default: "00100"
+                    end),
+                 ~s(update_entity_type MyApp.Address do
+                      update_attribute :city, default: "Paris"
+                      update_attribute :zip, default: "20100"
+                    end)
+               )
     end
 
     test "has no answer for a cast and its way back in two runs" do

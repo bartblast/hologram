@@ -4,8 +4,9 @@ defmodule Hologram.Migration.DraftFills do
   # Finds the backfill that keeps the dev database's rows when a draft run would make production
   # fill them otherwise (see `Hologram.Migration.RowEffects`). Dev applied the draft's first ops in
   # a run of their own; production renders the whole draft. A constant backfill on one of the
-  # applied ops can make the whole draft give the rows what dev gave them, and leaves the rows the
-  # applied ops give as they were, so the dev database stays in step with the edited draft.
+  # applied ops can make the whole draft give a column's rows what dev gave them, and leaves the
+  # rows the applied ops give as they were, so the dev database stays in step with the edited draft.
+  # A draft whose runs changed several columns gets one backfill per column, one run at a time.
   #
   # Every candidate is checked by rendering the edited ops, so the renderer's own checks decide
   # where a backfill may go and which values suit the member: a render that raises is no answer.
@@ -32,16 +33,19 @@ defmodule Hologram.Migration.DraftFills do
 
   @doc """
   Returns the backfill that keeps what the dev database gave the rows that existed before the
-  draft, given the draft's ops, how many of them dev applied, the model before the draft and the
+  draft, given the draft's ops, the ops the dev database holds as applied, which the draft's first
+  ops are or differ from only in backfills that keep the rows, the model before the draft and the
   effects of dev's runs and of production's whole render (see `RowEffects.of/2`).
 
   The columns are tried in the order `RowEffects.differences/2` gives them, so the ones that cause
   a difference come first, and the first that has an answer wins. A column's candidates are the
   applied ops of its member that can carry a backfill, followed back through renames, the latest
   first, each with no backfill or a constant one, and the constants other than nil in dev's value.
-  An answer puts the constant as the op's backfill, so that the edited applied ops leave the rows
-  as the applied ops do (see `RowEffects.same_rows?/3`) and the edited draft leaves them as dev's
-  runs do.
+  An answer puts the constant as the op's backfill, so that the edited ops leave the rows as the
+  ops the dev database holds as applied do (see `RowEffects.same_rows?/3`), which is what a later
+  run checks the edit against, and the edited draft leaves the column as
+  dev's runs do, with no column differing that didn't differ before. Other columns can still
+  differ, each to be answered on its own once this one is.
 
   Returns {:ok, answer}, a map with the fields of a `Hologram.Migration.Generator.ask_backfill/3`
   question but its :lines, or :none. The member is named by its kind and the name the draft's
@@ -52,24 +56,26 @@ defmodule Hologram.Migration.DraftFills do
   """
   @spec backfill_answer(
           list(%{atom => any}),
-          non_neg_integer,
+          list(%{atom => any}),
           %{atom => any},
           RowEffects.t(),
           RowEffects.t()
         ) :: {:ok, answer} | :none
-  def backfill_answer(draft_ops, applied_count, model, dev, production) do
+  def backfill_answer(draft_ops, applied_ops, model, dev, production) do
+    differences = RowEffects.differences(dev, production)
+
     context = %{
-      applied_count: applied_count,
+      applied_count: length(applied_ops),
+      applied_ops: applied_ops,
       dev: dev,
+      difference_keys: MapSet.new(differences, &difference_key/1),
       draft_ops: draft_ops,
       end_model: Model.fold(model, draft_ops),
       model: model,
       production: production
     }
 
-    dev
-    |> RowEffects.differences(production)
-    |> Enum.find_value(:none, &column_answer(context, &1))
+    Enum.find_value(differences, :none, &column_answer(context, &1))
   end
 
   # A row set that differs names no member.
@@ -103,7 +109,7 @@ defmodule Hologram.Migration.DraftFills do
           do: {index, value}
 
     Enum.find_value(candidates, fn {index, value} ->
-      if keeps_dev_rows?(context, index, value),
+      if keeps_dev_rows?(context, difference, index, value),
         do: {:ok, answer(context, difference, kind, index, value)}
     end)
   end
@@ -220,15 +226,29 @@ defmodule Hologram.Migration.DraftFills do
 
   defp constants(_expr), do: []
 
-  defp keeps_dev_rows?(context, index, value) do
-    applied = Enum.take(context.draft_ops, context.applied_count)
+  # The edited draft has to leave the column as dev's runs do and make no column differ that didn't
+  # before, so a draft whose runs changed two columns gets the answer for one, then for the other.
+  defp keeps_dev_rows?(context, difference, index, value) do
     edited = with_backfill(context.draft_ops, index, value)
+    edited_applied = Enum.take(edited, context.applied_count)
 
-    RowEffects.same_rows?(applied, Enum.take(edited, context.applied_count), context.model) and
-      RowEffects.same?(context.dev, RowEffects.of([edited], context.model))
+    RowEffects.same_rows?(context.applied_ops, edited_applied, context.model) and
+      keeps_column?(context, difference, RowEffects.of([edited], context.model))
   rescue
     _error -> false
   end
+
+  defp keeps_column?(context, difference, edited) do
+    keys =
+      context.dev
+      |> RowEffects.differences(edited)
+      |> MapSet.new(&difference_key/1)
+
+    not MapSet.member?(keys, difference_key(difference)) and
+      MapSet.subset?(keys, context.difference_keys)
+  end
+
+  defp difference_key(difference), do: {difference.table, difference.column}
 
   # Production's value is of the member's type at the draft's end. Offered as the op's backfill,
   # it's checked by the render like any other, so one of another type than the op's is refused.

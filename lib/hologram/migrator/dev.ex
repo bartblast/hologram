@@ -599,7 +599,7 @@ defmodule Hologram.Migrator.Dev do
   # whole draft's render (see Hologram.Migration.RowEffects). Returns :same when they leave the
   # rows alike. Otherwise the draft gets the question asking which values the rows get, answered
   # with a backfill on an applied line (see Hologram.Migration.DraftFills), or the run fails,
-  # naming the ways past, when no backfill makes the two match.
+  # naming the ways past, when production would refuse the rows or no backfill makes the two match.
   defp draft_fills(_draft, 0, _finalized_model, _opts), do: :same
 
   defp draft_fills(draft, applied_count, finalized_model, opts) do
@@ -626,15 +626,29 @@ defmodule Hologram.Migrator.Dev do
     error -> {:error, Exception.message(error)}
   end
 
+  # A column production refuses fails the run whatever backfill the search finds, since a reset
+  # can't get past it: a dev database holding no such rows lets the draft through, and production
+  # still refuses it.
   defp fills_differ(draft, applied_count, finalized_model, {dev, production}, opts) do
-    lines =
-      draft.ops
-      |> Enum.drop(applied_count)
-      |> Enum.map(& &1[:line])
-      |> Enum.reject(&is_nil/1)
-      |> Enum.uniq()
+    differences = RowEffects.differences(dev, production)
 
-    case DraftFills.backfill_answer(draft.ops, applied_count, finalized_model, dev, production) do
+    case Enum.find(differences, &match?(%{production: {:refused, _table, _column}}, &1)) do
+      nil ->
+        ask_backfill(draft, applied_count, finalized_model, {dev, production, differences}, opts)
+
+      refused ->
+        {:failed, refused_message(refused, new_lines(draft, applied_count))}
+    end
+  end
+
+  # The search checks a backfill against the applied ops the dev database holds, as the next run's
+  # applied_prefix?/3 does, which the draft's can differ from in backfills already answered.
+  defp ask_backfill(draft, applied_count, finalized_model, {dev, production, differences}, opts) do
+    lines = new_lines(draft, applied_count)
+
+    applied_ops = Migrator.draft_row().ops
+
+    case DraftFills.backfill_answer(draft.ops, applied_ops, finalized_model, dev, production) do
       {:ok, answer} ->
         {:ok, path, [line | _lines]} =
           Generator.ask_backfill(draft, Map.put(answer, :lines, lines), opts)
@@ -642,23 +656,46 @@ defmodule Hologram.Migrator.Dev do
         {:question, path, line}
 
       :none ->
-        [difference | _differences] = RowEffects.differences(dev, production)
-        {:failed, fills_differ_message(difference, lines)}
+        {:failed, fills_differ_message(hd(differences), lines)}
     end
   end
 
   defp fills_differ_message(difference, lines) do
-    {noun, them, their} =
-      if match?([_line], lines), do: {"line", "it", "its"}, else: {"lines", "them", "their"}
-
-    numbers = "#{noun} #{Generator.line_numbers(lines)}"
+    {numbers, them, their} = line_words(lines)
 
     "#{rows_differ(difference)}, and a backfill can't make the two match: production applies " <>
       "#{numbers} together with the lines above #{them}, the dev database applied #{them} on " <>
       "#{their} own. Run mix holo.db.reset to apply the whole " <>
-      "draft again. Or keep the change for a migration of its own: undo it in the code and " <>
-      "take #{numbers} out of the draft, run mix holo.gen.migration --finalize, then make the " <>
-      "change again and run mix holo.gen.migration"
+      "draft again. " <> own_migration_advice("Or keep", numbers)
+  end
+
+  defp refused_message(difference, lines) do
+    {numbers, them, their} = line_words(lines)
+
+    "#{rows_differ(difference)}: production applies #{numbers} together with the lines above " <>
+      "#{them}, the dev database applied #{them} on #{their} own. " <>
+      own_migration_advice("Keep", numbers)
+  end
+
+  defp new_lines(draft, applied_count) do
+    draft.ops
+    |> Enum.drop(applied_count)
+    |> Enum.map(& &1[:line])
+    |> Enum.reject(&is_nil/1)
+    |> Enum.uniq()
+  end
+
+  defp line_words(lines) do
+    {noun, them, their} =
+      if match?([_line], lines), do: {"line", "it", "its"}, else: {"lines", "them", "their"}
+
+    {"#{noun} #{Generator.line_numbers(lines)}", them, their}
+  end
+
+  defp own_migration_advice(lead, numbers) do
+    "#{lead} the change for a migration of its own: undo it in the code and take #{numbers} out " <>
+      "of the draft, run mix holo.gen.migration --finalize, then make the change again and run " <>
+      "mix holo.gen.migration"
   end
 
   # A difference names the entity type of its table, also for a group of rows a create made in it,
