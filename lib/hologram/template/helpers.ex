@@ -117,6 +117,7 @@ defmodule Hologram.Template.Helpers do
     "fediffuselighting" => "feDiffuseLighting",
     "fedisplacementmap" => "feDisplacementMap",
     "fedistantlight" => "feDistantLight",
+    "fedropshadow" => "feDropShadow",
     "feflood" => "feFlood",
     "fefunca" => "feFuncA",
     "fefuncb" => "feFuncB",

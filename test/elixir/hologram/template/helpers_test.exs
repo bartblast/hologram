@@ -20,6 +20,7 @@ defmodule Hologram.Template.HelpersTest do
     "fediffuselighting" => "feDiffuseLighting",
     "fedisplacementmap" => "feDisplacementMap",
     "fedistantlight" => "feDistantLight",
+    "fedropshadow" => "feDropShadow",
     "feflood" => "feFlood",
     "fefunca" => "feFuncA",
     "fefuncb" => "feFuncB",

@@ -8705,6 +8705,23 @@ describe("Renderer", () => {
       );
     });
 
+    it("feDropShadow tag name, inside SVG", () => {
+      // <svg><{"feDropShadow"}></{"feDropShadow"}></svg>
+      const node = Type.tuple([
+        Type.atom("element"),
+        Type.bitstring("svg"),
+        Type.list(),
+        Type.list([dynamicTag(Type.bitstring("feDropShadow"))]),
+      ]);
+
+      assert.deepStrictEqual(
+        render(node),
+        vnode("svg", {attrs: {}, on: {}}, [
+          vnode("feDropShadow", {attrs: {}, on: {}}, []),
+        ]),
+      );
+    });
+
     it("SVG tag name that lost its case, inside SVG", () => {
       // <svg><{"lineargradient"}></{"lineargradient"}></svg>
       const node = Type.tuple([

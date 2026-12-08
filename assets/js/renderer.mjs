@@ -322,6 +322,7 @@ const SVG_ADJUSTED_TAG_NAMES = {
   fediffuselighting: "feDiffuseLighting",
   fedisplacementmap: "feDisplacementMap",
   fedistantlight: "feDistantLight",
+  fedropshadow: "feDropShadow",
   feflood: "feFlood",
   fefunca: "feFuncA",
   fefuncb: "feFuncB",
