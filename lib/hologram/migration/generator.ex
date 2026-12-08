@@ -2291,8 +2291,12 @@ defmodule Hologram.Migration.Generator do
     end)
   end
 
-  # Line numbers with each run of consecutive ones written as a range, as in "9, 14-15".
-  defp line_numbers(lines) do
+  @doc """
+  Returns the given line numbers sorted, without repeats, with each run of consecutive ones written
+  as a range, as in "9, 14-15".
+  """
+  @spec line_numbers(list(pos_integer)) :: String.t()
+  def line_numbers(lines) do
     lines
     |> Enum.sort()
     |> Enum.uniq()
