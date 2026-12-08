@@ -1199,7 +1199,8 @@ defmodule Hologram.Migration.Compactor do
   defp drop_created_deleted(_entry, _index, _entries), do: nil
 
   # Rule 11. The renames take the place of the first, when no statement between them names any of
-  # the three types, as a block on the middle name would.
+  # the three types, as a block on the middle name would, or is on a type whose table is the last
+  # name's, as a delete freeing it before the second rename (see create_renamed/3).
   defp merge_type_renames(
          %{class: :type_op, ast: {:rename_entity_type, meta, [from_ast, _to_ast]}} = entry,
          index,
@@ -1210,7 +1211,8 @@ defmodule Hologram.Migration.Compactor do
     with {%{ast: {:rename_entity_type, _next_meta, [_next_from, last_ast]}} = next, between} <-
            next_type_op(entries, index, to),
          [^to, last] <- next.types,
-         false <- Enum.any?(between, &on_types?(&1, [from, to, last])) do
+         false <- Enum.any?(between, &on_types?(&1, [from, to, last])),
+         false <- Enum.any?(between, &on_table?(&1, table_name(last))) do
       if last == from do
         %{drop: [entry.id, next.id]}
       else

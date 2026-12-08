@@ -1480,6 +1480,18 @@ defmodule Hologram.Migration.CompactorTest do
       )
     end
 
+    # MyApp.TaskItem and MyApp.Task.Item derive one table, which the delete frees before the
+    # second rename, so the merged rename can't move above the delete.
+    test "stay with a statement between them on a type whose table is the last name's" do
+      refute_compacts("""
+      rename_entity_type MyApp.Source, MyApp.Temp
+
+      delete_entity_type MyApp.Task.Item
+
+      rename_entity_type MyApp.Temp, MyApp.TaskItem
+      """)
+    end
+
     test "stay with a block on the middle name between them" do
       refute_compacts("""
       rename_entity_type MyApp.Trip, MyApp.Journey
