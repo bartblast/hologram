@@ -1261,8 +1261,10 @@ export default class Vdom {
   // Each rendered element claims the first DOM element after the previous claim that it matches
   // exactly (see #matchesExactly). When one finds none - something changed a tag of Hologram's
   // before the first render, or the render has a tag the page doesn't - the elements are paired
-  // instead (see #pairElements). The elements at either end that match the DOM element at the same
-  // place from that end are kept as they are, so the pairing runs on the part that differs.
+  // instead (see #pairElements). The elements at the start that match the DOM element at the same
+  // place are kept as they are, so the pairing runs on the rest. Not those at the end: another tool
+  // appends its tags there, and one of the same type as the last rendered element would be taken
+  // for it, while the pairing keeps the earliest of the DOM elements that pair as well.
   static #segmentClaims(renderedElements, domElements) {
     const claims = [];
     let searchIndex = 0;
@@ -1286,11 +1288,8 @@ export default class Vdom {
       return claims;
     }
 
-    const renderedCount = renderedElements.length;
-    const domCount = domElements.length;
-    const sameCount = Math.min(renderedCount, domCount);
+    const sameCount = Math.min(renderedElements.length, domElements.length);
     let leadCount = 0;
-    let trailCount = 0;
 
     while (
       leadCount < sameCount &&
@@ -1299,33 +1298,16 @@ export default class Vdom {
       leadCount += 1;
     }
 
-    while (
-      trailCount < sameCount - leadCount &&
-      $.#matchesExactly(
-        renderedElements[renderedCount - 1 - trailCount],
-        domElements[domCount - 1 - trailCount],
-      )
-    ) {
-      trailCount += 1;
-    }
-
     const leadPairs = renderedElements
       .slice(0, leadCount)
       .map((renderedVnode, index) => [renderedVnode, domElements[index]]);
 
-    const middlePairs = $.#pairElements(
-      renderedElements.slice(leadCount, renderedCount - trailCount),
-      domElements.slice(leadCount, domCount - trailCount),
+    const restPairs = $.#pairElements(
+      renderedElements.slice(leadCount),
+      domElements.slice(leadCount),
     );
 
-    const trailPairs = renderedElements
-      .slice(renderedCount - trailCount)
-      .map((renderedVnode, index) => [
-        renderedVnode,
-        domElements[domCount - trailCount + index],
-      ]);
-
-    return [...leadPairs, ...middlePairs, ...trailPairs];
+    return [...leadPairs, ...restPairs];
   }
 
   // The index of the comment the range starting at the given index ends with, among the same

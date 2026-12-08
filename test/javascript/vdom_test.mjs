@@ -1585,6 +1585,28 @@ describe("Vdom", () => {
         assert.equal(element.children[2], foreignDiv);
       });
 
+      it("doesn't pair the last layout element with a foreign one of the same type after it", () => {
+        const {element, patched} = adoptIn(
+          "body",
+          [
+            vnode("div", {attrs: {id: "main"}, key: "k1"}, ["Main"]),
+            vnode("div", {attrs: {}, key: "k2"}, ["App"]),
+          ],
+          '<div id="main" data-x-tool>Main</div><div>App</div><div>Toolbar</div>',
+        );
+
+        const nodes = Array.from(element.children);
+
+        patched();
+
+        assert.equal(
+          element.innerHTML,
+          '<div id="main">Main</div><div>App</div><div>Toolbar</div>',
+        );
+
+        assert.deepStrictEqual(Array.from(element.children), nodes);
+      });
+
       // Known limit: nothing tells a missing layout element apart from one whose attributes all
       // changed, so the foreign element in its place is taken for it and rewritten.
       it("pairs a missing layout element with a foreign one in its place when no exact match is at stake", () => {
