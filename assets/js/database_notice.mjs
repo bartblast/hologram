@@ -229,10 +229,21 @@ export default class DatabaseNotice {
 
     // The page under the notice takes no focus and no input, so typing goes nowhere and Tab
     // reaches only the button. The focus moves to the notice itself, not the button, so a key
-    // pressed while typing in the page doesn't start a run.
-    for (const element of doc.body.children) {
-      if (element !== notice) element.setAttribute("inert", "");
-    }
+    // pressed while typing in the page doesn't start a run. Elements the page adds to the body
+    // while the notice shows, like ones a delayed action renders, are made inert too.
+    const makeInert = (elements) => {
+      for (const element of elements) {
+        if (element !== notice && element.nodeType === 1) {
+          element.setAttribute("inert", "");
+        }
+      }
+    };
+
+    makeInert(doc.body.children);
+
+    new doc.defaultView.MutationObserver((records) => {
+      for (const record of records) makeInert(record.addedNodes);
+    }).observe(doc.body, {childList: true});
 
     notice.focus();
 

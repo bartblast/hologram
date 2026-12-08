@@ -130,6 +130,18 @@ describe("DatabaseNotice", () => {
       assert.equal(notice().tabIndex, -1);
     });
 
+    it("makes elements added to the body while it shows inert", async () => {
+      DatabaseNotice.mount(doc, "token");
+
+      const added = doc.createElement("button");
+      doc.body.appendChild(added);
+      doc.body.appendChild(doc.createTextNode("text"));
+      await Promise.resolve();
+
+      assert.isTrue(added.hasAttribute("inert"));
+      assert.isFalse(notice().hasAttribute("inert"));
+    });
+
     it("keeps keys typed in it from the page's listeners", () => {
       const pageListener = sinon.spy();
 
