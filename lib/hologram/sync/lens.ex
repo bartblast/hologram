@@ -1551,14 +1551,21 @@ defmodule Hologram.Sync.Lens do
     end
   end
 
-  # A nested to-one row the tab isn't told about leaves the id it gives, nil when it gives none.
+  # A nested to-one row the tab isn't told about leaves the id it gives, or a copy of it a row of
+  # its lists gives, nil when none gives one.
   defp old_one(_lens, _target, {nil, _implied}, _model, _place), do: {:ok, nil}
 
   defp old_one(lens, target, {row, implied}, model, _place)
        when is_map(row) and not is_struct(row) do
     case old_row(lens, target, row, model, implied) do
-      {:ok, old_row} -> {:ok, old_row}
-      :withheld -> {:withheld, Map.get(row, :id)}
+      {:ok, old_row} ->
+        {:ok, old_row}
+
+      :withheld ->
+        case related_id(row, implied) do
+          {:ok, id} -> {:withheld, id}
+          :error -> {:withheld, nil}
+        end
     end
   end
 

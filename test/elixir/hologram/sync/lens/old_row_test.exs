@@ -527,6 +527,13 @@ defmodule Hologram.Sync.Lens.OldRowTest do
       assert old_row(ops, @trip, %{rank: 2.5}) == {:ok, %{rank: 0}}
     end
 
+    test "a nested row withheld leaves the id a copy of it a row of its lists gives" do
+      ops = [trip_op(:update_attribute, name: :title, changes: [optional: true])]
+      trip = %{:title => nil, {@stop, :trip} => [%{trip: %{id: "t1"}}]}
+
+      assert old_row(ops, @stop, %{trip: trip}) == {:ok, %{trip_id: "t1"}}
+    end
+
     test "a row holding nil in a member turned optional since is withheld" do
       ops = [trip_op(:update_attribute, name: :title, changes: [optional: true])]
 
