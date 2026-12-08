@@ -643,6 +643,11 @@ defmodule Hologram.Mutation.Translation.Fill do
       column_type(chunk_type) == column_type(to_type) ->
         {chunk_declared, true}
 
+      # A chunk that ends in the type it started in casts nothing, so the default it leaves fills
+      # the column as it is.
+      column_type(chunk_type) == column_type(from_type) ->
+        {chunk_declared, true}
+
       chunk_opts[:optional] != true and chunk_opts[:default] != nil ->
         {{name, to_type, Keyword.put(to_opts, :default, chunk_opts[:default])}, false}
 
