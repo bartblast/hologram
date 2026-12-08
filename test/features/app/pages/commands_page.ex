@@ -1,9 +1,10 @@
 defmodule HologramFeatureTests.CommandsPage do
   use Hologram.Page
-  alias HologramFeatureTests.Components.Operations.Component2
 
   import Hologram.Commons.KernelUtils, only: [inspect: 1]
   import Kernel, except: [inspect: 1]
+
+  alias HologramFeatureTests.Components.Operations.Component2
 
   route "/commands"
 
@@ -25,9 +26,9 @@ defmodule HologramFeatureTests.CommandsPage do
     <p>
       Page result: <strong id="page_result"><code>{inspect(@result)}</code></strong>
     </p>
-    <p>
+    <div>
       <Component2 cid="component_2" />
-    </p>    
+    </div>    
     """
   end
 

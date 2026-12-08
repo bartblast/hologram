@@ -15,6 +15,7 @@ import HologramRuntimeError from "./errors/runtime_error.mjs";
 import Identifier from "./identifier.mjs";
 import Interpreter from "./interpreter.mjs";
 import KeyboardEvent from "./events/keyboard_event.mjs";
+import Nesting from "./nesting.mjs";
 import Once from "./once.mjs";
 import StringOrder from "./string_order.mjs";
 import Throttler from "./throttler.mjs";
@@ -466,6 +467,12 @@ export default class Renderer {
   //
   // keyScope mirrors the server's Env.key_scope: null wherever no loop item's key reaches, and
   // {level, outer} where one does - see #renderLoopItem.
+  //
+  // ancestors mirrors the server's Env.ancestors: the elements the nodes sit in, innermost first,
+  // each {tag, namespace, context, module} with the module whose template wrote it, as far as this
+  // render reaches up. An empty array when the parent is unknown, and null where nothing is checked:
+  // inside a public comment, whose content is text, inside a <hologram-fill> marker, and in a tree
+  // the server already rendered and checked.
   static renderDom(
     dom,
     context,
@@ -475,6 +482,7 @@ export default class Renderer {
     parentModule,
     slotsParentModule,
     keyScope = null,
+    ancestors = [],
   ) {
     if (Type.isList(dom)) {
       return Renderer.#renderNodes(
@@ -486,6 +494,7 @@ export default class Renderer {
         parentModule,
         slotsParentModule,
         keyScope,
+        ancestors,
       );
     }
 
@@ -493,8 +502,13 @@ export default class Renderer {
 
     // Cases ordered by expected frequency (most common first)
     switch (nodeType) {
-      case "text":
-        return Bitstring.toText(dom.data[1]);
+      case "text": {
+        const text = Bitstring.toText(dom.data[1]);
+
+        $.#validateTextNesting(text, parentModule, ancestors);
+
+        return text;
+      }
 
       case "element":
         return Renderer.#renderElement(
@@ -506,6 +520,7 @@ export default class Renderer {
           parentModule,
           slotsParentModule,
           keyScope,
+          ancestors,
         );
 
       case "component":
@@ -518,6 +533,7 @@ export default class Renderer {
           parentModule,
           slotsParentModule,
           keyScope,
+          ancestors,
         );
 
       case "loop_item":
@@ -530,6 +546,7 @@ export default class Renderer {
           parentModule,
           slotsParentModule,
           keyScope,
+          ancestors,
         );
 
       case "expression": {
@@ -540,6 +557,13 @@ export default class Renderer {
         // stringified. Trusted HTML inside an element whose content is text is refused by
         // #renderElement.
         if ($.#isTrustedHtml(value)) {
+          $.#validateTrustedHtmlNesting(
+            value,
+            parentTagName,
+            parentModule,
+            ancestors,
+          );
+
           return $.#trustedHtmlVnode(value, parentModule);
         }
 
@@ -556,9 +580,13 @@ export default class Renderer {
         // #writeJsonScriptChildren.
         //
         // WARNING: must match render_tree/3's script and style clause on the server.
-        return RAW_TEXT_PARENTS.has(parentTagName)
-          ? {interpolatedValue: text}
-          : text;
+        if (RAW_TEXT_PARENTS.has(parentTagName)) {
+          return {interpolatedValue: text};
+        }
+
+        $.#validateTextNesting(text, parentModule, ancestors);
+
+        return text;
       }
 
       case "page":
@@ -571,6 +599,7 @@ export default class Renderer {
           parentModule,
           slotsParentModule,
           keyScope,
+          ancestors,
         );
 
       // Slot content passed on through a nested slot renders as written by the template that
@@ -587,6 +616,7 @@ export default class Renderer {
           dom.data[1],
           slotsParentModule,
           keyScope,
+          ancestors,
         );
 
       case "dynamic_tag":
@@ -599,6 +629,7 @@ export default class Renderer {
           parentModule,
           slotsParentModule,
           keyScope,
+          ancestors,
         );
 
       // A script or a style element can't hold a doctype, so there it renders to a marker
@@ -623,6 +654,7 @@ export default class Renderer {
           defaultTarget,
           parentModule,
           slotsParentModule,
+          ancestors,
         );
     }
   }
@@ -694,7 +726,8 @@ export default class Renderer {
   // The tree is a render the server already performed, so nothing here evaluates: it holds only
   // elements, text, comments, the doctype and trusted HTML, and the clauses those reach in renderDom
   // read neither context nor slots. They are passed empty for that reason rather than as a stand-in
-  // for a real render's own.
+  // for a real render's own. Its nesting isn't checked either, since the server checked it while
+  // rendering it.
   //
   // WARNING: the vnodes this returns must equal the vnodes renderPage returns for the same page,
   // or the render that follows rebuilds nodes instead of adopting the ones this put on screen.
@@ -716,6 +749,8 @@ export default class Renderer {
         Type.map(),
         Type.keywordList(),
         Type.bitstring("page"),
+        null,
+        null,
         null,
         null,
         null,
@@ -3451,6 +3486,65 @@ export default class Renderer {
     }
   }
 
+  // Based on nesting_children_ancestors/3
+  //
+  // Checks the element against the elements it sits in, and returns the ones its children sit in. A
+  // <hologram-fill> marker is printed by the server as the HTML filed under its name, never as an
+  // element with its children, so neither it nor anything in it is checked.
+  //
+  // WARNING: must match nesting_children_ancestors/3 on the server.
+  static #nestingChildrenAncestors(tagName, attrs, parentModule, ancestors) {
+    if (ancestors === null || tagName === "hologram-fill") {
+      return null;
+    }
+
+    $.#validateElementNesting(tagName, attrs, parentModule, ancestors);
+
+    const context = ancestors.length === 0 ? "html" : ancestors[0].context;
+    const namespace = Nesting.elementNamespace(tagName, context);
+
+    const entry = {
+      tag: tagName,
+      namespace,
+      context: Nesting.childrenContext(tagName, attrs, namespace),
+      module: parentModule,
+    };
+
+    return [Nesting.putScopes(entry, ancestors), ...ancestors];
+  }
+
+  // Based on nesting_message/5
+  //
+  // WARNING: must match nesting_message/5 on the server.
+  static #nestingMessage(nodeDescription, module, ancestors, error) {
+    const writer = $.#nestingWriter(module);
+
+    if (error.index === null) {
+      return (
+        `${nodeDescription} rendered by ${writer} can't be used, ` +
+        `since the browser's HTML parser ${error.explanation}`
+      );
+    }
+
+    const ancestor = ancestors[error.index];
+
+    const inside = nodeDescription.startsWith("text")
+      ? "directly inside"
+      : "inside";
+
+    return (
+      `${nodeDescription} rendered by ${writer} can't be ${inside} the <${ancestor.tag}> ` +
+      `rendered by ${$.#nestingWriter(ancestor.module)}, since the browser's HTML parser ${error.explanation}`
+    );
+  }
+
+  // Based on nesting_writer/1
+  static #nestingWriter(module) {
+    return module === null || typeof module === "undefined"
+      ? "a template"
+      : Interpreter.moduleExName(module);
+  }
+
   static #normalizeEventName(eventName) {
     return eventName.replace(/_/g, "");
   }
@@ -3798,13 +3892,18 @@ export default class Renderer {
   //
   // isJsonScript is settled here, since an element can carry two types and attrs holds only the last
   // of two same-named attributes, while the server prints both.
-  static #renderAttributesAndProps(attrsDom, tagName) {
+  static #renderAttributesAndProps(attrsDom, tagName, isNestingChecked) {
     const attrs = {};
     const props = {};
     const scriptTypes = [];
 
+    // Every attribute the element renders with, in order and duplicates included, as [name, value]
+    // pairs for the nesting check, which reads them as the server's render_tree_attributes/2 gives
+    // them. Left empty when the element isn't checked.
+    const nestingAttrs = [];
+
     if (attrsDom.data.length === 0) {
-      return {attrs, isJsonScript: false, props};
+      return {attrs, isJsonScript: false, nestingAttrs, props};
     }
 
     // Expand spreads into unboxed [name, valueDom] pairs, then filter out event attributes
@@ -3851,6 +3950,18 @@ export default class Renderer {
       );
 
       if (valueText !== null) {
+        // A checked attribute whose value is falsy is left out, as the server leaves it out. A value
+        // that isn't valid UTF-8 has no text, but the attribute is there all the same.
+        if (
+          isNestingChecked &&
+          !(isControlledCheckedAttr && valueText === false)
+        ) {
+          nestingAttrs.push([
+            name,
+            typeof valueText === "string" ? valueText : "",
+          ]);
+        }
+
         if (tagName === "script" && name.toLowerCase() === "type") {
           scriptTypes.push(valueText);
         }
@@ -3872,7 +3983,12 @@ export default class Renderer {
       }
     }
 
-    return {attrs, isJsonScript: $.#isJsonScript(scriptTypes), props};
+    return {
+      attrs,
+      isJsonScript: $.#isJsonScript(scriptTypes),
+      nestingAttrs,
+      props,
+    };
   }
 
   // Based on render_tree/3 (component case)
@@ -3886,6 +4002,7 @@ export default class Renderer {
     parentModule,
     slotsParentModule,
     keyScope,
+    ancestors,
   ) {
     const moduleProxy = Interpreter.moduleProxy(dom.data[1]);
     const propsDom = dom.data[2];
@@ -3928,6 +4045,7 @@ export default class Renderer {
         parentModule,
         componentKeyScope,
         unready,
+        ancestors,
       );
     } else {
       // A component rendered without a cid has no struct and no state, so its derived fields are
@@ -3967,6 +4085,7 @@ export default class Renderer {
         parentTagName,
         parentModule,
         componentKeyScope,
+        ancestors,
       );
     }
   }
@@ -4134,6 +4253,7 @@ export default class Renderer {
     parentModule,
     slotsParentModule,
     keyScope,
+    ancestors,
   ) {
     const value = dom.data[1].data[0];
     const attrsDom = dom.data[2];
@@ -4158,6 +4278,7 @@ export default class Renderer {
         parentModule,
         slotsParentModule,
         keyScope,
+        ancestors,
       );
     }
 
@@ -4187,6 +4308,7 @@ export default class Renderer {
       parentModule,
       slotsParentModule,
       keyScope,
+      ancestors,
     );
   }
 
@@ -4230,6 +4352,7 @@ export default class Renderer {
     parentModule,
     slotsParentModule,
     keyScope,
+    ancestors,
   ) {
     const currentTagName = Bitstring.toText(dom.data[1]);
 
@@ -4241,6 +4364,7 @@ export default class Renderer {
         parentTagName,
         slotsParentModule,
         keyScope,
+        ancestors,
       );
     }
 
@@ -4258,13 +4382,25 @@ export default class Renderer {
     const {
       attrs: attrsVdom,
       isJsonScript,
+      nestingAttrs,
       props: propsVdom,
-    } = Renderer.#renderAttributesAndProps(attrsDom, currentTagName);
+    } = Renderer.#renderAttributesAndProps(
+      attrsDom,
+      currentTagName,
+      ancestors !== null,
+    );
 
     // Read right after the other attributes, before the children render, so that a $key which can't
     // be a key raises where render_tree_attributes/2 raises on the server - also on an element that
     // takes a resource key instead.
     const slotKey = $.#renderSlotKey(attrsDom, keyScope);
+
+    const childrenAncestors = $.#nestingChildrenAncestors(
+      currentTagName,
+      nestingAttrs,
+      parentModule,
+      ancestors,
+    );
 
     // Before the children, so an element is claimed ahead of the elements inside it, as the server
     // claims it.
@@ -4306,6 +4442,7 @@ export default class Renderer {
       parentModule,
       slotsParentModule,
       null,
+      childrenAncestors,
     );
 
     // Checked on the rendered children rather than where the value is interpolated, since the value
@@ -4576,6 +4713,7 @@ export default class Renderer {
     parentModule,
     slotsParentModule,
     keyScope,
+    ancestors,
     loop = {},
   ) {
     const itemKeyScope = {
@@ -4593,6 +4731,7 @@ export default class Renderer {
       parentModule,
       slotsParentModule,
       itemKeyScope,
+      ancestors,
     );
   }
 
@@ -4614,6 +4753,7 @@ export default class Renderer {
     parentModule,
     slotsParentModule,
     keyScope,
+    ancestors,
   ) {
     // The loop items of one list are one evaluation of a for block - see #renderLoopItem.
     const loop = {};
@@ -4633,6 +4773,7 @@ export default class Renderer {
                 parentModule,
                 slotsParentModule,
                 keyScope,
+                ancestors,
                 loop,
               )
             : Renderer.renderDom(
@@ -4644,6 +4785,7 @@ export default class Renderer {
                 parentModule,
                 slotsParentModule,
                 keyScope,
+                ancestors,
               ),
         )
         .flat(),
@@ -4721,13 +4863,19 @@ export default class Renderer {
     defaultTarget,
     parentModule,
     slotsParentModule,
+    ancestors,
   ) {
+    $.#validateCommentNesting(parentModule, ancestors);
+
     const childrenDom = dom.data[1];
 
     // Rendered without a key scope, as render_tree/3's public comment clause renders them: the
     // comment is one node, and its children are the text inside it. They are not the content of the
-    // element it sits in either, so they get no parent tag name. Inside a script or a style element
-    // #renderElement refuses the comment.
+    // element it sits in either, so they get no parent tag name, and the browser reads them as text,
+    // so their nesting isn't checked. Inside a script or a style element #renderElement refuses the
+    // comment.
+    //
+    // WARNING: must match render_tree/3's public comment clause on the server, which clears the same.
     const childrenVdom = Renderer.renderDom(
       childrenDom,
       context,
@@ -4736,6 +4884,7 @@ export default class Renderer {
       null,
       parentModule,
       slotsParentModule,
+      null,
       null,
     );
 
@@ -4835,6 +4984,7 @@ export default class Renderer {
     parentTagName,
     slotsParentModule,
     keyScope,
+    ancestors,
   ) {
     const slotDom = Interpreter.accessKeywordListElement(
       slots,
@@ -4850,6 +5000,7 @@ export default class Renderer {
       slotsParentModule,
       slotsParentModule,
       keyScope,
+      ancestors,
     );
   }
 
@@ -4866,6 +5017,7 @@ export default class Renderer {
     parentModule,
     keyScope,
     unready,
+    ancestors,
   ) {
     const cid = Erlang_Maps["get/2"](Type.atom("cid"), props);
 
@@ -4932,6 +5084,7 @@ export default class Renderer {
       parentTagName,
       parentModule,
       keyScope,
+      ancestors,
     );
   }
 
@@ -4952,6 +5105,7 @@ export default class Renderer {
     parentTagName,
     parentModule,
     keyScope,
+    ancestors,
   ) {
     const dom = Renderer.#evaluateTemplate(moduleProxy, vars);
     const slots = Type.keywordList([[Type.atom("default"), childrenDom]]);
@@ -4965,6 +5119,7 @@ export default class Renderer {
       moduleProxy.__exModule__,
       parentModule,
       keyScope,
+      ancestors,
     );
   }
 
@@ -5287,6 +5442,23 @@ export default class Renderer {
     );
   }
 
+  // Based on validate_element_nesting/3
+  //
+  // Refuses an element the browser's HTML parser would put somewhere other than where the render puts
+  // it, given the elements it sits in. These can be written in other templates than the element, so
+  // the build, which sees one template at a time, can't catch it.
+  //
+  // WARNING: must match validate_element_nesting/3 on the server.
+  static #validateElementNesting(tagName, attrs, parentModule, ancestors) {
+    const error = Nesting.checkElement(tagName, attrs, ancestors);
+
+    if (error !== null) {
+      Interpreter.raiseMisuseError(
+        $.#nestingMessage(`<${tagName}>`, parentModule, ancestors, error),
+      );
+    }
+  }
+
   // Based on validate_props/3
   // Runs last in the props pipeline, so the map it sees is exactly what the component's template
   // will see. The compiler judges what a template spells out and what a declaration defaults to, so
@@ -5427,6 +5599,190 @@ export default class Renderer {
       "Hologram.StateError",
       `${handler} of ${module} stored derived field ${Interpreter.inspect(field)} in state ${Interpreter.inspect(key)} before it was computed - it reads state, so it's computed after init`,
     );
+  }
+
+  // Based on validate_comment_nesting/1
+  //
+  // Refuses an HTML comment the browser's HTML parser would read as text.
+  //
+  // WARNING: must match validate_comment_nesting/1 on the server.
+  static #validateCommentNesting(parentModule, ancestors) {
+    if (ancestors === null) {
+      return;
+    }
+
+    const error = Nesting.checkComment(ancestors);
+
+    if (error !== null) {
+      Interpreter.raiseMisuseError(
+        $.#nestingMessage("an HTML comment", parentModule, ancestors, error),
+      );
+    }
+  }
+
+  // Based on validate_text_nesting/2
+  //
+  // Refuses text the browser's HTML parser would put somewhere other than where the render puts it.
+  //
+  // WARNING: must match validate_text_nesting/2 on the server.
+  static #validateTextNesting(text, parentModule, ancestors) {
+    if (ancestors === null) {
+      return;
+    }
+
+    const error = Nesting.checkText(text, ancestors);
+
+    if (error !== null) {
+      Interpreter.raiseMisuseError(
+        $.#nestingMessage("text", parentModule, ancestors, error),
+      );
+    }
+  }
+
+  // Based on validate_trusted_html_nesting/2
+  //
+  // Refuses trusted HTML whose nodes the browser's HTML parser would put somewhere other than where
+  // they are when it parses the page, because of the elements the trusted HTML sits in. Every node
+  // of the tree that reaches the page is checked against the elements above it, its parents in the
+  // tree in front of the outer ones, and only an error about an outer element counts: what's wrong
+  // inside the string itself the parser has already settled, the same way on the server and in the
+  // client, and the hydration check stays the backstop for anything else. Trusted HTML inside an
+  // element that refuses it altogether is left to #renderElement, and with no known parent nothing
+  // can be moved, since the nodes the check refuses with no ancestors are dropped from trusted
+  // HTML. The parse is shared with the one that puts the HTML in the page (see
+  // Vdom.trustedHtmlParseCache).
+  //
+  // WARNING: must match validate_trusted_html_nesting/2 on the server.
+  // Deps: [:maps.get/2]
+  static #validateTrustedHtmlNesting(
+    trustedHtml,
+    parentTagName,
+    parentModule,
+    ancestors,
+  ) {
+    if (
+      ancestors === null ||
+      ancestors.length === 0 ||
+      parentTagName === JSON_SCRIPT ||
+      TRUSTED_HTML_REFUSED_PARENTS.has(parentTagName)
+    ) {
+      return;
+    }
+
+    const html = Bitstring.toText(
+      Erlang_Maps["get/2"](Type.atom("html"), trustedHtml),
+    );
+
+    // A form or select as the context makes the parser drop a form start tag, or a select or input
+    // one, in the HTML, which the server's parse keeps and refuses, so the check parses it with a
+    // div in their place: the contexts differ in nothing else.
+    const parent = ancestors[0];
+
+    const context =
+      parent.namespace === "html" &&
+      (parent.tag === "form" || parent.tag === "select")
+        ? {...parent, tag: "div"}
+        : parent;
+
+    $.#validateTrustedHtmlNodes(
+      Vdom.parsedTrustedHtmlForAncestor(html, context),
+      ancestors,
+      0,
+      parentModule,
+    );
+  }
+
+  // Based on validate_trusted_html_nodes/4
+  //
+  // The ancestors are the trusted HTML's own elements the nodes sit in, as many as innerCount, in
+  // front of the outer ones.
+  static #validateTrustedHtmlNodes(nodes, ancestors, innerCount, module) {
+    for (const node of nodes) {
+      $.#validateTrustedHtmlNode(node, ancestors, innerCount, module);
+    }
+  }
+
+  // Based on validate_trusted_html_node/4
+  static #validateTrustedHtmlNode(node, ancestors, innerCount, module) {
+    if (
+      node.nodeType === Node.TEXT_NODE ||
+      node.nodeType === Node.CDATA_SECTION_NODE
+    ) {
+      $.#raiseTrustedHtmlNestingError(
+        Nesting.checkText(node.data, ancestors),
+        "text",
+        innerCount,
+        ancestors,
+        module,
+      );
+
+      return;
+    }
+
+    if (node.nodeType !== Node.ELEMENT_NODE) {
+      return;
+    }
+
+    const tagName = node.localName;
+
+    const attrs = Array.from(node.attributes).map((attribute) => [
+      attribute.name,
+      attribute.value,
+    ]);
+
+    $.#raiseTrustedHtmlNestingError(
+      Nesting.checkElement(tagName, attrs, ancestors),
+      `<${tagName}>`,
+      innerCount,
+      ancestors,
+      module,
+    );
+
+    // The outer ancestors are never empty, see #validateTrustedHtmlNesting.
+    const namespace = Nesting.elementNamespace(tagName, ancestors[0].context);
+
+    const entry = {
+      tag: tagName,
+      namespace,
+      context: Nesting.childrenContext(tagName, attrs, namespace),
+      module,
+    };
+
+    const children =
+      tagName === "template" && namespace === "html"
+        ? node.content.childNodes
+        : node.childNodes;
+
+    $.#validateTrustedHtmlNodes(
+      children,
+      [Nesting.putScopes(entry, ancestors), ...ancestors],
+      innerCount + 1,
+      module,
+    );
+  }
+
+  // Based on raise_trusted_html_nesting_error/5
+  //
+  // An error about an element of the trusted HTML itself doesn't count, see
+  // #validateTrustedHtmlNesting. A null index, which names no element, is only given for a
+  // <plaintext>, which trusted HTML drops.
+  static #raiseTrustedHtmlNestingError(
+    error,
+    description,
+    innerCount,
+    ancestors,
+    module,
+  ) {
+    if (error !== null && error.index !== null && error.index >= innerCount) {
+      Interpreter.raiseMisuseError(
+        $.#nestingMessage(
+          `${description} in trusted HTML`,
+          module,
+          ancestors,
+          error,
+        ),
+      );
+    }
   }
 
   // Based on validate_text_only/2

@@ -1342,6 +1342,7 @@ describe("Vdom", () => {
       };
 
       TrustedTypes.cachedPolicy = undefined;
+      Vdom.trustedHtmlParseCache.clear();
 
       try {
         parse("<b>a</b>");
@@ -1432,6 +1433,140 @@ describe("Vdom", () => {
       const [mi] = parse("<mi>x</mi>", parent);
 
       assert.equal(mi.namespaceURI, "http://www.w3.org/1998/Math/MathML");
+    });
+  });
+
+  describe("parsedTrustedHtmlForAncestor()", () => {
+    const ancestor = (tag, namespace, context) => ({
+      tag,
+      namespace,
+      context,
+      module: null,
+    });
+
+    beforeEach(() => {
+      Vdom.trustedHtmlParseCache.clear();
+    });
+
+    it("parses in the context of the ancestor's element", () => {
+      const nodes = Vdom.parsedTrustedHtmlForAncestor(
+        "<tr><td>a</td></tr>",
+        ancestor("table", "html", "html"),
+      );
+
+      assert.deepStrictEqual(
+        nodes.map((node) => node.outerHTML),
+        ["<tbody><tr><td>a</td></tr></tbody>"],
+      );
+    });
+
+    it("parses in the context of an SVG ancestor", () => {
+      const nodes = Vdom.parsedTrustedHtmlForAncestor(
+        "<g></g><p>a</p>",
+        ancestor("svg", "svg", "svg"),
+      );
+
+      assert.deepStrictEqual(
+        nodes.map((node) => [node.localName, node.namespaceURI]),
+        [
+          ["g", "http://www.w3.org/2000/svg"],
+          ["p", "http://www.w3.org/1999/xhtml"],
+        ],
+      );
+    });
+
+    it("parses HTML content in an annotation-xml ancestor whose content is HTML", () => {
+      const [node] = Vdom.parsedTrustedHtmlForAncestor(
+        "<p>a</p>",
+        ancestor("annotation-xml", "math", "html"),
+      );
+
+      assert.equal(node.namespaceURI, "http://www.w3.org/1999/xhtml");
+    });
+
+    it("removes what the server removes", () => {
+      const nodes = Vdom.parsedTrustedHtmlForAncestor(
+        "a<script>1</script>b",
+        ancestor("div", "html", "html"),
+      );
+
+      assert.equal(nodes.length, 1);
+      assert.equal(nodes[0].data, "ab");
+    });
+  });
+
+  describe("trustedHtmlParseCache", () => {
+    const parent = (tagName) => document.createElement(tagName);
+
+    beforeEach(() => {
+      Vdom.trustedHtmlParseCache.clear();
+    });
+
+    it("parses the same HTML on a parent of the same kind once", () => {
+      const html = "<b>a</b>";
+
+      Vdom.parsedTrustedHtmlForAncestor(html, {
+        tag: "div",
+        namespace: "html",
+        context: "html",
+        module: null,
+      });
+
+      Vdom.parseTrustedHtml(html, parent("div"));
+
+      assert.equal(Vdom.trustedHtmlParseCache.size, 1);
+    });
+
+    it("parses the same HTML on parents of different kinds separately", () => {
+      Vdom.parseTrustedHtml("<b>a</b>", parent("div"));
+      Vdom.parseTrustedHtml("<b>a</b>", parent("p"));
+
+      assert.equal(Vdom.trustedHtmlParseCache.size, 2);
+    });
+
+    it("gives copies of the parsed nodes", () => {
+      const first = Vdom.parseTrustedHtml("<b>a</b>", parent("div"));
+      first[0].textContent = "changed";
+
+      const second = Vdom.parseTrustedHtml("<b>a</b>", parent("div"));
+
+      assert.notStrictEqual(first[0], second[0]);
+      assert.equal(second[0].outerHTML, "<b>a</b>");
+    });
+
+    it("gives copies of template contents", () => {
+      const [first] = Vdom.parseTrustedHtml(
+        "<template>a</template>",
+        parent("div"),
+      );
+
+      first.content.textContent = "changed";
+
+      const [second] = Vdom.parseTrustedHtml(
+        "<template>a</template>",
+        parent("div"),
+      );
+
+      assert.equal(second.content.textContent, "a");
+    });
+
+    it("keeps the latest 32 parses, dropping the least recently used", () => {
+      for (let index = 0; index < 32; index++) {
+        Vdom.parseTrustedHtml(`${index}`, parent("div"));
+      }
+
+      // Uses the first parse, so the second is now the least recently used.
+      Vdom.parseTrustedHtml("0", parent("div"));
+      Vdom.parseTrustedHtml("32", parent("div"));
+
+      const htmls = Array.from(Vdom.trustedHtmlParseCache.keys()).map(
+        (key) => key.split("\n")[1],
+      );
+
+      assert.equal(htmls.length, 32);
+      assert.include(htmls, "0");
+      assert.notInclude(htmls, "1");
+      assert.include(htmls, "32");
     });
   });
 });

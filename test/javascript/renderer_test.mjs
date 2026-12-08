@@ -31,6 +31,13 @@ import {defineModule124Fixture} from "./support/fixtures/renderer/module_124.mjs
 import {defineModule125Fixture} from "./support/fixtures/renderer/module_125.mjs";
 import {defineModule176Fixture} from "./support/fixtures/renderer/module_176.mjs";
 import {defineModule12Fixture} from "./support/fixtures/renderer/module_12.mjs";
+import {defineModule133Fixture} from "./support/fixtures/renderer/module_133.mjs";
+import {defineModule134Fixture} from "./support/fixtures/renderer/module_134.mjs";
+import {defineModule135Fixture} from "./support/fixtures/renderer/module_135.mjs";
+import {defineModule136Fixture} from "./support/fixtures/renderer/module_136.mjs";
+import {defineModule139Fixture} from "./support/fixtures/renderer/module_139.mjs";
+import {defineModule140Fixture} from "./support/fixtures/renderer/module_140.mjs";
+import {defineModule141Fixture} from "./support/fixtures/renderer/module_141.mjs";
 import {defineModule14Fixture} from "./support/fixtures/renderer/module_14.mjs";
 import {defineModule15Fixture} from "./support/fixtures/renderer/module_15.mjs";
 import {defineModule16Fixture} from "./support/fixtures/renderer/module_16.mjs";
@@ -144,6 +151,13 @@ defineModule124Fixture();
 defineModule125Fixture();
 defineModule176Fixture();
 defineModule12Fixture();
+defineModule133Fixture();
+defineModule134Fixture();
+defineModule135Fixture();
+defineModule136Fixture();
+defineModule139Fixture();
+defineModule140Fixture();
+defineModule141Fixture();
 defineModule14Fixture();
 defineModule15Fixture();
 defineModule16Fixture();
@@ -14718,6 +14732,526 @@ describe("Renderer", () => {
   });
 
   // IMPORTANT!
+  // Keep client-side Renderer "HTML nesting" and server-side Renderer "HTML nesting" unit tests
+  // consistent.
+  describe("HTML nesting", () => {
+    const alias = (name) =>
+      Type.alias(`Hologram.Test.Fixtures.Template.Renderer.${name}`);
+
+    const componentNode = (name, propsDom = []) =>
+      Type.tuple([
+        Type.atom("component"),
+        alias(name),
+        Type.list(propsDom),
+        Type.list(),
+      ]);
+
+    const elementWith = (tagName, attrsDom, childrenDom) =>
+      Type.tuple([
+        Type.atom("element"),
+        Type.bitstring(tagName),
+        Type.list(attrsDom),
+        Type.list(childrenDom),
+      ]);
+
+    const expressionNode = (value) =>
+      Type.tuple([Type.atom("expression"), Type.tuple([value])]);
+
+    const textAttribute = (name, value) =>
+      Type.tuple([
+        Type.bitstring(name),
+        Type.keywordList([[Type.atom("text"), Type.bitstring(value)]]),
+      ]);
+
+    const trustedHtml = (html) =>
+      Type.struct("Hologram.Template.TrustedHTML", [
+        [Type.atom("html"), Type.bitstring(html)],
+      ]);
+
+    const render = (node) =>
+      Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+
+    it("an element a component renders into an element another template wrote", () => {
+      // <Module141 />, where Module141 is <p><Module134 /></p> and Module134 is <div>card</div>
+      assertBoxedError(
+        () => render(componentNode("Module141")),
+        "Hologram.MisuseError",
+        "<div> rendered by Hologram.Test.Fixtures.Template.Renderer.Module134 can't be inside the <p> rendered by Hologram.Test.Fixtures.Template.Renderer.Module141, since the browser's HTML parser closes the <p> before it",
+      );
+    });
+
+    it("an HTML comment inside an element the browser reads as text", () => {
+      // <textarea><!-- a --></textarea>
+      const node = elementWith(
+        "textarea",
+        [],
+        [
+          Type.tuple([
+            Type.atom("public_comment"),
+            Type.list([Type.tuple([Type.atom("text"), Type.bitstring(" a ")])]),
+          ]),
+        ],
+      );
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "an HTML comment rendered by a template can't be inside the <textarea> rendered by a template, since the browser's HTML parser reads it as text",
+      );
+    });
+
+    it("an HTML comment inside an element the browser keeps comments in", () => {
+      // <div><!-- a --></div>
+      const node = elementWith(
+        "div",
+        [],
+        [
+          Type.tuple([
+            Type.atom("public_comment"),
+            Type.list([Type.tuple([Type.atom("text"), Type.bitstring(" a ")])]),
+          ]),
+        ],
+      );
+
+      assert.doesNotThrow(() => render(node));
+    });
+
+    it("text a component renders into an element another template wrote", () => {
+      // <Module140 />, where Module140 is <table><Module135 /></table> and Module135 is abc
+      assertBoxedError(
+        () => render(componentNode("Module140")),
+        "Hologram.MisuseError",
+        "text rendered by Hologram.Test.Fixtures.Template.Renderer.Module135 can't be directly inside the <table> rendered by Hologram.Test.Fixtures.Template.Renderer.Module140, since the browser's HTML parser moves the text out of the <table>",
+      );
+    });
+
+    it("slot content placed into an element the component wrote", () => {
+      // <Module139 />, where Module139 is <Module136><div>card</div></Module136> and Module136 is
+      // <p><slot /></p>
+      assertBoxedError(
+        () => render(componentNode("Module139")),
+        "Hologram.MisuseError",
+        "<div> rendered by Hologram.Test.Fixtures.Template.Renderer.Module139 can't be inside the <p> rendered by Hologram.Test.Fixtures.Template.Renderer.Module136, since the browser's HTML parser closes the <p> before it",
+      );
+    });
+
+    it("an element a stateful component renders into an element another template wrote", () => {
+      // <p><Module134 cid="component_134" /></p>
+      const componentCid = Type.bitstring("component_134");
+
+      ComponentRegistry.putEntry(
+        componentCid,
+        componentRegistryEntryFixture({module: alias("Module134")}),
+      );
+
+      const node = element("p", [
+        componentNode("Module134", [textAttribute("cid", "component_134")]),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<div> rendered by Hologram.Test.Fixtures.Template.Renderer.Module134 can't be inside the <p> rendered by a template, since the browser's HTML parser closes the <p> before it",
+      );
+    });
+
+    it("an interpolated value giving text directly inside a table", () => {
+      // <table>{"abc"}</table>
+      const node = element("table", [expressionNode(Type.bitstring("abc"))]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "text rendered by a template can't be directly inside the <table> rendered by a template, since the browser's HTML parser moves the text out of the <table>",
+      );
+    });
+
+    it("an element no ancestor is known for that the browser never closes", () => {
+      // <plaintext></plaintext>
+      assertBoxedError(
+        () => render(element("plaintext")),
+        "Hologram.MisuseError",
+        "<plaintext> rendered by a template can't be used, since the browser's HTML parser never closes it, so the rest of the page turns into text",
+      );
+    });
+
+    it("a valid composition renders", () => {
+      // <div><Module134 /></div>
+      const result = render(element("div", [componentNode("Module134")]));
+
+      assert.deepStrictEqual(
+        result,
+        vnode("div", {attrs: {}, on: {}}, [
+          vnode("div", {attrs: {}, on: {}}, ["card"]),
+        ]),
+      );
+    });
+
+    it("whitespace an interpolated value gives directly inside a table renders", () => {
+      // <table>{" "}</table>
+      const result = render(
+        element("table", [expressionNode(Type.bitstring(" "))]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        vnode("table", {attrs: {}, on: {}}, [" "]),
+      );
+    });
+
+    it("the content of a public comment isn't checked", () => {
+      // <table><!-- abc --></table>
+      const node = element("table", [
+        Type.tuple([
+          Type.atom("public_comment"),
+          Type.list([Type.tuple([Type.atom("text"), Type.bitstring(" abc ")])]),
+        ]),
+      ]);
+
+      assert.deepStrictEqual(
+        render(node),
+        vnode("table", {attrs: {}, on: {}}, [vnode("!", " abc ")]),
+      );
+    });
+
+    it("an attribute whose value isn't valid UTF-8 counts", () => {
+      // <svg><font color={<<255>>}></font></svg>
+      const node = element("svg", [
+        elementWith(
+          "font",
+          [
+            Type.tuple([
+              Type.bitstring("color"),
+              Type.list([expressionNode(Bitstring.fromBytes([255]))]),
+            ]),
+          ],
+          [],
+        ),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<font> rendered by a template can't be inside the <svg> rendered by a template, since the browser's HTML parser ends the <svg> before it",
+      );
+    });
+
+    it("the children of a hologram-fill marker aren't checked", () => {
+      // <p><hologram-fill name="boot_data"><div></div></hologram-fill></p>
+      const node = element("p", [
+        elementWith(
+          "hologram-fill",
+          [textAttribute("name", "boot_data")],
+          [element("div")],
+        ),
+      ]);
+
+      const result = render(node);
+
+      assert.equal(result.children[0].sel, "hologram-fill");
+      assert.equal(result.children[0].children[0].sel, "div");
+    });
+
+    it("an element in trusted HTML placed into an element a template wrote", () => {
+      // <p>{trust_html("<div>a</div>")}</p>
+      const node = element("p", [expressionNode(trustedHtml("<div>a</div>"))]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<div> in trusted HTML rendered by a template can't be inside the <p> rendered by a template, since the browser's HTML parser closes the <p> before it",
+      );
+    });
+
+    it("trusted HTML in a JSON script isn't parsed before the script refuses it", () => {
+      // <div><script type="application/json">{trust_html("<b>a</b>")}</script></div>
+      const node = element("div", [
+        elementWith(
+          "script",
+          [textAttribute("type", "application/json")],
+          [expressionNode(trustedHtml("<b>a</b>"))],
+        ),
+      ]);
+
+      Vdom.trustedHtmlParseCache.clear();
+
+      assertBoxedError(
+        () => render(node),
+        "ArgumentError",
+        "trusted HTML can't be interpolated inside a <script> element, whose content the browser reads as text",
+      );
+
+      assert.equal(Vdom.trustedHtmlParseCache.size, 0);
+    });
+
+    it("trusted HTML a component renders into an element another template wrote", () => {
+      // <p><Module133 body={trust_html("<div>a</div>")} /></p>, where Module133 is {@body}
+      const node = element("p", [
+        componentNode("Module133", [
+          Type.tuple([
+            Type.bitstring("body"),
+            Type.list([expressionNode(trustedHtml("<div>a</div>"))]),
+          ]),
+        ]),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<div> in trusted HTML rendered by Hologram.Test.Fixtures.Template.Renderer.Module133 can't be inside the <p> rendered by a template, since the browser's HTML parser closes the <p> before it",
+      );
+    });
+
+    it("a stray paragraph end tag in trusted HTML placed into a paragraph", () => {
+      // <p>{trust_html("a</p>b")}</p>
+      const node = element("p", [expressionNode(trustedHtml("a</p>b"))]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<p> in trusted HTML rendered by a template can't be inside the <p> rendered by a template, since the browser's HTML parser closes the <p> before it",
+      );
+    });
+
+    it("an element deeper in trusted HTML that closes an element a template wrote", () => {
+      // <p>{trust_html("<b><div>a</div></b>")}</p>
+      const node = element("p", [
+        expressionNode(trustedHtml("<b><div>a</div></b>")),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<div> in trusted HTML rendered by a template can't be inside the <p> rendered by a template, since the browser's HTML parser closes the <p> before it",
+      );
+    });
+
+    it("a form in trusted HTML placed directly into a form", () => {
+      // <form>{trust_html("<form><span>a</span></form>")}</form>
+      const node = element("form", [
+        expressionNode(trustedHtml("<form><span>a</span></form>")),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<form> in trusted HTML rendered by a template can't be inside the <form> rendered by a template, since the browser's HTML parser drops the inner <form> start tag",
+      );
+    });
+
+    it("a form in trusted HTML placed into a table inside a form", () => {
+      // <form><table>{trust_html("<form></form>")}</table></form>
+      const node = element("form", [
+        element("table", [expressionNode(trustedHtml("<form></form>"))]),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<form> in trusted HTML rendered by a template can't be inside the <form> rendered by a template, since the browser's HTML parser drops the inner <form> start tag",
+      );
+    });
+
+    it("a select in trusted HTML placed directly into a select", () => {
+      // <select>{trust_html("<select><option>a</option></select>")}</select>
+      const node = element("select", [
+        expressionNode(trustedHtml("<select><option>a</option></select>")),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<select> in trusted HTML rendered by a template can't be inside the <select> rendered by a template, since the browser's HTML parser ends the <select> at it and drops the inner one",
+      );
+    });
+
+    it("an input in trusted HTML placed directly into a select", () => {
+      // <select>{trust_html("<input>")}</select>
+      const node = element("select", [expressionNode(trustedHtml("<input>"))]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<input> in trusted HTML rendered by a template can't be inside the <select> rendered by a template, since the browser's HTML parser closes the <select> before it",
+      );
+    });
+
+    it("options in trusted HTML placed into a select render", () => {
+      // <select>{trust_html("<option>a</option><option>b</option>")}</select>
+      const result = render(
+        element("select", [
+          expressionNode(trustedHtml("<option>a</option><option>b</option>")),
+        ]),
+      );
+
+      assert.equal(result.children.length, 1);
+    });
+
+    it("a form in trusted HTML placed into a div renders", () => {
+      // <div>{trust_html("<form><span>a</span></form>")}</div>
+      const result = render(
+        element("div", [
+          expressionNode(trustedHtml("<form><span>a</span></form>")),
+        ]),
+      );
+
+      assert.equal(result.children.length, 1);
+    });
+
+    it("table rows in trusted HTML placed directly into a table render", () => {
+      // <table>{trust_html("<tr><td>a</td></tr>")}</table>
+      const html = "<tr><td>a</td></tr>";
+      const result = render(
+        element("table", [expressionNode(trustedHtml(html))]),
+      );
+
+      assert.deepStrictEqual(result.children, [
+        Vdom.trustedHtmlVnode(html, null),
+      ]);
+    });
+
+    it("a hidden input starting trusted HTML rows placed into a tbody renders", () => {
+      // <tbody>{trust_html(~s(<input type="hidden"><tr><td>a</td></tr>))}</tbody>
+      const html = '<input type="hidden"><tr><td>a</td></tr>';
+      const result = render(
+        element("tbody", [expressionNode(trustedHtml(html))]),
+      );
+
+      assert.deepStrictEqual(result.children, [
+        Vdom.trustedHtmlVnode(html, null),
+      ]);
+    });
+
+    it("trusted HTML rows starting with a stray tbody end tag placed into a tbody render", () => {
+      // <tbody>{trust_html("</tbody><tr><td>a</td></tr>")}</tbody>
+      const html = "</tbody><tr><td>a</td></tr>";
+      const result = render(
+        element("tbody", [expressionNode(trustedHtml(html))]),
+      );
+
+      assert.deepStrictEqual(result.children, [
+        Vdom.trustedHtmlVnode(html, null),
+      ]);
+    });
+
+    it("trusted HTML starting with a stray svg end tag placed into an SVG element renders", () => {
+      // <svg>{trust_html("</svg><foreignObject><p>a</p></foreignObject>")}</svg>
+      const html = "</svg><foreignObject><p>a</p></foreignObject>";
+      const result = render(
+        element("svg", [expressionNode(trustedHtml(html))]),
+      );
+
+      assert.deepStrictEqual(result.children[0].data.hologramHtml, {
+        html,
+        module: null,
+      });
+    });
+
+    it("a problem inside trusted HTML itself isn't raised", () => {
+      // <div>{trust_html("<table><form></form></table>")}</div>
+      const html = "<table><form></form></table>";
+      const result = render(
+        element("div", [expressionNode(trustedHtml(html))]),
+      );
+
+      assert.deepStrictEqual(result.children, [
+        Vdom.trustedHtmlVnode(html, null),
+      ]);
+    });
+
+    it("text in trusted HTML placed directly into a table", () => {
+      // <table>{trust_html("abc")}</table>
+      const node = element("table", [expressionNode(trustedHtml("abc"))]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "text in trusted HTML rendered by a template can't be directly inside the <table> rendered by a template, since the browser's HTML parser moves the text out of the <table>",
+      );
+    });
+
+    it("an HTML element in trusted HTML placed into an SVG element", () => {
+      // <svg>{trust_html("<p>a</p>")}</svg>
+      const node = element("svg", [expressionNode(trustedHtml("<p>a</p>"))]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<p> in trusted HTML rendered by a template can't be inside the <svg> rendered by a template, since the browser's HTML parser ends the <svg> before it",
+      );
+    });
+
+    it("an HTML element in trusted HTML that breaks out of the SVG it starts with", () => {
+      // <svg>{trust_html("<g></g><p>a</p>")}</svg>
+      const node = element("svg", [
+        expressionNode(trustedHtml("<g></g><p>a</p>")),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<p> in trusted HTML rendered by a template can't be inside the <svg> rendered by a template, since the browser's HTML parser ends the <svg> before it",
+      );
+    });
+
+    it("inline content in trusted HTML placed into a paragraph renders", () => {
+      // <p>{trust_html("<b>a</b> b")}</p>
+      const result = render(
+        element("p", [expressionNode(trustedHtml("<b>a</b> b"))]),
+      );
+
+      assert.deepStrictEqual(result.children, [
+        Vdom.trustedHtmlVnode("<b>a</b> b", null),
+      ]);
+    });
+
+    it("an element deeper in trusted HTML that a cell keeps renders", () => {
+      // <table>{trust_html("<tbody><tr><td><div>a</div></td></tr></tbody>")}</table>
+      const html = "<tbody><tr><td><div>a</div></td></tr></tbody>";
+      const result = render(
+        element("table", [expressionNode(trustedHtml(html))]),
+      );
+
+      assert.deepStrictEqual(result.children, [
+        Vdom.trustedHtmlVnode(html, null),
+      ]);
+    });
+
+    it("the nodes trusted HTML drops aren't checked", () => {
+      // <table>{trust_html("<script>a</script><!-- b -->")}</table>
+      const html = "<script>a</script><!-- b -->";
+      const result = render(
+        element("table", [expressionNode(trustedHtml(html))]),
+      );
+
+      assert.deepStrictEqual(result.children, [
+        Vdom.trustedHtmlVnode(html, null),
+      ]);
+    });
+
+    it("trusted HTML with no known parent isn't checked", () => {
+      // {trust_html("<tr><td>a</td></tr>")}
+      const result = render(expressionNode(trustedHtml("<tr><td>a</td></tr>")));
+
+      assert.deepStrictEqual(
+        result,
+        Vdom.trustedHtmlVnode("<tr><td>a</td></tr>", null),
+      );
+    });
+
+    it("a hologram-fill marker isn't checked", () => {
+      // <table><hologram-fill name="boot_data" /></table>
+      const node = element("table", [
+        elementWith("hologram-fill", [textAttribute("name", "boot_data")], []),
+      ]);
+
+      const result = render(node);
+
+      assert.equal(result.children[0].sel, "hologram-fill");
+    });
+  });
+
+  // IMPORTANT!
   // Keep client-side Renderer "elements that can only hold text" and server-side Renderer "elements that
   // can only hold text" unit tests consistent.
   describe("elements that can only hold text", () => {
@@ -14983,7 +15517,6 @@ describe("Renderer", () => {
         "noembed",
         "noframes",
         "noscript",
-        "plaintext",
         "script",
         "style",
         "textarea",
@@ -14996,6 +15529,21 @@ describe("Renderer", () => {
           `trusted HTML can't be interpolated inside a <${tagName}> element, whose content the browser reads as text`,
         );
       }
+    });
+
+    // A <plaintext> is refused as soon as it's rendered, except below a <noscript>, whose content
+    // isn't checked.
+    it("can't be interpolated inside a plaintext element", () => {
+      // <noscript><plaintext>{trust_html("<b>b</b>")}</plaintext></noscript>
+      const node = element("noscript", [
+        element("plaintext", [expression(trustedHtml("<b>b</b>"))]),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "ArgumentError",
+        "trusted HTML can't be interpolated inside a <plaintext> element, whose content the browser reads as text",
+      );
     });
 
     it("can't be interpolated inside an element nested in an element whose content is text", () => {
@@ -15116,9 +15664,9 @@ describe("Renderer", () => {
     });
 
     it("can't reach an element whose content is text through a component", () => {
-      // <textarea><Module94 body={trust_html("<b>b</b>")} /></textarea>
+      // <textarea><Module133 body={trust_html("<b>b</b>")} /></textarea>
       const node = element("textarea", [
-        component("Module94", [
+        component("Module133", [
           prop("body", [expression(trustedHtml("<b>b</b>"))]),
         ]),
       ]);
@@ -17124,6 +17672,18 @@ describe("Renderer", () => {
     // A page tree is the document's children, so a single node is wrapped in the list one
     // always is.
     const tree = (...nodes) => Type.list(nodes);
+
+    it("doesn't check nesting the server already checked", () => {
+      // <p><div></div></p>
+      const result = Renderer.renderTree(
+        tree(treeElement("p", [], [treeElement("div")])),
+      );
+
+      const p = result.children[0].children[0];
+
+      assert.equal(p.sel, "p");
+      assert.equal(p.children[0].sel, "div");
+    });
 
     it("keys the server composed for loop items read back unchanged", () => {
       const result = Renderer.renderTree(

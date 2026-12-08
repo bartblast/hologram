@@ -37,7 +37,7 @@ defmodule HologramFeatureTests.Patching.Page5 do
         <CommonLayoutStyles />
       </head>
       <body>
-        <p>
+        <div>
           <form>
             <button type="button" $click="clear_all_state">Clear All State</button>
             <br /><br />
@@ -87,7 +87,7 @@ defmodule HologramFeatureTests.Patching.Page5 do
             <button type="button" $click={:select_select_option, option: "option_2"}>Select Select Option 2</button>
             <button type="button" $click="clear_select">Clear Select</button>               
           </form>
-        </p>
+        </div>
       </body>
     </html>
     """

@@ -422,6 +422,30 @@ Every element and component needs an end tag, unless it's a void element like `<
 
 A missing, extra or misplaced end tag fails the build with a `Hologram.TemplateSyntaxError` that names the tag, like `the <span> tag isn't closed before </div>, add </span>`. The same goes for an `{%if}`, `{%for}` or `{%raw}` block without its `{/if}`, `{/for}` or `{/raw}`, and for an `{%else}` outside an `{%if}` block.
 
+A tag can't have the same attribute written twice, since the browser keeps only the first one. That fails the build too, with an error like `the class attribute is written twice on <div>`. Element attribute names count as the same regardless of case, and component props only when spelled the same. Event bindings and spreads don't count, since an element takes several bindings and spreads resolve by position, as described under Attribute and Prop Spread.
+
+These build errors end with the file and line of each tag they name, like `<div> on line 12 of lib/my_app/home_page.ex (MyApp.HomePage)`.
+
+##### Nesting
+
+The browser's HTML parser doesn't keep every element where the markup puts it. A `<div>` inside a `<p>` closes the `<p>`, so the `<div>` lands after it. A `<table>` moves text and most elements out in front of it. Hologram needs the page the browser builds to match the template, so each element has to be valid where it sits.
+
+Invalid nesting written in one template fails the build with a `Hologram.TemplateSyntaxError` that names both tags and says what the browser would do:
+
+```
+<div> can't be inside <p>, since the browser's HTML parser closes the <p> before it: <p> on line 10 and <div> on line 12 of lib/my_app/home_page.ex (MyApp.HomePage)
+```
+
+Some invalid nesting only appears once templates are put together, like a component that renders a `<div>` used inside another template's `<p>`, or an expression whose text lands directly in a `<table>`. Rendering raises `Hologram.MisuseError` for it, on the server and in the browser. The message names the module whose template wrote each tag, like `<div> rendered by MyApp.Card can't be inside the <p> rendered by MyApp.HomePage, since the browser's HTML parser closes the <p> before it`.
+
+The rules that catch people most often:
+
+- A `<p>` can't hold block elements like `<div>`, `<ul>`, `<form>`, `<table>` or `<h2>`, or a component that renders one. Use a `<div>` instead.
+- Table rows go in a `<tbody>`, `<thead>` or `<tfoot>`, cells in a `<tr>` and `<col>` in a `<colgroup>`. The browser adds a missing `<tbody>` on its own, but Hologram doesn't, so a `<tr>` directly in a `<table>` fails the build and asks for the `<tbody>`.
+- Text other than whitespace can't go directly in a `<table>`, `<tbody>`, `<thead>`, `<tfoot>` or `<tr>`. Put it in a cell or a `<caption>`.
+- Inside `<svg>`, HTML elements like `<div>`, `<p>` or `<span>` end the `<svg>` element. Put them in a `<foreignObject>`.
+- The browser reads the content of `<textarea>`, `<iframe>` and `<title>` as text, so they can hold text and expressions, but no elements or HTML comments. A `<title>` inside `<svg>` is the exception: it can hold elements. `<plaintext>` can't be used at all.
+
 #### Accessing Props and State
 
 Props and state are accessible in templates using the `@var` syntax. This provides a convenient way to reference component data. For example, if you have a prop or state variable named `count`, you can access it as `@count` in your template.
@@ -646,7 +670,7 @@ Hologram changes the HTML in two ways:
 
 Trusted HTML can only be an element's content. Hologram raises an `ArgumentError` when you interpolate it in an attribute, in a prop value made of several parts, inside an HTML comment, or inside an element whose content the browser reads as text, like `<script>`, `<style>`, `<textarea>` or `<title>`. It raises the same error for the `{:safe, ...}` tuple that `Phoenix.HTML.raw/1` returns, which Hologram doesn't support.
 
-The HTML also has to be valid where it's placed. The browser parses the page before Hologram starts and moves HTML that can't go where it is: a `<div>` closes the `<p>` it sits in, and a table moves what it can't hold out in front of it. Hologram can't keep track of HTML that moved, so the page raises an error when it loads. You can put trusted table rows straight into a `<table>`. Hologram puts them in a `<tbody>`, as the browser does with rows written into a table without one. If you write rows into a `<table>` yourself and add trusted rows after them, write the `<tbody>` too.
+The HTML also has to be valid where it's placed, by the same rules as markup in a template (see Nesting). Rendering raises a `Hologram.MisuseError` when the browser would move part of the HTML out of the elements around it, like `<div> in trusted HTML rendered by MyApp.Card can't be inside the <p> rendered by MyApp.HomePage, since the browser's HTML parser closes the <p> before it`. How the HTML nests inside itself isn't checked: Hologram reads it the way the browser does and fixes it up the same way. A few rare broken patterns, like a link inside another link, still come out differently, and the page then raises an error when it loads. You can put trusted table rows straight into a `<table>`. Hologram puts them in a `<tbody>`, as the browser does with rows written into a table without one.
 
 Sometimes the HTML stays in its place, but the page holds different nodes than the HTML parses to. Hologram keeps those nodes, logs a warning and replaces them the next time the HTML changes. The browser may have changed HTML that isn't valid there, or something else changed the page, like a translation extension.
 

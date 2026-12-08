@@ -18,24 +18,24 @@ defmodule HologramFeatureTests.Events.DragAndDropPage do
 
   def template do
     ~HOLO"""
-    <p>
+    <div>
       <div $drag_start="drag_started" draggable="true" id="item">Item</div>
-    </p>
-    <p>
+    </div>
+    <div>
       <div $drag_enter="drag_entered" $drag_leave="drag_left" $drop="dropped" id="zone" style="padding: 20px; background-color: lightblue;">
         <span id="zone_child">Zone child</span>
       </div>
-    </p>
-    <p>
+    </div>
+    <div>
       <div $drop="dropped" id="target">
         <span id="target_child">Target child</span>
       </div>
-    </p>
-    <p>
+    </div>
+    <div>
       <div $drop={nil} id="nil_target">
         <span id="nil_target_child">Nil target child</span>
       </div>
-    </p>
+    </div>
     <p>
       Enter count: <strong id="enter_count"><code>{inspect(@enter_count)}</code></strong>
     </p>
