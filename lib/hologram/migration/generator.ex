@@ -158,9 +158,9 @@ defmodule Hologram.Migration.Generator do
   Options:
     * `:dir` - the directory of the draft (required)
     * `:format` - formats the renamed module's text, by default with the vocabulary's
-      locals_without_parens alone; mix holo.gen.migration passes the project's formatter
+      locals_without_parens alone; mix holo.db.finalize passes the project's formatter
     * `:formatter_opts` - the formatter options the renamed module is printed with, by default the
-      vocabulary's locals_without_parens alone; mix holo.gen.migration passes the project's
+      vocabulary's locals_without_parens alone; mix holo.db.finalize passes the project's
     * `:applied?` - a function taking the finalized migration, compiled from the renamed copy, and
       returning whether it holds the draft the dev database applied, checked before the shadow
       verification; by default every one does

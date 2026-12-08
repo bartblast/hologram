@@ -1,5 +1,5 @@
 defmodule Mix.Tasks.Holo.Db.Reset do
-  @shortdoc "Rebuilds the dev or test database's Hologram schema from nothing and runs the seeds"
+  @shortdoc "Rebuilds the dev or test database's Hologram schema from nothing, applying the migration draft in dev, and runs the seeds"
 
   @moduledoc """
   Rebuilds the Hologram part of the dev or test database from nothing: its schema and its seed
@@ -20,7 +20,7 @@ defmodule Mix.Tasks.Holo.Db.Reset do
   replaced by the seeds. Both apply before the app starts, so code the app runs as it starts finds
   the columns the draft adds. A draft with a question to answer doesn't apply: the task says where
   the question is, then starts the app and runs the seeds without the draft's changes. Answer it,
-  then run `mix holo.gen.migration`. When code the app runs as it starts, or the seeds, need what
+  then run `mix holo.db.migrate`. When code the app runs as it starts, or the seeds, need what
   the draft adds, they fail first: answer the question, then run the reset again.
 
   ## The test database
@@ -144,7 +144,7 @@ defmodule Mix.Tasks.Holo.Db.Reset do
   # Says what the finalized migrations and the draft built, from what
   # Hologram.Migrator.Dev.apply_draft/5 returned and the status it left. A database that didn't
   # build is a task error, before the app starts. One the data model is ahead of builds, and the
-  # seeds run, but they may need what mix holo.gen.migration adds.
+  # seeds run, but they may need what mix holo.db.migrate adds.
   @spec report_dev_build(Dev.run_result(), Dev.status(), String.t()) :: :ok
   def report_dev_build(result, status, database)
       when result in [:done, :nothing_to_do] and status == :mismatch do
@@ -152,7 +152,7 @@ defmodule Mix.Tasks.Holo.Db.Reset do
 
     print(
       "The data model has changes the migrations and the draft don't cover - run " <>
-        "mix holo.gen.migration"
+        "mix holo.db.migrate"
     )
   end
 

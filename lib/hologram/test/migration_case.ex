@@ -113,7 +113,7 @@ defmodule Hologram.Test.MigrationCase do
 
   ## The generated test file
 
-  `mix holo.gen.migration` writes a starting test file with each migration, at
+  `mix holo.db.finalize` writes a starting test file with each migration, at
   `test/migrations/<version>_test.exs` in the app's directory: the `use` line and a comment showing
   `up/2`, `down/2` and, for migrations that keep everything, a round trip, with no tests yet. Deleting an unmerged migration to generate
   it again means deleting its test file too, or the old one stays behind naming a module that's

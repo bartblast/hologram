@@ -538,7 +538,7 @@ defmodule Hologram.Controller do
 
   @doc """
   Handles the dev database notice's HTTP POST asking for a generator run: brings the dev database,
-  the migration draft and the data model in step, as mix holo.gen.migration does (see
+  the migration draft and the data model in step, as mix holo.db.migrate does (see
   `Hologram.Migrator.Dev.run/0`), and answers with what happened as JSON (see
   `dev_database_run_reply/2`). Dev only: the router answers 404 elsewhere.
 

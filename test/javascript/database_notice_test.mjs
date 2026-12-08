@@ -89,7 +89,7 @@ describe("DatabaseNotice", () => {
 
       assert.equal(
         instruction.textContent,
-        "Run mix holo.gen.migration in your terminal, or right here:",
+        "Run mix holo.db.migrate in your terminal, or right here:",
       );
 
       assert.equal(
@@ -477,12 +477,12 @@ describe("DatabaseNotice", () => {
 
       assert.equal(
         resultLine().textContent,
-        "It failed. Run mix holo.gen.migration in your terminal for the full error.",
+        "It failed. Run mix holo.db.migrate in your terminal for the full error.",
       );
 
       assert.equal(
         resultLine().querySelector("span").textContent,
-        "mix holo.gen.migration",
+        "mix holo.db.migrate",
       );
 
       assert.equal(label().textContent, "Run it again");
