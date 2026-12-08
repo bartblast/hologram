@@ -121,15 +121,36 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   took it, and so is whether the attribute is required and unique. An attribute added and retyped in
   one chunk takes it in the type the chunk leaves, as its column never had another, so a declared
   default read off the chunk, which `chunk_default` says, is cast by none of the chunk's later ops.
-  One made required and retyped in one chunk keeps what is declared right after the op.
+  So is one made required in a chunk that retypes it between types sharing a column, as a uuid and
+  an id do.
   """
-  @spec of(History.step()) :: t | nil
-  def of({op, pre_model, post_model, chunk_model}) do
+  @spec of(History.step(), %{atom => any} | nil) :: t | nil
+  def of({op, pre_model, post_model, chunk_model}, chunk_start \\ nil) do
     case Value.fills([op], pre_model) do
       [fill] -> from_backfill(fill, post_model)
-      [] -> declared_default(op, pre_model, post_model, chunk_model)
+      [] -> declared_default(op, pre_model, post_model, {chunk_start, chunk_model})
     end
   end
+
+  @doc """
+  Returns whether the declared default the given op fills a nil with is one the migrator
+  attaches to no column: the chunk of the file it's in, starting from the given model and leaving
+  the given one, changes the attribute's column type. An attribute the chunk adds, or a backfill,
+  fills whatever the type.
+  """
+  @spec retyped_default?(%{atom => any}, %{atom => any}, %{atom => any}) :: boolean
+  def retyped_default?(chunk_start, chunk_model, %{op: :update_attribute} = op) do
+    with :error <- Value.fetch_backfill(op),
+         {_name, start_type, _start_opts} <-
+           member(chunk_start, op.entity_type, :attribute, op.name),
+         {_name, end_type, _end_opts} <- member(chunk_model, op.entity_type, :attribute, op.name) do
+      column_type(start_type) != column_type(end_type)
+    else
+      _filled_or_added -> false
+    end
+  end
+
+  def retyped_default?(_chunk_start, _chunk_model, _op), do: false
 
   @doc """
   Returns what the create backfill of the op of the given step makes, or nil when the op has none. The
@@ -575,7 +596,7 @@ defmodule Hologram.WriteBatch.Translation.Fill do
 
   # The default the rows at rest took, which a unique attribute takes none of, as one value would
   # repeat its key.
-  defp declared_default(%{op: :add_attribute} = op, _pre_model, post_model, chunk_model) do
+  defp declared_default(%{op: :add_attribute} = op, _pre_model, post_model, {_start, chunk_model}) do
     case member(chunk_model, op.entity_type, :attribute, op.name) do
       nil ->
         declared = member(post_model, op.entity_type, :attribute, op.name)
@@ -587,23 +608,92 @@ defmodule Hologram.WriteBatch.Translation.Fill do
     end
   end
 
-  defp declared_default(%{op: :update_attribute} = op, pre_model, post_model, chunk_model) do
+  # A chunk that changes the column's type takes no default, whatever types its ops go through,
+  # see retyped_default?/3. One that keeps it, through other types on the way, fills the default
+  # it leaves, cast to its type by the chunk's later ops like any value of the op's type unless it's
+  # stated in the type the chunk starts and ends in, and an op on the way that retypes fills nothing
+  # the chunk doesn't leave. Without the model the chunk starts from, the op's own type stands in
+  # for that type.
+  defp declared_default(
+         %{op: :update_attribute} = op,
+         pre_model,
+         post_model,
+         {start, chunk_model}
+       ) do
     {_name, from_type, from_opts} = member(pre_model, op.entity_type, :attribute, op.name)
+    declared = member(post_model, op.entity_type, :attribute, op.name)
+    chunk_declared = member(chunk_model, op.entity_type, :attribute, op.name)
 
-    {_name, to_type, _to_opts} =
-      declared = member(post_model, op.entity_type, :attribute, op.name)
-
-    declared =
-      case member(chunk_model, op.entity_type, :attribute, op.name) do
-        {_name, ^to_type, _opts} = chunk_declared -> chunk_declared
-        _retyped_or_gone -> declared
-      end
-
-    if from_opts[:optional] == true and from_type == to_type,
-      do: default_fill(op, declared, nulls_only: true, chunk_default: false)
+    with true <- from_opts[:optional] == true,
+         {declared, chunk?} <-
+           chunk_declared(chunk_declared, declared, {from_type, start_type(start, op, from_type)}) do
+      default_fill(op, declared, nulls_only: true, chunk_default: chunk?)
+    else
+      _not_tightened_or_none -> nil
+    end
   end
 
-  defp declared_default(_op, _pre_model, _post_model, _chunk_model), do: nil
+  defp declared_default(_op, _pre_model, _post_model, _chunk_models), do: nil
+
+  defp start_type(nil, _op, from_type), do: from_type
+
+  defp start_type(start, op, from_type) do
+    case member(start, op.entity_type, :attribute, op.name) do
+      {_name, type, _opts} -> type
+      nil -> from_type
+    end
+  end
+
+  # The declaration the op fills a nil by, and whether it's the one the chunk leaves, in its type.
+  defp chunk_declared(
+         {_name, to_type, _opts} = chunk_declared,
+         {_to_name, to_type, _to_opts},
+         _types
+       ) do
+    {chunk_declared, false}
+  end
+
+  defp chunk_declared(
+         {_name, chunk_type, chunk_opts} = chunk_declared,
+         declared,
+         {from_type, start_type}
+       ) do
+    {name, to_type, to_opts} = declared
+
+    cond do
+      column_type(chunk_type) == column_type(to_type) ->
+        {chunk_declared, true}
+
+      # A chunk that ends in the type it started in casts nothing, so the default it leaves fills
+      # the column as it is: one the op is in the type of, or one stated in that type, whatever
+      # types the chunk's ops go through on the way.
+      column_type(chunk_type) == column_type(from_type) ->
+        {chunk_declared, true}
+
+      column_type(chunk_type) == column_type(start_type) and stated_in_type?(chunk_declared) ->
+        {chunk_declared, true}
+
+      chunk_opts[:optional] != true and chunk_opts[:default] != nil ->
+        {{name, to_type, Keyword.put(to_opts, :default, chunk_opts[:default])}, false}
+
+      from_type == to_type ->
+        {declared, false}
+
+      true ->
+        nil
+    end
+  end
+
+  defp chunk_declared(nil, declared, _types), do: {declared, false}
+
+  defp stated_in_type?({_name, type, opts}) do
+    opts[:optional] != true and Validator.attribute_value_valid?(opts[:default], type, opts)
+  end
+
+  # An id and a uuid share their column's type, so the migrator fills a tightening between them with
+  # the declared default.
+  defp column_type(:id), do: :uuid
+  defp column_type(type), do: type
 
   defp default_fill(op, {_name, type, opts}, nulls_only: nulls_only, chunk_default: chunk?) do
     if opts[:optional] != true and opts[:default] != nil and opts[:unique] != true do
@@ -668,22 +758,24 @@ defmodule Hologram.WriteBatch.Translation.Fill do
     end
   end
 
+  @doc false
   # The paths of names the term reads from the row it fills: a set of rows pointing at it under
   # its type and relationship, an attribute ranked over a set after the set's path.
-  defp read_paths({:name, path, _type}), do: [path]
+  @spec read_paths(Resolver.resolved()) :: list(list(atom | {module, atom}))
+  def read_paths({:name, path, _type}), do: [path]
 
-  defp read_paths({:function, _module, _function, args, _type}), do: Enum.map(args, &[&1])
+  def read_paths({:function, _module, _function, args, _type}), do: Enum.map(args, &[&1])
 
-  defp read_paths({:value, _value, _type}), do: []
+  def read_paths({:value, _value, _type}), do: []
 
-  defp read_paths({kind, terms}) when kind in [:concat, :coalesce],
+  def read_paths({kind, terms}) when kind in [:concat, :coalesce],
     do: Enum.flat_map(terms, &read_paths/1)
 
-  defp read_paths({:at, {:split, text, _separator}, _position}), do: read_paths(text)
+  def read_paths({:at, {:split, text, _separator}, _position}), do: read_paths(text)
 
-  defp read_paths({:count, set}), do: [set_path(set)]
+  def read_paths({:count, set}), do: [set_path(set)]
 
-  defp read_paths({:most_common, set, attribute, _type, _ranks}) do
+  def read_paths({:most_common, set, attribute, _type, _ranks}) do
     path =
       set
       |> set_path()

@@ -7,6 +7,7 @@ defmodule Hologram.WriteBatch.TranslationTest do
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Entity.Validator
+  alias Hologram.Migration.History
   alias Hologram.Migration.Value
   alias Hologram.Test.Fixtures.Policy.Module59, as: Task
   alias Hologram.Test.Fixtures.Policy.Module60, as: Label
@@ -1643,6 +1644,100 @@ defmodule Hologram.WriteBatch.TranslationTest do
              translate(batch([create(%{"memo" => nil})]), steps([tighten], model))
 
     assert created["new_data"]["memo"] == "none"
+  end
+
+  test "fills the default the chunk leaves on an old create when an op on the way declares another" do
+    model = Model.fold_op(@old_model, add(:rank, :integer, optional: true))
+
+    ops =
+      for {line, changes} <- [
+            {1, [type: :float]},
+            {2, [optional: false, default: 1.5]},
+            {3, [type: :integer, default: 7]}
+          ] do
+        %{op: :update_attribute, entity_type: Task, line: line, name: :rank, changes: changes}
+      end
+
+    {steps, _chunk_model} = History.chunk_steps(ops, model)
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             translate(batch([create(%{"rank" => nil})]), steps)
+
+    assert created["new_data"]["rank"] == 7
+  end
+
+  test "fills no default on an old create from an op that retypes and tightens what its chunk loosens again" do
+    model = Model.fold_op(@old_model, add(:city, :string, optional: true))
+
+    ops = [
+      %{
+        op: :update_attribute,
+        entity_type: Task,
+        line: 1,
+        name: :city,
+        changes: [type: :integer, optional: false, default: 7]
+      },
+      %{
+        op: :update_attribute,
+        entity_type: Task,
+        line: 2,
+        name: :city,
+        changes: [type: :string, optional: true, default: nil]
+      }
+    ]
+
+    {steps, _chunk_model} = History.chunk_steps(ops, model)
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             translate(batch([create(%{"city" => nil})]), steps)
+
+    assert %{"city" => nil} = created["new_data"]
+  end
+
+  test "fills the default the chunk leaves on an old create when an op on the way retypes it and back" do
+    model = Model.fold_op(@old_model, add(:city, :string, optional: true))
+
+    ops =
+      for {line, changes} <- [
+            {1, [type: :integer, optional: false, default: 7]},
+            {2, [type: :string, default: "Paris"]}
+          ] do
+        %{op: :update_attribute, entity_type: Task, line: line, name: :city, changes: changes}
+      end
+
+    {steps, _chunk_model} = History.chunk_steps(ops, model)
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             translate(batch([create(%{"city" => nil})]), steps)
+
+    assert created["new_data"]["city"] == "Paris"
+  end
+
+  test "fills no default on an old create for a uuid made a required id that its chunk retypes again" do
+    model = Model.fold_op(@old_model, add(:memo, :uuid, optional: true))
+
+    tighten = %{
+      op: :update_attribute,
+      entity_type: Task,
+      line: 1,
+      name: :memo,
+      changes: [type: :id, optional: false, default: "035AcivUdKQvzL2LKLOpVu"]
+    }
+
+    retype = %{
+      op: :update_attribute,
+      entity_type: Task,
+      line: 2,
+      name: :memo,
+      changes: [type: :string]
+    }
+
+    {steps, _chunk_model} = History.chunk_steps([tighten, retype], model)
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             translate(batch([create(%{"memo" => nil})]), steps)
+
+    assert %{"memo" => nil} = created["new_data"]
   end
 
   test "counts only the links the batch leaves on an old create" do

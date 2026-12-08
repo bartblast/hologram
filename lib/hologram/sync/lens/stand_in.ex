@@ -128,6 +128,19 @@ defmodule Hologram.Sync.Lens.StandIn do
   end
 
   @doc """
+  Returns the names of the current fields of the row itself the given stand-in reads as values, each
+  once and sorted: those `fields/1` gives, less the references of the to-ones it only goes through.
+  """
+  @spec read_fields(t | related) :: list(atom)
+  def read_fields(stand_in) do
+    stand_in
+    |> leaves()
+    |> Enum.map(fn {_kind, name} -> name end)
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  @doc """
   Returns true if the given stand-in gives nil for every row it has a value for, whatever it reads
   of them. One that runs a fn is taken as able to give another value.
   """
@@ -299,6 +312,36 @@ defmodule Hologram.Sync.Lens.StandIn do
   end
 
   @doc """
+  Returns, for every chain of keys `paths/1` gives, the names `read_fields/1` gives of the related
+  rows at its end.
+  """
+  @spec read_paths(t | related) :: %{list(atom | {module, atom}) => list(atom)}
+  def read_paths(stand_in) do
+    stand_in
+    |> related()
+    |> Enum.flat_map(fn {:related, link, _type, reads} ->
+      key = row_key(link)
+      related_reads = Map.values(reads)
+
+      names =
+        related_reads
+        |> Enum.flat_map(&read_fields/1)
+        |> Enum.uniq()
+        |> Enum.sort()
+
+      further =
+        for read <- related_reads,
+            {chain, further_names} <- read_paths(read),
+            do: {[key | chain], further_names}
+
+      [{[key], names} | further]
+    end)
+    |> Enum.reduce(%{}, fn {chain, names}, paths ->
+      Map.update(paths, chain, names, &Enum.sort(Enum.uniq(&1 ++ names)))
+    end)
+  end
+
+  @doc """
   Returns the related data the given stand-in reads, in the shape
   `Hologram.Migration.Value.Evaluator.reads/1` gives and in current names, or an empty map when it
   reads the row itself only.
@@ -378,48 +421,61 @@ defmodule Hologram.Sync.Lens.StandIn do
   doesn't have, which is how a related row the user may not read is told from a nil reference.
   """
   @spec value(t, map) :: {:ok, any} | :none
-  def value({kind, name}, row) when kind in [:field, :reference] do
+  def value(stand_in, row), do: value(stand_in, row, :lenient)
+
+  # Gives what `value/2` does, for an app's tests of its migrations, which have to fail rather than
+  # see a row kept from the tab: a field the row doesn't have and a fn that fails raise, and so does
+  # a fn giving a value of another type than the member had. A row holding one value only of a
+  # to-many that was a to-one has to give its id.
+  @doc false
+  @spec value!(t, map) :: {:ok, any} | :none
+  def value!(stand_in, row), do: value(stand_in, row, :strict)
+
+  defp value({kind, name}, row, mode) when kind in [:field, :reference] do
     case Map.fetch(row, name) do
       {:ok, value} -> {:ok, value}
-      :error -> :none
+      :error -> missing(mode, name)
     end
   end
 
-  def value({:labels, labels, inner}, row) do
-    with {:ok, value} <- value(inner, row) do
+  defp value({:labels, labels, inner}, row, mode) do
+    with {:ok, value} <- value(inner, row, mode) do
       older = Map.get(labels, value, value)
 
       if older == Lens.new_since(), do: :none, else: {:ok, older}
     end
   end
 
-  def value({:cast, from_type, to_type, inner}, row) do
-    with {:ok, value} <- value(inner, row) do
+  defp value({:cast, from_type, to_type, inner}, row, mode) do
+    with {:ok, value} <- value(inner, row, mode) do
       cast(value, from_type, to_type)
     end
   end
 
-  def value({:when_nil, inner, other}, row) do
-    with {:ok, nil} <- value(inner, row) do
-      value(other, row)
+  defp value({:when_nil, inner, other}, row, mode) do
+    with {:ok, nil} <- value(inner, row, mode) do
+      value(other, row, mode)
     end
   end
 
-  def value({:term, resolved, reads, origin}, row), do: evaluate(resolved, reads, row, origin)
+  defp value({:term, resolved, reads, origin}, row, mode),
+    do: evaluate(resolved, reads, row, {origin, mode})
 
   # A row read for something else has its relationships, but holds no related rows.
-  def value({:one_link, {:related, link, _type, _reads}, several}, row) do
-    case Map.get(row, row_key(link)) do
-      [] -> {:ok, nil}
-      [%{id: id}] -> {:ok, id}
-      [_row | _others] -> value(several, row)
-      _not_loaded -> :none
+  defp value({:one_link, {:related, link, _type, _reads}, several}, row, mode) do
+    case {Map.fetch(row, row_key(link)), mode} do
+      {{:ok, []}, _mode} -> {:ok, nil}
+      {{:ok, [%{id: nil}]}, :strict} -> refuse_no_id!(row_key(link))
+      {{:ok, [%{id: id}]}, _mode} -> {:ok, id}
+      {{:ok, [_row]}, :strict} -> refuse_no_id!(row_key(link))
+      {{:ok, [_row | _others]}, _mode} -> value(several, row, mode)
+      {_not_loaded, _mode} -> missing(mode, row_key(link))
     end
   end
 
-  def value({:constant, value}, _row), do: {:ok, value}
+  defp value({:constant, value}, _row, _mode), do: {:ok, value}
 
-  def value(:none, _row), do: :none
+  defp value(:none, _row, _mode), do: :none
 
   defp any_may_give_none?(reads),
     do: Enum.any?(reads, fn {_key, read} -> may_give_none?(read) end)
@@ -599,18 +655,28 @@ defmodule Hologram.Sync.Lens.StandIn do
   defp drop_links_to(stand_in, member, entity_type),
     do: map_inner(stand_in, &drop_links_to(&1, member, entity_type))
 
-  defp evaluate(resolved, reads, row, origin) do
-    with {:ok, value} <- term_value(resolved, reads, row) do
-      if fits?(resolved, value, origin.type) do
-        {:ok, value}
-      else
-        warn_once(resolved, origin, "gave a value that isn't of the type the member had")
+  defp evaluate(resolved, reads, row, {origin, mode}) do
+    with {:ok, value} <- term_value(resolved, reads, row, mode) do
+      cond do
+        fits?(resolved, value, origin.type) ->
+          {:ok, value}
 
-        :none
+        mode == :strict ->
+          raise ArgumentError,
+                "the old_clients_get of #{inspect(origin.name)} on #{inspect(origin.entity)} " <>
+                  "(line #{origin.line} of its migration) gave a value that isn't of the type " <>
+                  "the member had: #{inspect(value)}"
+
+        true ->
+          warn_once(resolved, origin, "gave a value that isn't of the type the member had")
+
+          :none
       end
     end
   catch
     kind, reason ->
+      if mode == :strict, do: :erlang.raise(kind, reason, __STACKTRACE__)
+
       warn_once(resolved, origin, failure(kind, reason))
 
       :none
@@ -730,6 +796,22 @@ defmodule Hologram.Sync.Lens.StandIn do
   defp map_related({:related, _link, _type, _reads} = related, fun), do: fun.(related)
 
   defp map_related(stand_in, fun), do: map_inner(stand_in, &map_related(&1, fun))
+
+  # A row of an app's test has to give what is read of it, keys leading to related rows included.
+  defp missing(:lenient, _key), do: :none
+
+  defp missing(:strict, key) do
+    raise Hologram.MisuseError,
+          "the row gives no #{inspect(key)}, which what old tabs get is computed from - give it " <>
+            "in the row"
+  end
+
+  # A row of an app's test holding one row only of a to-many that was a to-one has to give its id.
+  defp refuse_no_id!(key) do
+    raise Hologram.MisuseError,
+          "the only row under #{inspect(key)} gives no :id, which what old tabs get is - give it " <>
+            "in the row"
+  end
 
   defp member_leaf(:attribute, name), do: {:field, name}
 
@@ -943,8 +1025,8 @@ defmodule Hologram.Sync.Lens.StandIn do
     end
   end
 
-  defp read_set(rows, reads) do
-    values = Enum.map(rows, &read_values(reads, &1))
+  defp read_set(rows, reads, mode) do
+    values = Enum.map(rows, &read_values(reads, &1, mode))
 
     if :none in values,
       do: :none,
@@ -953,21 +1035,21 @@ defmodule Hologram.Sync.Lens.StandIn do
 
   # A row of the set has to have every value read of it, and one the user may not read isn't in it.
   # A row read for something else has its relationships, but holds no related rows.
-  defp read_value({:related, link, _type, reads}, row) do
+  defp read_value({:related, link, _type, reads}, row, mode) do
     case Map.fetch(row, row_key(link)) do
       {:ok, nil} -> {:ok, nil}
       {:ok, %NotIncluded{}} -> :none
-      {:ok, rows} when is_list(rows) -> read_set(rows, reads)
-      {:ok, related_row} -> read_values(reads, related_row)
-      :error -> :none
+      {:ok, rows} when is_list(rows) -> read_set(rows, reads, mode)
+      {:ok, related_row} -> read_values(reads, related_row, mode)
+      :error -> missing(mode, row_key(link))
     end
   end
 
-  defp read_value(stand_in, row), do: value(stand_in, row)
+  defp read_value(stand_in, row, mode), do: value(stand_in, row, mode)
 
-  defp read_values(reads, row) do
+  defp read_values(reads, row, mode) do
     Enum.reduce_while(reads, {:ok, %{}}, fn {key, read}, {:ok, values} ->
-      case read_value(read, row) do
+      case read_value(read, row, mode) do
         {:ok, value} -> {:cont, {:ok, Map.put(values, key, value)}}
         :none -> {:halt, :none}
       end
@@ -1130,9 +1212,9 @@ defmodule Hologram.Sync.Lens.StandIn do
 
   # The given term with what each coalesce in it gives for the row in its place. A fallback is read only
   # when the values before it are nil, so one the row has no value for takes nothing from them.
-  defp settle_coalesces({:coalesce, values}, reads, row) do
+  defp settle_coalesces({:coalesce, values}, reads, row, mode) do
     Enum.reduce_while(values, {:ok, {:value, nil, nil}}, fn value, all_nil ->
-      case term_value(value, reads, row) do
+      case term_value(value, reads, row, mode) do
         {:ok, nil} -> {:cont, all_nil}
         {:ok, given} -> {:halt, {:ok, {:value, given, nil}}}
         :none -> {:halt, :none}
@@ -1140,21 +1222,21 @@ defmodule Hologram.Sync.Lens.StandIn do
     end)
   end
 
-  defp settle_coalesces({:concat, operands}, reads, row) do
-    settled = Enum.map(operands, &settle_coalesces(&1, reads, row))
+  defp settle_coalesces({:concat, operands}, reads, row, mode) do
+    settled = Enum.map(operands, &settle_coalesces(&1, reads, row, mode))
 
     if :none in settled,
       do: :none,
       else: {:ok, {:concat, Enum.map(settled, fn {:ok, operand} -> operand end)}}
   end
 
-  defp settle_coalesces({:at, {:split, text, separator}, position}, reads, row) do
-    with {:ok, settled} <- settle_coalesces(text, reads, row) do
+  defp settle_coalesces({:at, {:split, text, separator}, position}, reads, row, mode) do
+    with {:ok, settled} <- settle_coalesces(text, reads, row, mode) do
       {:ok, {:at, {:split, settled, separator}, position}}
     end
   end
 
-  defp settle_coalesces(term, _reads, _row), do: {:ok, term}
+  defp settle_coalesces(term, _reads, _row, _mode), do: {:ok, term}
 
   defp take_read(taken, _reads, [], nil), do: taken
 
@@ -1203,10 +1285,10 @@ defmodule Hologram.Sync.Lens.StandIn do
     end)
   end
 
-  defp term_value(term, reads, row) do
-    with {:ok, settled} <- settle_coalesces(term, reads, row),
+  defp term_value(term, reads, row, mode) do
+    with {:ok, settled} <- settle_coalesces(term, reads, row, mode),
          own_reads = own_reads(settled, reads),
-         {:ok, values} <- read_values(own_reads, row) do
+         {:ok, values} <- read_values(own_reads, row, mode) do
       {:ok, Evaluator.evaluate(settled, values)}
     end
   end
