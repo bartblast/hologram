@@ -51,6 +51,7 @@ defmodule Hologram.Migrator.DevNoticeTest do
     end
 
     test "false outside dev, whatever status is stored" do
+      System.put_env("HOLOGRAM_ENV", "test")
       :persistent_term.put({Dev, :status}, :mismatch)
 
       refute paused?()
