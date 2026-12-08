@@ -113,6 +113,12 @@ export default class Hologram {
   static isRendering = false;
 
   // Made public to make tests easier
+  // Whether the page mounted last was mounted with the state the document was served with, read
+  // from its boot data block. False when it was mounted with a navigation's state, or with a
+  // snapshot's, as on a history restore. Set by #mountPage.
+  static isServedStateMounted = false;
+
+  // Made public to make tests easier
   // The navigations begun so far: every click on a link and every page an action puts, every page
   // loadNewPage is asked for, and every popstate. A page on its way - its fetch, a redirect's hop,
   // the frame it is shown in - is dropped when a navigation was begun after it, so that what the
@@ -935,15 +941,30 @@ export default class Hologram {
     $.isRendering = true;
 
     try {
-      const newVirtualDocument = Renderer.renderPage(
-        Hologram.#pageModule,
-        Hologram.#pageParams,
-      );
-
       // On a full document load there is no previous render to diff against, only the page the
       // server sent. That page is on screen already, and the browser applied its autofocus, so
       // this render settles no focus.
       const isBootRender = Hologram.virtualDocument === null;
+
+      // The page on screen is a render of the state the document was served with. When the page
+      // mounted with other state, a snapshot's on a history restore, the mirror is built from a
+      // render of the served state, so that it matches what the server sent, and the patch then
+      // goes from there to the mounted state's render. Done only when the document's own bundles
+      // are loaded: a history restore before the first render can mount another page without
+      // them. Rendered before the page's own render, since each render resets the bindings it
+      // collects.
+      const servedVirtualDocument =
+        isBootRender &&
+        !$.isServedStateMounted &&
+        $.#bootData !== null &&
+        ScriptRegistry.isLoaded($.#initialScriptDigests())
+          ? $.#renderServedPage()
+          : null;
+
+      const newVirtualDocument = Renderer.renderPage(
+        Hologram.#pageModule,
+        Hologram.#pageParams,
+      );
 
       // A page appears either with a navigation's interim patch, which settles focus itself (see
       // #showNewPage), or with the mount's first render, as after a history restore. The boot
@@ -951,8 +972,9 @@ export default class Hologram {
       Renderer.isPageArrival = $.isMounting && !$.isPageShown && !isBootRender;
       Renderer.resetFocusCandidates();
 
-      // On a full document load the old side is built by mirroring this render onto the page the
-      // server sent. The patch then adopts those nodes instead of recreating the whole page.
+      // On a full document load the old side is built by mirroring a render onto the page the
+      // server sent: this render, or the served state's when the page mounted with other state.
+      // The patch then adopts those nodes instead of recreating the whole page.
       if (isBootRender) {
         // Phoenix's live reload iframe and the nodes the runtime renders for the first load only
         // are taken out before the mirror reads the page (see LiveReload.removePhoenixReloader()
@@ -961,7 +983,7 @@ export default class Hologram {
         $.#removeBootNodes();
 
         Hologram.virtualDocument = Vdom.mirror(
-          newVirtualDocument,
+          servedVirtualDocument ?? newVirtualDocument,
           document.documentElement,
         );
       }
@@ -2387,8 +2409,11 @@ export default class Hologram {
     let mountData = null;
 
     if ($.#shouldLoadMountData) {
+      // With no navigation's mount data held, the mount reads the boot data block's.
+      $.isServedStateMounted = $.#mountData === null;
       mountData = Hologram.#loadMountData();
     } else {
+      $.isServedStateMounted = false;
       $.#shouldLoadMountData = true;
     }
 
@@ -2848,6 +2873,22 @@ export default class Hologram {
 
   // Fetches a page's own code, which announces itself when it has run (see ScriptRegistry). A
   // bundle that cannot be fetched ends the navigation: see #handleScriptFailure.
+  // Renders the page the document was served with, from its boot data block, against a registry of
+  // the served state. The mounted registry is put back afterwards, whether the render finished or
+  // raised.
+  static #renderServedPage() {
+    const mountData = $.#bootMountData();
+    const mountedEntries = ComponentRegistry.entries;
+
+    ComponentRegistry.populate(mountData.componentRegistry);
+
+    try {
+      return Renderer.renderPage(mountData.pageModule, mountData.pageParams);
+    } finally {
+      ComponentRegistry.populate(mountedEntries);
+    }
+  }
+
   static #requestPageBundle(pageModule, pageDigest) {
     ScriptRegistry.request(
       [{digest: pageDigest, path: $.#pageBundlePath(pageModule, pageDigest)}],

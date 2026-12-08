@@ -7565,6 +7565,242 @@ describe("Hologram", () => {
       });
     });
 
+    describe("the state the document was served with", () => {
+      const fieldNames = [
+        "assetManifest",
+        "csrfToken",
+        "identityTag",
+        "initialChunkDigests",
+        "initialPageDigest",
+        "instanceId",
+      ];
+
+      const serialized = (term) =>
+        JSON.parse(Serializer.serialize(term, "server"));
+
+      const servedPageModule = Type.atom("Elixir.MyServedPage");
+      const servedPageParams = Type.map([[Type.atom("id"), Type.integer(1)]]);
+
+      const servedRegistry = Type.map([
+        [
+          Type.bitstring("page"),
+          Type.map([
+            [Type.atom("module"), servedPageModule],
+            [
+              Type.atom("struct"),
+              Type.componentStruct({
+                state: Type.map([[Type.atom("theme"), Type.atom("light")]]),
+              }),
+            ],
+          ]),
+        ],
+      ]);
+
+      const mountedRegistry = Type.map([
+        [
+          Type.bitstring("page"),
+          Type.map([
+            [Type.atom("module"), servedPageModule],
+            [
+              Type.atom("struct"),
+              Type.componentStruct({
+                state: Type.map([[Type.atom("theme"), Type.atom("dark")]]),
+              }),
+            ],
+          ]),
+        ],
+      ]);
+
+      const servedVirtualDocument = {
+        sel: "html",
+        data: {attrs: {class: "light"}},
+        children: [],
+      };
+
+      const mountedVirtualDocument = {
+        sel: "html",
+        data: {attrs: {class: "dark"}},
+        children: [],
+      };
+
+      const mirroredVirtualDocument = {sel: "html", data: {}, children: []};
+
+      let block, originalFields, registriesRendered;
+
+      const isServedPageModule = (pageModule) =>
+        pageModule?.value === servedPageModule.value;
+
+      const stubFirstRender = () => {
+        const renderPageStub = sinon
+          .stub(Renderer, "renderPage")
+          .callsFake((pageModule) => {
+            registriesRendered.push(ComponentRegistry.entries);
+
+            return isServedPageModule(pageModule)
+              ? servedVirtualDocument
+              : mountedVirtualDocument;
+          });
+
+        sinon.stub(EventListenerRegistry, "reconcile");
+        sinon.stub(EventListeners, "recheckScrollEdges");
+
+        return {
+          mirrorStub: sinon
+            .stub(Vdom, "mirror")
+            .returns(mirroredVirtualDocument),
+          patchStub: sinon.stub(Vdom, "patchVirtualDocument"),
+          renderPageStub,
+        };
+      };
+
+      beforeEach(() => {
+        originalFields = Object.fromEntries(
+          fieldNames.map((name) => [name, globalThis.Hologram[name]]),
+        );
+
+        block = document.createElement("script");
+        block.type = "application/json";
+        block.id = "hologram-boot-data";
+
+        block.textContent = JSON.stringify({
+          assetManifest: {},
+          chunks: [],
+          componentRegistry: serialized(servedRegistry),
+          csrfToken: "my_csrf_token",
+          identityTag: "my_identity_tag",
+          instanceId: "my_instance_id",
+          pageDigest: "my_page_digest",
+          pageModule: serialized(servedPageModule),
+          pageParams: serialized(servedPageParams),
+          selfEchoes: serialized(Type.list()),
+          subReceiptAdds: serialized(Type.list()),
+          subReceiptDrops: serialized(Type.list()),
+        });
+
+        document.body.appendChild(block);
+
+        Hologram.readBootData();
+        ScriptRegistry.statuses.set("my_page_digest", "loaded");
+
+        ComponentRegistry.entries = mountedRegistry;
+        Hologram.isServedStateMounted = false;
+        registriesRendered = [];
+      });
+
+      afterEach(() => {
+        block.remove();
+
+        // With no block left, a read holds no boot data, so none leaks into a later test.
+        Hologram.readBootData();
+
+        for (const name of fieldNames) {
+          globalThis.Hologram[name] = originalFields[name];
+        }
+
+        ComponentRegistry.clear();
+        Hologram.isServedStateMounted = false;
+        ScriptRegistry.statuses.clear();
+      });
+
+      it("is rendered for the mirror when the page mounted with other state, and the patch goes from there to the mounted state's render", () => {
+        const {mirrorStub, patchStub, renderPageStub} = stubFirstRender();
+
+        Hologram.render();
+
+        sinon.assert.calledTwice(renderPageStub);
+
+        const [pageModule, pageParams] = renderPageStub.firstCall.args;
+        assert.isTrue(isServedPageModule(pageModule));
+        assert.deepStrictEqual(pageParams, servedPageParams);
+        assert.deepStrictEqual(registriesRendered[0], servedRegistry);
+        assert.strictEqual(registriesRendered[1], mountedRegistry);
+
+        sinon.assert.calledOnceWithExactly(
+          mirrorStub,
+          servedVirtualDocument,
+          document.documentElement,
+        );
+
+        sinon.assert.calledOnceWithExactly(
+          patchStub,
+          mirroredVirtualDocument,
+          mountedVirtualDocument,
+        );
+
+        assert.strictEqual(ComponentRegistry.entries, mountedRegistry);
+      });
+
+      it("puts the mounted registry back when its render raises", () => {
+        const {renderPageStub} = stubFirstRender();
+        const error = new Error("my error");
+
+        renderPageStub.callsFake(() => {
+          throw error;
+        });
+
+        assert.throws(() => Hologram.render(), error);
+        assert.strictEqual(ComponentRegistry.entries, mountedRegistry);
+      });
+
+      it("is not rendered when the page mounted with it", () => {
+        const {mirrorStub, renderPageStub} = stubFirstRender();
+        Hologram.isServedStateMounted = true;
+
+        Hologram.render();
+
+        sinon.assert.calledOnce(renderPageStub);
+
+        sinon.assert.calledOnceWithExactly(
+          mirrorStub,
+          mountedVirtualDocument,
+          document.documentElement,
+        );
+      });
+
+      it("is not rendered when the document has no boot data", () => {
+        block.remove();
+        Hologram.readBootData();
+
+        const {mirrorStub, renderPageStub} = stubFirstRender();
+
+        Hologram.render();
+
+        sinon.assert.calledOnce(renderPageStub);
+
+        sinon.assert.calledOnceWithExactly(
+          mirrorStub,
+          mountedVirtualDocument,
+          document.documentElement,
+        );
+      });
+
+      it("is not rendered when the document's own bundles are not loaded", () => {
+        ScriptRegistry.statuses.set("my_page_digest", "requested");
+
+        const {mirrorStub, renderPageStub} = stubFirstRender();
+
+        Hologram.render();
+
+        sinon.assert.calledOnce(renderPageStub);
+
+        sinon.assert.calledOnceWithExactly(
+          mirrorStub,
+          mountedVirtualDocument,
+          document.documentElement,
+        );
+      });
+
+      it("is not rendered by a later render", () => {
+        const {mirrorStub, renderPageStub} = stubFirstRender();
+        Hologram.virtualDocument = {sel: "html", data: {}, children: []};
+
+        Hologram.render();
+
+        sinon.assert.calledOnce(renderPageStub);
+        sinon.assert.notCalled(mirrorStub);
+      });
+    });
+
     it("reconciles the global, drag and resolved observer bindings collected during the render", () => {
       const listenerBindings = [
         {target: window, eventName: "keydown", handler: () => {}},
@@ -8213,6 +8449,7 @@ describe("Hologram", () => {
       ComponentRegistry.clear();
       Hologram.domEpoch = 0;
       Hologram.historyId = originalHistoryId;
+      Hologram.isServedStateMounted = false;
       Hologram.pageIdentityPeriod = null;
       Hologram.pagePath = originalPagePath;
       Hologram.registryEpoch = 0;
@@ -8223,8 +8460,9 @@ describe("Hologram", () => {
 
     // The browser went back to the document's entry, and the requested page raised again for it.
     // The error page is restored from its snapshot, which holds no exception, so what is shown is
-    // the one the document came with.
-    it("shows the document's server exception over an error page restored from its snapshot", async () => {
+    // the one the document came with. A document's snapshot is found only when it starts, so this
+    // is also where a restored page is checked not to count as mounted with the served state.
+    it("shows the document's server exception over an error page restored from its snapshot, mounted with other state than the served one", async () => {
       history.replaceState("history-document-error-page", null);
 
       sessionStorage.setItem(
@@ -8248,9 +8486,12 @@ describe("Hologram", () => {
         ),
       );
 
+      Hologram.isServedStateMounted = true;
+
       await runDocument();
 
       assert.equal(App.instanceId, "restored-instance");
+      assert.isFalse(Hologram.isServedStateMounted);
       assert.equal(
         overlay().lastChild.textContent,
         "** (RuntimeError) my message",
@@ -8264,6 +8505,12 @@ describe("Hologram", () => {
         overlay().lastChild.textContent,
         "** (RuntimeError) my message",
       );
+    });
+
+    it("records that the page mounted with the state the document was served with", async () => {
+      await runDocument();
+
+      assert.isTrue(Hologram.isServedStateMounted);
     });
   });
 
