@@ -1130,8 +1130,9 @@ defmodule Hologram.Migration.Rows do
 
   # A row whose to-one a fill writes joins the list of rows pointing at each copy of the row it
   # points at now, where that list is complete and doesn't hold it already, given in another place
-  # of the row. The row pointed at no row before, as a fill of a to-one writes only a nil or new
-  # reference.
+  # of the row. A row of only the id standing in for one the graph holds elsewhere gets no list, as
+  # the row it stands in for holds it. The row pointed at no row before, as a fill of a to-one
+  # writes only a nil or new reference.
   defp repoint(graph, _key, _slot, nil, _value), do: graph
 
   defp repoint(graph, key, op, target, value) do
@@ -1140,6 +1141,7 @@ defmodule Hologram.Migration.Rows do
     for {holder, node} <- Enum.sort(graph.nodes),
         value != nil,
         node.type == target and row_id(node) == value,
+        not stand_in?(graph, node),
         complete_list?(graph, node, slot),
         not listed?(graph, holder, slot, key),
         reduce: graph do

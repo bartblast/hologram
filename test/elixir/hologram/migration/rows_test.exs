@@ -2372,7 +2372,7 @@ defmodule Hologram.Migration.RowsTest do
       assert %{guide: %{badge_count: 1}} = migrate(body, MyApp.Trip, row)
     end
 
-    test "raises when a row the file made and retargeted nests the row of the new target" do
+    test "lists a row the file made and retargeted under the row of the new target, not the row of only the id it nests" do
       body = """
       create_entity_type MyApp.Badge do
         add_attribute :code, :string
@@ -2395,6 +2395,41 @@ defmodule Hologram.Migration.RowsTest do
       row = %{
         {MyApp.Stop, :trip} => [%{id: "lyon", place: "Lyon"}],
         :guide => %{id: "paris", name: "Ann"},
+        :id => "paris"
+      }
+
+      badge = %{code: "Lyon", holder_id: "paris", mentor: [%{id: "paris"}]}
+
+      assert migrate(body, MyApp.Trip, row) == %{
+               :id => "paris",
+               :guide => %{:id => "paris", :name => "Ann", {MyApp.Badge, :holder} => [badge]},
+               {MyApp.Stop, :trip} => [%{id: "lyon", place: "Lyon", badge: badge}]
+             }
+    end
+
+    test "raises when a row the file made and retargeted nests the only row of the new target" do
+      body = """
+      create_entity_type MyApp.Badge do
+        add_attribute :code, :string
+
+        add_relationship :holder, MyApp.Trip, optional: true
+        add_relationship :mentor, MyApp.Guide, optional: true
+      end
+
+      update_entity_type MyApp.Stop do
+        add_relationship :badge, MyApp.Badge,
+          backfill: create(code: place, holder_id: trip_id, mentor_id: trip.guide_id)
+      end
+
+      update_entity_type MyApp.Badge do
+        update_relationship :mentor, type: [MyApp.Guide]
+        update_relationship :holder, type: MyApp.Guide
+      end
+      """
+
+      row = %{
+        {MyApp.Stop, :trip} => [%{id: "lyon", place: "Lyon"}],
+        :guide_id => "paris",
         :id => "paris"
       }
 
@@ -2511,6 +2546,50 @@ defmodule Hologram.Migration.RowsTest do
                :tags => [%{label: "Art", guide: %{id: "paris"}, trip_title: "Paris"}],
                :badge => %{code: "Paris", trip_id: "paris"},
                {MyApp.Badge, :trip} => [%{code: "Paris", trip_id: "paris"}]
+             }
+    end
+
+    test "reads a field of the row a retargeted to-one points at after a fill links a made row to it" do
+      context =
+        context(
+          """
+          update_entity_type MyApp.Tag do
+            update_relationship :guide, type: MyApp.Trip
+          end
+
+          create_entity_type MyApp.Badge do
+            add_attribute :code, :string
+          end
+
+          update_entity_type MyApp.Trip do
+            add_relationship :badge, MyApp.Badge, optional: true, backfill: create(code: title)
+          end
+
+          update_entity_type MyApp.Badge do
+            add_relationship :trip, MyApp.Trip, backfill: "0Xq8x4bWZi7mIgbB9A3dBQ"
+          end
+
+          update_entity_type MyApp.Tag do
+            add_attribute :trip_title, :string, optional: true, backfill: guide.title
+          end
+          """,
+          """
+
+          update_entity_type MyApp.Tag do
+            add_relationship :guide, MyApp.Guide, optional: true
+          end
+          """
+        )
+
+      id = "0Xq8x4bWZi7mIgbB9A3dBQ"
+      row = %{id: id, title: "Paris", tags: [%{label: "Art", guide: %{id: id, name: "Ann"}}]}
+
+      assert Rows.migrate(context, MyApp.Trip, row) == %{
+               :id => id,
+               :title => "Paris",
+               :tags => [%{label: "Art", guide: %{id: id}, trip_title: "Paris"}],
+               :badge => %{code: "Paris", trip_id: id},
+               {MyApp.Badge, :trip} => [%{code: "Paris", trip_id: id}]
              }
     end
 
