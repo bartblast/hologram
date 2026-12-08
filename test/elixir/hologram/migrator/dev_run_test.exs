@@ -1388,6 +1388,9 @@ defmodule Hologram.Migrator.DevRunTest do
                  {:failed, "mix holo.gen.migration is already running"}
       end)
 
+      assert %{rows: [[true]]} =
+               Postgrex.query!(session, "SELECT pg_advisory_unlock($1)", [@generator_lock_key])
+
       GenServer.stop(session)
 
       route(scratch, fn ->
