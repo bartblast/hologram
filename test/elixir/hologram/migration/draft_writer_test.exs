@@ -345,6 +345,33 @@ defmodule Hologram.Migration.DraftWriterTest do
       assert File.read!(draft.path) == saved
     end
 
+    # The amended text goes beside the draft first, so a write that fails, as one onto a full disk
+    # would, never cuts the draft short. A directory where that text goes makes the write fail.
+    test "raises and leaves draft.ex whole when the amended text can't be written" do
+      opts = opts!("failed_write")
+
+      draft =
+        write_draft(opts, """
+        update_entity_type MyApp.Task do
+          add_attribute :title, :string, optional: true
+        end
+        """)
+
+      source = File.read!(draft.path)
+      File.mkdir_p!(draft.path <> ".tmp")
+
+      current =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:note, :string, [optional: true]}, {:title, :string, [optional: true]}]
+          }
+        })
+
+      assert_raise File.Error, fn -> amend(tasks_history(), draft, current, opts) end
+
+      assert File.read!(draft.path) == source
+    end
+
     test "returns the lines of the questions it writes" do
       opts = opts!("questions")
 

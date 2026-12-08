@@ -1,6 +1,7 @@
 defmodule Hologram.Migration.Generator do
   @moduledoc false
 
+  alias Hologram.Commons.FileUtils
   alias Hologram.DB.Mapper
   alias Hologram.Entity.Model
   alias Hologram.Job
@@ -37,11 +38,12 @@ defmodule Hologram.Migration.Generator do
   the lines of the written file's new resolve! calls, in order.
 
   The draft is `draft.ex` in `:dir`. The new sections go below what it holds, before its module's
-  `end`, so its hand-written code and comments stay as they are. A draft.ex holding other text than
-  the given draft compiled from, as one saved since, raises and stays as it is, unless the draft has
-  no text to compare (see `Hologram.Migration`). Without a draft, a new one is written there. The
-  given draft holds no resolve! - the fold refuses one, and its questions are answered before new
-  ones are asked.
+  `end`, so its hand-written code and comments stay as they are. The text is written beside the
+  draft and renamed over it, so a write that fails leaves the draft whole. A draft.ex holding other
+  text than the given draft compiled from, as one saved since, raises and stays as it is, unless
+  the draft has no text to compare (see `Hologram.Migration`). Without a draft, a new one is written
+  there. The given draft holds no resolve! - the fold refuses one, and its questions are answered
+  before new ones are asked.
 
   What the draft created under a name the finalized migrations don't have never reached production,
   so no tab opened before the deploy reads it: a delete of it asks no question, the rename questions offer no old_clients_get for it, and no note
@@ -78,7 +80,7 @@ defmodule Hologram.Migration.Generator do
 
       {path, text, first_line} = draft_text(plan, finalized, draft, format, opts)
 
-      File.write!(path, text)
+      FileUtils.write_atomically!(path, text)
 
       {:ok, path, resolve_lines(text, first_line)}
     end
