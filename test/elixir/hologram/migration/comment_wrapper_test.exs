@@ -55,6 +55,12 @@ defmodule Hologram.Migration.CommentWrapperTest do
     assert wrap(source, 30) == source
   end
 
+  test "text that doesn't parse stays as it is" do
+    source = text("# a comment well over the line length of this test\ndef f do\n")
+
+    assert wrap(source, 20) == source
+  end
+
   test "the rename question continues its rows at the padded description column" do
     assert wrap(text(@rename_question), 98) ==
              text("""

@@ -10,6 +10,7 @@ defmodule Hologram.Migration.GeneratorTest do
   import Hologram.Migration.Generator
 
   alias Hologram.Entity.Model
+  alias Hologram.Migration
   alias Hologram.Migration.Diff
   alias Hologram.Migration.Loader
   alias Hologram.Migration.ShadowVerifier
@@ -70,6 +71,37 @@ defmodule Hologram.Migration.GeneratorTest do
     files
     |> Enum.map(fn {version, body} -> compile_migration(version, body) end)
     |> Loader.from_modules!()
+  end
+
+  # The lines of the given text longer than the given length.
+  defp lines_over(text, length) do
+    text
+    |> String.split("\n")
+    |> Enum.filter(&(String.length(&1) > length))
+  end
+
+  # The history and model of a draft whose comments run long: a note about a value added to an
+  # enum, and a rename question.
+  defp long_comments_case do
+    migrations =
+      history([
+        {"20260813091521000",
+         """
+         create_entity_type MyApp.Task do
+           add_attribute :level, :enum, values: [:low]
+           add_attribute :title, :string
+         end
+         """}
+      ])
+
+    current =
+      model(%{
+        MyApp.Task => %{
+          attributes: [{:level, :enum, [values: [:low, :high]]}, {:name, :string, []}]
+        }
+      })
+
+    {migrations, current}
   end
 
   defp model(entities) do
@@ -1908,6 +1940,68 @@ defmodule Hologram.Migration.GeneratorTest do
              |> String.contains?("resolve! :attributes")
     end
 
+    test "wraps the comments it writes at the project's line length" do
+      formatter_opts = [line_length: 80, locals_without_parens: Migration.locals_without_parens()]
+
+      format = fn text ->
+        IO.iodata_to_binary([Code.format_string!(text, formatter_opts), "\n"])
+      end
+
+      opts =
+        "wraps_at_project_line_length"
+        |> opts!()
+        |> Keyword.merge(format: format, formatter_opts: formatter_opts)
+
+      {migrations, current} = long_comments_case()
+
+      assert {:ok, path, [_line]} = amend(migrations, nil, current, opts)
+
+      written = File.read!(path)
+
+      assert written =~ "# Tabs opened before the deploy don't know the values added to :level"
+      assert written =~ "old_clients_get: <value or expression>  - the\n"
+      assert lines_over(written, 80) == []
+      assert format.(written) == written
+    end
+
+    test "wraps the sections it writes into a draft and leaves the draft's own comments as they are" do
+      opts =
+        "wraps_written_sections"
+        |> opts!()
+        |> Keyword.put(:formatter_opts, line_length: 98)
+
+      path = Path.join(opts[:dir], "draft.ex")
+      {migrations, current} = long_comments_case()
+
+      hand_written =
+        "  # A hand-written note about the level of a task, written well past the line length of " <>
+          "the project."
+
+      File.write!(
+        path,
+        normalize_newlines("""
+        defmodule #{inspect(draft_module(opts))} do
+          use Hologram.Migration
+
+        #{hand_written}
+          update_entity_type MyApp.Task do
+            add_enum_value :level, :high, after: :low
+          end
+        end
+        """)
+      )
+
+      draft = compile_draft(path)
+
+      assert {:ok, ^path, [_line]} = amend(migrations, draft, current, opts)
+
+      written = File.read!(path)
+
+      assert written =~ hand_written <> "\n"
+      assert written =~ "old_clients_get: <value or expression>  - the same"
+      assert lines_over(written, 98) == [hand_written]
+    end
+
     @tag :database
     test "does nothing when the history already produces the model" do
       opts = opts!("nothing_to_do")
@@ -1968,7 +2062,7 @@ defmodule Hologram.Migration.GeneratorTest do
     end
   end
 
-  describe "render/3" do
+  describe "render/4" do
     test "renders entity type blocks in alphabetical order after the renames" do
       plan = %{
         ops: [

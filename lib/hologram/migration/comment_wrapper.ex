@@ -22,7 +22,8 @@ defmodule Hologram.Migration.CommentWrapper do
 
   @doc """
   Returns the given code text with each comment line that starts its line and runs over the
-  given line length wrapped to fit it, where its words allow. Other lines stay as they are.
+  given line length wrapped to fit it, where its words allow. Other lines stay as they are, and
+  so does text that doesn't parse.
   """
   @spec wrap(String.t(), pos_integer) :: String.t()
   def wrap(text, line_length) do
@@ -60,8 +61,15 @@ defmodule Hologram.Migration.CommentWrapper do
 
   defp break_point?(_next), do: true
 
+  # Text that doesn't parse, as a custom format can give, has no comments to find, so it's
+  # written as it is and the compile that follows says what's wrong.
   defp comment_line_numbers(text, lines) do
-    {_ast, comments} = Code.string_to_quoted_with_comments!(text, emit_warnings: false)
+    comments =
+      case Code.string_to_quoted_with_comments(text, emit_warnings: false) do
+        {:ok, _ast, comments} -> comments
+        {:error, _reason} -> []
+      end
+
     line_tuple = List.to_tuple(lines)
 
     for %{line: number, column: column} <- comments,

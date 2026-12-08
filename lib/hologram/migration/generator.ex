@@ -6,6 +6,7 @@ defmodule Hologram.Migration.Generator do
   alias Hologram.Entity.Model
   alias Hologram.Job
   alias Hologram.Migration
+  alias Hologram.Migration.CommentWrapper
   alias Hologram.Migration.Compactor
   alias Hologram.Migration.Diff
   alias Hologram.Migration.Loader
@@ -59,6 +60,8 @@ defmodule Hologram.Migration.Generator do
       Required while `:dir` holds no migration
     * `:format` - formats what's written, by default with the vocabulary's locals_without_parens
       alone; the generate task passes the project's formatter
+    * `:formatter_opts` - the project's formatter options, whose `:line_length` is the width the
+      comments written into the draft wrap at, none by default
   """
   @spec amend(list(%{atom => any}), %{atom => any} | nil, %{atom => any}, keyword) ::
           :nothing_to_do | {:ok, String.t(), list(pos_integer)}
@@ -269,7 +272,8 @@ defmodule Hologram.Migration.Generator do
 
   @doc """
   Returns the text of the migration module with the given name expressing the given plan,
-  formatted with the given function.
+  formatted with the given function, with the comments it writes wrapped at the given line length,
+  when one is given.
 
   Entity type renames come first, so every later line names the type as the current model
   does - then the blocks creating entity types, so a relationship never sits above the type it
@@ -281,8 +285,9 @@ defmodule Hologram.Migration.Generator do
   config formats it; the generate task formats with the project's own config, so a fresh
   file is what the project's mix format would write.
   """
-  @spec render(%{atom => any}, module, (String.t() -> String.t())) :: String.t()
-  def render(plan, module, format \\ &format/1) do
+  @spec render(%{atom => any}, module, (String.t() -> String.t()), pos_integer | nil) ::
+          String.t()
+  def render(plan, module, format \\ &format/1, line_length \\ nil) do
     {delete_questions, questions} = Enum.split_with(plan.questions, &(&1.kind == :delete))
     noted = Map.get(plan, :old_tab_lines, %{})
 
@@ -301,15 +306,18 @@ defmodule Hologram.Migration.Generator do
 
     # @moduledoc false because Credo's strict checks read the source, where the module
     # the generator writes would otherwise have none.
-    format.("""
-    defmodule #{inspect(module)} do
-    @moduledoc false
+    formatted =
+      format.("""
+      defmodule #{inspect(module)} do
+      @moduledoc false
 
-    use Hologram.Migration
+      use Hologram.Migration
 
-    #{body}
-    end
-    """)
+      #{body}
+      end
+      """)
+
+    if line_length, do: CommentWrapper.wrap(formatted, line_length), else: formatted
   end
 
   # The ops that can express each ambiguity, with what each one does to existing data.
@@ -712,7 +720,7 @@ defmodule Hologram.Migration.Generator do
 
     File.mkdir_p!(dir)
 
-    {Path.join(dir, "draft.ex"), render(plan, module, format), 1}
+    {Path.join(dir, "draft.ex"), render(plan, module, format, line_length(opts)), 1}
   end
 
   # The draft's own path was taken relative to the directory it compiled from, which needn't be this
@@ -741,7 +749,7 @@ defmodule Hologram.Migration.Generator do
 
     sections =
       plan
-      |> render(draft.module, format)
+      |> render(draft.module, format, line_length(opts))
       |> section_lines()
 
     # The use line is always above, so an empty line sets the sections apart.
@@ -749,6 +757,13 @@ defmodule Hologram.Migration.Generator do
     text = Enum.join(kept_lines ++ sections ++ below, line_break)
 
     {path, text, length(kept_lines) + 1}
+  end
+
+  # The width the comments written into the draft wrap at, if any.
+  defp line_length(opts) do
+    opts
+    |> Keyword.get(:formatter_opts, [])
+    |> Keyword.get(:line_length)
   end
 
   # The given lines with their trailing blank ones replaced by one.
