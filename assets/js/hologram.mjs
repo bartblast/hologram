@@ -1325,6 +1325,38 @@ export default class Hologram {
     );
   }
 
+  // Takes over the popstates from the shell (see Hologram.UI.Runtime), once the runtime listens for
+  // them, and returns the history entry the document was loaded for, as its pathname and its state,
+  // and whether a popstate came before the runtime listened. Going between the entries the earlier page pushed
+  // fires popstate in a document loaded from history too, which can happen before the runtime
+  // listens. The shell records the last such popstate and the entry the document was loaded for,
+  // and the document starts as the page of that entry. The recorded popstate is then handled like
+  // one that comes before the first render (see handlePopstateEvent). Only the last one, since
+  // each popstate takes over from the one before it. A document with no shell (a test one) has
+  // neither record.
+  //
+  // Made public to make tests easier
+  static takeOverPopstates() {
+    window.removeEventListener("popstate", globalThis.Hologram._recordPopstate);
+
+    const pendingPopstate = globalThis.Hologram._pendingPopstate ?? null;
+
+    const {pathname, state} = globalThis.Hologram._documentEntry ?? {
+      pathname: window.location.pathname,
+      state: history.state,
+    };
+
+    delete globalThis.Hologram._documentEntry;
+    delete globalThis.Hologram._pendingPopstate;
+    delete globalThis.Hologram._recordPopstate;
+
+    if (pendingPopstate !== null) {
+      Hologram.handlePopstateEvent(pendingPopstate);
+    }
+
+    return {isPopstateRecorded: pendingPopstate !== null, pathname, state};
+  }
+
   // Takes in the tables a document stored, when they were stored for the identity this document
   // was rendered for. Tables stored for another identity can hold another user's data, and ones
   // stored with no tag - before stored tables were tagged, or after the identity changed under
@@ -2176,6 +2208,10 @@ export default class Hologram {
 
     window.addEventListener("popstate", Hologram.handlePopstateEvent);
 
+    // Right after the listener above, so that no popstate falls between the shell's records and
+    // the listener.
+    const documentEntry = $.takeOverPopstates();
+
     // The page is being left, for good or into the browser's back/forward cache.
     window.addEventListener("pagehide", () => Sse.suspend());
 
@@ -2214,14 +2250,14 @@ export default class Hologram {
     // Recorded before anything is awaited: a jump to a #fragment can come at any point from here
     // on. Neither branch below changes the URL, and a snapshot restored at boot is of the page the
     // document was loaded for, under that URL.
-    $.pagePath = window.location.pathname;
+    $.pagePath = documentEntry.pathname;
 
     // The entry carries an id when the tab has been on it before: gone back or forward to,
     // reloaded, or, in Chrome, loaded again under the same URL. Its snapshot is restored only for
     // Back and Forward (see isDocumentSnapshotRestorable).
-    if (history.state) {
-      $.historyId = history.state;
-      const pageSnapshot = await $.#getPageSnapshot(history.state);
+    if (documentEntry.state) {
+      $.historyId = documentEntry.state;
+      const pageSnapshot = await $.#getPageSnapshot(documentEntry.state);
 
       if ($.isDocumentSnapshotRestorable(pageSnapshot, $.isBackForwardLoad())) {
         $.#documentSnapshot = pageSnapshot;
@@ -2230,8 +2266,12 @@ export default class Hologram {
       $.historyId = Utils.randomUUID();
 
       // Only tags the entry with its id. Given no URL, the browser keeps the one the user opened,
-      // query string and fragment included.
-      history.replaceState($.historyId, null);
+      // query string and fragment included. Not when a popstate came before the runtime listened:
+      // the browser may be on another entry, and the recorded popstate tags the document's own
+      // entry when it is back on it (see handlePopstateEvent).
+      if (!documentEntry.isPopstateRecorded) {
+        history.replaceState($.historyId, null);
+      }
     }
 
     await $.restoreEts();

@@ -123,6 +123,15 @@ defmodule Hologram.UI.RuntimeTest do
                    }
                  }, true);
 
+                 globalThis.Hologram._documentEntry = {pathname: window.location.pathname, state: history.state};
+                 globalThis.Hologram._pendingPopstate = null;
+
+                 globalThis.Hologram._recordPopstate = function(event) {
+                   globalThis.Hologram._pendingPopstate = event;
+                 };
+
+                 window.addEventListener("popstate", globalThis.Hologram._recordPopstate);
+
                  document.currentScript.remove();
                </script>\
              """)
@@ -164,6 +173,15 @@ defmodule Hologram.UI.RuntimeTest do
                      globalThis.Hologram._loadedScripts.push(event.target.src);
                    }
                  }, true);
+
+                 globalThis.Hologram._documentEntry = {pathname: window.location.pathname, state: history.state};
+                 globalThis.Hologram._pendingPopstate = null;
+
+                 globalThis.Hologram._recordPopstate = function(event) {
+                   globalThis.Hologram._pendingPopstate = event;
+                 };
+
+                 window.addEventListener("popstate", globalThis.Hologram._recordPopstate);
 
                  document.currentScript.remove();
                </script>\

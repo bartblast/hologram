@@ -9179,6 +9179,97 @@ describe("Hologram", () => {
     });
   });
 
+  describe("takeOverPopstates()", () => {
+    let reloadStub, removeEventListenerStub;
+
+    beforeEach(() => {
+      Hologram.bootState = "pending";
+      reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
+      removeEventListenerStub = sinon.stub(window, "removeEventListener");
+    });
+
+    afterEach(() => {
+      sinon.restore();
+      delete globalThis.Hologram._documentEntry;
+      delete globalThis.Hologram._pendingPopstate;
+      delete globalThis.Hologram._recordPopstate;
+      Hologram.bootState = "pending";
+      Hologram.bootStateWaiters = [];
+      history.replaceState(null, null);
+    });
+
+    const recordShell = (pendingPopstate) => {
+      const recordPopstate = () => null;
+
+      globalThis.Hologram._documentEntry = {
+        pathname: "/my-document-path",
+        state: "history-document-entry",
+      };
+
+      globalThis.Hologram._pendingPopstate = pendingPopstate;
+      globalThis.Hologram._recordPopstate = recordPopstate;
+
+      return recordPopstate;
+    };
+
+    it("returns the entry the shell recorded and stops the shell's recording", () => {
+      const recordPopstate = recordShell(null);
+
+      assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+        isPopstateRecorded: false,
+        pathname: "/my-document-path",
+        state: "history-document-entry",
+      });
+
+      sinon.assert.calledOnceWithExactly(
+        removeEventListenerStub,
+        "popstate",
+        recordPopstate,
+      );
+
+      assert.notProperty(globalThis.Hologram, "_documentEntry");
+      assert.notProperty(globalThis.Hologram, "_pendingPopstate");
+      assert.notProperty(globalThis.Hologram, "_recordPopstate");
+      assert.deepStrictEqual(Hologram.bootStateWaiters, []);
+    });
+
+    // A popstate in a document loaded from history, before the runtime listens, has taken the
+    // browser off the entry the document was loaded for.
+    it("handles the recorded popstate once the start settles, and returns the entry the document was loaded for", async () => {
+      recordShell({state: "history-other-entry"});
+
+      // The browser is on the entry the popstate went to.
+      history.replaceState("history-other-entry", null);
+
+      assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+        isPopstateRecorded: true,
+        pathname: "/my-document-path",
+        state: "history-document-entry",
+      });
+
+      assert.equal(Hologram.bootStateWaiters.length, 1);
+      sinon.assert.notCalled(reloadStub);
+
+      // A failed start is the settled state whose handling needs nothing else stubbed.
+      Hologram.bootStateWaiters[0]("failed");
+      await waitForEventLoop();
+
+      sinon.assert.calledOnce(reloadStub);
+    });
+
+    it("returns the current entry when there is no shell", () => {
+      history.replaceState("history-current-entry", null);
+
+      assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+        isPopstateRecorded: false,
+        pathname: window.location.pathname,
+        state: "history-current-entry",
+      });
+
+      assert.deepStrictEqual(Hologram.bootStateWaiters, []);
+    });
+  });
+
   describe("trackInitialScripts()", () => {
     const globalFieldNames = [
       "assetManifest",

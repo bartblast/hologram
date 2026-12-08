@@ -18,6 +18,11 @@ defmodule Hologram.UI.Runtime do
   # runtime runs and has listeners of its own (see trackInitialScripts() in
   # assets/js/hologram.mjs). A script's error and load events don't bubble, so they are caught in
   # the capture phase, and a load event never reaches the window.
+  #
+  # It also records the history entry the document was loaded for and the last popstate before the
+  # runtime listens for them: going between the entries the earlier page pushed fires popstate in
+  # a document loaded from history too, and the runtime handles a recorded one once it starts (see
+  # #init() in assets/js/hologram.mjs).
   @impl Component
   def template do
     ~HOLO"""
@@ -45,6 +50,15 @@ defmodule Hologram.UI.Runtime do
             globalThis.Hologram._loadedScripts.push(event.target.src);
           \}
         \}, true);
+
+        globalThis.Hologram._documentEntry = \{pathname: window.location.pathname, state: history.state\};
+        globalThis.Hologram._pendingPopstate = null;
+
+        globalThis.Hologram._recordPopstate = function(event) \{
+          globalThis.Hologram._pendingPopstate = event;
+        \};
+
+        window.addEventListener("popstate", globalThis.Hologram._recordPopstate);
 
         document.currentScript.remove();
       </script>
