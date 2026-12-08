@@ -107,9 +107,9 @@ defmodule Hologram.Migration.Rows do
     end
   end
 
-  # An attribute updated, or an enum value deleted, that a later op of its chunk deletes keeps no
-  # column to change, as the migrator drops the column whole and adds any new one the chunk gives
-  # the name.
+  # An attribute added or updated, or an enum value deleted, that a later op of its chunk deletes
+  # keeps no column to change, as the migrator drops the column whole and adds any new one the chunk
+  # gives the name.
   defp mark_dropped(ops) do
     {marked, _dropped} =
       ops
@@ -121,8 +121,9 @@ defmodule Hologram.Migration.Rows do
         %{op: :delete_entity_type} = op, dropped ->
           {op, MapSet.put(dropped, op.entity_type)}
 
-        %{op: op_name} = op, dropped when op_name in [:update_attribute, :delete_enum_value] ->
-          name = if op_name == :update_attribute, do: op.name, else: op.attribute
+        %{op: op_name} = op, dropped
+        when op_name in [:add_attribute, :update_attribute, :delete_enum_value] ->
+          name = if op_name == :delete_enum_value, do: op.attribute, else: op.name
 
           gone =
             MapSet.member?(dropped, op.entity_type) or
@@ -524,6 +525,15 @@ defmodule Hologram.Migration.Rows do
   # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
   defp reference_field(name), do: :"#{name}_id"
 
+  # A chunk that deletes the attribute later drops its column whole, with nothing cast, filled or
+  # refused.
+  defp apply_step(
+         {%{op: op_name, column_dropped: true}, _pre_model, _post_model, _chunk_model},
+         graph
+       )
+       when op_name in [:add_attribute, :update_attribute, :delete_enum_value],
+       do: graph
+
   defp apply_step({%{op: op}, _pre_model, _post_model, _chunk_model}, graph)
        when op in @passing_ops,
        do: graph
@@ -633,15 +643,6 @@ defmodule Hologram.Migration.Rows do
         else: node
     end)
   end
-
-  # A chunk that deletes the attribute later drops its column whole, with nothing cast, filled or
-  # refused.
-  defp apply_step(
-         {%{op: op_name, column_dropped: true}, _pre_model, _post_model, _chunk_model},
-         graph
-       )
-       when op_name in [:update_attribute, :delete_enum_value],
-       do: graph
 
   # The migrator refuses a row holding the value only when the chunk removes it from the enum, not
   # when the chunk adds it back, turns the enum into another type or drops the column.
