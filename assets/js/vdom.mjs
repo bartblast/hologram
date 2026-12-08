@@ -784,9 +784,10 @@ export default class Vdom {
   //
   // A resource key names what the element loads, and is the one thing a tag match is not enough
   // for: adopting a script element for a different src would leave the old code running, since a
-  // script that has already executed does not run again when its src changes. The key an element
-  // carries for its place, which the DOM never held, does not constrain the pairing - it is
-  // identity rather than content.
+  // script that has already executed does not run again when its src changes. It is compared the
+  // way the DOM element reads (see #renderedResourceKey), so a repeated script or one whose code
+  // holds carriage returns pairs too. The key an element carries for its place, which the DOM
+  // never held, does not constrain the pairing - it is identity rather than content.
   //
   // Case is dropped on both sides. An HTML tag name has no case - the DOM reads it back uppercase
   // whatever the markup wrote - while an SVG or MathML one keeps the case the spec gives it, and
@@ -823,7 +824,8 @@ export default class Vdom {
     }
 
     return $.#isResourceKey(renderedVnode.key)
-      ? $.#resourceKey(domNode, $.#domNodeAttrs(domNode)) === renderedVnode.key
+      ? $.#resourceKey(domNode, $.#domNodeAttrs(domNode)) ===
+          $.#renderedResourceKey(renderedVnode)
       : true;
   }
 

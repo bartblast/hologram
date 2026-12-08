@@ -596,6 +596,76 @@ describe("Vdom", () => {
       assert.equal(serverScript.getAttribute("type"), "text/javascript");
     });
 
+    it("adopts each of two identical scripts, though the render numbers the repeat's key", () => {
+      const scriptVnode = () =>
+        vnode(
+          "script",
+          {
+            attrs: {},
+            hologramScript: {code: null, src: "/my.js"},
+            key: "__hologramScript__:/my.js",
+          },
+          [],
+        );
+
+      const {container, patched} = adopt(
+        Vdom.dedupeKeys([scriptVnode(), scriptVnode()]),
+        '<script src="/my.js"></script><script src="/my.js"></script>',
+      );
+
+      const scripts = Array.from(container.children);
+
+      patched();
+
+      assert.deepStrictEqual(Array.from(container.children), scripts);
+    });
+
+    it("adopts an inline script whose rendered code holds carriage returns", () => {
+      const {container, patched} = adopt(
+        [
+          vnode(
+            "script",
+            {
+              attrs: {},
+              hologramScript: {code: "a();\r\nb();", src: null},
+              key: "__hologramScript__:a();\r\nb();",
+            },
+            [],
+          ),
+        ],
+        "<script>a();\r\nb();</script>",
+      );
+
+      const serverScript = container.querySelector("script");
+
+      patched();
+
+      assert.equal(container.querySelector("script"), serverScript);
+    });
+
+    it("adopts each of two identical links, though the render numbers the repeat's key", () => {
+      const linkVnode = () =>
+        vnode(
+          "link",
+          {
+            attrs: {href: "/my.css", rel: "stylesheet"},
+            key: "__hologramLink__:/my.css",
+          },
+          [],
+        );
+
+      const {container, patched} = adopt(
+        Vdom.dedupeKeys([linkVnode(), linkVnode()]),
+        '<link href="/my.css" rel="stylesheet"><link href="/my.css" rel="stylesheet">',
+      );
+
+      const links = Array.from(container.children);
+
+      patched();
+
+      assert.deepStrictEqual(Array.from(container.children), links);
+    });
+
     it("leaves the nonce of a server-rendered element in place", () => {
       const {container, mirrored, patched} = adopt(
         [vnode("style", {attrs: {}}, ["a {}"])],
