@@ -6977,7 +6977,14 @@ describe("Hologram", () => {
       it("takes the id of the page on screen when it is under the page's path, whatever its query string", async () => {
         const originalState = history.state;
         const originalUrl = window.location.href;
-        history.pushState(null, "", `${window.location.pathname}?tab=reviews`);
+        // Replaced rather than pushed, so no entry is left behind for later tests. The handler is
+        // called directly, so it only needs the browser on such an entry.
+        replaceStateStub.wrappedMethod.call(
+          history,
+          null,
+          "",
+          `${window.location.pathname}?tab=reviews`,
+        );
 
         try {
           await Hologram.handlePopstateEvent({state: null});
