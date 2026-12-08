@@ -874,6 +874,36 @@ defmodule Hologram.Migration.DraftWriterTest do
       assert file_names == ["20260813091522123.ex", "draft.ex"]
     end
 
+    @tag :database
+    test "puts the draft back and leaves no finalized file when the compile at its path fails" do
+      opts = opts!("finalize_install_compile_fails")
+      draft_path = file_path(opts, "draft.ex")
+
+      # The module body raises outside the scratch directory the copy is verified in, so only the
+      # compile of the finalized file at its path fails.
+      source =
+        draft_source(opts, """
+        if not String.contains?(__DIR__, "migration_finalize") do
+          raise "compiled outside the scratch directory"
+        end
+
+        create_entity_type MyApp.Memo
+        """)
+
+      File.write!(draft_path, source)
+
+      current = model(%{MyApp.Memo => %{}, MyApp.Task => %{}})
+
+      capture_io(:stderr, fn ->
+        assert_raise RuntimeError, ~r/compiled outside the scratch directory/, fn ->
+          finalize_draft(tasks_history(), current, @timestamp, opts)
+        end
+      end)
+
+      assert File.read!(draft_path) == source
+      assert File.ls!(opts[:dir]) == ["draft.ex"]
+    end
+
     test "refuses to finalize beside a draft a stopped finalize left aside" do
       opts = opts!("finalize_stranded")
       draft_path = file_path(opts, "draft.ex")
