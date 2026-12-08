@@ -1079,12 +1079,15 @@ describe("Vdom", () => {
 
         const [foreignStyle, layoutStyle] = element.children;
 
-        patched();
+        const booted = patched();
 
         assert.deepStrictEqual(Array.from(element.children), [
           foreignStyle,
           layoutStyle,
         ]);
+
+        assert.equal(booted.children[0].elm, layoutStyle);
+        assert.equal(foreignStyle.textContent, ".x-tool {}");
       });
 
       it("adopts an element carrying a nonce the render keeps", () => {
