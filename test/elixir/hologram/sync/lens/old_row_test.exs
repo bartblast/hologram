@@ -636,6 +636,21 @@ defmodule Hologram.Sync.Lens.OldRowTest do
                 }}
     end
 
+    test "a {Type, ref} row giving its reference to a row holding the list that gives no id" do
+      ops = [trip_op(:delete_attribute, name: :rank, opts: [old_clients_get: 0])]
+
+      assert_raise Hologram.MisuseError,
+                   ~r/a MyApp.Stop row under \{MyApp.Stop, :trip\} gives :trip_id nil, but it points at the MyApp.Trip row holding it/,
+                   fn -> old_row(ops, @trip, %{{@stop, :trip} => [%{trip_id: nil}]}) end
+
+      assert_raise Hologram.MisuseError,
+                   ~r/gives :trip_id "t1", but the MyApp.Trip row holding it gives no :id - give it :id "t1"/,
+                   fn -> old_row(ops, @trip, %{{@stop, :trip} => [%{trip_id: "t1"}]}) end
+
+      assert old_row(ops, @trip, %{:id => "t1", {@stop, :trip} => [%{trip_id: "t1"}]}) ==
+               {:ok, %{:id => "t1", :rank => 0, {@stop, :trip} => [%{trip_id: "t1"}]}}
+    end
+
     test "a member of a {Type, ref} row reads back through the row holding it the list it's in" do
       visits = %{
         op: :add_attribute,

@@ -1443,6 +1443,7 @@ defmodule Hologram.Sync.Lens do
        when is_atom(type) and is_atom(ref) do
     with %{relationships: relationships} <- model.entity_types[type],
          {^ref, ^entity_type, _opts} <- List.keyfind(relationships, ref, 0) do
+      refuse_unnamed_holder!(row, entity_type, {type, ref}, rows)
       implied = list_implied(row, {type, ref})
       old_rows = old_rows(lens, type, {rows, implied}, model, {entity_type, {type, ref}})
 
@@ -1714,6 +1715,32 @@ defmodule Hologram.Sync.Lens do
     |> implied(:id, reference_key(ref))
     |> Map.put(ref, row)
   end
+
+  # A row of a {Type, ref} list that gives its reference needs the row holding the list to give its
+  # id, itself or through a copy of it a row of its lists gives, as that's the id it points at.
+  defp refuse_unnamed_holder!(%{id: id}, _entity_type, _field, _rows) when id != nil, do: :ok
+
+  defp refuse_unnamed_holder!(_row, entity_type, {type, ref} = field, rows) when is_list(rows) do
+    reference_key = reference_key(ref)
+
+    Enum.each(rows, fn
+      %{^reference_key => reference} when is_nil(reference) ->
+        raise Hologram.MisuseError,
+              "a #{inspect(type)} row under #{inspect(field)} gives #{inspect(reference_key)} " <>
+                "nil, but it points at the #{inspect(entity_type)} row holding it"
+
+      %{^reference_key => reference} ->
+        raise Hologram.MisuseError,
+              "a #{inspect(type)} row under #{inspect(field)} gives #{inspect(reference_key)} " <>
+                "#{inspect(reference)}, but the #{inspect(entity_type)} row holding it gives no " <>
+                ":id - give it :id #{inspect(reference)}"
+
+      _unnamed ->
+        :ok
+    end)
+  end
+
+  defp refuse_unnamed_holder!(_row, _entity_type, _field, _rows), do: :ok
 
   # A to-one given both as its reference and as its row is nil in both or in neither.
   defp check_reference!(entity_type, row, name, value) do
