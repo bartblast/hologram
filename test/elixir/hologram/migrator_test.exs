@@ -1365,6 +1365,22 @@ defmodule Hologram.MigratorTest do
 
       assert ensure_managed!(%{@context | env: "dev"}) == :rebuild_needed
     end
+
+    test "raises in dev for a database managed by schema reconciliation at a newer layout" do
+      claim_as("reconciliation", "dev")
+
+      {:ok, _result} =
+        Connection.query(~s(UPDATE "hologram_system"."database" SET "system_schema_version" = 3))
+
+      expected_msg =
+        "the configured database's system tables are at layout version 3, from a newer " <>
+          "Hologram - this Hologram knows layout versions up to 2 - upgrade Hologram or " <>
+          "point the config at another database"
+
+      assert_error RuntimeError, expected_msg, fn ->
+        ensure_managed!(%{@context | env: "dev"} |> Map.put(:system_upgrades, [{2, []}]))
+      end
+    end
   end
 
   describe "pending/2" do

@@ -1354,7 +1354,9 @@ defmodule Hologram.Migrator do
                 "the current env is \"#{context.env}\" - " <>
                 "the config points at another env's database"
 
+      # A layout from a newer Hologram is refused before anything asks to rebuild it.
       marker.managed_by == "reconciliation" and context.env == "dev" ->
+        SchemaReconciler.check_system_schema_version!(marker, context)
         :rebuild_needed
 
       marker.managed_by == "reconciliation" ->
