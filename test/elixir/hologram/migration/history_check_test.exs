@@ -694,6 +694,7 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
   describe "same_fn_code?/4" do
     # The applied draft's row, its ops read back, and a draft of the given body.
+    # Compares the draft's leading ops, as many as the row holds, the way the dev migrator does.
     defp same_fn_code_of?(applied_body, body) do
       row =
         applied_body
@@ -701,8 +702,9 @@ defmodule Hologram.Migration.HistoryCheckTest do
         |> record()
 
       draft = migration(body, "draft")
+      leading_ops = Enum.take(draft.ops, length(row.ops))
 
-      same_fn_code?(row.ops, row.source_code, draft.ops, draft.source_code)
+      same_fn_code?(row.ops, row.source_code, leading_ops, draft.source_code)
     end
 
     test "is true for the same fns compiled as another module, written otherwise" do
@@ -791,15 +793,7 @@ defmodule Hologram.Migration.HistoryCheckTest do
           end
           """
 
-      row =
-        applied_body
-        |> migration("draft")
-        |> record()
-
-      draft = migration(body, "draft")
-      leading_ops = Enum.take(draft.ops, length(row.ops))
-
-      assert same_fn_code?(row.ops, row.source_code, leading_ops, draft.source_code)
+      assert same_fn_code_of?(applied_body, body)
     end
 
     test "is false for an edited function the fn calls on __MODULE__" do
