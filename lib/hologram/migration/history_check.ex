@@ -974,7 +974,9 @@ defmodule Hologram.Migration.HistoryCheck do
     |> Enum.any?(&match?({kind, _meta, [_head | _rest]} when kind in @def_kinds, &1))
   end
 
-  # Through Module, written as Module, Elixir.Module or :"Elixir.Module".
+  # Through Module, written as Module, Elixir.Module or :"Elixir.Module". An alias of Module
+  # under another name and an import of Module let the calls name another receiver or none, so
+  # either one counts as such a call.
   defp module_attribute_call?(statement) do
     statement
     |> Macro.prewalker()
@@ -982,6 +984,12 @@ defmodule Hologram.Migration.HistoryCheck do
       {{:., _dot_meta, [receiver, fun]}, _meta, _args}
       when fun in [:delete_attribute, :get_attribute, :put_attribute, :register_attribute] ->
         module_receiver?(receiver)
+
+      {:import, _meta, [target | _opts]} ->
+        module_receiver?(target)
+
+      {kind, _meta, [target, opts]} when kind in [:alias, :require] and is_list(opts) ->
+        module_receiver?(target) and Keyword.has_key?(opts, :as)
 
       _node ->
         false

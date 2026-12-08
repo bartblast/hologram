@@ -1391,6 +1391,28 @@ defmodule Hologram.Migration.HistoryCheckTest do
       refute same_fn_code_of?(applied_body, edit(applied_body, "\"-\")", "\"+\")"))
     end
 
+    test "compares the whole sources when an attribute is set through an alias of Module" do
+      applied_body =
+        edit(
+          @fn_body,
+          "@separator \"-\"",
+          "alias Module, as: Attr\n\nAttr.put_attribute(__MODULE__, :separator, \"-\")"
+        )
+
+      refute same_fn_code_of?(applied_body, edit(applied_body, "\"-\")", "\"+\")"))
+    end
+
+    test "compares the whole sources when an attribute is set through an import of Module" do
+      applied_body =
+        edit(
+          @fn_body,
+          "@separator \"-\"",
+          "import Module, only: [put_attribute: 3]\n\nput_attribute(__MODULE__, :separator, \"-\")"
+        )
+
+      refute same_fn_code_of?(applied_body, edit(applied_body, "\"-\")", "\"+\")"))
+    end
+
     test "is false for an edited default of the module's struct the fn builds" do
       applied_body = """
       defstruct separator: "-"
