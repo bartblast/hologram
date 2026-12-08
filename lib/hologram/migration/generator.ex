@@ -61,7 +61,7 @@ defmodule Hologram.Migration.Generator do
     * `:format` - formats what's written, by default with the vocabulary's locals_without_parens
       alone; the generate task passes the project's formatter
     * `:formatter_opts` - the project's formatter options, whose `:line_length` is the width the
-      comments written into the draft wrap at, none by default
+      comments written into the draft wrap at, 98 by default
   """
   @spec amend(list(%{atom => any}), %{atom => any} | nil, %{atom => any}, keyword) ::
           :nothing_to_do | {:ok, String.t(), list(pos_integer)}
@@ -272,8 +272,7 @@ defmodule Hologram.Migration.Generator do
 
   @doc """
   Returns the text of the migration module with the given name expressing the given plan,
-  formatted with the given function, with the comments it writes wrapped at the given line length,
-  when one is given.
+  formatted with the given function, with the comments it writes wrapped at the given line length.
 
   Entity type renames come first, so every later line names the type as the current model
   does - then the blocks creating entity types, so a relationship never sits above the type it
@@ -285,9 +284,8 @@ defmodule Hologram.Migration.Generator do
   config formats it; the generate task formats with the project's own config, so a fresh
   file is what the project's mix format would write.
   """
-  @spec render(%{atom => any}, module, (String.t() -> String.t()), pos_integer | nil) ::
-          String.t()
-  def render(plan, module, format \\ &format/1, line_length \\ nil) do
+  @spec render(%{atom => any}, module, (String.t() -> String.t()), pos_integer) :: String.t()
+  def render(plan, module, format \\ &format/1, line_length \\ 98) do
     {delete_questions, questions} = Enum.split_with(plan.questions, &(&1.kind == :delete))
     noted = Map.get(plan, :old_tab_lines, %{})
 
@@ -317,7 +315,7 @@ defmodule Hologram.Migration.Generator do
       end
       """)
 
-    if line_length, do: CommentWrapper.wrap(formatted, line_length), else: formatted
+    CommentWrapper.wrap(formatted, line_length)
   end
 
   # The ops that can express each ambiguity, with what each one does to existing data.
@@ -759,11 +757,11 @@ defmodule Hologram.Migration.Generator do
     {path, text, length(kept_lines) + 1}
   end
 
-  # The width the comments written into the draft wrap at, if any.
+  # The width the comments written into the draft wrap at.
   defp line_length(opts) do
     opts
     |> Keyword.get(:formatter_opts, [])
-    |> Keyword.get(:line_length)
+    |> Keyword.get(:line_length, 98)
   end
 
   # The given lines with their trailing blank ones replaced by one.
