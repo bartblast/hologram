@@ -683,10 +683,7 @@ defmodule Hologram.Migration.Generator do
               "then run again"
     end
 
-    {above, below} =
-      source
-      |> String.split("\n")
-      |> Enum.split(module_end_line(source, path, draft.module) - 1)
+    {above, below} = split_at_module_end(source, path, draft.module)
 
     sections =
       plan
@@ -708,24 +705,58 @@ defmodule Hologram.Migration.Generator do
     |> then(&Enum.reverse(["" | &1]))
   end
 
-  # The line of the draft module's end, read from the file, which can hold more than the module.
-  defp module_end_line(source, path, module) do
+  # The draft's lines above its module's end and the ones from it on. An end sharing its line with
+  # code, as the last statement's, is split off onto a line of its own, so the sections go below
+  # that code.
+  defp split_at_module_end(source, path, module) do
+    {end_line, end_column, module_column} = module_end(source, path, module)
+
+    {above, [line | rest]} =
+      source
+      |> String.split("\n")
+      |> Enum.split(end_line - 1)
+
+    {before_end, from_end} = String.split_at(line, end_column - 1)
+
+    cond do
+      String.trim(before_end) == "" ->
+        {above, [line | rest]}
+
+      # The column counts what String.split_at/2 may count otherwise, as a character combining
+      # with the one before it.
+      not String.starts_with?(from_end, "end") ->
+        raise "#{Path.relative_to_cwd(path)}:#{end_line}: put the end of #{inspect(module)} on " <>
+                "a line of its own, then run again"
+
+      # Indented as the module's defmodule is.
+      true ->
+        indent = String.duplicate(" ", module_column - 1)
+        # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
+        {above ++ [String.trim_trailing(before_end)], [indent <> from_end | rest]}
+    end
+  end
+
+  # The line and column of the draft module's end, and the column of its defmodule, read from the
+  # file, which can hold more than the module.
+  defp module_end(source, path, module) do
     module_name = inspect(module)
 
-    {_ast, end_line} =
+    {_ast, end_position} =
       source
-      |> Code.string_to_quoted!(token_metadata: true, file: path)
+      |> Code.string_to_quoted!(token_metadata: true, columns: true, file: path)
       |> Macro.prewalk(nil, fn
         {:defmodule, meta, [{:__aliases__, _alias_meta, segments}, _body]} = node, nil ->
-          if alias_names?(segments, module),
-            do: {node, get_in(meta, [:end, :line])},
+          end_meta = Keyword.get(meta, :end, [])
+
+          if alias_names?(segments, module) and end_meta[:line] != nil,
+            do: {node, {end_meta[:line], end_meta[:column], meta[:column]}},
             else: {node, nil}
 
-        node, end_line ->
-          {node, end_line}
+        node, end_position ->
+          {node, end_position}
       end)
 
-    end_line || raise "#{path} holds no do-end block of #{module_name}"
+    end_position || raise "#{path} holds no do-end block of #{module_name}"
   end
 
   # Whether the given alias segments name the module, which a leading Elixir segment spells too.

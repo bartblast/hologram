@@ -186,6 +186,44 @@ defmodule Hologram.Migration.DraftWriterTest do
       assert File.read!(path) == draft_source(opts, expected)
     end
 
+    # Dev applied the draft's last statement, so the changes can't go above it.
+    test "writes the changes below the draft's last statement when its module's end shares its line" do
+      opts = opts!("appends_end_on_statement_line")
+      path = file_path(opts, "draft.ex")
+
+      File.write!(path, """
+      defmodule #{inspect(draft_module(opts))} do
+        use Hologram.Migration
+
+        update_entity_type MyApp.Task do
+          add_attribute :title, :string, optional: true
+        end end
+      """)
+
+      draft = compile_draft(path)
+
+      current =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:note, :string, [optional: true]}, {:title, :string, [optional: true]}]
+          }
+        })
+
+      assert {:ok, ^path, []} = amend(tasks_history(), draft, current, opts)
+
+      expected = """
+      update_entity_type MyApp.Task do
+        add_attribute :title, :string, optional: true
+      end
+
+      update_entity_type MyApp.Task do
+        add_attribute :note, :string, optional: true
+      end
+      """
+
+      assert File.read!(path) == draft_source(opts, expected)
+    end
+
     test "writes the changes below the draft when the formatter writes the use with parens" do
       opts = opts!("appends_use_parens")
 
