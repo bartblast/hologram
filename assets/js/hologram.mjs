@@ -1976,8 +1976,20 @@ export default class Hologram {
         state: history.state,
       };
 
+      // A freshly loaded document has no entries of its own besides the one it was loaded for, so
+      // a popstate to an entry with no state, at the document's address but for its #fragment, is
+      // a jump within the page: a link to a #fragment, or Back after one. The page stays on screen
+      // and takes the entry the browser is on as its own, as it would have once the runtime
+      // listened.
+      const isFragmentJump =
+        recordedPopstate !== null &&
+        recordedPopstate.state === null &&
+        history.state === null &&
+        shellEntry !== null &&
+        $.#isSameDocumentAddress(window.location.href, shellEntry.href);
+
       return {
-        hasLeftEntry: recordedPopstate !== null,
+        hasLeftEntry: recordedPopstate !== null && !isFragmentJump,
         key: null,
         pathname: entry.pathname,
         state: entry.state,

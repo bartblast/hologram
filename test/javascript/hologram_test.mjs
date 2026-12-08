@@ -10481,6 +10481,47 @@ describe("Hologram", () => {
       assert.isNull(Hologram.takeOverPopstates().state);
     });
 
+    // A link to a #fragment of a freshly loaded page, followed before the runtime listened. The
+    // page stays on screen, and the entry the browser is on is its own.
+    it("returns the current entry as not left when a freshly loaded page jumped to a fragment of its address", () => {
+      const documentHref = new URL(window.location.href);
+      documentHref.hash = "my-section";
+
+      history.replaceState(null, null);
+
+      recordShell(
+        {state: null},
+        {
+          href: documentHref.href,
+          key: null,
+          pathname: window.location.pathname,
+          state: null,
+        },
+      );
+
+      assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+        hasLeftEntry: false,
+        isMoveHandled: false,
+        key: null,
+        pathname: window.location.pathname,
+        state: null,
+      });
+    });
+
+    it("returns the entry as left when a freshly loaded page moved to an entry with no state at another address", () => {
+      history.replaceState(null, null);
+
+      recordShell({state: null}, {key: null, state: null});
+
+      assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+        hasLeftEntry: true,
+        isMoveHandled: true,
+        key: null,
+        pathname: "/my-document-path",
+        state: null,
+      });
+    });
+
     it("returns the current entry when there is no shell", () => {
       assert.deepStrictEqual(Hologram.takeOverPopstates(), {
         hasLeftEntry: false,
