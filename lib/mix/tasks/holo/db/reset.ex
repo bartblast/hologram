@@ -19,7 +19,9 @@ defmodule Mix.Tasks.Holo.Db.Reset do
   the migration draft, `app/migrations/draft.ex`, when there is one. Data made by hand in it gets
   replaced by the seeds. Both apply before the app starts, so code the app runs as it starts finds
   the columns the draft adds. A draft with a question to answer doesn't apply: the task says where
-  the question is, and runs the seeds anyway. Answer it, then run `mix holo.gen.migration`.
+  the question is, then starts the app and runs the seeds without the draft's changes. Answer it,
+  then run `mix holo.gen.migration`. When code the app runs as it starts, or the seeds, need what
+  the draft adds, they fail first: answer the question, then run the reset again.
 
   ## The test database
 
