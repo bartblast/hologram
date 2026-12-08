@@ -2986,7 +2986,7 @@ In this example, clicking "Populate JS subtree" adds a span via JavaScript and i
 
 #### Nodes Other Tools Add
 
-Other tools can add nodes to the page before Hologram's first render, like a dev toolbar's `<meta>` and `<script>` or a browser extension's `<div>`. What happens to them depends on where they sit. Hologram leaves alone any tag it didn't render that sits directly inside `<head>` or `<body>`, wherever it is, and any attribute it didn't render on `<html>`, `<head>` or `<body>`, like a dark mode class. Inside the elements Hologram renders, the first render removes such nodes. The exception is Phoenix's live reload iframe, which Hologram removes where its own live reload runs, since Hologram's live reload then does that job for the page.
+Other tools can add nodes to the page before Hologram's first render, like a dev toolbar's `<meta>` and `<script>` or a browser extension's `<div>`. What happens to them depends on where they sit. Hologram leaves alone any tag it didn't render that sits directly inside `<head>` or `<body>`, wherever it is, and any attribute it didn't render on `<html>`, `<head>` or `<body>`, like a dark mode class. When one of Hologram's own tags is missing from the page, Hologram can take a tool's tag of the same kind in its place. Inside the elements Hologram renders, the first render removes such nodes. The exception is Phoenix's live reload iframe, which Hologram removes where its own live reload runs, since Hologram's live reload then does that job for the page.
 
 ### Context
 
