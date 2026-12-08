@@ -703,6 +703,67 @@ defmodule Hologram.RouterTest do
       assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == []
     end
 
+    # Stands in for the live reload, whose save during a page's bundle wait leaves the dev
+    # database behind after the router checked it.
+    defp start_live_reload_leaving_database_behind do
+      test_pid = self()
+
+      pid =
+        spawn_link(fn ->
+          Process.register(self(), LiveReload)
+          send(test_pid, :registered)
+          answer_live_reload()
+        end)
+
+      assert_receive :registered
+
+      on_exit(fn -> Process.exit(pid, :kill) end)
+    end
+
+    defp answer_live_reload do
+      receive do
+        {:"$gen_call", from, {:await_page, _page_module}} ->
+          :persistent_term.put({Dev, :status}, :mismatch)
+          GenServer.reply(from, :ok)
+
+        {:"$gen_call", from, _request} ->
+          GenServer.reply(from, :ok)
+      end
+
+      answer_live_reload()
+    end
+
+    test "answers a page request with the notice document when the database falls behind during its bundle wait" do
+      :persistent_term.put({Dev, :status}, :in_step)
+      start_live_reload_leaving_database_behind()
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-router-module1/123/xyz")
+        |> Plug.Test.init_test_session(%{})
+        |> call([])
+
+      assert conn.status == 503
+      assert conn.resp_body =~ ~s(id="hologram-database-notice")
+      refute conn.resp_body =~ "Module1 page"
+    end
+
+    test "answers a subsequent page request with the notice document when the database falls behind during its bundle wait" do
+      :persistent_term.put({Dev, :status}, :in_step)
+      start_live_reload_leaving_database_behind()
+
+      conn =
+        :post
+        |> Plug.Test.conn("/hologram/page/Hologram.Test.Fixtures.Router.Module1?a=123&b=xyz", "")
+        |> Plug.Test.init_test_session(%{})
+        |> Map.put(:body_params, %{"_json" => page_request_json()})
+        |> call([])
+
+      assert conn.status == 503
+      assert conn.resp_body =~ ~s(id="hologram-database-notice")
+      assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == []
+    end
+
     test "refuses a command request in dev while the database is behind" do
       conn =
         :post

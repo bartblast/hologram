@@ -1025,6 +1025,30 @@ defmodule Hologram.Controller do
        ) do
     maybe_await_page_bundle(page_module)
 
+    # A save during the wait can leave the dev database out of step after the router checked it, so
+    # the page waits behind the notice then too (see Hologram.Migrator.DevNotice).
+    if DevNotice.paused?() do
+      DevNotice.send_document(initial_conn)
+    else
+      run_page_request(
+        initial_conn,
+        page_module,
+        params,
+        client_claimed_sub_keys,
+        renderer_opts,
+        build_response
+      )
+    end
+  end
+
+  defp run_page_request(
+         initial_conn,
+         page_module,
+         params,
+         client_claimed_sub_keys,
+         renderer_opts,
+         build_response
+       ) do
     conn = Session.init(initial_conn)
 
     server_struct = %{
