@@ -108,6 +108,21 @@ defmodule Hologram.UI.RuntimeTest do
                    globalThis.Hologram._pendingJsInteropActions.push([actionName, target, params]);
                  }
 
+                 globalThis.Hologram._failedScripts = [];
+                 globalThis.Hologram._loadedScripts = [];
+
+                 window.addEventListener("error", function(event) {
+                   if (event.target instanceof HTMLScriptElement) {
+                     globalThis.Hologram._failedScripts.push(event.target.src);
+                   }
+                 }, true);
+
+                 document.addEventListener("load", function(event) {
+                   if (event.target instanceof HTMLScriptElement) {
+                     globalThis.Hologram._loadedScripts.push(event.target.src);
+                   }
+                 }, true);
+
                  document.currentScript.remove();
                </script>\
              """)
@@ -134,6 +149,21 @@ defmodule Hologram.UI.RuntimeTest do
                  globalThis.Hologram.dispatchAction = function(actionName, target, params) {
                    globalThis.Hologram._pendingJsInteropActions.push([actionName, target, params]);
                  }
+
+                 globalThis.Hologram._failedScripts = [];
+                 globalThis.Hologram._loadedScripts = [];
+
+                 window.addEventListener("error", function(event) {
+                   if (event.target instanceof HTMLScriptElement) {
+                     globalThis.Hologram._failedScripts.push(event.target.src);
+                   }
+                 }, true);
+
+                 document.addEventListener("load", function(event) {
+                   if (event.target instanceof HTMLScriptElement) {
+                     globalThis.Hologram._loadedScripts.push(event.target.src);
+                   }
+                 }, true);
 
                  document.currentScript.remove();
                </script>\

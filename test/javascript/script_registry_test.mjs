@@ -16,12 +16,14 @@ describe("ScriptRegistry", () => {
     Array.from(document.head.querySelectorAll("script[src^='/hologram/']"));
 
   beforeEach(() => {
+    ScriptRegistry.failureHandlers.clear();
     ScriptRegistry.statuses.clear();
     ScriptRegistry.waiters = [];
     delete globalThis.Hologram.pendingScripts;
   });
 
   afterEach(() => {
+    ScriptRegistry.failureHandlers.clear();
     ScriptRegistry.statuses.clear();
     ScriptRegistry.waiters = [];
     delete globalThis.Hologram.pendingScripts;
@@ -87,6 +89,55 @@ describe("ScriptRegistry", () => {
         "AAAAAAAA",
       ]);
     });
+
+    it("marks a script whose definitions raise failed, defines the scripts after it and raises the first error once they are", async () => {
+      const calls = [];
+      const errorA = new Error("my error A");
+      const errorC = new Error("my error C");
+
+      globalThis.Hologram.pendingScripts = [
+        {
+          define: () => {
+            throw errorA;
+          },
+          digest: "AAAAAAAA",
+        },
+        {define: () => calls.push("BBBBBBBB"), digest: "BBBBBBBB"},
+        {
+          define: () => {
+            throw errorC;
+          },
+          digest: "CCCCCCCC",
+        },
+      ];
+
+      const promiseA = ScriptRegistry.whenLoaded(["AAAAAAAA"]);
+      const promiseB = ScriptRegistry.whenLoaded(["BBBBBBBB"]);
+
+      assert.throws(() => ScriptRegistry.defineLoaded(deps), errorA);
+
+      assert.deepStrictEqual(calls, ["BBBBBBBB"]);
+
+      assert.deepStrictEqual(Array.from(ScriptRegistry.statuses), [
+        ["AAAAAAAA", "failed"],
+        ["BBBBBBBB", "loaded"],
+        ["CCCCCCCC", "failed"],
+      ]);
+
+      assert.deepStrictEqual(globalThis.Hologram.pendingScripts, []);
+
+      let rejectedWith = null;
+
+      try {
+        await promiseA;
+      } catch (digest) {
+        rejectedWith = digest;
+      }
+
+      assert.equal(rejectedWith, "AAAAAAAA");
+
+      await promiseB;
+    });
   });
 
   describe("hasFailed()", () => {
@@ -137,6 +188,93 @@ describe("ScriptRegistry", () => {
 
     it("no script given", () => {
       assert.isTrue(ScriptRegistry.isLoaded([]));
+    });
+  });
+
+  describe("markFailed()", () => {
+    it("marks the script failed", () => {
+      ScriptRegistry.statuses.set("AAAAAAAA", "requested");
+
+      ScriptRegistry.markFailed("AAAAAAAA");
+
+      assert.deepStrictEqual(Array.from(ScriptRegistry.statuses), [
+        ["AAAAAAAA", "failed"],
+      ]);
+    });
+
+    it("rejects the promises waiting for the script, with its digest, and leaves the others waiting", async () => {
+      ScriptRegistry.statuses.set("AAAAAAAA", "requested");
+      ScriptRegistry.statuses.set("BBBBBBBB", "requested");
+
+      const promise = ScriptRegistry.whenLoaded(["AAAAAAAA", "BBBBBBBB"]);
+      ScriptRegistry.whenLoaded(["BBBBBBBB"]);
+
+      ScriptRegistry.markFailed("AAAAAAAA");
+
+      let rejectedWith = null;
+
+      try {
+        await promise;
+      } catch (digest) {
+        rejectedWith = digest;
+      }
+
+      assert.equal(rejectedWith, "AAAAAAAA");
+
+      assert.deepStrictEqual(
+        ScriptRegistry.waiters.map((waiter) => waiter.digests),
+        [["BBBBBBBB"]],
+      );
+    });
+  });
+
+  describe("markFailedUnlessAnnounced()", () => {
+    it("marks failed a script that ran without announcing itself, and rejects the promises waiting for it", async () => {
+      ScriptRegistry.statuses.set("AAAAAAAA", "requested");
+      const promise = ScriptRegistry.whenLoaded(["AAAAAAAA"]);
+
+      ScriptRegistry.markFailedUnlessAnnounced("AAAAAAAA");
+
+      let rejectedWith = null;
+
+      try {
+        await promise;
+      } catch (digest) {
+        rejectedWith = digest;
+      }
+
+      assert.equal(rejectedWith, "AAAAAAAA");
+
+      assert.deepStrictEqual(Array.from(ScriptRegistry.statuses), [
+        ["AAAAAAAA", "failed"],
+      ]);
+    });
+
+    it("leaves a script that announced itself and is waiting to be defined as it is", () => {
+      ScriptRegistry.statuses.set("AAAAAAAA", "requested");
+
+      globalThis.Hologram.pendingScripts = [
+        {define: () => null, digest: "AAAAAAAA"},
+      ];
+
+      ScriptRegistry.markFailedUnlessAnnounced("AAAAAAAA");
+
+      assert.deepStrictEqual(Array.from(ScriptRegistry.statuses), [
+        ["AAAAAAAA", "requested"],
+      ]);
+    });
+
+    it("leaves a loaded or failed script as it is", () => {
+      ScriptRegistry.statuses.set("AAAAAAAA", "loaded");
+      ScriptRegistry.statuses.set("BBBBBBBB", "failed");
+
+      ScriptRegistry.markFailedUnlessAnnounced("AAAAAAAA");
+      ScriptRegistry.markFailedUnlessAnnounced("BBBBBBBB");
+
+      assert.deepStrictEqual(Array.from(ScriptRegistry.statuses), [
+        ["AAAAAAAA", "loaded"],
+        ["BBBBBBBB", "failed"],
+      ]);
     });
   });
 
@@ -285,6 +423,154 @@ describe("ScriptRegistry", () => {
       ]);
 
       sinon.assert.calledOnceWithExactly(onFailure, "AAAAAAAA");
+    });
+
+    it("a script that runs without announcing itself is marked failed, reported to the caller and raised", () => {
+      const onFailure = sinon.spy();
+
+      ScriptRegistry.request([scriptA, scriptB], onFailure);
+
+      const [script] = requestedScripts();
+
+      assert.throws(
+        () => script.onload(),
+        HologramRuntimeError,
+        "Failed to run script: /hologram/chunk-AAAAAAAA.js",
+      );
+
+      assert.deepStrictEqual(Array.from(ScriptRegistry.statuses), [
+        ["AAAAAAAA", "failed"],
+        ["BBBBBBBB", "requested"],
+      ]);
+
+      sinon.assert.calledOnceWithExactly(onFailure, "AAAAAAAA");
+    });
+
+    // As the script runs, while what its caller waits for still is, and not at its load event,
+    // which comes after the promise callbacks the failure set off have run.
+    it("a script whose definitions raise is reported to the caller as they raise, and raised after their own error", () => {
+      const clock = sinon.useFakeTimers();
+      const defineError = new Error("my define error");
+      const onFailure = sinon.spy();
+
+      try {
+        ScriptRegistry.request([scriptA, scriptB], onFailure);
+
+        globalThis.Hologram.pendingScripts = [
+          {
+            define: () => {
+              throw defineError;
+            },
+            digest: "AAAAAAAA",
+          },
+        ];
+
+        assert.throws(() => ScriptRegistry.defineLoaded(deps), defineError);
+
+        sinon.assert.calledOnceWithExactly(onFailure, "AAAAAAAA");
+
+        assert.throws(
+          () => clock.runAll(),
+          HologramRuntimeError,
+          "Failed to define script: /hologram/chunk-AAAAAAAA.js",
+        );
+
+        assert.deepStrictEqual(Array.from(ScriptRegistry.statuses), [
+          ["AAAAAAAA", "failed"],
+          ["BBBBBBBB", "requested"],
+        ]);
+
+        // The load event that follows reports nothing more.
+        assert.doesNotThrow(() => requestedScripts()[0].onload());
+        sinon.assert.calledOnce(onFailure);
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it("a script whose definitions raise is not raised when the caller says it was prepared for that", () => {
+      const clock = sinon.useFakeTimers();
+      const defineError = new Error("my define error");
+      const onFailure = sinon.stub().returns(true);
+
+      try {
+        ScriptRegistry.request([scriptA], onFailure);
+
+        globalThis.Hologram.pendingScripts = [
+          {
+            define: () => {
+              throw defineError;
+            },
+            digest: "AAAAAAAA",
+          },
+        ];
+
+        assert.throws(() => ScriptRegistry.defineLoaded(deps), defineError);
+
+        sinon.assert.calledOnceWithExactly(onFailure, "AAAAAAAA");
+        assert.equal(clock.countTimers(), 0);
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it("a script that failed is reported to the caller once", () => {
+      const onFailure = sinon.stub().returns(true);
+
+      ScriptRegistry.request([scriptA], onFailure);
+
+      const [script] = requestedScripts();
+      script.onerror();
+      ScriptRegistry.markFailed("AAAAAAAA");
+
+      sinon.assert.calledOnce(onFailure);
+    });
+
+    it("a script that loaded is not reported to the caller when it is marked failed later", () => {
+      const onFailure = sinon.spy();
+
+      ScriptRegistry.request([scriptA], onFailure);
+      globalThis.Hologram.pendingScripts = [
+        {define: () => null, digest: "AAAAAAAA"},
+      ];
+      ScriptRegistry.defineLoaded(deps);
+
+      assert.doesNotThrow(() => ScriptRegistry.markFailed("AAAAAAAA"));
+      sinon.assert.notCalled(onFailure);
+    });
+
+    // The runtime marks the document's own scripts failed from listeners of its own, which run
+    // before the script element's (see Hologram.trackInitialScripts).
+    it("a script that ran without announcing itself is reported to the caller with that reason when it was marked failed before its load event", () => {
+      const onFailure = sinon.spy();
+
+      ScriptRegistry.request([scriptA], onFailure);
+
+      assert.throws(
+        () => ScriptRegistry.markFailedUnlessAnnounced("AAAAAAAA"),
+        HologramRuntimeError,
+        "Failed to run script: /hologram/chunk-AAAAAAAA.js",
+      );
+
+      assert.doesNotThrow(() => requestedScripts()[0].onload());
+      sinon.assert.calledOnceWithExactly(onFailure, "AAAAAAAA");
+    });
+
+    it("a script that runs and is loaded by then is left as it is", () => {
+      const onFailure = sinon.spy();
+
+      ScriptRegistry.request([scriptA], onFailure);
+      ScriptRegistry.statuses.set("AAAAAAAA", "loaded");
+
+      const [script] = requestedScripts();
+
+      assert.doesNotThrow(() => script.onload());
+
+      assert.deepStrictEqual(Array.from(ScriptRegistry.statuses), [
+        ["AAAAAAAA", "loaded"],
+      ]);
+
+      sinon.assert.notCalled(onFailure);
     });
 
     it("a script that fails to load is not raised when the caller says it was prepared for that", () => {

@@ -12,6 +12,12 @@ defmodule Hologram.UI.Runtime do
   # out of the page before it mirrors the page. The inline script removes itself as it runs. The
   # boot data block, the runtime bundle script, the chunk scripts and the page bundle script are
   # removed by #removeBootNodes() in assets/js/hologram.mjs.
+  #
+  # The inline script also records, from the start, the URLs of the scripts that fail to load and
+  # of the ones that finished running, since the document's own scripts can do either before the
+  # runtime runs and has listeners of its own (see trackInitialScripts() in
+  # assets/js/hologram.mjs). A script's error and load events don't bubble, so they are caught in
+  # the capture phase, and a load event never reaches the window.
   @impl Component
   def template do
     ~HOLO"""
@@ -24,6 +30,21 @@ defmodule Hologram.UI.Runtime do
         globalThis.Hologram.dispatchAction = function(actionName, target, params) \{
           globalThis.Hologram._pendingJsInteropActions.push([actionName, target, params]);
         \}
+
+        globalThis.Hologram._failedScripts = [];
+        globalThis.Hologram._loadedScripts = [];
+
+        window.addEventListener("error", function(event) \{
+          if (event.target instanceof HTMLScriptElement) \{
+            globalThis.Hologram._failedScripts.push(event.target.src);
+          \}
+        \}, true);
+
+        document.addEventListener("load", function(event) \{
+          if (event.target instanceof HTMLScriptElement) \{
+            globalThis.Hologram._loadedScripts.push(event.target.src);
+          \}
+        \}, true);
 
         document.currentScript.remove();
       </script>

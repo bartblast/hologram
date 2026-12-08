@@ -80,6 +80,19 @@ export default class Hologram {
   static #PAGE_SNAPSHOT_KEY_PREFIX = "hologram_page_snapshot_";
 
   // Made public to make tests easier
+  // How the start of the document went: "pending" until the first render finishes, "rendered"
+  // from then on, "failed" when a step of the start raised before that - the setup in run(), the
+  // mount or the first render - or one of the document's own scripts failed (see ScriptRegistry).
+  // A render that finishes later moves "failed" to "rendered". A popstate waits for the start to
+  // settle (see handlePopstateEvent).
+  static bootState = "pending";
+
+  // Made public to make tests easier
+  // The callbacks waiting for the start to settle, called with the state it settled in and
+  // dropped then.
+  static bootStateWaiters = [];
+
+  // Made public to make tests easier
   // Epochs whose navigation failed before it could mount - nothing can ever answer for them.
   static deadEpochs = new Set();
 
@@ -949,15 +962,10 @@ export default class Hologram {
       // The page on screen is a render of the state the document was served with. When the page
       // mounted with other state, a snapshot's on a history restore, the mirror is built from a
       // render of the served state, so that it matches what the server sent, and the patch then
-      // goes from there to the mounted state's render. Done only when the document's own bundles
-      // are loaded: a history restore before the first render can mount another page without
-      // them. Rendered before the page's own render, since each render resets the bindings it
-      // collects.
+      // goes from there to the mounted state's render. Rendered before the page's own render,
+      // since each render resets the bindings it collects.
       const servedVirtualDocument =
-        isBootRender &&
-        !$.isServedStateMounted &&
-        $.#bootData !== null &&
-        ScriptRegistry.isLoaded($.#initialScriptDigests())
+        isBootRender && !$.isServedStateMounted && $.#bootData !== null
           ? $.#renderServedPage()
           : null;
 
@@ -1028,6 +1036,13 @@ export default class Hologram {
       // off - the focusout flush of pending debounced dispatches, a change event of a field that
       // loses focus - dispatches into the queue, which holds until the render is done.
       Renderer.settleFocus(isBootRender);
+
+      if ($.bootState !== "rendered") {
+        $.#settleBoot("rendered");
+      }
+    } catch (error) {
+      $.#failBoot();
+      throw error;
     } finally {
       // A template expression is app code and can raise, so the flag is cleared on the way out
       // either way. Leaving it set would silence every dispatch from here on.
@@ -1113,41 +1128,56 @@ export default class Hologram {
 
   static run() {
     Hologram.#onReady(async () => {
-      if (!Hologram.#isInitiated) {
-        await Hologram.#init();
-      }
-
-      // The document's own page bundle and chunks are what its mount waits for. Their script
-      // elements are in the document the server sent, so they are not requested here.
-      MountGate.require($.#initialScriptDigests());
-
-      // A snapshot can need more chunks than the server rendered the page with. It is restored
-      // once they are in. When one cannot be had the snapshot is passed over, and the page mounts
-      // from the state the server has just rendered, which the document carries.
-      const pageSnapshot = $.#documentSnapshot;
-
-      const isRestorable =
-        pageSnapshot !== null && (await $.#loadSnapshotChunks(pageSnapshot));
-
-      $.#documentSnapshot = null;
-
-      if (isRestorable) {
-        $.registryEpoch = Math.max($.domEpoch, $.registryEpoch) + 1;
-        // The snapshot's tag matched the identity this document was rendered for (see
-        // isDocumentSnapshotRestorable), so its state belongs to this document's first period.
-        $.#restorePageSnapshot(pageSnapshot, IdentityTracker.documentPeriod);
-
-        // The mount after a restore reads no mount data, which is where a page's bundle digest is
-        // recorded, so this document's is recorded here: the snapshot it saves on leaving is
-        // stamped with it.
-        LiveReload.recordPageBundle(
-          pageSnapshot.pageModule,
-          globalThis.Hologram.initialPageDigest,
-        );
+      try {
+        await $.#setUp();
+      } catch (error) {
+        $.#failBoot();
+        throw error;
       }
 
       Hologram.#mountWhenReady(false);
     });
+  }
+
+  // The start's steps before the mount: the runtime's own setup and the restore of a snapshot.
+  static async #setUp() {
+    if (!Hologram.#isInitiated) {
+      await Hologram.#init();
+    }
+
+    // The document's own page bundle and chunks are what its mount waits for. Their script
+    // elements are in the document the server sent, so they are not requested here. When one of
+    // them fails the mount never comes, and the start has failed.
+    MountGate.require($.#initialScriptDigests());
+
+    ScriptRegistry.whenLoaded($.#initialScriptDigests()).catch(() =>
+      $.#failBoot(),
+    );
+
+    // A snapshot can need more chunks than the server rendered the page with. It is restored
+    // once they are in. When one cannot be had the snapshot is passed over, and the page mounts
+    // from the state the server has just rendered, which the document carries.
+    const pageSnapshot = $.#documentSnapshot;
+
+    const isRestorable =
+      pageSnapshot !== null && (await $.#loadSnapshotChunks(pageSnapshot));
+
+    $.#documentSnapshot = null;
+
+    if (isRestorable) {
+      $.registryEpoch = Math.max($.domEpoch, $.registryEpoch) + 1;
+      // The snapshot's tag matched the identity this document was rendered for (see
+      // isDocumentSnapshotRestorable), so its state belongs to this document's first period.
+      $.#restorePageSnapshot(pageSnapshot, IdentityTracker.documentPeriod);
+
+      // The mount after a restore reads no mount data, which is where a page's bundle digest is
+      // recorded, so this document's is recorded here: the snapshot it saves on leaving is
+      // stamped with it.
+      LiveReload.recordPageBundle(
+        pageSnapshot.pageModule,
+        globalThis.Hologram.initialPageDigest,
+      );
+    }
   }
 
   // Made public to make tests easier
@@ -1245,6 +1275,56 @@ export default class Hologram {
     );
   }
 
+  // Made public to make tests easier
+  //
+  // Marks failed the document's own scripts (see #initialScriptDigests) that fail: the ones that
+  // can't be fetched, and the ones that ran without announcing themselves, as a script with a
+  // syntax error does (see ScriptRegistry.markFailedUnlessAnnounced). The ones that failed before
+  // this point are read from what the shell recorded (see Hologram.UI.Runtime), the rest as they
+  // fail. A script's error and load events don't bubble, so they are caught in the capture phase,
+  // and a load event never reaches the window. A script is told by its digest, which its file
+  // name ends with, the way it reads its own digest when it announces itself.
+  static trackInitialScripts() {
+    const initialDigests = new Set($.#initialScriptDigests());
+
+    const withInitialDigest = (src, callback) => {
+      const digest = src.split(/[?#]/)[0].match(/-([^-/]+)\.js$/)?.[1];
+
+      if (initialDigests.has(digest)) {
+        callback(digest);
+      }
+    };
+
+    const markFailed = (src) =>
+      withInitialDigest(src, (digest) => ScriptRegistry.markFailed(digest));
+
+    const markFailedUnlessAnnounced = (src) =>
+      withInitialDigest(src, (digest) =>
+        ScriptRegistry.markFailedUnlessAnnounced(digest),
+      );
+
+    // Told by name rather than with instanceof, which an element of another realm fails. An
+    // error a script raises targets the window, which has no name.
+    const isScript = (event) => event.target.localName === "script";
+
+    window.addEventListener(
+      "error",
+      (event) => isScript(event) && markFailed(event.target.src),
+      true,
+    );
+
+    document.addEventListener(
+      "load",
+      (event) => isScript(event) && markFailedUnlessAnnounced(event.target.src),
+      true,
+    );
+
+    (globalThis.Hologram._failedScripts ?? []).forEach(markFailed);
+    (globalThis.Hologram._loadedScripts ?? []).forEach(
+      markFailedUnlessAnnounced,
+    );
+  }
+
   // Takes in the tables a document stored, when they were stored for the identity this document
   // was rendered for. Tables stored for another identity can hold another user's data, and ones
   // stored with no tag - before stored tables were tagged, or after the identity changed under
@@ -1297,8 +1377,31 @@ export default class Hologram {
   // Defines the functions of the scripts that announced themselves (see ScriptRegistry), and lets
   // the waiting mount through when they were the last ones it waited for.
   static #defineLoadedScripts() {
-    ScriptRegistry.defineLoaded(Hologram.#deps);
-    MountGate.settle();
+    let defineError = null;
+
+    try {
+      ScriptRegistry.defineLoaded(Hologram.#deps);
+    } catch (error) {
+      defineError = error;
+    }
+
+    if (defineError === null) {
+      MountGate.settle();
+      return;
+    }
+
+    // The scripts defined besides one whose definitions raised still let the mount through. The
+    // definition's error is raised first, and one the mount raises after it, in a task of its own,
+    // so that neither hides the other.
+    try {
+      MountGate.settle();
+    } catch (settleError) {
+      setTimeout(() => {
+        throw settleError;
+      });
+    }
+
+    throw defineError;
   }
 
   static #defineManuallyPortedFunctions() {
@@ -1649,6 +1752,15 @@ export default class Hologram {
     }
   }
 
+  // Settles the start of the document as failed, unless it has settled already (see bootState).
+  // Called by the start's steps when they raise, which are also run by later navigations, where
+  // the start has settled.
+  static #failBoot() {
+    if ($.bootState === "pending") {
+      $.#settleBoot("failed");
+    }
+  }
+
   // Deps: [:maps.get/2]
   static #getActionName(action) {
     return Erlang_Maps["get/2"](Type.atom("name"), action).value;
@@ -1810,6 +1922,21 @@ export default class Hologram {
 
   // Made public to make tests easier
   static async handlePopstateEvent(event) {
+    // Back or Forward before the first render waits for it: the first render matches the page's
+    // own render against the page the server sent, and a page mounted before it would be matched
+    // instead. The popstate then carries on as one on a running page. When the start failed the
+    // page may never render, so the browser loads the entry it is on afresh, which is a normal
+    // load and can't come back here.
+    const bootState =
+      $.bootState === "pending"
+        ? await new Promise((resolve) => $.bootStateWaiters.push(resolve))
+        : $.bootState;
+
+    if (bootState === "failed") {
+      Hologram.reloadBrowserLocation();
+      return;
+    }
+
     // The browser has gone back or forward, which takes over from a page still on its way, waiting
     // for its frame or a redirect's hop. Counted before the early returns below too: a Back between
     // #fragments of the page on screen is still what the visitor did last.
@@ -2133,6 +2260,7 @@ export default class Hologram {
     );
 
     ScriptRegistry.markRequested($.#initialScriptDigests());
+    $.trackInitialScripts();
 
     (globalThis.Hologram.initialChunkDigests ?? []).forEach((digest) =>
       $.#chunkDigests.add(digest),
@@ -2522,6 +2650,8 @@ export default class Hologram {
       try {
         Hologram.#mountPage(isPageModuleRegistered);
       } catch (error) {
+        $.#failBoot();
+
         if (error instanceof HologramBoxedError) {
           error.name = error.type;
           error.message = error.text;
@@ -2601,6 +2731,15 @@ export default class Hologram {
       () =>
         isTakenOver() ? null : $.#handToBrowser(payload.to, historyEntryId),
     );
+  }
+
+  // Puts the start of the document in the given state, and tells the popstates waiting for it.
+  static #settleBoot(state) {
+    $.bootState = state;
+
+    const waiters = $.bootStateWaiters;
+    $.bootStateWaiters = [];
+    waiters.forEach((waiter) => waiter(state));
   }
 
   // Puts the page the server described on screen, before any of that page's own code has arrived.
