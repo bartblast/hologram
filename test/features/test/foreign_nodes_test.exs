@@ -51,14 +51,19 @@ defmodule HologramFeatureTests.ForeignNodesTest do
     )
   end
 
+  # The instance id shows the page wasn't loaded again, which would bring the nodes back too.
   feature "keeps the nodes other tools add across a client-side navigation", %{session: session} do
+    session = visit(session, Page1)
+    instance_id = current_instance_id(session)
+
     session
-    |> visit(Page1)
     |> click(link("Page 2 link"))
     |> assert_page(Page2)
     |> assert_text("Foreign nodes page 2")
     |> refute_has(css("#page-1-root"))
     |> assert_foreign_nodes()
+
+    assert current_instance_id(session) == instance_id
   end
 
   # Back from a page that isn't Hologram's loads the document again, with the server's state, and
