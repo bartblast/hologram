@@ -418,11 +418,13 @@ You can use standard HTML elements and attributes in your templates:
 </div>
 ```
 
-Every element and component needs an end tag, unless it's a void element like `<input>` or `<br>`, or you write it self-closing, like `<div />` or `<MyComponent />`. That includes the end tags HTML lets you leave out, like `</li>`, `</p>`, `</td>` and `</option>`. A component's end tag spells its name exactly as the start tag does.
+Every element and component needs an end tag, unless it's a void element like `<input>` or `<br>`, or you write it self-closing, like `<div />` or `<MyComponent />`. That includes the end tags HTML lets you leave out, like `</li>`, `</p>`, `</td>` and `</option>`. An end tag spells its name exactly as its start tag does.
 
 A missing, extra or misplaced end tag fails the build with a `Hologram.TemplateSyntaxError` that names the tag, like `the <span> tag isn't closed before </div>, add </span>`. The same goes for an `{%if}`, `{%for}` or `{%raw}` block without its `{/if}`, `{/for}` or `{/raw}`, and for an `{%else}` outside an `{%if}` block.
 
-A tag can't have the same attribute written twice, since the browser keeps only the first one. That fails the build too, with an error like `the class attribute is written twice on <div>`. Element attribute names count as the same regardless of case, and component props only when spelled the same. Event bindings and spreads don't count, since an element takes several bindings and spreads resolve by position, as described under Attribute and Prop Spread.
+A tag can't have the same attribute written twice, since the browser keeps only the first one. That fails the build too, with an error like `the class attribute is written twice on <div>`. Event bindings and spreads don't count, since an element takes several bindings and spreads resolve by position, as described under Attribute and Prop Spread.
+
+Write element and attribute names the way the browser stores them. That's all lower case, except the SVG and MathML names the browser keeps mixed-case, like `viewBox` and `linearGradient` inside `<svg>`. A wrong spelling fails the build with an error that gives the right one, like `the tabIndex attribute on <div> has to be written tabindex`. Component names, component props and `$` attributes like event bindings keep the case you give them. The build can't check some names, like a dynamic tag's name, a spread's keys or the attributes of a component's `<path>` that another template puts inside an `<svg>`. Rendering checks those, and a wrong spelling raises `Hologram.MisuseError` on the server and in the browser.
 
 These build errors end with the file and line of each tag they name, like `<div> on line 12 of lib/my_app/home_page.ex (MyApp.HomePage)`.
 
@@ -2981,6 +2983,10 @@ end
 ```
 
 In this example, clicking "Populate JS subtree" adds a span via JavaScript and increments the counter. Clicking "Increment counter" afterwards will update the counter display without removing the JS-managed span.
+
+#### Nodes Other Tools Add
+
+Other tools can add nodes to the page before Hologram's first render, like a dev toolbar's `<meta>` and `<script>` or a browser extension's `<div>`. What happens to them depends on where they sit. Hologram leaves alone any tag it didn't render that sits directly inside `<head>` or `<body>`, wherever it is, and any attribute it didn't render on `<html>`, `<head>` or `<body>`, like a dark mode class. Inside the elements Hologram renders, the first render removes such nodes. The exception is Phoenix's live reload iframe, which Hologram removes where its own live reload runs, since Hologram's live reload then does that job for the page.
 
 ### Context
 

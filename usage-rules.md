@@ -36,12 +36,13 @@ For additional details beyond these rules, see deps/hologram/llms-full.txt or ht
 - Reading a var the template doesn't have raises `Hologram.MisuseError`, naming the var and the vars the template has. A declared prop with no default is a var only when the usage passes it, so give it a default if the template reads it.
 - Interpolate Elixir expressions with curly braces: `{expression}`. **Not** `<%= expression %>`.
 - Component nodes use module names: `<MyComponent prop="value" />`. **Not** `<.my_component>`.
-- Close every element and component with an end tag, even `</li>`, `</p>`, `</td>` and `</option>`, which HTML lets you leave out. Only void elements like `<input>` and self-closing tags like `<MyComponent />` go without one. A component's end tag spells its name exactly as the start tag does. A missing, extra or misplaced end tag or block marker fails the build with `Hologram.TemplateSyntaxError`.
+- Close every element and component with an end tag, even `</li>`, `</p>`, `</td>` and `</option>`, which HTML lets you leave out. Only void elements like `<input>` and self-closing tags like `<MyComponent />` go without one. An end tag spells its name exactly as its start tag does. A missing, extra or misplaced end tag or block marker fails the build with `Hologram.TemplateSyntaxError`.
 - Write markup the browser's HTML parser keeps as written. Invalid nesting in one template fails the build with `Hologram.TemplateSyntaxError`. Invalid nesting that only appears once templates are put together, like a component rendering a `<div>` inside another template's `<p>`, raises `Hologram.MisuseError` while rendering, on the server and in the browser.
 - Never put a block element like `<div>`, `<ul>`, `<form>`, `<table>` or `<h2>` in a `<p>`, or a component that renders one. Use a `<div>` instead.
 - Table rows go in `<tbody>`, `<thead>` or `<tfoot>`, cells in `<tr>`, `<col>` in `<colgroup>`. Hologram doesn't add the `<tbody>` the browser would, so `<tr>` directly in `<table>` fails the build. No text other than whitespace directly in `<table>`, `<tbody>`, `<thead>`, `<tfoot>` or `<tr>`.
 - HTML elements inside `<svg>` go in a `<foreignObject>`. `<textarea>`, `<iframe>` and `<title>` (outside `<svg>`) hold text and expressions, never elements or HTML comments. Don't use `<plaintext>`.
-- Never write the same attribute twice on a tag. It fails the build. Element attribute names count regardless of case. Event bindings and spreads don't count.
+- Never write the same attribute twice on a tag. It fails the build. Event bindings and spreads don't count.
+- Write element and attribute names as the browser stores them, all lower case except the SVG and MathML names it keeps mixed-case, like `viewBox` and `linearGradient` inside `<svg>`. **Not** `tabIndex` or `<DIV>`. A wrong spelling fails the build with `Hologram.TemplateSyntaxError`, or raises `Hologram.MisuseError` while rendering for names the build can't see, like a dynamic tag's name or a spread's keys. Component names, props and `$` attributes keep their case.
 - Tag names can be dynamic: `<{@module} cid="my_id" title="Hello" />` renders a component when the expression yields a component module, `<{@tag} class="heading">` renders an HTML element when it yields a string, anything else raises `ArgumentError`.
 - Pair a dynamic tag with a spread when the props are data too: `<{widget.module} ...{widget.props} />`.
 - Close a dynamic tag by repeating the opening expression: `<{@module}>content</{@module}>`.
@@ -215,6 +216,7 @@ For additional details beyond these rules, see deps/hologram/llms-full.txt or ht
 - `$ref` goes on an element. On a component tag it fails the build, so pass the ref as a prop. It fails on `<slot>`, `<window>`, `<document>` and `<html>` too. `:window` and `:document` are built-in refs.
 - Keep the ref in state, never the element. An action can't look up an element its own state change renders, so look it up in a chained action with `put_action/2`. `JS.element/1` in a template fails the build.
 - Direct DOM manipulation via JS interop is preserved across Hologram re-renders, as long as the container element stays in the template.
+- Tags other tools put directly in `<head>` or `<body>` before the first render, like a dev toolbar's `<script>` or an extension's `<div>`, stay where they are, and so do attributes Hologram didn't render on `<html>`, `<head>` and `<body>`. The first render removes nodes added inside elements Hologram renders. Where Hologram's own live reload runs, it removes Phoenix's live reload iframe.
 
 ## Context
 
