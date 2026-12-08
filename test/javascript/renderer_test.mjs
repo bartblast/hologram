@@ -2764,6 +2764,87 @@ describe("Renderer", () => {
 
           assert.deepStrictEqual(result, expected);
         });
+
+        // The browser's parser lowercases the name, so the key reads it whatever case the
+        // template writes it in.
+        it("link element with href attribute name in another case", () => {
+          const node = Type.tuple([
+            Type.atom("element"),
+            Type.bitstring("link"),
+            Type.list([
+              Type.tuple([
+                Type.bitstring("HREF"),
+                Type.keywordList([
+                  [Type.atom("text"), Type.bitstring("my_href")],
+                ]),
+              ]),
+            ]),
+            Type.list(),
+          ]);
+
+          const result = Renderer.renderDom(
+            node,
+            context,
+            slots,
+            defaultTarget,
+            parentTagName,
+          );
+
+          const expected = vnode(
+            "link",
+            {
+              key: "__hologramLink__:my_href",
+              attrs: {href: "my_href"},
+              on: {},
+            },
+            [],
+          );
+
+          assert.deepStrictEqual(result, expected);
+        });
+
+        // The browser's parser keeps the first of two attributes whose names differ only in case.
+        it("link element with href attribute names differing in case", () => {
+          const node = Type.tuple([
+            Type.atom("element"),
+            Type.bitstring("link"),
+            Type.list([
+              Type.tuple([
+                Type.bitstring("Href"),
+                Type.keywordList([
+                  [Type.atom("text"), Type.bitstring("my_href_1")],
+                ]),
+              ]),
+              Type.tuple([
+                Type.bitstring("href"),
+                Type.keywordList([
+                  [Type.atom("text"), Type.bitstring("my_href_2")],
+                ]),
+              ]),
+            ]),
+            Type.list(),
+          ]);
+
+          const result = Renderer.renderDom(
+            node,
+            context,
+            slots,
+            defaultTarget,
+            parentTagName,
+          );
+
+          const expected = vnode(
+            "link",
+            {
+              key: "__hologramLink__:my_href_1",
+              attrs: {href: "my_href_1"},
+              on: {},
+            },
+            [],
+          );
+
+          assert.deepStrictEqual(result, expected);
+        });
       });
 
       describe("script element vnode key", () => {
@@ -2917,6 +2998,144 @@ describe("Renderer", () => {
               key: "__hologramScript__:my_src",
               attrs: {},
               hologramScript: {code: null, src: "my_src"},
+              on: {},
+            },
+            [],
+          );
+
+          assert.deepStrictEqual(result, expected);
+        });
+
+        // The browser's parser lowercases the name, so the script's URL is read whatever case the
+        // template writes it in, and no attribute is left to set it again.
+        it("script element with src attribute name in another case, inside a head element", () => {
+          const node = Type.tuple([
+            Type.atom("element"),
+            Type.bitstring("head"),
+            Type.list(),
+            Type.list([
+              Type.tuple([
+                Type.atom("element"),
+                Type.bitstring("script"),
+                Type.list([
+                  Type.tuple([
+                    Type.bitstring("SRC"),
+                    Type.keywordList([
+                      [Type.atom("text"), Type.bitstring("my_src")],
+                    ]),
+                  ]),
+                ]),
+                Type.list(),
+              ]),
+            ]),
+          ]);
+
+          const result = Renderer.renderDom(
+            node,
+            context,
+            slots,
+            defaultTarget,
+            parentTagName,
+          );
+
+          const expected = vnode("head", {attrs: {}, on: {}}, [
+            vnode(
+              "script",
+              {
+                key: "__hologramScript__:my_src",
+                attrs: {},
+                hologramScript: {code: null, src: "my_src"},
+                on: {},
+              },
+              [],
+            ),
+          ]);
+
+          assert.deepStrictEqual(result, expected);
+        });
+
+        it("script element with src attribute name in another case, inside a div element", () => {
+          const node = Type.tuple([
+            Type.atom("element"),
+            Type.bitstring("div"),
+            Type.list(),
+            Type.list([
+              Type.tuple([
+                Type.atom("element"),
+                Type.bitstring("script"),
+                Type.list([
+                  Type.tuple([
+                    Type.bitstring("SRC"),
+                    Type.keywordList([
+                      [Type.atom("text"), Type.bitstring("my_src")],
+                    ]),
+                  ]),
+                ]),
+                Type.list(),
+              ]),
+            ]),
+          ]);
+
+          const result = Renderer.renderDom(
+            node,
+            context,
+            slots,
+            defaultTarget,
+            parentTagName,
+          );
+
+          const expected = vnode("div", {attrs: {}, on: {}}, [
+            vnode(
+              "script",
+              {
+                key: "__hologramScript__:my_src",
+                attrs: {},
+                hologramScript: {code: null, src: "my_src"},
+                on: {},
+              },
+              [],
+            ),
+          ]);
+
+          assert.deepStrictEqual(result, expected);
+        });
+
+        // The browser's parser keeps the first of two attributes whose names differ only in case.
+        it("script element with src attribute names differing in case", () => {
+          const node = Type.tuple([
+            Type.atom("element"),
+            Type.bitstring("script"),
+            Type.list([
+              Type.tuple([
+                Type.bitstring("Src"),
+                Type.keywordList([
+                  [Type.atom("text"), Type.bitstring("my_src_1")],
+                ]),
+              ]),
+              Type.tuple([
+                Type.bitstring("SRC"),
+                Type.keywordList([
+                  [Type.atom("text"), Type.bitstring("my_src_2")],
+                ]),
+              ]),
+            ]),
+            Type.list(),
+          ]);
+
+          const result = Renderer.renderDom(
+            node,
+            context,
+            slots,
+            defaultTarget,
+            parentTagName,
+          );
+
+          const expected = vnode(
+            "script",
+            {
+              key: "__hologramScript__:my_src_1",
+              attrs: {},
+              hologramScript: {code: null, src: "my_src_1"},
               on: {},
             },
             [],

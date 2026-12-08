@@ -2689,6 +2689,27 @@ export default class Renderer {
     return (keyScope.level ?? "") + keyScope.outer;
   }
 
+  // Leaves one attribute of the given lowercase name, holding the value of the first one the template
+  // writes in any case, as the browser's parser keeps the first and lowercases its name.
+  static #lowercaseAttributeName(attrs, lowercaseName) {
+    const names = Object.keys(attrs).filter(
+      (name) => name.toLowerCase() === lowercaseName,
+    );
+
+    if (
+      names.length === 0 ||
+      (names.length === 1 && names[0] === lowercaseName)
+    ) {
+      return;
+    }
+
+    const value = attrs[names[0]];
+
+    names.forEach((name) => delete attrs[name]);
+
+    attrs[lowercaseName] = value;
+  }
+
   static #mapEventName(eventName, tagName, attrsVdom) {
     if (eventName === "change") {
       if (tagName === "input") {
@@ -3831,6 +3852,14 @@ export default class Renderer {
 
     if (Object.keys(hook).length > 0) {
       data.hook = hook;
+    }
+
+    // A template may write the name of what a link or script loads in any case, while the browser's
+    // parser lowercases it, and the key below reads it lowercase.
+    if (currentTagName === "link") {
+      $.#lowercaseAttributeName(attrsVdom, "href");
+    } else if (currentTagName === "script") {
+      $.#lowercaseAttributeName(attrsVdom, "src");
     }
 
     if (

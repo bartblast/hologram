@@ -10,7 +10,9 @@ import {
 
 import App from "../../assets/js/app.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
+import Renderer from "../../assets/js/renderer.mjs";
 import TrustedTypes from "../../assets/js/trusted_types.mjs";
+import Type from "../../assets/js/type.mjs";
 import Vdom from "../../assets/js/vdom.mjs";
 
 import {init} from "../../assets/js/vendor/snabbdom/build/index.js";
@@ -1176,6 +1178,40 @@ describe("Vdom", () => {
             ),
           ],
           '<script src=""></script><meta name="x-tool">',
+        );
+
+        const nodes = Array.from(element.children);
+
+        patched();
+
+        assert.deepStrictEqual(Array.from(element.children), nodes);
+      });
+
+      it("adopts a script whose template writes its src attribute name in another case", () => {
+        const scriptDom = Type.tuple([
+          Type.atom("element"),
+          Type.bitstring("script"),
+          Type.list([
+            Type.tuple([
+              Type.bitstring("SRC"),
+              Type.keywordList([[Type.atom("text"), Type.bitstring("/my.js")]]),
+            ]),
+          ]),
+          Type.list(),
+        ]);
+
+        const scriptVnode = Renderer.renderDom(
+          scriptDom,
+          Type.map(),
+          Type.keywordList(),
+          Type.bitstring("my_default_target"),
+          "head",
+        );
+
+        const {element, patched} = adoptIn(
+          "head",
+          [scriptVnode],
+          '<meta name="x-tool"><script src="/my.js"></script>',
         );
 
         const nodes = Array.from(element.children);
