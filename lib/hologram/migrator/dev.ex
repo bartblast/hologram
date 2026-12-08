@@ -38,6 +38,8 @@ defmodule Hologram.Migrator.Dev do
   # than run after the other on a draft and a database the other just changed.
   @generator_lock_key -2_174_484_243_514_013_754
 
+  # The plan converged last, with the plan generation it began in: a plan whose generation was
+  # forgotten since counts as unstored, even when a converge stored it after the forgetting.
   @plan_key {__MODULE__, :plan}
 
   # A reference made anew each time the plan is forgotten, so a converge storing its plan once it's
@@ -181,7 +183,7 @@ defmodule Hologram.Migrator.Dev do
   """
   @spec converge_plan(%{String.t() => %{String.t() => map}}, list(%{atom => any})) :: :ok
   def converge_plan(plan, migrations) do
-    if stored_status() == :in_step and plan != :persistent_term.get(@plan_key, nil) do
+    if stored_status() == :in_step and plan != stored_plan() do
       with_exits_trapped(fn -> converge_and_store(plan, migrations) end)
     end
 
@@ -632,6 +634,18 @@ defmodule Hologram.Migrator.Dev do
   # that began before doesn't store its plan once done. Called under the migration lock, before the
   # ops apply: a converge beginning after it takes each step under the lock, so it's done only once
   # the ops applied.
+  # The stored plan, unless ops forgot its generation since, as when a converge checked the
+  # generation and stored its plan with a forgetting in between.
+  defp stored_plan do
+    case :persistent_term.get(@plan_key, nil) do
+      {generation, plan} ->
+        if generation == :persistent_term.get(@plan_generation_key, nil), do: plan
+
+      _other ->
+        nil
+    end
+  end
+
   defp forget_plan do
     :persistent_term.put(@plan_generation_key, make_ref())
     :persistent_term.erase(@plan_key)
@@ -672,7 +686,7 @@ defmodule Hologram.Migrator.Dev do
     case outcome do
       :ok ->
         if :persistent_term.get(@plan_generation_key, nil) == generation do
-          :persistent_term.put(@plan_key, plan)
+          :persistent_term.put(@plan_key, {generation, plan})
         end
 
       {:undone, step} ->

@@ -1567,7 +1567,8 @@ defmodule Hologram.DBTest do
 
       assert reload_indexes() == :ok
 
-      assert :persistent_term.get(@dev_plan_key) == IndexPlan.plan(mapping())
+      assert {_generation, plan} = :persistent_term.get(@dev_plan_key)
+      assert plan == IndexPlan.plan(mapping())
     end
 
     test "leaves the schema alone when the index plan is the last one converged to" do

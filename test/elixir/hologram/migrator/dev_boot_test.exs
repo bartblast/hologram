@@ -772,6 +772,25 @@ defmodule Hologram.Migrator.DevBootTest do
         refute index_exists?(@index)
       end)
     end
+
+    # A converge that checked the generation, then stored its plan once ops forgot it, stores it
+    # with the generation it began in, the way this test does.
+    test "converges a plan stored after ops forgot its generation", %{scratch: scratch} do
+      model = fold([@create])
+
+      route(scratch, fn ->
+        :in_step = boot([@create], nil, model, @context)
+        converge_plan(plan(model), [@create])
+        {:ok, _result} = Connection.query(~s(DROP INDEX "hologram_data"."#{@index}"))
+
+        {_generation, stored} = :persistent_term.get({Hologram.Migrator.Dev, :plan})
+        :persistent_term.put({Hologram.Migrator.Dev, :plan}, {make_ref(), stored})
+
+        assert converge_plan(plan(model), [@create]) == :ok
+
+        assert index_exists?(@index)
+      end)
+    end
   end
 
   describe "reload/4" do
