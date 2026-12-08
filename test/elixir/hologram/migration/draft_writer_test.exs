@@ -681,7 +681,7 @@ defmodule Hologram.Migration.DraftWriterTest do
       assert migration.module == module
       assert [%{op: :add_attribute, name: :title}] = migration.ops
 
-      refute file_exists?(opts, "draft.ex")
+      assert File.ls!(opts[:dir]) == ["20260813091522123.ex"]
 
       assert File.read!(path) ==
                normalize_newlines("""
@@ -695,6 +695,30 @@ defmodule Hologram.Migration.DraftWriterTest do
                  end
                end
                """)
+    end
+
+    @tag :database
+    test "writes the migration apart from a written file a finalize left linked to a file" do
+      opts = opts!("finalize_written_left")
+      linked_path = file_path(opts, "linked.txt")
+
+      File.write!(linked_path, "kept")
+      File.ln!(linked_path, file_path(opts, "draft.ex.writing"))
+      write_draft(opts, "create_entity_type MyApp.Memo")
+
+      current = model(%{MyApp.Memo => %{}, MyApp.Task => %{}})
+
+      migration = finalize_draft(tasks_history(), current, @timestamp, opts)
+
+      assert migration.version == "20260813091522123"
+      assert File.read!(linked_path) == "kept"
+
+      file_names =
+        opts[:dir]
+        |> File.ls!()
+        |> Enum.sort()
+
+      assert file_names == ["20260813091522123.ex", "linked.txt"]
     end
 
     @tag :database

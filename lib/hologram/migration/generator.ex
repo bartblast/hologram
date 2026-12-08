@@ -1458,7 +1458,7 @@ defmodule Hologram.Migration.Generator do
                 "finalize it again"
       end
 
-      write_finalized!(path, text)
+      write_finalized!(path, text, draft_path)
     catch
       kind, reason ->
         put_back_draft(aside_path, draft_path)
@@ -1483,17 +1483,42 @@ defmodule Hologram.Migration.Generator do
   end
 
   # The version was free when it was taken, before the verification, but a file can take it since,
-  # as one a pull brings, which then stays.
-  defp write_finalized!(path, text) do
-    case write_new(path, text) do
+  # as one a pull brings, which then stays. The text is written to a file beside the draft first and
+  # moved in whole, so a compile or a live reload running beside never reads half of it - unless the
+  # filesystem has no hard links, where the move writes the file in place (see move_where_free/2).
+  # The written file is removed first, as one a finalize left can still be linked to its migration.
+  defp write_finalized!(path, text, draft_path) do
+    written_path = draft_path <> ".writing"
+    File.rm(written_path)
+
+    case File.write(written_path, text, [:exclusive]) do
+      :ok ->
+        move_in_finalized!(written_path, path)
+
+      {:error, reason} ->
+        if reason != :eexist, do: File.rm(written_path)
+        raise File.Error, reason: reason, action: "write to file", path: written_path
+    end
+  end
+
+  defp move_in_finalized!(written_path, path) do
+    case move_where_free(written_path, path) do
       :ok ->
         :ok
 
+      # The finalized file is in place whole, and the written one beside it goes on the next
+      # finalize.
+      {:error, {kept, _reason}} when kept in [:linked, :copied] ->
+        :ok
+
       {:error, :eexist} ->
+        File.rm(written_path)
+
         raise "#{Path.relative_to_cwd(path)} appeared while the draft was being finalized - " <>
                 "finalize it again"
 
       {:error, reason} ->
+        File.rm(written_path)
         raise File.Error, reason: reason, action: "write to file", path: path
     end
   end
