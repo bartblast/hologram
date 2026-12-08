@@ -19,7 +19,9 @@ defmodule Hologram.Migration.RowEffects do
   #     over a column nil in every row, which the migrator refuses over any row; it stays refused
   #     whatever follows
   #   * {:opaque, op, inputs} - written by an op whose values aren't modelled, equal only to the
-  #     same op over the same values of its table and the tables its fill reads
+  #     same op over the same values of its table and the tables its fill reads. The op leaves out
+  #     what differs between renders of the same fill: its line, the byte limits, the numbering, the
+  #     companions, rules and revision times
   #
   # A tightening nothing fills over a column that can hold nil is refused only over the rows holding
   # it, so the rows that get past it hold a value there: the column keeps its value, which is noted
@@ -44,12 +46,23 @@ defmodule Hologram.Migration.RowEffects do
 
   @type table_effects :: %{
           columns: %{String.t() => expr},
+          entity_type: module | nil,
+          members: %{String.t() => atom},
           refused: list(String.t()),
-          required: list(expr),
+          required: list({String.t(), expr}),
           row_sets: list(any)
         }
 
   @type t :: %{String.t() => table_effects}
+
+  @type difference :: %{
+          column: String.t(),
+          dev: expr | nil,
+          entity_type: module | nil,
+          member: atom | nil,
+          production: expr | nil,
+          table: String.t()
+        }
 
   # The ops that change no member value. The grant store's rows, which delete_role_grants deletes and
   # rederive_grant_ids rewrites, hold no member column, and every render of a draft runs them alike.
@@ -67,8 +80,8 @@ defmodule Hologram.Migration.RowEffects do
     :retire_index
   ]
 
-  # The ops writing values this module doesn't model yet: every column of the tables they touch
-  # becomes opaque.
+  # The ops writing values this module doesn't model yet: every column they write becomes opaque
+  # (see opaque_columns/2).
   @opaque_ops [
     :create_rows,
     :fill_column,
@@ -76,6 +89,22 @@ defmodule Hologram.Migration.RowEffects do
     :rename_enum_type,
     :rename_enum_value,
     :widen_to_many
+  ]
+
+  # The keys of a physical op, at any depth, that differ between renders of the same fill: where the
+  # line is, what the column's byte limit and rules are where the chunk ends, how the render numbers
+  # its fills and created rows, the companions and the revision times, none of which is a member
+  # value of a row that predates the draft.
+  @unstable_keys [
+    :companions,
+    :created_max_bytes,
+    :fill_number,
+    :line,
+    :max_bytes,
+    :number,
+    :rules,
+    :skipped_times,
+    :times
   ]
 
   @logical_types %{
@@ -93,7 +122,8 @@ defmodule Hologram.Migration.RowEffects do
   @doc """
   Returns what the given renders leave in the rows that existed before them, by table: the final
   value of every member column, the columns a render refused over any row, the values a render
-  refused the rows holding nil in, and the row-set changes.
+  refused the rows holding nil in, by the column they were in, and the row-set changes. Each table
+  also names its entity type and the member each column holds.
 
   Each render is a list of logical ops, rendered one after another as `Hologram.Migrator`
   applies a draft's runs (`validate_filled_adds: true` only for the first), each from the model
@@ -123,48 +153,144 @@ defmodule Hologram.Migration.RowEffects do
 
   @doc """
   Returns whether the rows dev's renders leave equal the ones production's leave, given their
-  effects (see `of/2`).
-
-  A table dev refused a column over held no row when dev ran, so no row of it can differ: it's
-  skipped. A value dev required holds a value in every row of dev's database, since dev got past
-  the step requiring it, so both sides are compared as if it can't be nil. A table production
-  refused a column over, or required a value of that can be nil even so, differs: production would
-  refuse rows dev holds.
+  effects (see `of/2`): no `differences/2` and the same row-set changes.
   """
   @spec same?(t, t) :: boolean
   def same?(dev, production) do
+    differences(dev, production) == [] and
+      Enum.all?(production, fn {table, production_table} ->
+        case dev[table] do
+          %{refused: [], row_sets: row_sets} -> row_sets == production_table.row_sets
+          _skipped_or_missing -> true
+        end
+      end)
+  end
+
+  @doc """
+  Returns every column whose value in the rows dev's renders leave differs from production's,
+  given their effects (see `of/2`), with its table, entity type and member. A column whose
+  difference is only in what an op read comes after the others, so the columns that cause a
+  difference come first. Otherwise they're ordered by table and column.
+
+  A table dev refused a column over held no row when dev ran, so no row of it can differ: it's
+  skipped. A value dev required holds a value in every row of dev's database, since dev got past
+  the step requiring it, so both sides are compared as if it can't be nil. A column production
+  refused, or required a value in that can be nil even so, differs with `{:refused, table, column}`
+  as production's value: production would refuse rows dev holds.
+  """
+  @spec differences(t, t) :: list(difference)
+  def differences(dev, production) do
     facts =
       dev
       |> Map.values()
       |> Enum.flat_map(& &1.required)
-      |> Enum.flat_map(&non_nil_with_inputs/1)
+      |> Enum.flat_map(fn {_column, expr} -> non_nil_with_inputs(expr) end)
       |> MapSet.new()
 
-    (Map.keys(dev) ++ Map.keys(production))
-    |> Enum.uniq()
-    |> Enum.all?(fn table ->
-      case {dev[table], production[table]} do
-        {%{refused: [_first | _rest]}, _production_table} ->
-          true
+    {own, inherited} =
+      (Map.keys(dev) ++ Map.keys(production))
+      |> Enum.uniq()
+      |> Enum.sort()
+      |> Enum.flat_map(&table_differences(&1, dev[&1], production[&1], facts))
+      |> Enum.split_with(&own_difference?({&1.table, &1.column}, &1.dev, &1.production))
 
-        {%{} = dev_table, %{} = production_table} ->
-          same_table?(dev_table, production_table, facts)
+    own ++ inherited
+  end
 
-        {dev_table, production_table} ->
-          dev_table == production_table
+  defp table_differences(_table, %{refused: [_first | _rest]}, _production_table, _facts), do: []
+
+  defp table_differences(table, dev_table, production_table, facts) do
+    dev_columns = assume_columns(dev_table, facts)
+    production_columns = assume_columns(production_table, facts)
+
+    differing =
+      (Map.keys(dev_columns) ++ Map.keys(production_columns))
+      |> Enum.uniq()
+      |> Enum.reject(&(dev_columns[&1] == production_columns[&1]))
+      |> Map.new(&{&1, production_columns[&1]})
+
+    refused =
+      case production_table do
+        %{refused: refused, required: required} ->
+          refused_required =
+            for {column, expr} <- required, nil?(assume(expr, facts), facts), do: column
+
+          Map.new(refused ++ refused_required, &{&1, {:refused, table, &1}})
+
+        nil ->
+          %{}
       end
+
+    differing
+    |> Map.merge(refused)
+    |> Enum.sort()
+    |> Enum.map(fn {column, production_value} ->
+      %{
+        column: column,
+        dev: dev_columns[column],
+        entity_type: table_info(dev_table, production_table, & &1.entity_type),
+        member: table_info(dev_table, production_table, & &1.members[column]),
+        production: production_value,
+        table: table
+      }
     end)
   end
 
-  defp same_table?(dev, production, facts) do
-    production.refused == [] and
-      Enum.all?(production.required, &(not nil?(assume(&1, facts), facts))) and
-      assume_columns(dev.columns, facts) == assume_columns(production.columns, facts) and
-      dev.row_sets == production.row_sets
+  defp table_info(dev_table, production_table, fun) do
+    Enum.find_value([production_table, dev_table], fn
+      nil -> nil
+      table_effects -> fun.(table_effects)
+    end)
   end
 
-  defp assume_columns(columns, facts),
-    do: Map.new(columns, fn {name, expr} -> {name, assume(expr, facts)} end)
+  # Whether the two values of the given column differ other than only in what the same op read
+  # from other columns: a difference in what the column itself held before the op is its own. The
+  # inputs name the columns as they were when the op ran, so an op naming the one column it writes
+  # is looked up by that name, which a later rename doesn't change.
+  defp own_difference?(column, {:opaque, op, dev_inputs}, {:opaque, op, production_inputs}) do
+    written = written_column(op, column)
+
+    input_names(dev_inputs) != input_names(production_inputs) or
+      input_value(dev_inputs, written) != input_value(production_inputs, written)
+  end
+
+  defp own_difference?(
+         column,
+         {:fill_nil, dev_expr, dev_value},
+         {:fill_nil, production_expr, production_value}
+       ) do
+    own_part?(column, dev_expr, production_expr) or
+      own_part?(column, dev_value, production_value)
+  end
+
+  defp own_difference?(column, {:cast, type, dev_expr}, {:cast, type, production_expr}),
+    do: own_part?(column, dev_expr, production_expr)
+
+  defp own_difference?(_column, _dev, _production), do: true
+
+  defp own_part?(_column, same, same), do: false
+
+  defp own_part?(column, dev, production), do: own_difference?(column, dev, production)
+
+  defp written_column(%{table: table, column: column}, _column), do: {table, column}
+
+  defp written_column(_op, column), do: column
+
+  defp input_value(inputs, {table, column}) do
+    Enum.find_value(inputs, fn
+      {^table, columns} -> List.keyfind(columns, column, 0)
+      _other -> nil
+    end)
+  end
+
+  defp input_names(inputs) do
+    Enum.map(inputs, fn {table, columns} -> {table, Enum.map(columns, &elem(&1, 0))} end)
+  end
+
+  defp assume_columns(nil, _facts), do: %{}
+
+  defp assume_columns(table_effects, facts),
+    do: Map.new(table_effects.columns, fn {name, expr} -> {name, assume(expr, facts)} end)
 
   # The expression simplified again, now that the given values can't be nil.
   defp assume({:fill_nil, expr, value}, facts) do
@@ -192,7 +318,15 @@ defmodule Hologram.Migration.RowEffects do
             {column, {:orig, table, column, type}}
           end)
 
-        {table, %{columns: columns, refused: [], required: [], row_sets: []}}
+        {table,
+         %{
+           columns: columns,
+           entity_type: nil,
+           members: %{},
+           refused: [],
+           required: [],
+           row_sets: []
+         }}
       end)
 
     # The columns NOT NULL at the start can't be nil, nor can a value a tightening required.
@@ -206,19 +340,26 @@ defmodule Hologram.Migration.RowEffects do
   end
 
   defp effects(state, mapping) do
-    for {_entity_type, entry} <- mapping,
+    for {entity_type, entry} <- mapping,
         %{} = table_effects <- [state.tables[entry.table]],
         into: %{} do
-      members = for column <- entry.columns, member_column?(column), do: column.name
+      members = for column <- entry.columns, member <- member(column), into: %{}, do: member
 
-      {entry.table, %{table_effects | columns: Map.take(table_effects.columns, members)}}
+      {entry.table,
+       %{
+         table_effects
+         | columns: Map.take(table_effects.columns, Map.keys(members)),
+           entity_type: entity_type,
+           members: members
+       }}
     end
   end
 
   # The to-ones are the only relationships an entity table holds a column of.
-  defp member_column?(%{source: {kind, _name}}), do: kind in [:attribute, :relationship]
+  defp member(%{name: column, source: {kind, name}}) when kind in [:attribute, :relationship],
+    do: [{column, name}]
 
-  defp member_column?(_column), do: false
+  defp member(_column), do: []
 
   # Column definitions hold no default, so a column added without a backfill holds nil in every row
   # that predates it - a declared default the renderer stamps arrives as the backfill.
@@ -255,11 +396,22 @@ defmodule Hologram.Migration.RowEffects do
   end
 
   defp interpret(%{op: :rename_column} = op, state) do
+    rename = fn column -> if column == op.from, do: op.to, else: column end
+
     update_table(state, op.table, fn table_effects ->
-      case Map.pop(table_effects.columns, op.from) do
-        {nil, _columns} -> table_effects
-        {expr, columns} -> %{table_effects | columns: Map.put(columns, op.to, expr)}
-      end
+      columns =
+        case Map.pop(table_effects.columns, op.from) do
+          {nil, columns} -> columns
+          {expr, columns} -> Map.put(columns, op.to, expr)
+        end
+
+      %{
+        table_effects
+        | columns: columns,
+          refused: Enum.map(table_effects.refused, rename),
+          required:
+            Enum.map(table_effects.required, fn {column, expr} -> {rename.(column), expr} end)
+      }
     end)
   end
 
@@ -288,7 +440,8 @@ defmodule Hologram.Migration.RowEffects do
   defp interpret(%{op: kind}, state) when kind in @passing_ops, do: state
 
   defp interpret(%{op: kind} = op, state) when kind in @opaque_ops do
-    tables = opaque_tables(op, state)
+    written = opaque_columns(op, state)
+    tables = Enum.map(written, fn {table, _columns} -> table end)
 
     # What the op's tables and the tables its fill reads hold right before it.
     inputs =
@@ -296,8 +449,12 @@ defmodule Hologram.Migration.RowEffects do
           %{columns: columns} <- [state.tables[table]],
           do: {table, Enum.sort(columns)}
 
-    expr = {:opaque, Map.delete(op, :line), inputs}
-    state = Enum.reduce(tables, state, &make_opaque(&2, &1, expr))
+    expr = {:opaque, stable(op), inputs}
+
+    state =
+      Enum.reduce(written, state, fn {table, columns}, state ->
+        make_opaque(state, table, columns, expr)
+      end)
 
     case op do
       %{op: :rebuild_enum_type} ->
@@ -316,33 +473,75 @@ defmodule Hologram.Migration.RowEffects do
     raise ArgumentError, "row effects don't know the physical op kind #{inspect(op.op)}"
   end
 
+  # An Elixir fn fill names the migration's own module, which a draft and its finalized file name
+  # otherwise, so only the function's name, unique within the module, is kept. The name stands for
+  # the fn's place in the module, not its code: whether two modules' fns are the same code is for
+  # the caller to check (see `Hologram.Migration.HistoryCheck.same_fn_code?/4`).
+  defp stable(%{function: {_module, function}} = map) when is_atom(function) do
+    map
+    |> Map.put(:function, function)
+    |> stable()
+  end
+
+  defp stable(map) when is_map(map) and not is_struct(map) do
+    map
+    |> Map.drop(@unstable_keys)
+    |> Map.new(fn {key, value} -> {key, stable(value)} end)
+  end
+
+  defp stable(list) when is_list(list), do: Enum.map(list, &stable/1)
+
+  defp stable(term), do: term
+
   defp add_value(values, %{position: {:before, next}, value: value}),
     do: List.insert_at(values, Enum.find_index(values, &(&1 == next)) || -1, value)
 
   defp add_value(values, %{value: value}), do: List.insert_at(values, -1, value)
 
-  # Named by the op, else every table: an enum type's rename names none. Rows made by a create
-  # backfill are linked from the source table.
-  defp opaque_tables(%{op: :create_rows} = op, _state),
-    do: Enum.uniq([op.table | Enum.map(op.columns, & &1.table)])
+  # The columns the op writes, by table, or :all of a table's. A fill writes its column, a create
+  # backfill links the rows it makes from the source table's column, and a rebuild converts the
+  # columns it names. Another op writes every column of the table it names, else of every table:
+  # an enum type's rename names none. The table a create backfill makes rows in counts whole.
+  defp opaque_columns(%{op: :fill_column} = op, _state), do: [{op.table, [op.column]}]
 
-  defp opaque_tables(%{op: :rebuild_enum_type} = op, _state) do
-    op.columns
-    |> Enum.map(fn {table, _column} -> table end)
-    |> Enum.uniq()
+  defp opaque_columns(%{op: :create_rows} = op, _state) do
+    targets =
+      op.columns
+      |> Enum.map(& &1.table)
+      |> Enum.uniq()
+      |> Enum.map(&{&1, :all})
+
+    [{op.table, [op.column]} | targets]
   end
 
-  defp opaque_tables(%{table: table}, _state), do: [table]
+  defp opaque_columns(%{op: :rebuild_enum_type} = op, _state) do
+    op.columns
+    |> Enum.group_by(fn {table, _column} -> table end, fn {_table, column} -> column end)
+    |> Enum.sort()
+  end
 
-  defp opaque_tables(_op, state), do: Map.keys(state.tables)
+  defp opaque_columns(%{table: table}, _state), do: [{table, :all}]
 
-  defp make_opaque(state, table, expr) do
+  defp opaque_columns(_op, state) do
+    state.tables
+    |> Map.keys()
+    |> Enum.map(&{&1, :all})
+  end
+
+  defp make_opaque(state, table, columns, expr) do
     update_table(state, table, fn table_effects ->
       %{
         table_effects
-        | columns: Map.new(table_effects.columns, fn {name, _expr} -> {name, expr} end)
+        | columns: Map.new(table_effects.columns, &opaque_column(&1, columns, expr))
       }
     end)
+  end
+
+  # A refused column stays refused whatever follows.
+  defp opaque_column({_name, {:refused, _table, _column}} = column, _columns, _expr), do: column
+
+  defp opaque_column({name, value}, columns, expr) do
+    if columns == :all or name in columns, do: {name, expr}, else: {name, value}
   end
 
   defp alter(op, expr, state) do
@@ -357,7 +556,7 @@ defmodule Hologram.Migration.RowEffects do
         refuse(state, op.table, op.column)
 
       true ->
-        state = require_value(state, op.table, expr)
+        state = require_value(state, op.table, op.column, expr)
 
         put_column(state, op.table, op.column, altered(expr, op, state))
     end
@@ -369,10 +568,10 @@ defmodule Hologram.Migration.RowEffects do
     |> retype(op, state)
   end
 
-  defp require_value(state, table, expr) do
+  defp require_value(state, table, column, expr) do
     state
     |> Map.update!(:non_nil, &MapSet.union(&1, MapSet.new(non_nil_with_inputs(expr))))
-    |> update_table(table, &%{&1 | required: Enum.uniq([expr | &1.required])})
+    |> update_table(table, &%{&1 | required: Enum.uniq([{column, expr} | &1.required])})
   end
 
   # A value that can't be nil, and the values it can't be nil without: a cast of nil is nil.
