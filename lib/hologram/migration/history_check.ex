@@ -695,9 +695,12 @@ defmodule Hologram.Migration.HistoryCheck do
 
     calls = bare_calls(code)
 
+    kernel_import = kernel_import(above)
+
     unanswered_call? =
       Enum.any?(calls, fn {name, arity} ->
-        not kernel_call?(name, arity) and not module_function?(statements, name, arity)
+        not kernel_call?(name, arity, kernel_import) and
+          not module_function?(statements, name, arity)
       end)
 
     struct? =
@@ -803,13 +806,7 @@ defmodule Hologram.Migration.HistoryCheck do
   defp directive(_statement, _used), do: []
 
   defp whole_import(statement, module, unanswered_call?) do
-    kernel? =
-      match?(
-        {:__aliases__, _meta, segments} when segments in [[:Kernel], [:"Elixir", :Kernel]],
-        module
-      )
-
-    if unanswered_call? or kernel?, do: [statement], else: []
+    if unanswered_call? or kernel_module?(module), do: [statement], else: []
   end
 
   # The local calls the code makes, a capture and a pipe read as the calls they make.
@@ -831,9 +828,43 @@ defmodule Hologram.Migration.HistoryCheck do
     |> Enum.uniq()
   end
 
-  defp kernel_call?(name, arity) do
-    Macro.special_form?(name, arity) or function_exported?(Kernel, name, arity) or
-      macro_exported?(Kernel, name, arity)
+  # Whether Kernel answers the local call, as the last import of Kernel above leaves it: one with
+  # except: or only: listing functions answers what it leaves in, and one with any other options
+  # isn't read, so it answers none, which keeps the whole imports in the comparison.
+  defp kernel_call?(name, arity, kernel_import) do
+    Macro.special_form?(name, arity) or
+      ((function_exported?(Kernel, name, arity) or macro_exported?(Kernel, name, arity)) and
+         kernel_imports?(kernel_import, name, arity))
+  end
+
+  defp kernel_imports?(nil, _name, _arity), do: true
+
+  defp kernel_imports?({:import, _meta, [_module]}, _name, _arity), do: true
+
+  defp kernel_imports?({:import, _meta, [_module, opts]}, name, arity) do
+    case {keyword_get(opts, :except), keyword_get(opts, :only)} do
+      {{:ok, except}, :error} when is_list(except) -> not lists?(except, name, arity)
+      {:error, {:ok, only}} when is_list(only) -> lists?(only, name, arity)
+      _other -> false
+    end
+  end
+
+  defp lists?(entries, name, arity), do: Enum.member?(entries, {name, arity})
+
+  defp kernel_import(statements) do
+    statements
+    |> Enum.filter(fn
+      {:import, _meta, [module | _opts]} -> kernel_module?(module)
+      _statement -> false
+    end)
+    |> List.last()
+  end
+
+  defp kernel_module?(module) do
+    match?(
+      {:__aliases__, _meta, segments} when segments in [[:Kernel], [:"Elixir", :Kernel]],
+      module
+    )
   end
 
   defp module_function?(statements, name, arity) do

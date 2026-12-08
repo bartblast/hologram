@@ -1106,6 +1106,37 @@ defmodule Hologram.Migration.HistoryCheckTest do
       refute same_fn_code_of?(applied_body, body)
     end
 
+    test "is false for an edited whole import answering a call the Kernel import leaves out" do
+      applied_body = """
+      import Kernel, except: [to_string: 1]
+      import String.Chars
+
+      update_entity_type MyApp.Task do
+        add_attribute :rank_text, :string, backfill: fn rank -> to_string(rank) end
+      end
+      """
+
+      body = edit(applied_body, "import String.Chars", "import Macro")
+
+      assert same_fn_code_of?(applied_body, applied_body)
+      refute same_fn_code_of?(applied_body, body)
+    end
+
+    test "is true for an edited whole import when the Kernel import leaves the call in" do
+      applied_body = """
+      import Kernel, except: [to_charlist: 1]
+      import Enum
+
+      update_entity_type MyApp.Task do
+        add_attribute :rank_text, :string, backfill: fn rank -> to_string(rank) end
+      end
+      """
+
+      body = edit(applied_body, "import Enum", "import Map")
+
+      assert same_fn_code_of?(applied_body, body)
+    end
+
     test "is false for an edited require with as: the fn calls through" do
       applied_body = """
       require String.Chars, as: Text
