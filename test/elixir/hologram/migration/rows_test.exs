@@ -2345,6 +2345,44 @@ defmodule Hologram.Migration.RowsTest do
              }
     end
 
+    test "reads a field of the row a retargeted to-one points at through a to-many the file adds to it" do
+      context =
+        context(
+          """
+          update_entity_type MyApp.Tag do
+            update_relationship :guide, type: MyApp.Trip
+          end
+
+          update_entity_type MyApp.Trip do
+            add_relationship :extra_tags, [MyApp.Tag], optional: true
+          end
+
+          update_entity_type MyApp.Tag do
+            add_attribute :trip_title, :string, optional: true, backfill: guide.title
+          end
+          """,
+          """
+
+          update_entity_type MyApp.Tag do
+            add_relationship :guide, MyApp.Guide, optional: true
+          end
+          """
+        )
+
+      row = %{
+        id: "paris",
+        title: "Paris",
+        tags: [%{label: "Art", guide: %{id: "paris", name: "Ann"}}]
+      }
+
+      assert Rows.migrate(context, MyApp.Trip, row) == %{
+               id: "paris",
+               title: "Paris",
+               tags: [%{label: "Art", guide: %{id: "paris"}, trip_title: "Paris"}],
+               extra_tags: []
+             }
+    end
+
     test "reads a field of the rows a retargeted and widened to-one lists, given as the row it's nested under" do
       context =
         context(

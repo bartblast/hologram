@@ -556,8 +556,10 @@ defmodule Hologram.Migration.Rows do
          graph
        ) do
     case op.type do
+      # A row holding only its id that stands in for one the graph holds elsewhere takes the list
+      # through that row, so it stays a stand-in.
       [_target] ->
-        update_rows(graph, op.entity_type, &put_in(&1.slots[op.name], {:many, []}))
+        update_rows(graph, op.entity_type, &put_empty_list(graph, &1, op.name))
 
       _target ->
         fill(graph, step, reference_field(op.name), false)
@@ -1088,6 +1090,10 @@ defmodule Hologram.Migration.Rows do
       |> put_chunk_typed(key, field, fill)
       |> repoint(key, op, target, value)
     end)
+  end
+
+  defp put_empty_list(graph, node, name) do
+    if stand_in?(graph, node), do: node, else: put_in(node.slots[name], {:many, []})
   end
 
   # A row holding only its id that stands in for a row the graph holds elsewhere takes its fill
