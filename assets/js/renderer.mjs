@@ -469,6 +469,10 @@ export default class Renderer {
   // consume. A node's shape says what it is - an element is the only node of length 3, a comment,
   // a doctype and trusted HTML are length 2, and text is a bare string.
   //
+  // An element comes back as a tree_element, not an element: the server already rendered it, so a
+  // slot, window or document in the tree is one a dynamic tag rendered as an element, and renders
+  // as one, not through the branches renderDom keeps for those tags in a template.
+  //
   // TODO: delete this once the vdom renderer walks plain JavaScript literals instead of boxed
   // terms. It exists only to bridge the wire form to renderDom, and renderDom then walks what it
   // builds a second time to produce vnodes - two passes and 13.6 MB of boxed terms on the largest
@@ -544,6 +548,20 @@ export default class Renderer {
           slotsParentModule,
           keyScope,
           ancestors,
+        );
+
+      case "tree_element":
+        return Renderer.#renderElement(
+          dom,
+          context,
+          slots,
+          defaultTarget,
+          parentTagName,
+          parentModule,
+          slotsParentModule,
+          keyScope,
+          ancestors,
+          "tree",
         );
 
       case "component":
@@ -1756,7 +1774,7 @@ export default class Renderer {
 
     if (node.length === 3) {
       return Type.tuple([
-        Type.atom("element"),
+        Type.atom("tree_element"),
         Type.bitstring(node[0]),
         Type.list(Renderer.#decodeAttributes(node[1])),
         Type.list(node[2].map(Renderer.#decodeNode)),
@@ -3821,9 +3839,10 @@ export default class Renderer {
 
   // Based on render_tree/3 (element & slot case) and render_element/6
   //
-  // The origin tells whether the element was written in a template or named by a dynamic tag. A
-  // template writes slot, window and document only with no children, and a dynamic tag naming one
-  // comes in as written in a template only then, so only that origin takes their branches.
+  // The origin tells whether the element was written in a template, named by a dynamic tag or
+  // decoded from a tree the server rendered. A template writes slot, window and document only with
+  // no children, and a dynamic tag naming one comes in as written in a template only then, so only
+  // that origin takes their branches.
   static #renderElement(
     dom,
     context,

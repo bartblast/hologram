@@ -16163,7 +16163,7 @@ describe("Renderer", () => {
 
     const element = (tagName, attributes = [], children = []) =>
       Type.tuple([
-        Type.atom("element"),
+        Type.atom("tree_element"),
         Type.bitstring(tagName),
         Type.list(attributes),
         Type.list(children),
@@ -17999,7 +17999,7 @@ describe("Renderer", () => {
 
     const treeElement = (tagName, attributes = [], childrenTree = []) =>
       Type.tuple([
-        Type.atom("element"),
+        Type.atom("tree_element"),
         Type.bitstring(tagName),
         Type.list(attributes),
         Type.list(childrenTree),
@@ -18008,6 +18008,48 @@ describe("Renderer", () => {
     // A page tree is the document's children, so a single node is wrapped in the list one
     // always is.
     const tree = (...nodes) => Type.list(nodes);
+
+    it("slot element a dynamic tag rendered as an element, with its children", () => {
+      // <{"slot"}><span>abc</span></{"slot"}>
+      const result = Renderer.renderTree(
+        Renderer.decodeTree([["slot", [], [["span", [], ["abc"]]]]]),
+      );
+
+      assert.deepStrictEqual(
+        result.children[0].children[0],
+        vnode("slot", {attrs: {}, on: {}}, [
+          vnode("span", {attrs: {}, on: {}}, ["abc"]),
+        ]),
+      );
+    });
+
+    it("window element a dynamic tag rendered as an element, with its children", () => {
+      // <{"window"}><span>abc</span></{"window"}>
+      const result = Renderer.renderTree(
+        Renderer.decodeTree([["window", [], [["span", [], ["abc"]]]]]),
+      );
+
+      assert.deepStrictEqual(
+        result.children[0].children[0],
+        vnode("window", {attrs: {}, on: {}}, [
+          vnode("span", {attrs: {}, on: {}}, ["abc"]),
+        ]),
+      );
+    });
+
+    it("document element a dynamic tag rendered as an element, with its children", () => {
+      // <{"document"}><span>abc</span></{"document"}>
+      const result = Renderer.renderTree(
+        Renderer.decodeTree([["document", [], [["span", [], ["abc"]]]]]),
+      );
+
+      assert.deepStrictEqual(
+        result.children[0].children[0],
+        vnode("document", {attrs: {}, on: {}}, [
+          vnode("span", {attrs: {}, on: {}}, ["abc"]),
+        ]),
+      );
+    });
 
     it("doesn't check nesting the server already checked", () => {
       // <p><div></div></p>
