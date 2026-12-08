@@ -102,18 +102,18 @@ defmodule Mix.Tasks.Holo.Db.ResetTest do
                """)
     end
 
-    test "says to run mix holo.gen.migration when the data model is ahead of what applied" do
+    test "says to run mix holo.db.migrate when the data model is ahead of what applied" do
       output =
         capture_io(fn -> assert Task.report_dev_build(:done, :mismatch, "my_app_dev") == :ok end)
 
       assert output ==
                normalize_newlines("""
                Built the Hologram schema of database "my_app_dev" from the migrations and the draft
-               The data model has changes the migrations and the draft don't cover - run mix holo.gen.migration
+               The data model has changes the migrations and the draft don't cover - run mix holo.db.migrate
                """)
     end
 
-    test "says to run mix holo.gen.migration when the data model is ahead of the migrations" do
+    test "says to run mix holo.db.migrate when the data model is ahead of the migrations" do
       output =
         capture_io(fn ->
           assert Task.report_dev_build(:nothing_to_do, :mismatch, "my_app_dev") == :ok
@@ -122,7 +122,7 @@ defmodule Mix.Tasks.Holo.Db.ResetTest do
       assert output ==
                normalize_newlines("""
                Built the Hologram schema of database "my_app_dev" from the migrations
-               The data model has changes the migrations and the draft don't cover - run mix holo.gen.migration
+               The data model has changes the migrations and the draft don't cover - run mix holo.db.migrate
                """)
     end
 

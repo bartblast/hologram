@@ -12,7 +12,7 @@ defmodule Mix.Tasks.Holo.Check.Migrations do
   task refuses to run when the project does not compile `app/migrations/`.
 
   Four checks, and any failure exits non-zero: there's no migration draft,
-  `app/migrations/draft.ex`, which is finalized with `mix holo.gen.migration --finalize`
+  `app/migrations/draft.ex`, which is finalized with `mix holo.db.finalize`
   before merging, even one that defines no module, no migration still holds resolve! ops, the history folds to the data
   model, and the replayed history produces the data model's schema on a scratch database.
   """

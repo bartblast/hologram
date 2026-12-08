@@ -1603,7 +1603,7 @@ defmodule Hologram.Migrator.DevRunTest do
       # Dev.run/5 itself, since the wrapper would wait for the key the session holds.
       route(scratch, fn ->
         assert Dev.run([@create], nil, model, @context, opts) ==
-                 {:failed, "mix holo.gen.migration is already running"}
+                 {:failed, "another run is already working on the dev database"}
       end)
 
       assert %{rows: [[true]]} =

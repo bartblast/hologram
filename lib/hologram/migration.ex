@@ -342,7 +342,7 @@ defmodule Hologram.Migration do
   It goes on `delete_attribute`, `delete_relationship`, `delete_entity_type`, `update_attribute`,
   `update_relationship` and `add_enum_value`, and on no op of an entity type the same file creates,
   which no old client has. It's never required, but after a delete without it those tabs ask the user
-  to reload, so `mix holo.gen.migration` asks about the deletes it finds. Like a backfill it never
+  to reload, so `mix holo.db.migrate` asks about the deletes it finds. Like a backfill it never
   enters the model, and it changes no row. Once the migration is applied, it can't be added.
 
   It's a constant or an expression in the words a backfill takes, a `fn` included, but not

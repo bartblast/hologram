@@ -34,7 +34,7 @@ defmodule Hologram.Migration.DraftBuildTest do
       normalize_newlines("""
       the migrations have unanswered questions, and a prod build refuses them:
         app/migrations/20260813091522000.ex:4 - :entity_types
-      Write the ops that express what happened, delete the resolve! lines, then run mix holo.gen.migration.\
+      Write the ops that express what happened, delete the resolve! lines, then run mix holo.db.migrate.\
       """)
 
     assert_error Hologram.CompileError, expected_msg, fn ->
@@ -55,7 +55,7 @@ defmodule Hologram.Migration.DraftBuildTest do
       normalize_newlines("""
       the migrations have unanswered questions, and a staging build refuses them:
         app/migrations/20260813091522000.ex:5 - :fill
-      Write the ops that express what happened, delete the resolve! lines, then run mix holo.gen.migration.\
+      Write the ops that express what happened, delete the resolve! lines, then run mix holo.db.migrate.\
       """)
 
     assert_error Hologram.CompileError, expected_msg, fn ->
@@ -98,7 +98,7 @@ defmodule Hologram.Migration.DraftBuildTest do
       normalize_newlines("""
       the migrations have unanswered questions, and a prod build refuses them:
         app/migrations/20260813091522000.ex:4 - :entity_types
-      Write the ops that express what happened, delete the resolve! lines, then run mix holo.gen.migration.\
+      Write the ops that express what happened, delete the resolve! lines, then run mix holo.db.migrate.\
       """)
 
     assert_error Hologram.CompileError, expected_msg, fn ->
@@ -137,7 +137,7 @@ defmodule Hologram.Migration.DraftBuildTest do
 
     expected_msg =
       "app/migrations/draft.ex is a migration draft - finalize it with " <>
-        "mix holo.gen.migration --finalize"
+        "mix holo.db.finalize"
 
     assert_error Hologram.CompileError, expected_msg, fn ->
       compile_migration("draft", "create_entity_type MyApp.Task")
@@ -161,7 +161,7 @@ defmodule Hologram.Migration.DraftBuildTest do
 
     expected_msg =
       "app/migrations/draft.ex is a migration draft - finalize it with " <>
-        "mix holo.gen.migration --finalize"
+        "mix holo.db.finalize"
 
     assert_error Hologram.CompileError, expected_msg, fn ->
       Loader.validate_project_no_draft!(:prod)

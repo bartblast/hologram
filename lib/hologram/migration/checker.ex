@@ -19,7 +19,7 @@ defmodule Hologram.Migration.Checker do
   def check!(migrations, draft, current_model, opts \\ []) do
     if draft do
       raise "#{draft.path} is a migration draft - finalize it with " <>
-              "mix holo.gen.migration --finalize before merging"
+              "mix holo.db.finalize before merging"
     end
 
     check_no_draft_file!(opts[:dir])
@@ -40,7 +40,7 @@ defmodule Hologram.Migration.Checker do
 
     if File.exists?(path) do
       raise "#{Path.relative_to_cwd(path)} is a migration draft that defines no draft module - " <>
-              "restore its draft module and finalize it with mix holo.gen.migration --finalize, " <>
+              "restore its draft module and finalize it with mix holo.db.finalize, " <>
               "or delete it, before merging"
     end
 

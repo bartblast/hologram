@@ -242,7 +242,7 @@ defmodule Hologram.Migrator do
       raise "the migrations have unanswered questions:\n" <>
               Loader.unresolved_lines(unresolved) <>
               "\nWrite the ops that express what happened, delete the resolve! lines, " <>
-              "then run mix holo.gen.migration."
+              "then run mix holo.db.migrate."
     end
 
     replayed = replay(migrations)
@@ -253,7 +253,7 @@ defmodule Hologram.Migrator do
 
       raise "migration history does not produce this data model - " <>
               "#{length(differing)} data model #{changes_phrase(differing)} no migration " <>
-              "(#{names}) - run mix holo.gen.migration"
+              "(#{names}) - run mix holo.db.migrate"
     end
 
     :ok

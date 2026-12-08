@@ -50,7 +50,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   In dev, each validation that passes also folds the finalized migrations and the migration draft
   (see `Hologram.Migration.Loader`), with no database, and prints a warning when they don't produce
   the data model, or when the draft holds unanswered questions, saying to run
-  `mix holo.gen.migration`. A warning, not a failure: the build doesn't stop on a data model change
+  `mix holo.db.migrate`. A warning, not a failure: the build doesn't stop on a data model change
   in progress. Live reload compiles through here, so the dev server prints it too.
 
   ## Build dir
@@ -226,7 +226,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   @doc false
   # The warning a dev build prints when the given finalized migrations and migration draft (nil for
   # none) don't cover the given data model, or nil when they do (see the moduledoc). A fold that
-  # raises doesn't cover it: mix holo.gen.migration reports what raised.
+  # raises doesn't cover it: mix holo.db.migrate reports what raised.
   @spec uncovered_data_model_warning(
           list(%{atom => any}),
           %{atom => any} | nil,
@@ -238,14 +238,14 @@ defmodule Mix.Tasks.Compile.Hologram do
     cond do
       questions != [] ->
         "warning: the migration draft has questions at #{draft.path}:#{hd(questions).line} - " <>
-          "answer them and run mix holo.gen.migration"
+          "answer them and run mix holo.db.migrate"
 
       covered?(migrations ++ List.wrap(draft), model) ->
         nil
 
       true ->
         "warning: the data model has changes the migrations and the draft don't cover - " <>
-          "run mix holo.gen.migration"
+          "run mix holo.db.migrate"
     end
   end
 

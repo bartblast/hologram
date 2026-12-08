@@ -985,7 +985,7 @@ defmodule Hologram.MigratorTest do
         normalize_newlines("""
         the migrations have unanswered questions:
           app/migrations/20260813142237000.ex:5 - :fill
-        Write the ops that express what happened, delete the resolve! lines, then run mix holo.gen.migration.\
+        Write the ops that express what happened, delete the resolve! lines, then run mix holo.db.migrate.\
         """)
 
       assert_error RuntimeError, expected_msg, fn -> check_covered!(migrations, model) end
@@ -1011,7 +1011,7 @@ defmodule Hologram.MigratorTest do
       expected_msg =
         "migration history does not produce this data model - " <>
           "2 data model changes have no migration (MyApp.Comment, MyApp.Roles.Admin) - " <>
-          "run mix holo.gen.migration"
+          "run mix holo.db.migrate"
 
       assert_error RuntimeError, expected_msg, fn -> check_covered!(migrations, model) end
     end
@@ -1037,7 +1037,7 @@ defmodule Hologram.MigratorTest do
       expected_msg =
         "migration history does not produce this data model - " <>
           "1 data model change has no migration (the user entity type) - " <>
-          "run mix holo.gen.migration"
+          "run mix holo.db.migrate"
 
       assert_error RuntimeError, expected_msg, fn -> check_covered!(migrations, model) end
     end
@@ -1062,7 +1062,7 @@ defmodule Hologram.MigratorTest do
       expected_msg =
         "migration history does not produce this data model - " <>
           "2 data model changes have no migration (MyApp.Comment, the user entity " <>
-          "type) - run mix holo.gen.migration"
+          "type) - run mix holo.db.migrate"
 
       assert_error RuntimeError, expected_msg, fn -> check_covered!(migrations, model) end
     end
