@@ -1351,6 +1351,27 @@ Supported parameter types:
 - `:integer` - converts to integer
 - `:string` - keeps the parameter as string
 
+##### Query Parameters
+
+A declared param that the route doesn't name comes from the query string:
+
+```elixir
+route "/products"
+
+param :category, :string, default: nil
+param :page, :integer, default: 1
+```
+
+For `/products?category=books&page=2`, `init/3` gets `%{category: "books", page: 2}`. For `/products` it gets the defaults, `%{category: nil, page: 1}`.
+
+- A query param with no `default:` is required. A request without it raises `Hologram.ParamError`.
+- An empty value, like `?category=`, counts as missing and gets the default.
+- A value that can't be cast to the param's type raises `Hologram.ParamError`, the same as a route param. So does a value that isn't valid UTF-8, or a number followed by anything else, like `2abc`. That last rule covers route params too.
+- When a route param and a query param have the same name, the route param wins.
+- Hologram ignores query params the page doesn't declare, so `?utm_source=newsletter` works on any page.
+
+Only query params can have a default. A default on a param the route names is a compile error, and so is a default that doesn't fit the param's type. `nil` fits every type.
+
 ##### Route Resolution
 
 Hologram's router uses a search tree rather than ordered routing (like Phoenix or Rails). Static segments are always prioritized over parameterized ones automatically - so `/users` will always match before `/:username`, regardless of the order pages are defined. This eliminates a whole class of route shadowing bugs that are common in ordered routers, where adding a route in the wrong position can silently break another.
@@ -2377,6 +2398,23 @@ With parameters:
 ```holo
 <Link to={MyPage, a: 1, b: 2}>MyPage with params</Link>
 ```
+
+Params the route names go into the path, and the page's other params go into the query string, sorted by name. Take a `ProductsPage` that declares:
+
+```elixir
+route "/products"
+
+param :category, :string, default: nil
+param :page, :integer, default: 1
+```
+
+`<Link to={ProductsPage, category: "books", page: 2}>` links to `/products?category=books&page=2`, and `<Link to={ProductsPage, page: 1}>` links to `/products`, since 1 is the default.
+
+A query param is left out of the URL when it isn't given, or is `nil`, `""` or equal to its default, and the page then gets its default.
+
+Pass values in the param's type, like `page: 2`, not `page: "2"`. Links don't cast values before comparing them with the default, so `page: "01"` writes `?page=01`, even though the page reads it as 1.
+
+Building the URL raises when a route param, or a query param with no default, is missing, `nil` or `""`. It also raises when the page doesn't declare a param, and when a value isn't an atom, number or string. `put_page` and `put_redirect` build URLs the same way.
 
 #### Programmatic Navigation
 
@@ -3453,7 +3491,7 @@ Hologram sends the response as it is when it has a body (an empty string counts 
 
 URLs that no route matches don't show an error page, and neither do these exceptions:
 
-- A URL param that can't be cast to its type, like `/posts/abc` when the param is an integer.
+- A URL param that can't be cast to its type, like `/posts/abc` when the param is an integer, or a required query param that's missing.
 - An exception in a plug that runs before Hologram.
 - An exception in a command or its middleware.
 - An exception while Hologram sends the response, like one in a `before_send` callback.

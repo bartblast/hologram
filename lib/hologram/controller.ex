@@ -208,9 +208,10 @@ defmodule Hologram.Controller do
 
   Uses the same resolution the router uses for an incoming request, which is what keeps a redirect
   landing on the page a browser would have landed on. Params come from both places a page can carry
-  them, the path and the query string, cast the way the page declares them. A query param the page
-  does not declare is left out rather than refused, since a redirect URL can carry params meant for
-  something other than the page.
+  them, the path and the query string, resolved the way an incoming request's are: a path param wins
+  over a query param of the same name, a missing param takes its default, and the values are cast
+  the way the page declares them. A query param the page does not declare is left out rather than
+  refused, since a redirect URL can carry params meant for something other than the page.
 
   A target no page owns - an external URL, or a path the framework itself serves - resolves to no
   module, leaving the client to hand it to the browser.
@@ -228,22 +229,9 @@ defmodule Hologram.Controller do
       is_nil(host) && is_nil(scheme) && path && PageModuleResolver.resolve(path)
 
     if page_module do
-      query_params = if query, do: URI.decode_query(query), else: %{}
-
-      # Only the params the page declares are cast. A redirect target is a URL someone wrote, and
-      # it can carry query params that belong to something else entirely - a tracking tag, a
-      # campaign id - which the page never declared and Page.cast_params/2 refuses. Casting those
-      # would turn a redirect into a 500. They stay in the URL either way, since that is what the
-      # browser is given.
-      declared_names =
-        Enum.map(page_module.__params__(), fn {name, _type, _opts} -> Atom.to_string(name) end)
-
-      params =
-        path
-        |> extract_params(page_module)
-        |> Map.merge(query_params)
-        |> Map.take(declared_names)
-        |> Page.cast_params(page_module)
+      # Undeclared query params are left out of the params, but stay in the URL, since that is
+      # what the browser is given.
+      params = resolve_page_params(path, query || "", page_module)
 
       {:redirect, to, page_module, params}
     else
@@ -496,10 +484,7 @@ defmodule Hologram.Controller do
   def handle_initial_page_request(initial_conn, page_module) do
     conn = PlugConnUtils.init_conn(initial_conn)
 
-    params =
-      conn.request_path
-      |> extract_params(page_module)
-      |> Page.cast_params(page_module)
+    params = resolve_page_params(conn.request_path, conn.query_string, page_module)
 
     {conn_with_csrf_token, {masked_csrf_token, _unmasked_csrf_token}} =
       CSRFProtection.ensure_tokens(conn)
@@ -616,11 +601,12 @@ defmodule Hologram.Controller do
 
     {instance_id, client_claimed_sub_keys} = extract_page_request_payload(conn)
 
+    # The route params travel in the query string here too, since the client asks for the page by
+    # its module, not by its URL.
     params =
-      conn
-      |> Plug.Conn.fetch_query_params()
-      |> Map.get(:query_params)
-      |> Page.cast_params(page_module)
+      conn.query_string
+      |> URI.decode_query()
+      |> Page.resolve_params(page_module)
 
     renderer_opts = [initial_page?: false, instance_id: instance_id]
 
@@ -1460,6 +1446,15 @@ defmodule Hologram.Controller do
     raise Hologram.MisuseError,
       message:
         "error page #{Reflection.module_name(error_page)} set the response status to #{status}, but it's shown for a response that already has the status #{response_status}. Render what the error page should show, or have the requested page's middleware or init/3 end the request with put_redirect or with a body (put_response_body), which is sent without an error page."
+  end
+
+  # A path param wins over a query param of the same name: the route names it, so the path is
+  # where it belongs.
+  defp resolve_page_params(path, query_string, page_module) do
+    query_string
+    |> URI.decode_query()
+    |> Map.merge(extract_params(path, page_module))
+    |> Page.resolve_params(page_module)
   end
 
   # Renders an error page in place of the response the requested page's run ended with, or of the one it

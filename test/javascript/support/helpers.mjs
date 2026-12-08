@@ -580,11 +580,15 @@ function defineElixirHologramRouterHelpersModule() {
       return page_path_2(arg, Type.keywordList());
     },
 
-    // Deps: [String.Chars.to_string/1, :lists.keyfind/3, :lists.keymember/3]
+    // Deps: [String.Chars.to_string/1, :lists.keyfind/3, :maps.to_list/1]
     "page_path/2": (pageModule, params) => {
       const context = Interpreter.buildContext();
 
-      const requiredParams = Interpreter.callNamedFunction(
+      if (Type.isMap(params)) {
+        params = Erlang_Maps["to_list/1"](params);
+      }
+
+      const declaredParams = Interpreter.callNamedFunction(
         pageModule,
         Type.atom("__params__"),
         Type.list(),
@@ -598,55 +602,138 @@ function defineElixirHologramRouterHelpersModule() {
         context,
       );
 
-      const [remainingParams, path] = requiredParams.data.reduce(
-        (acc, requiredParam) => {
-          const key = requiredParam.data[0];
-          const paramsAcc = acc[0];
-          const pathAcc = acc[1];
+      const routeText = Bitstring.toText(route);
 
-          if (
-            Type.isFalse(
-              Erlang_Lists["keymember/3"](key, Type.integer(1), paramsAcc),
-            )
-          ) {
-            const msg = `page "${Interpreter.inspect(pageModule)}" expects "${key.value}" param`;
-            Interpreter.raiseArgumentError(msg);
+      const routeParamNames = routeText
+        .split("/")
+        .filter((segment) => segment.startsWith(":"))
+        .map((segment) => segment.slice(1));
+
+      const raiseMissingParam = (key, suffix) => {
+        const msg = `page "${Interpreter.inspect(pageModule)}" expects "${key.value}" param${suffix}`;
+        Interpreter.raiseArgumentError(msg);
+      };
+
+      const toText = (term) =>
+        Bitstring.toText(Elixir_String_Chars["to_string/1"](term));
+
+      // Mirrors blank?/1: only nil and "" count as not given.
+      const isBlank = (value) =>
+        Type.isNil(value) || (Type.isBinary(value) && toText(value) === "");
+
+      // Mirrors ensure_param_value_type!/1.
+      const ensureValueType = (value) => {
+        if (
+          !Type.isAtom(value) &&
+          !Type.isFloat(value) &&
+          !Type.isInteger(value) &&
+          !Type.isBinary(value)
+        ) {
+          Interpreter.raiseArgumentError(
+            `invalid param value type (only atom, float, integer and string types are allowed), got: ${Interpreter.inspect(value)}`,
+          );
+        }
+      };
+
+      // Mirrors URI.encode(value, &URI.char_unreserved?/1).
+      const encode = (term) =>
+        encodeURIComponent(toText(term)).replace(
+          /[!'()*]/g,
+          (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+        );
+
+      const isDefault = (value, opts) => {
+        const default_ = Erlang_Lists["keyfind/3"](
+          Type.atom("default"),
+          Type.integer(1),
+          opts,
+        ).data[1];
+
+        return (
+          Interpreter.isEqual(value, default_) ||
+          ((Type.isBinary(default_) ||
+            Type.isNumber(default_) ||
+            Type.isAtom(default_)) &&
+            toText(value) === toText(default_))
+        );
+      };
+
+      let path = routeText;
+      const queryParams = [];
+
+      for (const declaredParam of declaredParams.data) {
+        const key = declaredParam.data[0];
+        const opts = declaredParam.data[2];
+
+        const found = Erlang_Lists["keyfind/3"](key, Type.integer(1), params);
+        const isGiven = !Type.isFalse(found);
+        const value = isGiven ? found.data[1] : Type.nil();
+
+        if (routeParamNames.includes(key.value)) {
+          if (isBlank(value)) {
+            raiseMissingParam(key, "");
           }
 
-          const newParamsAcc = Type.list(
-            paramsAcc.data.filter((param) => param.data[0].value !== key.value),
-          );
+          ensureValueType(value);
 
-          const paramValue = Erlang_Lists["keyfind/3"](
-            key,
+          path = path.replaceAll(`:${key.value}`, encode(value));
+          continue;
+        }
+
+        const hasDefault = !Type.isFalse(
+          Erlang_Lists["keyfind/3"](
+            Type.atom("default"),
             Type.integer(1),
-            paramsAcc,
-          ).data[1];
+            opts,
+          ),
+        );
 
-          const paramValueText = Bitstring.toText(
-            Elixir_String_Chars["to_string/1"](paramValue),
-          );
+        if (!isGiven || isBlank(value)) {
+          if (hasDefault) {
+            continue;
+          }
 
-          const newPathAcc = Type.bitstring(
-            Bitstring.toText(pathAcc).replaceAll(
-              `:${key.value}`,
-              paramValueText,
-            ),
-          );
+          if (!isGiven) {
+            raiseMissingParam(key, "");
+          }
 
-          return [newParamsAcc, newPathAcc];
-        },
-        [params, route],
+          raiseMissingParam(key, Type.isNil(value) ? ", got nil" : ', got ""');
+        }
+
+        ensureValueType(value);
+
+        if (hasDefault && isDefault(value, opts)) {
+          continue;
+        }
+
+        queryParams.push([key, `${encode(key)}=${encode(value)}`]);
+      }
+
+      const declaredNames = declaredParams.data.map(
+        (declaredParam) => declaredParam.data[0].value,
       );
 
-      if (remainingParams.data.length > 0) {
-        const key = remainingParams.data[0].data[0];
+      const extraParam = params.data.find(
+        (param) => !declaredNames.includes(param.data[0].value),
+      );
+
+      if (extraParam) {
+        const key = extraParam.data[0];
 
         const msg = `page "${Interpreter.inspect(pageModule)}" doesn't expect "${key.value}" param`;
         Interpreter.raiseArgumentError(msg);
       }
 
-      return path;
+      if (queryParams.length === 0) {
+        return Type.bitstring(path);
+      }
+
+      const queryString = queryParams
+        .sort(([key1], [key2]) => Interpreter.compareTerms(key1, key2))
+        .map(([_name, pair]) => pair)
+        .join("&");
+
+      return Type.bitstring(`${path}?${queryString}`);
     },
   };
 }
