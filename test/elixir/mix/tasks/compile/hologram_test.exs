@@ -21,6 +21,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Entity.Metadata
   alias Hologram.Entity.Model
   alias Hologram.Entity.NotIncluded
+  alias Hologram.Migration.Loader
   alias Hologram.Policy
   alias Hologram.Policy.Edges
   alias Hologram.Query
@@ -3023,9 +3024,27 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
   describe "uncovered_data_model_warning/3" do
     test "nil when the migrations and the draft produce the data model" do
-      draft = %{ops: [], path: "app/migrations/draft.ex", version: :draft}
+      [finalized, draft] =
+        Loader.from_modules!([
+          compile_migration("20260813091522000", "create_entity_type MyApp.Memo"),
+          compile_migration("draft", """
+          update_entity_type MyApp.Memo do
+            add_attribute :title, :string, optional: true
+          end
+          """)
+        ])
 
-      assert uncovered_data_model_warning([], draft, Model.empty()) == nil
+      entry = %{
+        attributes: [{:title, :string, [optional: true]}],
+        relationships: [],
+        roles: [],
+        uniques: []
+      }
+
+      model = %{Model.empty() | entity_types: %{MyApp.Memo => entry}}
+
+      assert uncovered_data_model_warning([finalized], draft, model) == nil
+      assert uncovered_data_model_warning([finalized], nil, model) == @uncovered_data_model_msg
     end
 
     test "nil when the migrations produce the data model and there is no draft" do
