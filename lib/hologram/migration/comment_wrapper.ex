@@ -13,8 +13,9 @@ defmodule Hologram.Migration.CommentWrapper do
   # spaces followed by `- `. When no row has a marker, or that column leaves fewer than
   # @min_description_width columns, a row continues at its own indent + @row_hang instead. No
   # line breaks before a word that is exactly `-`, so no continuation line reads as a new row,
-  # and a row doesn't break inside its leading indent or its marker. A word longer than the room
-  # left goes on a line of its own and overflows.
+  # and a row doesn't break inside its leading indent or its marker. A padded row whose call,
+  # padding and first description word don't fit on a line together has its padding cut to two
+  # spaces. A word longer than the room left goes on a line of its own and overflows.
 
   @min_description_width 20
 
@@ -214,9 +215,40 @@ defmodule Hologram.Migration.CommentWrapper do
     if String.length(line) <= line_length or String.trim(text) == "" do
       [line]
     else
-      text
-      |> units(comment)
-      |> fill(prefix, hang, line_length)
+      lines = fill(units(text, comment), prefix, hang, line_length)
+      unpadded = unpad(comment)
+
+      if unpadded.text != text and overflows(lines, line_length) > 0,
+        do:
+          fewer_overflows(
+            lines,
+            fill(units(unpadded.text, unpadded), prefix, hang, line_length),
+            line_length
+          ),
+        else: lines
     end
+  end
+
+  defp fewer_overflows(lines, unpadded_lines, line_length) do
+    if overflows(unpadded_lines, line_length) < overflows(lines, line_length),
+      do: unpadded_lines,
+      else: lines
+  end
+
+  defp overflows(lines, line_length), do: Enum.count(lines, &(String.length(&1) > line_length))
+
+  # The row with the run of spaces before its marker cut to two, for a padded row whose call,
+  # padding and first description word don't fit on a line together.
+  defp unpad(%{description_column: nil} = comment), do: comment
+
+  defp unpad(%{text: text, row_indent: row_indent} = comment) do
+    {indent, rest} = String.split_at(text, row_indent)
+    unpadded_text = indent <> Regex.replace(~r/ {2,}- /u, rest, "  - ", global: false)
+
+    %{
+      comment
+      | text: unpadded_text,
+        description_column: description_column(unpadded_text, row_indent)
+    }
   end
 end

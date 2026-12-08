@@ -170,6 +170,36 @@ defmodule Hologram.Migration.CommentWrapperTest do
              """)
   end
 
+  test "a padded row whose padding keeps it from fitting has its padding cut to two spaces" do
+    source =
+      text("""
+      #   delete_role_grants()                       - every grant in the store is deleted
+      #   op                                         - short
+      """)
+
+    assert wrap(source, 50) ==
+             text("""
+             #   delete_role_grants()  - every grant in the
+             #       store is deleted
+             #   op  - short
+             """)
+  end
+
+  test "a padded row that fits with its padding keeps it" do
+    source =
+      text("""
+      #   delete_role_grants()       - every grant in the store is deleted
+      #   op                         - short
+      """)
+
+    assert wrap(source, 50) ==
+             text("""
+             #   delete_role_grants()       - every grant in
+             #       the store is deleted
+             #   op                         - short
+             """)
+  end
+
   test "no break before a word that is exactly a dash, in prose and in a row's description" do
     prose = text("# every row already holds a value - the apply refuses otherwise\n")
 
