@@ -1077,18 +1077,20 @@ defmodule Hologram.DB do
   Re-derives and re-caches the mapping from the given entity type and global role modules, then
   brings the schema along. In dev, the database follows the app's finalized migrations, its status
   is computed again, and the indexes the model derives are repaired when it's in step (see
-  `Hologram.Migrator.Dev.reload/4`). Elsewhere, the schema is reconciled with the mapping. A no-op
-  when the database is not running (no entities declared at boot). Returns :ok.
+  `Hologram.Migrator.Dev.reload/4`), with `:mismatch` stored before the mapping is cached, so it
+  stays stored when loading the app's migrations raises. Elsewhere, the schema is reconciled with
+  the mapping. A no-op when the database is not running (no entities declared at boot). Returns
+  :ok.
   """
   @spec reload(list(module), list(module)) :: :ok
   def reload(entity_types, role_modules) do
     if Process.whereis(__MODULE__) do
       mapping = Mapper.derive!(entity_types, role_modules)
-      :persistent_term.put(@mapping_key, mapping)
 
       if Hologram.env() == :dev do
-        reload_dev_database(Model.from_modules(entity_types, role_modules))
+        reload_dev_database(mapping, Model.from_modules(entity_types, role_modules))
       else
+        :persistent_term.put(@mapping_key, mapping)
         reconcile_with_plan(reconciliation_context())
       end
     end
@@ -1303,7 +1305,12 @@ defmodule Hologram.DB do
     for {name, {:put, value}} <- attribute_ops, into: %{}, do: {name, value}
   end
 
-  defp reload_dev_database(model) do
+  # Requests pause before the new mapping shows, and stay paused when loading the migrations raises,
+  # as on two drafts, until a reload that loads them computes the status again.
+  defp reload_dev_database(mapping, model) do
+    Dev.put_mismatch(model)
+    :persistent_term.put(@mapping_key, mapping)
+
     Dev.reload(Loader.list!(), Loader.draft(), model, Migrator.run_context())
 
     :ok

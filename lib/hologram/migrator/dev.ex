@@ -282,7 +282,7 @@ defmodule Hologram.Migrator.Dev do
   @spec reload(list(%{atom => any}), %{atom => any} | nil, %{atom => any}, %{atom => any}) ::
           status
   def reload(migrations, draft, model, context) do
-    with_status_lock(fn -> put_status(:mismatch, model) end)
+    put_mismatch(model)
     refresh!(migrations, model, context)
 
     case held_status(migrations, draft, model, context) do
@@ -294,6 +294,18 @@ defmodule Hologram.Migrator.Dev do
       status ->
         status
     end
+  end
+
+  @doc """
+  Stores `:mismatch` as the status of the dev database, computed against the given data model, so
+  requests pause until a status computation stores another, as a live reload's does (see
+  `reload/4`). Returns :ok.
+  """
+  @spec put_mismatch(%{atom => any}) :: :ok
+  def put_mismatch(model) do
+    with_status_lock(fn -> put_status(:mismatch, model) end)
+
+    :ok
   end
 
   @doc """

@@ -1113,5 +1113,36 @@ defmodule Hologram.Migrator.DevBootTest do
 
       assert stored_status() == :in_step
     end
+
+    test "in dev, stores a mismatch when the app has two migration drafts", %{scratch: scratch} do
+      mapping = DB.mapping()
+      System.put_env("HOLOGRAM_ENV", "dev")
+
+      on_exit(fn ->
+        System.delete_env("HOLOGRAM_ENV")
+        :persistent_term.put(DB.mapping_key(), mapping)
+      end)
+
+      drafts = [compile_migration("draft", ""), compile_migration("draft", "")]
+
+      spec =
+        {:application, :hologram_dev_boot_two_drafts_fixture_app,
+         applications: [:hologram],
+         description: ~c"fixture",
+         modules: drafts,
+         registered: [],
+         vsn: ~c"0.0.0"}
+
+      :ok = :application.load(spec)
+      on_exit(fn -> :application.unload(:hologram_dev_boot_two_drafts_fixture_app) end)
+
+      route(scratch, fn ->
+        :in_step = boot([], nil, Model.empty(), @context)
+
+        assert_raise Hologram.CompileError, fn -> DB.reload([], []) end
+      end)
+
+      assert stored_status() == :mismatch
+    end
   end
 end
