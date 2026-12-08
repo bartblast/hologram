@@ -27,7 +27,7 @@ defmodule Hologram.Migration.Rows do
   @type context :: %{
           model: %{atom => any},
           post_model: %{atom => any},
-          steps: list(History.step())
+          chunks: list(list(History.step()))
         }
 
   @type row :: %{optional(atom | {module, atom}) => any}
@@ -66,7 +66,7 @@ defmodule Hologram.Migration.Rows do
   @doc """
   Returns the context of the migration of the given version among the given migrations, as
   `Hologram.Migration.Loader.list!/0` gives them: the model right before it, folded file by file
-  from every earlier migration, the model right after it, and its steps (see
+  from every earlier migration, the model right after it, and its steps by chunk (see
   `Hologram.Migration.History.chunk_steps/2`).
 
   Raises `Hologram.MisuseError` when a migration at or before it is a draft, `ArgumentError`
@@ -91,16 +91,16 @@ defmodule Hologram.Migration.Rows do
         # Each computed fill's byte bound, as the migrator renders it.
         bounded = %{migration | ops: Check.put_byte_bounds(migration.ops, model)}
 
-        {steps, _model} =
+        {chunks, _model} =
           [bounded]
           |> History.chunks()
-          |> Enum.flat_map_reduce(model, fn chunk, model ->
+          |> Enum.map_reduce(model, fn chunk, model ->
             chunk
             |> mark_dropped()
             |> History.chunk_steps(model)
           end)
 
-        %{model: model, post_model: post_model, steps: steps}
+        %{model: model, post_model: post_model, chunks: chunks}
 
       _no_migration ->
         raise ArgumentError, "there is no migration of version #{version}"
@@ -166,7 +166,6 @@ defmodule Hologram.Migration.Rows do
     {top, given} =
       put_row(
         %{
-          chunk: nil,
           chunk_start: nil,
           chunk_typed: MapSet.new(),
           created_types: MapSet.new(),
@@ -184,8 +183,8 @@ defmodule Hologram.Migration.Rows do
       )
 
     migrated =
-      context.steps
-      |> Enum.reduce(given, fn step, graph -> apply_step(step, enter_chunk(graph, step)) end)
+      context.chunks
+      |> Enum.reduce(given, &apply_chunk/2)
       |> stamp_linked()
 
     if Map.has_key?(migrated.nodes, top), do: strip(migrated, top), else: :deleted
@@ -728,11 +727,15 @@ defmodule Hologram.Migration.Rows do
        else: graph
   end
 
-  # The fields cast earlier in the chunk are cast in no other op of it.
-  defp enter_chunk(%{chunk: chunk} = graph, {_op, _pre_model, _post_model, chunk}), do: graph
+  # The fields cast earlier in the chunk are cast in no other op of it. Each chunk the renderer
+  # makes starts afresh, even one that ends in the model the chunk before it ends in.
+  defp apply_chunk([], graph), do: graph
 
-  defp enter_chunk(graph, {_op, pre_model, _post_model, chunk_model}),
-    do: %{graph | chunk: chunk_model, chunk_start: pre_model, chunk_typed: MapSet.new()}
+  defp apply_chunk([{_op, pre_model, _post_model, _chunk_model} | _rest] = steps, graph) do
+    started = %{graph | chunk_start: pre_model, chunk_typed: MapSet.new()}
+
+    Enum.reduce(steps, started, &apply_step/2)
+  end
 
   defp cast_rows(graph, op, from, to_type) do
     Enum.reduce(graph.nodes, graph, fn {key, node}, graph ->

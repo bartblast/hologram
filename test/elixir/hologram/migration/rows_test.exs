@@ -96,7 +96,10 @@ defmodule Hologram.Migration.RowsTest do
       context = context_of([base, later], @base_version)
 
       assert context.model == Model.empty()
-      assert Enum.map(context.steps, &elem(&1, 0)) == base.__hologram_migration__().ops
+
+      ops = for chunk <- context.chunks, {op, _pre, _post, _chunk_model} <- chunk, do: op
+
+      assert ops == base.__hologram_migration__().ops
     end
 
     test "raises for a draft at or before the migration" do
@@ -1444,6 +1447,18 @@ defmodule Hologram.Migration.RowsTest do
 
       assert migrate(body, MyApp.Trip, %{note: "Paris"}) == %{note: 7}
       assert migrate(body, MyApp.Trip, %{note: nil}) == %{note: 7}
+    end
+
+    test "reads nothing for an attribute a chunk after a rename loosens and makes required again" do
+      body = """
+      update_entity_type MyApp.Trip do
+        rename_attribute :title, :name
+        update_attribute :name, optional: true
+        update_attribute :name, optional: false
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{note: "x"}) == %{note: "x"}
     end
 
     test "reads nothing for an attribute the chunk loosens and makes required again" do
