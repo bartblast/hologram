@@ -1086,6 +1086,30 @@ describe("Vdom", () => {
         assert.equal(foreignStyle.textContent, ".x-tool {}");
       });
 
+      // The layout styles before it are gone and other tools' styles follow it, each with
+      // attributes and text of its own.
+      it("adopts a layout style that gained attributes over foreign styles placed after it when the layout styles before it are gone", () => {
+        const {element, patched} = adoptIn(
+          "head",
+          [
+            vnode("style", {attrs: {}, key: "k1"}, ["a {}"]),
+            vnode("style", {attrs: {}, key: "k2"}, ["b {}"]),
+            vnode("style", {attrs: {}, key: "k3"}, ["c {}"]),
+          ],
+          '<style data-x-tool="1">c {}</style><style data-x-first="1">.x-first {}</style><style data-x-second="1">.x-second {}</style>',
+        );
+
+        const [layoutStyle, firstForeignStyle, secondForeignStyle] =
+          element.children;
+
+        const booted = patched();
+
+        assert.equal(booted.children[2].elm, layoutStyle);
+        assert.equal(layoutStyle.textContent, "c {}");
+        assert.equal(firstForeignStyle.textContent, ".x-first {}");
+        assert.equal(secondForeignStyle.textContent, ".x-second {}");
+      });
+
       it("adopts a layout element carrying a nonce", () => {
         const {element, patched} = adoptIn(
           "head",

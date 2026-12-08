@@ -1244,9 +1244,10 @@ export default class Vdom {
 
   // The most exact pairs any pairing of the rendered elements with the DOM elements can have. An
   // exact pair's two elements have the same key here, which leaves out the attributes an exact
-  // match can skip and the text and URL a script or <style> is compared by, so elements with the
-  // same key need not match exactly, and the count is at most this. A DOM element with a resource
-  // key has a second key, for the rendered link or script it can stand for by that alone.
+  // match can skip and the text and URL a script is compared by, so elements with the same key
+  // need not match exactly, and the count is at most this. A <style> is keyed by its text alone,
+  // which is what makes it an exact pair (see #pairScore). A DOM element with a resource key has a
+  // second key, for the rendered link or script it can stand for by that alone.
   static #exactPairCeiling(renderedInfos, domInfos) {
     const domKeyCounts = new Map();
 
@@ -1286,6 +1287,11 @@ export default class Vdom {
     return JSON.stringify(["attrs", namespace, tagName, attrs]);
   }
 
+  // The key #exactPairCeiling counts a <style>'s possible exact pairs by: its text.
+  static #exactPairStyleKey(namespace, text) {
+    return JSON.stringify(["style", namespace, text]);
+  }
+
   // What pairing a DOM element compares, read once rather than for each rendered element it is
   // compared with (see #pairScore). Its comparable attributes leave out only what no element
   // compares, since the attributes an exact match skips depend on the rendered element.
@@ -1297,7 +1303,9 @@ export default class Vdom {
     const tagName = domNode.tagName.toLowerCase();
 
     const exactPairKeys = [
-      $.#exactPairAttrsKey(namespace, tagName, comparableAttrs),
+      tagName === "style"
+        ? $.#exactPairStyleKey(namespace, domNode.textContent)
+        : $.#exactPairAttrsKey(namespace, tagName, comparableAttrs),
     ];
 
     if (resourceKey !== null) {
@@ -1352,20 +1360,34 @@ export default class Vdom {
       skippedNames.add("src");
     }
 
+    const styleText =
+      tagName === "style"
+        ? $.#withLineFeeds($.#renderedText(renderedVnode))
+        : null;
+
+    let exactPairKey;
+
+    if (resourceKey !== null) {
+      exactPairKey = JSON.stringify([
+        "resource",
+        namespace,
+        tagName,
+        resourceKey,
+      ]);
+    } else if (styleText !== null) {
+      exactPairKey = $.#exactPairStyleKey(namespace, styleText);
+    } else {
+      exactPairKey = $.#exactPairAttrsKey(namespace, tagName, comparableAttrs);
+    }
+
     return {
       comparableAttrs,
-      exactPairKey:
-        resourceKey === null
-          ? $.#exactPairAttrsKey(namespace, tagName, comparableAttrs)
-          : JSON.stringify(["resource", namespace, tagName, resourceKey]),
+      exactPairKey,
       namespace,
       resourceKey,
       script: data.hologramScript,
       skippedNames,
-      styleText:
-        tagName === "style"
-          ? $.#withLineFeeds($.#renderedText(renderedVnode))
-          : null,
+      styleText,
       tagName,
       vnode: renderedVnode,
     };
