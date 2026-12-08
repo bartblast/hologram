@@ -1745,6 +1745,22 @@ describe("Vdom", () => {
         assert.equal(element.children[2], secondDiv);
       });
 
+      it("pairs the earlier of two layout elements that match an element equally well with it", () => {
+        const {element, mirrored} = adoptIn(
+          "body",
+          [
+            vnode("div", {attrs: {class: "a"}, key: "k1"}, []),
+            vnode("div", {attrs: {class: "a"}, key: "k2"}, []),
+          ],
+          '<span></span><div class="a"></div>',
+        );
+
+        assert.deepStrictEqual(
+          mirrored.children.map((child) => [child.key, child.elm]),
+          [["k1", element.children[1]]],
+        );
+      });
+
       it("keeps an exact match rather than pairing a missing layout element with a foreign one", () => {
         const {element, patched} = adoptIn(
           "body",
@@ -2139,6 +2155,7 @@ describe("Vdom", () => {
                 differences: 0,
                 exactPairs: 0,
                 pairs: 0,
+                pairsRendered: false,
                 shared: 0,
                 step: null,
               };
@@ -2153,10 +2170,15 @@ describe("Vdom", () => {
             const skippedPage = best(i, j + 1);
             const skippedRendered = best(i + 1, j);
 
+            // Of pairings that score the same, rendered element i takes the earliest page element
+            // it can, so skipping page element j wins a tie when rendered element i still takes
+            // one after it.
+            const order = compare(skippedPage, skippedRendered);
+
             let result =
-              compare(skippedPage, skippedRendered) > 0
+              order > 0 || (order === 0 && skippedPage.pairsRendered)
                 ? {...skippedPage, step: "page"}
-                : {...skippedRendered, step: "rendered"};
+                : {...skippedRendered, pairsRendered: false, step: "rendered"};
 
             const score = itemScore(renderedItems[i], pageItems[j]);
 
@@ -2167,6 +2189,7 @@ describe("Vdom", () => {
                 differences: next.differences + score.differences,
                 exactPairs: next.exactPairs + (score.exact ? 1 : 0),
                 pairs: next.pairs + 1,
+                pairsRendered: true,
                 shared: next.shared + score.shared,
                 step: "pair",
               };
@@ -2181,35 +2204,74 @@ describe("Vdom", () => {
             return result;
           };
 
-          // The best score of every pairing of the rendered elements with the page elements, both
-          // from the given index on, each pairing listed in turn: every rendered element is either
-          // left out or paired with a page element after the one the element before it took.
+          // The best pairing of the rendered elements with the page elements, both from the given
+          // index on, found by listing every pairing in turn: every rendered element is either left
+          // out or paired with a page element after the one the element before it took. Returned as
+          // the page index each rendered element takes, -1 for none. Of pairings that score the
+          // same, it keeps the one whose first rendered element takes the earliest page element,
+          // then the second, and so on, a rendered element left out coming after any it can take,
+          // as the pairing's own rule says, so a tie the search and the reference both settle
+          // another way is caught.
           const listedBest = (fromIndex) => {
+            const isEarlier = (left, right) => {
+              for (let index = 0; index < left.length; index += 1) {
+                const leftIndex = left[index] === -1 ? Infinity : left[index];
+                const rightIndex =
+                  right[index] === -1 ? Infinity : right[index];
+
+                if (leftIndex !== rightIndex) {
+                  return leftIndex < rightIndex;
+                }
+              }
+
+              return false;
+            };
+
             let bestScore = null;
+            let bestIndexes = null;
+            const taken = [];
 
             const visit = (i, j, score) => {
               if (i === renderedItems.length || j === pageItems.length) {
-                if (bestScore === null || compare(score, bestScore) > 0) {
+                const listedIndexes = [
+                  ...taken,
+                  ...Array(renderedItems.length - i).fill(-1),
+                ];
+
+                const order =
+                  bestScore === null ? 1 : compare(score, bestScore);
+
+                if (
+                  order > 0 ||
+                  (order === 0 && isEarlier(listedIndexes, bestIndexes))
+                ) {
                   bestScore = score;
+                  bestIndexes = listedIndexes;
                 }
 
                 return;
               }
 
-              visit(i + 1, j, score);
-
               for (let k = j; k < pageItems.length; k += 1) {
                 const pairScore = itemScore(renderedItems[i], pageItems[k]);
 
                 if (pairScore !== null) {
+                  taken.push(k);
+
                   visit(i + 1, k + 1, {
                     differences: score.differences + pairScore.differences,
                     exactPairs: score.exactPairs + (pairScore.exact ? 1 : 0),
                     pairs: score.pairs + 1,
                     shared: score.shared + pairScore.shared,
                   });
+
+                  taken.pop();
                 }
               }
+
+              taken.push(-1);
+              visit(i + 1, j, score);
+              taken.pop();
             };
 
             visit(fromIndex, fromIndex, {
@@ -2219,7 +2281,7 @@ describe("Vdom", () => {
               shared: 0,
             });
 
-            return bestScore;
+            return bestIndexes;
           };
 
           let i = leadCount;
@@ -2239,16 +2301,15 @@ describe("Vdom", () => {
             }
           }
 
-          // On small pages, the score the search found is checked against the best of every
-          // pairing listed one by one, which makes no choice between pairings as it goes, so a
-          // choice the search and the pairing both get wrong is caught.
+          // On small pages, the pairing the search found is checked against the one listing every
+          // pairing finds.
           if (
             renderedItems.length - leadCount <= 6 &&
             pageItems.length - leadCount <= 12
           ) {
-            assert.equal(
-              compare(best(leadCount, leadCount), listedBest(leadCount)),
-              0,
+            assert.deepStrictEqual(
+              indexes.slice(leadCount),
+              listedBest(leadCount),
             );
           }
 

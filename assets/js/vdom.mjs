@@ -1051,7 +1051,8 @@ export default class Vdom {
 
   // Pairs rendered elements with DOM elements in order, with as many exact matches as it can, then
   // as many pairs, then the fewest differences, then the most shared attributes (see #pairScore).
-  // Among pairings that score the same, a rendered element takes the earliest DOM element it can.
+  // Among pairings that score the same, the first rendered element takes the earliest DOM element
+  // it can, then the second does, and so on.
   // Takes both as their pair infos and returns [vnode, domElement] pairs.
   //
   // So a tag of Hologram's whose attributes changed before the first render - by a browser
@@ -1111,9 +1112,12 @@ export default class Vdom {
   // best(i, j) is the best pairing of the rendered elements from i on with the DOM elements from j
   // on, and is kept for two rows of i at a time, in typed arrays indexed by the cell's place in the
   // band. Each cell keeps the step its best pairing starts with, which is all the walk that reads
-  // the pairing back needs: pair i with j, skip DOM element j, or skip rendered element i, taken in
-  // that order of preference among steps that score the same. A cell out of the lists has a score
-  // of -1 exact pairs, below any pairing's.
+  // the pairing back needs: pair i with j, skip DOM element j, or skip rendered element i. Among
+  // pairings that score the same, rendered element i takes the earliest DOM element it can, then
+  // i + 1 does, and so on, so of steps that score the same, pairing wins, then skipping DOM element
+  // j when the best pairing that goes on from there pairs rendered element i, else skipping
+  // rendered element i, which leaves DOM element j to the rendered elements after it. A cell out of
+  // the lists has a score of -1 exact pairs, below any pairing's.
   static #pairInBand(renderedInfos, domInfos, lowDiagonal, highDiagonal) {
     const renderedCount = renderedInfos.length;
     const domCount = domInfos.length;
@@ -1127,6 +1131,8 @@ export default class Vdom {
     });
 
     const steps = new Uint8Array(renderedCount * width);
+    // Whether the best pairing of row i's cell pairs rendered element i.
+    const pairsRendered = new Uint8Array(width);
     let nextRow = newRow();
     let row = newRow();
 
@@ -1166,13 +1172,12 @@ export default class Vdom {
 
         if (j < 0 || j >= domCount) {
           setEdge(row, offset, j === domCount);
+          pairsRendered[offset] = 0;
           continue;
         }
 
         // Skipping DOM element j stays in row i, one place up the band, and skipping rendered
-        // element i goes to row i + 1, one place down it. Off the band is out of reach. On a tie,
-        // pairing wins, then skipping the rendered element, which leaves DOM element j to the
-        // rendered elements after it: so a rendered element takes the earliest DOM element it can.
+        // element i goes to row i + 1, one place down it. Off the band is out of reach.
         let skippedRow = null;
         let skippedIndex = 0;
         let skippedStep = 0;
@@ -1183,10 +1188,14 @@ export default class Vdom {
           skippedStep = 1;
         }
 
+        let order = 0;
+
         if (
           offset > 0 &&
           (skippedRow === null ||
-            compare(nextRow, offset - 1, skippedRow, skippedIndex) >= 0)
+            (order = compare(nextRow, offset - 1, skippedRow, skippedIndex)) >
+              0 ||
+            (order === 0 && pairsRendered[skippedIndex] === 0))
         ) {
           skippedRow = nextRow;
           skippedIndex = offset - 1;
@@ -1206,12 +1215,15 @@ export default class Vdom {
           if (compare(paired, 0, skippedRow, skippedIndex) >= 0) {
             setCell(row, offset, paired, 0);
             steps[i * width + offset] = 0;
+            pairsRendered[offset] = 1;
             continue;
           }
         }
 
         setCell(row, offset, skippedRow, skippedIndex);
         steps[i * width + offset] = skippedStep;
+        pairsRendered[offset] =
+          skippedStep === 1 ? pairsRendered[skippedIndex] : 0;
       }
 
       [nextRow, row] = [row, nextRow];
