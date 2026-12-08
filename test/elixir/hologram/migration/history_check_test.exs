@@ -1467,8 +1467,7 @@ defmodule Hologram.Migration.HistoryCheckTest do
     end
 
     test "compares both sources as they are when the formatter fails on one of them" do
-      applied = migration(@fn_body <> "\n# unformattable\n", "draft")
-      finalized = migration(@fn_body)
+      unformattable = @fn_body <> "\n# unformattable\n"
 
       take_format = fn ->
         fn text ->
@@ -1478,13 +1477,18 @@ defmodule Hologram.Migration.HistoryCheckTest do
         end
       end
 
-      assert same_formatted_fn_code?(
-               applied.ops,
-               applied.source_code,
-               finalized.ops,
-               finalized.source_code,
-               take_format
-             )
+      for {applied_body, finalized_body} <- [{unformattable, @fn_body}, {@fn_body, unformattable}] do
+        applied = migration(applied_body, "draft")
+        finalized = migration(finalized_body)
+
+        assert same_formatted_fn_code?(
+                 applied.ops,
+                 applied.source_code,
+                 finalized.ops,
+                 finalized.source_code,
+                 take_format
+               )
+      end
     end
 
     test "compares the sources as they are when taking the formatter fails" do
