@@ -93,9 +93,9 @@ defmodule Hologram.Migration.Compactor do
   Returns the given migration draft text with the last segment of its migration module's name
   replaced by the given one, its module's code naming it or a module nested in it in full naming
   the new one, and an alias of it with no `as:` given one with the old last segment, so code using
-  the short name still reaches it, printed with the given formatter options as `compact/2` prints,
-  so comments and hand-written code stay, and the new module name - or :error when the text holds
-  no migration module.
+  the short name still reaches it - also outside the module, as in an alias above it - printed
+  with the given formatter options as `compact/2` prints, so comments and hand-written code stay,
+  and the new module name - or :error when the text holds no migration module.
   """
   @spec rename_module(String.t(), String.t(), keyword) :: {:ok, String.t(), module} | :error
   def rename_module(source, last_segment, formatter_opts) do
@@ -114,14 +114,20 @@ defmodule Hologram.Migration.Compactor do
       body =
         body
         |> keep_module_alias(root)
-        |> Macro.prewalk(&keep_alias_name(&1, root))
-        |> Macro.prewalk(&rename_alias(&1, root, new_root))
+        |> rename_references(root, new_root)
 
       module = {:defmodule, meta, [{:__aliases__, alias_meta, new_segments}, body]}
 
+      # The file's other forms, as an alias above the module that its code uses, name the new
+      # module too, since the old one is gone once the draft is finalized.
+      new_forms =
+        forms
+        |> Enum.map(&rename_references(&1, root, new_root))
+        |> List.replace_at(index, module)
+
       text =
         ast
-        |> block(List.replace_at(forms, index, module))
+        |> block(new_forms)
         |> print(comments, formatter_opts)
 
       # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
@@ -602,6 +608,14 @@ defmodule Hologram.Migration.Compactor do
   end
 
   defp rename_alias(node, _segments, _new_segments), do: node
+
+  # Code naming the module, or a module nested in it, names the new one, and an alias of it keeps
+  # the short name it binds.
+  defp rename_references(ast, root, new_root) do
+    ast
+    |> Macro.prewalk(&keep_alias_name(&1, root))
+    |> Macro.prewalk(&rename_alias(&1, root, new_root))
+  end
 
   defp rules do
     [

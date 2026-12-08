@@ -1847,6 +1847,38 @@ defmodule Hologram.Migration.CompactorTest do
                {:ok, expected, MyApp.Migrations.V20260813091522123}
     end
 
+    # The draft module is gone once the draft is finalized, so an alias left naming it would leave
+    # the backfill calling a module that no longer exists.
+    test "renames an alias of the module above it, keeping the short name it binds" do
+      source = """
+      alias MyApp.Migrations.Draft, as: Self
+      alias MyApp.Migrations.Draft
+
+      defmodule MyApp.Migrations.Draft do
+        use Hologram.Migration
+
+        update_entity_type MyApp.Task do
+          update_attribute :note, backfill: &Self.title/1
+          update_attribute :body, backfill: &Draft.title/1
+        end
+
+        def title(_row), do: "untitled"
+      end
+      """
+
+      expected =
+        source
+        |> String.replace(".Draft", ".V20260813091522123")
+        |> String.replace(
+          "V20260813091522123\n\n",
+          "V20260813091522123, as: Draft\n\n",
+          global: false
+        )
+
+      assert rename_module(source, "V20260813091522123", @formatter_opts) ==
+               {:ok, expected, MyApp.Migrations.V20260813091522123}
+    end
+
     test "returns :error when the text holds no migration module" do
       source = "defmodule MyApp.Migrations.Draft do\nend\n"
 
