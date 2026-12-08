@@ -796,10 +796,12 @@ defmodule Hologram.Migrator.DevRunTest do
       send(status_lock.pid, :release)
       Task.await(status_lock)
 
-      # The run stored its held status, and its repair waits for the migration lock.
-      wait_until(fn ->
-        :persistent_term.get({Hologram.Migrator.Dev, :status_stamp}) != stamp_before
-      end)
+      # The run stored its held status, and its repair waits for the migration lock. The status
+      # lock's retries back off for up to 8 seconds.
+      wait_until(
+        fn -> :persistent_term.get({Hologram.Migrator.Dev, :status_stamp}) != stamp_before end,
+        30_000
+      )
 
       route(scratch, fn ->
         "20260815091522000"
