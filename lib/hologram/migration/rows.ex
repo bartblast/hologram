@@ -1675,14 +1675,18 @@ defmodule Hologram.Migration.Rows do
     case {node.slots[name], Map.merge(node.internal, node.fields)} do
       {{:one, key}, _own} -> key && behind_stub(graph, graph.nodes[key])
       {nil, %{^reference_field => nil}} -> nil
-      {nil, %{^reference_field => id}} -> find_row(graph, target, id) || :missing
+      {nil, %{^reference_field => id}} -> found_row(graph, find_row(graph, target, id))
       {nil, _own} -> :missing
     end
   end
 
+  defp found_row(_graph, nil), do: :missing
+  defp found_row(graph, node), do: behind_stub(graph, node)
+
   # A row holding only its id stands in for the row of its type and id the graph holds elsewhere
-  # with more than the id, as one the row it points from nests, whether a to-one points at it or a list holds it. The id
-  # is the one the row shows, or the one the graph gave the row it stands in for.
+  # with more than the id, as one the row it points from nests, whether a to-one points at it or a
+  # list holds it. The id is the one the row shows, or the one the graph gave the row it stands in
+  # for.
   defp behind_stub(graph, stub) do
     case stub_id(stub) do
       nil -> stub
