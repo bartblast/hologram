@@ -87,6 +87,48 @@ defmodule Hologram.Migration.Generator do
   end
 
   @doc """
+  Writes into the migration draft the question asking which values the rows that existed before
+  the draft get for one member, when the dev database, which applied the draft run by run, gave
+  them other values than the finalized migration, applied whole, would. Returns
+  {:ok, path, [question_line]}, the line of the written resolve! call.
+
+  The question is answered with a backfill on a line the dev database applied, which it names by
+  what the line says and its number. It goes at the end of the draft, in an update_entity_type
+  block of its own, written the way `amend/4` writes its sections, with the same check that
+  draft.ex still holds the text the draft compiled from.
+
+  The question is a map with:
+    * `:entity_type` - the entity type whose rows differ
+    * `:member` - `{:attribute, name}` or `{:relationship, name}`, the member as the draft's end
+      names it
+    * `:op` - the applied op to put the backfill on, with its `:op`, `:name` and `:line`
+    * `:lines` - the numbers of the new lines that make production fill the rows otherwise, at
+      least one
+    * `:dev` - the value the dev database gave the rows, a constant other than nil, since a
+      backfill can't be nil
+    * `:production` - `{:value, value}` when production gives the rows a constant, nil included,
+      or `:other` when it gives them something else
+    * `:production_backfill?` - whether a backfill of production's value on the same op leaves
+      production's rows as they are, so it can be offered as an answer. Only true with a
+      `:production` of `{:value, value}` and a value other than nil. Without it, the other answer
+      is resetting the dev database
+
+  Options: `:dir` and `:format`, as for `amend/4`.
+  """
+  @spec ask_backfill(%{atom => any}, %{atom => any}, keyword) ::
+          {:ok, String.t(), list(pos_integer)}
+  def ask_backfill(draft, question, opts) do
+    format = Keyword.get(opts, :format, &format/1)
+    plan = %{ops: [], questions: [Map.put(question, :kind, :backfill)]}
+
+    {path, text, first_line} = draft_text(plan, [], draft, format, opts)
+
+    FileUtils.write_atomically!(path, text)
+
+    {:ok, path, resolve_lines(text, first_line)}
+  end
+
+  @doc """
   Compiles the migration draft at the given path and returns its migration, in the shape
   `Hologram.Migration.Loader.from_modules!/1` gives.
 
@@ -939,7 +981,10 @@ defmodule Hologram.Migration.Generator do
     # retarget, or another created type's, which the current model would hold too.
     edge_added_above? =
       Enum.any?(updated_blocks, fn {:block, _entity_type, ops, questions} ->
-        Enum.any?(ops ++ Enum.flat_map(questions, & &1.withheld_ops), &may_add_required_edge?/1)
+        Enum.any?(
+          ops ++ Enum.flat_map(questions, &Map.get(&1, :withheld_ops, [])),
+          &may_add_required_edge?/1
+        )
       end)
 
     # Each block above a fill block's own can close a cycle: an earlier fill block with its
@@ -1885,7 +1930,7 @@ defmodule Hologram.Migration.Generator do
   defp read_back_limits(_path), do: ""
 
   defp render_args(args) do
-    Enum.map_join(args, ", ", &inspect/1)
+    Enum.map_join(args, ", ", &render_opt_value/1)
   end
 
   defp render_hint({:rename, old, new}, %{kind: :enum_values} = question) do
@@ -2059,8 +2104,11 @@ defmodule Hologram.Migration.Generator do
     |> inspect()
   end
 
+  # Unlimited, since inspect shortens a long list or string to code that doesn't mean the value -
+  # a reorder can list many enum values, and a backfill answer can write a value read from the dev
+  # rows. Arguments are written this way too.
   defp render_opt_value(value) do
-    inspect(value)
+    inspect(value, limit: :infinity, printable_limit: :infinity)
   end
 
   # The draft form: the detected facts, the op API that expresses them, what looks
@@ -2145,6 +2193,56 @@ defmodule Hologram.Migration.Generator do
     render_comment_block(fact_lines ++ api_lines, question)
   end
 
+  defp render_question(%{kind: :backfill} = question, _ops) do
+    line_name = "#{question.op.op} #{inspect(question.op.name)} line"
+    {_kind, member} = question.member
+
+    production =
+      case question.production do
+        {:value, nil} -> "leave them empty"
+        {:value, value} -> "give them #{render_opt_value(value)}"
+        :other -> "give them other values"
+      end
+
+    {noun, applied} =
+      if match?([_line], question.lines),
+        do: {"line", "it on its own"},
+        else: {"lines", "them on their own"}
+
+    fact =
+      "RESOLVE: #{inspect(question.entity_type)} rows that existed before this draft hold " <>
+        "#{render_opt_value(question.dev)} for #{inspect(member)} in the dev database, but " <>
+        "the finalized migration would #{production}: production applies #{noun} " <>
+        "#{line_numbers(question.lines)} together with the #{line_name} " <>
+        "(line #{question.op.line}), while the dev database applied #{applied}."
+
+    keep = {render_opts(backfill: question.dev), "the rows keep what the dev database gave them"}
+
+    answer_lines =
+      if question.production_backfill? do
+        {:value, value} = question.production
+
+        reset =
+          {render_opts(backfill: value),
+           "then run mix holo.db.reset, so the dev database gives them " <>
+             "#{render_opt_value(value)} too"}
+
+        ["Add one of these to the #{line_name}, then delete the resolve! line:"] ++
+          aligned_answers([keep, reset])
+      else
+        Enum.concat([
+          ["Add this to the #{line_name}, then delete the resolve! line:"],
+          aligned_answers([keep]),
+          [
+            "Or delete the resolve! line and run mix holo.db.reset, so the dev database gives " <>
+              "them what the finalized migration would."
+          ]
+        ])
+      end
+
+    render_comment_block([fact | answer_lines], question)
+  end
+
   defp render_question(question, ops) do
     fact_lines = [
       "RESOLVE: #{name_list(question.deleted)} disappeared from #{subject(question)} - " <>
@@ -2179,6 +2277,38 @@ defmodule Hologram.Migration.Generator do
         order_note(question),
       question
     )
+  end
+
+  # The answers of a question, each a call and its outcome, with the outcomes lined up.
+  defp aligned_answers(answers) do
+    width =
+      answers
+      |> Enum.map(fn {call, _outcome} -> String.length(call) end)
+      |> Enum.max()
+
+    Enum.map(answers, fn {call, outcome} ->
+      "  #{String.pad_trailing(call, width)}  - #{outcome}"
+    end)
+  end
+
+  # Line numbers with each run of consecutive ones written as a range, as in "9, 14-15".
+  defp line_numbers(lines) do
+    lines
+    |> Enum.sort()
+    |> Enum.uniq()
+    |> Enum.chunk_while(
+      [],
+      fn
+        line, [last | _rest] = run when line == last + 1 -> {:cont, [line | run]}
+        line, [] -> {:cont, [line]}
+        line, run -> {:cont, Enum.reverse(run), [line]}
+      end,
+      &{:cont, Enum.reverse(&1), []}
+    )
+    |> Enum.map_join(", ", fn
+      [line] -> "#{line}"
+      run -> "#{List.first(run)}-#{List.last(run)}"
+    end)
   end
 
   defp cycle_note(%{cycle_lines: [_line | _lines] = lines}) do
@@ -2304,6 +2434,10 @@ defmodule Hologram.Migration.Generator do
 
   defp render_resolve_op(%{kind: :user_entity_type} = question) do
     render_call("resolve!", [question.kind], from: question.from, to: question.to)
+  end
+
+  defp render_resolve_op(%{kind: :backfill, member: {kind, name}}) do
+    render_call("resolve!", [:backfill], [{kind, name}])
   end
 
   defp render_resolve_op(question) do

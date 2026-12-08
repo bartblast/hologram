@@ -118,6 +118,32 @@ defmodule Hologram.Migration.GeneratorTest do
     [dir: dir, namespace: random_module()]
   end
 
+  # Writes the draft with the given body and returns its path and its compiled migration.
+  defp write_draft(opts, body) do
+    path = Path.join(opts[:dir], "draft.ex")
+    File.write!(path, module_text(draft_module(opts), body))
+
+    {path, compile_draft(path)}
+  end
+
+  # A draft adding a required :city to a type that predates it, with one default in one run and
+  # other lines in the next. The add_attribute is on line 7, the given lines start on line 11.
+  defp write_city_draft(opts, update_lines) do
+    body = """
+    update_entity_type MyApp.Address do
+      add_attribute :city, :string, default: "Rome"
+    end
+
+    update_entity_type MyApp.Address do
+    #{Enum.map_join(update_lines, "\n", &"  #{&1}")}
+    end
+    """
+
+    {path, draft} = write_draft(opts, body)
+
+    {path, body, draft}
+  end
+
   # The module of the migration of version 20260813091522000 in the given namespace.
   defp migration_module(namespace) do
     # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
@@ -1968,6 +1994,126 @@ defmodule Hologram.Migration.GeneratorTest do
     end
   end
 
+  describe "ask_backfill/3" do
+    test "offers production's value when its backfill leaves production's rows as they are" do
+      opts = opts!("ask_backfill_production")
+      {path, body, draft} = write_city_draft(opts, [~s(update_attribute :city, default: "Paris")])
+
+      question = %{
+        entity_type: MyApp.Address,
+        member: {:attribute, :city},
+        op: %{op: :add_attribute, name: :city, line: 7},
+        lines: [11],
+        dev: "Rome",
+        production: {:value, "Paris"},
+        production_backfill?: true
+      }
+
+      assert ask_backfill(draft, question, opts) == {:ok, path, [19]}
+
+      expected =
+        body <>
+          """
+
+          update_entity_type MyApp.Address do
+            # RESOLVE: MyApp.Address rows that existed before this draft hold "Rome" for :city in the dev database, but the finalized migration would give them "Paris": production applies line 11 together with the add_attribute :city line (line 7), while the dev database applied it on its own.
+            # Add one of these to the add_attribute :city line, then delete the resolve! line:
+            #   backfill: "Rome"   - the rows keep what the dev database gave them
+            #   backfill: "Paris"  - then run mix holo.db.reset, so the dev database gives them "Paris" too
+            resolve! :backfill, attribute: :city
+          end
+          """
+
+      assert File.read!(path) == module_text(draft_module(opts), expected)
+    end
+
+    test "offers resetting the dev database when no backfill gives production's values" do
+      opts = opts!("ask_backfill_reset")
+
+      {path, body, draft} =
+        write_city_draft(opts, [
+          ~s(update_attribute :city, default: "Paris"),
+          "update_attribute :city, optional: true"
+        ])
+
+      question = %{
+        entity_type: MyApp.Address,
+        member: {:attribute, :city},
+        op: %{op: :add_attribute, name: :city, line: 7},
+        lines: [12, 11],
+        dev: "Rome",
+        production: {:value, nil},
+        production_backfill?: false
+      }
+
+      assert ask_backfill(draft, question, opts) == {:ok, path, [20]}
+
+      expected =
+        body <>
+          """
+
+          update_entity_type MyApp.Address do
+            # RESOLVE: MyApp.Address rows that existed before this draft hold "Rome" for :city in the dev database, but the finalized migration would leave them empty: production applies lines 11-12 together with the add_attribute :city line (line 7), while the dev database applied them on their own.
+            # Add this to the add_attribute :city line, then delete the resolve! line:
+            #   backfill: "Rome"  - the rows keep what the dev database gave them
+            # Or delete the resolve! line and run mix holo.db.reset, so the dev database gives them what the finalized migration would.
+            resolve! :backfill, attribute: :city
+          end
+          """
+
+      assert File.read!(path) == module_text(draft_module(opts), expected)
+    end
+
+    test "names a to-one in the resolve! line and writes other values for production's" do
+      opts = opts!("ask_backfill_relationship")
+
+      # The update_relationship lines are on lines 7 and 11, the add_attributes on lines 15 and 16.
+      body = """
+      update_entity_type MyApp.Address do
+        update_relationship :place, optional: false
+      end
+
+      update_entity_type MyApp.Address do
+        update_relationship :place, optional: true
+      end
+
+      update_entity_type MyApp.Place do
+        add_attribute :code, :string
+        add_attribute :zip, :string
+      end
+      """
+
+      {path, draft} = write_draft(opts, body)
+
+      question = %{
+        entity_type: MyApp.Address,
+        member: {:relationship, :place},
+        op: %{op: :update_relationship, name: :place, line: 7},
+        lines: [16, 11, 15],
+        dev: 5,
+        production: :other,
+        production_backfill?: false
+      }
+
+      assert ask_backfill(draft, question, opts) == {:ok, path, [24]}
+
+      expected =
+        body <>
+          """
+
+          update_entity_type MyApp.Address do
+            # RESOLVE: MyApp.Address rows that existed before this draft hold 5 for :place in the dev database, but the finalized migration would give them other values: production applies lines 11, 15-16 together with the update_relationship :place line (line 7), while the dev database applied them on their own.
+            # Add this to the update_relationship :place line, then delete the resolve! line:
+            #   backfill: 5  - the rows keep what the dev database gave them
+            # Or delete the resolve! line and run mix holo.db.reset, so the dev database gives them what the finalized migration would.
+            resolve! :backfill, relationship: :place
+          end
+          """
+
+      assert File.read!(path) == module_text(draft_module(opts), expected)
+    end
+  end
+
   describe "render/3" do
     test "renders entity type blocks in alphabetical order after the renames" do
       plan = %{
@@ -3458,6 +3604,23 @@ defmodule Hologram.Migration.GeneratorTest do
       """
 
       assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    # inspect cuts a list past 200 items, its default limit, ending it in ... instead of the rest.
+    test "writes every value of a long reorder" do
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      values = Enum.map(1..250, &:"value_#{&1}")
+
+      plan = %{
+        ops: [
+          %{op: :reorder_enum_values, entity_type: MyApp.Task, attribute: :status, values: values}
+        ],
+        questions: []
+      }
+
+      assert render(plan, @module) =~
+               "reorder_enum_values :status, [\n" <>
+                 Enum.map_join(values, ",\n", &"      #{inspect(&1)}") <> "\n    ]"
     end
 
     test "renders global role ops as flat statements" do
