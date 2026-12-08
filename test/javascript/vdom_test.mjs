@@ -1387,6 +1387,93 @@ describe("Vdom", () => {
         assert.equal(element.innerHTML, '<div id="app"><p></p></div>');
       });
     });
+
+    describe("attributes of html, head and body", () => {
+      const renderDocument = (htmlAttrs, headAttrs, bodyAttrs) =>
+        vnode("html", {attrs: htmlAttrs}, [
+          vnode("head", {attrs: headAttrs}, []),
+          vnode("body", {attrs: bodyAttrs}, []),
+        ]);
+
+      // Mirror against a document of its own, then run the boot patch the way render() does.
+      const bootDocument = (doc, rendered) => {
+        const mirrored = Vdom.mirror(rendered, doc.documentElement);
+
+        return Vdom.patchVirtualDocument(mirrored, rendered);
+      };
+
+      const attrsOf = (element) =>
+        Object.fromEntries(
+          Array.from(element.attributes).map((attr) => [attr.name, attr.value]),
+        );
+
+      it("leaves foreign attributes alone through the boot patch and a later one", () => {
+        const doc = document.implementation.createHTMLDocument();
+
+        doc.documentElement.setAttribute("class", "dark");
+        doc.documentElement.setAttribute("lang", "a");
+        doc.head.setAttribute("data-x-tool", "1");
+        doc.head.setAttribute("id", "a");
+        doc.body.setAttribute("data-gr-ext-installed", "");
+        doc.body.setAttribute("class", "a");
+
+        const booted = bootDocument(
+          doc,
+          renderDocument({lang: "a"}, {id: "a"}, {class: "a"}),
+        );
+
+        const expectedAttrs = (value) => [
+          {class: "dark", lang: value},
+          {"data-x-tool": "1", id: value},
+          {"data-gr-ext-installed": "", class: value},
+        ];
+
+        const actualAttrs = () =>
+          [doc.documentElement, doc.head, doc.body].map(attrsOf);
+
+        assert.deepStrictEqual(actualAttrs(), expectedAttrs("a"));
+
+        Vdom.patchVirtualDocument(
+          booted,
+          renderDocument({lang: "b"}, {id: "b"}, {class: "b"}),
+        );
+
+        assert.deepStrictEqual(actualAttrs(), expectedAttrs("b"));
+      });
+
+      it("corrects a rendered attribute whose value differs on the page", () => {
+        const doc = document.implementation.createHTMLDocument();
+
+        doc.documentElement.setAttribute("lang", "de");
+        doc.head.setAttribute("id", "x");
+        doc.body.setAttribute("class", "x");
+
+        const rendered = renderDocument({lang: "en"}, {id: "a"}, {class: "a"});
+
+        bootDocument(doc, rendered);
+
+        assert.deepStrictEqual(attrsOf(doc.documentElement), {lang: "en"});
+        assert.deepStrictEqual(attrsOf(doc.head), {id: "a"});
+        assert.deepStrictEqual(attrsOf(doc.body), {class: "a"});
+      });
+
+      it("removes a rendered attribute a later render drops", () => {
+        const doc = document.implementation.createHTMLDocument();
+
+        doc.documentElement.setAttribute("lang", "en");
+        doc.head.setAttribute("id", "a");
+        doc.body.setAttribute("class", "a");
+
+        const rendered = renderDocument({lang: "en"}, {id: "a"}, {class: "a"});
+        const booted = bootDocument(doc, rendered);
+
+        Vdom.patchVirtualDocument(booted, renderDocument({}, {}, {}));
+
+        assert.deepStrictEqual(attrsOf(doc.documentElement), {});
+        assert.deepStrictEqual(attrsOf(doc.head), {});
+        assert.deepStrictEqual(attrsOf(doc.body), {});
+      });
+    });
   });
 
   describe("patchModules", () => {

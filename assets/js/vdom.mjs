@@ -41,6 +41,10 @@ const NAMESPACE_URIS = {
   svg: "http://www.w3.org/2000/svg",
 };
 
+// The elements other tools share with Hologram, whose attributes the boot mirror reads only for the
+// names the render has (see Vdom.#mirroredAttrs).
+const SHARED_ELEMENT_NAMES = new Set(["body", "head", "html"]);
+
 // How many parses of trusted HTML Vdom.trustedHtmlParseCache keeps.
 const TRUSTED_HTML_PARSE_CACHE_SIZE = 32;
 
@@ -422,7 +426,9 @@ export default class Vdom {
   // toolbar's <meta> or <script>, a browser extension's <div> - so the elements nothing claims are
   // left out of the mirror, and the patch, which only touches nodes the old side holds, leaves
   // them alone. That needs the render to be of the state the document was served with, or a tag
-  // Hologram rendered with other values would be taken for another tool's.
+  // Hologram rendered with other values would be taken for another tool's. Other tools put attributes on
+  // <html>, <head> and <body> too, so on those the mirror reads only the names the render has (see
+  // #mirroredAttrs).
   static mirror(renderedVnode, domNode) {
     return $.#correspondsTo(renderedVnode, domNode)
       ? $.#mirrorNode(renderedVnode, domNode)
@@ -689,7 +695,7 @@ export default class Vdom {
 
     // Attributes are read from the DOM, not copied from the rendered side, so the patch sees what
     // is really there: stale attributes are removed, missing ones added.
-    const data = {attrs: $.#domNodeAttrs(domNode)};
+    const data = {attrs: $.#mirroredAttrs(renderedVnode, domNode)};
 
     if (renderedVnode.key) {
       data.key = renderedVnode.key;
@@ -778,6 +784,32 @@ export default class Vdom {
       undefined,
       start,
     );
+  }
+
+  // The attributes the mirror gives an adopted element, read from the DOM.
+  //
+  // On <html>, <head> and <body> only the names the render has are read. Other tools put their
+  // own attributes there - a browser extension's data attribute on the body, a dark mode script's
+  // class on the html element - and the patch only touches names the old or the new side holds,
+  // so leaving them out of the mirror keeps them through the boot patch and every later one. The
+  // values still come from the DOM, so the patch corrects a rendered attribute's value.
+  static #mirroredAttrs(renderedVnode, domNode) {
+    const domAttrs = $.#domNodeAttrs(domNode);
+
+    if (!SHARED_ELEMENT_NAMES.has(domNode.localName)) {
+      return domAttrs;
+    }
+
+    const renderedAttrs = renderedVnode.data?.attrs ?? {};
+    const attrs = {};
+
+    for (const name of Object.keys(renderedAttrs)) {
+      if (Object.hasOwn(domAttrs, name)) {
+        attrs[name] = domAttrs[name];
+      }
+    }
+
+    return attrs;
   }
 
   // Whether a rendered vnode can stand for a DOM node, which is what makes adopting it safe.
