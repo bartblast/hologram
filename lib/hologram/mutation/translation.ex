@@ -1288,7 +1288,9 @@ defmodule Hologram.Mutation.Translation do
     label = Codec.encode_enum_value(op.entity_type)
 
     fill =
-      if Fill.retyped_default?(walked.chunk_start, chunk_model, op), do: nil, else: Fill.of(step)
+      if Fill.retyped_default?(walked.chunk_start, chunk_model, op),
+        do: nil,
+        else: Fill.of(step, walked.chunk_start)
 
     case fill || Fill.created(step) do
       nil ->

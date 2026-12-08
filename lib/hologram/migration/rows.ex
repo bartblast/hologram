@@ -1038,7 +1038,7 @@ defmodule Hologram.Migration.Rows do
       if Fill.retyped_default?(graph.chunk_start, chunk_model, op) or
            (Value.fetch_backfill(op) == :error and not required),
          do: nil,
-         else: Fill.of(step)
+         else: Fill.of(step, graph.chunk_start)
 
     # A tightening the chunk takes back, nothing filling it, leaves every row as it is, unread.
     if nulls_only and is_nil(fill) and not required,
