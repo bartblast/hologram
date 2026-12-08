@@ -24,6 +24,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
   # server's connection count bounded.
   use Hologram.Test.ScratchDatabaseCase, async: false
 
+  import ExUnit.CaptureLog
   import Hologram.Migrator
 
   alias Hologram.DB.Connection
@@ -32,6 +33,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
   alias Hologram.DB.Schema
   alias Hologram.Entity.Model
   alias Hologram.Migration.Value
+  alias Hologram.Migrator.Dev
 
   @context %{
     otp_app: "hologram",
@@ -1512,6 +1514,31 @@ defmodule Hologram.Migration.IndexRecoveryTest do
                  :ok
 
         assert index_names("my_app_task") == [@code_index, @slug_kind_index]
+        assert count_rows(~s{"my_app_task" WHERE "kind" = 'plain'}) == 2
+      end)
+    end
+
+    # The dev database meets the leftover the same way on a live reload, through the dev apply.
+    test "drops a retired index left beside its built replacement before the pending files in dev",
+         %{chain: chain, keyed_model: keyed_model, model: model, scratch: scratch} do
+      chain = Enum.concat(chain, [@fill_kind])
+
+      route(scratch, fn ->
+        {:ok, _result} =
+          Connection.query(~s(UPDATE "hologram_system"."database" SET "env" = 'dev'))
+
+        insert_slug_kind_code(nil, nil, "a")
+        insert_slug_kind_code(nil, "plain", "b")
+        create_retired_index(keyed_model)
+
+        log =
+          capture_log(fn ->
+            assert Dev.refresh!(chain, Model.fold(model, @fill_kind.ops), %{@context | env: "dev"}) ==
+                     :ok
+          end)
+
+        refute log =~ "[error]"
+        assert index_validity(@retired_index) == :absent
         assert count_rows(~s{"my_app_task" WHERE "kind" = 'plain'}) == 2
       end)
     end

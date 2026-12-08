@@ -1706,6 +1706,21 @@ defmodule Hologram.Migrator do
   defp follow_key(_op, walked), do: walked
 
   @doc """
+  Finishes the key replacements a stopped node left behind, before pending ops apply on the given
+  model: a replacing unique index a build left invalid is built again when no rows repeat its key
+  (see rebuild_awaited_replacements/1), then each retired index whose replacement is built, or
+  that no unique key over its columns needs any more, is dropped (see drop_retired_indexes/1). The
+  pending writes then meet only the key's current rules. Run under the migration lock.
+  """
+  @spec recover_replacements(%{atom => any}) :: :ok
+  def recover_replacements(pre_model) do
+    pre_mapping = Mapper.derive_from_model!(pre_model)
+
+    rebuild_awaited_replacements(pre_mapping)
+    drop_retired_indexes(pre_mapping)
+  end
+
+  @doc """
   Drops the retired unique indexes the given mapping's indexes replace, and returns :ok.
 
   A node that stopped before the end of a file's tail leaves the index the file retired (see
@@ -2477,15 +2492,7 @@ defmodule Hologram.Migrator do
 
     create_applied_indexes(migrations, applied, pending, pre_model)
 
-    # A leftover whose replacement is valid goes before the pending files, so their writes meet
-    # only the key's current rules - see rebuild_awaited_replacements/1 for one whose replacement
-    # a build left invalid.
-    if pending != [] and history_known? do
-      pre_mapping = Mapper.derive_from_model!(pre_model)
-
-      rebuild_awaited_replacements(pre_mapping)
-      drop_retired_indexes(pre_mapping)
-    end
+    if pending != [] and history_known?, do: recover_replacements(pre_model)
 
     apply_pending(pending, pre_model, context)
 

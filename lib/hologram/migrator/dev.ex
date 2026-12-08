@@ -491,13 +491,15 @@ defmodule Hologram.Migrator.Dev do
     end
   end
 
-  # The indexes the applied migrations derive are built first, as the production boot builds them
-  # (see Hologram.Migrator.create_missing_indexes/1).
+  # The indexes the applied migrations derive are built first, and the key replacements a stopped
+  # run left finished, as the production boot does (see Hologram.Migrator.create_missing_indexes/1
+  # and Hologram.Migrator.recover_replacements/1).
   defp apply_finalized(migrations, applied, pending, context) do
     pre_model = fold_applied(migrations, applied)
 
     forget_plan()
     Migrator.create_missing_indexes(pre_model)
+    Migrator.recover_replacements(pre_model)
     Migrator.apply_pending(pending, pre_model, context)
 
     :ok
@@ -509,7 +511,8 @@ defmodule Hologram.Migrator.Dev do
   # and returns whether it applied any. The draft is folded whole first, with its every check, since
   # the rest of it is folded without the check of filled adds (see
   # Hologram.Migrator.apply_draft_ops!/4). The indexes the ops the database applied derive are
-  # built first, as before finalized migrations (see apply_finalized/4).
+  # built first, and the key replacements a stopped run left finished, as before finalized
+  # migrations (see apply_finalized/4).
   defp apply_draft_rest(migrations, draft, applied_count, context) do
     if length(draft.ops) > applied_count do
       finalized_model = fold_ops(migrations)
@@ -521,6 +524,7 @@ defmodule Hologram.Migrator.Dev do
       Migrator.with_migration_lock(fn ->
         forget_plan()
         Migrator.create_missing_indexes(pre_model)
+        Migrator.recover_replacements(pre_model)
         Migrator.apply_draft_ops!(draft, ops, pre_model, context)
       end)
 
