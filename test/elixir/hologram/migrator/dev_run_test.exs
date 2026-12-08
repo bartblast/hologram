@@ -1268,6 +1268,57 @@ defmodule Hologram.Migrator.DevRunTest do
       assert File.read!(compacted_path) == "# A save.\n"
     end
 
+    test "fails, naming the draft a finalize moved aside, when there's no draft.ex", %{
+      scratch: scratch
+    } do
+      opts = opts!("stranded_finalizing")
+      path = draft_path(opts)
+      aside_path = path <> ".finalizing"
+
+      route(scratch, fn ->
+        current_model = model_after([add_attribute(:title, 3)])
+
+        assert run([@create], nil, current_model, @context, opts) == :done
+
+        File.rename!(path, aside_path)
+        draft_text = File.read!(aside_path)
+
+        assert {:failed, reason} = run([@create], nil, current_model, @context, opts)
+
+        assert reason =~
+                 "#{Path.relative_to_cwd(aside_path)} is a draft a finalize moved aside and " <>
+                   "didn't put back - rename it to draft.ex and run again"
+
+        refute draft_written?(opts)
+        assert File.read!(aside_path) == draft_text
+      end)
+    end
+
+    test "fails and touches nothing when a finalize left a draft moved aside beside draft.ex", %{
+      scratch: scratch
+    } do
+      opts = opts!("stranded_finalizing_beside")
+      path = draft_path(opts)
+      aside_path = path <> ".finalizing"
+      File.write!(aside_path, "# The draft.\n")
+      write_draft(opts, "# A newer draft.\n")
+
+      route(scratch, fn ->
+        current_model = model_after([add_attribute(:title, 3)])
+
+        assert {:failed, reason} = run([@create], nil, current_model, @context, opts)
+
+        assert reason =~
+                 "#{Path.relative_to_cwd(aside_path)} is a draft a finalize moved aside and " <>
+                   "didn't put back - keep what you need from it"
+
+        refute column_exists?("title")
+      end)
+
+      assert File.read!(path) == "# A newer draft.\n"
+      assert File.read!(aside_path) == "# The draft.\n"
+    end
+
     test "applies pending finalized migrations before the draft", %{scratch: scratch} do
       opts = opts!("pending_finalized")
       add_title = migration("20260814091522000", [add_attribute(:title, 3)])
@@ -1739,6 +1790,30 @@ defmodule Hologram.Migrator.DevRunTest do
       end)
 
       assert stored_status() == :in_step
+    end
+
+    test "fails, naming the draft an earlier finalize moved aside, when there's no draft.ex", %{
+      scratch: scratch
+    } do
+      opts = opts!("finalize_stranded")
+      path = draft_path(opts)
+      aside_path = path <> ".finalizing"
+
+      route(scratch, fn ->
+        current_model = model_after([add_attribute(:title, 3)])
+
+        assert run([@create], nil, current_model, @context, opts) == :done
+
+        File.rename!(path, aside_path)
+        draft_text = File.read!(aside_path)
+
+        assert {:failed, reason} = finalize([@create], nil, current_model, @context, opts)
+        assert reason =~ "rename it to draft.ex and run again"
+
+        refute draft_written?(opts)
+        assert File.read!(aside_path) == draft_text
+        assert draft_ops() == [:add_attribute]
+      end)
     end
 
     test "keeps a status a live reload stored for a newer model while it finalized", %{

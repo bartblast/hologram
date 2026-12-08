@@ -377,7 +377,7 @@ defmodule Hologram.Migrator.Dev do
       the run wrote it and before it compiled, and no longer begins with the ops the database
       applied and their Elixir fns' code: the save stays, and nothing is applied or recorded. Or
       when draft.ex.compacting is there, a draft a run moved aside to compact it and didn't put
-      back
+      back, or draft.ex.finalizing, one a finalize moved aside and didn't put back
     * `:out_of_step` and `:rebuild_needed` - as `status/4` says, which only a reset fixes
 
   On a session of its own holding the generator key, and taking the migration lock for what it
@@ -1475,11 +1475,29 @@ defmodule Hologram.Migrator.Dev do
   # A draft moved aside by a compaction that stopped before it put it back, as when the VM was
   # killed midway, is the only copy of the draft. So can a draft.ex.compacted be, holding a save
   # restore_uncompacted/4 moved aside, and the compacted text is written there only where no file is.
+  # So is a draft a finalize moved aside and didn't put back (see Generator.finalize_draft/4), which
+  # goes back in place of no draft.ex, unless the finalize wrote the migration it became.
   defp stranded_draft(opts) do
     aside_path = compacting_path(opts)
     compacted_path = compacted_path(opts)
 
+    finalizing_path =
+      opts
+      |> draft_path()
+      |> Generator.finalizing_path()
+
     cond do
+      File.exists?(finalizing_path) and not draft_exists?(opts) ->
+        {:failed,
+         "#{Path.relative_to_cwd(finalizing_path)} is a draft a finalize moved aside and didn't " <>
+           "put back - rename it to draft.ex and run again, or delete it if " <>
+           "#{Path.relative_to_cwd(opts[:dir])} holds the finalized migration it became"}
+
+      File.exists?(finalizing_path) ->
+        {:failed,
+         "#{Path.relative_to_cwd(finalizing_path)} is a draft a finalize moved aside and didn't " <>
+           "put back - keep what you need from it, delete it and run again"}
+
       File.exists?(aside_path) ->
         {:failed,
          "#{Path.relative_to_cwd(aside_path)} is a draft a run moved aside to compact it and " <>

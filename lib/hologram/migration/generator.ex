@@ -216,6 +216,13 @@ defmodule Hologram.Migration.Generator do
   end
 
   @doc """
+  Returns where `finalize_draft/4` moves the draft at the given path aside while it puts the
+  finalized migration in its place.
+  """
+  @spec finalizing_path(String.t()) :: String.t()
+  def finalizing_path(draft_path), do: draft_path <> ".finalizing"
+
+  @doc """
   Puts the draft moved aside to the given path back at the given draft path, and returns :ok. A
   draft saved at the draft path since it was moved aside is newer than the one put back, so it
   stays and the one aside goes. A draft that fails to go back otherwise stays aside.
@@ -1449,7 +1456,7 @@ defmodule Hologram.Migration.Generator do
   # before its text is checked against the verified one: a save before the move fails the check,
   # and a save after it lands in a new draft.ex, which stays.
   defp install_finalized(path, text, draft_path, source) do
-    aside_path = aside_path(draft_path)
+    aside_path = finalizing_path(draft_path)
     File.rename!(draft_path, aside_path)
 
     try do
@@ -1540,12 +1547,10 @@ defmodule Hologram.Migration.Generator do
     end
   end
 
-  defp aside_path(draft_path), do: draft_path <> ".finalizing"
-
   # A draft moved aside by a finalize that stopped before putting it back would be overwritten by
   # this one's move.
   defp refuse_stranded_draft!(draft_path) do
-    aside_path = aside_path(draft_path)
+    aside_path = finalizing_path(draft_path)
 
     if File.exists?(aside_path) do
       raise "#{Path.relative_to_cwd(aside_path)} is a draft an earlier finalize moved aside and " <>
