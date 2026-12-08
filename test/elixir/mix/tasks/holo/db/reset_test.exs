@@ -152,7 +152,8 @@ defmodule Mix.Tasks.Holo.Db.ResetTest do
 
     test "passes a draft file the draft compiled from", %{dir: dir} do
       source_code = "defmodule MyApp.Migrations.Draft do\nend\n"
-      dir |> Path.join("draft.ex") |> File.write!(source_code)
+      path = Path.join(dir, "draft.ex")
+      File.write!(path, source_code)
       draft = %{source_code: source_code}
 
       assert Task.refuse_draft_files!(draft, dir) == :ok
