@@ -1156,6 +1156,18 @@ defmodule Hologram.Migration.CompactorTest do
       """)
     end
 
+    # MyApp.TaskItem and MyApp.Task.Item derive one table, which the delete frees before the
+    # rename, so the create can't move above the delete.
+    test "stays with a statement between them on a type whose table is the new name's" do
+      refute_compacts("""
+      create_entity_type MyApp.Temp
+
+      delete_entity_type MyApp.Task.Item
+
+      rename_entity_type MyApp.Temp, MyApp.TaskItem
+      """)
+    end
+
     test "stays with a block of the type naming the type itself" do
       refute_compacts("""
       create_entity_type MyApp.Address do

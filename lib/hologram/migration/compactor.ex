@@ -39,6 +39,7 @@ defmodule Hologram.Migration.Compactor do
   # moves_clear?/2, and every edit needs the file's fills to keep their defaults and its fills and
   # casts to stay apart, see chunks_clear?/4.
 
+  alias Hologram.DB.Mapper
   alias Hologram.Migration
 
   @member_ops %{
@@ -1223,13 +1224,16 @@ defmodule Hologram.Migration.Compactor do
   # Rule 8. A rename keeps the rows and what the type holds, so creating the type under the new name
   # ends alike. T's blocks between the two follow the name, and any other statement naming T or U
   # stops the rule - one targeting T would have to follow too, and U is another type until the
-  # rename. So does a block of T naming T itself.
+  # rename. So does a block of T naming T itself, and any statement between them on a type whose
+  # table is U's, as a delete freeing it before the rename - two modules can derive one table name,
+  # as MyApp.TaskItem and MyApp.Task.Item do, and the create moving above it would clash with it.
   defp create_renamed(%{class: :type_op} = entry, index, entries) do
     with {:ok, type, item_index} <- created_type(entry),
          {%{ast: {:rename_entity_type, _meta, [_from_ast, to_ast]}} = rename, between} <-
            next_type_op(entries, index, type),
          [^type, to] <- rename.types,
-         false <- Enum.any?(between, &mentions_type?(&1, [type, to])) do
+         false <- Enum.any?(between, &mentions_type?(&1, [type, to])),
+         false <- Enum.any?(between, &on_table?(&1, table_name(to))) do
       to_ast = strip_lines(to_ast)
 
       retyped =
@@ -1363,6 +1367,29 @@ defmodule Hologram.Migration.Compactor do
       [type_op | _rest] -> {type_op, between}
       [] -> nil
     end
+  end
+
+  # Whether the given statement is an entity type op on, or a statement in a block of, a type whose
+  # table is the given one. A type whose table name can't be derived counts as one.
+  defp on_table?(entry, table) do
+    block_type =
+      entry
+      |> Map.get(:type)
+      |> List.wrap()
+
+    entry
+    |> Map.get(:types, [])
+    |> Enum.concat(block_type)
+    |> Enum.any?(&(table_name(&1) in [table, nil]))
+  end
+
+  defp table_name(type) do
+    [type]
+    # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+    |> Module.concat()
+    |> Mapper.table_name()
+  rescue
+    _error -> nil
   end
 
   # Whether the given statement names any of the given entity types, or is a member op on one.
