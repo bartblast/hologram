@@ -12,7 +12,7 @@ defmodule Hologram.Migrator.DevRunTest do
   use Hologram.Test.ScratchDatabaseCase, async: false
 
   import ExUnit.CaptureLog
-  import Hologram.Migrator.Dev
+  import Hologram.Migrator.Dev, except: [apply_draft: 5, finalize: 5, run: 5]
 
   alias Hologram.DB.Connection
   alias Hologram.DB.IndexPlan
@@ -24,6 +24,7 @@ defmodule Hologram.Migrator.DevRunTest do
   alias Hologram.Migration.Loader
   alias Hologram.Migration.Value
   alias Hologram.Migrator
+  alias Hologram.Migrator.Dev
   alias Hologram.Reflection
 
   @context %{
@@ -54,6 +55,16 @@ defmodule Hologram.Migrator.DevRunTest do
 
   # The generator key, frozen in Hologram.Migrator.Dev.
   @generator_lock_key -2_174_484_243_514_013_754
+
+  # Whether a session holds the generator key, in the database the querying session is on.
+  @generator_key_taken_sql """
+  SELECT EXISTS (
+    SELECT 1 FROM pg_locks
+    WHERE locktype = 'advisory' AND granted AND objsubid = 1
+      AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+      AND ((classid::bigint << 32) | objid::bigint) = $1
+  )
+  """
 
   # The migration lock's key, frozen in Hologram.Migrator.
   @migration_lock_key -335_777_576_117_788_795
@@ -340,20 +351,35 @@ defmodule Hologram.Migrator.DevRunTest do
   # Whether a session holds the generator key, as the given session sees it.
   defp generator_key_taken?(session) do
     %{rows: [[taken?]]} =
-      Postgrex.query!(
-        session,
-        """
-        SELECT EXISTS (
-          SELECT 1 FROM pg_locks
-          WHERE locktype = 'advisory' AND granted AND objsubid = 1
-            AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-            AND ((classid::bigint << 32) | objid::bigint) = $1
-        )
-        """,
-        [@generator_lock_key]
-      )
+      Postgrex.query!(session, @generator_key_taken_sql, [@generator_lock_key])
 
     taken?
+  end
+
+  # Whether a session holds the generator key, as the routed connection sees it.
+  defp generator_key_taken? do
+    {:ok, %{rows: [[taken?]]}} =
+      Connection.query(@generator_key_taken_sql, [@generator_lock_key])
+
+    taken?
+  end
+
+  # The run/5, finalize/5 and apply_draft/5 a test calls, once no session holds the generator key:
+  # a run's session lets go of it only as PostgreSQL ends the session's backend, which can be after
+  # the run returns, so a run right after another could find it still taken.
+  defp run(migrations, draft, model, context, opts) do
+    wait_until(fn -> not generator_key_taken?() end)
+    Dev.run(migrations, draft, model, context, opts)
+  end
+
+  defp finalize(migrations, draft, model, context, opts) do
+    wait_until(fn -> not generator_key_taken?() end)
+    Dev.finalize(migrations, draft, model, context, opts)
+  end
+
+  defp apply_draft(migrations, draft, model, context, opts) do
+    wait_until(fn -> not generator_key_taken?() end)
+    Dev.apply_draft(migrations, draft, model, context, opts)
   end
 
   defp read_draft(opts) do
@@ -1568,8 +1594,9 @@ defmodule Hologram.Migrator.DevRunTest do
       %{rows: [[true]]} =
         Postgrex.query!(session, "SELECT pg_try_advisory_lock($1)", [@generator_lock_key])
 
+      # Dev.run/5 itself, since the wrapper would wait for the key the session holds.
       route(scratch, fn ->
-        assert run([@create], nil, model, @context, opts) ==
+        assert Dev.run([@create], nil, model, @context, opts) ==
                  {:failed, "mix holo.gen.migration is already running"}
       end)
 
