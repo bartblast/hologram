@@ -238,18 +238,20 @@ defmodule Hologram.Sync.Lens.OldRowTest do
   end
 
   test "a server-only enum's values keep no row from the tab" do
-    ops = [
-      %{
-        op: :add_attribute,
-        entity_type: @trip,
-        name: :tier,
-        type: :enum,
-        opts: [optional: true, server_only: true, values: [:basic]]
-      },
-      %{op: :add_enum_value, entity_type: @trip, attribute: :tier, value: :gold, opts: []}
-    ]
+    tier = %{
+      op: :add_attribute,
+      entity_type: @trip,
+      name: :tier,
+      type: :enum,
+      opts: [optional: true, server_only: true, values: [:basic]]
+    }
 
-    assert old_row(ops, @trip, %{title: "Paris", tier: :gold}) == {:ok, %{title: "Paris"}}
+    pre_model = Model.fold(Model.empty(), @created ++ [tier])
+    ops = [%{op: :add_enum_value, entity_type: @trip, attribute: :tier, value: :gold, opts: []}]
+    {:ok, lens} = Lens.build(pre_model, ops)
+    row = %{title: "Paris", tier: :gold}
+
+    assert Lens.old_row(lens, @trip, row, Model.fold(pre_model, ops)) == {:ok, %{title: "Paris"}}
   end
 
   test "system fields go out as they are" do
