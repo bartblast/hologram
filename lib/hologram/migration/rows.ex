@@ -1163,17 +1163,28 @@ defmodule Hologram.Migration.Rows do
     created = Fill.created(step)
     target_entry = post_model.entity_types[created.target]
 
+    # A row holding only its id that stands in for a row the graph holds elsewhere takes the row
+    # made through that row, as the migrator holds one row for both.
+    rows =
+      for {key, node} <- Enum.sort(graph.nodes),
+          node.type == op.entity_type,
+          not stand_in?(graph, node),
+          do: key
+
     # A to-one the op adds is nil in a row no row is made for.
     graph =
       if nulls_only,
         do: graph,
-        else: update_rows(graph, op.entity_type, &put_in(&1.fields[field], nil))
+        else:
+          Enum.reduce(rows, graph, fn key, graph ->
+            put_in(graph.nodes[key].fields[field], nil)
+          end)
 
     given = for %{given: true, fill: fill} <- created.columns, do: column_field(fill)
 
     made =
-      for {key, node} <- Enum.sort(graph.nodes),
-          node.type == op.entity_type,
+      for key <- rows,
+          node = graph.nodes[key],
           not nulls_only or current_value!(node, op, field) == nil,
           values = created_values(graph, node, created, pre_model, op),
           not created.optional or given == [] or Enum.any?(given, &(values[&1] != nil)) do

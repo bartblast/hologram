@@ -1866,6 +1866,40 @@ defmodule Hologram.Migration.RowsTest do
                %{guide_id: "ann", leader: "Anne", mentor: mentor}
     end
 
+    test "makes no row for a row of only the id that stands in for a row the graph holds" do
+      body = """
+      update_entity_type MyApp.Tag do
+        update_relationship :guide, type: MyApp.Trip
+      end
+
+      update_entity_type MyApp.Trip do
+        add_relationship :leader, MyApp.Guide, optional: true, backfill: create(name: title)
+      end
+      """
+
+      base_extra = """
+
+      update_entity_type MyApp.Tag do
+        add_relationship :guide, MyApp.Guide, optional: true
+      end
+      """
+
+      row = %{
+        id: "paris",
+        tags: [%{label: "Art", guide: %{id: "paris", name: "Ann"}}],
+        title: "Paris"
+      }
+
+      context = context(body, base_extra)
+
+      assert Rows.migrate(context, MyApp.Trip, row) == %{
+               id: "paris",
+               leader: %{name: "Paris"},
+               tags: [%{guide: %{id: "paris"}, label: "Art"}],
+               title: "Paris"
+             }
+    end
+
     test "points a retargeted link at a row of only the id when the row of the new target with it nests the link" do
       body = """
       update_entity_type MyApp.Tag do
