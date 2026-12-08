@@ -10251,9 +10251,15 @@ describe("Hologram", () => {
     const documentUrl = () =>
       new URL("/my-document-path?a=1", window.location.href).href;
 
-    // The shell recorded the entry the document was loaded for, unless a test says otherwise.
+    // The shell recorded the entry the document was loaded for, unless a test says otherwise, and
+    // a popstate with the entry the browser is on as the one it went to, unless the test gives one.
     const recordShell = (pendingPopstate, documentEntry = {}) => {
       const recordPopstate = () => null;
+
+      if (pendingPopstate !== null) {
+        pendingPopstate.href ??= window.location.href;
+        pendingPopstate.key ??= null;
+      }
 
       globalThis.Hologram._documentEntry = {
         href: documentUrl(),
@@ -10319,6 +10325,26 @@ describe("Hologram", () => {
       await waitForEventLoop();
 
       sinon.assert.calledOnce(reloadStub);
+    });
+
+    // A script pushed an entry after the press, before the runtime listened. The press is the
+    // script's to follow up, and handling it would show the entry it went to under the pushed one's
+    // address.
+    it("leaves the recorded popstate when the browser is no longer at the address it went to", () => {
+      recordShell({
+        href: new URL("/my-pressed-path", window.location.href).href,
+        state: "history-pressed-entry",
+      });
+
+      assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+        hasLeftEntry: true,
+        isMoveHandled: false,
+        key: null,
+        pathname: "/my-document-path",
+        state: "history-document-entry",
+      });
+
+      assert.deepStrictEqual(Hologram.bootStateWaiters, []);
     });
 
     // The document's entry had no id, so it is known only as the one the browser left.
@@ -10399,6 +10425,14 @@ describe("Hologram", () => {
           handlePopstateEventStub,
           recordedPopstate,
         );
+      });
+
+      it("leaves the recorded popstate when the browser is no longer on the entry it went to", () => {
+        recordShell({key: "key-pressed-entry", state: "history-pressed-entry"});
+        stubNavigation({index: 0, key: "key-current-entry"});
+
+        assert.isFalse(Hologram.takeOverPopstates().isMoveHandled);
+        sinon.assert.notCalled(handlePopstateEventStub);
       });
 
       // The shell ran once the browser was on another entry.

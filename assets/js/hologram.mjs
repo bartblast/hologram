@@ -1433,6 +1433,13 @@ export default class Hologram {
     }
 
     if (recordedPopstate !== null) {
+      // A script can push or go to another entry after the press, before the runtime listens. The
+      // press is then the script's to follow up, as with one it made itself, and handling it would
+      // show the entry it went to under the address of the one the browser is on.
+      if (!$.#isOnRecordedEntry(recordedPopstate)) {
+        return {...documentEntry, isMoveHandled: false};
+      }
+
       Hologram.handlePopstateEvent(recordedPopstate);
     } else if ($.#isMissedPress()) {
       // Without the Navigation API the press was found by address, and a page loaded for it with
@@ -2749,6 +2756,14 @@ export default class Hologram {
       const text = `${name} ${value}`.toLowerCase();
       return !text.includes("<script") && !text.includes("<style");
     });
+  }
+
+  // Whether the browser is still on the entry a popstate the shell recorded went to: by key where
+  // the browser gives one, which replaceState keeps, else by address.
+  static #isOnRecordedEntry(recordedPopstate) {
+    return recordedPopstate.key !== null
+      ? globalThis.navigation?.currentEntry?.key === recordedPopstate.key
+      : window.location.href === recordedPopstate.href;
   }
 
   static #isPageModuleRegistered(pageModule) {

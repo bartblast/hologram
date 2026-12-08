@@ -67,7 +67,11 @@ defmodule Hologram.UI.Runtime do
         globalThis.Hologram._pendingPopstate = null;
 
         globalThis.Hologram._recordPopstate = function(event) \{
-          globalThis.Hologram._pendingPopstate = event;
+          globalThis.Hologram._pendingPopstate = \{
+            href: window.location.href,
+            key: globalThis.navigation?.currentEntry?.key ?? null,
+            state: event.state
+          \};
         \};
 
         window.addEventListener("popstate", globalThis.Hologram._recordPopstate);
