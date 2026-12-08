@@ -1216,8 +1216,8 @@ defmodule Hologram.Sync.Lens do
         )
       end)
 
-    read_row = with_references(row, entity_type, model, implied)
     given = given(lens, entity_type)
+    read_row = with_references(row, {entity_type, read_tree(given)}, model, implied)
 
     Enum.each(given, fn {name, given} ->
       check_reads!(given.stand_in, read_row, {entity_type, name})
@@ -1319,16 +1319,33 @@ defmodule Hologram.Sync.Lens do
             "#{inspect(name)} is computed from - give it in the row"
   end
 
-  # The given row with the fields the row holding it implies, the reference of each to-one whose
-  # row it gives, as a stand-in reads it, nil for a nil row, and its related rows the same way. A
-  # related row of a type the model doesn't have is kept from the tab, and stays as it is.
-  defp with_references(row, entity_type, model, implied) do
+  # The chains of keys the given members' stand-ins read related rows by, as a tree of the keys
+  # each step takes.
+  defp read_tree(given) do
+    for {_name, given} <- given,
+        {chain, _type, _names} <- StandIn.paths(given.stand_in),
+        reduce: %{} do
+      tree -> put_chain(tree, chain)
+    end
+  end
+
+  defp put_chain(tree, []), do: tree
+
+  defp put_chain(tree, [key | rest]),
+    do: Map.update(tree, key, put_chain(%{}, rest), &put_chain(&1, rest))
+
+  # The given row with the fields the row holding it implies, and the reference of each to-one whose
+  # row it gives, nil for a nil row, as a stand-in reads it. The related rows the tree of keys reads
+  # get the same, the rest stay as given, so a row read back from a row it's nested in finds the
+  # list it's in, and no related row is gone through more than a chain reads it. A related row of a
+  # type the model doesn't have is kept from the tab, and stays as it is.
+  defp with_references(row, {entity_type, tree}, model, implied) do
     row = full_row(row, implied)
 
     case model.entity_types do
       %{^entity_type => definitions} ->
         Enum.reduce(row, row, fn field, read_row ->
-          put_references(field, {read_row, row}, definitions, model)
+          put_references(field, {read_row, row}, {definitions, tree}, model)
         end)
 
       _missing ->
@@ -1336,25 +1353,41 @@ defmodule Hologram.Sync.Lens do
     end
   end
 
-  defp put_references({{type, _ref} = key, rows}, {read_row, row}, _definitions, model)
+  defp put_references({{type, _ref} = key, rows}, {read_row, row}, {_definitions, tree}, model)
        when is_list(rows) do
-    implied = list_implied(row, key)
-    Map.put(read_row, key, Enum.map(rows, &with_references(&1, type, model, implied)))
+    case tree do
+      %{^key => subtree} ->
+        implied = list_implied(row, key)
+
+        Map.put(
+          read_row,
+          key,
+          Enum.map(rows, &with_references(&1, {type, subtree}, model, implied))
+        )
+
+      _not_read ->
+        read_row
+    end
   end
 
-  defp put_references({key, value}, {row, given_row}, definitions, model) when is_atom(key) do
+  defp put_references({key, value}, {row, given_row}, {definitions, tree}, model)
+       when is_atom(key) do
     case List.keyfind(definitions.relationships, key, 0) do
       {^key, [target], _opts} ->
-        Map.put(row, key, Enum.map(value, &with_references(&1, target, model, %{})))
+        case tree do
+          %{^key => subtree} when is_list(value) ->
+            Map.put(
+              row,
+              key,
+              Enum.map(value, &with_references(&1, {target, subtree}, model, %{}))
+            )
+
+          _not_read ->
+            row
+        end
 
       {^key, target, _opts} ->
-        implied = implied(given_row, reference_key(key), :id)
-        related_row = value && with_references(value, target, model, implied)
-        reference = if related_row, do: Map.fetch(related_row, :id), else: {:ok, nil}
-
-        row
-        |> Map.put(key, related_row)
-        |> put_reference(reference_key(key), reference)
+        put_to_one({key, value}, {row, given_row}, {target, tree}, model)
 
       nil ->
         row
@@ -1362,6 +1395,39 @@ defmodule Hologram.Sync.Lens do
   end
 
   defp put_references(_field, {row, _given_row}, _definitions, _model), do: row
+
+  defp put_to_one({key, value}, {row, given_row}, {target, tree}, model) do
+    implied = implied(given_row, reference_key(key), :id)
+
+    related_row =
+      case tree do
+        %{^key => subtree} when value != nil ->
+          with_references(value, {target, subtree}, model, implied)
+
+        _not_read ->
+          value
+      end
+
+    row
+    |> Map.put(key, related_row)
+    |> put_reference(reference_key(key), related_id(value, implied))
+  end
+
+  # The id of the given to-one row, read without going through its lists when it or the row holding
+  # it gives it, as a list row's to-one is the whole row holding the list.
+  defp related_id(nil, _implied), do: {:ok, nil}
+
+  defp related_id(value, implied) do
+    case Map.merge(implied, value) do
+      %{id: id} ->
+        {:ok, id}
+
+      _no_id ->
+        value
+        |> full_row(implied)
+        |> Map.fetch(:id)
+    end
+  end
 
   defp put_reference(row, key, {:ok, id}), do: Map.put_new(row, key, id)
 
@@ -1636,12 +1702,12 @@ defmodule Hologram.Sync.Lens do
 
   defp holder_value?(_value), do: true
 
-  # A row in a {Type, ref} list reads the row holding the list as the row under the to-one, and its
-  # id as the to-one's reference.
-  defp list_implied(row, {_type, ref} = key) do
+  # A row in a {Type, ref} list reads the row holding the list as the row under the to-one, the
+  # list it's in with it, and its id as the to-one's reference.
+  defp list_implied(row, {_type, ref}) do
     row
     |> implied(:id, reference_key(ref))
-    |> Map.put(ref, Map.delete(row, key))
+    |> Map.put(ref, row)
   end
 
   # A to-one given both as its reference and as its row is nil in both or in neither.

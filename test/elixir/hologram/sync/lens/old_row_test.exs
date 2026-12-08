@@ -244,6 +244,42 @@ defmodule Hologram.Sync.Lens.OldRowTest do
     assert old_row([], @trip, %{title: "Paris", secret: "s"}) == {:ok, %{title: "Paris"}}
   end
 
+  # Each list's rows read the row holding it with the other lists, so going through every one of
+  # them from each would take a time growing with the factorial of their number.
+  @tag timeout: 5_000
+  test "a row of many {Type, ref} lists is read in time linear in them" do
+    types = [
+      MyApp.List1,
+      MyApp.List2,
+      MyApp.List3,
+      MyApp.List4,
+      MyApp.List5,
+      MyApp.List6,
+      MyApp.List7,
+      MyApp.List8,
+      MyApp.List9,
+      MyApp.List10
+    ]
+
+    created =
+      Enum.flat_map(types, fn type ->
+        [
+          %{op: :create_entity_type, entity_type: type},
+          %{op: :add_relationship, entity_type: type, name: :trip, type: @trip, opts: []}
+        ]
+      end)
+
+    model =
+      Model.empty()
+      |> Model.fold(@created)
+      |> Model.fold(created)
+
+    {:ok, lens} = Lens.build(model, [])
+    row = Map.new(types, &{{&1, :trip}, [%{id: "x"}]})
+
+    assert Lens.old_row(lens, @trip, row, model) == {:ok, row}
+  end
+
   test "a server-only enum's values keep no row from the tab" do
     tier = %{
       op: :add_attribute,
@@ -583,6 +619,46 @@ defmodule Hologram.Sync.Lens.OldRowTest do
       row = %{:id => "t1", {@stop, :trip} => [%{city: "Lyon"}, %{city: "Nice"}]}
 
       assert old_row(ops, @trip, row) == {:ok, Map.put(row, :rank, 2)}
+    end
+
+    test "a member of a {Type, ref} row reads back through the row holding it the list it's in" do
+      visits = %{
+        op: :add_attribute,
+        entity_type: @stop,
+        name: :visits,
+        type: :integer,
+        opts: [optional: true]
+      }
+
+      pre_model =
+        Model.empty()
+        |> Model.fold(@created)
+        |> Model.fold([visits])
+
+      ops = [
+        %{
+          op: :delete_attribute,
+          entity_type: @stop,
+          name: :visits,
+          line: 3,
+          opts: [old_clients_get: expression({:name, [:trip, :rank]})]
+        },
+        trip_op(:delete_attribute,
+          name: :rank,
+          opts: [old_clients_get: expression({:count, {:referencing, @stop, :trip}})]
+        )
+      ]
+
+      {:ok, lens} = Lens.build(pre_model, ops)
+      row = %{:id => "t1", {@stop, :trip} => [%{id: "s1"}, %{id: "s2"}]}
+
+      assert Lens.old_row(lens, @trip, row, Model.fold(pre_model, ops)) ==
+               {:ok,
+                Map.put(
+                  %{row | {@stop, :trip} => [%{id: "s1", visits: 2}, %{id: "s2", visits: 2}]},
+                  :rank,
+                  2
+                )}
     end
 
     test "a member of a nested to-one row reads its id from the reference beside it" do
