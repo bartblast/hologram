@@ -11165,6 +11165,25 @@ describe("Hologram", () => {
       ]);
     });
 
+    it("marks failed the document's own scripts that failed before it when a script whose src isn't a URL failed too", () => {
+      globalThis.Hologram._failedScripts = ["http://[", chunkUrl];
+
+      Hologram.trackInitialScripts();
+
+      errorListener()({
+        target: {
+          localName: "script",
+          namespaceURI: "http://www.w3.org/1999/xhtml",
+          src: "http://[",
+        },
+      });
+
+      assert.deepStrictEqual(statuses(), [
+        ["CCCCCCCC", "failed"],
+        ["my_page_digest", "requested"],
+      ]);
+    });
+
     it("marks failed the document's own scripts that fail after it", () => {
       Hologram.trackInitialScripts();
 

@@ -1344,11 +1344,17 @@ export default class Hologram {
   // fail. A script's error and load events don't bubble, so they are caught in the capture phase,
   // and a load event never reaches the window. A script is told by its path, which the URL's path
   // ends with, so that a script of another tool whose file name ends with the same digest isn't
-  // taken for it. By its end, since the app can be served under a path of its own.
+  // taken for it. By its end, since the app can be served under a path of its own. A script of
+  // another tool can have a src that isn't a URL, which the src property then gives as written, and
+  // which is none of the document's own.
   static trackInitialScripts() {
     const initialScripts = $.#initialScripts();
 
     const withInitialDigest = (src, callback) => {
+      if (!URL.canParse(src, document.baseURI)) {
+        return;
+      }
+
       const urlPath = new URL(src, document.baseURI).pathname;
 
       const script = initialScripts.find(({path}) => urlPath.endsWith(path));
