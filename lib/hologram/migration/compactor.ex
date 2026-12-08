@@ -1131,11 +1131,16 @@ defmodule Hologram.Migration.Compactor do
 
   # The later statement's options move up to the earlier one, past the statements between. None
   # moves past a statement making rows with create(...), which take the member's default and value
-  # as the statements above them leave them. A backfill that isn't a constant reads the rows, which
-  # those statements may change, so it moves past none. An option reading a module attribute moves
-  # past no other code, which could set the attribute.
+  # as the statements above them leave them. A backfill or old_clients_get that isn't a constant
+  # reads the rows, which those statements may change, as by adding a member it reads, so it moves
+  # past none. An option reading a module attribute moves past no other code, which could set the
+  # attribute.
   defp moves_clear?(update, between) do
-    backfill = option(update, :backfill)
+    reads_rows? =
+      Enum.any?([:backfill, :old_clients_get], fn key ->
+        value = option(update, key)
+        value != nil and not constant?(value)
+      end)
 
     reads_attribute? =
       Enum.any?(update.opts, fn {_key, {_key_ast, value}} ->
@@ -1145,8 +1150,8 @@ defmodule Hologram.Migration.Compactor do
     cond do
       reads_attribute? and Enum.any?(between, &(&1.class == :other)) -> false
       Enum.any?(between, &creates_rows?/1) -> false
-      backfill == nil or constant?(backfill) -> true
-      true -> between == []
+      reads_rows? -> between == []
+      true -> true
     end
   end
 

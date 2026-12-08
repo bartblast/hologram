@@ -831,6 +831,34 @@ defmodule Hologram.Migration.CompactorTest do
       """)
     end
 
+    test "stay when the second's old_clients_get reads a member added between them" do
+      refute_compacts("""
+      update_entity_type MyApp.Trip do
+        update_attribute :title, default: "untitled"
+        add_attribute :nickname, :string, optional: true
+        update_attribute :title, optional: true, old_clients_get: coalesce(nickname, "untitled")
+      end
+      """)
+    end
+
+    test "merge when the second's old_clients_get is a constant" do
+      assert_compacts(
+        """
+        update_entity_type MyApp.Trip do
+          update_attribute :title, default: "untitled"
+          add_attribute :nickname, :string, optional: true
+          update_attribute :title, optional: true, old_clients_get: "untitled"
+        end
+        """,
+        """
+        update_entity_type MyApp.Trip do
+          update_attribute :title, default: "untitled", optional: true, old_clients_get: "untitled"
+          add_attribute :nickname, :string, optional: true
+        end
+        """
+      )
+    end
+
     test "stay when both change the type" do
       refute_compacts("""
       update_entity_type MyApp.Trip do
