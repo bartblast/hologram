@@ -1813,6 +1813,25 @@ describe("Vdom", () => {
         );
       });
 
+      it("raises on a range that lost its end comment and has a layout element after it", () => {
+        // The render has the <div> before the range, so the <div> must not be claimed past the
+        // range's start comment, which would leave the range nothing to pair with.
+        const element = document.implementation.createHTMLDocument("").body;
+
+        element.innerHTML = "<!--hologram-html--><b>a</b><div></div>";
+
+        const rendered = vnode("body", {attrs: {}}, [
+          vnode("div", {attrs: {}, key: "k1"}, []),
+          Vdom.trustedHtmlVnode("<b>a</b>", null),
+        ]);
+
+        assert.throws(
+          () => Vdom.mirror(rendered, element),
+          HologramRuntimeError,
+          "trusted HTML was moved by the browser's HTML parser",
+        );
+      });
+
       it("pairs layout elements far from where the page has them", () => {
         const renderedChildren = Array.from({length: 25}, (_item, index) =>
           vnode("div", {attrs: {id: `a${index}`}, key: `k${index}`}, []),

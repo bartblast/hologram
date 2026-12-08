@@ -1592,7 +1592,8 @@ export default class Vdom {
 
   // The spans of the trusted HTML ranges among the given sibling nodes, each from its start
   // comment to its end comment. A start comment whose end comes only after the next range starts,
-  // or never, begins no span: mirroring raises on it when the render has a range there.
+  // or never, spans only itself: it still splits the page where the render has a range, so no
+  // element claims across it and mirroring reaches it and raises.
   static #trustedHtmlRangeSpans(domNodes) {
     const spans = [];
     let startIndex = null;
@@ -1605,11 +1606,19 @@ export default class Vdom {
       }
 
       if (node.data === TRUSTED_HTML_RANGE_START) {
+        if (startIndex !== null) {
+          spans.push({startIndex, endIndex: startIndex});
+        }
+
         startIndex = index;
       } else if (node.data === TRUSTED_HTML_RANGE_END && startIndex !== null) {
         spans.push({startIndex, endIndex: index});
         startIndex = null;
       }
+    }
+
+    if (startIndex !== null) {
+      spans.push({startIndex, endIndex: startIndex});
     }
 
     return spans;
