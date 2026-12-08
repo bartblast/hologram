@@ -575,6 +575,10 @@ defmodule Hologram.Sync.Lens.OldRowTest do
       assert_raise Hologram.MisuseError, message, fn ->
         old_row(ops, @trip, %{owner: [%{name: "Ann"}]})
       end
+
+      assert_raise Hologram.MisuseError, message, fn ->
+        old_row(ops, @trip, %{owner: [%{id: nil}]})
+      end
     end
 
     test "a member computed through a nested to-one row" do

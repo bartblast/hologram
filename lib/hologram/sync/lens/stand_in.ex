@@ -465,6 +465,7 @@ defmodule Hologram.Sync.Lens.StandIn do
   defp value({:one_link, {:related, link, _type, _reads}, several}, row, mode) do
     case {Map.fetch(row, row_key(link)), mode} do
       {{:ok, []}, _mode} -> {:ok, nil}
+      {{:ok, [%{id: nil}]}, :strict} -> refuse_no_id!(row_key(link))
       {{:ok, [%{id: id}]}, _mode} -> {:ok, id}
       {{:ok, [_row]}, :strict} -> refuse_no_id!(row_key(link))
       {{:ok, [_row | _others]}, _mode} -> value(several, row, mode)
