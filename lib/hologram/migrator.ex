@@ -127,8 +127,9 @@ defmodule Hologram.Migrator do
   `apply_pending/3`): in one transaction, rerun on a deadlock, index builds that can't run in one
   after it commits. In place of a migration row, the same transaction writes the draft row (see
   `draft_row/0`) with the draft's whole ops, its file's text and the digest of the model the ops
-  leave, replacing the row there was. So a failing op leaves the database and the row as they were.
-  The applied versions aren't read: a draft has none.
+  leave, replacing the row there was. So an op failing in the transaction leaves the database and
+  the row as they were, while an index build failing after the commit raises with the ops applied
+  and the row recorded. The applied versions aren't read: a draft has none.
 
   The rest of a draft is folded without the check of required members added without a value for
   their rows (see `Hologram.Entity.Model.fold/3`), since it can't tell an entity type the draft's
