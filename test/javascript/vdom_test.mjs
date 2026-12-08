@@ -1208,9 +1208,14 @@ describe("Vdom", () => {
 
         const divs = Array.from(element.children);
 
-        patched();
+        const booted = patched();
 
         assert.deepStrictEqual(Array.from(element.children), divs);
+
+        assert.deepStrictEqual(
+          booted.children.map((child) => child.elm),
+          [divs[0], divs[1]],
+        );
       });
 
       it("adopts a trusted HTML range with its content, and not that content for the element after the range", () => {
