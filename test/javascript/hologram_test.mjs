@@ -11261,6 +11261,25 @@ describe("Hologram", () => {
       ]);
     });
 
+    // Safari before version 17.
+    it("marks failed the document's own scripts that failed before it where the browser has no URL.canParse", () => {
+      const canParse = URL.canParse;
+      delete URL.canParse;
+
+      try {
+        globalThis.Hologram._failedScripts = [chunkUrl];
+
+        Hologram.trackInitialScripts();
+      } finally {
+        URL.canParse = canParse;
+      }
+
+      assert.deepStrictEqual(statuses(), [
+        ["CCCCCCCC", "failed"],
+        ["my_page_digest", "requested"],
+      ]);
+    });
+
     it("marks failed the document's own scripts that fail after it", () => {
       Hologram.trackInitialScripts();
 

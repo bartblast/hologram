@@ -1351,11 +1351,14 @@ export default class Hologram {
     const initialScripts = $.#initialScripts();
 
     const withInitialDigest = (src, callback) => {
-      if (!URL.canParse(src, document.baseURI)) {
+      let urlPath;
+
+      // URL.canParse would read better, but Safari has it only from version 17.
+      try {
+        urlPath = new URL(src, document.baseURI).pathname;
+      } catch {
         return;
       }
-
-      const urlPath = new URL(src, document.baseURI).pathname;
 
       const script = initialScripts.find(({path}) => urlPath.endsWith(path));
 
