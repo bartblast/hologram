@@ -816,6 +816,14 @@ defmodule Hologram.Migration.HistoryCheckTest do
       refute same_fn_code_of?(@fn_body, body)
     end
 
+    test "is false for an edited attribute a function the fn calls reads with parentheses" do
+      applied_body = edit(@fn_body, ", @separator)", ", @separator())")
+      body = edit(applied_body, "@separator \"-\"", "@separator \"+\"")
+
+      assert same_fn_code_of?(applied_body, applied_body)
+      refute same_fn_code_of?(applied_body, body)
+    end
+
     test "is true for an edited function no fn calls" do
       helper = "\ndefp other(title), do: String.upcase(title)\n"
 

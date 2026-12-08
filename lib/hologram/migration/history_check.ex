@@ -1041,12 +1041,17 @@ defmodule Hologram.Migration.HistoryCheck do
 
   defp outer_fns(_node), do: []
 
+  # A read is @name, or @name() with parentheses.
   defp read_attribute_names(code) do
     code
     |> Macro.prewalker()
     |> Enum.flat_map(fn
-      {:@, _meta, [{name, _name_meta, context}]} when is_atom(name) and is_atom(context) -> [name]
-      _node -> []
+      {:@, _meta, [{name, _name_meta, context}]}
+      when is_atom(name) and (is_atom(context) or context == []) ->
+        [name]
+
+      _node ->
+        []
     end)
   end
 
