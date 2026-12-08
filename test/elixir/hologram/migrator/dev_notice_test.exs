@@ -75,8 +75,9 @@ defmodule Hologram.Migrator.DevNoticeTest do
       assert document("token", "abc") =~ ~s(<script type="module" nonce="abc">)
     end
 
+    # The document's template has CRLF line breaks where the library is checked out with them.
     test "inlines the notice's module and mounts it with the slot's token" do
-      html = document("token", "abc")
+      html = normalize_newlines(document("token", "abc"))
 
       assert html =~ "export default class DatabaseNotice"
 

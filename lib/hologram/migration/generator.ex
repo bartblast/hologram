@@ -696,7 +696,14 @@ defmodule Hologram.Migration.Generator do
               "then run again"
     end
 
-    {above, below} = split_at_module_end(source, path, draft.module)
+    # The draft keeps its CRLF line breaks, which a Windows checkout can give it, for the sections
+    # written into it too.
+    line_break = if String.contains?(source, "\r\n"), do: "\r\n", else: "\n"
+
+    {above, below} =
+      source
+      |> String.replace("\r\n", "\n")
+      |> split_at_module_end(path, draft.module)
 
     sections =
       plan
@@ -705,7 +712,7 @@ defmodule Hologram.Migration.Generator do
 
     # The use line is always above, so an empty line sets the sections apart.
     kept_lines = gap_above(above)
-    text = Enum.join(kept_lines ++ sections ++ below, "\n")
+    text = Enum.join(kept_lines ++ sections ++ below, line_break)
 
     {path, text, length(kept_lines) + 1}
   end

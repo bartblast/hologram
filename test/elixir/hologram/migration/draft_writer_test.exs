@@ -191,14 +191,17 @@ defmodule Hologram.Migration.DraftWriterTest do
       opts = opts!("appends_end_on_statement_line")
       path = file_path(opts, "draft.ex")
 
-      File.write!(path, """
-      defmodule #{inspect(draft_module(opts))} do
-        use Hologram.Migration
+      File.write!(
+        path,
+        normalize_newlines("""
+        defmodule #{inspect(draft_module(opts))} do
+          use Hologram.Migration
 
-        update_entity_type MyApp.Task do
-          add_attribute :title, :string, optional: true
-        end end
-      """)
+          update_entity_type MyApp.Task do
+            add_attribute :title, :string, optional: true
+          end end
+        """)
+      )
 
       draft = compile_draft(path)
 
@@ -222,6 +225,52 @@ defmodule Hologram.Migration.DraftWriterTest do
       """
 
       assert File.read!(path) == draft_source(opts, expected)
+    end
+
+    test "keeps the CRLF line breaks of the draft, writing the changes with them too" do
+      opts = opts!("appends_crlf")
+      path = file_path(opts, "draft.ex")
+
+      body = """
+      update_entity_type MyApp.Task do
+        add_attribute :title, :string, optional: true
+      end
+      """
+
+      crlf_source =
+        opts
+        |> draft_source(body)
+        |> String.replace("\n", "\r\n")
+
+      File.write!(path, crlf_source)
+
+      draft = compile_draft(path)
+
+      current =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:note, :string, [optional: true]}, {:title, :string, [optional: true]}]
+          }
+        })
+
+      assert {:ok, ^path, []} = amend(tasks_history(), draft, current, opts)
+
+      expected = """
+      update_entity_type MyApp.Task do
+        add_attribute :title, :string, optional: true
+      end
+
+      update_entity_type MyApp.Task do
+        add_attribute :note, :string, optional: true
+      end
+      """
+
+      crlf_expected =
+        opts
+        |> draft_source(expected)
+        |> String.replace("\n", "\r\n")
+
+      assert File.read!(path) == crlf_expected
     end
 
     test "writes the changes below the draft when the formatter writes the use with parens" do

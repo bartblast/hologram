@@ -7,10 +7,12 @@ defmodule Hologram.Migration.CompactorTest do
 
   @formatter_opts [locals_without_parens: Migration.locals_without_parens()]
 
-  # The draft text holding the given body under its use line.
+  # The draft text holding the given body under its use line, with LF line breaks, which the
+  # formatter writes, also where the test file is checked out with CRLF ones.
   defp draft(body) do
     indented =
       body
+      |> normalize_newlines()
       |> String.trim_trailing()
       |> String.split("\n")
       |> Enum.map_join("\n", fn
@@ -18,13 +20,13 @@ defmodule Hologram.Migration.CompactorTest do
         line -> "  " <> line
       end)
 
-    """
+    normalize_newlines("""
     defmodule MyApp.Migrations.Draft do
       use Hologram.Migration
 
     #{indented}
     end
-    """
+    """)
   end
 
   defp assert_compacts(body, expected) do
@@ -1755,21 +1757,22 @@ defmodule Hologram.Migration.CompactorTest do
 
   describe "rename_module/3" do
     test "replaces the last segment of the migration module's name, keeping comments and code" do
-      source = """
-      # The draft.
-      defmodule MyApp.Migrations.Draft do
-        use Hologram.Migration
+      source =
+        normalize_newlines("""
+        # The draft.
+        defmodule MyApp.Migrations.Draft do
+          use Hologram.Migration
 
-        # Tasks get a title.
-        update_entity_type MyApp.Task do
-          add_attribute :title, :string, optional: true, backfill: &title/1
-          update_attribute :note, backfill: &MyApp.Migrations.Draft.title/1
-          update_attribute :summary, backfill: &MyApp.Migrations.Draft.Texts.summary/1
+          # Tasks get a title.
+          update_entity_type MyApp.Task do
+            add_attribute :title, :string, optional: true, backfill: &title/1
+            update_attribute :note, backfill: &MyApp.Migrations.Draft.title/1
+            update_attribute :summary, backfill: &MyApp.Migrations.Draft.Texts.summary/1
+          end
+
+          def title(_row), do: "untitled"
         end
-
-        def title(_row), do: "untitled"
-      end
-      """
+        """)
 
       expected = String.replace(source, ".Draft", ".V20260813091522123")
 
@@ -1778,15 +1781,16 @@ defmodule Hologram.Migration.CompactorTest do
     end
 
     test "renames a migration module that passes options to its use" do
-      source = """
-      defmodule MyApp.Migrations.Draft do
-        use Hologram.Migration, []
+      source =
+        normalize_newlines("""
+        defmodule MyApp.Migrations.Draft do
+          use Hologram.Migration, []
 
-        update_entity_type MyApp.Task do
-          add_attribute :title, :string, optional: true
+          update_entity_type MyApp.Task do
+            add_attribute :title, :string, optional: true
+          end
         end
-      end
-      """
+        """)
 
       expected = String.replace(source, ".Draft", ".V20260813091522123")
 
@@ -1795,18 +1799,19 @@ defmodule Hologram.Migration.CompactorTest do
     end
 
     test "renames references spelled with a leading Elixir, keeping it" do
-      source = """
-      defmodule MyApp.Migrations.Draft do
-        use Hologram.Migration
+      source =
+        normalize_newlines("""
+        defmodule MyApp.Migrations.Draft do
+          use Hologram.Migration
 
-        update_entity_type MyApp.Task do
-          update_attribute :note, backfill: &Elixir.MyApp.Migrations.Draft.title/1
-          update_attribute :body, backfill: &Elixir.Elixir.MyApp.Migrations.Draft.body/1
+          update_entity_type MyApp.Task do
+            update_attribute :note, backfill: &Elixir.MyApp.Migrations.Draft.title/1
+            update_attribute :body, backfill: &Elixir.Elixir.MyApp.Migrations.Draft.body/1
+          end
+
+          def title(_row), do: "untitled"
         end
-
-        def title(_row), do: "untitled"
-      end
-      """
+        """)
 
       expected =
         source
@@ -1821,24 +1826,25 @@ defmodule Hologram.Migration.CompactorTest do
     end
 
     test "renames remote calls, captures and delegations through an atom naming the module or a module nested in it, leaving other atoms" do
-      source = """
-      defmodule MyApp.Migrations.Draft do
-        use Hologram.Migration
+      source =
+        normalize_newlines("""
+        defmodule MyApp.Migrations.Draft do
+          use Hologram.Migration
 
-        update_entity_type MyApp.Task do
-          update_attribute :note, backfill: fn r -> :"Elixir.MyApp.Migrations.Draft".title(r) end
-          update_attribute :body, backfill: &:"Elixir.MyApp.Migrations.Draft".body/1
-          update_attribute :sum, backfill: &:"Elixir.MyApp.Migrations.Draft.Texts".sum/1
-          update_attribute :label, backfill: &:"Elixir.MyApp.Migrations.Drafts".label/1
-          update_attribute :kind, backfill: fn _row -> :"Elixir.MyApp.Migrations.Draft" end
+          update_entity_type MyApp.Task do
+            update_attribute :note, backfill: fn r -> :"Elixir.MyApp.Migrations.Draft".title(r) end
+            update_attribute :body, backfill: &:"Elixir.MyApp.Migrations.Draft".body/1
+            update_attribute :sum, backfill: &:"Elixir.MyApp.Migrations.Draft.Texts".sum/1
+            update_attribute :label, backfill: &:"Elixir.MyApp.Migrations.Drafts".label/1
+            update_attribute :kind, backfill: fn _row -> :"Elixir.MyApp.Migrations.Draft" end
+          end
+
+          def title(_row), do: "untitled"
+
+          defdelegate heading(row), to: :"Elixir.MyApp.Migrations.Draft", as: :title
+          defdelegate name(row), to: :"Elixir.MyApp.Migrations.Drafts", as: :title
         end
-
-        def title(_row), do: "untitled"
-
-        defdelegate heading(row), to: :"Elixir.MyApp.Migrations.Draft", as: :title
-        defdelegate name(row), to: :"Elixir.MyApp.Migrations.Drafts", as: :title
-      end
-      """
+        """)
 
       expected =
         source
@@ -1861,24 +1867,25 @@ defmodule Hologram.Migration.CompactorTest do
     end
 
     test "renames an alias, import or require of an atom naming the module, keeping the name it binds" do
-      source = """
-      alias :"Elixir.MyApp.Migrations.Draft", as: Self
+      source =
+        normalize_newlines("""
+        alias :"Elixir.MyApp.Migrations.Draft", as: Self
 
-      defmodule MyApp.Migrations.Draft do
-        use Hologram.Migration
+        defmodule MyApp.Migrations.Draft do
+          use Hologram.Migration
 
-        alias :"Elixir.MyApp.Migrations.Draft"
-        import :"Elixir.MyApp.Migrations.Draft.Texts"
-        require :"Elixir.MyApp.Migrations.Drafts"
+          alias :"Elixir.MyApp.Migrations.Draft"
+          import :"Elixir.MyApp.Migrations.Draft.Texts"
+          require :"Elixir.MyApp.Migrations.Drafts"
 
-        update_entity_type MyApp.Task do
-          update_attribute :note, backfill: fn r -> Self.title(r) end
-          update_attribute :body, backfill: fn r -> Draft.title(r) end
+          update_entity_type MyApp.Task do
+            update_attribute :note, backfill: fn r -> Self.title(r) end
+            update_attribute :body, backfill: fn r -> Draft.title(r) end
+          end
+
+          def title(_row), do: "untitled"
         end
-
-        def title(_row), do: "untitled"
-      end
-      """
+        """)
 
       expected =
         source
@@ -1901,15 +1908,16 @@ defmodule Hologram.Migration.CompactorTest do
     end
 
     test "renames a migration module whose use spells Hologram.Migration with a leading Elixir" do
-      source = """
-      defmodule MyApp.Migrations.Draft do
-        use Elixir.Hologram.Migration
+      source =
+        normalize_newlines("""
+        defmodule MyApp.Migrations.Draft do
+          use Elixir.Hologram.Migration
 
-        update_entity_type MyApp.Task do
-          add_attribute :title, :string, optional: true
+          update_entity_type MyApp.Task do
+            add_attribute :title, :string, optional: true
+          end
         end
-      end
-      """
+        """)
 
       expected = String.replace(source, ".Draft", ".V20260813091522123")
 
@@ -1918,17 +1926,18 @@ defmodule Hologram.Migration.CompactorTest do
     end
 
     test "renames plain references in a module spelled with a leading Elixir" do
-      source = """
-      defmodule Elixir.MyApp.Migrations.Draft do
-        use Hologram.Migration
+      source =
+        normalize_newlines("""
+        defmodule Elixir.MyApp.Migrations.Draft do
+          use Hologram.Migration
 
-        update_entity_type MyApp.Task do
-          update_attribute :note, backfill: &MyApp.Migrations.Draft.title/1
+          update_entity_type MyApp.Task do
+            update_attribute :note, backfill: &MyApp.Migrations.Draft.title/1
+          end
+
+          def title(_row), do: "untitled"
         end
-
-        def title(_row), do: "untitled"
-      end
-      """
+        """)
 
       expected = String.replace(source, ".Draft", ".V20260813091522123")
 
@@ -1937,24 +1946,25 @@ defmodule Hologram.Migration.CompactorTest do
     end
 
     test "keeps the short name an alias of the module binds" do
-      source = """
-      defmodule MyApp.Migrations.Draft do
-        use Hologram.Migration
+      source =
+        normalize_newlines("""
+        defmodule MyApp.Migrations.Draft do
+          use Hologram.Migration
 
-        alias MyApp.Migrations.Draft
-        alias MyApp.Migrations.Draft, warn: false
-        alias MyApp.Migrations.Draft, as: Self
-        alias MyApp.Migrations.Draft.Texts
+          alias MyApp.Migrations.Draft
+          alias MyApp.Migrations.Draft, warn: false
+          alias MyApp.Migrations.Draft, as: Self
+          alias MyApp.Migrations.Draft.Texts
 
-        update_entity_type MyApp.Task do
-          update_attribute :note, backfill: &Draft.title/1
-          update_attribute :body, backfill: &Self.title/1
-          update_attribute :summary, backfill: &Texts.summary/1
+          update_entity_type MyApp.Task do
+            update_attribute :note, backfill: &Draft.title/1
+            update_attribute :body, backfill: &Self.title/1
+            update_attribute :summary, backfill: &Texts.summary/1
+          end
+
+          def title(_row), do: "untitled"
         end
-
-        def title(_row), do: "untitled"
-      end
-      """
+        """)
 
       expected =
         source
@@ -1971,114 +1981,117 @@ defmodule Hologram.Migration.CompactorTest do
     end
 
     test "keeps the short names a grouped alias of the module or a module nested in it binds, and renames grouped imports and requires" do
-      source = """
-      defmodule MyApp.Migrations.Draft do
-        use Hologram.Migration
+      source =
+        normalize_newlines("""
+        defmodule MyApp.Migrations.Draft do
+          use Hologram.Migration
 
-        alias MyApp.Migrations.{Draft, Draft.Texts, Other}
-        alias MyApp.{Migrations.Draft}, warn: false
-        alias MyApp.Migrations.Draft.{Labels}
-        alias MyApp.Migrations.{Other.Draft, Draft}
+          alias MyApp.Migrations.{Draft, Draft.Texts, Other}
+          alias MyApp.{Migrations.Draft}, warn: false
+          alias MyApp.Migrations.Draft.{Labels}
+          alias MyApp.Migrations.{Other.Draft, Draft}
 
-        alias MyApp.Migrations.{
-          Draft,
-          Other
-          # The end of the group.
-        }
+          alias MyApp.Migrations.{
+            Draft,
+            Other
+            # The end of the group.
+          }
 
-        alias MyApp.Migrations.{
-          # The helpers.
-          Helpers,
+          alias MyApp.Migrations.{
+            # The helpers.
+            Helpers,
+            # The draft itself.
+            Draft
+          }
+
+          import MyApp.Migrations.{Draft.Formats, Other}
+          require MyApp.Migrations.{Draft.Checks}
+
+          update_entity_type MyApp.Task do
+            update_attribute :note, backfill: &Draft.title/1
+            update_attribute :summary, backfill: &Texts.summary/1
+            update_attribute :body, backfill: &Other.body/1
+            update_attribute :label, backfill: &Labels.label/1
+          end
+
+          def title(_row), do: "untitled"
+        end
+        """)
+
+      expected =
+        normalize_newlines("""
+        defmodule MyApp.Migrations.V20260813091522123 do
+          use Hologram.Migration
+
+          alias MyApp.Migrations.V20260813091522123, as: Draft
+          alias MyApp.Migrations.V20260813091522123.Texts
+          alias MyApp.Migrations.{Other}
+          alias MyApp.Migrations.V20260813091522123, as: Draft, warn: false
+          alias MyApp.Migrations.V20260813091522123.{Labels}
+          alias MyApp.Migrations.{Other.Draft}
+          alias MyApp.Migrations.V20260813091522123, as: Draft
+
+          alias MyApp.Migrations.V20260813091522123, as: Draft
+
+          alias MyApp.Migrations.{
+            Other
+            # The end of the group.
+          }
+
+          alias MyApp.Migrations.{
+            # The helpers.
+            Helpers
+          }
+
           # The draft itself.
-          Draft
-        }
+          alias MyApp.Migrations.V20260813091522123, as: Draft
 
-        import MyApp.Migrations.{Draft.Formats, Other}
-        require MyApp.Migrations.{Draft.Checks}
+          import MyApp.Migrations.V20260813091522123.Formats
+          import MyApp.Migrations.{Other}
+          require MyApp.Migrations.V20260813091522123.Checks
 
-        update_entity_type MyApp.Task do
-          update_attribute :note, backfill: &Draft.title/1
-          update_attribute :summary, backfill: &Texts.summary/1
-          update_attribute :body, backfill: &Other.body/1
-          update_attribute :label, backfill: &Labels.label/1
+          update_entity_type MyApp.Task do
+            update_attribute :note, backfill: &Draft.title/1
+            update_attribute :summary, backfill: &Texts.summary/1
+            update_attribute :body, backfill: &Other.body/1
+            update_attribute :label, backfill: &Labels.label/1
+          end
+
+          def title(_row), do: "untitled"
         end
-
-        def title(_row), do: "untitled"
-      end
-      """
-
-      expected = """
-      defmodule MyApp.Migrations.V20260813091522123 do
-        use Hologram.Migration
-
-        alias MyApp.Migrations.V20260813091522123, as: Draft
-        alias MyApp.Migrations.V20260813091522123.Texts
-        alias MyApp.Migrations.{Other}
-        alias MyApp.Migrations.V20260813091522123, as: Draft, warn: false
-        alias MyApp.Migrations.V20260813091522123.{Labels}
-        alias MyApp.Migrations.{Other.Draft}
-        alias MyApp.Migrations.V20260813091522123, as: Draft
-
-        alias MyApp.Migrations.V20260813091522123, as: Draft
-
-        alias MyApp.Migrations.{
-          Other
-          # The end of the group.
-        }
-
-        alias MyApp.Migrations.{
-          # The helpers.
-          Helpers
-        }
-
-        # The draft itself.
-        alias MyApp.Migrations.V20260813091522123, as: Draft
-
-        import MyApp.Migrations.V20260813091522123.Formats
-        import MyApp.Migrations.{Other}
-        require MyApp.Migrations.V20260813091522123.Checks
-
-        update_entity_type MyApp.Task do
-          update_attribute :note, backfill: &Draft.title/1
-          update_attribute :summary, backfill: &Texts.summary/1
-          update_attribute :body, backfill: &Other.body/1
-          update_attribute :label, backfill: &Labels.label/1
-        end
-
-        def title(_row), do: "untitled"
-      end
-      """
+        """)
 
       assert rename_module(source, "V20260813091522123", @formatter_opts) ==
                {:ok, expected, MyApp.Migrations.V20260813091522123}
     end
 
     test "keeps the short name an alias of __MODULE__ binds" do
-      source = """
-      defmodule MyApp.Migrations.Draft do
-        use Hologram.Migration
+      source =
+        normalize_newlines("""
+        defmodule MyApp.Migrations.Draft do
+          use Hologram.Migration
 
-        alias __MODULE__
-        alias __MODULE__, as: Self
-
-        update_entity_type MyApp.Task do
-          update_attribute :note, backfill: &Draft.title/1
-          update_attribute :body, backfill: &Self.title/1
-        end
-
-        def title(_row), do: "untitled"
-
-        def body(row) do
           alias __MODULE__
-          Draft.title(row)
-        end
+          alias __MODULE__, as: Self
 
-        # Where __MODULE__ names the nested module.
-        defmodule Texts do
-          alias __MODULE__
+          update_entity_type MyApp.Task do
+            update_attribute :note, backfill: &Draft.title/1
+            update_attribute :body, backfill: &Self.title/1
+          end
+
+          def title(_row), do: "untitled"
+
+          def body(row) do
+            alias __MODULE__
+            Draft.title(row)
+          end
+
+          # Where __MODULE__ names the nested module.
+          defmodule Texts do
+            alias __MODULE__
+          end
         end
-      end
-      """
+        """)
 
       expected =
         source
@@ -2096,21 +2109,22 @@ defmodule Hologram.Migration.CompactorTest do
     # The draft module is gone once the draft is finalized, so an alias left naming it would leave
     # the backfill calling a module that no longer exists.
     test "renames an alias of the module above it, keeping the short name it binds" do
-      source = """
-      alias MyApp.Migrations.Draft, as: Self
-      alias MyApp.Migrations.Draft
+      source =
+        normalize_newlines("""
+        alias MyApp.Migrations.Draft, as: Self
+        alias MyApp.Migrations.Draft
 
-      defmodule MyApp.Migrations.Draft do
-        use Hologram.Migration
+        defmodule MyApp.Migrations.Draft do
+          use Hologram.Migration
 
-        update_entity_type MyApp.Task do
-          update_attribute :note, backfill: &Self.title/1
-          update_attribute :body, backfill: &Draft.title/1
+          update_entity_type MyApp.Task do
+            update_attribute :note, backfill: &Self.title/1
+            update_attribute :body, backfill: &Draft.title/1
+          end
+
+          def title(_row), do: "untitled"
         end
-
-        def title(_row), do: "untitled"
-      end
-      """
+        """)
 
       expected =
         source

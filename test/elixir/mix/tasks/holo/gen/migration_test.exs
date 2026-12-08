@@ -126,12 +126,13 @@ defmodule Mix.Tasks.Holo.Gen.MigrationTest do
 
       shown_path = Path.relative_to_cwd(draft_path)
 
-      assert output == """
-             The migration draft has questions to answer:
-               #{shown_path}:5 - :fill
-               #{shown_path}:6 - :delete
-             Write the ops that express what happened, delete the resolve! lines, then run this task again.
-             """
+      assert output ==
+               normalize_newlines("""
+               The migration draft has questions to answer:
+                 #{shown_path}:5 - :fill
+                 #{shown_path}:6 - :delete
+               Write the ops that express what happened, delete the resolve! lines, then run this task again.
+               """)
     end
 
     test "a question in a draft that can't be read lists the line the run gave", %{

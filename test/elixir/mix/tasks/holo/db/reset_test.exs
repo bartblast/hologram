@@ -95,20 +95,22 @@ defmodule Mix.Tasks.Holo.Db.ResetTest do
           assert Task.report_dev_build({:question, path, 7}, :mismatch, "my_app_dev") == :ok
         end)
 
-      assert output == """
-             Built the Hologram schema of database "my_app_dev" from the migrations
-             The draft has a question at app/migrations/draft.ex:7, so it didn't apply
-             """
+      assert output ==
+               normalize_newlines("""
+               Built the Hologram schema of database "my_app_dev" from the migrations
+               The draft has a question at app/migrations/draft.ex:7, so it didn't apply
+               """)
     end
 
     test "says to run mix holo.gen.migration when the data model is ahead of what applied" do
       output =
         capture_io(fn -> assert Task.report_dev_build(:done, :mismatch, "my_app_dev") == :ok end)
 
-      assert output == """
-             Built the Hologram schema of database "my_app_dev" from the migrations and the draft
-             The data model has changes the migrations and the draft don't cover - run mix holo.gen.migration
-             """
+      assert output ==
+               normalize_newlines("""
+               Built the Hologram schema of database "my_app_dev" from the migrations and the draft
+               The data model has changes the migrations and the draft don't cover - run mix holo.gen.migration
+               """)
     end
 
     test "says to run mix holo.gen.migration when the data model is ahead of the migrations" do
@@ -117,10 +119,11 @@ defmodule Mix.Tasks.Holo.Db.ResetTest do
           assert Task.report_dev_build(:nothing_to_do, :mismatch, "my_app_dev") == :ok
         end)
 
-      assert output == """
-             Built the Hologram schema of database "my_app_dev" from the migrations
-             The data model has changes the migrations and the draft don't cover - run mix holo.gen.migration
-             """
+      assert output ==
+               normalize_newlines("""
+               Built the Hologram schema of database "my_app_dev" from the migrations
+               The data model has changes the migrations and the draft don't cover - run mix holo.gen.migration
+               """)
     end
 
     test "raises a task error when the build failed" do
