@@ -1509,6 +1509,28 @@ defmodule Hologram.Migration.RowsTest do
       assert migrate(body, MyApp.Trip, %{note: "Louvre"}) == %{note: "Louvre"}
     end
 
+    test "fills a nil from the enum default the chunk leaves when ops on the way retype it twice and back" do
+      body = """
+      update_entity_type MyApp.Trip do
+        update_attribute :status, type: :string
+        update_attribute :status, type: :integer, optional: false, default: 7
+        update_attribute :status, type: :enum, values: [:draft, :live], default: :draft
+      end
+      """
+
+      base_extra = """
+
+      update_entity_type MyApp.Trip do
+        add_attribute :status, :enum, values: [:draft, :live], optional: true
+      end
+      """
+
+      context = context(body, base_extra)
+
+      assert Rows.migrate(context, MyApp.Trip, %{status: nil}) == %{status: :draft}
+      assert Rows.migrate(context, MyApp.Trip, %{status: :live}) == %{status: :live}
+    end
+
     test "fills a nil from the default the chunk leaves when a later op of it changes a uuid to an id" do
       body = """
       update_entity_type MyApp.Probe do

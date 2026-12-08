@@ -687,7 +687,7 @@ defmodule Hologram.Mutation.Translation.Fill do
   defp chunk_declared(nil, declared, _types), do: {declared, false}
 
   defp stated_in_type?({_name, type, opts}) do
-    opts[:optional] != true and Validator.attribute_value_valid?(opts[:default], type)
+    opts[:optional] != true and Validator.attribute_value_valid?(opts[:default], type, opts)
   end
 
   # An id and a uuid share their column's type, so the migrator fills a tightening between them with
