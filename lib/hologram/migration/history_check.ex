@@ -5,6 +5,7 @@ defmodule Hologram.Migration.HistoryCheck do
   # never runs again, so an edit to its file changes what a replay of the history gives and nothing
   # of the database that already ran it.
 
+  alias Hologram.Migration.Compactor
   alias Hologram.Migration.Value
   alias Hologram.Runtime.Deserializer
   alias Hologram.Runtime.Serializer
@@ -16,6 +17,11 @@ defmodule Hologram.Migration.HistoryCheck do
 
   # The nodes of a call's shape that are syntax, not calls.
   @not_calls [:->, :<-, :|, :\\, :when]
+
+  @directives [:alias, :import, :require]
+
+  # The last segment the whole-source comparison renames the migration module to, on both sides.
+  @compared_module_segment "HologramComparedMigration"
 
   @doc """
   Returns the recorded migrations (see `Hologram.DB.ModelHistory.fetch_migrations/0`) that the given
@@ -87,7 +93,11 @@ defmodule Hologram.Migration.HistoryCheck do
   and struct definitions above them that they use. They're compared as code, the way `changed/3`
   compares sources: the name of the module they're in, its uses, the layout and the order of the
   functions aside. When an op's fn isn't found, or the module defines functions or sets attributes
-  in ways that can't be read, the whole sources are compared. When either source is nil, as a
+  in ways that can't be read, the whole sources are compared, and so they are when what a name in
+  the code stands for can be bound where it isn't read: by an alias, import or require in the
+  statement holding the op, as an alias inside an if around it, or in the fns and the functions they
+  call, or by code in the file outside the module, as an alias above it. The whole sources are compared with the migration module renamed
+  on both sides the way finalizing renames it, so a finalized draft still equals the draft. When either source is nil, as a
   compile of code that is in no file gives, or a file that can't be stored as text, nothing proves
   the fns unchanged, so it's false when the ops hold an Elixir fn.
   """
@@ -164,14 +174,31 @@ defmodule Hologram.Migration.HistoryCheck do
   defp comparable_source(text) do
     lf_text = String.replace(text, "\r\n", "\n")
 
-    case Code.string_to_quoted(lf_text, emit_warnings: false) do
+    parsed =
+      lf_text
+      |> renamed_module()
+      |> Code.string_to_quoted(emit_warnings: false)
+
+    case parsed do
       {:ok, ast} ->
         ast
         |> unname_modules()
+        |> unname_file_scope(migration_module(ast))
         |> Macro.postwalk(&comparable_node/1)
 
       {:error, _reason} ->
         lf_text
+    end
+  end
+
+  # Finalizing renames the draft module the way Hologram.Migration.Compactor.rename_module/3 does,
+  # rewriting the code that names it, as an alias above the module, an alias of a module nested in
+  # it, or one of it with no as:, which gets as: with the draft's last segment. Both sides renamed
+  # alike are equal across that rewrite.
+  defp renamed_module(text) do
+    case Compactor.rename_module(text, @compared_module_segment, []) do
+      {:ok, renamed, _module} -> renamed
+      :error -> text
     end
   end
 
@@ -307,20 +334,38 @@ defmodule Hologram.Migration.HistoryCheck do
       ]
     end
 
+    called = if fns != [], do: called_definitions(fns, indexed_statements, own_names), else: []
+
+    scoped =
+      Enum.map(op_statements, fn {statement, _index} -> statement end) ++
+        Enum.map(called, fn {definition, _index} -> definition end)
+
     case op_statements do
       [{_statement, index} | _rest] when fns != [] ->
-        definitions =
-          fns
-          |> called_definitions(indexed_statements, own_names)
-          |> Enum.map(fn {definition, definition_index} ->
-            with_context.(definition, definition_index)
-          end)
-
-        Macro.postwalk([with_context.(fns, index), definitions], &comparable_fn_node(&1, name))
+        if Enum.any?(scoped, &scoped_directive?/1),
+          do: :not_found,
+          else: comparable_fn_code(fns, index, called, with_context, name)
 
       _no_fns ->
         :not_found
     end
+  end
+
+  defp comparable_fn_code(fns, index, called, with_context, name) do
+    definitions =
+      Enum.map(called, fn {definition, definition_index} ->
+        with_context.(definition, definition_index)
+      end)
+
+    Macro.postwalk([with_context.(fns, index), definitions], &comparable_fn_node(&1, name))
+  end
+
+  # Whether the code holds an alias, import or require, which binds names only the top-level ones
+  # above an op are read for, as one inside an if around the op, or inside a function the fn calls.
+  defp scoped_directive?(code) do
+    code
+    |> Macro.prewalker()
+    |> Enum.any?(&match?({kind, _meta, args} when kind in @directives and is_list(args), &1))
   end
 
   # The code with the values every assignment of the module attributes it reads gives them, and
@@ -838,11 +883,13 @@ defmodule Hologram.Migration.HistoryCheck do
   end
 
   # The name and the body statements of the source's migration module, the one that uses
-  # Hologram.Migration, as the file can hold other modules too.
+  # Hologram.Migration, as the file can hold other modules too. Code outside the modules, as an
+  # alias above them, can bind names the module's code uses, so the file is read as text then.
   defp read_module(text) do
     lf_text = String.replace(text, "\r\n", "\n")
 
     with {:ok, ast} <- Code.string_to_quoted(lf_text, emit_warnings: false),
+         false <- file_scope_code?(ast),
          {:defmodule, _meta, [name_ast, [do: body]]} <- migration_module(ast) do
       name =
         case name_ast do
@@ -858,6 +905,12 @@ defmodule Hologram.Migration.HistoryCheck do
     else
       _unreadable -> {:text, lf_text}
     end
+  end
+
+  defp file_scope_code?(ast) do
+    ast
+    |> block_statements()
+    |> Enum.any?(&(not match?({:defmodule, _meta, _args}, &1)))
   end
 
   # Statements that define functions or set attributes in ways the functions and attribute values
@@ -1032,4 +1085,24 @@ defmodule Hologram.Migration.HistoryCheck do
   end
 
   defp unname_modules(node), do: node
+
+  # Code outside the modules can name the migration module too, as an alias above it does.
+  defp unname_file_scope(
+         {:__block__, meta, statements},
+         {:defmodule, _meta, [{:__aliases__, _alias_meta, name} | _body]}
+       ) do
+    {:__block__, meta,
+     Enum.map(statements, fn
+       {:defmodule, _meta, _args} = statement ->
+         statement
+
+       statement ->
+         Macro.prewalk(statement, fn
+           {:__aliases__, _alias_meta, ^name} -> {:__aliases__, [], []}
+           node -> node
+         end)
+     end)}
+  end
+
+  defp unname_file_scope(ast, _migration_module), do: ast
 end

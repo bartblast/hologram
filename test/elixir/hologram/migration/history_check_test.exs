@@ -3,6 +3,7 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
   import Hologram.Migration.HistoryCheck
 
+  alias Hologram.Migration.Compactor
   alias Hologram.Runtime.Deserializer
   alias Hologram.Runtime.Serializer
 
@@ -91,6 +92,50 @@ defmodule Hologram.Migration.HistoryCheckTest do
   defp reverse_map_entries(list) when is_list(list), do: Enum.map(list, &reverse_map_entries/1)
 
   defp reverse_map_entries(data), do: data
+
+  # The draft compiled from the given body, whose first line is an alias, with its source holding
+  # that line above the module instead, on the lines its ops are on - or, given another line, that
+  # line above the module and the body compiled whole.
+  # The migration with the given line above its module, the line's __MODULE__ naming the module.
+  defp named_self_alias_migration(alias_line \\ "alias __MODULE__, as: Self") do
+    migration = file_scope_alias_migration(@fn_body, alias_line)
+    named = edit(migration.source_code, "alias __MODULE__", "alias #{module_name(migration)}")
+
+    %{migration | source_code: named}
+  end
+
+  # The draft migration finalized: its module renamed to a versioned one, as finalizing renames it.
+  defp finalized(migration) do
+    {:ok, source_code, _module} =
+      Compactor.rename_module(migration.source_code, "V#{@version}", [])
+
+    %{migration | source_code: source_code}
+  end
+
+  defp file_scope_alias_migration(body, alias_line \\ nil) do
+    {alias_line, compiled_body} =
+      if alias_line do
+        {alias_line, "# " <> alias_line <> "\n" <> body}
+      else
+        [first_line, rest] = String.split(body, "\n", parts: 2)
+        {first_line, first_line <> "\n" <> rest}
+      end
+
+    migration = migration(compiled_body, "draft")
+    module = module_name(migration)
+    [_first_line, rest] = String.split(compiled_body, "\n", parts: 2)
+
+    source_code = """
+    #{alias_line}
+    defmodule #{module} do
+      use Hologram.Migration
+
+    #{rest}
+    end
+    """
+
+    %{migration | source_code: source_code}
+  end
 
   defp source(module, body) do
     """
@@ -1129,6 +1174,94 @@ defmodule Hologram.Migration.HistoryCheckTest do
       body = edit(applied_body, "String.replace(", "String.replace_leading(")
 
       refute same_fn_code_of?(applied_body, body)
+    end
+
+    test "is false for an edited alias inside an if around the op" do
+      applied_body = """
+      if true do
+        alias String.Chars, as: Text
+
+        update_entity_type MyApp.Task do
+          add_attribute :rank_text, :string, backfill: fn rank -> Text.to_string(rank) end
+        end
+      end
+      """
+
+      body = edit(applied_body, "alias String.Chars,", "alias Macro,")
+
+      assert same_fn_code_of?(applied_body, applied_body)
+      refute same_fn_code_of?(applied_body, body)
+    end
+
+    test "is false for an edited function the fn calls through an alias of the module inside a function it calls" do
+      applied_body = """
+      update_entity_type MyApp.Task do
+        add_attribute :slug, :string, backfill: fn title -> decorate(title) end
+      end
+
+      defp decorate(title) do
+        alias __MODULE__, as: Self
+        Self.label(title)
+      end
+
+      def label(title), do: title <> "!"
+      """
+
+      body = edit(applied_body, ~s(title <> "!"), ~s(title <> "?"))
+
+      assert same_fn_code_of?(applied_body, applied_body)
+      refute same_fn_code_of?(applied_body, body)
+    end
+
+    test "is false for an edited alias above the module" do
+      applied_body = """
+      alias String.Chars, as: Text
+
+      update_entity_type MyApp.Task do
+        add_attribute :rank_text, :string, backfill: fn rank -> Text.to_string(rank) end
+      end
+      """
+
+      applied = file_scope_alias_migration(applied_body)
+
+      draft =
+        file_scope_alias_migration(edit(applied_body, "alias String.Chars,", "alias Macro,"))
+
+      assert same_fn_code?(applied.ops, applied.source_code, applied.ops, applied.source_code)
+      refute same_fn_code?(applied.ops, applied.source_code, draft.ops, draft.source_code)
+    end
+
+    # As finalizing the draft leaves an alias of it above the module: naming the versioned module.
+    test "is true for an alias above the module naming the module itself, in another module" do
+      applied = named_self_alias_migration()
+      draft = named_self_alias_migration()
+
+      assert same_fn_code?(applied.ops, applied.source_code, draft.ops, draft.source_code)
+    end
+
+    test "is true for the draft finalized, with an alias of it above the module" do
+      draft = named_self_alias_migration("alias __MODULE__")
+
+      assert same_fn_code?(draft.ops, draft.source_code, draft.ops, finalized(draft).source_code)
+    end
+
+    test "is true for the draft finalized, with an alias of it and a function the fn calls holding an alias" do
+      body = """
+      alias __MODULE__
+
+      update_entity_type MyApp.Task do
+        add_attribute :slug, :string, backfill: fn title -> decorate(title) end
+      end
+
+      defp decorate(title) do
+        alias String.Chars, as: Text
+        Text.to_string(title)
+      end
+      """
+
+      draft = migration(body, "draft")
+
+      assert same_fn_code?(draft.ops, draft.source_code, draft.ops, finalized(draft).source_code)
     end
 
     test "is true for functions the fn calls moved around each other" do
