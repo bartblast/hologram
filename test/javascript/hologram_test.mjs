@@ -6017,17 +6017,53 @@ describe("Hologram", () => {
         replaceLocationStub.restore();
         reloadStub.restore();
         consoleErrorStub.restore();
+        sessionStorage.removeItem("hologram_reload_note");
         Hologram.domEpoch = 0;
         Hologram.registryEpoch = 0;
       });
 
-      // A reload would be checked again, and a script's push taken for a press would load the page
-      // over and over.
-      it("loads an entry with nothing saved through a replace", async () => {
+      // Without the note the reload would be checked again, and a script's push taken for a press
+      // would load the page over and over. A replace isn't checked, but doesn't load an entry whose
+      // URL has a fragment.
+      it("reloads an entry with nothing saved, with a note that the reload is no move", async () => {
         await Hologram.handlePopstateEvent({
           isFoundByAddress: true,
           state: "history-found-by-address",
         });
+
+        sinon.assert.calledOnce(reloadStub);
+        sinon.assert.notCalled(replaceLocationStub);
+
+        assert.equal(
+          sessionStorage.getItem("hologram_reload_note"),
+          window.location.href,
+        );
+      });
+
+      it("reloads an entry with nothing saved with no note when the press wasn't found by address", async () => {
+        await Hologram.handlePopstateEvent({
+          isFoundByAddress: false,
+          state: "history-found-by-key",
+        });
+
+        sinon.assert.calledOnce(reloadStub);
+        sinon.assert.notCalled(replaceLocationStub);
+        assert.isNull(sessionStorage.getItem("hologram_reload_note"));
+      });
+
+      it("loads an entry with nothing saved through a replace when the note can't be stored", async () => {
+        const setItemStub = sinon
+          .stub(Object.getPrototypeOf(sessionStorage), "setItem")
+          .throws(new DOMException("Access denied", "SecurityError"));
+
+        try {
+          await Hologram.handlePopstateEvent({
+            isFoundByAddress: true,
+            state: "history-found-by-address",
+          });
+        } finally {
+          setItemStub.restore();
+        }
 
         sinon.assert.calledOnceWithExactly(
           replaceLocationStub,
@@ -6418,9 +6454,9 @@ describe("Hologram", () => {
         assert.equal(Hologram.navigationCount, navigationCount);
       });
 
-      // A reload would be checked again, and a script's push taken for a press would load the page
-      // over and over.
-      it("loads the entry through a replace when the start failed and the press was found by address", async () => {
+      // Without the note the reload would be checked again, and a script's push taken for a press
+      // would load the page over and over.
+      it("reloads the entry with a note that the reload is no move when the start failed and the press was found by address", async () => {
         Hologram.bootState = "failed";
 
         const replaceLocationStub = sinon.stub(
@@ -6434,14 +6470,16 @@ describe("Hologram", () => {
             state: "history-before-first-render-3",
           });
 
-          sinon.assert.calledOnceWithExactly(
-            replaceLocationStub,
+          sinon.assert.calledOnce(reloadStub);
+          sinon.assert.notCalled(replaceLocationStub);
+
+          assert.equal(
+            sessionStorage.getItem("hologram_reload_note"),
             window.location.href,
           );
-
-          sinon.assert.notCalled(reloadStub);
         } finally {
           replaceLocationStub.restore();
+          sessionStorage.removeItem("hologram_reload_note");
         }
       });
 
@@ -10299,6 +10337,7 @@ describe("Hologram", () => {
       Hologram.bootState = "pending";
       Hologram.bootStateWaiters = [];
       history.replaceState(null, null);
+      sessionStorage.removeItem("hologram_reload_note");
     });
 
     const documentUrl = () =>
@@ -10799,6 +10838,81 @@ describe("Hologram", () => {
         });
 
         sinon.assert.notCalled(handlePopstateEventStub);
+      });
+
+      // The reload a document made for a press found by address comes with the entries the press
+      // left, and a change of address since is one a script made.
+      it("takes the shell's record in the reload a note was left for, and removes the note", () => {
+        sessionStorage.setItem("hologram_reload_note", documentUrl());
+        recordShell(null);
+        stubLoad("reload");
+
+        assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+          hasLeftEntry: false,
+          isMoveHandled: false,
+          key: null,
+          pathname: "/my-document-path",
+          state: "history-document-entry",
+        });
+
+        sinon.assert.notCalled(handlePopstateEventStub);
+        assert.isNull(sessionStorage.getItem("hologram_reload_note"));
+      });
+
+      // A redirect can load the reload from another address than the one it was made for.
+      it("takes the shell's record in a reload from another address than its note's", () => {
+        sessionStorage.setItem(
+          "hologram_reload_note",
+          new URL("/my-other-path?a=1#my-fragment", window.location.href).href,
+        );
+
+        recordShell(null);
+        stubLoad("reload");
+
+        assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+          hasLeftEntry: false,
+          isMoveHandled: false,
+          key: null,
+          pathname: "/my-document-path",
+          state: "history-document-entry",
+        });
+
+        sinon.assert.notCalled(handlePopstateEventStub);
+      });
+
+      it("checks a reload whose note can't be read", () => {
+        const getItemStub = sinon
+          .stub(Object.getPrototypeOf(sessionStorage), "getItem")
+          .throws(new DOMException("Access denied", "SecurityError"));
+
+        recordShell(null);
+        stubLoad("reload");
+
+        try {
+          Hologram.takeOverPopstates();
+        } finally {
+          getItemStub.restore();
+        }
+
+        sinon.assert.calledOnceWithExactly(handlePopstateEventStub, {
+          isFoundByAddress: true,
+          state: "history-current-entry",
+        });
+      });
+
+      it("checks a load by Back or Forward with a note, and removes the note", () => {
+        sessionStorage.setItem("hologram_reload_note", documentUrl());
+        recordShell(null);
+        stubLoad("back_forward");
+
+        Hologram.takeOverPopstates();
+
+        sinon.assert.calledOnceWithExactly(handlePopstateEventStub, {
+          isFoundByAddress: true,
+          state: "history-current-entry",
+        });
+
+        assert.isNull(sessionStorage.getItem("hologram_reload_note"));
       });
     });
   });

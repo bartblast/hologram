@@ -82,6 +82,10 @@ export default class Hologram {
   // Starts every history entry id Hologram makes (see #newHistoryId).
   static #HISTORY_ID_PREFIX = "hologram-";
 
+  // The session storage key of the note a document leaves when it reloads for a press found by
+  // address (see #reloadEntry).
+  static #RELOAD_NOTE_KEY = "hologram_reload_note";
+
   // The session storage key of the entries this tab left untagged (see untaggedEntries).
   static #UNTAGGED_ENTRIES_KEY = "hologram_untagged_entries";
 
@@ -234,6 +238,10 @@ export default class Hologram {
   static #documentSnapshot = null;
 
   static #isInitiated = false;
+
+  // Whether the document's load is the reload an earlier document made for a press found by
+  // address, which is no move of its own (see #takeReloadNote).
+  static #isNotedReload = false;
 
   // True while #runActions walks the queue. A running action can enqueue another one synchronously
   // (an event its own code fires on the DOM, a debounce flush), and that one is picked up by the
@@ -1419,6 +1427,8 @@ export default class Hologram {
   static takeOverPopstates() {
     window.removeEventListener("popstate", globalThis.Hologram._recordPopstate);
 
+    $.#isNotedReload = $.#takeReloadNote();
+
     const recordedPopstate = globalThis.Hologram._pendingPopstate ?? null;
     const shellEntry = globalThis.Hologram._documentEntry ?? null;
 
@@ -1443,9 +1453,9 @@ export default class Hologram {
       Hologram.handlePopstateEvent(recordedPopstate);
     } else if ($.#isMissedPress()) {
       // Without the Navigation API the press was found by address, and a page loaded for it with
-      // nothing saved goes through a replace, which is a new load the check skips (see
-      // #findDocumentEntry). A reload would be checked again, and a script's push taken for a press
-      // would then load the page over and over.
+      // nothing saved is reloaded with a note the next document skips the check for (see
+      // #reloadEntry). Checked again, a script's push taken for a press would load the page over
+      // and over.
       Hologram.handlePopstateEvent({
         isFoundByAddress: documentEntry.key === null,
         state: history.state,
@@ -2180,20 +2190,14 @@ export default class Hologram {
     // own render against the page the server sent, and a page mounted before it would be matched
     // instead. The popstate then carries on as one on a running page. When the start failed the
     // page may never render, so the browser loads the entry it is on afresh, which is a normal
-    // load and can't come back here. A Back or Forward found by address before the runtime started
-    // (see takeOverPopstates) loads it through a replace, as below, since a reload would be checked
-    // again.
+    // load and can't come back here (see #reloadEntry).
     const bootState =
       $.bootState === "pending"
         ? await new Promise((resolve) => $.bootStateWaiters.push(resolve))
         : $.bootState;
 
     if (bootState === "failed") {
-      if (event.isFoundByAddress) {
-        Hologram.replaceBrowserLocation(window.location.href);
-      } else {
-        Hologram.reloadBrowserLocation();
-      }
+      $.#reloadEntry(event.isFoundByAddress);
 
       return;
     }
@@ -2344,15 +2348,9 @@ export default class Hologram {
     // or, for an entry a document before a reload left, in storage. So one with none is an entry
     // whose snapshot could not be read back, or that was left with no id known. Nothing else
     // describes its page, and the state the document was loaded with belongs to whichever page and
-    // user the tab started out with, so the browser loads the entry afresh. A Back or Forward found
-    // by address before the runtime started (see takeOverPopstates) loads it through a replace,
-    // which the next document doesn't take for one.
+    // user the tab started out with, so the browser loads the entry afresh (see #reloadEntry).
     if (pageSnapshot === null) {
-      if (event.isFoundByAddress) {
-        Hologram.replaceBrowserLocation(window.location.href);
-      } else {
-        Hologram.reloadBrowserLocation();
-      }
+      $.#reloadEntry(event.isFoundByAddress);
 
       return;
     }
@@ -2715,8 +2713,14 @@ export default class Hologram {
   }
 
   // Whether the document was reloaded or loaded by Back or Forward, the loads that come with
-  // entries the earlier page pushed. A browser that keeps no record of it answers no.
+  // entries the earlier page pushed. A browser that keeps no record of it answers no, and so does
+  // the reload an earlier document made for a press found by address (see #reloadEntry): the press
+  // was handled, and a change of address since is one a script made.
   static #isLoadFromHistory() {
+    if ($.#isNotedReload) {
+      return false;
+    }
+
     const type = $.#navigationTiming()?.type;
 
     return type === "reload" || type === "back_forward";
@@ -3494,6 +3498,27 @@ export default class Hologram {
     $.#registeredPageModules.add(pageModule.value);
   }
 
+  // Loads the document afresh in the history entry the tab is on, for a popstate the runtime
+  // can't carry out. The next document checks a reload for a move no popstate was recorded for
+  // (see takeOverPopstates). After a press found by address before the runtime started, a script's
+  // push would then be taken for another press and load the page over and over, so that reload
+  // leaves a note that the next document's load is no move of its own (see #takeReloadNote). Where
+  // the note can't be stored, the entry is loaded through a replace, which is a new load and isn't
+  // checked, but which is a jump within the document when the entry's URL has a fragment.
+  static #reloadEntry(isFoundByAddress) {
+    if (isFoundByAddress) {
+      try {
+        sessionStorage.setItem($.#RELOAD_NOTE_KEY, window.location.href);
+      } catch {
+        Hologram.replaceBrowserLocation(window.location.href);
+
+        return;
+      }
+    }
+
+    Hologram.reloadBrowserLocation();
+  }
+
   // Takes out of the page the nodes Hologram.UI.Runtime renders for the first load only, which the
   // client render leaves out: the boot data block the boot data was read from, and the scripts
   // that loaded the runtime bundle, the document's chunks and its page bundle. Its inline script
@@ -3844,6 +3869,28 @@ export default class Hologram {
         );
       }
     }
+  }
+
+  // Takes the note an earlier document left when it reloaded for a press found by address (see
+  // #reloadEntry): whether this document's load is that reload. The note counts for the next
+  // document that starts in the tab, and only when that document was reloaded. Its address isn't
+  // checked, since a redirect can load the reload from another one. A note left by a reload that
+  // never loaded, as when the visitor stopped it, counts for the next reload, which then isn't
+  // checked for a press made before the shell ran.
+  static #takeReloadNote() {
+    let note;
+
+    try {
+      note = sessionStorage.getItem($.#RELOAD_NOTE_KEY);
+
+      if (note !== null) {
+        sessionStorage.removeItem($.#RELOAD_NOTE_KEY);
+      }
+    } catch {
+      return false;
+    }
+
+    return note !== null && $.#navigationTiming()?.type === "reload";
   }
 
   // Writes the list of entries the tab left untagged through to session storage (see
