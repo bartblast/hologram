@@ -1596,6 +1596,36 @@ defmodule Hologram.LiveReloadTest do
       refute_received :database_mismatch
     end
 
+    # The pass the save's debounce holds back reports on the database it reloads.
+    test "a pass that crashes after storing a mismatch while a save's debounce runs broadcasts nothing",
+         %{pid: pid} do
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+
+      test_pid = self()
+
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts ->
+        :persistent_term.put({Dev, :status}, :mismatch)
+        send(test_pid, {:started, self()})
+
+        receive do
+          :continue -> raise "boom"
+        end
+      end)
+
+      capture_log(fn ->
+        send(pid, {:debounced_reload, @file_path})
+        assert_receive {:started, task_pid}
+
+        # As a save during the pass leaves it: a debounce timer running, no pass superseding yet.
+        :sys.replace_state(pid, &%{&1 | timer_ref: make_ref()})
+        send(task_pid, :continue)
+
+        wait_until(fn -> :sys.get_state(pid).pass == nil end)
+      end)
+
+      refute_received :database_mismatch
+    end
+
     # A crashed pass forgot the outcome before it.
     test "a stream attaching after a pass crashed is sent the mismatch", %{pid: pid} do
       on_exit(fn -> :persistent_term.erase({Dev, :status}) end)

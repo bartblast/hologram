@@ -427,12 +427,13 @@ defmodule Hologram.LiveReload do
   # code. A compile refusing the code is not a crash (see reload/3). But its database reload can have
   # stored a status that isn't in step before the crash, which pauses the tabs' batched requests (see
   # Hologram.Migrator.DevNotice), so the tabs are told then, for the notice that explains the pause -
-  # unless a pass follows, which reports on the database it reloads.
+  # unless a pass follows, which reports on the database it reloads: one a save during the pass
+  # started, or one a save's debounce still holds back.
   @impl GenServer
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{pass: %{ref: ref}} = state) do
     Logger.error("Hologram: live reload pass failed: " <> Exception.format_exit(reason))
 
-    if state.superseded_by == nil and Dev.stored_status() != :in_step do
+    if state.superseded_by == nil and state.timer_ref == nil and Dev.stored_status() != :in_step do
       Phoenix.PubSub.broadcast(Hologram.PubSub, "hologram_live_reload", :database_mismatch)
     end
 
