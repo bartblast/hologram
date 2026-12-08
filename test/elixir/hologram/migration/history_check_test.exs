@@ -112,6 +112,39 @@ defmodule Hologram.Migration.HistoryCheckTest do
     %{migration | source_code: source_code}
   end
 
+  # The migration with its module named MyApp.Migrations.Draft and its calls on __MODULE__ made
+  # through the atom naming that module.
+  defp called_through_atom(migration) do
+    source_code =
+      migration.source_code
+      |> edit(module_name(migration), "MyApp.Migrations.Draft")
+      |> edit("__MODULE__.", ~s(:"Elixir.MyApp.Migrations.Draft".))
+
+    %{migration | source_code: source_code}
+  end
+
+  # The migration with its module named MyApp.Migrations.Draft and its delegations to __MODULE__
+  # made to the atom naming that module.
+  defp delegated_to_atom(migration) do
+    source_code =
+      migration.source_code
+      |> edit(module_name(migration), "MyApp.Migrations.Draft")
+      |> edit("to: __MODULE__", ~s(to: :"Elixir.MyApp.Migrations.Draft"))
+
+    %{migration | source_code: source_code}
+  end
+
+  # The migration with its module named MyApp.Migrations.Draft and its aliases of __MODULE__ made
+  # aliases of the atom naming that module.
+  defp aliased_atom(migration) do
+    source_code =
+      migration.source_code
+      |> edit(module_name(migration), "MyApp.Migrations.Draft")
+      |> edit("alias __MODULE__", ~s(alias :"Elixir.MyApp.Migrations.Draft"))
+
+    %{migration | source_code: source_code}
+  end
+
   defp file_scope_alias_migration(body, alias_line \\ nil) do
     {alias_line, compiled_body} =
       if alias_line do
@@ -805,6 +838,84 @@ defmodule Hologram.Migration.HistoryCheckTest do
       body = edit(applied_body, "String.replace(", "String.replace_leading(")
 
       refute same_fn_code_of?(applied_body, body)
+    end
+
+    test "is false for an edited function the fn calls through an atom naming the module" do
+      applied_body =
+        @fn_body
+        |> edit("-> slug(title)", "-> __MODULE__.slug(title)")
+        |> edit("defp slug", "def slug")
+
+      body = edit(applied_body, "String.replace(", "String.replace_leading(")
+
+      row =
+        applied_body
+        |> migration("draft")
+        |> called_through_atom()
+        |> record()
+
+      draft =
+        body
+        |> migration("draft")
+        |> called_through_atom()
+
+      refute same_fn_code?(row.ops, row.source_code, draft.ops, draft.source_code)
+    end
+
+    test "is true for the draft finalized, with a function the fn calls through an atom naming the module" do
+      draft =
+        @fn_body
+        |> edit("-> slug(title)", "-> __MODULE__.slug(title)")
+        |> edit("defp slug", "def slug")
+        |> migration("draft")
+        |> called_through_atom()
+
+      assert same_fn_code?(draft.ops, draft.source_code, draft.ops, finalized(draft).source_code)
+    end
+
+    test "is false for an edited function the fn calls through a delegation to an atom naming the module" do
+      applied_body =
+        @fn_body
+        |> edit("-> slug(title)", "-> dashed(title)")
+        |> edit("defp slug", "defdelegate dashed(title), to: __MODULE__, as: :slug\n\ndef slug")
+
+      body = edit(applied_body, "String.replace(", "String.replace_leading(")
+
+      row =
+        applied_body
+        |> migration("draft")
+        |> delegated_to_atom()
+        |> record()
+
+      draft =
+        body
+        |> migration("draft")
+        |> delegated_to_atom()
+
+      refute same_fn_code?(row.ops, row.source_code, draft.ops, draft.source_code)
+    end
+
+    test "is true for the draft finalized, with a function the fn calls through a delegation to an atom naming the module" do
+      draft =
+        @fn_body
+        |> edit("-> slug(title)", "-> dashed(title)")
+        |> edit("defp slug", "defdelegate dashed(title), to: __MODULE__, as: :slug\n\ndef slug")
+        |> migration("draft")
+        |> delegated_to_atom()
+
+      assert same_fn_code?(draft.ops, draft.source_code, draft.ops, finalized(draft).source_code)
+    end
+
+    test "is true for the draft finalized, with a function the fn calls through an alias of an atom naming the module" do
+      draft =
+        ("alias __MODULE__, as: Self\n\n" <>
+           (@fn_body
+            |> edit("-> slug(title)", "-> Self.slug(title)")
+            |> edit("defp slug", "def slug")))
+        |> migration("draft")
+        |> aliased_atom()
+
+      assert same_fn_code?(draft.ops, draft.source_code, draft.ops, finalized(draft).source_code)
     end
 
     test "is false for an edited guard the fn calls" do

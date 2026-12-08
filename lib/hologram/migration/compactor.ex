@@ -609,25 +609,45 @@ defmodule Hologram.Migration.Compactor do
   end
 
   # A remote call or capture through an atom naming the module, or a module nested in it, as
-  # :"Elixir.MyApp.Migrations.Draft".label(x), names the new one. An atom anywhere else is data.
+  # :"Elixir.MyApp.Migrations.Draft".label(x), names the new one, and so does a delegation to such
+  # an atom. An atom anywhere else is data.
   defp rename_alias(
-         {:., dot_meta, [{:__block__, atom_meta, [module]}, function]} = node,
+         {:., dot_meta, [{:__block__, atom_meta, [module]}, function]},
          segments,
          new_segments
        )
        when is_atom(module) and is_atom(function) do
+    {:., dot_meta,
+     [{:__block__, atom_meta, [rename_atom(module, segments, new_segments)]}, function]}
+  end
+
+  defp rename_alias({:defdelegate, meta, [head, opts]}, segments, new_segments)
+       when is_list(opts) do
+    opts =
+      Enum.map(opts, fn
+        {{:__block__, _key_meta, [:to]} = key, {:__block__, atom_meta, [module]}}
+        when is_atom(module) ->
+          {key, {:__block__, atom_meta, [rename_atom(module, segments, new_segments)]}}
+
+        pair ->
+          pair
+      end)
+
+    {:defdelegate, meta, [head, opts]}
+  end
+
+  defp rename_alias(node, _segments, _new_segments), do: node
+
+  defp rename_atom(module, segments, new_segments) do
     names = module_names(module)
 
     if List.starts_with?(names, Enum.map(segments, &Atom.to_string/1)) do
       # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
-      new_module = Module.concat(new_segments ++ Enum.drop(names, length(segments)))
-      {:., dot_meta, [{:__block__, atom_meta, [new_module]}, function]}
+      Module.concat(new_segments ++ Enum.drop(names, length(segments)))
     else
-      node
+      module
     end
   end
-
-  defp rename_alias(node, _segments, _new_segments), do: node
 
   # The segments of an Elixir module atom's name, as ["MyApp", "Trip"] for MyApp.Trip, or none for
   # an atom that names no Elixir module, as :erlang.

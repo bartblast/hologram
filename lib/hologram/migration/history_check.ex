@@ -499,6 +499,24 @@ defmodule Hologram.Migration.HistoryCheck do
     end
   end
 
+  # A remote call through an atom naming the module, or a module nested in it, reads as one through
+  # the module's name, and so does a delegation to such an atom, so they're equal across finalizing,
+  # which renames both (see Hologram.Migration.Compactor.rename_module/3).
+  defp comparable_fn_node({:., _meta, [module, function]}, name)
+       when is_atom(module) and is_atom(function) do
+    {:., [], [comparable_module_atom(module, name), function]}
+  end
+
+  defp comparable_fn_node({:defdelegate, _meta, [head, opts]}, name) when is_list(opts) do
+    opts =
+      Enum.map(opts, fn
+        {:to, module} when is_atom(module) -> {:to, comparable_module_atom(module, name)}
+        pair -> pair
+      end)
+
+    {:defdelegate, [], [head, opts]}
+  end
+
   defp comparable_fn_node(node, _name), do: comparable_node(node)
 
   # The name, the arity and the number of arguments without a default of the function the
@@ -587,6 +605,12 @@ defmodule Hologram.Migration.HistoryCheck do
     unrooted(segments) in own_names
   end
 
+  # An atom naming the module, as :"Elixir.MyApp.Migrations.Draft", is the module itself, but not one
+  # equal to the short name an alias of it gives, which spells another module.
+  defp own_module?(module, [name | _aliased_names]) when is_atom(module) do
+    module_name(module) == name
+  end
+
   defp own_module?(_module, _own_names), do: false
 
   # The names the module goes by in its code: its own, and the ones its top-level aliases of it give,
@@ -609,7 +633,12 @@ defmodule Hologram.Migration.HistoryCheck do
   defp own_alias_names({:alias, _meta, [_target | _opts]} = statement, name, names) do
     case alias_entries(statement, name) do
       {:ok, entries} ->
-        for {short_name, target} <- entries, own_module?(target, names), do: [short_name]
+        # An alias of an atom naming the module isn't one of its names: finalizing leaves the atom
+        # naming the draft (see Hologram.Migration.Compactor.rename_module/3).
+        for {short_name, target} <- entries,
+            not is_atom(target),
+            own_module?(target, names),
+            do: [short_name]
 
       :error ->
         []
@@ -1051,6 +1080,33 @@ defmodule Hologram.Migration.HistoryCheck do
   end
 
   defp statement_calls(_statements, _op), do: []
+
+  # An atom naming the module, or a module nested in it, read as comparable_fn_node/2 reads the
+  # module's name.
+  defp comparable_module_atom(module, name) do
+    segments = module_name(module)
+
+    if name != nil and segments != nil and List.starts_with?(segments, name) do
+      {:__aliases__, [], [nil | Enum.drop(segments, length(name))]}
+    else
+      module
+    end
+  end
+
+  # The segments of the Elixir module the atom names, as [:MyApp, :Trip] for MyApp.Trip, or nil for
+  # an atom that names no Elixir module, as :erlang.
+  defp module_name(module) do
+    names =
+      module
+      |> Atom.to_string()
+      |> String.split(".")
+
+    case names do
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      ["Elixir" | [_name | _names] = segments] -> Enum.map(segments, &String.to_atom/1)
+      _other -> nil
+    end
+  end
 
   # Elixir.MyApp.Trip is MyApp.Trip.
   defp unrooted([:"Elixir" | segments]), do: segments

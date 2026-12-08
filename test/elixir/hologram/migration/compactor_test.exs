@@ -1820,7 +1820,7 @@ defmodule Hologram.Migration.CompactorTest do
                {:ok, expected, MyApp.Migrations.V20260813091522123}
     end
 
-    test "renames remote calls and captures through an atom naming the module or a module nested in it, leaving other atoms" do
+    test "renames remote calls, captures and delegations through an atom naming the module or a module nested in it, leaving other atoms" do
       source = """
       defmodule MyApp.Migrations.Draft do
         use Hologram.Migration
@@ -1834,12 +1834,19 @@ defmodule Hologram.Migration.CompactorTest do
         end
 
         def title(_row), do: "untitled"
+
+        defdelegate heading(row), to: :"Elixir.MyApp.Migrations.Draft", as: :title
+        defdelegate name(row), to: :"Elixir.MyApp.Migrations.Drafts", as: :title
       end
       """
 
       expected =
         source
         |> String.replace("Draft do", "V1 do")
+        |> String.replace(
+          ~S(to: :"Elixir.MyApp.Migrations.Draft",),
+          ~S(to: :"Elixir.MyApp.Migrations.V1",)
+        )
         |> String.replace(
           ~S(:"Elixir.MyApp.Migrations.Draft".),
           ~S(:"Elixir.MyApp.Migrations.V1".)
