@@ -1,7 +1,7 @@
 "use strict";
 
 // The dev database notice: a full-screen screen saying the dev database doesn't match the data
-// model, with a button that runs mix holo.gen.migration on the dev server and one line telling
+// model, with a button that runs mix holo.db.migrate on the dev server and one line telling
 // how the run ended. It shows over an open page when a live reload finds the dev database behind
 // (see Sse), and is the whole page of the notice document the dev server answers page requests
 // with meanwhile (see Hologram.Migrator.DevNotice), which inlines this file.
@@ -19,7 +19,7 @@ const BUTTON_LABEL = "Run it here";
 
 const BUTTON_LABEL_AGAIN = "Run it again";
 
-const COMMAND = "mix holo.gen.migration";
+const COMMAND = "mix holo.db.migrate";
 
 const COLOR_ACCENT = "#a78bfa";
 

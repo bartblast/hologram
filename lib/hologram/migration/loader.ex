@@ -161,8 +161,7 @@ defmodule Hologram.Migration.Loader do
 
     if draft && env not in [:dev, :test] do
       raise Hologram.CompileError,
-        message:
-          "#{draft.path} is a migration draft - finalize it with mix holo.gen.migration --finalize"
+        message: "#{draft.path} is a migration draft - finalize it with mix holo.db.finalize"
     end
 
     :ok
@@ -230,7 +229,7 @@ defmodule Hologram.Migration.Loader do
           "the migrations have unanswered questions, and a #{env} build refuses them:\n" <>
             unresolved_lines(unresolved) <>
             "\nWrite the ops that express what happened, delete the resolve! lines, " <>
-            "then run mix holo.gen.migration."
+            "then run mix holo.db.migrate."
     end
 
     :ok

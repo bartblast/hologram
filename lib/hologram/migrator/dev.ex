@@ -29,7 +29,7 @@ defmodule Hologram.Migrator.Dev do
   alias Mix.Tasks.Format
 
   # Fixed application-defined key a generator run holds on a session of its own for as long as it
-  # runs, so two runs on one dev database - mix holo.gen.migration and the dev server's button, say,
+  # runs, so two runs on one dev database - mix holo.db.migrate and the dev server's button, say,
   # separate OS processes sharing only that database - never write and apply the draft at once.
   # Frozen forever for the reason Hologram.Migrator's keys are: runs of two Hologram versions must
   # exclude each other too. Provenance: first 8 bytes of md5("hologram_migrations_generator") as a
@@ -168,7 +168,7 @@ defmodule Hologram.Migrator.Dev do
   @doc """
   Claims the connected dev database and brings its system tables to the running layout, as
   `boot/4` does first, and returns :ok: what `run/5` needs before it runs on a database no boot
-  prepared, as mix holo.gen.migration's. Applies no migration and repairs no index. On a session
+  prepared, as mix holo.db.migrate's. Applies no migration and repairs no index. On a session
   of its own holding the boot key and the migration lock, so it waits for a booting server. Raises
   as `boot/4` raises about whose database it is, and leaves a database schema reconciliation
   manages as it is.
@@ -207,7 +207,7 @@ defmodule Hologram.Migrator.Dev do
   end
 
   @doc """
-  Turns the migration draft into a finalized migration - what mix holo.gen.migration --finalize
+  Turns the migration draft into a finalized migration - what mix holo.db.finalize
   does - and returns what happened. Takes what `run/5` takes, and runs it first, under the same
   generator key, so the draft holds everything the model changed and the dev database applied it.
 
@@ -265,7 +265,7 @@ defmodule Hologram.Migrator.Dev do
   A migration that fails to render or apply is logged as an error. A render failure applies none
   of them, and an apply failure keeps the ones before it applied (see
   `Hologram.Migrator.apply_pending/3`). The status then says `:mismatch`, and mix
-  holo.gen.migration reports the error.
+  holo.db.migrate reports the error.
   """
   @spec refresh!(list(%{atom => any}), %{atom => any}, %{atom => any}) :: :ok
   def refresh!(migrations, model, context) do
@@ -389,7 +389,7 @@ defmodule Hologram.Migrator.Dev do
 
   @doc """
   Brings the connected dev database, the migration draft and the given data model in step - the
-  generator run mix holo.gen.migration and the dev server's button make - and returns what
+  generator run mix holo.db.migrate and the dev server's button make - and returns what
   happened. The given finalized migrations, ordered by version, and the given draft (see
   `Hologram.Migration.Loader.draft/0`), or nil for none, are the code's. The model is read once
   by the caller, before the run: the run's own writes to the draft put the model under a hold.
@@ -448,7 +448,7 @@ defmodule Hologram.Migrator.Dev do
     * `:namespace` and `:format` - as for `Hologram.Migration.Generator.amend/4`, `:format` also
       formatting the compacted draft
     * `:formatter_opts` - the formatter options the compacted draft is printed with, by default
-      the vocabulary's locals_without_parens alone; mix holo.gen.migration passes the project's
+      the vocabulary's locals_without_parens alone; mix holo.db.migrate passes the project's
     * `:plan` - a zero-arity function returning the index plan to converge once the run leaves
       the database in step (see `Hologram.DB.IndexPlan.plan/1`), none by default. It's called
       then, not as the run starts, so a newer plan a reload converged meanwhile isn't undone
@@ -481,7 +481,7 @@ defmodule Hologram.Migrator.Dev do
       teammate merged or another branch's. The one such migration holding the very ops of the
       applied draft, and its Elixir fns' code, and sorting after every migration it applied, is
       the draft finalized, which isn't out of step
-    * `:mismatch` - what `mix holo.gen.migration` brings in step: finalized migrations it hasn't
+    * `:mismatch` - what `mix holo.db.migrate` brings in step: finalized migrations it hasn't
       applied, the draft finalized, a draft with unanswered questions or with ops past the ones it
       applied, or a data model the finalized migrations and the draft don't produce, folding them
       raising included
@@ -960,7 +960,7 @@ defmodule Hologram.Migrator.Dev do
 
   defp not_recorded(path, reason) do
     "finalized the migration draft as #{Path.relative_to_cwd(path)}, but the dev database didn't " <>
-      "record it as applied - run mix holo.gen.migration to see what to do: #{reason}"
+      "record it as applied - run mix holo.db.migrate to see what to do: #{reason}"
   end
 
   # The draft finalized: the one migration the database hasn't applied holds the applied draft's
@@ -1003,7 +1003,7 @@ defmodule Hologram.Migrator.Dev do
     |> Format.formatter_for_file()
   end
 
-  # A raise's message, or an exit's reason, in full: mix holo.gen.migration prints all of it, and
+  # A raise's message, or an exit's reason, in full: mix holo.db.migrate prints all of it, and
   # the dev server's notice shows its first line. A statement the database refused raises as a
   # match on its {:error, exception}, whose own message says what went wrong.
   defp error_message(%MatchError{term: {:error, error}}) when is_exception(error) do
@@ -1123,7 +1123,7 @@ defmodule Hologram.Migrator.Dev do
 
   defp log_refresh_error({:error, what, error}) do
     Logger.error(
-      "Hologram: #{what} - run mix holo.gen.migration to see what to do: " <>
+      "Hologram: #{what} - run mix holo.db.migrate to see what to do: " <>
         Exception.message(error)
     )
   end
@@ -1322,7 +1322,7 @@ defmodule Hologram.Migrator.Dev do
     if take_generator_key?() do
       step.(migrations, draft, model, context, opts)
     else
-      {:failed, "mix holo.gen.migration is already running"}
+      {:failed, "another run is already working on the dev database"}
     end
   end
 

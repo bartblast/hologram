@@ -150,7 +150,7 @@ defmodule Hologram.Migration.LoaderTest do
     test "refuses the draft in a prod build", %{migrations: migrations} do
       expected_msg =
         "app/migrations/draft.ex is a migration draft - finalize it with " <>
-          "mix holo.gen.migration --finalize"
+          "mix holo.db.finalize"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         validate_no_draft!(migrations, :prod)
@@ -333,7 +333,7 @@ defmodule Hologram.Migration.LoaderTest do
         normalize_newlines("""
         the migrations have unanswered questions, and a prod build refuses them:
           app/migrations/20260813142237000.ex:4 - :entity_types
-        Write the ops that express what happened, delete the resolve! lines, then run mix holo.gen.migration.\
+        Write the ops that express what happened, delete the resolve! lines, then run mix holo.db.migrate.\
         """)
 
       assert_error Hologram.CompileError, expected_msg, fn ->

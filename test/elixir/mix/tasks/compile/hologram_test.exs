@@ -104,7 +104,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
   @num_pages Enum.count(Reflection.list_pages())
 
-  @uncovered_data_model_msg "warning: the data model has changes the migrations and the draft don't cover - run mix holo.gen.migration"
+  @uncovered_data_model_msg "warning: the data model has changes the migrations and the draft don't cover - run mix holo.db.migrate"
 
   @stale_data_model_msg "the code changed since the last compile that validated the data model - fix the compile error, if there is one, and save again"
 
@@ -3081,7 +3081,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       assert uncovered_data_model_warning([], draft, Model.empty()) ==
                "warning: the migration draft has questions at app/migrations/draft.ex:7 - " <>
-                 "answer them and run mix holo.gen.migration"
+                 "answer them and run mix holo.db.migrate"
     end
   end
 

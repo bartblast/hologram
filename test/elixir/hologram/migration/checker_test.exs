@@ -50,7 +50,7 @@ defmodule Hologram.Migration.CheckerTest do
 
       expected_msg =
         "app/migrations/draft.ex is a migration draft - finalize it with " <>
-          "mix holo.gen.migration --finalize before merging"
+          "mix holo.db.finalize before merging"
 
       assert_error RuntimeError, expected_msg, fn ->
         check!([], draft, current)
@@ -66,8 +66,8 @@ defmodule Hologram.Migration.CheckerTest do
 
       expected_msg =
         "#{Path.relative_to_cwd(path)} is a migration draft that defines " <>
-          "no draft module - restore its draft module and finalize it with mix holo.gen.migration " <>
-          "--finalize, or delete it, before merging"
+          "no draft module - restore its draft module and finalize it with mix holo.db.finalize, " <>
+          "or delete it, before merging"
 
       assert_error RuntimeError, expected_msg, fn ->
         check!([], nil, Model.empty(), dir: dir)
@@ -88,7 +88,7 @@ defmodule Hologram.Migration.CheckerTest do
         normalize_newlines("""
         the migrations have unanswered questions:
           app/migrations/20260813091522000.ex:5 - :attributes
-        Write the ops that express what happened, delete the resolve! lines, then run mix holo.gen.migration.\
+        Write the ops that express what happened, delete the resolve! lines, then run mix holo.db.migrate.\
         """)
 
       assert_error RuntimeError, expected_msg, fn -> check!(migrations, nil, current) end
@@ -106,7 +106,7 @@ defmodule Hologram.Migration.CheckerTest do
 
       expected_msg =
         "migration history does not produce this data model - " <>
-          "1 data model change has no migration (MyApp.Task) - run mix holo.gen.migration"
+          "1 data model change has no migration (MyApp.Task) - run mix holo.db.migrate"
 
       assert_error RuntimeError, expected_msg, fn -> check!(migrations, nil, current) end
     end
