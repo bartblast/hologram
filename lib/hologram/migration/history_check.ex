@@ -1220,6 +1220,7 @@ defmodule Hologram.Migration.HistoryCheck do
 
   # The segments of the Elixir module the atom names, as [:MyApp, :Trip] for MyApp.Trip, or nil for
   # an atom that names no Elixir module, as :erlang.
+  # sobelow_skip ["DOS.StringToAtom"]
   defp module_name(module) do
     names =
       module

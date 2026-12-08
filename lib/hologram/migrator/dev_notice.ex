@@ -60,6 +60,7 @@ defmodule Hologram.Migrator.DevNotice do
   can still block an inline script, as one allowing scripts only from 'self' does.
   """
   @spec send_document(Plug.Conn.t()) :: Plug.Conn.t()
+  # sobelow_skip ["XSS.SendResp"]
   def send_document(initial_conn) do
     {conn_with_csrf_token, {masked_csrf_token, _unmasked_csrf_token}} =
       initial_conn

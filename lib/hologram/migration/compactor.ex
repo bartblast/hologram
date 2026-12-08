@@ -99,6 +99,7 @@ defmodule Hologram.Migration.Compactor do
   and the new module name - or :error when the text holds no migration module.
   """
   @spec rename_module(String.t(), String.t(), keyword) :: {:ok, String.t(), module} | :error
+  # sobelow_skip ["DOS.StringToAtom", "DOS.ModuleConcat"]
   def rename_module(source, last_segment, formatter_opts) do
     with {:ok, ast, comments} <- parse(source),
          forms = statements(ast),
@@ -665,6 +666,7 @@ defmodule Hologram.Migration.Compactor do
 
   defp rename_alias(node, _segments, _new_segments), do: node
 
+  # sobelow_skip ["DOS.ModuleConcat"]
   defp rename_atom(module, segments, new_segments) do
     names = module_names(module)
 

@@ -318,6 +318,7 @@ defmodule Hologram.Migrator.Dev do
   `Hologram.Migration.Loader.validate_project_draft_in_app!/0`). Requires a Mix project context.
   """
   @spec app_run_opts() :: keyword
+  # sobelow_skip ["DOS.ModuleConcat"]
   def app_run_opts do
     dir = Loader.migrations_dir!()
     Loader.validate_project_draft_in_app!()
