@@ -62,6 +62,7 @@ defmodule Hologram.Template.RendererTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module144
   alias Hologram.Test.Fixtures.Template.Renderer.Module145
   alias Hologram.Test.Fixtures.Template.Renderer.Module146
+  alias Hologram.Test.Fixtures.Template.Renderer.Module147
   alias Hologram.Test.Fixtures.Template.Renderer.Module16
   alias Hologram.Test.Fixtures.Template.Renderer.Module17
   alias Hologram.Test.Fixtures.Template.Renderer.Module18
@@ -4867,6 +4868,17 @@ defmodule Hologram.Template.RendererTest do
       # <div><svg><slot /></svg></div>
       node =
         {:component, Module146, [], [{:element, "path", [{"viewbox", [text: "0 0 1 1"]}], []}]}
+
+      assert_error Hologram.MisuseError,
+                   "the viewbox attribute on the <path> rendered by a template has to be written viewBox in SVG",
+                   fn -> render_dom(node, @env, @server) end
+    end
+
+    test "attribute name that lost its case, in slot content passed on through a nested slot inside SVG" do
+      # <Module147><path viewbox="0 0 1 1" /></Module147>, where Module147 is
+      # <Module148><div><svg><slot /></svg></div></Module148> and Module148 is <slot />
+      node =
+        {:component, Module147, [], [{:element, "path", [{"viewbox", [text: "0 0 1 1"]}], []}]}
 
       assert_error Hologram.MisuseError,
                    "the viewbox attribute on the <path> rendered by a template has to be written viewBox in SVG",

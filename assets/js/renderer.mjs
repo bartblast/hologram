@@ -626,7 +626,8 @@ export default class Renderer {
         );
 
       // Slot content passed on through a nested slot renders as written by the template that
-      // supplied it.
+      // supplied it, whose names the build checked with no namespace known, like any other slot
+      // content.
       //
       // WARNING: must match render_tree/3's slot_content clause on the server.
       case "slot_content":
@@ -639,7 +640,7 @@ export default class Renderer {
           dom.data[1],
           slotsParentModule,
           keyScope,
-          ancestors,
+          $.#openSpelling(ancestors),
         );
 
       case "dynamic_tag":

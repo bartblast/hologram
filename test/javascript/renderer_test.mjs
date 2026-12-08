@@ -41,6 +41,8 @@ import {defineModule141Fixture} from "./support/fixtures/renderer/module_141.mjs
 import {defineModule144Fixture} from "./support/fixtures/renderer/module_144.mjs";
 import {defineModule145Fixture} from "./support/fixtures/renderer/module_145.mjs";
 import {defineModule146Fixture} from "./support/fixtures/renderer/module_146.mjs";
+import {defineModule147Fixture} from "./support/fixtures/renderer/module_147.mjs";
+import {defineModule148Fixture} from "./support/fixtures/renderer/module_148.mjs";
 import {defineModule14Fixture} from "./support/fixtures/renderer/module_14.mjs";
 import {defineModule15Fixture} from "./support/fixtures/renderer/module_15.mjs";
 import {defineModule16Fixture} from "./support/fixtures/renderer/module_16.mjs";
@@ -164,6 +166,8 @@ defineModule141Fixture();
 defineModule144Fixture();
 defineModule145Fixture();
 defineModule146Fixture();
+defineModule147Fixture();
+defineModule148Fixture();
 defineModule14Fixture();
 defineModule15Fixture();
 defineModule16Fixture();
@@ -15395,6 +15399,22 @@ describe("Renderer", () => {
 
       assertBoxedError(
         () => render(componentNode("Module146", [pathNode])),
+        "Hologram.MisuseError",
+        "the viewbox attribute on the <path> rendered by a template has to be written viewBox in SVG",
+      );
+    });
+
+    it("attribute name that lost its case, in slot content passed on through a nested slot inside SVG", () => {
+      // <Module147><path viewbox="0 0 1 1" /></Module147>, where Module147 is
+      // <Module148><div><svg><slot /></svg></div></Module148> and Module148 is <slot />
+      const pathNode = elementWith(
+        "path",
+        [textAttribute("viewbox", "0 0 1 1")],
+        [],
+      );
+
+      assertBoxedError(
+        () => render(componentNode("Module147", [pathNode])),
         "Hologram.MisuseError",
         "the viewbox attribute on the <path> rendered by a template has to be written viewBox in SVG",
       );

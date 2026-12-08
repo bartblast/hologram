@@ -729,11 +729,14 @@ defmodule Hologram.Template.Renderer do
     {{:public_comment, children}, component_registry, mutated_server_struct}
   end
 
-  # Slot content passed on through a nested slot renders as written by the template that supplied it.
+  # Slot content passed on through a nested slot renders as written by the template that supplied it,
+  # whose names the build checked with no namespace known, like any other slot content.
   #
   # WARNING: must match the client renderer's slot_content case (renderer.mjs).
   def render_tree({:slot_content, module, nodes}, %Env{} = env, server_struct) do
-    render_tree(nodes, %Env{env | parent_module: module}, server_struct)
+    slot_content_env = %Env{env | ancestors: open_spelling(env.ancestors), parent_module: module}
+
+    render_tree(nodes, slot_content_env, server_struct)
   end
 
   def render_tree({:text, text}, env, server_struct) do
