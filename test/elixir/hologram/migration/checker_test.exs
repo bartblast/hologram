@@ -57,6 +57,23 @@ defmodule Hologram.Migration.CheckerTest do
       end
     end
 
+    test "refuses a draft file in the migrations directory that defines no draft module" do
+      dir = Path.join(System.tmp_dir!(), "checker_test_#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      path = Path.join(dir, "draft.ex")
+      File.write!(path, "")
+      on_exit(fn -> File.rm_rf!(dir) end)
+
+      expected_msg =
+        "#{Path.relative_to_cwd(path)} is a migration draft that defines " <>
+          "no draft module - finalize it with mix holo.gen.migration --finalize, or delete it, " <>
+          "before merging"
+
+      assert_error RuntimeError, expected_msg, fn ->
+        check!([], nil, Model.empty(), dir: dir)
+      end
+    end
+
     test "refuses a migration still holding resolve! ops" do
       contents = """
       update_entity_type MyApp.Task do

@@ -13,7 +13,7 @@ defmodule Mix.Tasks.Holo.Check.Migrations do
 
   Four checks, and any failure exits non-zero: there's no migration draft,
   `app/migrations/draft.ex`, which is finalized with `mix holo.gen.migration --finalize`
-  before merging, no migration still holds resolve! ops, the history folds to the data
+  before merging, even one that defines no module, no migration still holds resolve! ops, the history folds to the data
   model, and the replayed history produces the data model's schema on a scratch database.
   """
 
@@ -31,11 +31,11 @@ defmodule Mix.Tasks.Holo.Check.Migrations do
   def run(_args) do
     model = Model.from_modules(Reflection.list_entities(), Reflection.list_roles())
 
-    # Only for its refusal when the project does not compile app/migrations/ - the
-    # migrations are read from the compiled modules.
-    Loader.migrations_dir!()
+    # The migrations are read from the compiled modules - the directory is for the refusal when the
+    # project does not compile app/migrations/, and for a draft.ex there that defines no module.
+    dir = Loader.migrations_dir!()
 
-    Checker.check!(Loader.list!(), Loader.draft(), model)
+    Checker.check!(Loader.list!(), Loader.draft(), model, dir: dir)
 
     print("migrations check passed")
   rescue
