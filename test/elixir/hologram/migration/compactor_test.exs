@@ -631,6 +631,52 @@ defmodule Hologram.Migration.CompactorTest do
       """)
     end
 
+    test "keeps an update making the member optional apart from an add making rows with create" do
+      refute_compacts("""
+      update_entity_type MyApp.Trip do
+        add_relationship :address, MyApp.Address, backfill: create(street: street)
+        update_relationship :address, optional: true
+      end
+      """)
+    end
+
+    test "keeps an update making the member required apart from an add making rows with create" do
+      refute_compacts("""
+      update_entity_type MyApp.Trip do
+        add_relationship :address, MyApp.Address, optional: true, backfill: create(street: street)
+        update_relationship :address, optional: false
+      end
+      """)
+    end
+
+    test "keeps an update whose optional: may change it apart from an add making rows with create" do
+      refute_compacts("""
+      update_entity_type MyApp.Trip do
+        add_relationship :address, MyApp.Address, backfill: create(street: street)
+        update_relationship :address, optional: Mix.env() == :dev
+      end
+      """)
+    end
+
+    test "merges an update leaving the optionality as it was into an add making rows with create" do
+      assert_compacts(
+        """
+        update_entity_type MyApp.Trip do
+          add_relationship :address, MyApp.Address, optional: true, backfill: create(street: street)
+        end
+
+        update_entity_type MyApp.Trip do
+          update_relationship :address, optional: true
+        end
+        """,
+        """
+        update_entity_type MyApp.Trip do
+          add_relationship :address, MyApp.Address, optional: true, backfill: create(street: street)
+        end
+        """
+      )
+    end
+
     test "keeps an option reading a module attribute from moving past other code" do
       refute_compacts("""
       update_entity_type MyApp.Trip do

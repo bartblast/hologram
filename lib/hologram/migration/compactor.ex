@@ -1005,6 +1005,9 @@ defmodule Hologram.Migration.Compactor do
   #     required add refuses what its backfill leaves nil, as a default never fills it
   #   * an update turning the member optional leaves no rows unfilled that the add filled with its
   #     default
+  #   * an update changing optional: makes or skips no rows the add's create(...) skipped or made:
+  #     the add makes no rows with create(...), which skips a source row whose given values are all
+  #     nil only when the member is optional
   #   * the update's backfill doesn't read the member, as fn trip -> trip.city end does: the merged
   #     add's backfill runs before the member is there
   #   * no comment stands inside the update, see commented?/2
@@ -1030,7 +1033,25 @@ defmodule Hologram.Migration.Compactor do
   defp defaults_merge?(add, update) do
     (not has?(update, :default) or has?(add, :backfill) or merged_optional?(add, update)) and
       not (fills_with_default?(add) and may_turn_optional?(update)) and
-      not (has?(add, :backfill) and leaves_nil_to_default?(add, update))
+      not (has?(add, :backfill) and leaves_nil_to_default?(add, update)) and
+      not (creates_rows?(add) and changes_optional?(add, update))
+  end
+
+  # Whether the update may change the member's optional:, which an add making rows with create(...)
+  # reads: optional, it makes no row for a source row whose given values are all nil.
+  defp changes_optional?(add, update) do
+    has?(update, :optional) and
+      (optional_literal(update) == :unknown or optional_literal(update) != optional_literal(add))
+  end
+
+  defp optional_literal(entry) do
+    value = option(entry, :optional)
+
+    cond do
+      value == nil or literal?(value, false) -> false
+      literal?(value, true) -> true
+      true -> :unknown
+    end
   end
 
   # Whether the add's backfill may leave nils, as an optional add's can, that the update turning
