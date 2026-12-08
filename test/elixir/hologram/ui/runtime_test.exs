@@ -111,17 +111,20 @@ defmodule Hologram.UI.RuntimeTest do
                  globalThis.Hologram._failedScripts = [];
                  globalThis.Hologram._loadedScripts = [];
 
-                 window.addEventListener("error", function(event) {
+                 globalThis.Hologram._recordFailedScript = function(event) {
                    if (event.target instanceof HTMLScriptElement) {
                      globalThis.Hologram._failedScripts.push(event.target.src);
                    }
-                 }, true);
+                 };
 
-                 document.addEventListener("load", function(event) {
+                 globalThis.Hologram._recordLoadedScript = function(event) {
                    if (event.target instanceof HTMLScriptElement) {
                      globalThis.Hologram._loadedScripts.push(event.target.src);
                    }
-                 }, true);
+                 };
+
+                 window.addEventListener("error", globalThis.Hologram._recordFailedScript, true);
+                 document.addEventListener("load", globalThis.Hologram._recordLoadedScript, true);
 
                  globalThis.Hologram._documentEntry = {
                    href: window.location.href,
@@ -167,17 +170,20 @@ defmodule Hologram.UI.RuntimeTest do
                  globalThis.Hologram._failedScripts = [];
                  globalThis.Hologram._loadedScripts = [];
 
-                 window.addEventListener("error", function(event) {
+                 globalThis.Hologram._recordFailedScript = function(event) {
                    if (event.target instanceof HTMLScriptElement) {
                      globalThis.Hologram._failedScripts.push(event.target.src);
                    }
-                 }, true);
+                 };
 
-                 document.addEventListener("load", function(event) {
+                 globalThis.Hologram._recordLoadedScript = function(event) {
                    if (event.target instanceof HTMLScriptElement) {
                      globalThis.Hologram._loadedScripts.push(event.target.src);
                    }
-                 }, true);
+                 };
+
+                 window.addEventListener("error", globalThis.Hologram._recordFailedScript, true);
+                 document.addEventListener("load", globalThis.Hologram._recordLoadedScript, true);
 
                  globalThis.Hologram._documentEntry = {
                    href: window.location.href,

@@ -1371,10 +1371,29 @@ export default class Hologram {
       true,
     );
 
+    // The shell's listeners give way to these, which see every event from here on, and what they
+    // recorded is replayed once. Nothing is recorded twice or kept after.
+    window.removeEventListener(
+      "error",
+      globalThis.Hologram._recordFailedScript,
+      true,
+    );
+
+    document.removeEventListener(
+      "load",
+      globalThis.Hologram._recordLoadedScript,
+      true,
+    );
+
     (globalThis.Hologram._failedScripts ?? []).forEach(markFailed);
     (globalThis.Hologram._loadedScripts ?? []).forEach(
       markFailedUnlessAnnounced,
     );
+
+    delete globalThis.Hologram._failedScripts;
+    delete globalThis.Hologram._loadedScripts;
+    delete globalThis.Hologram._recordFailedScript;
+    delete globalThis.Hologram._recordLoadedScript;
   }
 
   // Takes over the popstates from the shell (see Hologram.UI.Runtime), once the runtime listens for

@@ -10774,6 +10774,57 @@ describe("Hologram", () => {
 
     const pageEpoch = () => Math.max(Hologram.domEpoch, Hologram.registryEpoch);
 
+    // Left in place, the shell's listeners would record every script loaded later, for good.
+    it("removes the shell's listeners and what they recorded once it has replayed it", () => {
+      const documentRemoveEventListenerStub = sinon.stub(
+        document,
+        "removeEventListener",
+      );
+
+      const windowRemoveEventListenerStub = sinon.stub(
+        window,
+        "removeEventListener",
+      );
+
+      const recordFailedScript = () => {};
+      const recordLoadedScript = () => {};
+
+      requireInitialScripts();
+
+      globalThis.Hologram._failedScripts = [];
+      globalThis.Hologram._loadedScripts = [];
+      globalThis.Hologram._recordFailedScript = recordFailedScript;
+      globalThis.Hologram._recordLoadedScript = recordLoadedScript;
+
+      try {
+        Hologram.trackInitialScripts();
+
+        sinon.assert.calledOnceWithExactly(
+          windowRemoveEventListenerStub,
+          "error",
+          recordFailedScript,
+          true,
+        );
+
+        sinon.assert.calledOnceWithExactly(
+          documentRemoveEventListenerStub,
+          "load",
+          recordLoadedScript,
+          true,
+        );
+
+        assert.notProperty(globalThis.Hologram, "_failedScripts");
+        assert.notProperty(globalThis.Hologram, "_loadedScripts");
+        assert.notProperty(globalThis.Hologram, "_recordFailedScript");
+        assert.notProperty(globalThis.Hologram, "_recordLoadedScript");
+      } finally {
+        documentRemoveEventListenerStub.restore();
+        windowRemoveEventListenerStub.restore();
+        delete globalThis.Hologram._recordFailedScript;
+        delete globalThis.Hologram._recordLoadedScript;
+      }
+    });
+
     // An empty or cut-off file, for one, which would otherwise leave a dead page and a clean
     // console.
     it("reports the document's own scripts that failed before it, records the page's epoch dead and tracks the rest", () => {
