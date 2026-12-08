@@ -1080,7 +1080,7 @@ defmodule Hologram.DB.ResetTest do
       assert post_rows(scratch_opts) == [[7]]
     end
 
-    test "refuses a database its migrations build, changing nothing", %{
+    test "drops the Hologram schemas of a dev database its migrations build", %{
       database_opts: database_opts,
       scratch: scratch,
       scratch_opts: scratch_opts
@@ -1089,10 +1089,41 @@ defmodule Hologram.DB.ResetTest do
       query!(scratch, ~s(UPDATE "hologram_system"."database" SET "managed_by" = 'migrations'))
       disconnect(scratch_opts)
 
+      assert reset!(database_opts, :hologram, :dev) == :dropped
+
+      assert hologram_schemas(scratch_opts) == []
+    end
+
+    test "refuses a prod database its migrations build, changing nothing", %{
+      database_opts: database_opts,
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      claim(scratch, %{@claim | env: "prod"})
+      query!(scratch, ~s(UPDATE "hologram_system"."database" SET "managed_by" = 'migrations'))
+      disconnect(scratch_opts)
+
       message =
-        ~s(database "#{scratch_opts[:database]}" is managed by migrations - the reset clears only a database schema reconciliation manages)
+        ~s(database "#{scratch_opts[:database]}" belongs to the "prod" env - the current env is "dev" - the reset leaves another env's database alone, point the config at the right database)
 
       assert_raise RuntimeError, message, fn -> reset!(database_opts, :hologram, :dev) end
+
+      assert post_rows(scratch_opts) == [[7]]
+    end
+
+    test "refuses a test database its migrations build, changing nothing", %{
+      database_opts: database_opts,
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      claim(scratch, %{@claim | env: "test"})
+      query!(scratch, ~s(UPDATE "hologram_system"."database" SET "managed_by" = 'migrations'))
+      disconnect(scratch_opts)
+
+      message =
+        ~s(database "#{scratch_opts[:database]}" is managed by migrations - the test env reset clears only a database schema reconciliation manages)
+
+      assert_raise RuntimeError, message, fn -> reset!(database_opts, :hologram, :test) end
 
       assert post_rows(scratch_opts) == [[7]]
     end

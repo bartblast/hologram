@@ -1,10 +1,12 @@
 defmodule Hologram.Migration.Generator do
   @moduledoc false
 
+  alias Hologram.Commons.FileUtils
   alias Hologram.DB.Mapper
   alias Hologram.Entity.Model
   alias Hologram.Job
   alias Hologram.Migration
+  alias Hologram.Migration.Compactor
   alias Hologram.Migration.Diff
   alias Hologram.Migration.Loader
   alias Hologram.Migration.ShadowVerifier
@@ -31,53 +33,237 @@ defmodule Hologram.Migration.Generator do
   @before_apply "before the migration is applied"
 
   @doc """
-  Writes the migration module taking the given migration history to the given model, and
-  returns what happened: :nothing_to_do when the history already produces the model,
-  {:ok, path, question_count} when a file was written, or {:error, {:unresolved, entries}}
-  when a draft is still waiting for its answers.
+  Writes into the migration draft what takes the given finalized migrations and draft to the given
+  model, and returns :nothing_to_do when they already produce it, or {:ok, path, question_lines},
+  the lines of the written file's new resolve! calls, in order.
+
+  The draft is `draft.ex` in `:dir`. The new sections go below what it holds, before its module's
+  `end`, so its hand-written code and comments stay as they are. The text is written beside the
+  draft and renamed over it, so a write that fails leaves the draft whole. A draft.ex holding other
+  text than the given draft compiled from, as one saved since, raises and stays as it is, unless
+  the draft has no text to compare (see `Hologram.Migration`). Without a draft, a new one is written
+  there. The given draft holds no resolve! - the fold refuses one, and its questions are answered
+  before new ones are asked.
+
+  What the draft created under a name the finalized migrations don't have never reached production,
+  so no tab opened before the deploy reads it: a delete of it asks no question, the rename questions offer no old_clients_get for it, and no note
+  about those tabs is written for it. The other questions about it stay, since the dev rows still
+  need what they ask for.
+
+  The file isn't compiled - `compile_draft/1` does that once it holds no questions.
 
   Options:
-    * `:dir` - the directory the file is written to (required)
-    * `:namespace` - the namespace of the module, unless a migration in `:dir` already has
-      one - the newest of those is followed, so a project that renamed it keeps the new one.
+    * `:dir` - the directory of the draft (required)
+    * `:namespace` - the namespace of a new draft's module, unless a migration in `:dir` already
+      has one - the newest of those is followed, so a project that renamed it keeps the new one.
       Required while `:dir` holds no migration
-    * `:format` - formats the module text, by default with the vocabulary's
-      locals_without_parens alone; the generate task passes the project's formatter
-    * `:test_dir` - the directory the migration's starting test file is written to, as
-      `<version>_test.exs`. Left out, no test file is written
-
-  An unresolved draft blocks generation - its questions are answered while the change is
-  fresh, never stacked behind newer diffs that might change their meaning. The file is
-  named after the given UTC timestamp down to the millisecond, bumped by a millisecond while
-  that version is taken.
-
-  A resolve!-free file is compiled at once, so one the build would refuse never stays
-  behind, and finalization is passing shadow verification - the full chain, the fresh
-  migration included, is applied to a scratch database and must produce the model's schema,
-  raising otherwise. A file that fails to compile or to verify is removed and its module
-  unloaded. A draft still holding questions is neither compiled nor verified: its marker ops
-  carry no physical form yet, and the developer edits it next.
-
-  The test file is written once the migration has passed those, so a discarded migration
-  leaves none. It holds no tests, only the `use Hologram.Test.MigrationCase` line and a
-  comment showing `up/2`, `down/2` and, for a migration that should keep everything, like a
-  rename, a round trip, since a draft's backfills don't exist yet.
-  The comment's entity type is the first one the migration's ops touch, then its questions, that
-  stands both before and after it, so both functions take it; else the first one they touch;
-  else the model's first; and `MyApp.SomeType` when the model has none.
+    * `:format` - formats what's written, by default with the vocabulary's locals_without_parens
+      alone; the generate task passes the project's formatter
   """
-  @spec generate(list(%{atom => any}), %{atom => any}, DateTime.t(), keyword) ::
-          :nothing_to_do | {:ok, String.t(), non_neg_integer} | {:error, {:unresolved, list}}
-  def generate(migrations, current_model, timestamp, opts) do
-    unresolved = Loader.unresolved_entries(migrations)
+  @spec amend(list(%{atom => any}), %{atom => any} | nil, %{atom => any}, keyword) ::
+          :nothing_to_do | {:ok, String.t(), list(pos_integer)}
+  def amend(finalized, draft, current_model, opts) do
+    finalized_model = Enum.reduce(finalized, Model.empty(), &Model.fold(&2, &1.ops))
+    replayed = if draft, do: Model.fold(finalized_model, draft.ops), else: finalized_model
+    born = draft_born(draft, finalized_model)
 
-    if unresolved == [] do
-      migrations
-      |> generate_file(current_model, timestamp, opts)
-      |> verify_finalized(migrations, current_model)
-      |> write_test_file()
+    plan =
+      replayed
+      |> Diff.diff(current_model)
+      |> spare_draft_born(born)
+      |> note_old_tabs(replayed, current_model, born)
+
+    if plan.ops == [] and plan.questions == [] do
+      :nothing_to_do
     else
-      {:error, {:unresolved, unresolved}}
+      format = Keyword.get(opts, :format, &format/1)
+
+      {path, text, first_line} = draft_text(plan, finalized, draft, format, opts)
+
+      FileUtils.write_atomically!(path, text)
+
+      {:ok, path, resolve_lines(text, first_line)}
+    end
+  end
+
+  @doc """
+  Compiles the migration draft at the given path and returns its migration, in the shape
+  `Hologram.Migration.Loader.from_modules!/1` gives.
+
+  The draft's module is usually loaded already, from the build, so it's redefined without a
+  warning. A failing compile raises and leaves the file in place, with the answers written in it.
+  """
+  @spec compile_draft(String.t()) :: %{atom => any}
+  def compile_draft(path), do: compile_migration_file(path)
+
+  @doc """
+  Turns the migration draft, `draft.ex` in `:dir`, into a finalized migration following the given
+  finalized ones, and returns that migration, in the shape `Hologram.Migration.Loader.from_modules!/1`
+  gives.
+
+  The file is renamed after a version made of the given UTC timestamp down to the millisecond,
+  bumped by a millisecond while that version is taken - a file taking it during the verification
+  stays, and the finalize fails - and its module's last name segment, `Draft`, becomes
+  `V<version>`, its comments and hand-written code kept (see
+  `Hologram.Migration.Compactor.rename_module/3`). Before the draft is replaced, the renamed file is
+  compiled outside the migrations directory and shadow-verified: the finalized migrations and it,
+  applied to a scratch database, must produce the given model's schema (see
+  `Hologram.Migration.ShadowVerifier.verify!/2`). A draft holding no ops is refused, since it
+  leaves nothing to finalize, and so is a draft the `:applied?` function returns false for. A
+  failure on the way leaves the draft as it was, unloads the new module and the modules nested in
+  it, and raises, naming the draft in place of the renamed copy.
+
+  Options:
+    * `:dir` - the directory of the draft (required)
+    * `:format` - formats the renamed module's text, by default with the vocabulary's
+      locals_without_parens alone; mix holo.gen.migration passes the project's formatter
+    * `:formatter_opts` - the formatter options the renamed module is printed with, by default the
+      vocabulary's locals_without_parens alone; mix holo.gen.migration passes the project's
+    * `:applied?` - a function taking the finalized migration, compiled from the renamed copy, and
+      returning whether it holds the draft the dev database applied, checked before the shadow
+      verification; by default every one does
+    * `:test_dir` - the directory the finalized migration's starting test file is written to, as
+      `<version>_test.exs`, once the migration passed the verification. Left out, no test file is
+      written. A version a file there holds is taken too. A failure on the way leaves no test file
+
+  The starting test file holds no tests, only the `use Hologram.Test.MigrationCase` line and a
+  comment showing `up/2`, `down/2` and, for a migration that should keep everything, like a rename,
+  a round trip. The comment's entity type is the first one the migration's ops touch that stands
+  both before and after it, so both functions take it; else the first one they touch; else the
+  model's first; and `MyApp.SomeType` when the model has none.
+  """
+  @spec finalize_draft(list(%{atom => any}), %{atom => any}, DateTime.t(), keyword) ::
+          %{atom => any}
+  def finalize_draft(finalized, current_model, timestamp, opts) do
+    dir = Keyword.fetch!(opts, :dir)
+    draft_path = Path.join(dir, "draft.ex")
+    refuse_stranded_draft!(draft_path)
+    source = File.read!(draft_path)
+
+    test_dir = opts[:test_dir]
+    version = next_version({dir, test_dir}, after_newest(timestamp, finalized), finalized)
+
+    formatter_opts =
+      Keyword.get_lazy(opts, :formatter_opts, fn ->
+        [locals_without_parens: Migration.locals_without_parens()]
+      end)
+
+    {text, module} =
+      case Compactor.rename_module(source, "V#{version}", formatter_opts) do
+        {:ok, text, module} -> {Keyword.get(opts, :format, & &1).(text), module}
+        :error -> raise "#{draft_path} defines no migration module"
+      end
+
+    # The file is compiled and verified in a scratch app/migrations/ directory first, out of the
+    # watched source directories: a dev server running beside would otherwise pick up the file in
+    # the seconds the verification takes, and record it in the dev database as the draft finalized
+    # even when the verification then fails and the draft goes back.
+    scratch_dir =
+      Path.join([
+        Reflection.tmp_dir(),
+        "migration_finalize",
+        "#{System.unique_integer([:positive])}"
+      ])
+
+    scratch_migrations_dir = Path.join([scratch_dir, "app", "migrations"])
+    scratch_path = Path.join(scratch_migrations_dir, "#{version}.ex")
+
+    try do
+      File.mkdir_p!(scratch_migrations_dir)
+      File.write!(scratch_path, text)
+
+      verified = compile_migration_file(scratch_path)
+
+      if verified.ops == [] do
+        raise "#{Path.relative_to_cwd(draft_path)} holds no ops, so there's nothing to finalize - " <>
+                "delete it"
+      end
+
+      if not Keyword.get(opts, :applied?, fn _migration -> true end).(verified) do
+        raise "#{Path.relative_to_cwd(draft_path)} isn't the draft the dev database applied, as " <>
+                "when it changed since the run - finalize it again"
+      end
+
+      # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
+      ShadowVerifier.verify!(finalized ++ [verified], current_model)
+
+      test_path =
+        if test_dir do
+          write_test_file(test_dir, version, verified, finalized, current_model, opts)
+        end
+
+      install_with_test_file(Path.join(dir, "#{version}.ex"), text, draft_path, source, test_path)
+    catch
+      kind, reason ->
+        unload_with_nested(module)
+        reraise_naming_draft(kind, reason, __STACKTRACE__, scratch_path, draft_path)
+    after
+      File.rm_rf(scratch_dir)
+    end
+  end
+
+  @doc """
+  Moves the file at the first path to the second unless a file is there, and returns :ok,
+  {:error, :eexist} with both files left, or {:error, reason} with the first file left. It returns
+  {:error, {:linked, reason}} when the file is at the second path but the first path failed to go,
+  so both paths name the same file and a write to either changes both, and {:error, {:copied,
+  reason}} when, on a filesystem without hard links, the file was copied to the second path but the
+  first path failed to go, so both paths hold the same text.
+  """
+  @spec move_where_free(String.t(), String.t()) ::
+          :ok | {:error, File.posix() | {:linked, File.posix()} | {:copied, File.posix()}}
+  def move_where_free(from, to) do
+    # A link, unlike a rename, fails on a file already there.
+    case File.ln(from, to) do
+      :ok ->
+        case File.rm(from) do
+          :ok -> :ok
+          {:error, reason} -> {:error, {:linked, reason}}
+        end
+
+      {:error, :eexist} ->
+        {:error, :eexist}
+
+      # A filesystem without hard links, or a directory.
+      {:error, _reason} ->
+        copy_where_free(from, to)
+    end
+  end
+
+  @doc """
+  Returns where `finalize_draft/4` moves the draft at the given path aside while it puts the
+  finalized migration in its place.
+  """
+  @spec finalizing_path(String.t()) :: String.t()
+  def finalizing_path(draft_path), do: draft_path <> ".finalizing"
+
+  @doc """
+  Puts the draft moved aside to the given path back at the given draft path, and returns :ok. A
+  draft saved at the draft path since it was moved aside is newer than the one put back, so it
+  stays and the one aside goes. A draft that fails to go back otherwise stays aside.
+  """
+  @spec put_back_draft(String.t(), String.t()) :: :ok
+  def put_back_draft(aside_path, draft_path) do
+    if move_where_free(aside_path, draft_path) == {:error, :eexist} do
+      File.rm(aside_path)
+    end
+
+    :ok
+  end
+
+  # A rename would replace a file put at the destination since, so the text is copied to a file
+  # only created where none is. A copy failing midway keeps the file it copies. A directory is
+  # renamed, since a rename can't put one in place of a file.
+  defp copy_where_free(from, to) do
+    with {:ok, text} <- File.read(from),
+         :ok <- write_new(to, text) do
+      case File.rm(from) do
+        :ok -> :ok
+        {:error, reason} -> {:error, {:copied, reason}}
+      end
+    else
+      {:error, :eisdir} -> File.rename(from, to)
+      error -> error
     end
   end
 
@@ -271,19 +457,17 @@ defmodule Hologram.Migration.Generator do
 
   defp ends_required_edge?(_op), do: false
 
-  # The entity type the starting test file's comment shows: the first one the plan touches that
-  # exists on both sides of the migration, so up/2 and down/2 both take it, else the first one it
-  # touches, else the first one the model has, else a placeholder. The ops are scanned before the
-  # questions. A generated plan renames no type: a rename is a question until answered.
-  defp example_type(plan, replayed, current_model) do
-    touched =
-      plan.ops
-      |> Enum.concat(plan.questions)
-      |> Enum.flat_map(&touched_types/1)
+  # The entity type the starting test file's comment shows: the first one the given ops touch that
+  # exists on both sides of the migration, so up/2 and down/2 both take it, else the first one they
+  # touch, else the first one the model has, else a placeholder. A rename of an entity type names no
+  # entity_type, so it counts through the ops after it, which name the new name.
+  defp example_type(ops, finalized_model, current_model) do
+    touched = Enum.flat_map(ops, &touched_types/1)
 
     Enum.find(
       touched,
-      &(Map.has_key?(replayed.entity_types, &1) and Map.has_key?(current_model.entity_types, &1))
+      &(Map.has_key?(finalized_model.entity_types, &1) and
+          Map.has_key?(current_model.entity_types, &1))
     ) ||
       List.first(touched) ||
       current_model.entity_types
@@ -367,56 +551,339 @@ defmodule Hologram.Migration.Generator do
     IO.iodata_to_binary([formatted, "\n"])
   end
 
-  # A module that compiled but failed verification is unloaded with its file, so a retry in
-  # the same VM compiles it afresh. One that failed to compile was never left loaded, and the
-  # unload is then a no-op.
-  defp discard_file(path, module) do
-    File.rm(path)
-    :code.delete(module)
-    :code.purge(module)
+  # The module is usually loaded already - the draft's from the build, a finalized one from its
+  # verification - so it's redefined without a warning.
+  defp compile_migration_file(path) do
+    previous = Code.get_compiler_option(:ignore_module_conflict)
+    Code.put_compiler_option(:ignore_module_conflict, true)
+
+    try do
+      path
+      |> compile_written()
+      |> Enum.filter(&function_exported?(&1, :__hologram_migration__, 0))
+      |> draft_migration!(path)
+    after
+      Code.put_compiler_option(:ignore_module_conflict, previous)
+    end
   end
 
-  defp generate_file(migrations, current_model, timestamp, opts) do
-    replayed = Enum.reduce(migrations, Model.empty(), &Model.fold(&2, &1.ops))
+  defp draft_migration!([module], _path) do
+    [migration] = Loader.from_modules!([module])
 
-    plan =
-      replayed
-      |> Diff.diff(current_model)
-      |> note_old_tabs(replayed, current_model)
+    migration
+  end
 
-    if plan.ops == [] and plan.questions == [] do
-      :nothing_to_do
-    else
-      dir = Keyword.fetch!(opts, :dir)
-      format = Keyword.get(opts, :format, &format/1)
+  defp draft_migration!(_modules, path), do: raise("#{path} defines no migration module")
 
-      version = next_version({dir, opts[:test_dir]}, timestamp, migrations)
-      module = module_name(migrations, version, opts)
-      path = Path.join(dir, "#{version}.ex")
+  # What the given draft created and still holds, under a name no name of the given model of the
+  # finalized migrations has, or reaches through the draft's renames: entity types as
+  # {:type, entity_type}, attributes and relationships as {:member, entity_type, name}. Tabs opened
+  # before the deploy read every such name, whatever else the draft did with it on the way.
+  defp draft_born(nil, _finalized_model), do: []
 
-      text = render(plan, module, format)
+  defp draft_born(draft, finalized_model) do
+    finalized_keys = finalized_keys(finalized_model)
 
-      # Rendered before the migration is written, so a format that fails on it leaves no
-      # migration behind for a retry to find.
-      test_file =
-        if test_dir = opts[:test_dir] do
-          entity_type = example_type(plan, replayed, current_model)
-          test_text = render_test_file(module, entity_type, format)
+    {born, renamed_keys} =
+      Enum.reduce(draft.ops, {[], finalized_keys}, fn op, {born, keys} ->
+        {trace_born(op, born), rename_keys(op, keys)}
+      end)
 
-          {Path.join(test_dir, "#{version}_test.exs"), test_text, module}
-        end
+    Enum.reject(born, &(&1 in finalized_keys or &1 in renamed_keys))
+  end
 
-      File.mkdir_p!(dir)
-      File.write!(path, text)
+  defp draft_born?(%{entity_type: entity_type} = op, born) do
+    {:type, entity_type} in born or {:member, entity_type, op[:attribute] || op[:name]} in born
+  end
 
-      question_count = length(plan.questions)
+  defp draft_born?(_op, _born), do: false
 
-      # A draft is left uncompiled: it is not verified, and a build outside dev and test
-      # refuses it by design, which would read as the file being broken.
-      migration = if question_count == 0, do: load_written!(path, module)
+  defp finalized_keys(model) do
+    for {entity_type, entry} <- model.entity_types,
+        key <- [
+          {:type, entity_type}
+          | Enum.map(
+              entry.attributes ++ entry.relationships,
+              &{:member, entity_type, elem(&1, 0)}
+            )
+        ],
+        do: key
+  end
 
-      {:ok, path, question_count, migration, test_file}
+  defp rename_keys(%{op: kind, entity_type: entity_type, from: from, to: to}, keys)
+       when kind in [:rename_attribute, :rename_relationship] do
+    Enum.map(keys, fn
+      {:member, ^entity_type, ^from} -> {:member, entity_type, to}
+      key -> key
+    end)
+  end
+
+  defp rename_keys(%{op: :rename_entity_type, from: from, to: to}, keys) do
+    Enum.map(keys, fn
+      {:type, ^from} -> {:type, to}
+      {:member, ^from, name} -> {:member, to, name}
+      key -> key
+    end)
+  end
+
+  defp rename_keys(_op, keys), do: keys
+
+  defp trace_born(%{op: :create_entity_type, entity_type: entity_type}, born) do
+    [{:type, entity_type} | born]
+  end
+
+  defp trace_born(%{op: kind, entity_type: entity_type, name: name}, born)
+       when kind in [:add_attribute, :add_relationship] do
+    [{:member, entity_type, name} | born]
+  end
+
+  defp trace_born(%{op: kind, entity_type: entity_type, name: name}, born)
+       when kind in [:delete_attribute, :delete_relationship] do
+    List.delete(born, {:member, entity_type, name})
+  end
+
+  defp trace_born(%{op: :delete_entity_type, entity_type: entity_type}, born) do
+    Enum.reject(born, fn
+      {:type, ^entity_type} -> true
+      {:member, ^entity_type, _name} -> true
+      _key -> false
+    end)
+  end
+
+  defp trace_born(%{op: kind} = op, born)
+       when kind in [:rename_attribute, :rename_entity_type, :rename_relationship] do
+    rename_keys(op, born)
+  end
+
+  defp trace_born(_op, born), do: born
+
+  # Drops the questions and the old_clients_get choices about what the draft created. An entity
+  # types question keeps the types it dropped, so its note can tell them from the user entity type.
+  defp spare_draft_born(plan, born) do
+    questions =
+      for question <- plan.questions,
+          not (question.kind == :delete and draft_born?(question.op, born)),
+          do: spare_old_clients_get(question, born)
+
+    %{plan | questions: questions}
+  end
+
+  defp spare_old_clients_get(%{kind: kind, old_clients_get: entries} = question, born)
+       when kind in [:attributes, :entity_types, :relationships] do
+    {born_entries, kept_entries} =
+      Enum.split_with(entries, fn {key, _values} ->
+        if kind == :entity_types,
+          do: {:type, key} in born,
+          else: draft_born?(%{entity_type: question.entity_type, name: key}, born)
+      end)
+
+    cond do
+      born_entries == [] ->
+        question
+
+      kept_entries == [] ->
+        Map.delete(question, :old_clients_get)
+
+      kind == :entity_types ->
+        Map.merge(question, %{
+          old_clients_get: kept_entries,
+          draft_born: Enum.map(born_entries, &elem(&1, 0))
+        })
+
+      true ->
+        %{question | old_clients_get: kept_entries}
     end
+  end
+
+  defp spare_old_clients_get(question, _born), do: question
+
+  # The path to write, the text and the line its new sections start at. A new draft is the
+  # rendered module, an existing one gets the rendered sections inserted before its module's end.
+  # The module name of a new draft is made once per draft, by a developer's task run.
+  # sobelow_skip ["DOS.ModuleConcat"]
+  defp draft_text(plan, finalized, nil, format, opts) do
+    dir = Keyword.fetch!(opts, :dir)
+
+    module =
+      finalized
+      |> namespace(opts)
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      |> Module.concat(Draft)
+
+    File.mkdir_p!(dir)
+
+    {Path.join(dir, "draft.ex"), render(plan, module, format), 1}
+  end
+
+  # The draft's own path was taken relative to the directory it compiled from, which needn't be this
+  # one.
+  defp draft_text(plan, _finalized, draft, format, opts) do
+    dir = Keyword.fetch!(opts, :dir)
+    path = Path.join(dir, "draft.ex")
+    source = File.read!(path)
+    draft_source = Map.get(draft, :source_code)
+
+    # The draft's ops are the ones its caller applied, so sections below another text would sit
+    # below ops that didn't run.
+    if draft_source != nil and source != draft_source do
+      raise "#{Path.relative_to_cwd(path)} changed since it last compiled - wait for the reload, " <>
+              "then run again"
+    end
+
+    # The draft keeps its CRLF line breaks, which a Windows checkout can give it, for the sections
+    # written into it too.
+    line_break = if String.contains?(source, "\r\n"), do: "\r\n", else: "\n"
+
+    {above, below} =
+      source
+      |> String.replace("\r\n", "\n")
+      |> split_at_module_end(path, draft.module)
+
+    sections =
+      plan
+      |> render(draft.module, format)
+      |> section_lines()
+
+    # The use line is always above, so an empty line sets the sections apart.
+    kept_lines = gap_above(above)
+    text = Enum.join(kept_lines ++ sections ++ below, line_break)
+
+    {path, text, length(kept_lines) + 1}
+  end
+
+  # The given lines with their trailing blank ones replaced by one.
+  defp gap_above(lines) do
+    lines
+    |> Enum.reverse()
+    |> Enum.drop_while(&(String.trim(&1) == ""))
+    |> then(&Enum.reverse(["" | &1]))
+  end
+
+  # The draft's lines above its module's end and the ones from it on. An end sharing its line with
+  # code, as the last statement's, is split off onto a line of its own, so the sections go below
+  # that code.
+  defp split_at_module_end(source, path, module) do
+    {end_line, end_column, module_column} = module_end(source, path, module)
+
+    {above, [line | rest]} =
+      source
+      |> String.split("\n")
+      |> Enum.split(end_line - 1)
+
+    {before_end, from_end} = String.split_at(line, end_column - 1)
+
+    cond do
+      String.trim(before_end) == "" ->
+        {above, [line | rest]}
+
+      # The column counts what String.split_at/2 may count otherwise, as a character combining
+      # with the one before it.
+      not String.starts_with?(from_end, "end") ->
+        raise "#{Path.relative_to_cwd(path)}:#{end_line}: put the end of #{inspect(module)} on " <>
+                "a line of its own, then run again"
+
+      # Indented as the module's defmodule is.
+      true ->
+        indent = String.duplicate(" ", module_column - 1)
+        # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
+        {above ++ [String.trim_trailing(before_end)], [indent <> from_end | rest]}
+    end
+  end
+
+  # The line and column of the draft module's end, and the column of its defmodule, read from the
+  # file, which can hold more than the module.
+  defp module_end(source, path, module) do
+    module_name = inspect(module)
+
+    {_ast, end_position} =
+      source
+      |> Code.string_to_quoted!(token_metadata: true, columns: true, file: path)
+      |> Macro.prewalk(nil, fn
+        {:defmodule, meta, [{:__aliases__, _alias_meta, segments}, _body]} = node, nil ->
+          end_meta = Keyword.get(meta, :end, [])
+
+          if alias_names?(segments, module) and end_meta[:line] != nil,
+            do: {node, {end_meta[:line], end_meta[:column], meta[:column]}},
+            else: {node, nil}
+
+        node, end_position ->
+          {node, end_position}
+      end)
+
+    end_position || raise "#{path} holds no do-end block of #{module_name}"
+  end
+
+  # Whether the given alias segments name the module, which a leading Elixir segment spells too.
+  defp alias_names?([Elixir | segments], module) when segments != [],
+    do: alias_names?(segments, module)
+
+  defp alias_names?(segments, module) do
+    Enum.all?(segments, &is_atom/1) and
+      Enum.map(segments, &Atom.to_string/1) == Module.split(module)
+  end
+
+  # The module body's lines between its use of Hologram.Migration and its end, found by syntax,
+  # since the formatter can write the use with parens, or the module over other lines.
+  defp section_lines(module_text) do
+    {use_line, end_line} = body_bounds(module_text)
+
+    module_text
+    |> String.split("\n")
+    |> Enum.slice(use_line..(end_line - 2)//1)
+    |> Enum.drop_while(&(String.trim(&1) == ""))
+  end
+
+  # The last line of the rendered module's use of Hologram.Migration and the line of its end.
+  defp body_bounds(module_text) do
+    {meta, body} =
+      case Code.string_to_quoted!(module_text, token_metadata: true) do
+        {:defmodule, meta, [_alias, [do: body]]} -> {meta, body}
+        _other -> {[], nil}
+      end
+
+    use_node =
+      body
+      |> List.wrap()
+      |> Enum.flat_map(fn
+        {:__block__, _meta, statements} -> statements
+        statement -> [statement]
+      end)
+      |> Enum.find(
+        &match?({:use, _meta, [{:__aliases__, _alias_meta, [:Hologram, :Migration]} | _rest]}, &1)
+      )
+
+    end_line = get_in(meta, [:end, :line])
+
+    if use_node == nil or end_line == nil do
+      raise "the rendered migration module holds no use of Hologram.Migration in a do-end block"
+    end
+
+    {last_line(use_node), end_line}
+  end
+
+  # The last line the given node spans.
+  defp last_line(node) do
+    {_node, line} =
+      Macro.prewalk(node, 0, fn
+        {_form, meta, _args} = node, line when is_list(meta) ->
+          {node, Enum.max([line, meta[:line] || 0, get_in(meta, [:closing, :line]) || 0])}
+
+        node, line ->
+          {node, line}
+      end)
+
+    line
+  end
+
+  # A resolve! call starts its line, with or without parens, whatever the formatter wraps.
+  defp resolve_lines(text, first_line) do
+    text
+    |> String.split("\n")
+    |> Enum.with_index(1)
+    |> Enum.filter(fn {line, index} ->
+      index >= first_line and line =~ ~r/^\s*resolve!(\s|\()/
+    end)
+    |> Enum.map(&elem(&1, 1))
   end
 
   # Sections in canonical order: the questions demanding attention first, then the
@@ -705,7 +1172,8 @@ defmodule Hologram.Migration.Generator do
   # Puts what old tabs miss beside the ops it's about, and in the questions asking for such an op.
   # One note covers all the values a file adds to an enum. A changed user entity type makes
   # the tabs reload whatever the ops say, and a job's framework fields aren't the app's to answer for.
-  defp note_old_tabs(plan, replayed, current_model) do
+  # What the given draft created is skipped too, since those tabs never read it.
+  defp note_old_tabs(plan, replayed, current_model, born) do
     if Diff.user_entity_type_changes?(replayed, current_model) do
       plan
     else
@@ -714,11 +1182,12 @@ defmodule Hologram.Migration.Generator do
       op_lines =
         for op <- Enum.uniq_by(plan.ops, &noted_change/1),
             not framework_change?(op),
+            not draft_born?(op, born),
             [_line | _lines] = lines <- [old_tab_lines(op, models)],
             into: %{},
             do: {op, lines}
 
-      questions = Enum.map(plan.questions, &put_old_tab_lines(&1, models))
+      questions = Enum.map(plan.questions, &put_old_tab_lines(&1, models, born))
 
       Map.merge(plan, %{questions: questions, old_tab_lines: op_lines})
     end
@@ -728,11 +1197,11 @@ defmodule Hologram.Migration.Generator do
 
   defp noted_change(op), do: op
 
-  defp put_old_tab_lines(question, models) do
+  defp put_old_tab_lines(question, models, born) do
     lines =
       question
       |> asked_ops()
-      |> Enum.reject(&framework_change?/1)
+      |> Enum.reject(&(framework_change?(&1) or draft_born?(&1, born)))
       |> Enum.flat_map(&old_tab_lines(&1, models))
 
     Map.put(question, :old_tab_lines, lines)
@@ -826,7 +1295,7 @@ defmodule Hologram.Migration.Generator do
     add_lines =
       for %{op: :add_unique, fields: fields, opts: opts} <- question.withheld_ops do
         "Key #{inspect(fields)}#{render_key_condition(opts)} names what appeared - the next " <>
-          "generated file adds it if the answer leaves it out"
+          "run adds it to draft.ex if the answer leaves it out"
       end
 
     delete_lines ++ add_lines
@@ -986,17 +1455,10 @@ defmodule Hologram.Migration.Generator do
   # The file compiled is the one this run just wrote into the app's own migrations directory -
   # the same code the next mix compile builds.
   # sobelow_skip ["RCE.Compile"]
-  defp load_written!(path, module) do
-    Code.compile_file(path)
-
-    [migration] = Loader.from_modules!([module])
-
-    migration
-  rescue
-    error ->
-      discard_file(path, module)
-
-      reraise error, __STACKTRACE__
+  defp compile_written(path) do
+    path
+    |> Code.compile_file()
+    |> Enum.map(&elem(&1, 0))
   end
 
   defp member(model, op, name) do
@@ -1007,16 +1469,6 @@ defmodule Hologram.Migration.Generator do
 
   defp missing_none_line(name) do
     "#{@old_tabs} expect a value in #{inspect(name)}, so rows with none are missing there."
-  end
-
-  # The module name is new by construction - it holds the version just minted - and is made
-  # once per generated file, by a developer's task run, never from a request.
-  # sobelow_skip ["DOS.ModuleConcat"]
-  defp module_name(migrations, version, opts) do
-    migrations
-    |> namespace(opts)
-    # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
-    |> Module.concat("V#{version}")
   end
 
   # The history spans every app reaching Hologram - an umbrella sibling's or a dependency's
@@ -1048,11 +1500,205 @@ defmodule Hologram.Migration.Generator do
     end
   end
 
-  # Two generations given the same millisecond on one machine would mint the same version - it
-  # bumps until free, so the collision closes where versions are minted. The milliseconds are
-  # taken from the microseconds, since a timestamp of a lower precision formats fewer digits.
-  # A version a test file left behind by a deleted migration holds is taken too, so the starting test
-  # file never writes over it.
+  # Writes the verified finalized migration in place of the draft and compiles it there, so its path
+  # and source are the file's. A compile failing there puts the draft back. The draft is moved aside
+  # before its text is checked against the verified one: a save before the move fails the check,
+  # and a save after it lands in a new draft.ex, which stays.
+  defp install_finalized(path, text, draft_path, source) do
+    aside_path = finalizing_path(draft_path)
+    File.rename!(draft_path, aside_path)
+
+    try do
+      if File.read!(aside_path) != source do
+        raise "#{Path.relative_to_cwd(draft_path)} changed while it was being finalized - " <>
+                "finalize it again"
+      end
+
+      write_finalized!(path, text, draft_path)
+    catch
+      kind, reason ->
+        put_back_draft(aside_path, draft_path)
+
+        :erlang.raise(kind, reason, __STACKTRACE__)
+    end
+
+    migration =
+      try do
+        compile_migration_file(path)
+      catch
+        kind, reason ->
+          File.rm(path)
+          put_back_draft(aside_path, draft_path)
+
+          :erlang.raise(kind, reason, __STACKTRACE__)
+      end
+
+    File.rm(aside_path)
+
+    migration
+  end
+
+  # The version was free when it was taken, before the verification, but a file can take it since,
+  # as one a pull brings, which then stays. The text is written to a file beside the draft first and
+  # moved in whole, so a compile or a live reload running beside never reads half of it - unless the
+  # filesystem has no hard links, where the move writes the file in place (see move_where_free/2).
+  # The written file is removed first, as one a finalize left can still be linked to its migration.
+  defp write_finalized!(path, text, draft_path) do
+    written_path = draft_path <> ".writing"
+    File.rm(written_path)
+
+    case File.write(written_path, text, [:exclusive]) do
+      :ok ->
+        move_in_finalized!(written_path, path)
+
+      {:error, reason} ->
+        if reason != :eexist, do: File.rm(written_path)
+        raise File.Error, reason: reason, action: "write to file", path: written_path
+    end
+  end
+
+  defp move_in_finalized!(written_path, path) do
+    case move_where_free(written_path, path) do
+      :ok ->
+        :ok
+
+      # The finalized file is in place whole, and the written one beside it goes on the next
+      # finalize.
+      {:error, {kept, _reason}} when kept in [:linked, :copied] ->
+        :ok
+
+      {:error, :eexist} ->
+        File.rm(written_path)
+
+        raise "#{Path.relative_to_cwd(path)} appeared while the draft was being finalized - " <>
+                "finalize it again"
+
+      {:error, reason} ->
+        File.rm(written_path)
+        raise File.Error, reason: reason, action: "write to file", path: path
+    end
+  end
+
+  # Writes the text to a new file at the path, failing with :eexist when a file is there. A write
+  # failing midway removes what it wrote, unless a file it didn't write is there by then.
+  defp write_new(path, text) do
+    case File.write(path, text, [:exclusive]) do
+      {:error, reason} when reason != :eexist ->
+        with {:ok, partial} <- File.read(path),
+             true <- String.starts_with?(text, partial) do
+          File.rm(path)
+        end
+
+        {:error, reason}
+
+      result ->
+        result
+    end
+  end
+
+  # A draft moved aside by a finalize that stopped before putting it back would be overwritten by
+  # this one's move.
+  defp refuse_stranded_draft!(draft_path) do
+    aside_path = finalizing_path(draft_path)
+
+    if File.exists?(aside_path) do
+      raise "#{Path.relative_to_cwd(aside_path)} is a draft an earlier finalize moved aside and " <>
+              "didn't put back - keep what you need from it, delete it and finalize again"
+    end
+  end
+
+  # Unloads the module and the modules nested in it, whether a compile loaded them fully, partly or
+  # not at all. A purge first drops any old code, so the delete marks the current code old and the
+  # last purge drops it.
+  defp unload_with_nested(module) do
+    prefix = "#{module}."
+
+    nested =
+      for {loaded, _file} <- :code.all_loaded(),
+          name = Atom.to_string(loaded),
+          String.starts_with?(name, prefix),
+          do: loaded
+
+    Enum.each([module | nested], fn loaded ->
+      :code.purge(loaded)
+      :code.delete(loaded)
+      :code.purge(loaded)
+    end)
+  end
+
+  # An error naming the scratch copy of the finalized file, deleted by the time it's read, names the
+  # draft instead, whose lines the copy's match.
+  defp reraise_naming_draft(:error, reason, stacktrace, scratch_path, draft_path) do
+    exception = Exception.normalize(:error, reason, stacktrace)
+    message = Exception.message(exception)
+    draft_rel_path = Path.relative_to_cwd(draft_path)
+
+    if String.contains?(message, scratch_path) or
+         String.contains?(message, Path.relative_to_cwd(scratch_path)) do
+      message =
+        message
+        |> String.replace(scratch_path, draft_rel_path)
+        |> String.replace(Path.relative_to_cwd(scratch_path), draft_rel_path)
+
+      reraise RuntimeError, [message: message], stacktrace
+    else
+      :erlang.raise(:error, reason, stacktrace)
+    end
+  end
+
+  defp reraise_naming_draft(kind, reason, stacktrace, _scratch_path, _draft_path) do
+    :erlang.raise(kind, reason, stacktrace)
+  end
+
+  # Written before the finalized migration is installed, so a test file that can't be written leaves
+  # the draft as it was, and removed when the install fails, so a draft put back leaves none.
+  # Written only where no file is, so a test file a pull brought in at the version since it was
+  # picked is never written over, and returns the path, which only a finalize writing it removes.
+  defp write_test_file(test_dir, version, migration, finalized, current_model, opts) do
+    finalized_model = Enum.reduce(finalized, Model.empty(), &Model.fold(&2, &1.ops))
+    entity_type = example_type(migration.ops, finalized_model, current_model)
+    text = render_test_file(migration.module, entity_type, Keyword.get(opts, :format, &format/1))
+    path = Path.join(test_dir, "#{version}_test.exs")
+
+    File.mkdir_p!(test_dir)
+    File.write!(path, text, [:exclusive])
+
+    path
+  end
+
+  # The test file this finalize wrote goes when installing the migration fails, so a draft that goes
+  # back leaves no test file behind.
+  defp install_with_test_file(path, text, draft_path, source, nil) do
+    install_finalized(path, text, draft_path, source)
+  end
+
+  defp install_with_test_file(path, text, draft_path, source, test_path) do
+    install_finalized(path, text, draft_path, source)
+  catch
+    kind, reason ->
+      _result = File.rm(test_path)
+      :erlang.raise(kind, reason, __STACKTRACE__)
+  end
+
+  # The finalized migration sorts after every finalized one, since the dev database applied the draft
+  # after them, so a clock behind the newest's version starts a millisecond past it.
+  defp after_newest(timestamp, []), do: timestamp
+
+  defp after_newest(timestamp, finalized) do
+    <<date::binary-8, time::binary-6, millisecond::binary-3>> = List.last(finalized).version
+    {:ok, newest, 0} = DateTime.from_iso8601("#{date}T#{time}.#{millisecond}Z", :basic)
+
+    if DateTime.compare(timestamp, newest) == :gt do
+      timestamp
+    else
+      DateTime.add(newest, 1, :millisecond)
+    end
+  end
+
+  # Two finalizations given the same millisecond on one machine would mint the same version, so it
+  # bumps until free. The milliseconds are taken from the microseconds, since a timestamp of a lower
+  # precision formats fewer digits. A version a test file left behind by a deleted migration holds
+  # is taken too, so the starting test file never writes over it.
   defp next_version({dir, test_dir} = dirs, timestamp, migrations) do
     {microseconds, _precision} = timestamp.microsecond
 
@@ -1185,10 +1831,10 @@ defmodule Hologram.Migration.Generator do
   defp old_value_entries(_question), do: []
 
   # The only deleted type the option isn't for is the user entity type.
-  defp old_value_note(%{kind: :entity_types, deleted: deleted, old_clients_get: types}) do
+  defp old_value_note(%{kind: :entity_types, deleted: deleted, old_clients_get: types} = question) do
     note = "After a delete without old_clients_get, those tabs ask the user to reload."
 
-    case deleted -- Enum.map(types, &elem(&1, 0)) do
+    case (deleted -- Enum.map(types, &elem(&1, 0))) -- Map.get(question, :draft_born, []) do
       [] ->
         [note]
 
@@ -1957,63 +2603,6 @@ defmodule Hologram.Migration.Generator do
     "the user entity type is changing from #{inspect(question.from)} to " <>
       "#{inspect(question.to)}"
   end
-
-  defp verify_finalized(:nothing_to_do, migrations, current_model) do
-    ShadowVerifier.verify!(migrations, current_model)
-
-    :nothing_to_do
-  end
-
-  defp verify_finalized({:ok, path, 0, migration, test_file}, migrations, current_model) do
-    # Replayed at its place in version order, as every later load replays it - a migration
-    # already holding a later version sorts after it.
-    history = Enum.sort_by([migration | migrations], & &1.version)
-
-    try do
-      ShadowVerifier.verify!(history, current_model)
-    rescue
-      error ->
-        # A migration that cannot build the model is not history - left on disk it becomes
-        # the history of the next run, which then replays the rejected ops and reports the
-        # same failure forever, with nothing to say the file is the cause.
-        discard_file(path, migration.module)
-
-        reraise error, __STACKTRACE__
-    end
-
-    {:ok, path, 0, test_file}
-  end
-
-  defp verify_finalized(
-         {:ok, path, question_count, _migration, test_file},
-         _migrations,
-         _current_model
-       ) do
-    {:ok, path, question_count, test_file}
-  end
-
-  defp write_test_file({:ok, path, question_count, nil}), do: {:ok, path, question_count}
-
-  # A test file that can't be written takes its migration with it, as one left on disk becomes the
-  # history of the next run, which then has nothing to do and writes no test file. A write that
-  # fails partway leaves no part of the test file either, for the next test run to load.
-  defp write_test_file({:ok, path, question_count, {test_path, text, module}}) do
-    test_path
-    |> Path.dirname()
-    |> File.mkdir_p!()
-
-    File.write!(test_path, text)
-
-    {:ok, path, question_count}
-  rescue
-    error ->
-      _result = File.rm(test_path)
-      discard_file(path, module)
-
-      reraise error, __STACKTRACE__
-  end
-
-  defp write_test_file(result), do: result
 
   defp widened_lines(%{name: name}, {_name, _type, opts}) do
     rows = if opts[:optional] == true, do: "several", else: "several or with none"

@@ -133,8 +133,9 @@ defmodule Hologram.DB.Reset do
   Refuses, changing nothing:
 
     * while another client is connected to the database,
-    * when its marker says it belongs to another app, another env, or the migrator - the given
-      app and env are the current ones - or when the marker has more than one row,
+    * when its marker says it belongs to another app or another env - the given app and env are
+      the current ones - or, outside dev, to the migrator, or when the marker has more than one
+      row,
     * when it has Hologram schemas but no marker and its host isn't this machine (localhost,
       127.0.0.1 or ::1, see Hologram.DB.Config.local_host?/1), since the reset can't tell a dev
       database from a production one then,
@@ -212,9 +213,14 @@ defmodule Hologram.DB.Reset do
       %{managed_by: "reconciliation"} ->
         :ok
 
+      # The dev database follows the migrations, and one schema reconciliation built before it
+      # did is reset to start following them.
+      %{managed_by: "migrations"} when env == "dev" ->
+        :ok
+
       %{managed_by: managed_by} ->
-        raise ~s(database "#{database}" is managed by #{managed_by} - the reset clears only ) <>
-                "a database schema reconciliation manages"
+        raise ~s(database "#{database}" is managed by #{managed_by} - the #{env} env reset ) <>
+                "clears only a database schema reconciliation manages"
     end
   end
 

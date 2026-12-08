@@ -68,6 +68,121 @@ defmodule Mix.Tasks.Holo.Db.ResetTest do
     end
   end
 
+  describe "report_dev_build/3" do
+    test "says the database was built from the migrations and the draft when the draft applied" do
+      output =
+        capture_io(fn -> assert Task.report_dev_build(:done, :in_step, "my_app_dev") == :ok end)
+
+      assert output ==
+               ~s(Built the Hologram schema of database "my_app_dev" from the migrations and the draft\n)
+    end
+
+    test "says the database was built from the migrations when there was no draft to apply" do
+      output =
+        capture_io(fn ->
+          assert Task.report_dev_build(:nothing_to_do, :in_step, "my_app_dev") == :ok
+        end)
+
+      assert output ==
+               ~s(Built the Hologram schema of database "my_app_dev" from the migrations\n)
+    end
+
+    test "says where the draft's question is when the draft didn't apply" do
+      path = Path.join(File.cwd!(), "app/migrations/draft.ex")
+
+      output =
+        capture_io(fn ->
+          assert Task.report_dev_build({:question, path, 7}, :mismatch, "my_app_dev") == :ok
+        end)
+
+      assert output ==
+               normalize_newlines("""
+               Built the Hologram schema of database "my_app_dev" from the migrations
+               The draft has a question at app/migrations/draft.ex:7, so it didn't apply
+               """)
+    end
+
+    test "says to run mix holo.gen.migration when the data model is ahead of what applied" do
+      output =
+        capture_io(fn -> assert Task.report_dev_build(:done, :mismatch, "my_app_dev") == :ok end)
+
+      assert output ==
+               normalize_newlines("""
+               Built the Hologram schema of database "my_app_dev" from the migrations and the draft
+               The data model has changes the migrations and the draft don't cover - run mix holo.gen.migration
+               """)
+    end
+
+    test "says to run mix holo.gen.migration when the data model is ahead of the migrations" do
+      output =
+        capture_io(fn ->
+          assert Task.report_dev_build(:nothing_to_do, :mismatch, "my_app_dev") == :ok
+        end)
+
+      assert output ==
+               normalize_newlines("""
+               Built the Hologram schema of database "my_app_dev" from the migrations
+               The data model has changes the migrations and the draft don't cover - run mix holo.gen.migration
+               """)
+    end
+
+    test "raises a task error when the build failed" do
+      message =
+        ~s(building the Hologram schema of database "my_app_dev" from the migrations and the draft failed: bad op)
+
+      assert_raise Mix.Error, message, fn ->
+        Task.report_dev_build({:failed, "bad op"}, :mismatch, "my_app_dev")
+      end
+    end
+
+    test "raises a task error when the database isn't in step after the build" do
+      message =
+        ~s(building the Hologram schema of database "my_app_dev" from the migrations and the draft failed: its status is :out_of_step)
+
+      assert_raise Mix.Error, message, fn ->
+        Task.report_dev_build(:out_of_step, :out_of_step, "my_app_dev")
+      end
+    end
+  end
+
+  describe "refuse_draft_files!/2" do
+    setup %{seeds_path: seeds_path} do
+      [dir: Path.dirname(seeds_path)]
+    end
+
+    test "passes a draft file the draft compiled from", %{dir: dir} do
+      source_code = "defmodule MyApp.Migrations.Draft do\nend\n"
+      path = Path.join(dir, "draft.ex")
+      File.write!(path, source_code)
+      draft = %{source_code: source_code}
+
+      assert Task.refuse_draft_files!(draft, dir) == :ok
+    end
+
+    test "refuses a draft a finalize moved aside and didn't put back", %{dir: dir} do
+      path = Path.join(dir, "draft.ex.finalizing")
+      File.write!(path, "defmodule MyApp.Migrations.Draft do\nend\n")
+
+      message =
+        "#{Path.relative_to_cwd(path)} is a draft a finalize moved aside and didn't put back - " <>
+          "rename it to draft.ex and run again, or delete it if #{Path.relative_to_cwd(dir)} " <>
+          "holds the finalized migration it became"
+
+      assert_raise Mix.Error, message, fn -> Task.refuse_draft_files!(nil, dir) end
+    end
+
+    test "refuses a draft file that compiled to no draft module", %{dir: dir} do
+      path = Path.join(dir, "draft.ex")
+      File.write!(path, "")
+
+      message =
+        "#{Path.relative_to_cwd(path)} changed since it last compiled - wait for the reload, " <>
+          "or fix what keeps it from compiling, then run again"
+
+      assert_raise Mix.Error, message, fn -> Task.refuse_draft_files!(nil, dir) end
+    end
+  end
+
   describe "run_seeds/1" do
     test "runs the seeds file", %{seeds_path: seeds_path} do
       Process.register(self(), :holo_db_reset_test)

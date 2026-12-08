@@ -96,11 +96,28 @@ defmodule Hologram.MigrationTest do
 
       expected_msg =
         "app/migrations/20260813091522000.ex:7 references MyApp.Old, renamed on line 4 - " <>
-          "move the rename first and use MyApp.New"
+          "use MyApp.New"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         compile_migration("20260813091522000", body)
       end
+    end
+
+    test "accepts a module updating an entity by its old name before renaming it" do
+      body = """
+      update_entity_type MyApp.Old do
+        add_attribute :title, :string
+      end
+
+      rename_entity_type MyApp.Old, MyApp.New
+      """
+
+      module = compile_migration("20260813091522000", body)
+
+      assert Enum.map(module.__hologram_migration__().ops, & &1.op) == [
+               :add_attribute,
+               :rename_entity_type
+             ]
     end
 
     test "refuses an op holding a value the database can't keep" do
@@ -1146,7 +1163,8 @@ defmodule Hologram.MigrationTest do
       expected_msg =
         "invalid migration file name app/migrations/add_tasks.ex - a migration file is named " <>
           "after its version: 17 digits of a UTC time down to the millisecond with the " <>
-          "\".ex\" extension, e.g. \"20260813091500945.ex\""
+          ~s(".ex" extension, e.g. "20260813091500945.ex") <>
+          ", or is the migration draft, draft.ex"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         Code.compile_string(code, "app/migrations/add_tasks.ex")
@@ -1158,7 +1176,8 @@ defmodule Hologram.MigrationTest do
         expected_msg =
           "invalid migration file name app/migrations/#{version}.ex - a migration file is " <>
             "named after its version: 17 digits of a UTC time down to the millisecond with " <>
-            "the \".ex\" extension, e.g. \"20260813091500945.ex\""
+            ~s(the ".ex" extension, e.g. "20260813091500945.ex") <>
+            ", or is the migration draft, draft.ex"
 
         assert_error Hologram.CompileError, expected_msg, fn ->
           compile_migration(version, "")
@@ -1349,7 +1368,8 @@ defmodule Hologram.MigrationTest do
       expected_msg =
         "invalid migration file name app/migrations/20260813091522000.exs - a migration file " <>
           "is named after its version: 17 digits of a UTC time down to the millisecond with " <>
-          "the \".ex\" extension, e.g. \"20260813091500945.ex\""
+          ~s(the ".ex" extension, e.g. "20260813091500945.ex") <>
+          ", or is the migration draft, draft.ex"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         Code.compile_string(code, "app/migrations/20260813091522000.exs")
@@ -1369,6 +1389,53 @@ defmodule Hologram.MigrationTest do
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         Code.compile_string(code, "app/migrations/20260813091522000.ex")
+      end
+    end
+
+    test "accepts the migration draft, draft.ex, with a module ending in Draft" do
+      module = compile_migration("draft", "create_entity_type MyApp.Task")
+
+      assert %{
+               version: :draft,
+               path: "app/migrations/draft.ex",
+               ops: [%{op: :create_entity_type}]
+             } =
+               module.__hologram_migration__()
+    end
+
+    test "rejects a migration draft whose module doesn't end in Draft" do
+      code = """
+      defmodule MyApp.Migrations.V20260813091522000 do
+        use Hologram.Migration
+      end
+      """
+
+      expected_msg =
+        "app/migrations/draft.ex defines MyApp.Migrations.V20260813091522000 - " <>
+          "the module name must end in Draft"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        Code.compile_string(code, "app/migrations/draft.ex")
+      end
+    end
+
+    test "rejects a migration file named like the draft in another way" do
+      for file_name <- ["Draft.ex", "draft.exs", "draft_tasks.ex"] do
+        code = """
+        defmodule MyApp.Migrations.Draft do
+          use Hologram.Migration
+        end
+        """
+
+        expected_msg =
+          "invalid migration file name app/migrations/#{file_name} - a migration file is " <>
+            "named after its version: 17 digits of a UTC time down to the millisecond with " <>
+            ~s(the ".ex" extension, e.g. "20260813091500945.ex") <>
+            ", or is the migration draft, draft.ex"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          Code.compile_string(code, "app/migrations/#{file_name}")
+        end
       end
     end
   end

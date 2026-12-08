@@ -19,7 +19,10 @@ defmodule Hologram.Migration do
   the UTC time it was made at down to the millisecond, as 17 digits like
   `20260813091500945.ex`, and the module name ends in `V` followed by the same digits. The
   build refuses a migration module that breaks any of these, or whose digits aren't a real
-  date and time.
+  date and time. The one exception is the migration draft, `app/migrations/draft.ex`, whose
+  module name ends in `Draft`: the generator writes it and the dev database applies it, so it
+  compiles in dev and test only, and finalizing it gives it a version and a module name ending in
+  `V` and the same digits.
 
   The module's `__hologram_migration__/0` returns the version, the file path, the file's text -
   nil when the build couldn't read it as text a database can hold - and the ops as a plain list
@@ -376,6 +379,9 @@ defmodule Hologram.Migration do
   alias Hologram.Query.Expression
   alias Hologram.Runtime.Serializer
 
+  # The migration draft's file name: the draft has no version until it is finalized.
+  @draft_file_name "draft.ex"
+
   # A migration module's file name is its version - 17 digits of a UTC time, nothing else: the
   # year, month, day, hour, minute, second and millisecond.
   @file_name_regex ~r/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{3})\.ex$/
@@ -561,7 +567,7 @@ defmodule Hologram.Migration do
 
     ops = FieldAccess.rewrite(settled_ops, env)
 
-    version = Path.basename(env.file, ".ex")
+    version = file_version(env.file)
     path = Path.relative_to_cwd(env.file)
     source_code = read_source_code(env.file)
 
@@ -595,6 +601,7 @@ defmodule Hologram.Migration do
     Value.validate_ops!(migration.ops, migration.path, env.module, backfill_functions)
     validate_storable!(migration.ops, migration.path)
     Loader.verify_rename_order!(migration.ops, migration.path)
+    Loader.validate_no_draft!([migration], build_env())
     Loader.validate_resolved!([migration], build_env())
   end
 
@@ -772,7 +779,7 @@ defmodule Hologram.Migration do
   Records the placeholder op demanding human resolution of the given kind of detected
   change, with the detected facts as its payload.
 
-  A migration file containing a resolve! op is a draft - verification, the check task,
+  A migration file containing a resolve! op is unresolved - verification, the check task,
   and the applier all refuse it until the line is replaced by the ops that express
   what happened.
   """
@@ -1766,12 +1773,16 @@ defmodule Hologram.Migration do
     file_name = Path.basename(abs_file)
 
     case Regex.run(@file_name_regex, file_name, capture: :all_but_first) do
+      nil when file_name == @draft_file_name ->
+        :ok
+
       nil ->
         raise Hologram.CompileError,
           message:
             "invalid migration file name #{file} - a migration file is named after its " <>
               "version: 17 digits of a UTC time down to the millisecond with the \".ex\" " <>
-              "extension, e.g. \"20260813091500945.ex\""
+              "extension, e.g. \"20260813091500945.ex\", or is the migration draft, " <>
+              "#{@draft_file_name}"
 
       digits ->
         if not real_time?(digits) do
@@ -1808,7 +1819,16 @@ defmodule Hologram.Migration do
   # A migration's file is named after its version, and its module after the file - the
   # version is read from the file name, and the module name only restates it, so a reader
   # never meets two versions that disagree. One directory holds every migration, so the
-  # filesystem keeps versions unique.
+  # filesystem keeps versions unique. The draft, draft.ex, has no version yet: its module ends
+  # in Draft.
+  # The version a migration file's name gives it: its 17 digits, or :draft for the draft.
+  defp file_version(abs_file) do
+    case Path.basename(abs_file) do
+      @draft_file_name -> :draft
+      file_name -> Path.basename(file_name, ".ex")
+    end
+  end
+
   defp validate_location!(caller) do
     file = Path.relative_to_cwd(caller.file)
 
@@ -1818,7 +1838,11 @@ defmodule Hologram.Migration do
   end
 
   defp validate_module_name!(caller, file) do
-    expected_segment = "V" <> Path.basename(caller.file, ".ex")
+    expected_segment =
+      case file_version(caller.file) do
+        :draft -> "Draft"
+        version -> "V" <> version
+      end
 
     # Split from the inspected name rather than with Module.split/1, which raises on a
     # module named by a bare atom - that name is refused like any other mismatch.

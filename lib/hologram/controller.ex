@@ -13,6 +13,8 @@ defmodule Hologram.Controller do
   alias Hologram.Entity.Model
   alias Hologram.LiveReload
   alias Hologram.LiveReload.Diagnostic
+  alias Hologram.Migrator.Dev
+  alias Hologram.Migrator.DevNotice
   alias Hologram.Page
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
@@ -535,6 +537,90 @@ defmodule Hologram.Controller do
   end
 
   @doc """
+  Handles the dev database notice's HTTP POST asking for a generator run: brings the dev database,
+  the migration draft and the data model in step, as mix holo.gen.migration does (see
+  `Hologram.Migrator.Dev.run/0`), and answers with what happened as JSON (see
+  `dev_database_run_reply/2`). Dev only: the router answers 404 elsewhere.
+
+  Answers 403 when the CSRF token doesn't check out, before running anything. Waits for the data
+  model a live reload holds first (see `Hologram.LiveReload.await_model/0`), runs in the request
+  process, then has the tabs told what the dev database's status now says (see
+  `Hologram.LiveReload.database_status_changed/0`), a failed run's too, which can store a
+  mismatch, as when its index repair raises. Never stored.
+  """
+  @spec handle_dev_database_run_request(Plug.Conn.t()) :: Plug.Conn.t()
+  def handle_dev_database_run_request(initial_conn) do
+    conn = PlugConnUtils.init_conn(initial_conn)
+
+    if validate_csrf_token(conn) do
+      LiveReload.await_model()
+
+      result = Dev.run()
+
+      # Tells the stored status, which a run that failed before storing one leaves as it was.
+      LiveReload.database_status_changed()
+
+      conn
+      |> Plug.Conn.put_resp_header("cache-control", "no-store")
+      |> send_json(dev_database_run_reply(result, Dev.stored_status()))
+      |> Plug.Conn.halt()
+    else
+      forbid(conn, "CSRF token validation failed")
+    end
+  end
+
+  @doc """
+  Handles the dev database notice's HTTP GET asking whether the dev database is in step: answers
+  `{"in_step": true}` or `{"in_step": false}` as JSON, from the status the dev server last stored
+  (see `Hologram.Migrator.Dev.stored_status/0`), so it reads no database. Dev only: the router
+  answers 404 elsewhere. Never stored, since it is only true at the moment it is sent.
+  """
+  @spec handle_dev_database_status_request(Plug.Conn.t()) :: Plug.Conn.t()
+  def handle_dev_database_status_request(conn) do
+    conn
+    |> Plug.Conn.put_resp_header("cache-control", "no-store")
+    |> send_json(%{in_step: Dev.stored_status() == :in_step})
+    |> Plug.Conn.halt()
+  end
+
+  @doc """
+  Returns the JSON reply to the dev database notice's run request for the given result of a
+  generator run (see `Hologram.Migrator.Dev.run/5`) and the dev database status stored once it
+  returned (see `Hologram.Migrator.Dev.stored_status/0`). Nothing to do answers done, as the notice
+  shows both alike. A question carries its path, relative to the working directory, and line, and a
+  failure the first line of its reason.
+
+  A run that was done or had nothing to do answers done only when the stored status is in step,
+  since the notice reloads the page on done. A status stored meanwhile for a newer data model, as by
+  a live reload pass beside the run, can say otherwise: a mismatch answers changed, which a run
+  for the newer model brings in step, and out of step or rebuild needed answer as those results do.
+  """
+  @spec dev_database_run_reply(Dev.run_result(), Dev.status()) ::
+          %{atom => String.t() | pos_integer}
+  def dev_database_run_reply(result, stored_status)
+
+  def dev_database_run_reply(result, stored_status) when result in [:done, :nothing_to_do] do
+    case stored_status do
+      :in_step -> %{result: "done"}
+      :mismatch -> %{result: "changed"}
+      status -> dev_database_run_reply(status, stored_status)
+    end
+  end
+
+  def dev_database_run_reply({:question, path, line}, _stored_status) do
+    %{result: "question", path: Path.relative_to_cwd(path), line: line}
+  end
+
+  def dev_database_run_reply({:failed, reason}, _stored_status) do
+    [first_line | _lines] = String.split(reason, "\n", parts: 2)
+    %{result: "failed", reason: first_line}
+  end
+
+  def dev_database_run_reply(:out_of_step, _stored_status), do: %{result: "out_of_step"}
+
+  def dev_database_run_reply(:rebuild_needed, _stored_status), do: %{result: "rebuild_needed"}
+
+  @doc """
   Handles the identity tag HTTP GET request: answers with no body and the tag of the identity the
   request's session holds in the `hologram-identity-tag` header (see
   `Hologram.Runtime.Session.identity_tag/1`).
@@ -790,7 +876,11 @@ defmodule Hologram.Controller do
 
   Reads the body itself, since the client sends it with no content type and Plug.Parsers leaves it
   unread. Answers 413 when it's over the limit, 408 when it stopped arriving (unless the web server
-  raises or closes the connection first), and 400 when it isn't a JSON object.
+  raises or closes the connection first), and 400 when it isn't a JSON object. In dev, answers 503
+  while the dev database isn't in step with the code (see `Hologram.Migrator.DevNotice.paused?/0`),
+  and the client sends the batch again later. The 503 comes once the body is read and the wait for
+  the data model is over, so a slow upload delays it, and it takes precedence over the CSRF check
+  and those body errors.
 
   Checks the CSRF token and the instance cross-check exactly as a command request does, checks that
   the batch was made for the session's user and that its replica id is one the session presenting
@@ -825,6 +915,10 @@ defmodule Hologram.Controller do
       |> put_identity_tag_header()
 
     cond do
+      # Checked once the wait is over, since a live reload pass changes the status.
+      DevNotice.paused?() ->
+        DevNotice.refuse(conn)
+
       not validate_csrf_token(conn) ->
         forbid(conn, "CSRF token validation failed")
 
@@ -876,13 +970,21 @@ defmodule Hologram.Controller do
   # The error page's run starts from the server struct the failed run started from, so nothing the
   # failed run put on its own reaches the error page or the response.
   @spec answer_exception(
+          Plug.Conn.t(),
           Server.t(),
           :error | :exit | :throw,
           term,
           Exception.stacktrace(),
           (module, Server.t(), [[Diagnostic.segment()]] | nil -> Plug.Conn.t())
         ) :: no_return
-  defp answer_exception(server_struct, kind, reason, stacktrace, build_error_page_response) do
+  defp answer_exception(
+         initial_conn,
+         server_struct,
+         kind,
+         reason,
+         stacktrace,
+         build_error_page_response
+       ) do
     terminal_server_struct = %{server_struct | status: 500}
 
     build_response = fn error_page ->
@@ -890,9 +992,9 @@ defmodule Hologram.Controller do
       build_error_page_response.(error_page, terminal_server_struct, server_error)
     end
 
-    with %Plug.Conn{} = built_conn <-
-           build_exception_response(terminal_server_struct, build_response),
-         %Plug.Conn{} = sent_conn <- send_exception_response(built_conn) do
+    with response when response != nil <-
+           build_exception_response(initial_conn, terminal_server_struct, build_response),
+         %Plug.Conn{} = sent_conn <- send_exception_response(response) do
       maybe_log_exception(kind, reason, stacktrace)
 
       WrapperError.reraise(sent_conn, kind, reason, stacktrace)
@@ -917,6 +1019,30 @@ defmodule Hologram.Controller do
        ) do
     maybe_await_page_bundle(page_module)
 
+    # A save during the wait can leave the dev database out of step after the router checked it, so
+    # the page waits behind the notice then too (see Hologram.Migrator.DevNotice).
+    if DevNotice.paused?() do
+      DevNotice.send_document(initial_conn)
+    else
+      run_page_request(
+        initial_conn,
+        page_module,
+        params,
+        client_claimed_sub_keys,
+        renderer_opts,
+        build_response
+      )
+    end
+  end
+
+  defp run_page_request(
+         initial_conn,
+         page_module,
+         params,
+         client_claimed_sub_keys,
+         renderer_opts,
+         build_response
+       ) do
     conn = Session.init(initial_conn)
 
     server_struct = %{
@@ -964,13 +1090,26 @@ defmodule Hologram.Controller do
       {:built, built_conn} ->
         send_built_response(built_conn)
 
+      # A save during the wait for the error page's bundle can leave the dev database out of step
+      # too, and the error page waits behind the notice then the way the page does.
       {:error_page, error_page, terminal_server_struct} ->
-        error_page
-        |> build_error_page_response.(terminal_server_struct, nil)
-        |> send_built_response()
+        if DevNotice.paused?() do
+          DevNotice.send_document(initial_conn)
+        else
+          error_page
+          |> build_error_page_response.(terminal_server_struct, nil)
+          |> send_built_response()
+        end
 
       {:exception, kind, reason, stacktrace} ->
-        answer_exception(server_struct, kind, reason, stacktrace, build_error_page_response)
+        answer_exception(
+          initial_conn,
+          server_struct,
+          kind,
+          reason,
+          stacktrace,
+          build_error_page_response
+        )
     end
   end
 
@@ -1079,27 +1218,35 @@ defmodule Hologram.Controller do
 
   # The response with the error page shown for an exception, nil when there is no such error page or
   # when it can't be built. What goes wrong here is logged rather than raised, so it doesn't take the
-  # place of the exception the error page is shown for.
-  defp build_exception_response(terminal_server_struct, build_response) do
-    if error_page = await_error_page(terminal_server_struct) do
-      try do
-        build_response.(error_page)
-      catch
-        kind, reason ->
-          log_error_page_exception(
-            "#{inspect(error_page)} raised while rendering the error page for an exception",
-            kind,
-            reason,
-            __STACKTRACE__
-          )
+  # place of the exception the error page is shown for. A save during the wait for the error page's
+  # bundle can leave the dev database out of step, and the error page waits behind the notice then,
+  # as one shown for a response does: {:notice, initial_conn} stands for the notice document.
+  defp build_exception_response(initial_conn, terminal_server_struct, build_response) do
+    error_page = await_error_page(terminal_server_struct)
 
-          nil
-      end
+    cond do
+      error_page == nil -> nil
+      DevNotice.paused?() -> {:notice, initial_conn}
+      true -> build_error_page_for_exception(error_page, build_response)
     end
   catch
     kind, reason ->
       log_error_page_exception(
         "Looking up the error page for an exception raised",
+        kind,
+        reason,
+        __STACKTRACE__
+      )
+
+      nil
+  end
+
+  defp build_error_page_for_exception(error_page, build_response) do
+    build_response.(error_page)
+  catch
+    kind, reason ->
+      log_error_page_exception(
+        "#{inspect(error_page)} raised while rendering the error page for an exception",
         kind,
         reason,
         __STACKTRACE__
@@ -2016,9 +2163,24 @@ defmodule Hologram.Controller do
     |> Plug.Conn.halt()
   end
 
-  # Sends the response with the error page shown for an exception, and returns nil when that fails, as
-  # when the client is gone or a before_send callback raises. What goes wrong here is logged rather than
-  # raised, so it doesn't take the place of the exception the error page is shown for.
+  # Sends the response with the error page shown for an exception, or the notice document that takes
+  # its place (see build_exception_response/3), and returns nil when that fails, as when the client
+  # is gone or a before_send callback raises. What goes wrong here is logged rather than raised, so it
+  # doesn't take the place of the exception the error page is shown for.
+  defp send_exception_response({:notice, initial_conn}) do
+    DevNotice.send_document(initial_conn)
+  catch
+    kind, reason ->
+      log_error_page_exception(
+        "Sending the notice document for an exception failed",
+        kind,
+        reason,
+        __STACKTRACE__
+      )
+
+      nil
+  end
+
   defp send_exception_response(built_conn) do
     send_built_response(built_conn)
   catch

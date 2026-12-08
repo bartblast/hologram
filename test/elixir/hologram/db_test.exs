@@ -25,6 +25,7 @@ defmodule Hologram.DBTest do
   alias Hologram.Entity.Model
   alias Hologram.Entity.NotIncluded
   alias Hologram.Entity.Validator
+  alias Hologram.Migrator.Dev
   alias Hologram.MisuseError
   alias Hologram.Query
   alias Hologram.Reflection
@@ -191,6 +192,20 @@ defmodule Hologram.DBTest do
 
   # Waits for the time limit of the transaction the calling process is in to pass and the driver to
   # close its connection, without sending anything on it.
+  # Runs the test as in dev, with the given stored status of the dev database and a dev index plan
+  # converged to that no mapping gives.
+  defp put_dev_status(status) do
+    System.put_env("HOLOGRAM_ENV", "dev")
+
+    on_exit(fn ->
+      System.delete_env("HOLOGRAM_ENV")
+      :persistent_term.erase({Hologram.Migrator.Dev, :status})
+    end)
+
+    :persistent_term.put({Hologram.Migrator.Dev, :status}, status)
+    :persistent_term.put({Hologram.Migrator.Dev, :plan}, :none)
+  end
+
   defp wait_until_closed do
     {:transaction, connection, 1} = Process.get({Connection, :transaction})
 
@@ -199,9 +214,7 @@ defmodule Hologram.DBTest do
 
   # The boot steps wait before they touch the database: each is left waiting on a pool that
   # cannot reach it, and stopped there.
-  defp assert_waits_for_database(boot_step) do
-    run_boot_step = fn -> apply(Hologram.DB, boot_step, []) end
-
+  defp assert_waits_for_database(run_boot_step) do
     log =
       capture_log(fn ->
         pool = start_unreachable_pool()
@@ -412,7 +425,7 @@ defmodule Hologram.DBTest do
       assert Enum.map(children, & &1.id) == [DBConnection.ConnectionPool]
     end
 
-    test "adds the schema reconciliation and local database rebuild boot steps in dev" do
+    test "adds the dev migrations and local database rebuild boot steps in dev" do
       System.put_env("HOLOGRAM_ENV", "dev")
       on_exit(fn -> System.delete_env("HOLOGRAM_ENV") end)
 
@@ -420,9 +433,32 @@ defmodule Hologram.DBTest do
 
       assert Enum.map(children, & &1.id) == [
                DBConnection.ConnectionPool,
-               :schema_reconciliation,
+               :dev_migrations,
                :local_database_rebuild
              ]
+
+      assert Enum.at(children, 1).start == {Hologram.Migrator.Dev, :boot, []}
+    end
+
+    test "starts only the connection pool in dev when told not to boot" do
+      System.put_env("HOLOGRAM_ENV", "dev")
+      on_exit(fn -> System.delete_env("HOLOGRAM_ENV") end)
+
+      {:ok, {_flags, [%{start: {_pool, :start_link, [{Hologram.DB.Protocol, opts}]}}] = children}} =
+        init(boot: false)
+
+      assert Enum.map(children, & &1.id) == [DBConnection.ConnectionPool]
+      refute Keyword.has_key?(opts, :boot)
+    end
+
+    test "derives no mapping when told not to boot" do
+      mapping = :persistent_term.get(mapping_key())
+      :persistent_term.put(mapping_key(), :not_derived)
+      on_exit(fn -> :persistent_term.put(mapping_key(), mapping) end)
+
+      {:ok, _spec} = init(boot: false)
+
+      assert :persistent_term.get(mapping_key()) == :not_derived
     end
 
     test "adds the migration apply and local database rebuild boot steps outside dev and test" do
@@ -468,7 +504,11 @@ defmodule Hologram.DBTest do
 
   describe "migrate_at_boot/0" do
     test "waits for the database first" do
-      assert_waits_for_database(:migrate_at_boot)
+      assert_waits_for_database(&migrate_at_boot/0)
+    end
+
+    test "the dev boot step waits for the database first" do
+      assert_waits_for_database(&Dev.boot/0)
     end
   end
 
@@ -495,12 +535,6 @@ defmodule Hologram.DBTest do
     end
   end
 
-  describe "reconcile_at_boot/0" do
-    test "waits for the database first" do
-      assert_waits_for_database(:reconcile_at_boot)
-    end
-  end
-
   describe "reconciliation_context/0" do
     test "carries the mapping, the model, guard facts, and Hologram version" do
       context = reconciliation_context()
@@ -511,23 +545,6 @@ defmodule Hologram.DBTest do
       assert context.otp_app == "hologram"
       assert context.env == "test"
       assert context.hologram_version == Mix.Project.config()[:version]
-    end
-
-    test "says the host of the configured database is local" do
-      assert reconciliation_context().local_host? == true
-    end
-
-    test "says the host of the configured database is remote" do
-      database_config = Application.get_env(:hologram, :database, [])
-
-      Application.put_env(:hologram, :database,
-        url: "postgres://user:secret@db.example.com/app_test",
-        ssl: false
-      )
-
-      on_exit(fn -> Application.put_env(:hologram, :database, database_config) end)
-
-      assert reconciliation_context().local_host? == false
     end
   end
 
@@ -1466,6 +1483,23 @@ defmodule Hologram.DBTest do
       assert {:ok, %{model: ^model}} = ModelHistory.fetch_model(data_model_digest)
     end
 
+    test "in dev, leaves the schema to the migrations and computes the dev database's status" do
+      System.put_env("HOLOGRAM_ENV", "dev")
+
+      on_exit(fn ->
+        System.delete_env("HOLOGRAM_ENV")
+        :persistent_term.erase({Hologram.Migrator.Dev, :status})
+      end)
+
+      {:ok, _result} = Connection.query(~s(DROP SCHEMA "hologram_data" CASCADE))
+
+      assert reload(Reflection.list_entities(), Reflection.list_roles()) == :ok
+
+      # The fixture database's marker says schema reconciliation manages it.
+      assert Dev.stored_status() == :rebuild_needed
+      refute Map.has_key?(Introspection.schema().tables, Mapper.table_name(Module1))
+    end
+
     test "derives the mapping from the given modules" do
       expected_msg =
         normalize_newlines("""
@@ -1481,14 +1515,17 @@ defmodule Hologram.DBTest do
 
   describe "reload_indexes/0" do
     @plan_key {Hologram.DB, :plan}
+    @dev_plan_key {Hologram.Migrator.Dev, :plan}
 
     setup do
-      original_plan = :persistent_term.get(@plan_key, nil)
+      original_plans =
+        Map.new([@plan_key, @dev_plan_key], &{&1, :persistent_term.get(&1, nil)})
 
       on_exit(fn ->
-        if original_plan,
-          do: :persistent_term.put(@plan_key, original_plan),
-          else: :persistent_term.erase(@plan_key)
+        Enum.each(original_plans, fn
+          {key, nil} -> :persistent_term.erase(key)
+          {key, plan} -> :persistent_term.put(key, plan)
+        end)
       end)
     end
 
@@ -1502,6 +1539,36 @@ defmodule Hologram.DBTest do
 
       assert Introspection.schema() == Schema.from_mapping(mapping(), IndexPlan.plan(mapping()))
       assert :persistent_term.get(@plan_key) == IndexPlan.plan(mapping())
+    end
+
+    test "in dev, leaves the indexes alone when the dev database isn't in step" do
+      put_dev_status(:rebuild_needed)
+
+      plan = IndexPlan.plan(mapping())
+      {table, indexes} = Enum.find(plan, fn {_table, indexes} -> indexes != %{} end)
+
+      index =
+        indexes
+        |> Map.keys()
+        |> Enum.min()
+
+      {:ok, _result} = Connection.query(~s(DROP INDEX "hologram_data"."#{index}"))
+
+      assert reload_indexes() == :ok
+
+      refute Map.has_key?(Introspection.schema().tables[table].indexes, index)
+      assert :persistent_term.get(@dev_plan_key) == :none
+    end
+
+    # The converge runs on a session of its own, which the test's uncommitted changes would block,
+    # so the indexes it builds are another test's: here it stores the plan once it converged.
+    test "in dev, converges the plan when the dev database is in step" do
+      put_dev_status(:in_step)
+
+      assert reload_indexes() == :ok
+
+      assert {_generation, plan} = :persistent_term.get(@dev_plan_key)
+      assert plan == IndexPlan.plan(mapping())
     end
 
     test "leaves the schema alone when the index plan is the last one converged to" do

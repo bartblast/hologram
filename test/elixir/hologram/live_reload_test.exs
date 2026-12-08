@@ -16,6 +16,7 @@ defmodule Hologram.LiveReloadTest do
   alias Hologram.Commons.ETS
   alias Hologram.Entity.Model
   alias Hologram.LiveReload
+  alias Hologram.Migrator.Dev
   alias Hologram.Policy
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Test.Fixtures.Entity.Module1, as: Entity1
@@ -821,6 +822,146 @@ defmodule Hologram.LiveReloadTest do
     end
   end
 
+  describe "database_status_changed/0" do
+    test "does nothing when live reload is not running" do
+      wait_for_process_cleanup(LiveReload)
+
+      assert LiveReload.database_status_changed() == :ok
+    end
+  end
+
+  describe "handle_cast/2, :database_status_changed" do
+    setup do
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+
+      Phoenix.PubSub.subscribe(Hologram.PubSub, "hologram_live_reload")
+
+      [state: LiveReload.initial_state(nil)]
+    end
+
+    test "tells the tabs it compiled when the dev database is in step", %{state: state} do
+      :persistent_term.put({Dev, :status}, :in_step)
+
+      assert {:noreply, new_state} = LiveReload.handle_cast(:database_status_changed, state)
+
+      assert new_state == %{state | outcome: :compiled}
+      assert_received :compiled
+    end
+
+    test "tells the tabs of the mismatch when the dev database isn't in step", %{state: state} do
+      :persistent_term.put({Dev, :status}, :mismatch)
+
+      assert {:noreply, new_state} = LiveReload.handle_cast(:database_status_changed, state)
+
+      assert new_state == %{state | outcome: :database_mismatch}
+      assert_received :database_mismatch
+      refute_received :compiled
+    end
+
+    test "leaves a compilation error", %{state: state} do
+      :persistent_term.put({Dev, :status}, :in_step)
+      state = %{state | outcome: {:compilation_error, [[]]}}
+
+      assert LiveReload.handle_cast(:database_status_changed, state) == {:noreply, state}
+      refute_received :compiled
+    end
+
+    test "leaves a compilation error when the dev database isn't in step", %{state: state} do
+      :persistent_term.put({Dev, :status}, :mismatch)
+      state = %{state | outcome: {:compilation_error, [[]]}}
+
+      assert LiveReload.handle_cast(:database_status_changed, state) == {:noreply, state}
+      refute_received :database_mismatch
+    end
+
+    test "tells nothing while a pass runs", %{state: state} do
+      :persistent_term.put({Dev, :status}, :in_step)
+      state = %{state | pass: %{ref: make_ref()}}
+
+      assert LiveReload.handle_cast(:database_status_changed, state) == {:noreply, state}
+      refute_received :compiled
+    end
+
+    test "tells nothing while a pass is coming", %{state: state} do
+      :persistent_term.put({Dev, :status}, :in_step)
+      state = %{state | timer_ref: make_ref()}
+
+      assert LiveReload.handle_cast(:database_status_changed, state) == {:noreply, state}
+      refute_received :compiled
+    end
+  end
+
+  describe "handle_cast/2, :replay_outcome" do
+    setup do
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+
+      [state: LiveReload.initial_state(nil)]
+    end
+
+    test "sends the outcome the last pass reported", %{state: state} do
+      state = %{state | outcome: :compiled}
+
+      assert LiveReload.handle_cast({:replay_outcome, self()}, state) == {:noreply, state}
+      assert_received :compiled
+    end
+
+    # As after a restart of the dev server that found the dev database behind at boot.
+    test "sends the mismatch before any pass reported when the dev database isn't in step", %{
+      state: state
+    } do
+      :persistent_term.put({Dev, :status}, :mismatch)
+
+      assert LiveReload.handle_cast({:replay_outcome, self()}, state) == {:noreply, state}
+      assert_received :database_mismatch
+    end
+
+    test "sends a compilation error it holds when the dev database isn't in step", %{
+      state: state
+    } do
+      :persistent_term.put({Dev, :status}, :mismatch)
+      state = %{state | outcome: {:compilation_error, [[]]}}
+
+      assert LiveReload.handle_cast({:replay_outcome, self()}, state) == {:noreply, state}
+      assert_received {:compilation_error, [[]]}
+      refute_received :database_mismatch
+    end
+
+    test "sends nothing before any pass reported when the dev database is in step", %{
+      state: state
+    } do
+      :persistent_term.put({Dev, :status}, :in_step)
+
+      assert LiveReload.handle_cast({:replay_outcome, self()}, state) == {:noreply, state}
+      refute_received _message
+    end
+
+    test "sends nothing while a pass runs", %{state: state} do
+      :persistent_term.put({Dev, :status}, :mismatch)
+      state = %{state | pass: %{ref: make_ref()}}
+
+      assert LiveReload.handle_cast({:replay_outcome, self()}, state) == {:noreply, state}
+      refute_received _message
+    end
+
+    test "sends nothing while a pass is coming", %{state: state} do
+      :persistent_term.put({Dev, :status}, :mismatch)
+      state = %{state | timer_ref: make_ref()}
+
+      assert LiveReload.handle_cast({:replay_outcome, self()}, state) == {:noreply, state}
+      refute_received _message
+    end
+
+    # The last pass's outcome can be stale by the time the coming pass reports, as a mismatch the
+    # database was brought in step from since.
+    test "sends no outcome the last pass reported while a pass is coming", %{state: state} do
+      :persistent_term.put({Dev, :status}, :in_step)
+      state = %{state | outcome: :database_mismatch, timer_ref: make_ref()}
+
+      assert LiveReload.handle_cast({:replay_outcome, self()}, state) == {:noreply, state}
+      refute_received _message
+    end
+  end
+
   describe "replay_outcome/1" do
     test "does nothing when live reload is not running" do
       wait_for_process_cleanup(LiveReload)
@@ -1358,6 +1499,41 @@ defmodule Hologram.LiveReloadTest do
       refute_received {:compilation_error, _lines}
     end
 
+    # The pass stores the dev database's status as it reloads the database.
+    test "a pass that compiled while the dev database isn't in step reports the mismatch", %{
+      pid: pid
+    } do
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts ->
+        :persistent_term.put({Dev, :status}, :mismatch)
+        :ok
+      end)
+
+      send(pid, {:debounced_reload, @file_path})
+
+      assert_receive :database_mismatch
+      refute_received :compiled
+    end
+
+    test "a stream attaching after a pass reported the mismatch is sent the mismatch", %{
+      pid: pid
+    } do
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts ->
+        :persistent_term.put({Dev, :status}, :out_of_step)
+        :ok
+      end)
+
+      send(pid, {:debounced_reload, @file_path})
+      assert_receive :database_mismatch
+
+      LiveReload.replay_outcome(self())
+
+      assert_receive :database_mismatch
+    end
+
     test "a stream attaching before any pass reported is sent nothing", %{pid: pid} do
       LiveReload.replay_outcome(self())
 
@@ -1366,6 +1542,109 @@ defmodule Hologram.LiveReloadTest do
 
       refute_received :compiled
       refute_received {:compilation_error, _lines}
+    end
+
+    test "a pass that crashes after storing a mismatch broadcasts the mismatch", %{pid: pid} do
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts ->
+        :persistent_term.put({Dev, :status}, :mismatch)
+        raise "boom"
+      end)
+
+      capture_log(fn ->
+        send(pid, {:debounced_reload, @file_path})
+        wait_until(fn -> :sys.get_state(pid).pass == nil end)
+      end)
+
+      assert_received :database_mismatch
+      refute_received :compiled
+    end
+
+    test "a superseded pass that crashes after storing a mismatch broadcasts nothing", %{
+      pid: pid
+    } do
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+
+      test_pid = self()
+
+      expect(LiveReloadMock, :reload, 2, fn
+        "first.ex", _endpoint, _opts ->
+          :persistent_term.put({Dev, :status}, :mismatch)
+          send(test_pid, {:first_started, self()})
+
+          receive do
+            :continue -> raise "boom"
+          end
+
+        "second.ex", _endpoint, _opts ->
+          :persistent_term.put({Dev, :status}, :in_step)
+          :ok
+      end)
+
+      capture_log(fn ->
+        send(pid, {:debounced_reload, "first.ex"})
+        assert_receive {:first_started, task_pid}
+
+        send(pid, {:debounced_reload, "second.ex"})
+        :sys.get_state(pid)
+        send(task_pid, :continue)
+
+        assert_receive :compiled
+      end)
+
+      refute_received :database_mismatch
+    end
+
+    # The pass the save's debounce holds back reports on the database it reloads.
+    test "a pass that crashes after storing a mismatch while a save's debounce runs broadcasts nothing",
+         %{pid: pid} do
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+
+      test_pid = self()
+
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts ->
+        :persistent_term.put({Dev, :status}, :mismatch)
+        send(test_pid, {:started, self()})
+
+        receive do
+          :continue -> raise "boom"
+        end
+      end)
+
+      capture_log(fn ->
+        send(pid, {:debounced_reload, @file_path})
+        assert_receive {:started, task_pid}
+
+        # As a save during the pass leaves it: a debounce timer running, no pass superseding yet.
+        :sys.replace_state(pid, &%{&1 | timer_ref: make_ref()})
+        send(task_pid, :continue)
+
+        wait_until(fn -> :sys.get_state(pid).pass == nil end)
+      end)
+
+      refute_received :database_mismatch
+    end
+
+    # A crashed pass forgot the outcome before it.
+    test "a stream attaching after a pass crashed is sent the mismatch", %{pid: pid} do
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts ->
+        :persistent_term.put({Dev, :status}, :mismatch)
+        raise "boom"
+      end)
+
+      capture_log(fn ->
+        send(pid, {:debounced_reload, @file_path})
+        wait_until(fn -> :sys.get_state(pid).pass == nil end)
+      end)
+
+      assert_received :database_mismatch
+
+      LiveReload.replay_outcome(self())
+
+      assert_receive :database_mismatch
     end
 
     test "a stream attaching while a pass runs is sent nothing", %{pid: pid} do

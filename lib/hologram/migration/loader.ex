@@ -6,31 +6,82 @@ defmodule Hologram.Migration.Loader do
   @doc """
   Returns the migrations the given migration modules define, ordered by version.
 
-  Each migration is a map with :version, :path, :ops, :source_code and :module. Raises naming
+  Each migration is a map with :version, :path, :ops, :source_code and :module. The migration
+  draft's version is :draft, and it sorts last. Raises naming
   both files when two modules define the same version - one directory holds every migration of an
   app, but an umbrella's apps each have their own.
   """
   @spec from_modules!(list(module)) :: list(%{atom => any})
   def from_modules!(modules) do
-    migrations =
-      modules
-      |> Enum.map(&Map.put(&1.__hologram_migration__(), :module, &1))
-      |> Enum.sort_by(& &1.version)
-
-    migrations
-    |> Enum.chunk_every(2, 1, :discard)
-    |> Enum.each(&validate_distinct_versions!/1)
-
-    migrations
+    modules
+    |> Enum.map(&migration/1)
+    |> sort_and_validate!()
   end
 
   @doc """
-  Returns the migrations the project's migration modules define, ordered by version (see
+  Returns the finalized migrations the project's migration modules define, ordered by version (see
   `from_modules!/1`).
+
+  The migration draft is left out: it isn't part of the history a deployment runs, and a build
+  outside dev and test refuses it. `draft/0` returns it.
   """
   @spec list!() :: list(%{atom => any})
   def list! do
-    from_modules!(Reflection.list_migrations())
+    list!(Reflection.list_migrations())
+  end
+
+  @doc """
+  Returns the finalized migrations among the given migration modules, ordered by version, as
+  `list!/0` does for the project's.
+  """
+  @spec list!(list(module)) :: list(%{atom => any})
+  def list!(modules) do
+    modules
+    |> Enum.map(&migration/1)
+    |> Enum.reject(&draft?/1)
+    |> sort_and_validate!()
+  end
+
+  @doc """
+  Returns the migration the project's migration draft, `app/migrations/draft.ex`, defines, in the
+  shape `from_modules!/1` gives, with :draft as its version - or nil when the project has no draft.
+  Raises when the project has more than one (see `draft/1`).
+  """
+  @spec draft() :: %{atom => any} | nil
+  def draft do
+    draft(Reflection.list_migrations())
+  end
+
+  @doc """
+  Returns the migration draft among the given migration modules, in the shape `from_modules!/1`
+  gives - or nil when none of them is a draft.
+
+  A project has at most one draft, but an umbrella's apps each have their own migrations
+  directory, so each could hold one. Raises Hologram.CompileError naming every draft's module and
+  file then, rather than applying and checking one of them only.
+  """
+  @spec draft(list(module)) :: %{atom => any} | nil
+  def draft(modules) do
+    drafts =
+      modules
+      |> Enum.map(&migration/1)
+      |> Enum.filter(&draft?/1)
+      |> Enum.sort_by(& &1.path)
+
+    case drafts do
+      [] ->
+        nil
+
+      [draft] ->
+        draft
+
+      drafts ->
+        raise Hologram.CompileError,
+          message:
+            "the project has #{length(drafts)} migration drafts, and it can have one - " <>
+              Enum.map_join(drafts, ", ", &"#{inspect(&1.module)} (#{&1.path})") <>
+              " - move their ops into one of them and delete the others"
+    end
   end
 
   @doc """
@@ -97,12 +148,76 @@ defmodule Hologram.Migration.Loader do
   end
 
   @doc """
-  Validates that none of the given migrations is a draft, in a build of the given
+  Validates that none of the given migrations is the migration draft, in a build of the given
   environment.
 
-  A draft compiles in dev and test, so the generator, which compiles the app before it
-  reads the history, can still read it and ask for its answers. Any other build is headed
-  for a deployment, and an unanswered question must not reach one. Returns :ok, or raises
+  The draft compiles in dev and test, where the generator writes it and the dev database applies
+  it. Any other build is headed for a deployment, which runs finalized migrations only. Returns
+  :ok, or raises Hologram.CompileError naming the draft's file.
+  """
+  @spec validate_no_draft!(list(%{atom => any}), atom) :: :ok
+  def validate_no_draft!(migrations, env) do
+    draft = Enum.find(migrations, &draft?/1)
+
+    if draft && env not in [:dev, :test] do
+      raise Hologram.CompileError,
+        message:
+          "#{draft.path} is a migration draft - finalize it with mix holo.gen.migration --finalize"
+    end
+
+    :ok
+  end
+
+  @doc """
+  Validates that the project has no migration draft, in a build of the given environment (see
+  `validate_no_draft!/2`).
+
+  Reads the compiled migration modules, so it covers a beam the build reuses from another
+  environment, as `validate_project_resolved!/1` does. Lists the modules only in a build that
+  refuses the draft.
+  """
+  @spec validate_project_no_draft!(atom) :: :ok
+  def validate_project_no_draft!(env) when env in [:dev, :test], do: :ok
+
+  def validate_project_no_draft!(env), do: validate_no_draft!(List.wrap(draft()), env)
+
+  @doc """
+  Validates that the project's migration draft, when it has one, is in the OTP app's migrations
+  directory (see `validate_draft_in_app!/2`).
+  """
+  @spec validate_project_draft_in_app!() :: :ok
+  def validate_project_draft_in_app!, do: validate_draft_in_app!(draft(), Reflection.otp_app())
+
+  @doc """
+  Validates that the given migration draft, when there is one, belongs to the given OTP app, whose
+  `app/migrations/` the generator, finalize and the dev reset work on.
+
+  In an umbrella, `draft/0` finds a sibling app's draft too, and a run on the given app's directory
+  would find no draft.ex there and take the draft as deleted. Raises naming the draft's file and the
+  app that holds it instead. A draft module no loaded app owns passes.
+  """
+  @spec validate_draft_in_app!(%{atom => any} | nil, atom) :: :ok
+  def validate_draft_in_app!(nil, _otp_app), do: :ok
+
+  def validate_draft_in_app!(draft, otp_app) do
+    case Application.get_application(draft.module) do
+      app when app in [nil, otp_app] ->
+        :ok
+
+      app ->
+        raise "the migration draft #{app_path(app, draft.path)} is in the #{inspect(app)} app, " <>
+                "not in the #{inspect(otp_app)} app this runs on - run it from the " <>
+                "#{inspect(app)} app, which holds the draft"
+    end
+  end
+
+  @doc """
+  Validates that none of the given migrations holds a resolve! op, in a build of the given
+  environment.
+
+  An unresolved migration compiles in dev and test, so the generator, which compiles the app
+  before it reads the history, can still read it and ask for its answers. Any other build is
+  headed for a deployment, and an unanswered question must not reach one. Returns :ok, or raises
   Hologram.CompileError naming each resolve! op's file and line.
   """
   @spec validate_resolved!(list(%{atom => any}), atom) :: :ok
@@ -112,23 +227,23 @@ defmodule Hologram.Migration.Loader do
     if unresolved != [] and env not in [:dev, :test] do
       raise Hologram.CompileError,
         message:
-          "the migration draft is not resolved yet, and a #{env} build refuses it:\n" <>
+          "the migrations have unanswered questions, and a #{env} build refuses them:\n" <>
             unresolved_lines(unresolved) <>
             "\nWrite the ops that express what happened, delete the resolve! lines, " <>
-            "then finalize with mix holo.gen.migration."
+            "then run mix holo.gen.migration."
     end
 
     :ok
   end
 
   @doc """
-  Validates that none of the project's migrations is a draft, in a build of the given
+  Validates that none of the project's migrations holds a resolve! op, in a build of the given
   environment (see `validate_resolved!/2`).
 
   Reads the compiled migration modules, so it covers a beam the build reuses from another
   environment, whose compile never refused it: under `build_per_environment: false` one
   build directory serves every environment. Lists the modules only in a build that refuses
-  drafts.
+  unresolved migrations.
   """
   @spec validate_project_resolved!(atom) :: :ok
   def validate_project_resolved!(env) when env in [:dev, :test], do: :ok
@@ -136,8 +251,8 @@ defmodule Hologram.Migration.Loader do
   def validate_project_resolved!(env), do: validate_resolved!(list!(), env)
 
   @doc """
-  Returns the resolve! ops of the given op list - the unresolved questions that make a
-  migration file a draft.
+  Returns the resolve! ops of the given op list - the unanswered questions that make a
+  migration file unresolved.
   """
   @spec unresolved(list(%{atom => any})) :: list(%{atom => any})
   def unresolved(ops) do
@@ -146,7 +261,7 @@ defmodule Hologram.Migration.Loader do
 
   @doc """
   Returns the lines listing the given unresolved entries (see `unresolved_entries/1`), one
-  per op with its location and kind, as the refusals of a draft print them.
+  per op with its location and kind, as the refusals of an unresolved migration print them.
   """
   @spec unresolved_lines(list({String.t(), %{atom => any}})) :: String.t()
   def unresolved_lines(entries) do
@@ -166,20 +281,33 @@ defmodule Hologram.Migration.Loader do
 
   @doc """
   Validates that no op of the given migration file references an entity type by a name
-  the file renames away.
+  the file renamed away before it.
 
-  Sequential logs admit equivalent orderings, and only the misleading one is illegal:
-  once a file renames an entity type, its old name may not appear anywhere except the
-  rename op itself, so every line cross-references the current model instead of a name
-  that no longer exists. Returns :ok, or raises naming the offending line and the fix.
+  The ops run in order, so an op before a rename refers to the entity type by the name it
+  has at that point, as a draft applied in dev and renamed in a later run does: moving the
+  rename first would rewrite what dev already applied. Once a file renames an entity type,
+  its old name may not appear in the ops after the rename, so every line cross-references
+  the model as it is at that point instead of a name that no longer exists. Once a later op
+  creates an entity type by the old name, or renames another one to it, the old name refers
+  to that new entity type, so the ops from that point on may use it. Returns :ok, or raises
+  naming the offending line and the fix.
   """
   @spec verify_rename_order!(list(%{atom => any}), String.t()) :: :ok
   def verify_rename_order!(ops, path) do
-    renames = Enum.filter(ops, &(&1.op == :rename_entity_type))
+    indexed_ops = Enum.with_index(ops)
 
-    Enum.each(renames, fn rename ->
-      Enum.each(ops, &verify_rename_reference!(&1, rename, path))
-    end)
+    for {%{op: :rename_entity_type} = rename, rename_index} <- indexed_ops do
+      reborn_index =
+        ops
+        |> Enum.drop(rename_index + 1)
+        |> Enum.find_index(&names_into_existence?(&1, rename.from))
+
+      for {op, index} <- indexed_ops,
+          index > rename_index,
+          reborn_index == nil or index <= rename_index + reborn_index do
+        verify_rename_reference!(op, rename, path)
+      end
+    end
 
     :ok
   end
@@ -194,6 +322,19 @@ defmodule Hologram.Migration.Loader do
   end
 
   defp migrations_dir(app_dir), do: Path.join([app_dir, "app", "migrations"])
+
+  # A migration's path is relative to the directory its app compiled in, an umbrella app's own.
+  defp app_path(app, path) do
+    case Mix.Project.apps_paths() do
+      %{^app => app_path} ->
+        app_path
+        |> Path.join(path)
+        |> Path.relative_to_cwd()
+
+      _apps_paths ->
+        path
+    end
+  end
 
   defp migration_files?(app_dir) do
     dir = migrations_dir(app_dir)
@@ -235,6 +376,21 @@ defmodule Hologram.Migration.Loader do
     type == module or type == [module]
   end
 
+  defp draft?(migration), do: migration.version == :draft
+
+  defp migration(module), do: Map.put(module.__hologram_migration__(), :module, module)
+
+  # The draft sorts after every finalized migration, where it lands once finalized.
+  defp sort_and_validate!(migrations) do
+    migrations = Enum.sort_by(migrations, &{draft?(&1), &1.version})
+
+    migrations
+    |> Enum.chunk_every(2, 1, :discard)
+    |> Enum.each(&validate_distinct_versions!/1)
+
+    migrations
+  end
+
   defp validate_distinct_versions!([%{version: version} = first, %{version: version} = second]) do
     raise Hologram.CompileError,
       message:
@@ -245,13 +401,19 @@ defmodule Hologram.Migration.Loader do
 
   defp validate_distinct_versions!(_pair), do: :ok
 
+  defp names_into_existence?(%{op: :create_entity_type, entity_type: module}, module), do: true
+
+  defp names_into_existence?(%{op: :rename_entity_type, to: module}, module), do: true
+
+  defp names_into_existence?(_op, _module), do: false
+
   defp verify_rename_reference!(op, rename, path) do
-    if op != rename and references_entity?(op, rename.from) do
+    if references_entity?(op, rename.from) do
       raise Hologram.CompileError,
         message:
           "#{path}:#{op.line} references #{inspect(rename.from)}, " <>
             "renamed on line #{rename.line} - " <>
-            "move the rename first and use #{inspect(rename.to)}"
+            "use #{inspect(rename.to)}"
     end
   end
 end

@@ -312,7 +312,7 @@ defmodule Hologram.Test do
     end
   end
 
-  # The test env starts the pool and nothing else - dev converges at boot and every other env
+  # The test env starts the pool and nothing else - dev migrates at boot and every other env
   # applies the migration history, while a test app's schema is its helper's to manage. The run's
   # database is fresh, so a run converges from scratch, and this is the only thing that builds the
   # layout. A no-op when the app declares no entities, which leaves the database unstarted.

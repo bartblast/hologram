@@ -10,12 +10,22 @@ defmodule Mix.Tasks.Holo.Db.Reset do
 
   A missing database is created. A present one loses Hologram's two schemas, hologram_data and
   hologram_system, with all their data, and nothing else, so the tables of an Ecto repo sharing
-  the database stay. The schema is then built from the data model, and the seeds
-  file `app/seeds.exs` runs when the project has one.
+  the database stay. The schema is then built, and the seeds file `app/seeds.exs` runs when the
+  project has one.
+
+  ## The dev database
+
+  The dev database is built from the migrations: the finalized ones in `app/migrations/`, then
+  the migration draft, `app/migrations/draft.ex`, when there is one. Data made by hand in it gets
+  replaced by the seeds. Both apply before the app starts, so code the app runs as it starts finds
+  the columns the draft adds. A draft with a question to answer doesn't apply: the task says where
+  the question is, then starts the app and runs the seeds without the draft's changes. Answer it,
+  then run `mix holo.gen.migration`. When code the app runs as it starts, or the seeds, need what
+  the draft adds, they fail first: answer the question, then run the reset again.
 
   ## The test database
 
-  Test runs never use the configured test database: each run gets a database of its own (see
+  The test database is built from the data model. Test runs never use the configured test database: each run gets a database of its own (see
   `Hologram.Test.setup/0`). The reset makes the configured one the database for a manual session
   in the test env, like `MIX_ENV=test HOLOGRAM_START=1 iex -S mix`. A test boot doesn't build the
   schema, so run the reset again after a data model change, before the next such session.
@@ -32,7 +42,8 @@ defmodule Mix.Tasks.Holo.Db.Reset do
     * when given any argument, `--help` included - `mix help holo.db.reset` shows this text,
     * in every env but dev and test,
     * while another client is connected to the database - stop the app and close psql first,
-    * when the database belongs to another app or env, or its migrations build it,
+    * when the database belongs to another app or env, or, in the test env, its migrations
+      build it,
     * when the database's encoding isn't UTF8, the one Hologram needs, since a database's encoding
       can't change - point the config at another database,
     * when the database has Hologram schemas but no marker saying which app and env it belongs
@@ -42,20 +53,27 @@ defmodule Mix.Tasks.Holo.Db.Reset do
     * when objects outside Hologram's schemas depend on them, since dropping the schemas would
       delete those objects too,
     * when the configured database name is longer than PostgreSQL's limit of 63 bytes,
+    * in dev, when the app declares entity types and the project doesn't compile
+      `app/migrations/`, since the database is built from the migrations there,
     * when an earlier task in the same mix command, like one of an alias, compiled or started
       the app already - the reset runs in a command of its own.
 
-  A seeds file that raises fails the task, with the schema already built. A boot that fails
-  leaves the schemas dropped: fix what it names and run the task again.
+  A seeds file that raises fails the task, with the schema already built. A boot that fails, or
+  in dev a finalized migration or the draft that fails to apply, leaves the schemas dropped or
+  half built: fix what it names and run the task again.
   """
 
   use Mix.Task
 
   alias Hologram.DB
   alias Hologram.DB.Config
+  alias Hologram.DB.IndexPlan
   alias Hologram.DB.Reset
   alias Hologram.DB.SchemaReconciler
   alias Hologram.Entity.Model
+  alias Hologram.Migration.Loader
+  alias Hologram.Migrator
+  alias Hologram.Migrator.Dev
   alias Hologram.Reflection
 
   @seeds_path "app/seeds.exs"
@@ -77,6 +95,12 @@ defmodule Mix.Tasks.Holo.Db.Reset do
     otp_app = Reflection.otp_app()
 
     database_opts = resolve_database_opts!(env)
+
+    if env == :dev do
+      refuse_uncompiled_migrations!()
+      print("Data made by hand in the dev database gets replaced")
+    end
+
     reset(database_opts, otp_app, env)
 
     # After the reset, which guards the configured database first, so a refused one drops nothing.
@@ -85,11 +109,80 @@ defmodule Mix.Tasks.Holo.Db.Reset do
       build_test_schema()
     end
 
+    # Before the app starts, so a child of the app that reads a column only the draft adds finds it.
+    if env == :dev and Model.exists?() do
+      build_dev_schema(database_opts[:database])
+    end
+
     # Started after the drop, so the app's own pools don't count as other clients.
     Mix.Task.run("app.start")
-    report_build(database_opts[:database])
+    report_build(database_opts[:database], env)
 
     run_seeds(Path.join(Reflection.otp_app_dir(), @seeds_path))
+  end
+
+  @doc false
+  # Claims the connected dev database, which the reset left with no Hologram schema, applies the
+  # given finalized migrations and draft to it (see Hologram.Migrator.Dev.apply_draft/5), and
+  # returns what that returned with the status it stored.
+  @spec apply_dev_draft(
+          list(%{atom => any}),
+          %{atom => any} | nil,
+          %{atom => any},
+          %{atom => any},
+          keyword
+        ) :: {Dev.run_result(), Dev.status()}
+  def apply_dev_draft(migrations, draft, model, context, opts) do
+    Dev.claim!(context)
+
+    result = Dev.apply_draft(migrations, draft, model, context, opts)
+
+    {result, Dev.stored_status()}
+  end
+
+  @doc false
+  # Says what the finalized migrations and the draft built, from what
+  # Hologram.Migrator.Dev.apply_draft/5 returned and the status it left. A database that didn't
+  # build is a task error, before the app starts. One the data model is ahead of builds, and the
+  # seeds run, but they may need what mix holo.gen.migration adds.
+  @spec report_dev_build(Dev.run_result(), Dev.status(), String.t()) :: :ok
+  def report_dev_build(result, status, database)
+      when result in [:done, :nothing_to_do] and status == :mismatch do
+    report_dev_build(result, :in_step, database)
+
+    print(
+      "The data model has changes the migrations and the draft don't cover - run " <>
+        "mix holo.gen.migration"
+    )
+  end
+
+  def report_dev_build(:done, _status, database) do
+    print(
+      ~s(Built the Hologram schema of database "#{database}" from the migrations and the draft)
+    )
+  end
+
+  def report_dev_build(:nothing_to_do, _status, database) do
+    print(~s(Built the Hologram schema of database "#{database}" from the migrations))
+  end
+
+  def report_dev_build({:question, path, line}, _status, database) do
+    report_dev_build(:nothing_to_do, :in_step, database)
+    print("The draft has a question at #{Path.relative_to_cwd(path)}:#{line}, so it didn't apply")
+  end
+
+  def report_dev_build({:failed, reason}, _status, database) do
+    Mix.raise(
+      ~s(building the Hologram schema of database "#{database}" from the migrations and the ) <>
+        "draft failed: #{reason}"
+    )
+  end
+
+  def report_dev_build(result, _status, database) do
+    Mix.raise(
+      ~s(building the Hologram schema of database "#{database}" from the migrations and the ) <>
+        "draft failed: its status is #{inspect(result)}"
+    )
   end
 
   @doc false
@@ -106,6 +199,38 @@ defmodule Mix.Tasks.Holo.Db.Reset do
     else
       print("No seeds ran - there's no #{relative_path}")
     end
+  end
+
+  # On a pool of its own with no boot step, from the directory refuse_uncompiled_migrations!/0
+  # checked, and reported before the app starts, so a build that failed fails the task first. The
+  # app's boot then finds the database built, and the index plan converged, which the mapping the
+  # boot facts put here derives.
+  defp build_dev_schema(database) do
+    dir = raise_as_task_error(&Loader.migrations_dir!/0)
+
+    {:ok, _apps} = Application.ensure_all_started(:postgrex)
+    DB.put_boot_facts()
+    {:ok, pid} = DB.start_link(boot: false)
+
+    {result, status} =
+      try do
+        raise_as_task_error(fn ->
+          DB.await_database()
+
+          apply_dev_draft(
+            Loader.list!(),
+            Loader.draft(),
+            Model.current(),
+            Migrator.run_context(),
+            dir: dir,
+            plan: fn -> IndexPlan.plan(DB.mapping()) end
+          )
+        end)
+      after
+        Supervisor.stop(pid)
+      end
+
+    report_dev_build(result, status, database)
   end
 
   # A test boot doesn't reconcile, and sync's dispatcher reads the system tables as it starts, so
@@ -157,7 +282,12 @@ defmodule Mix.Tasks.Holo.Db.Reset do
   defp raise_as_task_error(fun) do
     fun.()
   rescue
-    error in [Postgrex.Error, RuntimeError] ->
+    error in [
+      DBConnection.ConnectionError,
+      Hologram.CompileError,
+      Postgrex.Error,
+      RuntimeError
+    ] ->
       error
       |> Exception.message()
       |> Mix.raise()
@@ -182,6 +312,28 @@ defmodule Mix.Tasks.Holo.Db.Reset do
     )
   end
 
+  # A dev project with entity types that doesn't compile app/migrations/, or whose draft is in
+  # another app's directory, gets the loader's error before the drop, since its database couldn't
+  # be built from the migrations and the draft after it.
+  defp refuse_uncompiled_migrations! do
+    if Model.exists?() do
+      dir = raise_as_task_error(&Loader.migrations_dir!/0)
+      raise_as_task_error(&Loader.validate_project_draft_in_app!/0)
+      refuse_draft_files!(Loader.draft(), dir)
+    end
+  end
+
+  @doc false
+  # Before the drop, so a draft file that needs a hand first, like one a finalize moved aside,
+  # refuses with the database as it was (see Hologram.Migrator.Dev.check_draft_files/2).
+  @spec refuse_draft_files!(%{atom => any} | nil, String.t()) :: :ok
+  def refuse_draft_files!(draft, dir) do
+    case Dev.check_draft_files(draft, dir: dir) do
+      :ok -> :ok
+      {:failed, reason} -> Mix.raise(reason)
+    end
+  end
+
   # Mix runs app.start once per command too, so an app an earlier task started would keep
   # running, its connections counting as other clients, and no boot would build the schema. The
   # check looks for Hologram, which the app starts first, since an umbrella root can't name its
@@ -196,11 +348,17 @@ defmodule Mix.Tasks.Holo.Db.Reset do
     end
   end
 
-  defp report_build(database) do
-    if Model.exists?() do
-      print(~s(Built the Hologram schema of database "#{database}"))
-    else
-      print("The app declares no entity types - no Hologram schema to build")
+  # In dev, build_dev_schema/1 reported the build already.
+  defp report_build(database, env) do
+    cond do
+      not Model.exists?() ->
+        print("The app declares no entity types - no Hologram schema to build")
+
+      env == :dev ->
+        :ok
+
+      true ->
+        print(~s(Built the Hologram schema of database "#{database}"))
     end
   end
 

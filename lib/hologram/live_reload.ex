@@ -13,6 +13,7 @@ defmodule Hologram.LiveReload do
   alias Hologram.DB.QueryCache
   alias Hologram.Entity.Model
   alias Hologram.LiveReload.Diagnostic
+  alias Hologram.Migrator.Dev
   alias Hologram.Policy
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Reflection
@@ -270,8 +271,33 @@ defmodule Hologram.LiveReload do
     {:noreply, %{state | document_versions: document_versions}}
   end
 
+  # Only once no pass is coming or running: a pass reports on the database it reloaded, and one
+  # coming reloads it again. A compilation error stays, since the database doesn't fix the code.
+  def handle_cast(:database_status_changed, state) do
+    idle? = state.pass == nil and state.timer_ref == nil
+
+    if idle? and not match?({:compilation_error, _lines}, state.outcome) do
+      outcome = database_outcome()
+      Phoenix.PubSub.broadcast(Hologram.PubSub, "hologram_live_reload", outcome)
+      {:noreply, %{state | outcome: outcome}}
+    else
+      {:noreply, state}
+    end
+  end
+
+  # Before any pass reported, the dev database can be behind already, as the boot found it: a tab
+  # left open across a restart of the dev server is told so too. Nothing while a pass is coming or
+  # running, which reports on the code and database it reloads, not even the last pass's outcome.
   def handle_cast({:replay_outcome, pid}, state) do
-    if state.outcome, do: send(pid, state.outcome)
+    idle? = state.pass == nil and state.timer_ref == nil
+
+    cond do
+      not idle? -> :ok
+      state.outcome -> send(pid, state.outcome)
+      Dev.stored_status() != :in_step -> send(pid, :database_mismatch)
+      true -> :ok
+    end
+
     {:noreply, state}
   end
 
@@ -397,11 +423,20 @@ defmodule Hologram.LiveReload do
     {:noreply, finish_pass(new_state)}
   end
 
-  # A pass that crashed reports nothing to the tabs: what failed is live reload, not the code. A
-  # compile refusing the code is not a crash (see reload/3).
+  # A pass that crashed reports nothing on the code to the tabs: what failed is live reload, not the
+  # code. A compile refusing the code is not a crash (see reload/3). But its database reload can have
+  # stored a status that isn't in step before the crash, which pauses the tabs' batched requests (see
+  # Hologram.Migrator.DevNotice), so the tabs are told then, for the notice that explains the pause -
+  # unless a pass follows, which reports on the database it reloads: one a save during the pass
+  # started, or one a save's debounce still holds back.
   @impl GenServer
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{pass: %{ref: ref}} = state) do
     Logger.error("Hologram: live reload pass failed: " <> Exception.format_exit(reason))
+
+    if state.superseded_by == nil and state.timer_ref == nil and Dev.stored_status() != :in_step do
+      Phoenix.PubSub.broadcast(Hologram.PubSub, "hologram_live_reload", :database_mismatch)
+    end
+
     {:noreply, finish_pass(state)}
   end
 
@@ -410,7 +445,7 @@ defmodule Hologram.LiveReload do
   pass is coming or running, until the pass releases it, or ends with it held and none to follow.
   Returns at once when the model is under no hold, when no pass is coming or running, and when live
   reload is not running. Model reads refuse under a hold rather than wait, since a read inside a
-  transaction can hold locks the schema reconcile needs.
+  transaction can hold locks the database reload needs.
 
   Returns after a minute, or when the live reload process goes away, with the hold as it is.
   """
@@ -495,7 +530,8 @@ defmodule Hologram.LiveReload do
       # What each tab showed at its last render, by instance id, with when it was first seen without
       # an SSE connection (nil while it holds one).
       open_pages: %{},
-      # The outcome the last pass reported, as broadcast, nil before any did and while a pass runs.
+      # The outcome the last pass, or a change of the dev database's status, reported, as broadcast:
+      # nil before any did, while a pass runs and after one crashed.
       outcome: nil,
       # The live reload pass running, if any, with the hold the data model was under as it started,
       # and whether it compared the cursor digest and found it moved (see check_cursor_digest/1).
@@ -597,11 +633,11 @@ defmodule Hologram.LiveReload do
   Reloads the application after a file change by recompiling the Elixir code and then running the
   Hologram compile with the given options, `:next_batch` and `:bundles_built`, through which the
   scheduler orders the pages and reloads the tabs batch by batch (see `handle_call/3`). The compile
-  validates the data model and has the database schema reconciled with it (see
-  `reload_database/2`) before it builds anything, and again with the indexes the queries it derived
-  need (see `reload_indexes/0`). The runtime registries are reloaded once more at
-  the end, for a compile that built no bundle. Clients only ever reload into a converged database,
-  since the schema is reconciled before the first batch is built and its tabs told to reload.
+  validates the data model and has the dev database apply the finalized migrations it hasn't (see
+  `reload_database/2`) before it builds anything, then has it build the indexes the queries it
+  derived need (see `reload_indexes/0`). The runtime registries are reloaded once more at the end,
+  for a compile that built no bundle. Clients only ever reload into a database brought along,
+  since that happens before the first batch is built and its tabs told to reload.
 
   Returns `:ok` when the code compiled, and `{:error, lines}` when the Elixir compile or the
   Hologram compile refused it, the lines being what the overlay shows (see
@@ -624,8 +660,9 @@ defmodule Hologram.LiveReload do
   end
 
   @doc """
-  Re-derives the database mapping from the given entity type and global role modules and
-  reconciles the schema with it (see `Hologram.DB.reload/2`). An exit, as when the database is
+  Re-derives the database mapping from the given entity type and global role modules, and has the
+  dev database apply the finalized migrations it hasn't and its status computed again (see
+  `Hologram.DB.reload/2`). An exit, as when the database is
   gone, is raised as a `Hologram.CompileError` with the exit's stacktrace, so that the pass reports
   it like any other failure of the Hologram compile (see `reload/3`).
   """
@@ -639,8 +676,8 @@ defmodule Hologram.LiveReload do
   end
 
   @doc """
-  Reconciles the database schema with the index plan the compile's dump now gives, when it differs
-  from the one the database was last converged to (see `Hologram.DB.reload_indexes/0`): a compile
+  Converges the indexes of the index plan the compile's dump now gives, when it differs from the one
+  the database was last converged to (see `Hologram.DB.reload_indexes/0`): a compile
   changing only queries changes the plan without touching the model. An exit is raised as a
   `Hologram.CompileError`, like `reload_database/2`'s.
   """
@@ -651,6 +688,19 @@ defmodule Hologram.LiveReload do
     :exit, reason ->
       message = "database reload failed: " <> Exception.format_exit(reason)
       reraise Hologram.CompileError, [message: message], __STACKTRACE__
+  end
+
+  @doc """
+  Tells the tabs what the dev database's stored status (see
+  `Hologram.Migrator.Dev.stored_status/0`) now says, after a generator run the dev server made
+  changed it: `:compiled` when it's in step and `:database_mismatch` when it isn't, broadcast and
+  kept as the outcome to replay, as a pass that compiled is. Tells nothing while a pass is coming
+  or running, which reports on the database it reloads, nor over a compilation error, which the
+  database doesn't fix. Returns at once, and does nothing when live reload is not running.
+  """
+  @spec database_status_changed() :: :ok
+  def database_status_changed do
+    GenServer.cast(__MODULE__, :database_status_changed)
   end
 
   @doc """
@@ -668,9 +718,10 @@ defmodule Hologram.LiveReload do
 
   @doc """
   Sends the given process the outcome the last live reload pass reported, the message it was
-  broadcast as. Sends nothing while a pass runs, before any pass reported, and when live reload is
-  not running. The outcome comes from the process that broadcasts the outcomes, so it arrives in
-  order with them.
+  broadcast as. Before any pass reported, sends `:database_mismatch` when the dev database isn't in
+  step (see `Hologram.Migrator.Dev.stored_status/0`), and nothing otherwise. Sends nothing while a
+  pass is coming or runs, and when live reload is not running. The outcome comes from the process
+  that broadcasts the outcomes, so it arrives in order with them.
   """
   @spec replay_outcome(pid) :: :ok
   def replay_outcome(pid) do
@@ -1051,8 +1102,16 @@ defmodule Hologram.LiveReload do
     %{state | outcome: nil, pass: pass}
   end
 
+  # The outcome of code that compiled: :database_mismatch while the dev database isn't in step with
+  # it (see Hologram.Migrator.Dev.stored_status/0), which has the tabs show the dev database
+  # notice (see Hologram.Migrator.DevNotice), and :compiled once it is. Outside dev nothing stores
+  # a status, which reads as in step.
+  defp database_outcome do
+    if Dev.stored_status() == :in_step, do: :compiled, else: :database_mismatch
+  end
+
   # The message a pass's outcome is broadcast as. The tabs' SSE streams forward it: a tab takes its
   # compilation error down once a pass compiled, and shows the error when a pass did not.
-  defp to_outcome(:ok), do: :compiled
+  defp to_outcome(:ok), do: database_outcome()
   defp to_outcome({:error, lines}), do: {:compilation_error, lines}
 end

@@ -27,6 +27,7 @@ defmodule Hologram.Job.Worker do
   alias Hologram.Job
   alias Hologram.Job.RunLock
   alias Hologram.Job.Runner
+  alias Hologram.Migrator.DevNotice
 
   # How long a queued job can wait, and a cancelled job's run go on, when the announcements stop
   # arriving - a listener whose connection died, or a pooler that drops them - and how long a run cut
@@ -328,8 +329,16 @@ defmodule Hologram.Job.Worker do
   # types after it would fail the same way. One that fails for a reason of its own type's, like an
   # error on its table, skips that type alone, so it doesn't hold up the types after it. The next
   # wake or poll looks again, and a run that ends looks again at its own type.
+  #
+  # In dev, while the dev database isn't in step with the code (see Hologram.Migrator.DevNotice),
+  # the due jobs stay queued: a run could read a column a live reload added to the model but not to
+  # the database, and use up its attempt. The first poll after the database is in step runs them.
   defp fill(state, job_types, logging \\ :logged) do
-    Enum.reduce_while(job_types, state, &fill_type(&2, &1, logging))
+    if DevNotice.paused?() do
+      state
+    else
+      Enum.reduce_while(job_types, state, &fill_type(&2, &1, logging))
+    end
   end
 
   # The skip set holds the type's own jobs alone - its runs, and the ones left out of the looks for

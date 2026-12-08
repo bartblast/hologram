@@ -23,7 +23,7 @@ defmodule Hologram.MigratorTest do
     hologram_version: "0.5.0"
   }
 
-  defp claim_as(managed_by) do
+  defp claim_as(managed_by, env \\ @context.env) do
     {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
     {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_data"))
 
@@ -31,7 +31,7 @@ defmodule Hologram.MigratorTest do
 
     SchemaReconciler.write_marker(%{
       otp_app: @context.otp_app,
-      env: @context.env,
+      env: env,
       managed_by: managed_by,
       system_schema_version: SchemaReconciler.system_schema_version(@context)
     })
@@ -983,9 +983,9 @@ defmodule Hologram.MigratorTest do
 
       expected_msg =
         normalize_newlines("""
-        the migration draft is not resolved yet:
+        the migrations have unanswered questions:
           app/migrations/20260813142237000.ex:5 - :fill
-        Write the ops that express what happened, delete the resolve! lines, then finalize with mix holo.gen.migration.\
+        Write the ops that express what happened, delete the resolve! lines, then run mix holo.gen.migration.\
         """)
 
       assert_error RuntimeError, expected_msg, fn -> check_covered!(migrations, model) end
@@ -1065,6 +1065,35 @@ defmodule Hologram.MigratorTest do
           "type) - run mix holo.gen.migration"
 
       assert_error RuntimeError, expected_msg, fn -> check_covered!(migrations, model) end
+    end
+  end
+
+  describe "covered?/2" do
+    test "true for a history that produces the model" do
+      migrations = [
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3}
+        ])
+      ]
+
+      model = %{
+        Model.empty()
+        | entity_types: %{
+            MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}
+          }
+      }
+
+      assert covered?(migrations, model)
+    end
+
+    test "false for a history that doesn't produce the model" do
+      migrations = [
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3}
+        ])
+      ]
+
+      refute covered?(migrations, Model.empty())
     end
   end
 
@@ -1283,6 +1312,19 @@ defmodule Hologram.MigratorTest do
       assert_error RuntimeError, expected_msg, fn -> ensure_managed!(@context) end
     end
 
+    test "raises for Hologram schemas without a marker table" do
+      claim_as("migrations")
+      {:ok, _result} = Connection.query(~s(DROP TABLE "hologram_system"."database"))
+
+      expected_msg =
+        "the configured database contains Hologram schemas but no managed-database " <>
+          "marker - it is not managed by migrations - drop the " <>
+          ~s("hologram_system" and "hologram_data" schemas or point the config ) <>
+          "at another database"
+
+      assert_error RuntimeError, expected_msg, fn -> ensure_managed!(@context) end
+    end
+
     test "raises for a database belonging to another app" do
       claim_as("migrations")
 
@@ -1311,11 +1353,33 @@ defmodule Hologram.MigratorTest do
       claim_as("reconciliation")
 
       expected_msg =
-        "the configured database is managed by schema reconciliation, which converges " <>
-          "dev databases from the data model - migrations never apply to one - " <>
+        "the configured database is managed by schema reconciliation, which builds test " <>
+          "databases from the data model - migrations never apply to one - " <>
           "point the config at a database of this environment"
 
       assert_error RuntimeError, expected_msg, fn -> ensure_managed!(@context) end
+    end
+
+    test "says a rebuild is needed in dev for a database managed by schema reconciliation" do
+      claim_as("reconciliation", "dev")
+
+      assert ensure_managed!(%{@context | env: "dev"}) == :rebuild_needed
+    end
+
+    test "raises in dev for a database managed by schema reconciliation at a newer layout" do
+      claim_as("reconciliation", "dev")
+
+      {:ok, _result} =
+        Connection.query(~s(UPDATE "hologram_system"."database" SET "system_schema_version" = 3))
+
+      expected_msg =
+        "the configured database's system tables are at layout version 3, from a newer " <>
+          "Hologram - this Hologram knows layout versions up to 2 - upgrade Hologram or " <>
+          "point the config at another database"
+
+      assert_error RuntimeError, expected_msg, fn ->
+        ensure_managed!(Map.merge(@context, %{env: "dev", system_upgrades: [{2, []}]}))
+      end
     end
   end
 

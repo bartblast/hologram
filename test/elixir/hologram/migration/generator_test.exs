@@ -1,6 +1,7 @@
 defmodule Hologram.Migration.GeneratorTest do
-  # async: false - resolve!-free generate outcomes shadow-verify against the scratch
-  # database, a per-suite singleton (the configured name + "_shadow").
+  # async: false - the tests shadow-verify against the scratch database, a per-suite singleton
+  # (the configured name + "_shadow"), and compile_draft/1 turns a compiler option on for the whole VM
+  # while it compiles.
   #
   # The tests tagged :database are the ones that shadow-verify: the verifier opens its own
   # connection to the server, so they need one, whatever the suite booted.
@@ -11,6 +12,7 @@ defmodule Hologram.Migration.GeneratorTest do
   alias Hologram.Entity.Model
   alias Hologram.Migration.Diff
   alias Hologram.Migration.Loader
+  alias Hologram.Migration.ShadowVerifier
   alias Hologram.Reflection
   alias Hologram.Sync.Lens
   alias Hologram.Test.Fixtures.Entity.Module1
@@ -20,8 +22,6 @@ defmodule Hologram.Migration.GeneratorTest do
   @tmp_dir Path.join([Reflection.tmp_dir(), "tests", "migration", "generator"])
 
   @module MyApp.Migrations.V20260813091522000
-
-  @timestamp ~U[2026-08-13 09:15:22Z]
 
   # The draft with each question about a delete answered by the line at the given position in its
   # menu, by default the last one, the op with no old_clients_get. The formatter sets a question
@@ -38,10 +38,23 @@ defmodule Hologram.Migration.GeneratorTest do
     end)
   end
 
-  # Compiles the module the given plan renders to, as the generator compiles a written file,
-  # and returns its ops.
+  # Asserts that the draft at the given path takes the given finalized migrations to the model, and
+  # that they build its schema with the draft finalized after them, and returns the draft.
+  defp assert_builds(finalized, path, current, opts) do
+    draft = compile_draft(path)
+
+    assert amend(finalized, draft, current, opts) == :nothing_to_do
+
+    finalized
+    |> Enum.concat([%{draft | version: "99991231235959999"}])
+    |> ShadowVerifier.verify!(current)
+
+    draft
+  end
+
+  # Compiles the module the given plan renders to and returns its ops.
   defp compile_rendered(plan) do
-    module = written_module(random_module())
+    module = migration_module(random_module())
 
     plan
     |> render(module)
@@ -49,6 +62,9 @@ defmodule Hologram.Migration.GeneratorTest do
 
     module.__hologram_migration__().ops
   end
+
+  # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+  defp draft_module(opts), do: Module.concat(opts[:namespace], Draft)
 
   defp history(files) do
     files
@@ -92,8 +108,7 @@ defmodule Hologram.Migration.GeneratorTest do
     """)
   end
 
-  # The directory a test's generated file is written to, and a namespace no other test's
-  # modules use.
+  # The directory a test's draft is written to, and a namespace no other test's modules use.
   defp opts!(test_dir) do
     dir = Path.join([@tmp_dir, test_dir, "app", "migrations"])
 
@@ -103,31 +118,20 @@ defmodule Hologram.Migration.GeneratorTest do
     [dir: dir, namespace: random_module()]
   end
 
-  # The options of opts!/1, with a test directory beside the migrations directory.
-  defp test_file_opts!(test_dir) do
-    test_files_dir = Path.join([@tmp_dir, test_dir, "test", "migrations"])
-
-    File.rm_rf!(test_files_dir)
-
-    test_dir
-    |> opts!()
-    |> Keyword.put(:test_dir, test_files_dir)
-  end
-
-  # The module of the migration written at @timestamp into the given namespace.
-  defp written_module(namespace) do
+  # The module of the migration of version 20260813091522000 in the given namespace.
+  defp migration_module(namespace) do
     # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
     Module.concat(namespace, "V20260813091522000")
   end
 
-  describe "generate/4" do
+  describe "amend/4" do
     @tag :database
     test "writes the migration taking the history to the model" do
       opts = opts!("writes_migration")
       current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
 
-      assert {:ok, path, 0} = generate([], current, @timestamp, opts)
-      assert path == Path.join(opts[:dir], "20260813091522000.ex")
+      assert {:ok, path, []} = amend([], nil, current, opts)
+      assert path == Path.join(opts[:dir], "draft.ex")
 
       expected = """
       create_entity_type MyApp.Task do
@@ -135,7 +139,39 @@ defmodule Hologram.Migration.GeneratorTest do
       end
       """
 
-      module = written_module(opts[:namespace])
+      assert File.read!(path) == module_text(draft_module(opts), expected)
+
+      assert_builds([], path, current, opts)
+    end
+
+    @tag :database
+    test "writes a draft that finalizes into a versioned migration" do
+      opts = opts!("finalizes_written")
+      current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
+
+      assert {:ok, draft_path, []} = amend([], nil, current, opts)
+
+      migration = finalize_draft([], current, ~U[2026-08-13 09:15:22.000000Z], opts)
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      module = Module.concat(opts[:namespace], V20260813091522000)
+      path = Path.join(opts[:dir], "20260813091522000.ex")
+
+      assert migration.version == "20260813091522000"
+      assert migration.module == module
+
+      assert [
+               %{op: :create_entity_type, entity_type: MyApp.Task},
+               %{op: :add_attribute, entity_type: MyApp.Task, name: :title}
+             ] = migration.ops
+
+      refute File.exists?(draft_path)
+
+      expected = """
+      create_entity_type MyApp.Task do
+        add_attribute :title, :string
+      end
+      """
 
       assert File.read!(path) == module_text(module, expected)
     end
@@ -152,7 +188,7 @@ defmodule Hologram.Migration.GeneratorTest do
           }
         })
 
-      assert {:ok, path, 0} = generate([], current, @timestamp, opts)
+      assert {:ok, path, []} = amend([], nil, current, opts)
 
       expected = """
       create_entity_type MyApp.Task do
@@ -162,13 +198,9 @@ defmodule Hologram.Migration.GeneratorTest do
       end
       """
 
-      module = written_module(opts[:namespace])
+      assert File.read!(path) == module_text(draft_module(opts), expected)
 
-      assert File.read!(path) == module_text(module, expected)
-
-      migrations = Loader.from_modules!([module])
-
-      assert generate(migrations, current, ~U[2026-08-13 10:15:22Z], opts) == :nothing_to_do
+      assert_builds([], path, current, opts)
     end
 
     @tag :database
@@ -200,11 +232,12 @@ defmodule Hologram.Migration.GeneratorTest do
           }
         })
 
-      assert generate(migrations, current, ~U[2026-08-13 11:15:22Z], opts) == :nothing_to_do
+      assert amend(migrations, nil, current, opts) == :nothing_to_do
       assert File.ls!(opts[:dir]) == []
+
+      ShadowVerifier.verify!(migrations, current)
     end
 
-    @tag :database
     test "names the module after the namespace of the newest migration in the directory" do
       opts = opts!("newest_namespace")
       namespace = random_module()
@@ -222,11 +255,10 @@ defmodule Hologram.Migration.GeneratorTest do
       migrations = Loader.from_modules!([newest])
       current = model(%{MyApp.Task => %{attributes: [{:title, :string, [optional: true]}]}})
 
-      assert {:ok, path, 0} = generate(migrations, current, @timestamp, opts)
-      assert File.read!(path) =~ "defmodule #{inspect(written_module(namespace))} do"
+      assert {:ok, path, []} = amend(migrations, nil, current, opts)
+      assert File.read!(path) =~ "defmodule #{inspect(draft_module(namespace: namespace))} do"
     end
 
-    @tag :database
     test "takes the given namespace while the directory holds no migration" do
       opts = opts!("outside_namespace")
 
@@ -234,8 +266,8 @@ defmodule Hologram.Migration.GeneratorTest do
       migrations = history([{"20260813091521000", "create_entity_type MyApp.Task"}])
       current = model(%{MyApp.Task => %{attributes: [{:title, :string, [optional: true]}]}})
 
-      assert {:ok, path, 0} = generate(migrations, current, @timestamp, opts)
-      assert File.read!(path) =~ "defmodule #{inspect(written_module(opts[:namespace]))} do"
+      assert {:ok, path, []} = amend(migrations, nil, current, opts)
+      assert File.read!(path) =~ "defmodule #{inspect(draft_module(opts))} do"
     end
 
     @tag :database
@@ -260,7 +292,7 @@ defmodule Hologram.Migration.GeneratorTest do
           MyApp.Task => %{attributes: [{:place_id, :uuid, [optional: true]}]}
         })
 
-      assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
+      assert {:ok, path, [_line]} = amend(migrations, nil, current, opts)
 
       answered =
         path
@@ -271,12 +303,8 @@ defmodule Hologram.Migration.GeneratorTest do
       assert answered =~ "    delete_relationship :place\n"
 
       File.write!(path, answered)
-      Code.compile_file(path)
 
-      [migration] = Loader.from_modules!([written_module(opts[:namespace])])
-      history = Enum.concat(migrations, [migration])
-
-      assert generate(history, current, @timestamp, opts) == :nothing_to_do
+      assert_builds(migrations, path, current, opts)
     end
 
     # A backfill applies apart from the ops around it, so the answer can't take the column while
@@ -366,7 +394,7 @@ defmodule Hologram.Migration.GeneratorTest do
             }
           })
 
-        assert {:ok, path, _question_count} = generate(migrations, current, @timestamp, opts)
+        assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
 
         draft =
           path
@@ -385,12 +413,8 @@ defmodule Hologram.Migration.GeneratorTest do
           end)
 
         File.write!(path, answered)
-        Code.compile_file(path)
 
-        [migration] = Loader.from_modules!([written_module(opts[:namespace])])
-        history = Enum.concat(migrations, [migration])
-
-        assert generate(history, current, @timestamp, opts) == :nothing_to_do
+        assert_builds(migrations, path, current, opts)
       end
     end
 
@@ -429,7 +453,7 @@ defmodule Hologram.Migration.GeneratorTest do
           MyApp.Place => %{}
         })
 
-      assert {:ok, path, 2} = generate(migrations, current, @timestamp, opts)
+      assert {:ok, path, [_first, _second]} = amend(migrations, nil, current, opts)
 
       answered =
         path
@@ -443,12 +467,8 @@ defmodule Hologram.Migration.GeneratorTest do
       refute answered =~ ~r/^ *resolve!/m
 
       File.write!(path, answered)
-      Code.compile_file(path)
 
-      [migration] = Loader.from_modules!([written_module(opts[:namespace])])
-      history = Enum.concat(migrations, [migration])
-
-      assert generate(history, current, @timestamp, opts) == :nothing_to_do
+      assert_builds(migrations, path, current, opts)
     end
 
     # A backfill applies apart from the ops around it, so the relaxation ending the cycle is
@@ -486,7 +506,7 @@ defmodule Hologram.Migration.GeneratorTest do
           MyApp.Place => %{}
         })
 
-      assert {:ok, path, 2} = generate(migrations, current, @timestamp, opts)
+      assert {:ok, path, [_first, _second]} = amend(migrations, nil, current, opts)
 
       answered =
         path
@@ -500,12 +520,8 @@ defmodule Hologram.Migration.GeneratorTest do
       refute answered =~ ~r/^ *resolve!/m
 
       File.write!(path, answered)
-      Code.compile_file(path)
 
-      [migration] = Loader.from_modules!([written_module(opts[:namespace])])
-      history = Enum.concat(migrations, [migration])
-
-      assert generate(history, current, @timestamp, opts) == :nothing_to_do
+      assert_builds(migrations, path, current, opts)
     end
 
     # The blocks asking for a fill are written by name, so a relaxation in a later one is written
@@ -547,7 +563,7 @@ defmodule Hologram.Migration.GeneratorTest do
             MyApp.Place => %{}
           })
 
-        assert {:ok, path, 2} = generate(migrations, current, @timestamp, opts)
+        assert {:ok, path, [_first, _second]} = amend(migrations, nil, current, opts)
 
         assert File.read!(path) =~
                  ~r/update_entity_type MyApp.Beta do\n    # Tabs .*\n    # To .*\n    update_relationship :a, #{unquote(text)}\n  end\n\n  update_entity_type MyApp.Alpha do/
@@ -563,12 +579,8 @@ defmodule Hologram.Migration.GeneratorTest do
         refute answered =~ ~r/^ *resolve!/m
 
         File.write!(path, answered)
-        Code.compile_file(path)
 
-        [migration] = Loader.from_modules!([written_module(opts[:namespace])])
-        history = Enum.concat(migrations, [migration])
-
-        assert generate(history, current, @timestamp, opts) == :nothing_to_do
+        assert_builds(migrations, path, current, opts)
       end
     end
 
@@ -604,7 +616,7 @@ defmodule Hologram.Migration.GeneratorTest do
           MyApp.Place => %{}
         })
 
-      assert {:ok, path, 3} = generate(migrations, current, @timestamp, opts)
+      assert {:ok, path, [_first, _second, _third]} = amend(migrations, nil, current, opts)
 
       written =
         path
@@ -634,12 +646,8 @@ defmodule Hologram.Migration.GeneratorTest do
       refute answered =~ ~r/^ *resolve!/m
 
       File.write!(path, answered)
-      Code.compile_file(path)
 
-      [migration] = Loader.from_modules!([written_module(opts[:namespace])])
-      history = Enum.concat(migrations, [migration])
-
-      assert generate(history, current, @timestamp, opts) == :nothing_to_do
+      assert_builds(migrations, path, current, opts)
     end
 
     # The blocks asking for a fill come after the others, so a retarget in another block can close
@@ -674,7 +682,7 @@ defmodule Hologram.Migration.GeneratorTest do
           MyApp.Other => %{}
         })
 
-      assert {:ok, path, 2} = generate(migrations, current, @timestamp, opts)
+      assert {:ok, path, [_first, _second]} = amend(migrations, nil, current, opts)
 
       written =
         path
@@ -707,12 +715,8 @@ defmodule Hologram.Migration.GeneratorTest do
       refute answered =~ ~r/^ *resolve!/m
 
       File.write!(path, answered)
-      Code.compile_file(path)
 
-      [migration] = Loader.from_modules!([written_module(opts[:namespace])])
-      history = Enum.concat(migrations, [migration])
-
-      assert generate(history, current, @timestamp, opts) == :nothing_to_do
+      assert_builds(migrations, path, current, opts)
     end
 
     # A block asking no fill comes before the fill blocks, so a retarget there can close a cycle
@@ -750,7 +754,7 @@ defmodule Hologram.Migration.GeneratorTest do
           MyApp.Other => %{}
         })
 
-      assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
+      assert {:ok, path, [_line]} = amend(migrations, nil, current, opts)
 
       written = File.read!(path)
 
@@ -771,12 +775,8 @@ defmodule Hologram.Migration.GeneratorTest do
       refute answered =~ ~r/^ *resolve!/m
 
       File.write!(path, answered)
-      Code.compile_file(path)
 
-      [migration] = Loader.from_modules!([written_module(opts[:namespace])])
-      history = Enum.concat(migrations, [migration])
-
-      assert generate(history, current, @timestamp, opts) == :nothing_to_do
+      assert_builds(migrations, path, current, opts)
     end
 
     # Each case gives the history and model entries, lines the draft holds, and the edits answering
@@ -1237,7 +1237,7 @@ defmodule Hologram.Migration.GeneratorTest do
         migrations = history([{"20260813091521000", Enum.join(unquote(bodies), "\n")}])
         current = model(unquote(Macro.escape(current)))
 
-        assert {:ok, path, _question_count} = generate(migrations, current, @timestamp, opts)
+        assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
 
         draft =
           path
@@ -1255,12 +1255,8 @@ defmodule Hologram.Migration.GeneratorTest do
         refute answered =~ ~r/^ *resolve!/m
 
         File.write!(path, answered)
-        Code.compile_file(path)
 
-        [migration] = Loader.from_modules!([written_module(opts[:namespace])])
-
-        assert generate(Enum.concat(migrations, [migration]), current, @timestamp, opts) ==
-                 :nothing_to_do
+        assert_builds(migrations, path, current, opts)
       end
     end
 
@@ -1300,7 +1296,7 @@ defmodule Hologram.Migration.GeneratorTest do
             MyApp.Trip => %{relationships: unquote(Macro.escape(trip_links))}
           })
 
-        assert {:ok, path, 3} = generate(migrations, current, @timestamp, opts)
+        assert {:ok, path, [_first, _second, _third]} = amend(migrations, nil, current, opts)
 
         draft =
           path
@@ -1319,12 +1315,8 @@ defmodule Hologram.Migration.GeneratorTest do
         refute answered =~ ~r/^ *resolve!/m
 
         File.write!(path, answered)
-        Code.compile_file(path)
 
-        [migration] = Loader.from_modules!([written_module(opts[:namespace])])
-
-        assert generate(Enum.concat(migrations, [migration]), current, @timestamp, opts) ==
-                 :nothing_to_do
+        assert_builds(migrations, path, current, opts)
       end
     end
 
@@ -1350,7 +1342,8 @@ defmodule Hologram.Migration.GeneratorTest do
 
       current = model(%{MyApp.Task => %{}, MyApp.User => %{}})
 
-      assert {:ok, path, 4} = generate(migrations, current, @timestamp, opts)
+      assert {:ok, path, [_first, _second, _third, _fourth]} =
+               amend(migrations, nil, current, opts)
 
       answered =
         path
@@ -1368,12 +1361,8 @@ defmodule Hologram.Migration.GeneratorTest do
       refute answered =~ ~r/^ *resolve!/m
 
       File.write!(path, answered)
-      Code.compile_file(path)
 
-      [migration] = Loader.from_modules!([written_module(opts[:namespace])])
-      history = Enum.concat(migrations, [migration])
-
-      assert generate(history, current, @timestamp, opts) == :nothing_to_do
+      assert_builds(migrations, path, current, opts)
     end
 
     @tag :database
@@ -1390,7 +1379,9 @@ defmodule Hologram.Migration.GeneratorTest do
            """}
         ])
 
-      assert {:ok, path, 0} = generate(migrations, model(%{MyApp.Task => %{}}), @timestamp, opts)
+      current = model(%{MyApp.Task => %{}})
+
+      assert {:ok, path, []} = amend(migrations, nil, current, opts)
 
       expected = """
       update_entity_type MyApp.Task do
@@ -1398,7 +1389,9 @@ defmodule Hologram.Migration.GeneratorTest do
       end
       """
 
-      assert File.read!(path) == module_text(written_module(opts[:namespace]), expected)
+      assert File.read!(path) == module_text(draft_module(opts), expected)
+
+      assert_builds(migrations, path, current, opts)
     end
 
     # The members of MyApp.Task before and after, and the lines of its block.
@@ -1548,8 +1541,7 @@ defmodule Hologram.Migration.GeneratorTest do
             MyApp.User => %{}
           })
 
-        # No question is counted, so the file is compiled and verified.
-        assert {:ok, path, 0} = generate(migrations, current, @timestamp, opts)
+        assert {:ok, path, []} = amend(migrations, nil, current, opts)
 
         body =
           unquote(lines)
@@ -1559,9 +1551,11 @@ defmodule Hologram.Migration.GeneratorTest do
 
         assert File.read!(path) ==
                  module_text(
-                   written_module(opts[:namespace]),
+                   draft_module(opts),
                    "update_entity_type MyApp.Task do\n#{body}\nend"
                  )
+
+        assert_builds(migrations, path, current, opts)
       end
     end
 
@@ -1605,7 +1599,7 @@ defmodule Hologram.Migration.GeneratorTest do
           MyApp.User => %{}
         })
 
-      assert {:ok, path, 0} = generate(migrations, current, @timestamp, opts)
+      assert {:ok, path, []} = amend(migrations, nil, current, opts)
 
       answers = [
         {"update_attribute :due, type: :string", ", old_clients_get: ^~D[2026-08-13]"},
@@ -1629,21 +1623,13 @@ defmodule Hologram.Migration.GeneratorTest do
           String.replace(text, line, kept <> answer)
         end)
 
-      module = written_module(opts[:namespace])
-      :code.delete(module)
-      :code.purge(module)
-
       File.write!(path, answered)
-      Code.compile_file(path)
 
-      [migration] = Loader.from_modules!([module])
-      history = Enum.concat(migrations, [migration])
-
-      assert generate(history, current, @timestamp, opts) == :nothing_to_do
+      draft = assert_builds(migrations, path, current, opts)
 
       old_model = Enum.reduce(migrations, Model.empty(), &Model.fold(&2, &1.ops))
 
-      assert {:ok, _lens} = Lens.build(old_model, migration.ops)
+      assert {:ok, _lens} = Lens.build(old_model, draft.ops)
     end
 
     for {label, new_relationship, lines} <- [
@@ -1690,7 +1676,7 @@ defmodule Hologram.Migration.GeneratorTest do
             }
           })
 
-        assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
+        assert {:ok, path, [_line]} = amend(migrations, nil, current, opts)
 
         written = File.read!(path)
         lines = normalize_newlines(unquote(lines))
@@ -1706,16 +1692,12 @@ defmodule Hologram.Migration.GeneratorTest do
           |> String.replace(lines, String.trim_trailing(lines) <> ", old_clients_get: creator\n")
 
         File.write!(path, answered)
-        Code.compile_file(path)
 
-        [migration] = Loader.from_modules!([written_module(opts[:namespace])])
-        history = Enum.concat(migrations, [migration])
-
-        assert generate(history, current, @timestamp, opts) == :nothing_to_do
+        draft = assert_builds(migrations, path, current, opts)
 
         old_model = Enum.reduce(migrations, Model.empty(), &Model.fold(&2, &1.ops))
 
-        assert {:ok, _lens} = Lens.build(old_model, migration.ops)
+        assert {:ok, _lens} = Lens.build(old_model, draft.ops)
       end
     end
 
@@ -1742,7 +1724,7 @@ defmodule Hologram.Migration.GeneratorTest do
           MyApp.Task => %{relationships: [{:owner, [MyApp.Account], []}]}
         })
 
-      assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
+      assert {:ok, path, [_line]} = amend(migrations, nil, current, opts)
 
       assert File.read!(path) =~
                "update_entity_type MyApp.Task do\n    update_relationship :owner, type: [MyApp.Account]\n"
@@ -1765,7 +1747,7 @@ defmodule Hologram.Migration.GeneratorTest do
       current =
         model(%{MyApp.Task => %{attributes: [{:rating, :float, []}, {:title, :string, []}]}})
 
-      assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
+      assert {:ok, path, [_line]} = amend(migrations, nil, current, opts)
 
       assert File.read!(path) =~
                normalize_newlines("""
@@ -1792,7 +1774,7 @@ defmodule Hologram.Migration.GeneratorTest do
       current =
         model(%{MyApp.Task => %{attributes: [{:status, :enum, [values: [:open, :completed]]}]}})
 
-      assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
+      assert {:ok, path, [_line]} = amend(migrations, nil, current, opts)
 
       assert File.read!(path) =~
                normalize_newlines("""
@@ -1819,7 +1801,7 @@ defmodule Hologram.Migration.GeneratorTest do
       current =
         model(%{MyApp.Task => %{attributes: [{:status, :enum, [values: [:live, :gone]]}]}})
 
-      assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
+      assert {:ok, path, [_line]} = amend(migrations, nil, current, opts)
 
       assert File.read!(path) =~
                "give add_enum_value old_clients_get: :older_value before the migration is " <>
@@ -1851,9 +1833,11 @@ defmodule Hologram.Migration.GeneratorTest do
           }
         })
 
-      assert {:ok, path, 0} = generate(migrations, current, @timestamp, opts)
+      assert {:ok, path, []} = amend(migrations, nil, current, opts)
 
       refute File.read!(path) =~ "#"
+
+      assert_builds(migrations, path, current, opts)
     end
 
     @tag :database
@@ -1875,12 +1859,13 @@ defmodule Hologram.Migration.GeneratorTest do
         | user_entity_type: MyApp.User
       }
 
-      assert {:ok, path, 0} = generate(migrations, current, @timestamp, opts)
+      assert {:ok, path, []} = amend(migrations, nil, current, opts)
 
       refute File.read!(path) =~ "#"
+
+      assert_builds(migrations, path, current, opts)
     end
 
-    @tag :database
     test "formats the file with the given formatter" do
       opts =
         "formatter"
@@ -1889,7 +1874,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
 
-      assert {:ok, path, 0} = generate([], current, @timestamp, opts)
+      assert {:ok, path, []} = amend([], nil, current, opts)
 
       # Normalized: the given formatter is the only one, and on Windows the generator's own
       # source carries CRLF line endings that a real formatter would turn into LF.
@@ -1899,23 +1884,7 @@ defmodule Hologram.Migration.GeneratorTest do
              |> String.ends_with?("end\n# formatted\n")
     end
 
-    test "leaves no file behind when the written migration fails to compile" do
-      refusing_format =
-        &String.replace(&1, "@moduledoc false", "@moduledoc false\nraise \"refused\"")
-
-      opts =
-        "uncompilable"
-        |> opts!()
-        |> Keyword.put(:format, refusing_format)
-
-      current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
-
-      assert_raise RuntimeError, "refused", fn -> generate([], current, @timestamp, opts) end
-
-      assert File.ls!(opts[:dir]) == []
-    end
-
-    test "returns the question count of a generated draft" do
+    test "returns the line of the question it writes" do
       opts = opts!("draft_count")
 
       migrations =
@@ -1930,24 +1899,13 @@ defmodule Hologram.Migration.GeneratorTest do
 
       current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
 
-      assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
+      assert {:ok, path, [line]} = amend(migrations, nil, current, opts)
 
       assert path
              |> File.read!()
+             |> String.split("\n")
+             |> Enum.at(line - 1)
              |> String.contains?("resolve! :attributes")
-    end
-
-    test "keeps a generated draft in a build that refuses drafts" do
-      env = Mix.env()
-      on_exit(fn -> Mix.env(env) end)
-      Mix.env(:prod)
-
-      opts = opts!("draft_prod_build")
-      migrations = history([{"20260813091521000", "create_entity_type MyApp.Task"}])
-      current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
-
-      assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
-      assert File.ls!(opts[:dir]) == [Path.basename(path)]
     end
 
     @tag :database
@@ -1966,8 +1924,10 @@ defmodule Hologram.Migration.GeneratorTest do
 
       current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
 
-      assert generate(migrations, current, @timestamp, opts) == :nothing_to_do
+      assert amend(migrations, nil, current, opts) == :nothing_to_do
       assert File.ls!(opts[:dir]) == []
+
+      ShadowVerifier.verify!(migrations, current)
     end
 
     @tag :database
@@ -1979,7 +1939,7 @@ defmodule Hologram.Migration.GeneratorTest do
           MyApp.Task => %{attributes: [{:title, :string, [format: {:regex, "^a", [:caseless]}]}]}
         })
 
-      assert {:ok, path, 0} = generate([], current, @timestamp, opts)
+      assert {:ok, path, []} = amend([], nil, current, opts)
 
       expected = """
       create_entity_type MyApp.Task do
@@ -1987,9 +1947,9 @@ defmodule Hologram.Migration.GeneratorTest do
       end
       """
 
-      module = written_module(opts[:namespace])
+      assert File.read!(path) == module_text(draft_module(opts), expected)
 
-      assert File.read!(path) == module_text(module, expected)
+      assert_builds([], path, current, opts)
     end
 
     @tag :database
@@ -1999,379 +1959,12 @@ defmodule Hologram.Migration.GeneratorTest do
       current =
         model(%{MyApp.Task => %{attributes: [{:title, :string, [format: {:regex, "^a", []}]}]}})
 
-      assert {:ok, _path, 0} = generate([], current, @timestamp, opts)
+      assert {:ok, path, []} = amend([], nil, current, opts)
 
-      module = written_module(opts[:namespace])
-      replayed = Model.fold(Model.empty(), module.__hologram_migration__().ops)
+      draft = assert_builds([], path, current, opts)
+      replayed = Model.fold(Model.empty(), draft.ops)
 
       assert replayed == current
-    end
-
-    @tag :database
-    test "names the file after the timestamp down to the millisecond" do
-      opts = opts!("names_file")
-      current = model(%{MyApp.Task => %{}})
-
-      for {timestamp, version} <- [
-            {~U[2026-08-13 09:15:22Z], "20260813091522000"},
-            {~U[2026-08-13 09:15:23.5Z], "20260813091523500"},
-            {~U[2026-08-13 09:15:24.005Z], "20260813091524005"},
-            {~U[2026-08-13 09:15:25.945999Z], "20260813091525945"}
-          ] do
-        assert {:ok, path, 0} = generate([], current, timestamp, opts)
-        assert path == Path.join(opts[:dir], "#{version}.ex")
-      end
-    end
-
-    @tag :database
-    test "bumps the version by a millisecond while a migration holds it" do
-      opts = opts!("bumps_version")
-      migrations = history([{"20260813091522000", ""}, {"20260813091522001", ""}])
-      current = model(%{MyApp.Task => %{}})
-
-      assert {:ok, path, 0} = generate(migrations, current, @timestamp, opts)
-      assert path == Path.join(opts[:dir], "20260813091522002.ex")
-    end
-
-    @tag :database
-    test "bumps the version by a millisecond while a file holds it" do
-      opts = opts!("bumps_version_file")
-
-      opts[:dir]
-      |> Path.join("20260813091522000.ex")
-      |> File.write!("")
-
-      current = model(%{MyApp.Task => %{}})
-
-      assert {:ok, path, 0} = generate([], current, @timestamp, opts)
-      assert path == Path.join(opts[:dir], "20260813091522001.ex")
-    end
-
-    @tag :database
-    test "bumps the version from the last millisecond into the next second" do
-      opts = opts!("bumps_version_second")
-      migrations = history([{"20261231235959999", ""}])
-      current = model(%{MyApp.Task => %{}})
-
-      assert {:ok, path, 0} =
-               generate(migrations, current, ~U[2026-12-31 23:59:59.999123Z], opts)
-
-      assert path == Path.join(opts[:dir], "20270101000000000.ex")
-    end
-
-    test "refuses to generate while a draft holds unanswered questions" do
-      opts = opts!("unresolved")
-
-      migrations =
-        history([
-          {"20260813091522000",
-           """
-           update_entity_type MyApp.Task do
-             resolve! :attributes, deleted: [:name], added: [:title]
-           end
-           """}
-        ])
-
-      current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
-
-      assert {:error, {:unresolved, [{path, op}]}} =
-               generate(migrations, current, @timestamp, opts)
-
-      assert path == "app/migrations/20260813091522000.ex"
-      assert op.kind == :attributes
-      assert op.line == 5
-      assert File.ls!(opts[:dir]) == []
-    end
-
-    @tag :database
-    test "refuses a resolved history that cannot build the model's schema" do
-      create_body = """
-      create_entity_type MyApp.Tag
-
-      create_entity_type MyApp.Task do
-        add_relationship :tags, [MyApp.Tag]
-      end
-      """
-
-      narrow_body = """
-      update_entity_type MyApp.Task do
-        update_relationship :tags, type: MyApp.Tag
-      end
-      """
-
-      opts = opts!("narrowing")
-
-      migrations =
-        history([{"20260813091522000", create_body}, {"20260813091523000", narrow_body}])
-
-      current =
-        model(%{
-          MyApp.Tag => %{},
-          MyApp.Task => %{relationships: [{:tags, MyApp.Tag, []}]}
-        })
-
-      expected_msg =
-        "changing relationship :tags on MyApp.Task from to-many to to-one is not " <>
-          "supported - a row holding several targets has no one target to keep - " <>
-          "delete the relationship and add it with the new cardinality, or write " <>
-          "the migration that picks the survivors"
-
-      assert_error Hologram.CompileError, expected_msg, fn ->
-        generate(migrations, current, @timestamp, opts)
-      end
-    end
-
-    @tag :database
-    test "leaves no file or module behind when the written migration fails verification" do
-      create_body = """
-      create_entity_type MyApp.Tag
-
-      create_entity_type MyApp.Task do
-        add_relationship :tags, [MyApp.Tag]
-      end
-      """
-
-      opts = opts!("unverifiable")
-      migrations = history([{"20260813091521000", create_body}])
-
-      current =
-        model(%{
-          MyApp.Tag => %{},
-          MyApp.Task => %{relationships: [{:tags, MyApp.Tag, []}]}
-        })
-
-      written_module = written_module(opts[:namespace])
-
-      assert_raise Hologram.CompileError, fn ->
-        generate(migrations, current, @timestamp, opts)
-      end
-
-      # The rejected file would otherwise become the next run's history, which replays the
-      # ops that failed and reports the same error with nothing naming the cause.
-      assert File.ls!(opts[:dir]) == []
-      assert :code.is_loaded(written_module) == false
-    end
-
-    @tag :database
-    test "verifies the written migration at its place in version order" do
-      opts = opts!("version_order")
-      migrations = history([{"20270101000000000", "create_entity_type MyApp.Task"}])
-      current = model(%{MyApp.Task => %{attributes: [{:title, :string, [optional: true]}]}})
-
-      # The written file sorts before the existing one, so its change to MyApp.Task replays
-      # before MyApp.Task exists.
-      assert_raise Hologram.CompileError, ~r/no such entity type MyApp\.Task/, fn ->
-        generate(migrations, current, @timestamp, opts)
-      end
-
-      assert File.ls!(opts[:dir]) == []
-    end
-
-    @tag :database
-    test "writes the migration's starting test file into the test directory" do
-      opts = test_file_opts!("test_file")
-
-      migrations =
-        history([
-          {"20260813091521000",
-           """
-           create_entity_type MyApp.Place
-
-           create_entity_type MyApp.Task do
-             add_attribute :name, :string, optional: true
-           end
-           """}
-        ])
-
-      current =
-        model(%{
-          MyApp.Place => %{},
-          MyApp.Task => %{
-            attributes: [{:name, :string, [optional: true]}, {:done, :boolean, [optional: true]}]
-          }
-        })
-
-      assert {:ok, _path, 0} = generate(migrations, current, @timestamp, opts)
-
-      module = inspect(written_module(opts[:namespace]))
-      test_path = Path.join(opts[:test_dir], "20260813091522000_test.exs")
-
-      expected = """
-      defmodule #{module}Test do
-        use Hologram.Test.MigrationCase, migration: #{module}
-
-        # Each test gives a row with the fields it needs and compares what comes back. See
-        # Hologram.Test.MigrationCase for the shape of a row and what raises.
-        #
-        # What the migration does to a row, given as the model had it before the migration:
-        #
-        #     assert up(MyApp.Task, %{...}) == %{...}
-        #
-        # What a tab opened before the deploy gets for a row the migration left, given as the model
-        # has it after the migration:
-        #
-        #     assert down(MyApp.Task, %{...}) == %{...}
-        #
-        # For a migration that should keep everything, like a rename, a round trip, the two composed:
-        #
-        #     row = %{...}
-        #
-        #     assert up(MyApp.Task, down(MyApp.Task, row)) == row
-      end
-      """
-
-      assert File.read!(test_path) == normalize_newlines(expected)
-
-      assert [{test_module, _bytecode}] = Code.compile_file(test_path)
-      assert test_module.__hologram_migration_case__() == written_module(opts[:namespace])
-    end
-
-    test "writes a draft's starting test file" do
-      opts = test_file_opts!("draft_test_file")
-
-      migrations =
-        history([
-          {"20260813091521000",
-           """
-           create_entity_type MyApp.Task do
-             add_attribute :name, :string
-           end
-           """}
-        ])
-
-      current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
-
-      assert {:ok, _path, 1} = generate(migrations, current, @timestamp, opts)
-
-      module = inspect(written_module(opts[:namespace]))
-
-      text =
-        opts[:test_dir]
-        |> Path.join("20260813091522000_test.exs")
-        |> File.read!()
-        |> normalize_newlines()
-
-      assert text =~ "defmodule #{module}Test do\n"
-      assert text =~ "  use Hologram.Test.MigrationCase, migration: #{module}\n"
-      assert text =~ "  #     assert up(MyApp.Task, down(MyApp.Task, row)) == row\n"
-    end
-
-    test "shows a type the migration keeps in the starting test file" do
-      opts = test_file_opts!("kept_type_test_file")
-
-      migrations =
-        history([
-          {"20260813091521000",
-           """
-           create_entity_type MyApp.Place
-
-           create_entity_type MyApp.Task do
-             add_attribute :name, :string
-           end
-           """}
-        ])
-
-      # MyApp.Place is deleted and MyApp.Task kept, so the comment shows MyApp.Task, which both
-      # functions take.
-      current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
-
-      assert {:ok, _path, _question_count} = generate(migrations, current, @timestamp, opts)
-
-      assert opts[:test_dir]
-             |> Path.join("20260813091522000_test.exs")
-             |> File.read!()
-             |> String.contains?("up(MyApp.Task, down(MyApp.Task, row))")
-    end
-
-    test "writes no migration when the format fails on the starting test file" do
-      opts = test_file_opts!("unformattable_test_file")
-      migrations = history([{"20260813091521000", "create_entity_type MyApp.Task"}])
-      current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
-
-      format = fn text ->
-        if text =~ "Hologram.Test.MigrationCase", do: raise("format failed"), else: text
-      end
-
-      assert_raise RuntimeError, "format failed", fn ->
-        generate(migrations, current, @timestamp, Keyword.put(opts, :format, format))
-      end
-
-      assert File.ls!(opts[:dir]) == []
-      refute File.exists?(opts[:test_dir])
-    end
-
-    test "writes no migration when the starting test file can't be written" do
-      opts = test_file_opts!("unwritable_test_file")
-      migrations = history([{"20260813091521000", "create_entity_type MyApp.Task"}])
-      current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
-
-      opts[:test_dir]
-      |> Path.dirname()
-      |> File.mkdir_p!()
-
-      File.write!(opts[:test_dir], "")
-
-      assert_raise File.Error, fn -> generate(migrations, current, @timestamp, opts) end
-
-      assert File.ls!(opts[:dir]) == []
-    end
-
-    test "takes the next version when a test file holds the one the timestamp gives" do
-      opts = test_file_opts!("test_file_taken")
-      migrations = history([{"20260813091521000", "create_entity_type MyApp.Task"}])
-      current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
-
-      taken_path = Path.join(opts[:test_dir], "20260813091522000_test.exs")
-
-      File.mkdir_p!(opts[:test_dir])
-      File.write!(taken_path, "# kept")
-
-      assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
-
-      assert Path.basename(path) == "20260813091522001.ex"
-      assert File.read!(taken_path) == "# kept"
-
-      assert opts[:test_dir]
-             |> Path.join("20260813091522001_test.exs")
-             |> File.exists?()
-    end
-
-    test "writes no test file without a test directory" do
-      opts = opts!("no_test_file")
-      migrations = history([{"20260813091521000", "create_entity_type MyApp.Task"}])
-      current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
-
-      assert {:ok, _path, 1} = generate(migrations, current, @timestamp, opts)
-
-      assert @tmp_dir
-             |> Path.join("no_test_file")
-             |> File.ls!() == ["app"]
-    end
-
-    @tag :database
-    test "writes no test file when the written migration fails verification" do
-      create_body = """
-      create_entity_type MyApp.Tag
-
-      create_entity_type MyApp.Task do
-        add_relationship :tags, [MyApp.Tag]
-      end
-      """
-
-      opts = test_file_opts!("unverifiable_test_file")
-      migrations = history([{"20260813091521000", create_body}])
-
-      current =
-        model(%{
-          MyApp.Tag => %{},
-          MyApp.Task => %{relationships: [{:tags, MyApp.Tag, []}]}
-        })
-
-      assert_raise Hologram.CompileError, fn ->
-        generate(migrations, current, @timestamp, opts)
-      end
-
-      refute File.exists?(opts[:test_dir])
     end
   end
 
@@ -3965,7 +3558,7 @@ defmodule Hologram.Migration.GeneratorTest do
         #   add_attribute :name, :type, opts           - a new column, empty for existing rows
         # Looks likely: rename_attribute :name, :title
         # Key [:kind, :name] names what disappeared - a rename carries it along, a delete needs delete_unique [:kind, :name] first
-        # Key [:kind, :title] names what appeared - the next generated file adds it if the answer leaves it out
+        # Key [:kind, :title] names what appeared - the next run adds it to draft.ex if the answer leaves it out
         resolve! :attributes, deleted: [:name], added: [:title]
         add_unique [:slug, :title]
       end
@@ -4006,7 +3599,7 @@ defmodule Hologram.Migration.GeneratorTest do
       }
 
       assert render(plan, @module) =~
-               "# Key [:kind, :title], when: title != nil names what appeared - the next generated file adds it if the answer leaves it out\n"
+               "# Key [:kind, :title], when: title != nil names what appeared - the next run adds it to draft.ex if the answer leaves it out\n"
     end
 
     test "warns when the ops below a question take a field from a key withheld with it" do
@@ -4072,7 +3665,7 @@ defmodule Hologram.Migration.GeneratorTest do
         ]
       }
 
-      module = written_module(random_module())
+      module = migration_module(random_module())
       rendered = render(plan, module)
 
       lines =
@@ -4449,7 +4042,7 @@ defmodule Hologram.Migration.GeneratorTest do
       ]
 
       for {global_answer, entity_answer} <- answers do
-        module = written_module(random_module())
+        module = migration_module(random_module())
 
         draft
         |> String.replace(inspect(@module), inspect(module))

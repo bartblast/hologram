@@ -3,6 +3,7 @@
 import App from "./app.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Config from "./config.mjs";
+import DatabaseNotice from "./database_notice.mjs";
 import Deserializer from "./deserializer.mjs";
 import GlobalRegistry from "./global_registry.mjs";
 import Hologram from "./hologram.mjs";
@@ -428,6 +429,14 @@ export default class Sse {
 
       $.eventSource.addEventListener("compiled", () => {
         LiveReload.hideErrorOverlay();
+      });
+
+      // The code compiled, but the dev database isn't in step with it: the page is paused behind the
+      // dev database notice, which the page's own runtime doesn't run. It comes in place of a
+      // compiled event, so the compilation error overlay goes too.
+      $.eventSource.addEventListener("database_mismatch", () => {
+        LiveReload.hideErrorOverlay();
+        DatabaseNotice.mount(document, globalThis.Hologram.csrfToken);
       });
 
       $.eventSource.addEventListener("css_changed", (event) => {

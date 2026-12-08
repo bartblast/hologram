@@ -7,8 +7,8 @@ defmodule Hologram.DB.Supervisor do
   # nothing is left answering for a model that has gone. Sync comes after it because what its
   # sessions read goes through that connection, and the synced types they read come from the cache
   # behind them. The jobs come last: a worker runs what has already been committed and written to
-  # the log the dispatcher reads, and nothing here reads through the worker. On a database
-  # migrations manage, the index builder starts after all of them: the node serves while it builds
+  # the log the dispatcher reads, and nothing here reads through the worker. Outside dev and test,
+  # the index builder starts after all of them: the node serves while it builds
   # the indexes the queries need, and it stops once they stand (see Hologram.DB.IndexBuilder).
 
   use Supervisor
@@ -30,8 +30,9 @@ defmodule Hologram.DB.Supervisor do
 
   @doc """
   Returns the children of the database unit in the given env, in start order. The index builder
-  is among them only where migrations manage the database: dev reconciles the plan's indexes with
-  the rest of the schema at boot, and test manages its schema from the test helpers.
+  is among them only outside dev and test: dev, one node, tries to build the plan's indexes at boot
+  and on live reload, when the database is in step, and only logs a build that fails (see
+  `Hologram.Migrator.Dev.converge_plan/2`), and test manages its schema from the test helpers.
   """
   @spec children(atom) :: list(Supervisor.child_spec() | module | {module, any})
   def children(env) when env in [:dev, :test],

@@ -48,9 +48,6 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
   @module4_table ~s("hologram_data"."test_fixtures_entity_module4")
 
-  @reset_hint " - or run mix holo.db.reset to start over, which deletes this database's " <>
-                "Hologram data"
-
   @not_managed_msg "the configured database contains Hologram schemas but no " <>
                      "managed-database marker - it is not managed by schema " <>
                      "reconciliation - drop the \"hologram_system\" and " <>
@@ -547,25 +544,10 @@ defmodule Hologram.DB.SchemaReconcilerTest do
         check_system_schema_version!(%{system_schema_version: 3}, %{system_upgrades: [{2, []}]})
       end
     end
-
-    # The migrator checks the layout with a dev context too, and the reset is no way out there.
-    test "names no reset for a dev context" do
-      expected_msg =
-        "the configured database's system tables are at layout version 3, from a newer " <>
-          "Hologram - this Hologram knows layout versions up to 2 - upgrade Hologram or " <>
-          "point the config at another database"
-
-      assert_error RuntimeError, expected_msg, fn ->
-        check_system_schema_version!(
-          %{system_schema_version: 3},
-          %{env: "dev", system_upgrades: [{2, []}]}
-        )
-      end
-    end
   end
 
   describe "create_system_tables/1" do
-    test "creates the marker, registry, migration, data model, oplog, and write batch tables" do
+    test "creates the marker, registry, migration, draft, data model, oplog, and write batch tables" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
 
@@ -587,6 +569,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert rows == [
                ["data_model"],
                ["database"],
+               ["draft"],
                ["migration"],
                ["oplog"],
                ["reconciled_schema_object"],
@@ -1011,11 +994,61 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       end
     end
 
+    test "gives the draft table its columns in order" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
+        pg_get_expr(d.adbin, d.adrelid)
+      FROM pg_catalog.pg_attribute a
+      JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+      WHERE n.nspname = 'hologram_system' AND c.relname = 'draft' AND a.attnum > 0
+      ORDER BY a.attnum
+      """
+
+      {:ok, %{rows: rows}} = Connection.query(statement)
+
+      assert rows == [
+               ["ops", "jsonb", true, nil],
+               ["source_code", "text", false, nil],
+               ["applied_at", "timestamp with time zone", true, nil],
+               ["hologram_version", "text", true, nil],
+               ["data_model_digest", "bytea", true, nil]
+             ]
+    end
+
+    test "keeps the draft table at one row" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      INSERT INTO "hologram_system"."draft"
+        ("ops", "source_code", "applied_at", "hologram_version", "data_model_digest")
+      VALUES ($1::text::jsonb, $2, $3, $4, $5)
+      """
+
+      first = ["[]", "defmodule A do\nend\n", ~U[2026-08-13 09:30:00Z], "0.5.0", <<0>>]
+      second = [~s([{"op": "noop"}]), nil, ~U[2026-08-14 10:45:00Z], "0.6.0", <<1>>]
+
+      assert {:ok, %{num_rows: 1}} = Connection.query(statement, first)
+      assert {:error, %Postgrex.Error{postgres: postgres}} = Connection.query(statement, second)
+
+      assert postgres.code == :unique_violation
+      assert postgres.constraint == "draft_$uidx"
+    end
+
     # PostgreSQL refuses both on a logged table without a primary key or a replica identity.
     #
     # Only a superuser can create a publication for all tables.
     @tag :requires_superuser
-    test "lets the marker and the registry be updated and deleted from under a publication for all tables" do
+    test "lets the marker, the draft and the registry be updated and deleted from under a publication for all tables" do
       drop_hologram_schemas()
 
       # Before the claim: PostgreSQL remembers what it publishes of a table once the table is written
@@ -1030,9 +1063,23 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       {:ok, _result} = insert_registry_row("'table', NULL, 'task'")
       {:ok, _result} = insert_registry_row("'column', 'task', 'done'")
 
+      {:ok, _result} =
+        Connection.query("""
+        INSERT INTO "hologram_system"."draft"
+          ("ops", "applied_at", "hologram_version", "data_model_digest")
+        VALUES ('[]', now(), '0.5.0', '\\x00')
+        """)
+
       for statement <- [
             ~s(UPDATE "hologram_system"."database" SET "env" = 'dev'),
             ~s(DELETE FROM "hologram_system"."database")
+          ] do
+        assert {:ok, %{num_rows: 1}} = Connection.query(statement)
+      end
+
+      for statement <- [
+            ~s(UPDATE "hologram_system"."draft" SET "hologram_version" = '0.6.0'),
+            ~s(DELETE FROM "hologram_system"."draft")
           ] do
         assert {:ok, %{num_rows: 1}} = Connection.query(statement)
       end
@@ -1574,22 +1621,6 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       end
     end
 
-    test "names the reset in dev for system tables at a newer layout" do
-      drop_hologram_schemas()
-      dev_context = %{@context | env: "dev"}
-      ensure_managed!(dev_context)
-      set_system_schema_version(3)
-
-      expected_msg =
-        "the configured database's system tables are at layout version 3, from a newer " <>
-          "Hologram - this Hologram knows layout versions up to 2 - upgrade Hologram or " <>
-          "point the config at another database" <> @reset_hint
-
-      assert_error RuntimeError, expected_msg, fn ->
-        ensure_managed!(Map.put(dev_context, :system_upgrades, [{2, []}]))
-      end
-    end
-
     test "names another app ahead of a newer layout" do
       drop_hologram_schemas()
       ensure_managed!(@context)
@@ -1616,99 +1647,12 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       end
     end
 
-    test "names the reset in dev for Hologram schemas without a marker" do
-      drop_hologram_schemas()
-      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_data"))
-
-      assert_error RuntimeError, @not_managed_msg <> @reset_hint, fn ->
-        ensure_managed!(%{@context | env: "dev"})
-      end
-    end
-
-    test "names the reset in dev for Hologram schemas without a marker on a local host" do
-      drop_hologram_schemas()
-      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
-      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_data"))
-
-      assert_error RuntimeError, @not_managed_msg <> @reset_hint, fn ->
-        @context
-        |> Map.merge(%{env: "dev", local_host?: true})
-        |> ensure_managed!()
-      end
-    end
-
-    test "doesn't name the reset in dev for Hologram schemas without a marker on a remote host" do
-      drop_hologram_schemas()
-      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
-      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_data"))
-
-      assert_error RuntimeError, @not_managed_msg, fn ->
-        @context
-        |> Map.merge(%{env: "dev", local_host?: false})
-        |> ensure_managed!()
-      end
-    end
-
-    test "doesn't name the reset in dev for a lone Hologram schema without a marker on a remote host" do
-      drop_hologram_schemas()
-      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_data"))
-
-      assert_error RuntimeError, @not_managed_msg, fn ->
-        @context
-        |> Map.merge(%{env: "dev", local_host?: false})
-        |> ensure_managed!()
-      end
-    end
-
-    test "names the reset in dev for a lone system schema whose marker matches on a remote host" do
-      drop_hologram_schemas()
-      dev_context = Map.merge(@context, %{env: "dev", local_host?: false})
-      ensure_managed!(dev_context)
-      {:ok, _result} = Connection.query(~s(DROP SCHEMA "hologram_data" CASCADE))
-
-      assert_error RuntimeError, @not_managed_msg <> @reset_hint, fn ->
-        ensure_managed!(dev_context)
-      end
-    end
-
     test "raises when only one Hologram schema exists" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_data"))
 
       assert_error RuntimeError, @not_managed_msg, fn ->
         ensure_managed!(@context)
-      end
-    end
-
-    test "names the reset in dev for a lone system schema whose marker matches" do
-      drop_hologram_schemas()
-      dev_context = %{@context | env: "dev"}
-      ensure_managed!(dev_context)
-      {:ok, _result} = Connection.query(~s(DROP SCHEMA "hologram_data" CASCADE))
-
-      assert_error RuntimeError, @not_managed_msg <> @reset_hint, fn ->
-        ensure_managed!(dev_context)
-      end
-    end
-
-    # The reset refuses these databases too, so it's no way out.
-    test "names no reset in dev for a lone system schema whose marker the reset refuses" do
-      drop_hologram_schemas()
-      ensure_managed!(@context)
-      {:ok, _result} = Connection.query(~s(DROP SCHEMA "hologram_data" CASCADE))
-
-      assert_raise RuntimeError, ~r/ - point the config at the right database$/, fn ->
-        ensure_managed!(%{@context | otp_app: "other_app", env: "dev"})
-      end
-
-      assert_raise RuntimeError, ~r/ - the config points at another env's database$/, fn ->
-        ensure_managed!(%{@context | env: "dev"})
-      end
-
-      write_marker(%{read_marker() | env: "dev", managed_by: "migrations"})
-
-      assert_raise RuntimeError, ~r/ - schema reconciliation never touches it$/, fn ->
-        ensure_managed!(%{@context | env: "dev"})
       end
     end
 
@@ -1745,29 +1689,6 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       assert_error RuntimeError, expected_msg, fn ->
         ensure_managed!(%{@context | env: "dev"})
-      end
-    end
-
-    # The reset refuses these databases too, so it's no way out.
-    test "names no reset in dev for another app's, another env's or a migration-managed database" do
-      drop_hologram_schemas()
-      ensure_managed!(@context)
-
-      assert_raise RuntimeError, ~r/ - point the config at the right database$/, fn ->
-        ensure_managed!(%{@context | otp_app: "other_app", env: "dev"})
-      end
-
-      assert_raise RuntimeError, ~r/ - the config points at another env's database$/, fn ->
-        ensure_managed!(%{@context | env: "dev"})
-      end
-
-      drop_hologram_schemas()
-      dev_context = %{@context | env: "dev"}
-      ensure_managed!(dev_context)
-      write_marker(%{read_marker() | managed_by: "migrations"})
-
-      assert_raise RuntimeError, ~r/ - schema reconciliation never touches it$/, fn ->
-        ensure_managed!(dev_context)
       end
     end
 
@@ -2761,34 +2682,6 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       end
     end
 
-    test "names the reset in dev for a hand-created table in hologram_data" do
-      context = %{reconcile_context([Module1]) | env: "dev"}
-      reconcile(context)
-
-      {:ok, _result} = Connection.query(~s{CREATE TABLE "hologram_data"."alien" ("x" int8)})
-
-      expected_msg =
-        ~s(unknown table "alien" in the hologram_data schema - ) <>
-          "this schema is derived from the data model - move the object to another schema or remove it" <>
-          @reset_hint
-
-      assert_error RuntimeError, expected_msg, fn ->
-        reconcile(context)
-      end
-    end
-
-    test "names the reset in dev for a failed system table upgrade" do
-      context = %{reconcile_context([Module1]) | env: "dev"}
-      ensure_managed!(Map.put(context, :system_upgrades, []))
-
-      expected_msg =
-        ~r/^upgrading the system tables to layout version 2 failed - .*division by zero#{Regex.escape(@reset_hint)}$/
-
-      assert_raise RuntimeError, expected_msg, fn ->
-        reconcile(Map.put(context, :system_upgrades, [{2, ["SELECT 1 / 0"]}]))
-      end
-    end
-
     test "raises for a hand-added column on a managed table" do
       reconcile(reconcile_context([Module1]))
 
@@ -3098,84 +2991,6 @@ defmodule Hologram.DB.SchemaReconcilerTest do
         ~s(cannot add required column "z" to table "test_fixtures_entity_module2" - ) <>
           "1 existing row would have no value - " <>
           "declare default: <value>, make the attribute optional: true, or clear the rows"
-
-      assert_error RuntimeError, expected_msg, fn ->
-        reconcile(context)
-      end
-    end
-
-    # The guard's refusals are hinted apart from converge!/1's, so a boot names the reset once.
-    test "names the reset once in dev for Hologram schemas without a marker" do
-      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_data"))
-
-      assert_error RuntimeError, @not_managed_msg <> @reset_hint, fn ->
-        reconcile(%{reconcile_context([Module1]) | env: "dev"})
-      end
-    end
-
-    test "names the reset in dev for a primary key edited by hand" do
-      context = %{reconcile_context([Module1]) | env: "dev"}
-      reconcile(context)
-
-      {:ok, _result} =
-        Connection.query("""
-        ALTER TABLE "hologram_data"."test_fixtures_entity_module1"
-          DROP CONSTRAINT "test_fixtures_entity_module1_$pk",
-          ADD CONSTRAINT "test_fixtures_entity_module1_$pk" PRIMARY KEY ("id", "created_at")
-        """)
-
-      expected_msg =
-        ~s(primary key columns mismatch on table "test_fixtures_entity_module1" ) <>
-          ~s{(actual: ["id", "created_at"], target: ["id"]) - } <>
-          "no derivable schema can produce this, the database was edited by hand" <> @reset_hint
-
-      assert_error RuntimeError, expected_msg, fn ->
-        reconcile(context)
-      end
-    end
-
-    # Only refusals raise RuntimeError, so a failing statement is left as it is.
-    test "names no reset in dev for an error that isn't a refusal" do
-      dev_context = %{reconcile_context([Module2]) | env: "dev"}
-
-      context =
-        update_in(dev_context, [:mapping, Module2, :columns], fn [column | columns] ->
-          [%{column | sql_type: "no_such_type"} | columns]
-        end)
-
-      error = assert_raise MatchError, fn -> reconcile(context) end
-
-      refute Exception.message(error) =~ "holo.db.reset"
-    end
-
-    test "names the reset in dev for a preflight refusal" do
-      dev_context = %{reconcile_context([Module2]) | env: "dev"}
-      reconcile(dev_context)
-      insert_module2_row("NULL", "'abc'")
-
-      new_column = %{
-        name: "z",
-        type: :integer,
-        sql_type: "int8",
-        collation: nil,
-        enum_values: nil,
-        default: nil,
-        null: false,
-        references: nil,
-        fk_constraint: nil,
-        source: {:attribute, :z}
-      }
-
-      context =
-        update_in(dev_context, [:mapping, Module2, :columns], fn columns ->
-          [new_column | columns]
-        end)
-
-      expected_msg =
-        ~s(cannot add required column "z" to table "test_fixtures_entity_module2" - ) <>
-          "1 existing row would have no value - " <>
-          "declare default: <value>, make the attribute optional: true, or clear the rows" <>
-          @reset_hint
 
       assert_error RuntimeError, expected_msg, fn ->
         reconcile(context)

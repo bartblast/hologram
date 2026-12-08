@@ -11,6 +11,7 @@ defmodule Hologram.RouterTest do
   alias Hologram.DB.Instance
   alias Hologram.DB.Instance.Store
   alias Hologram.LiveReload
+  alias Hologram.Migrator.Dev
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
   alias Hologram.Realtime.SSE
@@ -46,11 +47,20 @@ defmodule Hologram.RouterTest do
     original_hologram_start_flag = System.get_env("HOLOGRAM_START")
     System.put_env("HOLOGRAM_START", "1")
 
+    # Tests running in or outside dev set HOLOGRAM_ENV, and the env the run had comes back after.
+    original_hologram_env = System.get_env("HOLOGRAM_ENV")
+
     on_exit(fn ->
       if original_hologram_start_flag do
         System.put_env("HOLOGRAM_START", original_hologram_start_flag)
       else
         System.delete_env("HOLOGRAM_START")
+      end
+
+      if original_hologram_env do
+        System.put_env("HOLOGRAM_ENV", original_hologram_env)
+      else
+        System.delete_env("HOLOGRAM_ENV")
       end
     end)
 
@@ -236,6 +246,105 @@ defmodule Hologram.RouterTest do
                "subReceiptAdds" => [4, %{"t" => "l", "d" => []}],
                "subReceiptDrops" => [4, %{"t" => "l", "d" => []}]
              }
+    end
+  end
+
+  describe "/hologram/dev/database" do
+    setup do
+      # Loaded, so its calls can be counted.
+      Code.ensure_loaded!(Dev)
+
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+    end
+
+    test "answers GET with whether the dev database is in step, in dev" do
+      System.put_env("HOLOGRAM_ENV", "dev")
+      :persistent_term.put({Dev, :status}, :mismatch)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram/dev/database")
+        |> call([])
+
+      assert conn.status == 200
+      assert Jason.decode!(conn.resp_body) == %{"in_step" => false}
+    end
+
+    test "routes POST to the generator run, in dev" do
+      System.put_env("HOLOGRAM_ENV", "dev")
+
+      count =
+        count_calls({Dev, :run, 0}, fn ->
+          conn =
+            :post
+            |> Plug.Test.conn("/hologram/dev/database", "")
+            |> Plug.Test.init_test_session(%{})
+            |> call([])
+
+          # Refused for the missing CSRF token, which the controller checks before it runs.
+          assert conn.status == 403
+        end)
+
+      assert count == 0
+    end
+
+    test "answers GET with 404 outside dev" do
+      System.put_env("HOLOGRAM_ENV", "test")
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram/dev/database")
+        |> call([])
+
+      assert conn.status == 404
+      assert conn.halted
+    end
+
+    test "answers POST with 404 outside dev" do
+      System.put_env("HOLOGRAM_ENV", "test")
+
+      count =
+        count_calls({Dev, :run, 0}, fn ->
+          conn =
+            :post
+            |> Plug.Test.conn("/hologram/dev/database", "")
+            |> Plug.Test.init_test_session(%{})
+            |> call([])
+
+          assert conn.status == 404
+          assert conn.halted
+        end)
+
+      assert count == 0
+    end
+
+    # The router leaves the wait for the data model to the controller, which waits after the token
+    # check.
+    test "runs with a valid CSRF token, waiting on the data model once, in dev" do
+      System.put_env("HOLOGRAM_ENV", "dev")
+      {masked_csrf_token, unmasked_csrf_token} = CSRFProtection.generate_tokens()
+
+      runs =
+        count_calls({Dev, :run, 0}, fn ->
+          waits =
+            count_calls({LiveReload, :await_model, 0}, fn ->
+              conn =
+                :post
+                |> Plug.Test.conn("/hologram/dev/database", "")
+                |> Plug.Test.init_test_session(%{
+                  CSRFProtection.session_key() => unmasked_csrf_token
+                })
+                |> Plug.Conn.put_req_header("x-csrf-token", masked_csrf_token)
+                |> call([])
+
+              assert conn.status == 200
+              assert %{"result" => _result} = Jason.decode!(conn.resp_body)
+            end)
+
+          assert waits == 1
+        end)
+
+      assert runs == 1
     end
   end
 
@@ -496,7 +605,7 @@ defmodule Hologram.RouterTest do
     setup do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module1, :dummy_module_1_digest)
 
-      on_exit(fn -> System.delete_env("HOLOGRAM_ENV") end)
+      :ok
     end
 
     # A save holds the data model until its live reload has compiled it, and a page reads it.
@@ -577,6 +686,8 @@ defmodule Hologram.RouterTest do
     end
 
     test "a page request doesn't wait on the data model outside dev" do
+      System.put_env("HOLOGRAM_ENV", "test")
+
       count =
         count_calls({LiveReload, :await_model, 0}, fn ->
           :get
@@ -586,6 +697,239 @@ defmodule Hologram.RouterTest do
         end)
 
       assert count == 0
+    end
+  end
+
+  describe "dev database notice" do
+    setup do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module1, :dummy_module_1_digest)
+
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+
+      System.put_env("HOLOGRAM_ENV", "dev")
+      :persistent_term.put({Dev, :status}, :mismatch)
+    end
+
+    test "answers a page request with the notice document in dev while the database is behind" do
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-router-module1/123/xyz")
+        |> Plug.Test.init_test_session(%{})
+        |> call([])
+
+      assert conn.halted
+      assert conn.status == 503
+      assert conn.resp_body =~ ~s(id="hologram-database-notice")
+      refute conn.resp_body =~ "Module1 page"
+    end
+
+    # It carries no page-data header, so the client loads the path as a new document, which gets
+    # the notice document too.
+    test "answers a subsequent page request with the notice document in dev" do
+      conn =
+        :post
+        |> Plug.Test.conn("/hologram/page/Hologram.Test.Fixtures.Router.Module1?a=123&b=xyz", "")
+        |> Plug.Test.init_test_session(%{})
+        |> Map.put(:body_params, %{"_json" => page_request_json()})
+        |> call([])
+
+      assert conn.halted
+      assert conn.status == 503
+      assert conn.resp_body =~ ~s(id="hologram-database-notice")
+      assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == []
+    end
+
+    # Stands in for the live reload, whose save during a page's bundle wait leaves the dev
+    # database behind after the router checked it.
+    defp start_live_reload_leaving_database_behind do
+      test_pid = self()
+
+      pid =
+        spawn_link(fn ->
+          Process.register(self(), LiveReload)
+          send(test_pid, :registered)
+          answer_live_reload()
+        end)
+
+      assert_receive :registered
+
+      on_exit(fn -> Process.exit(pid, :kill) end)
+    end
+
+    defp answer_live_reload do
+      receive do
+        {:"$gen_call", from, {:await_page, _page_module}} ->
+          :persistent_term.put({Dev, :status}, :mismatch)
+          GenServer.reply(from, :ok)
+
+        {:"$gen_call", from, _request} ->
+          GenServer.reply(from, :ok)
+      end
+
+      answer_live_reload()
+    end
+
+    test "answers a page request with the notice document when the database falls behind during its bundle wait" do
+      :persistent_term.put({Dev, :status}, :in_step)
+      start_live_reload_leaving_database_behind()
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-router-module1/123/xyz")
+        |> Plug.Test.init_test_session(%{})
+        |> call([])
+
+      assert conn.status == 503
+      assert conn.resp_body =~ ~s(id="hologram-database-notice")
+      refute conn.resp_body =~ "Module1 page"
+    end
+
+    test "answers a subsequent page request with the notice document when the database falls behind during its bundle wait" do
+      :persistent_term.put({Dev, :status}, :in_step)
+      start_live_reload_leaving_database_behind()
+
+      conn =
+        :post
+        |> Plug.Test.conn("/hologram/page/Hologram.Test.Fixtures.Router.Module1?a=123&b=xyz", "")
+        |> Plug.Test.init_test_session(%{})
+        |> Map.put(:body_params, %{"_json" => page_request_json()})
+        |> call([])
+
+      assert conn.status == 503
+      assert conn.resp_body =~ ~s(id="hologram-database-notice")
+      assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == []
+    end
+
+    test "refuses a command request in dev while the database is behind" do
+      conn =
+        :post
+        |> Plug.Test.conn("/hologram/command", "")
+        |> Plug.Test.init_test_session(%{})
+        |> call([])
+
+      assert conn.status == 503
+      assert %{"error" => _error} = Jason.decode!(conn.resp_body)
+    end
+
+    test "refuses a write request in dev while the database is behind" do
+      conn =
+        :post
+        |> Plug.Test.conn("/hologram/write", "")
+        |> Plug.Test.init_test_session(%{})
+        |> call([])
+
+      assert conn.status == 503
+      assert %{"error" => _error} = Jason.decode!(conn.resp_body)
+    end
+
+    test "passes a path that is no page on in dev while the database is behind" do
+      conn =
+        :get
+        |> Plug.Test.conn("/my-unmatched-request-path")
+        |> call([])
+
+      assert conn.halted == false
+      assert conn.state == :unset
+    end
+
+    # Answered 401 for the missing session by the stream's route, not 503.
+    test "lets the SSE stream through in dev while the database is behind" do
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram/sse")
+        |> Plug.Test.init_test_session(%{})
+        |> call([])
+
+      assert conn.status == 401
+    end
+
+    # The notice's own requests, with the token and the session the document gave.
+    test "the notice document's token runs the generator and the status route answers, in dev" do
+      document_conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-router-module1/123/xyz")
+        |> Plug.Test.init_test_session(%{})
+        |> call([])
+
+      [masked_csrf_token] =
+        Regex.run(~r/data-csrf-token="([^"]+)"/, document_conn.resp_body, capture: :all_but_first)
+
+      session = Plug.Conn.get_session(document_conn)
+
+      runs =
+        count_calls({Dev, :run, 0}, fn ->
+          run_conn =
+            :post
+            |> Plug.Test.conn("/hologram/dev/database", "")
+            |> Plug.Test.init_test_session(session)
+            |> Plug.Conn.put_req_header("x-csrf-token", masked_csrf_token)
+            |> call([])
+
+          assert run_conn.status == 200
+          assert %{"result" => _result} = Jason.decode!(run_conn.resp_body)
+        end)
+
+      assert runs == 1
+
+      status_conn =
+        :get
+        |> Plug.Test.conn("/hologram/dev/database")
+        |> call([])
+
+      assert status_conn.status == 200
+      assert %{"in_step" => _in_step} = Jason.decode!(status_conn.resp_body)
+    end
+
+    test "serves the page in dev once the database is in step" do
+      :persistent_term.put({Dev, :status}, :in_step)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-router-module1/123/xyz")
+        |> Plug.Test.init_test_session(%{})
+        |> call([])
+
+      assert conn.status == 200
+      assert conn.resp_body =~ "Module1 page"
+    end
+
+    # Answered 403 for the missing CSRF token, past the gate.
+    test "lets a command request through outside dev, whatever status is stored" do
+      System.delete_env("HOLOGRAM_ENV")
+
+      conn =
+        :post
+        |> Plug.Test.conn("/hologram/command", "")
+        |> Plug.Test.init_test_session(%{})
+        |> call([])
+
+      assert conn.status == 403
+    end
+
+    # Answered 403 for the missing CSRF token, past the gate.
+    test "lets a write request through outside dev, whatever status is stored" do
+      System.delete_env("HOLOGRAM_ENV")
+
+      conn =
+        :post
+        |> Plug.Test.conn("/hologram/write", "")
+        |> Plug.Test.init_test_session(%{})
+        |> call([])
+
+      assert conn.status == 403
+    end
+
+    test "serves the page outside dev, whatever status is stored" do
+      System.delete_env("HOLOGRAM_ENV")
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-router-module1/123/xyz")
+        |> Plug.Test.init_test_session(%{})
+        |> call([])
+
+      assert conn.status == 200
+      assert conn.resp_body =~ "Module1 page"
     end
   end
 

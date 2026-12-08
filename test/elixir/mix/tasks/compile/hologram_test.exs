@@ -21,6 +21,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Entity.Metadata
   alias Hologram.Entity.Model
   alias Hologram.Entity.NotIncluded
+  alias Hologram.Migration.Loader
   alias Hologram.Policy
   alias Hologram.Policy.Edges
   alias Hologram.Query
@@ -102,6 +103,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
   @encode_function_mfa {Hologram.Compiler.Encoder, :encode_elixir_function, 6}
 
   @num_pages Enum.count(Reflection.list_pages())
+
+  @uncovered_data_model_msg "warning: the data model has changes the migrations and the draft don't cover - run mix holo.gen.migration"
 
   @stale_data_model_msg "the code changed since the last compile that validated the data model - fix the compile error, if there is one, and save again"
 
@@ -2968,6 +2971,117 @@ defmodule Mix.Tasks.Compile.HologramTest do
                  run(Keyword.put(opts, :data_model_ready, data_model_ready))
                end
              end) == 0
+    end
+  end
+
+  describe "uncovered data model warning" do
+    setup do
+      original_shell = Mix.shell()
+      Mix.shell(Mix.Shell.Process)
+
+      on_exit(fn ->
+        Mix.shell(original_shell)
+        System.put_env("HOLOGRAM_START", "1")
+        RoleGrant.reset_resolution_cache()
+        Model.reset_caches()
+        Policy.reset_model_facts_cache()
+        Edges.reset_index_cache()
+      end)
+    end
+
+    # The project has no migrations, so they don't cover the fixtures' data model.
+    test "a dev compile warns when the migrations don't cover the data model", %{opts: opts} do
+      assert run(Keyword.put(opts, :env, :dev)) == :ok
+
+      assert_received {:mix_shell, :info, [@uncovered_data_model_msg]}
+    end
+
+    test "a dev validation with compilation skipped warns when the migrations don't cover the data model",
+         %{opts: opts} do
+      System.delete_env("HOLOGRAM_START")
+      File.rm(@data_model_inputs_path)
+
+      assert run(Keyword.put(opts, :env, :dev)) == :noop
+
+      assert_received {:mix_shell, :info, [@uncovered_data_model_msg]}
+    end
+
+    test "a compile outside dev doesn't warn", %{opts: opts} do
+      assert run(opts) == :ok
+
+      refute_received {:mix_shell, :info, [@uncovered_data_model_msg]}
+    end
+
+    test "a validation outside dev with compilation skipped doesn't warn", %{opts: opts} do
+      System.delete_env("HOLOGRAM_START")
+      File.rm(@data_model_inputs_path)
+
+      assert run(opts) == :noop
+
+      refute_received {:mix_shell, :info, [@uncovered_data_model_msg]}
+    end
+  end
+
+  describe "uncovered_data_model_warning/3" do
+    test "nil when the migrations and the draft produce the data model" do
+      [finalized, draft] =
+        Loader.from_modules!([
+          compile_migration("20260813091522000", "create_entity_type MyApp.Memo"),
+          compile_migration("draft", """
+          update_entity_type MyApp.Memo do
+            add_attribute :title, :string, optional: true
+          end
+          """)
+        ])
+
+      entry = %{
+        attributes: [{:title, :string, [optional: true]}],
+        relationships: [],
+        roles: [],
+        uniques: []
+      }
+
+      model = %{Model.empty() | entity_types: %{MyApp.Memo => entry}}
+
+      assert uncovered_data_model_warning([finalized], draft, model) == nil
+      assert uncovered_data_model_warning([finalized], nil, model) == @uncovered_data_model_msg
+    end
+
+    test "nil when the migrations produce the data model and there is no draft" do
+      assert uncovered_data_model_warning([], nil, Model.empty()) == nil
+    end
+
+    test "the uncovered variant when the migrations and the draft don't produce the data model" do
+      draft = %{ops: [], path: "app/migrations/draft.ex", version: :draft}
+      model = Model.from_modules([Entity1])
+
+      assert uncovered_data_model_warning([], draft, model) == @uncovered_data_model_msg
+    end
+
+    test "the uncovered variant when the fold raises" do
+      migration = %{
+        ops: [%{op: :resolve!, kind: :removed_or_renamed, line: 3}],
+        path: "app/migrations/20260813091522000.ex",
+        version: 20_260_813_091_522_000
+      }
+
+      assert uncovered_data_model_warning([migration], nil, Model.empty()) ==
+               @uncovered_data_model_msg
+    end
+
+    test "the question variant, at the draft's first question" do
+      draft = %{
+        ops: [
+          %{op: :resolve!, kind: :removed_or_renamed, line: 7},
+          %{op: :resolve!, kind: :removed_or_renamed, line: 12}
+        ],
+        path: "app/migrations/draft.ex",
+        version: :draft
+      }
+
+      assert uncovered_data_model_warning([], draft, Model.empty()) ==
+               "warning: the migration draft has questions at app/migrations/draft.ex:7 - " <>
+                 "answer them and run mix holo.gen.migration"
     end
   end
 
