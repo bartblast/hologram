@@ -1832,6 +1832,53 @@ describe("Vdom", () => {
         );
       });
 
+      it("doesn't pair a layout element with a foreign element of the same tag in another namespace", () => {
+        const element = document.implementation.createHTMLDocument("").body;
+
+        element.innerHTML = '<a href="/help" data-x-tool></a>';
+
+        const svgLink = element.ownerDocument.createElementNS(
+          "http://www.w3.org/2000/svg",
+          "a",
+        );
+
+        svgLink.setAttribute("href", "/help");
+        element.append(svgLink);
+
+        const [layoutLink] = element.children;
+
+        const rendered = vnode("body", {attrs: {}}, [
+          vnode("a", {attrs: {href: "/help"}, key: "k1"}, []),
+        ]);
+
+        const booted = patch(Vdom.mirror(rendered, element), rendered);
+
+        assert.equal(booted.children[0].elm, layoutLink);
+        assert.deepStrictEqual(Array.from(element.children), [
+          layoutLink,
+          svgLink,
+        ]);
+      });
+
+      it("adopts layout svg and math elements", () => {
+        const {element, patched} = adoptIn(
+          "body",
+          [
+            vnode("svg", {attrs: {id: "s"}, key: "k1"}, []),
+            vnode("math", {attrs: {id: "m"}, key: "k2"}, []),
+          ],
+          '<div id="x-tool"></div><svg id="s"></svg><math id="m"></math>',
+        );
+
+        const nodes = Array.from(element.children);
+
+        const booted = patched();
+
+        assert.deepStrictEqual(Array.from(element.children), nodes);
+        assert.equal(booted.children[0].elm, nodes[1]);
+        assert.equal(booted.children[1].elm, nodes[2]);
+      });
+
       it("pairs layout elements far from where the page has them", () => {
         const renderedChildren = Array.from({length: 25}, (_item, index) =>
           vnode("div", {attrs: {id: `a${index}`}, key: `k${index}`}, []),

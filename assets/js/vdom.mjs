@@ -1276,14 +1276,14 @@ export default class Vdom {
 
   // The key #exactPairCeiling counts an element's possible exact pairs by: its tag name and its
   // comparable attributes other than those an exact match can skip, in name order.
-  static #exactPairAttrsKey(tagName, comparableAttrs) {
+  static #exactPairAttrsKey(namespace, tagName, comparableAttrs) {
     const attrs = Array.from(comparableAttrs).filter(
       ([name]) => name !== "checked" && name !== "src" && name !== "value",
     );
 
     attrs.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
 
-    return JSON.stringify(["attrs", tagName, attrs]);
+    return JSON.stringify(["attrs", namespace, tagName, attrs]);
   }
 
   // What pairing a DOM element compares, read once rather than for each rendered element it is
@@ -1293,17 +1293,24 @@ export default class Vdom {
     const attrs = $.#domNodeAttrs(domNode);
     const comparableAttrs = $.#comparableAttrs(attrs, {});
     const resourceKey = $.#resourceKey(domNode, attrs);
+    const namespace = domNode.namespaceURI;
     const tagName = domNode.tagName.toLowerCase();
-    const exactPairKeys = [$.#exactPairAttrsKey(tagName, comparableAttrs)];
+
+    const exactPairKeys = [
+      $.#exactPairAttrsKey(namespace, tagName, comparableAttrs),
+    ];
 
     if (resourceKey !== null) {
-      exactPairKeys.push(JSON.stringify(["resource", tagName, resourceKey]));
+      exactPairKeys.push(
+        JSON.stringify(["resource", namespace, tagName, resourceKey]),
+      );
     }
 
     return {
       comparableAttrs,
       exactPairKeys,
       localName: domNode.localName,
+      namespace,
       node: domNode,
       resourceKey,
       src: attrs.src,
@@ -1317,6 +1324,13 @@ export default class Vdom {
   static #renderedPairInfo(renderedVnode) {
     const data = renderedVnode.data ?? {};
     const tagName = renderedVnode.sel.toLowerCase();
+
+    // The namespace the browser's parser gives the element where the server printed it: a tag
+    // lowercased reads the same for an HTML <a> and an SVG one another tool adds, so it can't tell
+    // them apart. Snabbdom marks an <svg> with its namespace, and a <math> gets MathML's.
+    const namespace =
+      data.ns ??
+      (tagName === "math" ? NAMESPACE_URIS.math : NAMESPACE_URIS.html);
 
     const resourceKey = $.#isResourceKey(renderedVnode.key)
       ? $.#renderedResourceKey(renderedVnode)
@@ -1342,8 +1356,9 @@ export default class Vdom {
       comparableAttrs,
       exactPairKey:
         resourceKey === null
-          ? $.#exactPairAttrsKey(tagName, comparableAttrs)
-          : JSON.stringify(["resource", tagName, resourceKey]),
+          ? $.#exactPairAttrsKey(namespace, tagName, comparableAttrs)
+          : JSON.stringify(["resource", namespace, tagName, resourceKey]),
+      namespace,
       resourceKey,
       script: data.hologramScript,
       skippedNames,
@@ -1372,6 +1387,7 @@ export default class Vdom {
   // link another tool adds next to a stylesheet, it takes the one it would print.
   static #pairScore(renderedInfo, domInfo) {
     if (
+      domInfo.namespace !== renderedInfo.namespace ||
       domInfo.tagName !== renderedInfo.tagName ||
       (renderedInfo.resourceKey !== null &&
         domInfo.resourceKey !== renderedInfo.resourceKey)
