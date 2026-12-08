@@ -3558,7 +3558,7 @@ defmodule Hologram.Migration.GeneratorTest do
         #   add_attribute :name, :type, opts           - a new column, empty for existing rows
         # Looks likely: rename_attribute :name, :title
         # Key [:kind, :name] names what disappeared - a rename carries it along, a delete needs delete_unique [:kind, :name] first
-        # Key [:kind, :title] names what appeared - the next generated file adds it if the answer leaves it out
+        # Key [:kind, :title] names what appeared - the next run adds it to draft.ex if the answer leaves it out
         resolve! :attributes, deleted: [:name], added: [:title]
         add_unique [:slug, :title]
       end
@@ -3599,7 +3599,7 @@ defmodule Hologram.Migration.GeneratorTest do
       }
 
       assert render(plan, @module) =~
-               "# Key [:kind, :title], when: title != nil names what appeared - the next generated file adds it if the answer leaves it out\n"
+               "# Key [:kind, :title], when: title != nil names what appeared - the next run adds it to draft.ex if the answer leaves it out\n"
     end
 
     test "warns when the ops below a question take a field from a key withheld with it" do

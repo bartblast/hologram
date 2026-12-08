@@ -1246,7 +1246,7 @@ defmodule Hologram.Migration.Generator do
     add_lines =
       for %{op: :add_unique, fields: fields, opts: opts} <- question.withheld_ops do
         "Key #{inspect(fields)}#{render_key_condition(opts)} names what appeared - the next " <>
-          "generated file adds it if the answer leaves it out"
+          "run adds it to draft.ex if the answer leaves it out"
       end
 
     delete_lines ++ add_lines
