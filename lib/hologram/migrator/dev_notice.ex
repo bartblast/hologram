@@ -4,7 +4,8 @@ defmodule Hologram.Migrator.DevNotice do
   # While the dev database isn't in step with the code (see Hologram.Migrator.Dev.stored_status/0),
   # the dev server pauses what would query it: a page request gets the notice document, which offers
   # to bring it in step, rather than the page, and a command or a mutation request gets a short
-  # refusal. Jobs and sync processes go on, and their errors stop once the database matches.
+  # refusal. Sync processes go on, and their errors stop once the database matches. Due jobs stay
+  # queued until then (see Hologram.Job.Worker), since a failed run uses up an attempt.
 
   alias Hologram.Migrator.Dev
   alias Hologram.Runtime.ContentSecurityPolicy
