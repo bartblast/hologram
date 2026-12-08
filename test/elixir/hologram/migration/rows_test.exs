@@ -417,6 +417,21 @@ defmodule Hologram.Migration.RowsTest do
              }
     end
 
+    test "fills a to-one from its last add when the chunk makes it required and deletes it" do
+      body = """
+      update_entity_type MyApp.Trip do
+        update_relationship :guide, optional: false
+        delete_relationship :guide
+        add_relationship :guide, MyApp.Guide, backfill: "0Xq8x4bWZi7mIgbB9A3dBQ"
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{guide_id: nil, title: "Paris"}) == %{
+               guide_id: "0Xq8x4bWZi7mIgbB9A3dBQ",
+               title: "Paris"
+             }
+    end
+
     test "gives an added to-many no rows" do
       body = """
       update_entity_type MyApp.Trip do
