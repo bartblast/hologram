@@ -1202,6 +1202,62 @@ defmodule Hologram.Migration.DraftWriterTest do
     end
 
     @tag :database
+    test "keeps a test file that came in at the version when a later check fails" do
+      opts = test_file_opts!("finalize_incoming_test_file")
+      incoming_path = Path.join(opts[:test_dir], "20260813091522123_test.exs")
+      write_draft(opts, "create_entity_type MyApp.Memo")
+
+      current = model(%{MyApp.Memo => %{}, MyApp.Task => %{}})
+
+      # A pull brings in a test file at the version after it was picked, then the check fails.
+      applied? = fn _migration ->
+        File.mkdir_p!(opts[:test_dir])
+        File.write!(incoming_path, "# pulled")
+        false
+      end
+
+      assert_raise RuntimeError, ~r/isn't the draft the dev database applied/, fn ->
+        finalize_draft(
+          tasks_history(),
+          current,
+          @timestamp,
+          Keyword.put(opts, :applied?, applied?)
+        )
+      end
+
+      assert File.read!(incoming_path) == "# pulled"
+    end
+
+    @tag :database
+    test "doesn't write over a test file that came in at the version" do
+      opts = test_file_opts!("finalize_incoming_test_file_kept")
+      incoming_path = Path.join(opts[:test_dir], "20260813091522123_test.exs")
+      draft_path = file_path(opts, "draft.ex")
+      write_draft(opts, "create_entity_type MyApp.Memo")
+      source = File.read!(draft_path)
+
+      current = model(%{MyApp.Memo => %{}, MyApp.Task => %{}})
+
+      applied? = fn _migration ->
+        File.mkdir_p!(opts[:test_dir])
+        File.write!(incoming_path, "# pulled")
+        true
+      end
+
+      assert_raise File.Error, ~r/file already exists/, fn ->
+        finalize_draft(
+          tasks_history(),
+          current,
+          @timestamp,
+          Keyword.put(opts, :applied?, applied?)
+        )
+      end
+
+      assert File.read!(incoming_path) == "# pulled"
+      assert File.read!(draft_path) == source
+    end
+
+    @tag :database
     test "writes no test file when the verification fails" do
       opts = test_file_opts!("finalize_verify_fails_test_file")
       write_draft(opts, "create_entity_type MyApp.Memo")

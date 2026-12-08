@@ -187,19 +187,14 @@ defmodule Hologram.Migration.Generator do
       # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
       ShadowVerifier.verify!(finalized ++ [verified], current_model)
 
-      if test_dir do
-        write_test_file(test_dir, version, verified, finalized, current_model, opts)
-      end
-
-      install_finalized(Path.join(dir, "#{version}.ex"), text, draft_path, source)
-    catch
-      kind, reason ->
+      test_path =
         if test_dir do
-          test_dir
-          |> Path.join("#{version}_test.exs")
-          |> File.rm()
+          write_test_file(test_dir, version, verified, finalized, current_model, opts)
         end
 
+      install_with_test_file(Path.join(dir, "#{version}.ex"), text, draft_path, source, test_path)
+    catch
+      kind, reason ->
         unload_with_nested(module)
         reraise_naming_draft(kind, reason, __STACKTRACE__, scratch_path, draft_path)
     after
@@ -1657,16 +1652,32 @@ defmodule Hologram.Migration.Generator do
 
   # Written before the finalized migration is installed, so a test file that can't be written leaves
   # the draft as it was, and removed when the install fails, so a draft put back leaves none.
+  # Written only where no file is, so a test file a pull brought in at the version since it was
+  # picked is never written over, and returns the path, which only a finalize writing it removes.
   defp write_test_file(test_dir, version, migration, finalized, current_model, opts) do
     finalized_model = Enum.reduce(finalized, Model.empty(), &Model.fold(&2, &1.ops))
     entity_type = example_type(migration.ops, finalized_model, current_model)
     text = render_test_file(migration.module, entity_type, Keyword.get(opts, :format, &format/1))
+    path = Path.join(test_dir, "#{version}_test.exs")
 
     File.mkdir_p!(test_dir)
+    File.write!(path, text, [:exclusive])
 
-    test_dir
-    |> Path.join("#{version}_test.exs")
-    |> File.write!(text)
+    path
+  end
+
+  # The test file this finalize wrote goes when installing the migration fails, so a draft that goes
+  # back leaves no test file behind.
+  defp install_with_test_file(path, text, draft_path, source, nil) do
+    install_finalized(path, text, draft_path, source)
+  end
+
+  defp install_with_test_file(path, text, draft_path, source, test_path) do
+    install_finalized(path, text, draft_path, source)
+  catch
+    kind, reason ->
+      _result = File.rm(test_path)
+      :erlang.raise(kind, reason, __STACKTRACE__)
   end
 
   # The finalized migration sorts after every finalized one, since the dev database applied the draft
