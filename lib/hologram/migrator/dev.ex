@@ -118,13 +118,13 @@ defmodule Hologram.Migrator.Dev do
   end
 
   @doc """
-  Applies the migration draft to the connected dev database - what mix holo.db.reset does once the
-  boot built the database from the finalized migrations - and returns what happened. Takes what
-  `run/5` takes and runs its steps up to the amend, under the same generator key: first the
+  Applies the migration draft to the connected dev database - what mix holo.db.reset does on the
+  database it claimed (see `claim!/1`), before the app starts - and returns what happened. Takes
+  what `run/5` takes and runs its steps up to the amend, under the same generator key: first the
   finalized migrations, as `refresh!/3` applies them, then the draft ops past the ones the
   database applied. Writes nothing to the draft, and compacts nothing. Repairs the indexes the
   model derives as `run/5` repairs them, and converges the given plan's as `run/5` converges them,
-  so the indexes the queries need stand once the draft applied, which the boot left to it.
+  so the indexes the queries need stand once the draft applied.
 
     * `:done` - the database applied draft ops
     * `:nothing_to_do` - there were no draft ops to apply
