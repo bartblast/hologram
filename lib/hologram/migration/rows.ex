@@ -900,24 +900,32 @@ defmodule Hologram.Migration.Rows do
   # graph holds with its id, else a row holding only the id, and nil no link. Nothing holds the rows
   # pointing at a row by it any more.
   defp widen_rows(graph, op, target) do
-    reference_field = reference_field(op.name)
-
     graph =
       Enum.reduce(graph.nodes, graph, fn
         {key, %{type: type} = node}, graph when type == op.entity_type ->
-          {keys, graph} = widened_keys(graph, {key, node}, op, target)
-
-          update_in(graph.nodes[key], fn node ->
-            node
-            |> drop_field(reference_field)
-            |> Map.update!(:slots, &Map.put(&1, op.name, {:many, keys}))
-          end)
+          widen_row(graph, {key, node}, op, target)
 
         {_key, _node}, graph ->
           graph
       end)
 
     update_all_rows(graph, &drop_slots(&1, fn slot -> slot == {op.entity_type, op.name} end))
+  end
+
+  # A row holding only its id that stands in for one the graph holds elsewhere is widened through
+  # that row, so it stays a stand-in.
+  defp widen_row(graph, {key, node}, op, target) do
+    if stand_in?(graph, node) do
+      graph
+    else
+      {keys, graph} = widened_keys(graph, {key, node}, op, target)
+
+      update_in(graph.nodes[key], fn node ->
+        node
+        |> drop_field(reference_field(op.name))
+        |> Map.update!(:slots, &Map.put(&1, op.name, {:many, keys}))
+      end)
+    end
   end
 
   defp widened_keys(graph, {key, node}, op, target) do
@@ -1376,6 +1384,7 @@ defmodule Hologram.Migration.Rows do
         id != nil,
         {holder, node} <- Enum.sort(graph.nodes),
         node.type == type and row_id(node) == id,
+        not stand_in?(graph, node),
         reduce: graph do
       graph -> put_pointing(graph, holder, {target, name}, made_key)
     end

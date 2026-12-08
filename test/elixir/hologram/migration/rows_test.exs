@@ -2413,6 +2413,85 @@ defmodule Hologram.Migration.RowsTest do
              }
     end
 
+    test "widens a to-one of the row a retargeted to-one points at, given as the row it's nested under" do
+      context =
+        context(
+          """
+          update_entity_type MyApp.Tag do
+            update_relationship :guide, type: MyApp.Trip
+          end
+
+          update_entity_type MyApp.Trip do
+            update_relationship :guide, type: [MyApp.Guide]
+          end
+          """,
+          """
+
+          update_entity_type MyApp.Tag do
+            add_relationship :guide, MyApp.Guide, optional: true
+          end
+          """
+        )
+
+      row = %{
+        id: "paris",
+        title: "Paris",
+        guide: nil,
+        tags: [%{label: "Art", guide: %{id: "paris", name: "Ann"}}]
+      }
+
+      assert Rows.migrate(context, MyApp.Trip, row) == %{
+               id: "paris",
+               title: "Paris",
+               guide: [],
+               tags: [%{label: "Art", guide: %{id: "paris"}}]
+             }
+    end
+
+    test "reads a field of the row a retargeted to-one points at after a create links a row to it" do
+      context =
+        context(
+          """
+          update_entity_type MyApp.Tag do
+            update_relationship :guide, type: MyApp.Trip
+          end
+
+          create_entity_type MyApp.Badge do
+            add_attribute :code, :string
+            add_relationship :trip, MyApp.Trip
+          end
+
+          update_entity_type MyApp.Trip do
+            add_relationship :badge, MyApp.Badge, optional: true, backfill: create(code: title, trip_id: id)
+          end
+
+          update_entity_type MyApp.Tag do
+            add_attribute :trip_title, :string, optional: true, backfill: guide.title
+          end
+          """,
+          """
+
+          update_entity_type MyApp.Tag do
+            add_relationship :guide, MyApp.Guide, optional: true
+          end
+          """
+        )
+
+      row = %{
+        id: "paris",
+        title: "Paris",
+        tags: [%{label: "Art", guide: %{id: "paris", name: "Ann"}}]
+      }
+
+      assert Rows.migrate(context, MyApp.Trip, row) == %{
+               :id => "paris",
+               :title => "Paris",
+               :tags => [%{label: "Art", guide: %{id: "paris"}, trip_title: "Paris"}],
+               :badge => %{code: "Paris", trip_id: "paris"},
+               {MyApp.Badge, :trip} => [%{code: "Paris", trip_id: "paris"}]
+             }
+    end
+
     test "reads a field of the row a retargeted to-one points at through a to-many the file adds to it" do
       context =
         context(
