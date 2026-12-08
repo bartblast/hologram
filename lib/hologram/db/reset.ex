@@ -219,8 +219,8 @@ defmodule Hologram.DB.Reset do
         :ok
 
       %{managed_by: managed_by} ->
-        raise ~s(database "#{database}" is managed by #{managed_by} - the reset clears only ) <>
-                "a database schema reconciliation manages"
+        raise ~s(database "#{database}" is managed by #{managed_by} - the #{env} env reset ) <>
+                "clears only a database schema reconciliation manages"
     end
   end
 

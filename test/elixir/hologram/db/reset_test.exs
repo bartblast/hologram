@@ -1121,7 +1121,7 @@ defmodule Hologram.DB.ResetTest do
       disconnect(scratch_opts)
 
       message =
-        ~s(database "#{scratch_opts[:database]}" is managed by migrations - the reset clears only a database schema reconciliation manages)
+        ~s(database "#{scratch_opts[:database]}" is managed by migrations - the test env reset clears only a database schema reconciliation manages)
 
       assert_raise RuntimeError, message, fn -> reset!(database_opts, :hologram, :test) end
 
