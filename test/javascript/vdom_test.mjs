@@ -1539,6 +1539,28 @@ describe("Vdom", () => {
         assert.equal(booted.children[0].elm, nodes[0]);
       });
 
+      it("pairs a layout element with the earliest of two elements it matches equally well", () => {
+        const {element, patched} = adoptIn(
+          "body",
+          [
+            vnode("p", {attrs: {}, key: "k1"}, []),
+            vnode("div", {attrs: {class: "a"}, key: "k2"}, []),
+          ],
+          '<div class="a"></div><div class="a"></div>',
+        );
+
+        const [firstDiv, secondDiv] = element.children;
+        const booted = patched();
+
+        assert.equal(
+          element.innerHTML,
+          '<p></p><div class="a"></div><div class="a"></div>',
+        );
+
+        assert.equal(booted.children[1].elm, firstDiv);
+        assert.equal(element.children[2], secondDiv);
+      });
+
       it("keeps an exact match rather than pairing a missing layout element with a foreign one", () => {
         const {element, patched} = adoptIn(
           "body",
@@ -1885,7 +1907,7 @@ describe("Vdom", () => {
             const skippedRendered = best(i + 1, j);
 
             let result =
-              compare(skippedPage, skippedRendered) >= 0
+              compare(skippedPage, skippedRendered) > 0
                 ? {...skippedPage, step: "page"}
                 : {...skippedRendered, step: "rendered"};
 

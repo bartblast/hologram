@@ -1163,7 +1163,9 @@ export default class Vdom {
         }
 
         // Skipping DOM element j stays in row i, one place up the band, and skipping rendered
-        // element i goes to row i + 1, one place down it. Off the band is out of reach.
+        // element i goes to row i + 1, one place down it. Off the band is out of reach. On a tie,
+        // pairing wins, then skipping the rendered element, which leaves DOM element j to the
+        // rendered elements after it: so a rendered element takes the earliest DOM element it can.
         let skippedRow = null;
         let skippedIndex = 0;
         let skippedStep = 0;
@@ -1177,7 +1179,7 @@ export default class Vdom {
         if (
           offset > 0 &&
           (skippedRow === null ||
-            compare(nextRow, offset - 1, skippedRow, skippedIndex) > 0)
+            compare(nextRow, offset - 1, skippedRow, skippedIndex) >= 0)
         ) {
           skippedRow = nextRow;
           skippedIndex = offset - 1;
