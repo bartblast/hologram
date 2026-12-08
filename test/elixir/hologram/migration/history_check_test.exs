@@ -1375,6 +1375,28 @@ defmodule Hologram.Migration.HistoryCheckTest do
       refute same_fn_code_of?(applied_body, edit(applied_body, "\"-\")", "\"+\")"))
     end
 
+    test "compares the whole sources when an attribute is set through Elixir.Module" do
+      applied_body =
+        edit(
+          @fn_body,
+          "@separator \"-\"",
+          "Elixir.Module.put_attribute(__MODULE__, :separator, \"-\")"
+        )
+
+      refute same_fn_code_of?(applied_body, edit(applied_body, "\"-\")", "\"+\")"))
+    end
+
+    test "compares the whole sources when an attribute is set through the Module atom" do
+      applied_body =
+        edit(
+          @fn_body,
+          "@separator \"-\"",
+          ":\"Elixir.Module\".put_attribute(__MODULE__, :separator, \"-\")"
+        )
+
+      refute same_fn_code_of?(applied_body, edit(applied_body, "\"-\")", "\"+\")"))
+    end
+
     test "is false for an edited default of the module's struct the fn builds" do
       applied_body = """
       defstruct separator: "-"

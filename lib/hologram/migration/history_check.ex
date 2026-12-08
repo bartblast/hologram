@@ -974,17 +974,23 @@ defmodule Hologram.Migration.HistoryCheck do
     |> Enum.any?(&match?({kind, _meta, [_head | _rest]} when kind in @def_kinds, &1))
   end
 
+  # Through Module, written as Module, Elixir.Module or :"Elixir.Module".
   defp module_attribute_call?(statement) do
     statement
     |> Macro.prewalker()
-    |> Enum.any?(
-      &match?(
-        {{:., _dot_meta, [{:__aliases__, _alias_meta, [:Module]}, fun]}, _meta, _args}
-        when fun in [:delete_attribute, :get_attribute, :put_attribute, :register_attribute],
-        &1
-      )
-    )
+    |> Enum.any?(fn
+      {{:., _dot_meta, [receiver, fun]}, _meta, _args}
+      when fun in [:delete_attribute, :get_attribute, :put_attribute, :register_attribute] ->
+        module_receiver?(receiver)
+
+      _node ->
+        false
+    end)
   end
+
+  defp module_receiver?({:__aliases__, _meta, segments}), do: unrooted(segments) == [:Module]
+
+  defp module_receiver?(receiver), do: receiver == Module
 
   defp migration_module(ast) do
     ast
