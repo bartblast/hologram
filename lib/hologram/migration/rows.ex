@@ -919,7 +919,7 @@ defmodule Hologram.Migration.Rows do
 
     case {node.slots[op.name], node.fields, node.internal} do
       {{:one, nil}, _fields, _internal} -> {[], graph}
-      {{:one, nested}, _fields, _internal} -> {[nested], expose_given_id(graph, nested)}
+      {{:one, nested}, _fields, _internal} -> expose_given_id(graph, key, nested)
       {nil, %{^reference_field => nil}, _internal} -> {[], graph}
       {nil, %{^reference_field => id}, _internal} -> stub_keys(graph, key, target, id)
       {nil, _fields, %{^reference_field => id}} -> stub_keys(graph, key, target, id)
@@ -929,23 +929,45 @@ defmodule Hologram.Migration.Rows do
 
   # A row under a to-one takes the reference given beside it as its id, kept internal while the
   # reference shows it. Once the reference is gone the row shows the id, unless the graph gave it.
-  defp expose_given_id(graph, key) do
+  # A row another row also holds, as one a retarget reused, keeps its id hidden there, so the list
+  # takes a copy of it showing the id.
+  defp expose_given_id(graph, holder, key) do
     node = graph.nodes[key]
 
     case node.internal do
       %{id: id} when not is_map_key(node.fields, :id) ->
-        if id in graph.generated,
-          do: graph,
-          else:
-            put_in(graph.nodes[key], %{
+        cond do
+          id in graph.generated ->
+            {[key], graph}
+
+          held_elsewhere?(graph, holder, key) ->
+            {copy, graph} = shown_id_copy({key, graph})
+            {[copy], graph}
+
+          true ->
+            exposed = %{
               node
               | fields: Map.put(node.fields, :id, id),
                 internal: Map.delete(node.internal, :id)
-            })
+            }
+
+            {[key], put_in(graph.nodes[key], exposed)}
+        end
 
       _shown_or_none ->
-        graph
+        {[key], graph}
     end
+  end
+
+  defp held_elsewhere?(graph, holder, key) do
+    Enum.any?(graph.nodes, fn {other, node} ->
+      other != holder and
+        Enum.any?(node.slots, fn
+          {_name, {:one, ^key}} -> true
+          {_name, {:many, keys}} -> key in keys
+          _other -> false
+        end)
+    end)
   end
 
   # An id the graph gave the row pointed at isn't the stub's to give back.

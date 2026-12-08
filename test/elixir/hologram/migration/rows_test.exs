@@ -1807,6 +1807,35 @@ defmodule Hologram.Migration.RowsTest do
              }
     end
 
+    test "keeps the id hidden on a row a retargeted to-one reuses that a widened list shows it in" do
+      body = """
+      update_entity_type MyApp.Trip do
+        update_relationship :leader, type: MyApp.Guide
+        update_relationship :leader, type: [MyApp.Guide]
+      end
+      """
+
+      base_extra = """
+
+      update_entity_type MyApp.Tag do
+        add_relationship :guide, MyApp.Guide, optional: true
+      end
+
+      update_entity_type MyApp.Trip do
+        add_relationship :leader, MyApp.Tag, optional: true
+      end
+      """
+
+      context = context(body, base_extra)
+      tag = %{guide: %{name: "Ann"}, guide_id: "ann", label: "Art"}
+      row = %{leader: %{id: "ann", label: "Lead"}, tags: [tag]}
+
+      assert Rows.migrate(context, MyApp.Trip, row) == %{
+               leader: [%{id: "ann", name: "Ann"}],
+               tags: [tag]
+             }
+    end
+
     test "widens nil into no link" do
       assert migrate(@widen, MyApp.Trip, %{guide_id: nil}) == %{guide: []}
       assert migrate(@widen, MyApp.Trip, %{guide: nil}) == %{guide: []}
