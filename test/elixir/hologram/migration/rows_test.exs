@@ -332,6 +332,13 @@ defmodule Hologram.Migration.RowsTest do
         Rows.migrate(context, MyApp.Trip, %{tags: [~D[2026-01-01]]})
       end
 
+      assert_raise Hologram.MisuseError, ~r/:trip of a MyApp.Stop row is a to-one/, fn ->
+        Rows.migrate(context, MyApp.Trip, %{
+          :id => "paris",
+          {MyApp.Stop, :trip} => [%{trip: ~D[2026-01-01]}]
+        })
+      end
+
       assert Rows.migrate(context, MyApp.Trip, %{starts_on: ~D[2026-01-01]}) == %{
                start_date: ~D[2026-01-01]
              }

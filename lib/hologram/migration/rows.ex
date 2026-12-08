@@ -271,7 +271,7 @@ defmodule Hologram.Migration.Rows do
   # A row in a `{Type, ref}` list points by `ref` at the row holding the list, so the row nested
   # under its `ref` is that one: it's merged into it once the holding row is put, rather than made
   # a second row of the same id.
-  defp put_merge(graph, node, name, holder_key, row) when is_map(row) do
+  defp put_merge(graph, node, name, holder_key, row) when is_map(row) and not is_struct(row) do
     %{
       graph
       | merges:
