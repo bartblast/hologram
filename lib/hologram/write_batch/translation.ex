@@ -229,6 +229,7 @@ defmodule Hologram.WriteBatch.Translation do
           actor_id: actor_id,
           batch_id: raw["batch_id"],
           chunk: nil,
+          chunk_start: nil,
           chunk_typed: MapSet.new(),
           current: current_model(steps),
           filled: %{},
@@ -358,8 +359,8 @@ defmodule Hologram.WriteBatch.Translation do
   # until it ends.
   defp enter_chunk(%{chunk: chunk} = walked, {_op, _pre_model, _post_model, chunk}), do: walked
 
-  defp enter_chunk(walked, {_op, _pre_model, _post_model, chunk_model}) do
-    %{walked | chunk: chunk_model, chunk_typed: MapSet.new()}
+  defp enter_chunk(walked, {_op, pre_model, _post_model, chunk_model}) do
+    %{walked | chunk: chunk_model, chunk_start: pre_model, chunk_typed: MapSet.new()}
   end
 
   # The index each write's call starts at in the batch as it arrived, the way the envelope reads a
@@ -1281,10 +1282,17 @@ defmodule Hologram.WriteBatch.Translation do
   defp fill_writes(walked, step), do: fill_writes(walked, step, walked)
 
   # What the fill reads of the batch is spelled as it was before the op.
-  defp fill_writes(walked, {op, _pre_model, _post_model, _chunk_model} = step, before) do
+  # A declared default the migrator attaches to no column, as its chunk changes the column's type,
+  # fills nothing.
+  defp fill_writes(walked, {op, _pre_model, _post_model, chunk_model} = step, before) do
     label = Codec.encode_enum_value(op.entity_type)
 
-    case Fill.of(step) || Fill.created(step) do
+    fill =
+      if Fill.retyped_default?(walked.chunk_start, chunk_model, op),
+        do: nil,
+        else: Fill.of(step, walked.chunk_start)
+
+    case fill || Fill.created(step) do
       nil ->
         walked
 

@@ -2366,10 +2366,17 @@ export default class Interpreter {
 
   // Mirrors Elixir's Inspect.Float: whole floats from 1.0 up to (not including)
   // 1.0e16 print as their integer digits plus ".0", the rest as the shortest
-  // round-tripping form.
+  // round-tripping form. The BEAM has no Infinity or NaN, which reach this only
+  // from JavaScript, as the values a check refuses, so they print as JavaScript
+  // writes them.
   // Deps: [:erlang.float_to_binary/2]
   static #inspectFloat(term, _opts) {
     const value = term.value;
+
+    if (!Number.isFinite(value)) {
+      return String(value);
+    }
+
     const abs = Math.abs(value);
 
     if (abs >= 1 && abs < 1e16 && Number.isInteger(value)) {

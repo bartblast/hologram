@@ -51,7 +51,11 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
   `Draft` to `V<version>`, comments and hand-written code kept, and checks that the finalized
   migrations, the new one included, build the data model's schema on a scratch database. A
   failing check puts the draft back as it was. The dev database records the new migration as
-  applied, since it applied its ops as the draft. Finalizing asks no questions: the task asked
+  applied, since it applied its ops as the draft. The finalized migration comes with a starting
+  test file, `test/migrations/<version>_test.exs` in the app's directory, which uses
+  `Hologram.Test.MigrationCase` and holds no tests yet, only a comment showing how to write them:
+  `up/2`, `down/2` and, for a migration that should keep everything, like a rename, a round trip.
+  Finalizing asks no questions: the task asked
   them all while it wrote the draft. Anything else the run ends with - a question, a failure -
   is printed as above, and nothing is finalized.
   """
@@ -102,8 +106,19 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
   # raises for the results that need fixing first. A run that applied anything touches draft.ex, so
   # a running dev server's watcher passes and reads the dev database's status again.
   @spec report(Dev.finalize_result(), String.t()) :: :ok
-  def report({:finalized, path}, _dir) do
+  def report({:finalized, path}, dir) do
     print("Finalized the migration draft as #{Path.relative_to_cwd(path)}")
+
+    test_path =
+      dir
+      |> Dev.migrations_test_dir()
+      |> Path.join(Path.basename(path, ".ex") <> "_test.exs")
+
+    if File.exists?(test_path) do
+      print("Wrote its starting test file, #{Path.relative_to_cwd(test_path)}")
+    end
+
+    :ok
   end
 
   def report(:no_draft, _dir) do

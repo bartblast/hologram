@@ -122,6 +122,15 @@ defmodule Hologram.Migration.Generator do
     * `:applied?` - a function taking the finalized migration, compiled from the renamed copy, and
       returning whether it holds the draft the dev database applied, checked before the shadow
       verification; by default every one does
+    * `:test_dir` - the directory the finalized migration's starting test file is written to, as
+      `<version>_test.exs`, once the migration passed the verification. Left out, no test file is
+      written. A version a file there holds is taken too. A failure on the way leaves no test file
+
+  The starting test file holds no tests, only the `use Hologram.Test.MigrationCase` line and a
+  comment showing `up/2`, `down/2` and, for a migration that should keep everything, like a rename,
+  a round trip. The comment's entity type is the first one the migration's ops touch that stands
+  both before and after it, so both functions take it; else the first one they touch; else the
+  model's first; and `MyApp.SomeType` when the model has none.
   """
   @spec finalize_draft(list(%{atom => any}), %{atom => any}, DateTime.t(), keyword) ::
           %{atom => any}
@@ -131,7 +140,8 @@ defmodule Hologram.Migration.Generator do
     refuse_stranded_draft!(draft_path)
     source = File.read!(draft_path)
 
-    version = next_version(dir, after_newest(timestamp, finalized), finalized)
+    test_dir = opts[:test_dir]
+    version = next_version({dir, test_dir}, after_newest(timestamp, finalized), finalized)
 
     formatter_opts =
       Keyword.get_lazy(opts, :formatter_opts, fn ->
@@ -177,9 +187,19 @@ defmodule Hologram.Migration.Generator do
       # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
       ShadowVerifier.verify!(finalized ++ [verified], current_model)
 
+      if test_dir do
+        write_test_file(test_dir, version, verified, finalized, current_model, opts)
+      end
+
       install_finalized(Path.join(dir, "#{version}.ex"), text, draft_path, source)
     catch
       kind, reason ->
+        if test_dir do
+          test_dir
+          |> Path.join("#{version}_test.exs")
+          |> File.rm()
+        end
+
         unload_with_nested(module)
         reraise_naming_draft(kind, reason, __STACKTRACE__, scratch_path, draft_path)
     after
@@ -441,6 +461,25 @@ defmodule Hologram.Migration.Generator do
   end
 
   defp ends_required_edge?(_op), do: false
+
+  # The entity type the starting test file's comment shows: the first one the given ops touch that
+  # exists on both sides of the migration, so up/2 and down/2 both take it, else the first one they
+  # touch, else the first one the model has, else a placeholder. A rename of an entity type names no
+  # entity_type, so it counts through the ops after it, which name the new name.
+  defp example_type(ops, finalized_model, current_model) do
+    touched = Enum.flat_map(ops, &touched_types/1)
+
+    Enum.find(
+      touched,
+      &(Map.has_key?(finalized_model.entity_types, &1) and
+          Map.has_key?(current_model.entity_types, &1))
+    ) ||
+      List.first(touched) ||
+      current_model.entity_types
+      |> Map.keys()
+      |> Enum.sort()
+      |> List.first(MyApp.SomeType)
+  end
 
   # Generated text is formatted text: a long payload wraps here rather than the first
   # time someone runs mix format, so a fresh file is never a pending diff.
@@ -1041,6 +1080,14 @@ defmodule Hologram.Migration.Generator do
 
   defp retargets?(_op), do: false
 
+  defp touched_types(%{kind: :entity_types} = question), do: question.deleted ++ question.added
+
+  defp touched_types(op_or_question) do
+    op_or_question
+    |> entity_of()
+    |> List.wrap()
+  end
+
   defp widens?(%{op: :update_relationship, changes: changes}), do: is_list(changes[:type])
 
   defp widens?(_op), do: false
@@ -1608,6 +1655,20 @@ defmodule Hologram.Migration.Generator do
     :erlang.raise(kind, reason, stacktrace)
   end
 
+  # Written before the finalized migration is installed, so a test file that can't be written leaves
+  # the draft as it was, and removed when the install fails, so a draft put back leaves none.
+  defp write_test_file(test_dir, version, migration, finalized, current_model, opts) do
+    finalized_model = Enum.reduce(finalized, Model.empty(), &Model.fold(&2, &1.ops))
+    entity_type = example_type(migration.ops, finalized_model, current_model)
+    text = render_test_file(migration.module, entity_type, Keyword.get(opts, :format, &format/1))
+
+    File.mkdir_p!(test_dir)
+
+    test_dir
+    |> Path.join("#{version}_test.exs")
+    |> File.write!(text)
+  end
+
   # The finalized migration sorts after every finalized one, since the dev database applied the draft
   # after them, so a clock behind the newest's version starts a millisecond past it.
   defp after_newest(timestamp, []), do: timestamp
@@ -1625,8 +1686,9 @@ defmodule Hologram.Migration.Generator do
 
   # Two finalizations given the same millisecond on one machine would mint the same version, so it
   # bumps until free. The milliseconds are taken from the microseconds, since a timestamp of a lower
-  # precision formats fewer digits.
-  defp next_version(dir, timestamp, migrations) do
+  # precision formats fewer digits. A version a test file left behind by a deleted migration holds
+  # is taken too, so the starting test file never writes over it.
+  defp next_version({dir, test_dir} = dirs, timestamp, migrations) do
     {microseconds, _precision} = timestamp.microsecond
 
     milliseconds =
@@ -1637,14 +1699,16 @@ defmodule Hologram.Migration.Generator do
 
     version = Calendar.strftime(timestamp, "%Y%m%d%H%M%S") <> milliseconds
 
+    taken_paths =
+      for {dir, name} <- [{dir, "#{version}.ex"}, {test_dir, "#{version}_test.exs"}],
+          dir,
+          do: Path.join(dir, name)
+
     taken? =
-      Enum.any?(migrations, &(&1.version == version)) or
-        dir
-        |> Path.join("#{version}.ex")
-        |> File.exists?()
+      Enum.any?(migrations, &(&1.version == version)) or Enum.any?(taken_paths, &File.exists?/1)
 
     if taken? do
-      next_version(dir, DateTime.add(timestamp, 1, :millisecond), migrations)
+      next_version(dirs, DateTime.add(timestamp, 1, :millisecond), migrations)
     else
       version
     end
@@ -2291,6 +2355,34 @@ defmodule Hologram.Migration.Generator do
   defp render_section({:flat, op}, statements), do: render_statement(op, statements)
 
   defp render_section({:question, question}, _statements), do: render_question(question, [])
+
+  defp render_test_file(module, entity_type, format) do
+    entity_type = inspect(entity_type)
+
+    format.("""
+    defmodule #{inspect(module)}Test do
+    use Hologram.Test.MigrationCase, migration: #{inspect(module)}
+
+    # Each test gives a row with the fields it needs and compares what comes back. See
+    # Hologram.Test.MigrationCase for the shape of a row and what raises.
+    #
+    # What the migration does to a row, given as the model had it before the migration:
+    #
+    #     assert up(#{entity_type}, %{...}) == %{...}
+    #
+    # What a tab opened before the deploy gets for a row the migration left, given as the model
+    # has it after the migration:
+    #
+    #     assert down(#{entity_type}, %{...}) == %{...}
+    #
+    # For a migration that should keep everything, like a rename, a round trip, the two composed:
+    #
+    #     row = %{...}
+    #
+    #     assert up(#{entity_type}, down(#{entity_type}, row)) == row
+    end
+    """)
+  end
 
   # A delete the plan asks about is written as its question, and an op it notes something about
   # below the note.

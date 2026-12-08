@@ -4,6 +4,7 @@ defmodule Mix.Tasks.Holo.Gen.MigrationTest do
 
   import ExUnit.CaptureIO
 
+  alias Hologram.Migrator.Dev
   alias Hologram.Reflection
   alias Mix.Tasks.Holo.Gen.Migration, as: Task
 
@@ -59,6 +60,25 @@ defmodule Mix.Tasks.Holo.Gen.MigrationTest do
       output = capture_io(fn -> assert Task.report({:finalized, path}, dir) == :ok end)
 
       assert output == "Finalized the migration draft as #{Path.relative_to_cwd(path)}\n"
+    end
+
+    test "finalized names the starting test file written beside it", %{dir: dir} do
+      path = Path.join(dir, "20260813091522123.ex")
+      test_dir = Dev.migrations_test_dir(dir)
+      test_path = Path.join(test_dir, "20260813091522123_test.exs")
+
+      File.mkdir_p!(test_dir)
+      File.write!(test_path, "")
+
+      output = capture_io(fn -> assert Task.report({:finalized, path}, dir) == :ok end)
+
+      assert output ==
+               "Finalized the migration draft as #{Path.relative_to_cwd(path)}\n" <>
+                 "Wrote its starting test file, #{Path.relative_to_cwd(test_path)}\n"
+    after
+      dir
+      |> Dev.migrations_test_dir()
+      |> File.rm_rf!()
     end
 
     test "no draft says there's nothing to finalize", %{dir: dir} do

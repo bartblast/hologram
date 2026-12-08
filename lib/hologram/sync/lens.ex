@@ -106,6 +106,8 @@ defmodule Hologram.Sync.Lens do
 
   @grant_label Codec.encode_enum_value(RoleGrant)
 
+  @system_fields Enum.map(Entity.system_attributes(), &elem(&1, 0))
+
   # What a frame spells of a type the lens changes nothing of, bar its label.
   @untouched_wire %{edges: %{}, enums: %{}, keys: %{}, label: nil}
 
@@ -568,16 +570,7 @@ defmodule Hologram.Sync.Lens do
   end
 
   def known_values?(lens, %entity_type{} = row) do
-    known_labels? =
-      lens
-      |> sent_enums(entity_type)
-      |> Enum.all?(fn {attribute, values} ->
-        value = Map.get(row, attribute)
-
-        is_nil(value) or not is_atom(value) or Map.get(values, value, value) != @new
-      end)
-
-    known_labels? and
+    known_labels?(lens, entity_type, row, &entity_type.__attributes__/0) and
       Enum.all?(type_entry(lens, entity_type).required, &(not is_nil(Map.get(row, &1))))
   end
 
@@ -725,7 +718,7 @@ defmodule Hologram.Sync.Lens do
   """
   @spec new_enum_values(t, module) :: %{atom => list(atom)}
   def new_enum_values(lens, entity_type) do
-    for {attribute, values} <- sent_enums(lens, entity_type),
+    for {attribute, values} <- sent_enums(lens, entity_type, &entity_type.__attributes__/0),
         new_values = new_names(values),
         new_values != [],
         into: %{},
@@ -873,6 +866,71 @@ defmodule Hologram.Sync.Lens do
   """
   @spec old_role(t, module, atom) :: old(atom)
   def old_role(lens, entity_type, name), do: old_member(lens, entity_type, :roles, name)
+
+  @doc """
+  Returns what the tab gets for the given row of the given entity type, or `:withheld` when the tab
+  isn't told about it, for an app's tests of its migrations. The row is a plain map of its fields by
+  atom, values native, in the shape the given model - the current one, which the lens translates
+  from - has (see `Hologram.Migration.Rows`).
+
+  The row comes out with the tab's names of its attributes, relationships and reference fields, its
+  enum values with the tab's labels, and without what is new since and the server-only attributes.
+  System fields go out as they are. Nested rows and `{Type, ref}` lists come out the same way under
+  the tab's names, without the rows the tab isn't told about. A nested to-one row it isn't told
+  about leaves its reference, when the row gives its id. A `{Type, ref}` list the tab has no link
+  for is left out. The members the tab has that no current one goes out as are given to it, as
+  serving gives them (see `given_values/2`): a to-one under its reference field.
+
+  A row is withheld when it holds an enum value new since, which no older one stands in for, or is
+  of a type new since, or of one deleted since with old clients getting none of its rows. So is one
+  holding nil in a member the tab's model requires, or one a given member has no value for the tab
+  of.
+
+  A nested row reads the id the reference beside it gives, and a row in a `{Type, ref}` list reads
+  the row holding the list as the row under `ref`, its id as the reference.
+
+  Raises `Hologram.MisuseError` for a row that isn't a map, a type the model doesn't have, a field
+  its type doesn't have there, a value of the wrong kind for a to-one or a to-many, a to-one whose
+  reference and row disagree on nil, a nested row whose id or reference the row holding it
+  contradicts, a row under `ref` in a `{Type, ref}` list that gives rows of its own or disagrees
+  with the row holding the list, or a field a given member is computed from that the row doesn't
+  give, the keys leading to related rows included. A fn an `old_clients_get:` runs that raises lets
+  the exception through, and one giving a value of another type than the member had raises.
+  """
+  @spec old_row(t, module, %{(atom | {module, atom}) => any}, %{atom => any}) ::
+          {:ok, map} | :withheld
+  def old_row(lens, entity_type, row, model) when is_map(row) and not is_struct(row),
+    do: old_row(lens, entity_type, row, model, %{})
+
+  def old_row(_lens, entity_type, row, _model) do
+    raise Hologram.MisuseError,
+          "expected a #{inspect(entity_type)} row as a map, got: #{inspect(row)}"
+  end
+
+  # The implied fields are the ones the row holding a nested row gives for it: its id, by the
+  # reference beside it, or, in a {Type, ref} list, the holder as the row under the to-one and its
+  # id as the reference. They're read as the row's own, and not given back.
+  defp old_row(lens, entity_type, row, model, implied) do
+    Enum.each(implied, fn {field, value} ->
+      case Map.fetch(row, field) do
+        {:ok, given} -> check_implied!({model, entity_type}, field, given, value)
+        :error -> :ok
+      end
+    end)
+
+    case model.entity_types do
+      %{^entity_type => definitions} ->
+        old_known_row(lens, entity_type, {row, implied}, model, definitions)
+
+      _missing ->
+        if entity_type in lens.deleted_types do
+          :withheld
+        else
+          raise Hologram.MisuseError,
+                "there is no entity type #{inspect(entity_type)} right after the migration"
+        end
+    end
+  end
 
   @doc """
   Returns what the tab calls the given entity type, or the new-since marker.
@@ -1134,6 +1192,591 @@ defmodule Hologram.Sync.Lens do
       %{^key => values} when is_binary(value) -> Map.get(values, value, value)
       _not_an_enum -> value
     end
+  end
+
+  # Every field is translated, and what each given member reads is checked, so a row of the wrong
+  # shape raises whether it's withheld or not. The given members are computed as `given_values/2`
+  # computes them, only for a row the tab has every value of. A member the tab's model requires that
+  # the row doesn't give keeps it from the tab no more than an enum value it doesn't give.
+  defp old_known_row(lens, entity_type, {row, implied}, model, definitions) do
+    server_only = server_only_names(definitions.attributes)
+
+    # The row nested rows take what they imply from, with what was implied for this one and what
+    # the rows of its {Type, ref} lists give of it, which the labels it holds are checked in.
+    given_row = full_row(row, implied)
+
+    fields =
+      Enum.flat_map(row, fn {field, value} ->
+        old_row_field(
+          lens,
+          {entity_type, definitions, server_only, given_row},
+          model,
+          field,
+          value
+        )
+      end)
+
+    given = given(lens, entity_type)
+    read_row = with_references(row, {entity_type, read_tree(given)}, model, implied)
+
+    Enum.each(given, fn {name, given} ->
+      check_reads!(given.stand_in, read_row, {entity_type, name})
+    end)
+
+    with true <- old_type(lens, entity_type) != @new,
+         true <- known_labels?(lens, entity_type, given_row, fn -> definitions.attributes end),
+         true <-
+           Enum.all?(
+             type_entry(lens, entity_type).required,
+             &(Map.fetch(read_row, &1) != {:ok, nil})
+           ),
+         {:ok, given_fields} <- old_given_fields(given, read_row) do
+      {:ok, Map.new(fields ++ given_fields)}
+    else
+      _withheld -> :withheld
+    end
+  end
+
+  # What the tab gets for the members given to it, as `given_values/2` gives it but under the keys
+  # `put_given/4` sends it by, values native. A fn that fails or gives a value of another type raises
+  # rather than keeping the row from the tab, so every member is computed before one with no value
+  # withholds the row, whatever their order.
+  defp old_given_fields(given, row) do
+    fields =
+      Enum.map(given, fn {name, given} ->
+        with {:ok, value} <- StandIn.value!(given.stand_in, row),
+             true <- allowed?(value, given) do
+          {given_key(name, given), value}
+        else
+          _no_value -> :none
+        end
+      end)
+
+    if :none in fields, do: :none, else: {:ok, fields}
+  end
+
+  # The fields the given stand-in reads have to be in the row, and so do those it reads of related
+  # rows and the keys leading to them. The reference of a to-one it only goes through needn't be:
+  # the to-one's row is. One it reads as a value is, whether or not it goes through the to-one too,
+  # as an operand the stand-in doesn't reach for this row may read it for another.
+  defp check_reads!(stand_in, row, member) do
+    paths = StandIn.paths(stand_in)
+    read_paths = StandIn.read_paths(stand_in)
+    chains = Enum.map(paths, &elem(&1, 0))
+
+    check_fields!(
+      row,
+      StandIn.fields(stand_in),
+      StandIn.read_fields(stand_in),
+      {[], chains},
+      member
+    )
+
+    for {chain, _type, names} <- paths,
+        related_row <- related_rows!(row, chain, member) do
+      check_fields!(related_row, names, Map.get(read_paths, chain, []), {chain, chains}, member)
+    end
+
+    :ok
+  end
+
+  defp check_fields!(row, names, read, {chain, chains}, member) do
+    gone_through =
+      for [_key | _rest] = further <- chains,
+          Enum.drop(further, -1) == chain,
+          key = List.last(further),
+          is_atom(key),
+          do: reference_key(key)
+
+    Enum.each(names, fn name ->
+      unless Map.has_key?(row, name) or (name in gone_through and name not in read),
+        do: refuse_missing!(chain, name, member)
+    end)
+  end
+
+  defp related_rows!(row, chain, member) do
+    chain
+    |> Enum.with_index()
+    |> Enum.reduce([row], fn {key, depth}, rows ->
+      Enum.flat_map(rows, &related_rows_at!(&1, key, Enum.take(chain, depth), member))
+    end)
+  end
+
+  defp related_rows_at!(row, key, walked, member) do
+    case Map.fetch(row, key) do
+      {:ok, nil} -> []
+      {:ok, related_rows} when is_list(related_rows) -> related_rows
+      {:ok, related_row} -> [related_row]
+      :error -> refuse_missing!(walked, key, member)
+    end
+  end
+
+  defp refuse_missing!(walked, key, {entity_type, name}) do
+    given = if walked == [], do: key, else: List.insert_at(walked, -1, key)
+
+    raise Hologram.MisuseError,
+          "a #{inspect(entity_type)} row gives no #{inspect(given)}, which what old tabs get for " <>
+            "#{inspect(name)} is computed from - give it in the row"
+  end
+
+  # The chains of keys the given members' stand-ins read related rows by, as a tree of the keys
+  # each step takes.
+  defp read_tree(given) do
+    for {_name, given} <- given,
+        {chain, _type, _names} <- StandIn.paths(given.stand_in),
+        reduce: %{} do
+      tree -> put_chain(tree, chain)
+    end
+  end
+
+  defp put_chain(tree, []), do: tree
+
+  defp put_chain(tree, [key | rest]),
+    do: Map.update(tree, key, put_chain(%{}, rest), &put_chain(&1, rest))
+
+  # The given row with the fields the row holding it implies, and the reference of each to-one whose
+  # row it gives, nil for a nil row, as a stand-in reads it. The related rows the tree of keys reads
+  # get the same, the rest stay as given, so a row read back from a row it's nested in finds the
+  # list it's in, and no related row is gone through more than a chain reads it. A related row of a
+  # type the model doesn't have is kept from the tab, and stays as it is.
+  defp with_references(row, {entity_type, tree}, model, implied) do
+    row = full_row(row, implied)
+
+    case model.entity_types do
+      %{^entity_type => definitions} ->
+        Enum.reduce(row, row, fn field, read_row ->
+          put_references(field, {read_row, row}, {definitions, tree}, model)
+        end)
+
+      _missing ->
+        row
+    end
+  end
+
+  defp put_references({{type, _ref} = key, rows}, {read_row, row}, {_definitions, tree}, model)
+       when is_list(rows) do
+    case tree do
+      %{^key => subtree} ->
+        implied = list_implied(row, key)
+
+        Map.put(
+          read_row,
+          key,
+          Enum.map(rows, &with_references(&1, {type, subtree}, model, implied))
+        )
+
+      _not_read ->
+        read_row
+    end
+  end
+
+  defp put_references({key, value}, {row, given_row}, {definitions, tree}, model)
+       when is_atom(key) do
+    case List.keyfind(definitions.relationships, key, 0) do
+      {^key, [target], _opts} ->
+        case tree do
+          %{^key => subtree} when is_list(value) ->
+            Map.put(
+              row,
+              key,
+              Enum.map(value, &with_references(&1, {target, subtree}, model, %{}))
+            )
+
+          _not_read ->
+            row
+        end
+
+      {^key, target, _opts} ->
+        put_to_one({key, value}, {row, given_row}, {target, tree}, model)
+
+      nil ->
+        row
+    end
+  end
+
+  defp put_references(_field, {row, _given_row}, _definitions, _model), do: row
+
+  defp put_to_one({key, value}, {row, given_row}, {target, tree}, model) do
+    implied = implied(given_row, reference_key(key), :id)
+
+    related_row =
+      case tree do
+        %{^key => subtree} when value != nil ->
+          with_references(value, {target, subtree}, model, implied)
+
+        _not_read ->
+          value
+      end
+
+    row
+    |> Map.put(key, related_row)
+    |> put_reference(reference_key(key), related_id(value, implied))
+  end
+
+  # The id of the given to-one row, read without going through its lists when it or the row holding
+  # it gives it, as a list row's to-one is the whole row holding the list.
+  defp related_id(nil, _implied), do: {:ok, nil}
+
+  defp related_id(value, implied) do
+    case Map.merge(implied, value) do
+      %{id: id} ->
+        {:ok, id}
+
+      _no_id ->
+        value
+        |> full_row(implied)
+        |> Map.fetch(:id)
+    end
+  end
+
+  defp put_reference(row, key, {:ok, id}), do: Map.put_new(row, key, id)
+
+  defp put_reference(row, _key, :error), do: row
+
+  defp old_row_field(
+         lens,
+         {entity_type, _definitions, _server_only, row},
+         model,
+         {type, ref},
+         rows
+       )
+       when is_atom(type) and is_atom(ref) do
+    with %{relationships: relationships} <- model.entity_types[type],
+         {^ref, ^entity_type, _opts} <- List.keyfind(relationships, ref, 0) do
+      refuse_unnamed_holder!(row, entity_type, {type, ref}, rows)
+      implied = list_implied(row, {type, ref})
+      old_rows = old_rows(lens, type, {rows, implied}, model, {entity_type, {type, ref}})
+
+      case {old_type(lens, type), old_relationship(lens, type, ref)} do
+        {@new, _old_ref} -> []
+        {_old_type, @new} -> []
+        {old_type, old_ref} -> [{{old_type, old_ref}, old_rows}]
+      end
+    else
+      _no_link -> refuse_row_field!(entity_type, {type, ref})
+    end
+  end
+
+  defp old_row_field(lens, {entity_type, definitions, server_only, row}, model, field, value)
+       when is_atom(field) do
+    cond do
+      field in @system_fields ->
+        [{field, value}]
+
+      List.keymember?(definitions.attributes, field, 0) ->
+        old_attribute_field(lens, entity_type, server_only, field, value)
+
+      true ->
+        old_relationship_field(lens, {entity_type, definitions, row}, model, field, value)
+    end
+  end
+
+  defp old_row_field(
+         _lens,
+         {entity_type, _definitions, _server_only, _row},
+         _model,
+         field,
+         _value
+       ) do
+    refuse_row_field!(entity_type, field)
+  end
+
+  # An enum value new since keeps the row from the tab (see `known_labels?/4`), so what it's mapped
+  # to here is never sent.
+  defp old_attribute_field(lens, entity_type, server_only, field, value) do
+    old_name = old_attribute(lens, entity_type, field)
+
+    if old_name == @new or field in server_only do
+      []
+    else
+      values = Map.get(type_entry(lens, entity_type).enums, field, %{})
+      old_value = if is_atom(value), do: Map.get(values, value, value), else: value
+
+      [{old_name, old_value}]
+    end
+  end
+
+  defp old_relationship_field(lens, {entity_type, definitions, row}, model, field, value) do
+    case List.keyfind(definitions.relationships, field, 0) do
+      {name, [target], _opts} ->
+        old_rows = old_rows(lens, target, {value, %{}}, model, {entity_type, name})
+
+        case old_relationship(lens, entity_type, name) do
+          @new -> []
+          old_name -> [{old_name, old_rows}]
+        end
+
+      {name, target, _opts} ->
+        check_reference!(entity_type, row, name, value)
+
+        implied =
+          row
+          |> Map.get(name)
+          |> row_values()
+          |> Map.merge(implied(row, reference_key(name), :id))
+
+        old_to_one_field(lens, {entity_type, name, target}, model, {value, implied})
+
+      nil ->
+        old_reference_field(lens, {entity_type, definitions}, field, value)
+    end
+  end
+
+  defp old_to_one_field(lens, {entity_type, name, target}, model, value_implied) do
+    old_one = old_one(lens, target, value_implied, model, {entity_type, name})
+
+    case {old_relationship(lens, entity_type, name), old_one} do
+      {@new, _old_one} -> []
+      {old_name, {:ok, old_row}} -> [{old_name, old_row}]
+      {_old_name, {:withheld, nil}} -> []
+      {old_name, {:withheld, id}} -> [{reference_key(old_name), id}]
+    end
+  end
+
+  defp old_reference_field(lens, {entity_type, definitions}, field, value) do
+    reference =
+      Enum.find(definitions.relationships, fn {name, type, _opts} ->
+        not is_list(type) and reference_key(name) == field
+      end)
+
+    case reference do
+      nil ->
+        refuse_row_field!(entity_type, field)
+
+      {name, _target, _opts} ->
+        case old_relationship(lens, entity_type, name) do
+          @new -> []
+          old_name -> [{reference_key(old_name), value}]
+        end
+    end
+  end
+
+  # A nested to-one row the tab isn't told about leaves the id it gives, or a copy of it a row of
+  # its lists gives, nil when none gives one.
+  defp old_one(_lens, _target, {nil, _implied}, _model, _place), do: {:ok, nil}
+
+  defp old_one(lens, target, {row, implied}, model, _place)
+       when is_map(row) and not is_struct(row) do
+    case old_row(lens, target, row, model, implied) do
+      {:ok, old_row} ->
+        {:ok, old_row}
+
+      :withheld ->
+        case related_id(row, implied) do
+          {:ok, id} -> {:withheld, id}
+          :error -> {:withheld, nil}
+        end
+    end
+  end
+
+  defp old_one(_lens, _target, {value, _implied}, _model, {entity_type, name}) do
+    raise Hologram.MisuseError,
+          "#{inspect(name)} of a #{inspect(entity_type)} row is a to-one, given as a row or nil, " <>
+            "got: #{inspect(value)}"
+  end
+
+  defp old_rows(lens, target, {rows, implied}, model, {entity_type, field}) when is_list(rows) do
+    Enum.flat_map(rows, fn
+      row when is_map(row) and not is_struct(row) ->
+        case old_row(lens, target, row, model, implied) do
+          {:ok, old_row} -> [old_row]
+          :withheld -> []
+        end
+
+      row ->
+        raise Hologram.MisuseError,
+              "#{inspect(field)} of a #{inspect(entity_type)} row holds rows as maps, got: " <>
+                inspect(row)
+    end)
+  end
+
+  defp old_rows(_lens, _target, {value, _implied}, _model, {entity_type, field}) do
+    raise Hologram.MisuseError,
+          "#{inspect(field)} of a #{inspect(entity_type)} row is a list of rows, got: " <>
+            inspect(value)
+  end
+
+  # A row in a {Type, ref} list that gives the row under `ref` gives the row holding the list again,
+  # so it gives no rows of its own and agrees with it.
+  defp check_implied!({_model, entity_type}, ref, nil, holder) when is_map(holder) do
+    raise Hologram.MisuseError,
+          "#{inspect(ref)} of a #{inspect(entity_type)} row is nil, but the row is in a list " <>
+            "of the row it points at by #{inspect(ref)}"
+  end
+
+  defp check_implied!({model, entity_type}, ref, given, holder)
+       when is_map(holder) and is_map(given) and not is_struct(given) do
+    holder_relationships = holder_relationships(model, entity_type, ref)
+
+    Enum.each(given, fn {field, value} ->
+      if not is_atom(field) or List.keymember?(holder_relationships, field, 0) do
+        raise Hologram.MisuseError,
+              "the row under #{inspect(ref)} of a #{inspect(entity_type)} row gives " <>
+                "#{inspect(field)}, but it is the row holding the list, so its nested rows " <>
+                "are given there"
+      end
+
+      check_holder_field!(entity_type, ref, {field, value}, holder)
+    end)
+  end
+
+  defp check_implied!(_type, _ref, _given, holder) when is_map(holder), do: :ok
+
+  defp check_implied!({_model, entity_type}, field, given, value) when given != value do
+    raise Hologram.MisuseError,
+          "#{inspect(field)} of a #{inspect(entity_type)} row is #{inspect(given)}, " <>
+            "but the row it is nested in says #{inspect(value)}"
+  end
+
+  defp check_implied!(_type, _field, _given, _value), do: :ok
+
+  defp check_holder_field!(entity_type, ref, {field, value}, holder) do
+    case Map.fetch(holder, field) do
+      {:ok, holding} when holding != value ->
+        raise Hologram.MisuseError,
+              "#{inspect(field)} of the row under #{inspect(ref)} of a " <>
+                "#{inspect(entity_type)} row is #{inspect(value)}, but the row holding the " <>
+                "list, which it is, says #{inspect(holding)}"
+
+      _same_or_missing ->
+        :ok
+    end
+  end
+
+  # The relationships of the type the given to-one points at, none for a type the model doesn't
+  # have, which the row's own check refuses.
+  defp holder_relationships(model, entity_type, ref) do
+    with %{relationships: relationships} <- model.entity_types[entity_type],
+         {^ref, target, _opts} when is_atom(target) <- List.keyfind(relationships, ref, 0),
+         %{relationships: target_relationships} <- model.entity_types[target] do
+      target_relationships
+    else
+      _not_known -> []
+    end
+  end
+
+  # The given row with the fields implied for it, and with the values the rows in its
+  # `{Type, ref}` lists give under `ref`, as those rows give the row holding the list again. Two
+  # of them disagreeing raises.
+  defp full_row(row, implied) do
+    row =
+      Map.merge(implied, row, fn
+        _ref, holder, given when is_map(holder) and is_map(given) and not is_struct(given) ->
+          Map.merge(holder, given)
+
+        _field, _implied, given ->
+          given
+      end)
+
+    Enum.reduce(row, row, fn
+      {{type, ref}, rows}, full when is_atom(type) and is_atom(ref) and is_list(rows) ->
+        Enum.reduce(rows, full, &merge_holder_values(&1, &2, {type, ref}))
+
+      _field, full ->
+        full
+    end)
+  end
+
+  defp merge_holder_values(%{} = list_row, full, {type, ref}) when not is_struct(list_row) do
+    case Map.fetch(list_row, ref) do
+      {:ok, given} when is_map(given) and not is_struct(given) ->
+        given
+        |> Enum.filter(fn {field, value} -> is_atom(field) and holder_value?(value) end)
+        |> Enum.reduce(full, fn {field, value}, full ->
+          check_holder_field!(type, ref, {field, value}, full)
+          Map.put(full, field, value)
+        end)
+
+      _no_row ->
+        full
+    end
+  end
+
+  defp merge_holder_values(_list_row, full, _key), do: full
+
+  # The values of the given row under a to-one, with the ones the row holding a {Type, ref} list
+  # gives when it's that row, so the nested row reads them as its own. Its {Type, ref} lists come
+  # along to be read, as the row holding the list a row is in holds the list whatever copy of it the
+  # row gives.
+  defp row_values(row) when is_map(row) and not is_struct(row) do
+    row
+    |> Enum.filter(fn
+      {{type, ref}, rows} -> is_atom(type) and is_atom(ref) and is_list(rows)
+      {field, value} -> is_atom(field) and holder_value?(value)
+    end)
+    |> Map.new()
+  end
+
+  defp row_values(_row), do: %{}
+
+  defp holder_value?(value) when is_list(value), do: false
+
+  defp holder_value?(value) when is_map(value), do: is_struct(value)
+
+  defp holder_value?(_value), do: true
+
+  # A row in a {Type, ref} list reads the row holding the list as the row under the to-one, the
+  # list it's in with it, and its id as the to-one's reference.
+  defp list_implied(row, {_type, ref}) do
+    row
+    |> implied(:id, reference_key(ref))
+    |> Map.put(ref, row)
+  end
+
+  # A row of a {Type, ref} list that gives its reference needs the row holding the list to give its
+  # id, itself or through a copy of it a row of its lists gives, as that's the id it points at.
+  defp refuse_unnamed_holder!(%{id: id}, _entity_type, _field, _rows) when id != nil, do: :ok
+
+  defp refuse_unnamed_holder!(_row, entity_type, {type, ref} = field, rows) when is_list(rows) do
+    reference_key = reference_key(ref)
+
+    Enum.each(rows, fn
+      %{^reference_key => reference} when is_nil(reference) ->
+        raise Hologram.MisuseError,
+              "a #{inspect(type)} row under #{inspect(field)} gives #{inspect(reference_key)} " <>
+                "nil, but it points at the #{inspect(entity_type)} row holding it"
+
+      %{^reference_key => reference} ->
+        raise Hologram.MisuseError,
+              "a #{inspect(type)} row under #{inspect(field)} gives #{inspect(reference_key)} " <>
+                "#{inspect(reference)}, but the #{inspect(entity_type)} row holding it gives no " <>
+                ":id - give it :id #{inspect(reference)}"
+
+      _unnamed ->
+        :ok
+    end)
+  end
+
+  defp refuse_unnamed_holder!(_row, _entity_type, _field, _rows), do: :ok
+
+  # A to-one given both as its reference and as its row is nil in both or in neither.
+  defp check_reference!(entity_type, row, name, value) do
+    reference_key = reference_key(name)
+
+    case Map.fetch(row, reference_key) do
+      {:ok, reference} when is_nil(reference) != is_nil(value) ->
+        raise Hologram.MisuseError,
+              "#{inspect(reference_key)} of a #{inspect(entity_type)} row is " <>
+                "#{inspect(reference)}, but the row under #{inspect(name)} is #{inspect(value)}"
+
+      _agreeing_or_missing ->
+        :ok
+    end
+  end
+
+  # The field a nested row reads as its own, by the field of the row holding it, when that one
+  # gives it.
+  defp implied(row, from, to) do
+    case row do
+      %{^from => value} when value != nil -> %{to => value}
+      _not_given -> %{}
+    end
+  end
+
+  defp refuse_row_field!(entity_type, field) do
+    raise Hologram.MisuseError,
+          "#{inspect(entity_type)} has no field #{inspect(field)} right after the migration - " <>
+            "a row is given in the shape the model has there"
   end
 
   defp put_given_value({name, given}, {:ok, values}, row) do
@@ -1997,19 +2640,38 @@ defmodule Hologram.Sync.Lens do
 
   # The enum attributes of the given type the walk changed values of, that the tab is sent: an
   # attribute new since is left out of what it is sent, and a server-only one is never sent, so
-  # their values can't keep a row from it. A type new since is never served.
-  defp sent_enums(lens, entity_type) do
+  # their values can't keep a row from it. A type new since is never served. The given function
+  # gives the type's attribute definitions in the current model, which its module has when it's
+  # served. It's called only when the walk changed values of an enum, so a type with none needs no
+  # module.
+  defp sent_enums(lens, entity_type, attributes) do
     entry = type_entry(lens, entity_type)
 
     if entry.old == @new or entry.enums == %{} do
       []
     else
-      server_only = Entity.server_only_attribute_names(entity_type)
+      server_only = server_only_names(attributes.())
 
       Enum.reject(entry.enums, fn {attribute, _values} ->
         Map.get(entry.attributes, attribute) == @new or attribute in server_only
       end)
     end
+  end
+
+  # Whether the tab has a label for each enum value the given row holds that it's sent: a row held
+  # in a struct or as a plain map, given what `sent_enums/3` takes.
+  defp known_labels?(lens, entity_type, row, attributes) do
+    lens
+    |> sent_enums(entity_type, attributes)
+    |> Enum.all?(fn {attribute, values} ->
+      value = Map.get(row, attribute)
+
+      is_nil(value) or not is_atom(value) or Map.get(values, value, value) != @new
+    end)
+  end
+
+  defp server_only_names(attributes) do
+    for {name, _type, opts} <- attributes, opts[:server_only] == true, do: name
   end
 
   # Whether a change of the given key of a member can be served, as long as the stand-in for it can.

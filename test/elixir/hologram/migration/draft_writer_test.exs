@@ -82,6 +82,17 @@ defmodule Hologram.Migration.DraftWriterTest do
     compile_draft(path)
   end
 
+  # The options of opts!/1, with a test directory beside the migrations directory.
+  defp test_file_opts!(test_dir) do
+    test_files_dir = Path.join([@tmp_dir, test_dir, "test", "migrations"])
+
+    File.rm_rf!(test_files_dir)
+
+    test_dir
+    |> opts!()
+    |> Keyword.put(:test_dir, test_files_dir)
+  end
+
   defp tasks_history do
     history([{"20260813091521000", "create_entity_type MyApp.Task"}])
   end
@@ -1055,6 +1066,184 @@ defmodule Hologram.Migration.DraftWriterTest do
       # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
       module = Module.concat(opts[:namespace], V20260813091522123)
       refute :code.is_loaded(module)
+    end
+
+    @tag :database
+    test "writes the finalized migration's starting test file into the test directory" do
+      opts = test_file_opts!("finalize_test_file")
+
+      write_draft(opts, """
+      update_entity_type MyApp.Task do
+        add_attribute :title, :string, optional: true
+      end
+      """)
+
+      current = model(%{MyApp.Task => %{attributes: [{:title, :string, [optional: true]}]}})
+
+      migration = finalize_draft(tasks_history(), current, @timestamp, opts)
+
+      module = inspect(migration.module)
+      test_path = Path.join(opts[:test_dir], "20260813091522123_test.exs")
+
+      expected = """
+      defmodule #{module}Test do
+        use Hologram.Test.MigrationCase, migration: #{module}
+
+        # Each test gives a row with the fields it needs and compares what comes back. See
+        # Hologram.Test.MigrationCase for the shape of a row and what raises.
+        #
+        # What the migration does to a row, given as the model had it before the migration:
+        #
+        #     assert up(MyApp.Task, %{...}) == %{...}
+        #
+        # What a tab opened before the deploy gets for a row the migration left, given as the model
+        # has it after the migration:
+        #
+        #     assert down(MyApp.Task, %{...}) == %{...}
+        #
+        # For a migration that should keep everything, like a rename, a round trip, the two composed:
+        #
+        #     row = %{...}
+        #
+        #     assert up(MyApp.Task, down(MyApp.Task, row)) == row
+      end
+      """
+
+      assert File.read!(test_path) == normalize_newlines(expected)
+
+      assert [{test_module, _bytecode}] = Code.compile_file(test_path)
+      assert test_module.__hologram_migration_case__() == migration.module
+    end
+
+    @tag :database
+    test "shows a type the migration keeps in the starting test file" do
+      opts = test_file_opts!("finalize_kept_type_test_file")
+
+      write_draft(opts, """
+      create_entity_type MyApp.Memo
+
+      update_entity_type MyApp.Task do
+        add_attribute :title, :string, optional: true
+      end
+      """)
+
+      # MyApp.Memo is new and MyApp.Task kept, so the comment shows MyApp.Task, which both
+      # functions take.
+      current =
+        model(%{
+          MyApp.Memo => %{},
+          MyApp.Task => %{attributes: [{:title, :string, [optional: true]}]}
+        })
+
+      finalize_draft(tasks_history(), current, @timestamp, opts)
+
+      assert opts[:test_dir]
+             |> Path.join("20260813091522123_test.exs")
+             |> File.read!()
+             |> String.contains?("up(MyApp.Task, down(MyApp.Task, row))")
+    end
+
+    @tag :database
+    test "takes the next version when a test file holds the one the timestamp gives" do
+      opts = test_file_opts!("finalize_test_file_taken")
+      taken_path = Path.join(opts[:test_dir], "20260813091522123_test.exs")
+
+      File.mkdir_p!(opts[:test_dir])
+      File.write!(taken_path, "# kept")
+      write_draft(opts, "create_entity_type MyApp.Memo")
+
+      current = model(%{MyApp.Memo => %{}, MyApp.Task => %{}})
+
+      migration = finalize_draft(tasks_history(), current, @timestamp, opts)
+
+      assert migration.version == "20260813091522124"
+      assert File.read!(taken_path) == "# kept"
+
+      assert opts[:test_dir]
+             |> Path.join("20260813091522124_test.exs")
+             |> File.exists?()
+    end
+
+    @tag :database
+    test "writes no test file without a test directory" do
+      opts = opts!("finalize_no_test_file")
+      write_draft(opts, "create_entity_type MyApp.Memo")
+
+      current = model(%{MyApp.Memo => %{}, MyApp.Task => %{}})
+
+      finalize_draft(tasks_history(), current, @timestamp, opts)
+
+      assert @tmp_dir
+             |> Path.join("finalize_no_test_file")
+             |> File.ls!() == ["app"]
+    end
+
+    @tag :database
+    test "leaves the draft as it was when the starting test file can't be written" do
+      opts = test_file_opts!("finalize_unwritable_test_file")
+      draft_path = file_path(opts, "draft.ex")
+
+      opts[:test_dir]
+      |> Path.dirname()
+      |> File.mkdir_p!()
+
+      File.write!(opts[:test_dir], "")
+      write_draft(opts, "create_entity_type MyApp.Memo")
+      source = File.read!(draft_path)
+
+      current = model(%{MyApp.Memo => %{}, MyApp.Task => %{}})
+
+      assert_raise File.Error, fn ->
+        finalize_draft(tasks_history(), current, @timestamp, opts)
+      end
+
+      assert File.read!(draft_path) == source
+      assert File.ls!(opts[:dir]) == ["draft.ex"]
+    end
+
+    @tag :database
+    test "writes no test file when the verification fails" do
+      opts = test_file_opts!("finalize_verify_fails_test_file")
+      write_draft(opts, "create_entity_type MyApp.Memo")
+
+      # The draft doesn't produce this model.
+      current = model(%{MyApp.Note => %{}, MyApp.Task => %{}})
+
+      assert_raise RuntimeError, ~r/^shadow verification failed/, fn ->
+        finalize_draft(tasks_history(), current, @timestamp, opts)
+      end
+
+      refute File.exists?(opts[:test_dir])
+    end
+
+    @tag :database
+    test "removes the starting test file when the compile at the finalized path fails" do
+      opts = test_file_opts!("finalize_install_fails_test_file")
+
+      # The module body raises outside the scratch directory the copy is verified in, so only the
+      # compile of the finalized file at its path fails, after the test file is written.
+      source =
+        draft_source(opts, """
+        if not String.contains?(__DIR__, "migration_finalize") do
+          raise "compiled outside the scratch directory"
+        end
+
+        create_entity_type MyApp.Memo
+        """)
+
+      opts
+      |> file_path("draft.ex")
+      |> File.write!(source)
+
+      current = model(%{MyApp.Memo => %{}, MyApp.Task => %{}})
+
+      capture_io(:stderr, fn ->
+        assert_raise RuntimeError, ~r/compiled outside the scratch directory/, fn ->
+          finalize_draft(tasks_history(), current, @timestamp, opts)
+        end
+      end)
+
+      assert File.ls!(opts[:test_dir]) == []
     end
   end
 end

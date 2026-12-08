@@ -328,7 +328,8 @@ defmodule Hologram.Migrator.Dev do
   directory of the draft (see `Hologram.Migration.Loader.migrations_dir!/0`), the namespace of the
   app's migrations, and the project's own formatter and its options, its line length among them, so
   what the run writes, and the draft it compacts, is formatted the way mix format formats it, and a
-  format check finds nothing to change. Raises when the project's draft is in another app's
+  format check finds nothing to change, and the directory a finalized migration's starting test
+  file goes to (see `migrations_test_dir/1`). Raises when the project's draft is in another app's
   directory, as an umbrella sibling's (see
   `Hologram.Migration.Loader.validate_project_draft_in_app!/0`). Requires a Mix project context.
   """
@@ -345,8 +346,21 @@ defmodule Hologram.Migrator.Dev do
       # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
       namespace: Module.concat(Reflection.otp_app_root(), "Migrations"),
       format: format,
-      formatter_opts: formatter_opts
+      formatter_opts: formatter_opts,
+      test_dir: migrations_test_dir(dir)
     ]
+  end
+
+  @doc """
+  Returns the directory the starting test files of the migrations in the given directory,
+  `app/migrations` in an app's directory, are written to: `test/migrations` in that app's directory.
+  """
+  @spec migrations_test_dir(String.t()) :: String.t()
+  def migrations_test_dir(migrations_dir) do
+    migrations_dir
+    |> Path.dirname()
+    |> Path.dirname()
+    |> Path.join("test/migrations")
   end
 
   @doc """

@@ -4658,6 +4658,12 @@ describe("Interpreter", () => {
         const result = Interpreter.inspect(Type.float(-0.0));
         assert.equal(result, "-0.0");
       });
+
+      it("non-finite floats", () => {
+        assert.equal(Interpreter.inspect(Type.float(Infinity)), "Infinity");
+        assert.equal(Interpreter.inspect(Type.float(-Infinity)), "-Infinity");
+        assert.equal(Interpreter.inspect(Type.float(NaN)), "NaN");
+      });
     });
 
     it("integer", () => {
