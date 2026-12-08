@@ -840,6 +840,29 @@ defmodule Hologram.Migrator.DevBootTest do
       end)
     end
 
+    # What a migration replacing the key leaves when it stops before its tail drops the old index.
+    test "drops a retired unique index whose replacement is built", %{scratch: scratch} do
+      migrations = [@create, unique_slug("20260814091522000")]
+      model = fold(migrations)
+      retired_index = Mapper.retired_index_name(@slug_index)
+
+      route(scratch, fn ->
+        :in_step = boot(migrations, nil, model, @context)
+
+        {:ok, _result} =
+          Connection.query(
+            ~s|CREATE UNIQUE INDEX "#{retired_index}" ON "hologram_data"."my_app_task" ("slug")|
+          )
+
+        capture_log(fn ->
+          assert reload(migrations, nil, model, @context) == :in_step
+        end)
+
+        refute index_exists?(retired_index)
+        assert index_exists?(@slug_index)
+      end)
+    end
+
     test "logs a repair that raises", %{scratch: scratch} do
       migrations = [@create, unique_slug("20260814091522000")]
       model = fold(migrations)

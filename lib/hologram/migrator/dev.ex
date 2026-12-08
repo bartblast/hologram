@@ -1419,10 +1419,13 @@ defmodule Hologram.Migrator.Dev do
     Migrator.with_migration_lock(fn -> repair_logged(model, stamp, status_args) end)
   end
 
+  # A migration that replaced a unique key and stopped before its tail dropped the old key's index
+  # leaves that index enforcing the old rules, so it goes once the repair built the replacement.
   defp repair_indexes!(model) do
-    model
-    |> Mapper.derive_from_model!()
-    |> Migrator.repair_indexes()
+    mapping = Mapper.derive_from_model!(model)
+
+    Migrator.repair_indexes(mapping)
+    Migrator.drop_retired_indexes(mapping)
   end
 
   # The status of the database under the migration lock, computed again from the given finalized

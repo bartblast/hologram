@@ -1703,18 +1703,25 @@ defmodule Hologram.Migrator do
 
   defp follow_key(_op, walked), do: walked
 
-  # A node that stopped before the end of a file's tail leaves the index the file retired (see
-  # Mapper.retired_index_name/2), still refusing repeats under the key's old rules. It goes once
-  # the index replacing it is built: a unique index the mapping derives over the same columns
-  # stands valid on its table, with the definition the mapping gives it. So does one the mapping
-  # no longer replaces with any unique index over those columns, which nothing needs kept. One
-  # whose replacement is absent, invalid or defined otherwise stays - until the repair builds it,
-  # or for the drift check to report. A repair or drift check refusing leaves the key enforced
-  # under the old rules, rather than not at all, so the boot drops leftovers after both.
-  #
-  # Dropped concurrently, like the tail's own drop, so a node stopping partway leaves it invalid
-  # under its name, which the next boot drops the same way.
-  defp drop_retired_indexes(mapping) do
+  @doc """
+  Drops the retired unique indexes the given mapping's indexes replace, and returns :ok.
+
+  A node that stopped before the end of a file's tail leaves the index the file retired (see
+  `Hologram.DB.Mapper.retired_index_name/2`), still refusing repeats under the key's old rules. It
+  goes once the index replacing it is built: a unique index the mapping derives over the same
+  columns stands valid on its table, with the definition the mapping gives it. So does one the
+  mapping no longer replaces with any unique index over those columns, which nothing needs kept.
+  One whose replacement is absent, invalid or defined otherwise stays - until the repair builds it,
+  or for the drift check to report. A repair or drift check refusing leaves the key enforced under
+  the old rules, rather than not at all, so the boot drops leftovers after both, and so does the
+  dev database's repair (see `Hologram.Migrator.Dev`).
+
+  Dropped concurrently, like the tail's own drop, so a node stopping partway leaves it invalid
+  under its name, which the next boot drops the same way. Runs under the migration lock the caller
+  holds, on that lock's own session, as `repair_indexes/1` does.
+  """
+  @spec drop_retired_indexes(%{module => %{atom => any}}) :: :ok
+  def drop_retired_indexes(mapping) do
     case retired_indexes() do
       [] -> :ok
       retired -> drop_retired_indexes(retired, mapping)
