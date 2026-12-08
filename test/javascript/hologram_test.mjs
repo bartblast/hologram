@@ -5847,6 +5847,41 @@ describe("Hologram", () => {
         }
       });
 
+      // App code gave the entry a state of its own while the popstate waited, keeping its key and path.
+      it("drops the entry without tagging it when its state changed while the popstate waited for the first render", async () => {
+        const originalState = history.state;
+
+        Hologram.bootState = "pending";
+        Hologram.historyId = "history-untagged-link-10";
+        listEntry("key-untagged-10", "history-untagged-page-10");
+        stubCurrentEntry("key-untagged-10");
+
+        try {
+          const popstate = Hologram.handlePopstateEvent({
+            state: originalState,
+          });
+
+          replaceStateStub.wrappedMethod.call(history, "app-state-10", "");
+
+          Hologram.bootState = "rendered";
+          Hologram.bootStateWaiters.forEach((waiter) => waiter("rendered"));
+          Hologram.bootStateWaiters = [];
+
+          await popstate;
+
+          assert.equal(history.state, "app-state-10");
+          assert.equal(Hologram.untaggedEntries.size, 0);
+          assert.isNull(storedList());
+
+          sinon.assert.neverCalledWith(
+            replaceStateStub,
+            "history-untagged-page-10",
+          );
+        } finally {
+          replaceStateStub.wrappedMethod.call(history, originalState, "");
+        }
+      });
+
       // A navigation that replaced the entry, as location.replace does, kept its key for another
       // page, which the entry now shows.
       it("drops the entry when its path is no longer the one it was listed with", async () => {

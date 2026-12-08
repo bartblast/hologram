@@ -2233,16 +2233,20 @@ export default class Hologram {
     // entry stays listed for the next return.
     //
     // The entry was looked up before the wait for the first render, and app code can replace it in
-    // the meantime, keeping its key for another page. The entry is then dropped as findUntaggedEntry
-    // drops it, and its id is read from the entry as it is now, not from the event. The same goes
-    // for any entry whose address or state app code replaced during the wait.
+    // the meantime, keeping its key for another page or giving it a state of its own. The entry is
+    // then dropped as findUntaggedEntry drops it, and its id is read from the entry as it is now,
+    // not from the event. The same goes for any entry whose address or state app code replaced
+    // during the wait.
     let historyEntryId = event.state;
 
     if (
       untaggedEntry !== null &&
       globalThis.navigation.currentEntry.key === entryKey
     ) {
-      if (window.location.pathname === untaggedEntry.path) {
+      if (
+        window.location.pathname === untaggedEntry.path &&
+        history.state === entryState
+      ) {
         historyEntryId = untaggedEntry.pageId;
         history.replaceState(historyEntryId, null);
       } else {
