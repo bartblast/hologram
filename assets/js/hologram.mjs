@@ -79,6 +79,16 @@ export default class Hologram {
 
   static #PAGE_SNAPSHOT_KEY_PREFIX = "hologram_page_snapshot_";
 
+  // Starts every history entry id Hologram makes (see #newHistoryId).
+  static #HISTORY_ID_PREFIX = "hologram-";
+
+  // The session storage key of the entries this tab left untagged (see untaggedEntries).
+  static #UNTAGGED_ENTRIES_KEY = "hologram_untagged_entries";
+
+  // Whether the last write of the list of entries the tab left untagged failed (see
+  // #refreshUntaggedEntries).
+  static #hasUntaggedEntriesWriteFailed = false;
+
   // Made public to make tests easier
   // How the start of the document went: "pending" until the first render finishes, "rendered"
   // from then on, "failed" when a step of the start raised before that - the setup in run(), the
@@ -102,7 +112,9 @@ export default class Hologram {
 
   // Made public to make tests easier
   // The id of the history entry the tab answers for, under which the page on screen is saved when
-  // it is left. Every entry Hologram makes carries one as its history state.
+  // it is left. Every entry Hologram makes carries one as its history state. While the page on
+  // screen is that of a document whose own entry's id isn't known (see initHistoryId), a new one
+  // where the browser has the Navigation API, and null elsewhere.
   static historyId = null;
 
   // Made public to make tests easier
@@ -157,6 +169,25 @@ export default class Hologram {
   // Made public to make tests easier
   // The epoch of the page the component registry answers for.
   static registryEpoch = 0;
+
+  // Made public to make tests easier
+  //
+  // The entries a document left untagged with the id its page was given, since the browser had
+  // left them before the runtime started (see initHistoryId), by the entry's key: the page's id and
+  // the entry's path. The entry is tagged with the id once the browser returns to it, in this
+  // document or a later one (see handlePopstateEvent and initHistoryId), and the entry goes from
+  // the list. The list is kept in session storage, which belongs to the tab, and read into memory
+  // once at the start (see loadUntaggedEntries), and every change is written through. An entry the
+  // tab can't return to stays until the tab closes.
+  static untaggedEntries = new Map();
+
+  // Made public to make tests easier
+  //
+  // Whether the list of entries the tab left untagged may have changed in session storage since
+  // it was read (see #refreshUntaggedEntries). Set when the page is hidden, after which the browser
+  // can keep the document in its back/forward cache while other documents of the tab change the
+  // list.
+  static untaggedEntriesMayBeStale = false;
 
   // Made public to make tests easier
   static virtualDocument = null;
@@ -686,10 +717,7 @@ export default class Hologram {
   // History API makes without the browser recording a new type, so it means something only while
   // the document starts. A browser that keeps no record of it answers no.
   static isBackForwardLoad() {
-    const entry =
-      "getEntriesByType" in performance
-        ? performance.getEntriesByType("navigation")[0]
-        : undefined;
+    const entry = $.#navigationTiming();
 
     if (entry !== undefined) {
       return entry.type === "back_forward";
@@ -803,7 +831,7 @@ export default class Hologram {
       // The entry's id is taken in the frame that shows the page. Until then the page being left
       // is on screen, and a popstate meanwhile saves it under its own entry's id, or takes an
       // entry the browser makes for a jump to a #fragment for it (see handlePopstateEvent).
-      $.historyId = historyEntryId ?? Utils.randomUUID();
+      $.historyId = historyEntryId ?? $.#newHistoryId();
 
       // Before the destination appears, so that the focus its appearance settles leaves the
       // focused element scrolled into view, as on a document load, rather than being scrolled
@@ -820,6 +848,25 @@ export default class Hologram {
 
       $.pagePath = window.location.pathname;
     });
+  }
+
+  // Made public to make tests easier
+  //
+  // Reads the list of entries the tab left untagged (see untaggedEntries) into memory. A browser
+  // that denies the page storage access holds none.
+  static loadUntaggedEntries() {
+    $.#hasUntaggedEntriesWriteFailed = false;
+    $.untaggedEntriesMayBeStale = false;
+
+    try {
+      const untaggedEntries = JSON.parse(
+        sessionStorage.getItem($.#UNTAGGED_ENTRIES_KEY) ?? "{}",
+      );
+
+      $.untaggedEntries = new Map(Object.entries(untaggedEntries));
+    } catch {
+      $.untaggedEntries = new Map();
+    }
   }
 
   // Made public to make tests easier
@@ -1331,35 +1378,58 @@ export default class Hologram {
   }
 
   // Takes over the popstates from the shell (see Hologram.UI.Runtime), once the runtime listens for
-  // them, and returns the history entry the document was loaded for, as its pathname and its state,
-  // and whether a popstate came before the runtime listened. Going between the entries the earlier page pushed
-  // fires popstate in a document loaded from history too, which can happen before the runtime
-  // listens. The shell records the last such popstate and the entry the document was loaded for,
-  // and the document starts as the page of that entry. The recorded popstate is then handled like
-  // one that comes before the first render (see handlePopstateEvent). Only the last one, since
-  // each popstate takes over from the one before it. A document with no shell (a test one) has
-  // neither record.
+  // them, and returns the history entry the document was loaded for: its key where the browser has
+  // the Navigation API (null elsewhere), its pathname, its state (its id, null when not known),
+  // whether the browser left it before the runtime listened, and whether that move is handled as a
+  // Back or Forward. Going between the entries the earlier page pushed fires popstate in a document
+  // loaded from history too, which can happen before the runtime listens. The document starts as
+  // the page of its own entry, and a move the browser made since is then handled like a popstate
+  // that comes before the first render (see handlePopstateEvent). A recorded popstate is handled,
+  // only the last one, since each takes over from the one before it. Where none was recorded, the
+  // browser can still have moved before the shell ran, when scripts placed before it held the
+  // parse, and the move is told apart from one a script made with the History API (see
+  // #isMissedPress). A document with no shell (a test one) has no record.
   //
   // Made public to make tests easier
   static takeOverPopstates() {
     window.removeEventListener("popstate", globalThis.Hologram._recordPopstate);
 
-    const pendingPopstate = globalThis.Hologram._pendingPopstate ?? null;
-
-    const {pathname, state} = globalThis.Hologram._documentEntry ?? {
-      pathname: window.location.pathname,
-      state: history.state,
-    };
+    const recordedPopstate = globalThis.Hologram._pendingPopstate ?? null;
+    const shellEntry = globalThis.Hologram._documentEntry ?? null;
 
     delete globalThis.Hologram._documentEntry;
     delete globalThis.Hologram._pendingPopstate;
     delete globalThis.Hologram._recordPopstate;
 
-    if (pendingPopstate !== null) {
-      Hologram.handlePopstateEvent(pendingPopstate);
+    const documentEntry = $.#findDocumentEntry(shellEntry, recordedPopstate);
+
+    if (!documentEntry.hasLeftEntry) {
+      return {...documentEntry, isMoveHandled: false};
     }
 
-    return {isPopstateRecorded: pendingPopstate !== null, pathname, state};
+    if (recordedPopstate !== null) {
+      Hologram.handlePopstateEvent(recordedPopstate);
+    } else if ($.#isMissedPress()) {
+      // Without the Navigation API the press was found by address, and a page loaded for it with
+      // nothing saved goes through a replace, which is a new load the check skips (see
+      // #findDocumentEntry). A reload would be checked again, and a script's push taken for a press
+      // would then load the page over and over.
+      Hologram.handlePopstateEvent({
+        isFoundByAddress: documentEntry.key === null,
+        state: history.state,
+      });
+    } else {
+      return {...documentEntry, isMoveHandled: false};
+    }
+
+    return {...documentEntry, isMoveHandled: true};
+  }
+
+  // Lists an entry the tab left untagged (see untaggedEntries).
+  static #addUntaggedEntry(entryKey, untaggedEntry) {
+    $.#refreshUntaggedEntries();
+    $.untaggedEntries.set(entryKey, untaggedEntry);
+    $.#writeUntaggedEntries();
   }
 
   // Takes in the tables a document stored, when they were stored for the identity this document
@@ -1409,6 +1479,16 @@ export default class Hologram {
   // Mirrors Hologram.Router.Helpers.chunk_bundle_path/1
   static #chunkBundlePath(chunkDigest) {
     return `/hologram/chunk-${chunkDigest}.js`;
+  }
+
+  // The document's own entry, when the browser is still on it.
+  static #currentDocumentEntry(key) {
+    return {
+      hasLeftEntry: false,
+      key: key,
+      pathname: window.location.pathname,
+      state: history.state,
+    };
   }
 
   // Defines the functions of the scripts that announced themselves (see ScriptRegistry), and lets
@@ -1798,6 +1878,102 @@ export default class Hologram {
     }
   }
 
+  // The history entry the document was loaded for (see takeOverPopstates). Where the browser has
+  // the Navigation API, it names that entry, and entries are compared by key, which replaceState
+  // keeps: the browser is still on the entry, or the shell recorded it, or its id isn't known,
+  // since an entry's state can be read only while the browser is on it.
+  //
+  // Elsewhere the same order goes by address, against the one the document was loaded from, and a
+  // fragment doesn't count. Only on a reloaded document or one loaded by Back or Forward, the loads
+  // that come with entries the earlier page pushed. On any other load a change of address is one a
+  // script made, and the shell's record is taken as the document's own entry.
+  static #findDocumentEntry(shellEntry, recordedPopstate) {
+    const activation = globalThis.navigation?.activation;
+
+    if (activation) {
+      const key = activation.entry.key;
+
+      if (globalThis.navigation.currentEntry.key === key) {
+        return $.#currentDocumentEntry(key);
+      }
+
+      // The browser has left the entry. Its address is read from the browser's list of the tab's
+      // entries, which follows a script's replaceState, while the activation entry keeps the
+      // address it was loaded under, and the shell's record holds the one when the shell ran.
+      const isShellEntry = shellEntry?.key === key;
+
+      const url =
+        globalThis.navigation.entries().find((entry) => entry.key === key)
+          ?.url ??
+        (isShellEntry ? shellEntry.href : null) ??
+        activation.entry.url;
+
+      return {
+        hasLeftEntry: true,
+        key: key,
+        pathname: new URL(url).pathname,
+        state: isShellEntry ? shellEntry.state : null,
+      };
+    }
+
+    if (!$.#isLoadFromHistory()) {
+      const entry = shellEntry ?? {
+        pathname: window.location.pathname,
+        state: history.state,
+      };
+
+      return {
+        hasLeftEntry: recordedPopstate !== null,
+        key: null,
+        pathname: entry.pathname,
+        state: entry.state,
+      };
+    }
+
+    const loadUrl = $.#navigationTiming().name;
+
+    if ($.#isSameDocumentAddress(window.location.href, loadUrl)) {
+      return $.#currentDocumentEntry(null);
+    }
+
+    if (
+      shellEntry !== null &&
+      $.#isSameDocumentAddress(shellEntry.href, loadUrl)
+    ) {
+      return {
+        hasLeftEntry: true,
+        key: null,
+        pathname: shellEntry.pathname,
+        state: shellEntry.state,
+      };
+    }
+
+    return {
+      hasLeftEntry: true,
+      key: null,
+      pathname: new URL(loadUrl).pathname,
+      state: null,
+    };
+  }
+
+  // The listed entry the tab left untagged under the given key (see untaggedEntries), when its path
+  // is still the given one, the path of the entry with that key. A navigation that replaces the
+  // entry, as location.replace does, keeps its key for another page, and an entry listed under
+  // another path is then dropped.
+  static #findUntaggedEntry(entryKey, path) {
+    $.#refreshUntaggedEntries();
+
+    const untaggedEntry = $.untaggedEntries.get(entryKey) ?? null;
+
+    if (untaggedEntry === null || untaggedEntry.path === path) {
+      return untaggedEntry;
+    }
+
+    $.#removeUntaggedEntry(entryKey);
+
+    return null;
+  }
+
   // Deps: [:maps.get/2]
   static #getActionName(action) {
     return Erlang_Maps["get/2"](Type.atom("name"), action).value;
@@ -1959,6 +2135,13 @@ export default class Hologram {
 
   // Made public to make tests easier
   static async handlePopstateEvent(event) {
+    // Read before anything is awaited: the browser can be on another entry by then.
+    const entryKey = globalThis.navigation?.currentEntry?.key ?? null;
+    const untaggedEntry = $.#findUntaggedEntry(
+      entryKey,
+      window.location.pathname,
+    );
+
     // Back or Forward before the first render waits for it: the first render matches the page's
     // own render against the page the server sent, and a page mounted before it would be matched
     // instead. The popstate then carries on as one on a running page. When the start failed the
@@ -1979,6 +2162,22 @@ export default class Hologram {
     // #fragments of the page on screen is still what the visitor did last.
     const navigation = $.#beginNavigation();
 
+    // The id of the entry the browser went to. An entry a document left untagged (see
+    // untaggedEntries) is tagged with the id its page was given, as one more of the page's entries,
+    // and the copy under that id is restored as usual. Never with the history id, which is that of
+    // whichever page is on screen then. Only while the browser is still on the entry, else the
+    // entry stays listed for the next return.
+    let historyEntryId = event.state;
+
+    if (
+      untaggedEntry !== null &&
+      globalThis.navigation.currentEntry.key === entryKey
+    ) {
+      historyEntryId = untaggedEntry.pageId;
+      history.replaceState(historyEntryId, null);
+      $.#removeUntaggedEntry(entryKey);
+    }
+
     // The browser fires popstate for a jump to a #fragment too, with the entry it made for it and
     // gave no id. Such an entry shows the page on screen, so it takes that page's id, and Back or
     // Forward between it and its page's other entries then names the page on screen as well. The
@@ -1991,13 +2190,18 @@ export default class Hologram {
     // so app code that pushes such entries should use names the page doesn't declare. One under
     // another path is another page's, and takes the path below, where it is reloaded, since
     // nothing was saved for it.
+    //
+    // A page with no id (see initHistoryId) has none to give, and the entry stays as it is.
     if (!$.#isNavigationUnderWay()) {
-      if (event.state === null && window.location.pathname === $.pagePath) {
-        history.replaceState($.historyId, null);
+      if (historyEntryId === null && window.location.pathname === $.pagePath) {
+        if ($.historyId !== null) {
+          history.replaceState($.historyId, null);
+        }
+
         return;
       }
 
-      if (event.state === $.historyId) {
+      if ($.historyId !== null && historyEntryId === $.historyId) {
         return;
       }
     }
@@ -2019,7 +2223,9 @@ export default class Hologram {
 
       // An entry with no id is not one Hologram saved a page under.
       pageSnapshot =
-        event.state === null ? null : await $.#getPageSnapshot(event.state);
+        historyEntryId === null
+          ? null
+          : await $.#getPageSnapshot(historyEntryId);
 
       // A snapshot is not restored when it was taken for another identity, where it can hold
       // another user's state, or with code other than the page's current one. Asked before
@@ -2047,11 +2253,6 @@ export default class Hologram {
     const epoch = $.registryEpoch;
     const isSuperseded = () => Math.max($.domEpoch, $.registryEpoch) !== epoch;
 
-    // The history id stays the page being left's until the registry holds the page of the entry
-    // the browser went to: a snapshot saved meanwhile is of the page still on screen, and belongs
-    // under that page's entry.
-    const historyEntryId = event.state;
-
     // A snapshot that cannot be restored gives way to the entry's page, asked for the way a fresh
     // visit asks for it: its middleware runs, so a page that requires a login redirects.
     if (isSnapshotUnusable) {
@@ -2063,13 +2264,20 @@ export default class Hologram {
       );
     }
 
-    // Every entry the tab has left has a snapshot, saved as it was left, in memory or, for an entry
-    // a document before a reload left, in storage. So one with none is an entry whose snapshot
-    // could not be read back. Nothing else describes its page, and the state the document was
-    // loaded with belongs to whichever page and user the tab started out with, so the browser
-    // loads the entry afresh.
+    // Every entry the tab has left with a known id has a snapshot, saved as it was left, in memory
+    // or, for an entry a document before a reload left, in storage. So one with none is an entry
+    // whose snapshot could not be read back, or that was left with no id known. Nothing else
+    // describes its page, and the state the document was loaded with belongs to whichever page and
+    // user the tab started out with, so the browser loads the entry afresh. A Back or Forward found
+    // by address before the runtime started (see takeOverPopstates) loads it through a replace,
+    // which the next document doesn't take for one.
     if (pageSnapshot === null) {
-      Hologram.reloadBrowserLocation();
+      if (event.isFoundByAddress) {
+        Hologram.replaceBrowserLocation(window.location.href);
+      } else {
+        Hologram.reloadBrowserLocation();
+      }
+
       return;
     }
 
@@ -2105,6 +2313,9 @@ export default class Hologram {
         );
       }
 
+      // The history id stays the page being left's until the registry holds the page of the entry
+      // the browser went to: a snapshot saved meanwhile is of the page still on screen, and
+      // belongs under that page's entry.
       $.historyId = historyEntryId;
       $.pagePath = window.location.pathname;
       // The snapshot was just found to be of the identity that lasts now, so the page belongs to
@@ -2192,6 +2403,70 @@ export default class Hologram {
     );
   }
 
+  // Made public to make tests easier
+  //
+  // Gives the document's page its history id, from the entry the document was loaded for (see
+  // takeOverPopstates).
+  static initHistoryId(documentEntry) {
+    const untaggedEntry = $.#findUntaggedEntry(
+      documentEntry.key,
+      documentEntry.pathname,
+    );
+
+    if (untaggedEntry !== null) {
+      // The entry an earlier document left untagged (see untaggedEntries). The page takes the id
+      // that document's page was given, so a load by Back or Forward restores that page's copy, and
+      // a reload saves under the same id. Before the entry's own id: an entry is listed only after
+      // the tab was last on it, so an id it still carries is older, and the copy saved under that
+      // id stays behind (#1065 tracks removing saved copies). The entry is tagged with the listed
+      // id, unless the browser left it again before the runtime listened, when it stays listed.
+      $.historyId = untaggedEntry.pageId;
+
+      if (!documentEntry.hasLeftEntry) {
+        history.replaceState($.historyId, null);
+        $.#removeUntaggedEntry(documentEntry.key);
+      }
+    } else if (documentEntry.state) {
+      // The entry carries an id when the tab has been on it before: gone back or forward to,
+      // reloaded, or, in Chrome, loaded again under the same URL.
+      $.historyId = documentEntry.state;
+    } else if (!documentEntry.hasLeftEntry) {
+      $.historyId = $.#newHistoryId();
+
+      // Only tags the entry with its id. Given no URL, the browser keeps the one the user opened,
+      // query string and fragment included.
+      history.replaceState($.historyId, null);
+    } else if (documentEntry.key !== null) {
+      // The browser left the document's entry before the runtime listened, and the entry's id
+      // isn't known: the entry had none, or it was left before the shell recorded it (see
+      // takeOverPopstates). The page gets a new id, and the entry is listed with it, to be tagged
+      // once the browser returns to it (see untaggedEntries).
+      $.historyId = $.#newHistoryId();
+
+      $.#addUntaggedEntry(documentEntry.key, {
+        pageId: $.historyId,
+        path: documentEntry.pathname,
+      });
+    } else {
+      // The same, where the browser has no key for the entry: the page has no entry to be saved
+      // under.
+      $.historyId = null;
+    }
+
+    // A move no Back or Forward was taken for (see takeOverPopstates) is a script's push or a jump
+    // to a #fragment, and leaves the page on screen on the entry the browser went to. An entry with
+    // no state is tagged with the page's id, as one more of its entries, so Back or Forward to it
+    // restores the page. An entry a script pushed with state of its own is left alone.
+    if (
+      documentEntry.hasLeftEntry &&
+      !documentEntry.isMoveHandled &&
+      $.historyId !== null &&
+      history.state === null
+    ) {
+      history.replaceState($.historyId, null);
+    }
+  }
+
   // Executed only once, on the initial page load.
   // Deps: [:maps.get/2]
   static async #init() {
@@ -2214,14 +2489,21 @@ export default class Hologram {
 
     window.addEventListener("beforeunload", Hologram.handleBeforeunloadEvent);
 
+    // Before any popstate is handled, which looks the entry up in the list.
+    $.loadUntaggedEntries();
+
     window.addEventListener("popstate", Hologram.handlePopstateEvent);
 
     // Right after the listener above, so that no popstate falls between the shell's records and
     // the listener.
     const documentEntry = $.takeOverPopstates();
 
-    // The page is being left, for good or into the browser's back/forward cache.
-    window.addEventListener("pagehide", () => Sse.suspend());
+    // The page is being left, for good or into the browser's back/forward cache, where other
+    // documents of the tab can change the list of entries it left untagged.
+    window.addEventListener("pagehide", () => {
+      Sse.suspend();
+      $.untaggedEntriesMayBeStale = true;
+    });
 
     window.addEventListener("pageshow", (event) => {
       // A page the browser brings back from its back/forward cache.
@@ -2260,25 +2542,17 @@ export default class Hologram {
     // document was loaded for, under that URL.
     $.pagePath = documentEntry.pathname;
 
-    // The entry carries an id when the tab has been on it before: gone back or forward to,
-    // reloaded, or, in Chrome, loaded again under the same URL. Its snapshot is restored only for
-    // Back and Forward (see isDocumentSnapshotRestorable).
-    if (documentEntry.state) {
-      $.historyId = documentEntry.state;
-      const pageSnapshot = await $.#getPageSnapshot(documentEntry.state);
+    $.initHistoryId(documentEntry);
 
-      if ($.isDocumentSnapshotRestorable(pageSnapshot, $.isBackForwardLoad())) {
+    const isBackForwardLoad = $.isBackForwardLoad();
+
+    // The entry's snapshot is restored only for Back and Forward (see
+    // isDocumentSnapshotRestorable).
+    if ($.historyId !== null && isBackForwardLoad) {
+      const pageSnapshot = await $.#getPageSnapshot($.historyId);
+
+      if ($.isDocumentSnapshotRestorable(pageSnapshot, isBackForwardLoad)) {
         $.#documentSnapshot = pageSnapshot;
-      }
-    } else {
-      $.historyId = Utils.randomUUID();
-
-      // Only tags the entry with its id. Given no URL, the browser keeps the one the user opened,
-      // query string and fragment included. Not when a popstate came before the runtime listened:
-      // the browser may be on another entry, and the recorded popstate tags the document's own
-      // entry when it is back on it (see handlePopstateEvent).
-      if (!documentEntry.isPopstateRecorded) {
-        history.replaceState($.historyId, null);
       }
     }
 
@@ -2359,6 +2633,50 @@ export default class Hologram {
     ];
   }
 
+  // Whether a history entry's state is an id Hologram made (see #newHistoryId).
+  static #isHologramHistoryId(state) {
+    return typeof state === "string" && state.startsWith($.#HISTORY_ID_PREFIX);
+  }
+
+  // Whether the document was reloaded or loaded by Back or Forward, the loads that come with
+  // entries the earlier page pushed. A browser that keeps no record of it answers no.
+  static #isLoadFromHistory() {
+    const type = $.#navigationTiming()?.type;
+
+    return type === "reload" || type === "back_forward";
+  }
+
+  // Whether the browser's move off the document's own entry, one no popstate was recorded for, was
+  // a Back or Forward press rather than an entry a script pushed, which is left to the script (see
+  // takeOverPopstates). Only on the loads that come with entries the earlier page pushed. Where the
+  // browser has the Navigation API, an entry before the document's own is a Back press, and one
+  // after it that isn't the last a Forward press, since a push drops the entries after the one it
+  // is made from. The last entry is a Forward press only when its state is an id Hologram made.
+  // Elsewhere the address has changed (see #findDocumentEntry), which is all that is known.
+  static #isMissedPress() {
+    if (!$.#isLoadFromHistory()) {
+      return false;
+    }
+
+    const navigation = globalThis.navigation;
+
+    if (!navigation?.activation) {
+      return true;
+    }
+
+    const currentIndex = navigation.currentEntry.index;
+
+    if (currentIndex < navigation.activation.entry.index) {
+      return true;
+    }
+
+    if (currentIndex < navigation.entries().length - 1) {
+      return true;
+    }
+
+    return $.#isHologramHistoryId(history.state);
+  }
+
   // Whether a navigation has begun whose page is not mounted yet: a popstate is deciding what to
   // show, or the page it shows is on screen ahead of the registry, or the registry answers for it
   // ahead of the screen, or it is mounting.
@@ -2387,6 +2705,17 @@ export default class Hologram {
       Date.now() - Hologram.prefetchedPages.get(mapKey).timestamp >
       Config.fetchPageTimeoutMs
     );
+  }
+
+  // Whether two addresses differ in their fragment at most.
+  static #isSameDocumentAddress(url, otherUrl) {
+    const address = new URL(url);
+    const otherAddress = new URL(otherUrl);
+
+    address.hash = "";
+    otherAddress.hash = "";
+
+    return address.href === otherAddress.href;
   }
 
   // Whether the snapshot was taken for the identity the tab is in now. A snapshot this document
@@ -2743,6 +3072,19 @@ export default class Hologram {
     });
   }
 
+  // The browser's record of how the document was loaded, or undefined where it keeps none.
+  static #navigationTiming() {
+    return "getEntriesByType" in performance
+      ? performance.getEntriesByType("navigation")[0]
+      : undefined;
+  }
+
+  // A new history entry id. The prefix tells Hologram's ids from states scripts push (see
+  // #isMissedPress).
+  static #newHistoryId() {
+    return `${$.#HISTORY_ID_PREFIX}${Utils.randomUUID()}`;
+  }
+
   static #onReady(callback) {
     if (
       document.readyState === "interactive" ||
@@ -3037,6 +3379,33 @@ export default class Hologram {
     }
   }
 
+  // Reads the list of entries the tab left untagged (see untaggedEntries) from session storage
+  // again when it may have changed there (see untaggedEntriesMayBeStale), before the list is used.
+  // A failed read keeps the list in memory, which a same-document return can still use. So does a
+  // failed last write: the storage then lacks this document's own changes, which a read would
+  // lose, and a change another document made in the meantime is the one lost instead.
+  static #refreshUntaggedEntries() {
+    if (!$.untaggedEntriesMayBeStale) {
+      return;
+    }
+
+    $.untaggedEntriesMayBeStale = false;
+
+    if ($.#hasUntaggedEntriesWriteFailed) {
+      return;
+    }
+
+    try {
+      const untaggedEntries = JSON.parse(
+        sessionStorage.getItem($.#UNTAGGED_ENTRIES_KEY) ?? "{}",
+      );
+
+      $.untaggedEntries = new Map(Object.entries(untaggedEntries));
+    } catch {
+      // The list in memory stays.
+    }
+  }
+
   static #registerPageModule(pageModule) {
     $.#registeredPageModules.add(pageModule.value);
   }
@@ -3084,6 +3453,13 @@ export default class Hologram {
         script.remove();
       }
     });
+  }
+
+  // Drops an entry from the list of the ones the tab left untagged (see untaggedEntries).
+  static #removeUntaggedEntry(entryKey) {
+    $.#refreshUntaggedEntries();
+    $.untaggedEntries.delete(entryKey);
+    $.#writeUntaggedEntries();
   }
 
   // Renders the page the document was served with, from its boot data block, against a registry of
@@ -3269,6 +3645,12 @@ export default class Hologram {
       return;
     }
 
+    // The page has no entry to be saved under: the document's own, whose id isn't known (see
+    // initHistoryId), until a navigation gives the page on screen one.
+    if ($.historyId === null) {
+      return;
+    }
+
     const pageSnapshot = {
       // Every chunk the tab has loaded, not only the ones this page's state needs: which of them
       // the state needs is not known here, and a chunk too many costs a restore one cached fetch.
@@ -3377,6 +3759,26 @@ export default class Hologram {
           sessionStorageError,
         );
       }
+    }
+  }
+
+  // Writes the list of entries the tab left untagged through to session storage (see
+  // untaggedEntries).
+  static #writeUntaggedEntries() {
+    try {
+      if ($.untaggedEntries.size === 0) {
+        sessionStorage.removeItem($.#UNTAGGED_ENTRIES_KEY);
+      } else {
+        sessionStorage.setItem(
+          $.#UNTAGGED_ENTRIES_KEY,
+          JSON.stringify(Object.fromEntries($.untaggedEntries)),
+        );
+      }
+
+      $.#hasUntaggedEntriesWriteFailed = false;
+    } catch (error) {
+      $.#hasUntaggedEntriesWriteFailed = true;
+      console.error("Failed to save the untagged history entries:", error);
     }
   }
 }

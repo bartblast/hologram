@@ -123,7 +123,12 @@ defmodule Hologram.UI.RuntimeTest do
                    }
                  }, true);
 
-                 globalThis.Hologram._documentEntry = {pathname: window.location.pathname, state: history.state};
+                 globalThis.Hologram._documentEntry = {
+                   href: window.location.href,
+                   key: globalThis.navigation?.currentEntry?.key,
+                   pathname: window.location.pathname,
+                   state: history.state
+                 };
                  globalThis.Hologram._pendingPopstate = null;
 
                  globalThis.Hologram._recordPopstate = function(event) {
@@ -174,7 +179,12 @@ defmodule Hologram.UI.RuntimeTest do
                    }
                  }, true);
 
-                 globalThis.Hologram._documentEntry = {pathname: window.location.pathname, state: history.state};
+                 globalThis.Hologram._documentEntry = {
+                   href: window.location.href,
+                   key: globalThis.navigation?.currentEntry?.key,
+                   pathname: window.location.pathname,
+                   state: history.state
+                 };
                  globalThis.Hologram._pendingPopstate = null;
 
                  globalThis.Hologram._recordPopstate = function(event) {

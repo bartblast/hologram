@@ -3042,15 +3042,25 @@ describe("Hologram", () => {
     });
 
     describe("the snapshot of the page being left", () => {
-      let originalAssetManifest, pageModuleStub, serializeStub;
+      let consoleErrorStub,
+        originalAssetManifest,
+        originalHistoryId,
+        pageModuleStub,
+        serializeStub;
 
       beforeEach(() => {
         originalAssetManifest = globalThis.Hologram.assetManifest;
 
-        // A page is on screen, so leaving it saves it.
+        // The tests have no OPFS, whose write fails and is logged.
+        consoleErrorStub = sinon.stub(console, "error");
+
+        // A page is on screen, under an entry of its own, so leaving it saves it.
         pageModuleStub = sinon
           .stub(Hologram, "pageModule")
           .returns(Type.atom("Elixir.Hologram.Test.Fixtures.PageLeft"));
+
+        originalHistoryId = Hologram.historyId;
+        Hologram.historyId = "history-left-page";
 
         globalThis.Hologram.assetManifest = {
           "hologram/runtime.js": "/hologram/runtime-abc.js",
@@ -3064,9 +3074,11 @@ describe("Hologram", () => {
 
       afterEach(() => {
         globalThis.Hologram.assetManifest = originalAssetManifest;
+        Hologram.historyId = originalHistoryId;
         delete window.requestAnimationFrame;
         pageModuleStub.restore();
         serializeStub.restore();
+        consoleErrorStub.restore();
         removeBundleScripts();
         clearIdentityTracker();
         Hologram.pageIdentityPeriod = null;
@@ -3906,6 +3918,40 @@ describe("Hologram", () => {
       });
     });
 
+    describe("entry the page goes into", () => {
+      let frames, originalHistoryId, pushStateStub;
+
+      beforeEach(() => {
+        frames = [];
+        window.requestAnimationFrame = (callback) => frames.push(callback);
+        seedCurrentPage();
+
+        originalHistoryId = Hologram.historyId;
+        Hologram.historyId = "history-left-page";
+
+        pushStateStub = sinon.stub(history, "pushState");
+      });
+
+      afterEach(() => {
+        pushStateStub.restore();
+
+        Hologram.historyId = originalHistoryId;
+        delete window.requestAnimationFrame;
+        Hologram.virtualDocument = null;
+        sessionStorage.clear();
+        removeBundleScripts();
+      });
+
+      // The prefix tells Hologram's ids from the states scripts push.
+      it("gets an id Hologram made", async () => {
+        await Hologram.loadNewPage("/clicked", payloadFor("new-entry-1"));
+        frames.splice(0).forEach((frame) => frame());
+
+        sinon.assert.calledOnce(pushStateStub);
+        assert.match(pushStateStub.firstCall.args[0], /^hologram-/);
+      });
+    });
+
     // A page is shown in the next frame, and the visitor can do something else before it comes.
     describe("a later navigation before the page's frame", () => {
       let consoleErrorStub,
@@ -4739,6 +4785,49 @@ describe("Hologram", () => {
     });
   });
 
+  describe("loadUntaggedEntries()", () => {
+    afterEach(() => {
+      sessionStorage.clear();
+      Hologram.untaggedEntries = new Map();
+    });
+
+    it("reads the list from session storage", () => {
+      sessionStorage.setItem(
+        "hologram_untagged_entries",
+        JSON.stringify({"key-load-1": {pageId: "history-load-1", path: "/a"}}),
+      );
+
+      Hologram.loadUntaggedEntries();
+
+      assert.deepStrictEqual(
+        Hologram.untaggedEntries,
+        new Map([["key-load-1", {pageId: "history-load-1", path: "/a"}]]),
+      );
+    });
+
+    it("holds none when nothing is stored", () => {
+      Hologram.untaggedEntries = new Map([["key-load-2", {}]]);
+
+      Hologram.loadUntaggedEntries();
+
+      assert.equal(Hologram.untaggedEntries.size, 0);
+    });
+
+    it("holds none where storage is denied", () => {
+      const getItemStub = sinon
+        .stub(Object.getPrototypeOf(sessionStorage), "getItem")
+        .throws(new Error("denied"));
+
+      try {
+        Hologram.loadUntaggedEntries();
+      } finally {
+        getItemStub.restore();
+      }
+
+      assert.equal(Hologram.untaggedEntries.size, 0);
+    });
+  });
+
   describe("handlePrefetchPageNotPage()", () => {
     let navigateBrowserToStub;
 
@@ -5334,6 +5423,463 @@ describe("Hologram", () => {
           scrollToStub.restore();
           sseStartStub.restore();
         }
+      });
+    });
+
+    // The browser left the document's entry before the runtime listened, and the entry's id isn't
+    // known, so the page has no entry to be saved under.
+    describe("page whose entry's id isn't known", () => {
+      let consoleErrorStub,
+        originalHistoryId,
+        originalPagePath,
+        reloadStub,
+        replaceStateStub,
+        serializeSpy;
+
+      beforeEach(() => {
+        originalHistoryId = Hologram.historyId;
+        Hologram.historyId = null;
+
+        originalPagePath = Hologram.pagePath;
+        Hologram.pagePath = window.location.pathname;
+
+        consoleErrorStub = sinon.stub(console, "error");
+        reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
+        replaceStateStub = sinon.stub(history, "replaceState");
+        serializeSpy = sinon.spy(Serializer, "serialize");
+      });
+
+      afterEach(() => {
+        serializeSpy.restore();
+        replaceStateStub.restore();
+        reloadStub.restore();
+        consoleErrorStub.restore();
+        sessionStorage.clear();
+
+        Hologram.historyId = originalHistoryId;
+        Hologram.pagePath = originalPagePath;
+        Hologram.domEpoch = 0;
+        Hologram.registryEpoch = 0;
+      });
+
+      it("saves nothing for the page it leaves", async () => {
+        // A page is on screen, so only the missing id keeps it from being saved.
+        sinon
+          .stub(Hologram, "pageModule")
+          .returns(Type.atom("Elixir.Hologram.Test.Fixtures.PageLeft"));
+
+        try {
+          await Hologram.handlePopstateEvent({state: "history-other-entry"});
+        } finally {
+          Hologram.pageModule.restore();
+        }
+
+        sinon.assert.notCalled(serializeSpy);
+        assert.equal(sessionStorage.length, 0);
+        sinon.assert.calledOnce(reloadStub);
+      });
+
+      it("reloads an entry with no id under another path", async () => {
+        Hologram.pagePath = "/my-document-path";
+
+        await Hologram.handlePopstateEvent({state: null});
+
+        sinon.assert.calledOnce(reloadStub);
+      });
+
+      it("leaves an entry with no id under the page's path as it is", async () => {
+        await Hologram.handlePopstateEvent({state: null});
+
+        sinon.assert.notCalled(replaceStateStub);
+        sinon.assert.notCalled(reloadStub);
+        assert.equal(Hologram.registryEpoch, 0);
+      });
+    });
+
+    // The browser left the document's entry before the runtime started, and the entry's id isn't
+    // known, so the page was given a new id, and the entry is listed with it.
+    describe("entry the tab left untagged", () => {
+      let consoleErrorStub,
+        fetchStub,
+        originalHistoryId,
+        originalPagePath,
+        reloadStub,
+        replaceStateStub;
+
+      const snapshotKey = (historyId) => `hologram_page_snapshot_${historyId}`;
+
+      // The tab keeps the copies in memory for the whole run, so each test has entries of its own.
+      const seedSnapshot = (historyId) => {
+        const pageSnapshot = {
+          componentRegistryEntries: Type.map(),
+          identityPeriod: IdentityTracker.period,
+          instanceId: "untagged-entry-instance",
+          pageModule: Type.atom("Elixir.Hologram.Test.Fixtures.Module7"),
+          pageParams: Type.map(),
+          scrollPosition: [0, 0],
+          subscriptionReceipts: [],
+        };
+
+        sessionStorage.setItem(
+          snapshotKey(historyId),
+          Serializer.serialize(pageSnapshot, "client"),
+        );
+      };
+
+      // As a document that started on another entry listed it.
+      const listEntry = (entryKey, pageId, path = window.location.pathname) => {
+        sessionStorage.setItem(
+          "hologram_untagged_entries",
+          JSON.stringify({[entryKey]: {pageId: pageId, path: path}}),
+        );
+
+        Hologram.loadUntaggedEntries();
+      };
+
+      const storedList = () =>
+        sessionStorage.getItem("hologram_untagged_entries");
+
+      const stubCurrentEntry = (key) => {
+        globalThis.navigation = {currentEntry: {key: key}};
+      };
+
+      beforeEach(() => {
+        originalHistoryId = Hologram.historyId;
+        originalPagePath = Hologram.pagePath;
+        Hologram.pagePath = window.location.pathname;
+
+        consoleErrorStub = sinon.stub(console, "error");
+        fetchStub = sinon.stub(Client, "fetchPageDigest");
+        reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
+        replaceStateStub = sinon.stub(history, "replaceState");
+      });
+
+      afterEach(() => {
+        replaceStateStub.restore();
+        reloadStub.restore();
+        fetchStub.restore();
+        consoleErrorStub.restore();
+        sessionStorage.clear();
+        delete globalThis.navigation;
+
+        Hologram.historyId = originalHistoryId;
+        Hologram.pagePath = originalPagePath;
+        Hologram.untaggedEntries = new Map();
+        Hologram.domEpoch = 0;
+        Hologram.registryEpoch = 0;
+      });
+
+      // The page on screen is one a link from the listed page went to, which has an id of its own.
+      it("tags the entry with the id its page was given when the browser returns to it, and restores the copy under that id", async () => {
+        Hologram.historyId = "history-untagged-link-1";
+        seedSnapshot("history-untagged-page-1");
+        listEntry("key-untagged-1", "history-untagged-page-1");
+        stubCurrentEntry("key-untagged-1");
+
+        await Hologram.handlePopstateEvent({state: null});
+
+        sinon.assert.calledOnceWithExactly(
+          replaceStateStub,
+          "history-untagged-page-1",
+          null,
+        );
+
+        assert.equal(Hologram.untaggedEntries.size, 0);
+        assert.isNull(storedList());
+        sinon.assert.calledOnce(fetchStub);
+        sinon.assert.notCalled(reloadStub);
+      });
+
+      it("leaves the page on screen as it is when it is the entry's", async () => {
+        Hologram.historyId = "history-untagged-page-2";
+        listEntry("key-untagged-2", "history-untagged-page-2");
+        stubCurrentEntry("key-untagged-2");
+
+        await Hologram.handlePopstateEvent({state: null});
+
+        sinon.assert.calledOnceWithExactly(
+          replaceStateStub,
+          "history-untagged-page-2",
+          null,
+        );
+
+        assert.equal(Hologram.historyId, "history-untagged-page-2");
+        assert.equal(Hologram.untaggedEntries.size, 0);
+        assert.isNull(storedList());
+        assert.equal(Hologram.registryEpoch, 0);
+        sinon.assert.notCalled(fetchStub);
+        sinon.assert.notCalled(reloadStub);
+      });
+
+      it("tags the entry once the first render settles, when the browser returned to it before", async () => {
+        Hologram.bootState = "pending";
+        Hologram.historyId = "history-untagged-page-3";
+        listEntry("key-untagged-3", "history-untagged-page-3");
+        stubCurrentEntry("key-untagged-3");
+
+        const popstate = Hologram.handlePopstateEvent({state: null});
+
+        sinon.assert.notCalled(replaceStateStub);
+
+        Hologram.bootState = "rendered";
+        Hologram.bootStateWaiters.forEach((waiter) => waiter("rendered"));
+        Hologram.bootStateWaiters = [];
+
+        await popstate;
+
+        sinon.assert.calledOnceWithExactly(
+          replaceStateStub,
+          "history-untagged-page-3",
+          null,
+        );
+
+        assert.equal(Hologram.untaggedEntries.size, 0);
+      });
+
+      it("keeps the entry listed when the browser goes to another entry", async () => {
+        Hologram.historyId = "history-untagged-link-4";
+        listEntry("key-untagged-4", "history-untagged-page-4");
+        stubCurrentEntry("key-other-entry");
+
+        await Hologram.handlePopstateEvent({state: "history-untagged-other-4"});
+
+        assert.deepStrictEqual(Hologram.untaggedEntries.get("key-untagged-4"), {
+          pageId: "history-untagged-page-4",
+          path: window.location.pathname,
+        });
+
+        assert.isNotNull(storedList());
+
+        sinon.assert.neverCalledWith(
+          replaceStateStub,
+          "history-untagged-page-4",
+        );
+      });
+
+      // The browser moved again before the popstate was handled.
+      it("keeps the entry listed when the browser is on another entry by the time the popstate is handled", async () => {
+        Hologram.historyId = "history-untagged-link-5";
+        listEntry("key-untagged-5", "history-untagged-page-5");
+
+        const entryKeys = ["key-untagged-5", "key-other-entry"];
+
+        globalThis.navigation = {
+          get currentEntry() {
+            return {
+              key: entryKeys.length > 1 ? entryKeys.shift() : entryKeys[0],
+            };
+          },
+        };
+
+        Hologram.bootState = "pending";
+
+        const popstate = Hologram.handlePopstateEvent({
+          state: "history-untagged-old-5",
+        });
+
+        Hologram.bootState = "rendered";
+        Hologram.bootStateWaiters.forEach((waiter) => waiter("rendered"));
+        Hologram.bootStateWaiters = [];
+
+        await popstate;
+
+        assert.isTrue(Hologram.untaggedEntries.has("key-untagged-5"));
+        assert.isNotNull(storedList());
+
+        sinon.assert.neverCalledWith(
+          replaceStateStub,
+          "history-untagged-page-5",
+        );
+      });
+
+      // A navigation that replaced the entry, as location.replace does, kept its key for another
+      // page, which the entry now shows.
+      it("drops the entry when its path is no longer the one it was listed with", async () => {
+        Hologram.historyId = "history-untagged-replaced-6";
+        listEntry("key-untagged-6", "history-untagged-page-6", "/other-path");
+        stubCurrentEntry("key-untagged-6");
+
+        await Hologram.handlePopstateEvent({
+          state: "history-untagged-replaced-6",
+        });
+
+        assert.equal(Hologram.untaggedEntries.size, 0);
+        assert.isNull(storedList());
+
+        sinon.assert.neverCalledWith(
+          replaceStateStub,
+          "history-untagged-page-6",
+        );
+      });
+
+      // The page was hidden, and the browser kept it in its back/forward cache while other
+      // documents of the tab changed the list.
+      describe("list changed while the page was hidden", () => {
+        afterEach(() => {
+          Hologram.untaggedEntriesMayBeStale = false;
+        });
+
+        const otherRow = {
+          pageId: "history-untagged-other-page",
+          path: "/other-path",
+        };
+
+        it("keeps an entry another document listed", async () => {
+          Hologram.historyId = "history-untagged-page-7";
+          listEntry("key-untagged-7", "history-untagged-page-7");
+          Hologram.untaggedEntriesMayBeStale = true;
+
+          sessionStorage.setItem(
+            "hologram_untagged_entries",
+            JSON.stringify({
+              "key-other-document-7": otherRow,
+              "key-untagged-7": {
+                pageId: "history-untagged-page-7",
+                path: window.location.pathname,
+              },
+            }),
+          );
+
+          stubCurrentEntry("key-untagged-7");
+
+          await Hologram.handlePopstateEvent({state: null});
+
+          sinon.assert.calledOnceWithExactly(
+            replaceStateStub,
+            "history-untagged-page-7",
+            null,
+          );
+
+          assert.deepStrictEqual(
+            Hologram.untaggedEntries,
+            new Map([["key-other-document-7", otherRow]]),
+          );
+
+          assert.deepStrictEqual(JSON.parse(storedList()), {
+            "key-other-document-7": otherRow,
+          });
+
+          assert.isFalse(Hologram.untaggedEntriesMayBeStale);
+        });
+
+        // A later document loaded for the entry tagged it and dropped it from the list.
+        it("leaves an entry another document dropped", async () => {
+          Hologram.historyId = "history-untagged-link-8";
+          listEntry("key-untagged-8", "history-untagged-page-8");
+          Hologram.untaggedEntriesMayBeStale = true;
+          sessionStorage.removeItem("hologram_untagged_entries");
+          stubCurrentEntry("key-untagged-8");
+
+          await Hologram.handlePopstateEvent({
+            state: "history-untagged-page-8",
+          });
+
+          sinon.assert.neverCalledWith(
+            replaceStateStub,
+            "history-untagged-page-8",
+          );
+
+          assert.equal(Hologram.untaggedEntries.size, 0);
+        });
+
+        it("keeps the list in memory when the read fails", async () => {
+          Hologram.historyId = "history-untagged-link-9";
+          seedSnapshot("history-untagged-page-9");
+          listEntry("key-untagged-9", "history-untagged-page-9");
+          Hologram.untaggedEntriesMayBeStale = true;
+          stubCurrentEntry("key-untagged-9");
+
+          const getItemStub = sinon
+            .stub(Object.getPrototypeOf(sessionStorage), "getItem")
+            .callThrough();
+
+          getItemStub
+            .withArgs("hologram_untagged_entries")
+            .throws(new Error("denied"));
+
+          try {
+            await Hologram.handlePopstateEvent({state: null});
+          } finally {
+            getItemStub.restore();
+          }
+
+          sinon.assert.calledOnceWithExactly(
+            replaceStateStub,
+            "history-untagged-page-9",
+            null,
+          );
+
+          assert.equal(Hologram.untaggedEntries.size, 0);
+        });
+
+        // The storage lacks the drop of the entry, which a read would undo.
+        it("keeps the list in memory when its last write failed", async () => {
+          Hologram.historyId = "history-untagged-page-10";
+          listEntry("key-untagged-10", "history-untagged-page-10");
+          stubCurrentEntry("key-untagged-10");
+
+          const removeItemStub = sinon
+            .stub(Object.getPrototypeOf(sessionStorage), "removeItem")
+            .throws(new Error("denied"));
+
+          try {
+            await Hologram.handlePopstateEvent({state: null});
+          } finally {
+            removeItemStub.restore();
+          }
+
+          Hologram.untaggedEntriesMayBeStale = true;
+
+          await Hologram.handlePopstateEvent({
+            state: "history-untagged-page-10",
+          });
+
+          sinon.assert.calledOnceWithExactly(
+            replaceStateStub,
+            "history-untagged-page-10",
+            null,
+          );
+
+          assert.equal(Hologram.untaggedEntries.size, 0);
+          assert.isNotNull(storedList());
+        });
+      });
+    });
+
+    // A Back or Forward that came before the runtime started, found by the address the document was
+    // loaded from (see takeOverPopstates).
+    describe("press found by address", () => {
+      let consoleErrorStub, reloadStub, replaceLocationStub;
+
+      beforeEach(() => {
+        consoleErrorStub = sinon.stub(console, "error");
+        reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
+
+        replaceLocationStub = sinon.stub(Hologram, "replaceBrowserLocation");
+      });
+
+      afterEach(() => {
+        replaceLocationStub.restore();
+        reloadStub.restore();
+        consoleErrorStub.restore();
+        Hologram.domEpoch = 0;
+        Hologram.registryEpoch = 0;
+      });
+
+      // A reload would be checked again, and a script's push taken for a press would load the page
+      // over and over.
+      it("loads an entry with nothing saved through a replace", async () => {
+        await Hologram.handlePopstateEvent({
+          isFoundByAddress: true,
+          state: "history-found-by-address",
+        });
+
+        sinon.assert.calledOnceWithExactly(
+          replaceLocationStub,
+          window.location.href,
+        );
+
+        sinon.assert.notCalled(reloadStub);
       });
     });
 
@@ -6696,6 +7242,318 @@ describe("Hologram", () => {
           reloadStub.restore();
           replaceStub.restore();
         }
+      });
+    });
+  });
+
+  describe("initHistoryId()", () => {
+    let consoleErrorStub, fetchStub, originalHistoryId, reloadStub;
+
+    beforeEach(() => {
+      originalHistoryId = Hologram.historyId;
+      consoleErrorStub = sinon.stub(console, "error");
+      fetchStub = sinon.stub(Client, "fetchPageDigest");
+      reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
+      history.replaceState(null, null);
+    });
+
+    afterEach(() => {
+      reloadStub.restore();
+      fetchStub.restore();
+      consoleErrorStub.restore();
+      sessionStorage.clear();
+      delete globalThis.navigation;
+      history.replaceState(null, null);
+      Hologram.bootState = "pending";
+      Hologram.historyId = originalHistoryId;
+      Hologram.untaggedEntries = new Map();
+      Hologram.domEpoch = 0;
+      Hologram.registryEpoch = 0;
+    });
+
+    // The browser is on the entry the document was loaded for, unless a test says otherwise.
+    const documentEntry = (fields) => ({
+      hasLeftEntry: false,
+      isMoveHandled: false,
+      key: "key-init-document",
+      pathname: window.location.pathname,
+      state: null,
+      ...fields,
+    });
+
+    // As an earlier document that started on another entry listed it.
+    const listEntry = (pageId, path = window.location.pathname) => {
+      sessionStorage.setItem(
+        "hologram_untagged_entries",
+        JSON.stringify({"key-init-document": {pageId: pageId, path: path}}),
+      );
+
+      Hologram.loadUntaggedEntries();
+    };
+
+    const storedList = () =>
+      JSON.parse(sessionStorage.getItem("hologram_untagged_entries"));
+
+    const stubCurrentEntry = (key) => {
+      globalThis.navigation = {currentEntry: {key: key}};
+    };
+
+    it("takes the id of the entry the document was loaded for", () => {
+      stubCurrentEntry("key-init-document");
+
+      Hologram.initHistoryId(documentEntry({state: "history-init-document-1"}));
+
+      assert.equal(Hologram.historyId, "history-init-document-1");
+      assert.isNull(history.state);
+    });
+
+    it("tags the entry the document was loaded for with a new id when it has none", () => {
+      stubCurrentEntry("key-init-document");
+
+      Hologram.initHistoryId(documentEntry());
+
+      assert.match(Hologram.historyId, /^hologram-/);
+      assert.equal(history.state, Hologram.historyId);
+      assert.equal(Hologram.untaggedEntries.size, 0);
+    });
+
+    // A script's push or a jump to a #fragment before the runtime started.
+    it("tags the entry the browser went to with the id of the document's entry", () => {
+      stubCurrentEntry("key-init-other");
+
+      Hologram.initHistoryId(
+        documentEntry({hasLeftEntry: true, state: "history-init-document-2"}),
+      );
+
+      assert.equal(Hologram.historyId, "history-init-document-2");
+      assert.equal(history.state, "history-init-document-2");
+      assert.equal(Hologram.untaggedEntries.size, 0);
+    });
+
+    it("gives the page a new id when the id of the document's entry isn't known, tags the entry the browser went to with it, and lists the document's entry", () => {
+      stubCurrentEntry("key-init-other");
+
+      Hologram.initHistoryId(documentEntry({hasLeftEntry: true}));
+
+      const pageId = Hologram.historyId;
+      const untaggedEntry = {pageId: pageId, path: window.location.pathname};
+
+      assert.match(pageId, /^hologram-/);
+      assert.equal(history.state, pageId);
+
+      assert.deepStrictEqual(
+        Hologram.untaggedEntries.get("key-init-document"),
+        untaggedEntry,
+      );
+
+      assert.deepStrictEqual(storedList(), {
+        "key-init-document": untaggedEntry,
+      });
+    });
+
+    it("leaves an entry a script pushed with state of its own", () => {
+      const scriptState = {scriptState: "init"};
+      history.replaceState(scriptState, null);
+      stubCurrentEntry("key-init-other");
+
+      Hologram.initHistoryId(
+        documentEntry({hasLeftEntry: true, state: "history-init-document-3"}),
+      );
+
+      assert.deepStrictEqual(history.state, scriptState);
+    });
+
+    it("leaves the entry the browser went to when the move is handled as a Back or Forward", () => {
+      stubCurrentEntry("key-init-other");
+
+      Hologram.initHistoryId(
+        documentEntry({hasLeftEntry: true, isMoveHandled: true}),
+      );
+
+      assert.isNull(history.state);
+      assert.match(Hologram.historyId, /^hologram-/);
+
+      assert.deepStrictEqual(
+        Hologram.untaggedEntries.get("key-init-document"),
+        {pageId: Hologram.historyId, path: window.location.pathname},
+      );
+    });
+
+    it("gives the page no id when the id of the document's entry isn't known and the browser has no key for it", () => {
+      Hologram.initHistoryId(
+        documentEntry({hasLeftEntry: true, isMoveHandled: true, key: null}),
+      );
+
+      assert.isNull(Hologram.historyId);
+      assert.equal(Hologram.untaggedEntries.size, 0);
+    });
+
+    // A reload of the entry, or a Back or Forward to it from a later document, which restores the
+    // copy under the id (see isDocumentSnapshotRestorable).
+    it("takes the id an earlier document gave the page of a listed entry, tags the entry with it, and drops the entry from the list", () => {
+      listEntry("history-init-page-1");
+      stubCurrentEntry("key-init-document");
+
+      Hologram.initHistoryId(documentEntry());
+
+      assert.equal(Hologram.historyId, "history-init-page-1");
+      assert.equal(history.state, "history-init-page-1");
+      assert.equal(Hologram.untaggedEntries.size, 0);
+      assert.isNull(storedList());
+    });
+
+    it("keeps a listed entry the browser left again before the runtime started, and tags the entry the browser went to with the entry's id", () => {
+      listEntry("history-init-page-2");
+      stubCurrentEntry("key-init-other");
+
+      Hologram.initHistoryId(documentEntry({hasLeftEntry: true}));
+
+      assert.equal(Hologram.historyId, "history-init-page-2");
+      assert.equal(history.state, "history-init-page-2");
+
+      assert.deepStrictEqual(storedList(), {
+        "key-init-document": {
+          pageId: "history-init-page-2",
+          path: window.location.pathname,
+        },
+      });
+    });
+
+    // A navigation that replaced the entry, as location.replace does, kept its key for another
+    // page.
+    it("drops a listed entry whose path is no longer the one it was listed with", () => {
+      listEntry("history-init-page-3", "/other-path");
+      stubCurrentEntry("key-init-document");
+
+      Hologram.initHistoryId(documentEntry());
+
+      assert.match(Hologram.historyId, /^hologram-/);
+      assert.equal(history.state, Hologram.historyId);
+      assert.equal(Hologram.untaggedEntries.size, 0);
+      assert.isNull(storedList());
+    });
+
+    // The entry kept the id of the page the tab showed on it earlier, before a later document
+    // listed it with a newer one.
+    it("takes the listed id over an older id the entry carries, tags the entry with it, and drops the entry from the list", () => {
+      history.replaceState("history-init-old-4", null);
+      listEntry("history-init-page-4");
+      stubCurrentEntry("key-init-document");
+
+      Hologram.initHistoryId(documentEntry({state: "history-init-old-4"}));
+
+      assert.equal(Hologram.historyId, "history-init-page-4");
+      assert.equal(history.state, "history-init-page-4");
+      assert.equal(Hologram.untaggedEntries.size, 0);
+      assert.isNull(storedList());
+    });
+
+    it("takes the listed id over an older id the entry carries, and keeps the entry listed when the browser left it again before the runtime started", () => {
+      listEntry("history-init-page-5");
+      stubCurrentEntry("key-init-other");
+
+      Hologram.initHistoryId(
+        documentEntry({hasLeftEntry: true, state: "history-init-old-5"}),
+      );
+
+      assert.equal(Hologram.historyId, "history-init-page-5");
+      assert.equal(history.state, "history-init-page-5");
+
+      assert.deepStrictEqual(storedList(), {
+        "key-init-document": {
+          pageId: "history-init-page-5",
+          path: window.location.pathname,
+        },
+      });
+    });
+
+    describe("page on the entry the browser went to before the runtime started", () => {
+      beforeEach(() => {
+        Hologram.bootState = "rendered";
+      });
+
+      const goBackAndForward = async (documentState) => {
+        stubCurrentEntry("key-init-document");
+        await Hologram.handlePopstateEvent({state: documentState});
+
+        stubCurrentEntry("key-init-other");
+        await Hologram.handlePopstateEvent({state: history.state});
+      };
+
+      // The visitor typed on the document's entry, which the browser went back to, then went
+      // forward again. Neither move is to another page, so nothing is rendered over the typing.
+      it("stays as it is on Back to the document's entry and Forward again, when the entry's id is known", async () => {
+        stubCurrentEntry("key-init-other");
+
+        Hologram.initHistoryId(
+          documentEntry({hasLeftEntry: true, state: "history-init-document-4"}),
+        );
+
+        await goBackAndForward("history-init-document-4");
+
+        assert.equal(Hologram.historyId, "history-init-document-4");
+        assert.equal(Hologram.registryEpoch, 0);
+        sinon.assert.notCalled(fetchStub);
+        sinon.assert.notCalled(reloadStub);
+      });
+
+      it("stays as it is on Back to the document's entry and Forward again, when the entry's id isn't known", async () => {
+        stubCurrentEntry("key-init-other");
+
+        Hologram.initHistoryId(documentEntry({hasLeftEntry: true}));
+
+        const pageId = Hologram.historyId;
+
+        await goBackAndForward(null);
+
+        assert.equal(Hologram.historyId, pageId);
+        assert.equal(Hologram.untaggedEntries.size, 0);
+        assert.equal(Hologram.registryEpoch, 0);
+        sinon.assert.notCalled(fetchStub);
+        sinon.assert.notCalled(reloadStub);
+      });
+
+      // The list is kept in memory too, which the return reads.
+      it("stays as it is on Back to the document's entry and Forward again, where storage is denied", async () => {
+        const setItemStub = sinon
+          .stub(Object.getPrototypeOf(sessionStorage), "setItem")
+          .throws(new Error("denied"));
+
+        try {
+          stubCurrentEntry("key-init-other");
+
+          Hologram.initHistoryId(documentEntry({hasLeftEntry: true}));
+
+          const pageId = Hologram.historyId;
+
+          await goBackAndForward(null);
+
+          assert.equal(Hologram.historyId, pageId);
+          assert.equal(history.state, pageId);
+          assert.equal(Hologram.untaggedEntries.size, 0);
+          assert.equal(Hologram.registryEpoch, 0);
+          sinon.assert.notCalled(fetchStub);
+          sinon.assert.notCalled(reloadStub);
+        } finally {
+          setItemStub.restore();
+        }
+      });
+
+      // The listed entry was reloaded, which renders the page afresh, and the browser then went
+      // forward to the entry the earlier document's page ended up on, which has the same id.
+      it("stays as it is on Forward after a reload of the listed entry", async () => {
+        listEntry("history-init-page-6");
+        stubCurrentEntry("key-init-document");
+
+        Hologram.initHistoryId(documentEntry());
+
+        stubCurrentEntry("key-init-other");
+        await Hologram.handlePopstateEvent({state: "history-init-page-6"});
+
+        assert.equal(Hologram.historyId, "history-init-page-6");
+        assert.equal(Hologram.registryEpoch, 0);
+        sinon.assert.notCalled(fetchStub);
+        sinon.assert.notCalled(reloadStub);
       });
     });
   });
@@ -9208,16 +10066,25 @@ describe("Hologram", () => {
   });
 
   describe("takeOverPopstates()", () => {
-    let reloadStub, removeEventListenerStub;
+    let getEntriesByTypeStub, reloadStub, removeEventListenerStub;
 
     beforeEach(() => {
       Hologram.bootState = "pending";
       reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
       removeEventListenerStub = sinon.stub(window, "removeEventListener");
+
+      // The load's record, which a reloaded document or one loaded by Back or Forward is checked
+      // against, unless a test gives one.
+      getEntriesByTypeStub = sinon
+        .stub(performance, "getEntriesByType")
+        .returns([]);
+
+      history.replaceState("history-current-entry", null);
     });
 
     afterEach(() => {
       sinon.restore();
+      delete globalThis.navigation;
       delete globalThis.Hologram._documentEntry;
       delete globalThis.Hologram._pendingPopstate;
       delete globalThis.Hologram._recordPopstate;
@@ -9226,12 +10093,19 @@ describe("Hologram", () => {
       history.replaceState(null, null);
     });
 
-    const recordShell = (pendingPopstate) => {
+    const documentUrl = () =>
+      new URL("/my-document-path?a=1", window.location.href).href;
+
+    // The shell recorded the entry the document was loaded for, unless a test says otherwise.
+    const recordShell = (pendingPopstate, documentEntry = {}) => {
       const recordPopstate = () => null;
 
       globalThis.Hologram._documentEntry = {
+        href: documentUrl(),
+        key: "key-document-entry",
         pathname: "/my-document-path",
         state: "history-document-entry",
+        ...documentEntry,
       };
 
       globalThis.Hologram._pendingPopstate = pendingPopstate;
@@ -9240,11 +10114,19 @@ describe("Hologram", () => {
       return recordPopstate;
     };
 
+    const stubLoad = (type, url = documentUrl()) => {
+      getEntriesByTypeStub
+        .withArgs("navigation")
+        .returns([{name: url, type: type}]);
+    };
+
     it("returns the entry the shell recorded and stops the shell's recording", () => {
       const recordPopstate = recordShell(null);
 
       assert.deepStrictEqual(Hologram.takeOverPopstates(), {
-        isPopstateRecorded: false,
+        hasLeftEntry: false,
+        isMoveHandled: false,
+        key: null,
         pathname: "/my-document-path",
         state: "history-document-entry",
       });
@@ -9264,13 +10146,12 @@ describe("Hologram", () => {
     // A popstate in a document loaded from history, before the runtime listens, has taken the
     // browser off the entry the document was loaded for.
     it("handles the recorded popstate once the start settles, and returns the entry the document was loaded for", async () => {
-      recordShell({state: "history-other-entry"});
-
-      // The browser is on the entry the popstate went to.
-      history.replaceState("history-other-entry", null);
+      recordShell({state: "history-current-entry"});
 
       assert.deepStrictEqual(Hologram.takeOverPopstates(), {
-        isPopstateRecorded: true,
+        hasLeftEntry: true,
+        isMoveHandled: true,
+        key: null,
         pathname: "/my-document-path",
         state: "history-document-entry",
       });
@@ -9285,16 +10166,398 @@ describe("Hologram", () => {
       sinon.assert.calledOnce(reloadStub);
     });
 
-    it("returns the current entry when there is no shell", () => {
-      history.replaceState("history-current-entry", null);
+    // The document's entry had no id, so it is known only as the one the browser left.
+    it("returns no id when a popstate was recorded and the document's entry had none", () => {
+      recordShell({state: "history-current-entry"}, {state: null});
 
+      assert.isNull(Hologram.takeOverPopstates().state);
+    });
+
+    it("returns the current entry when there is no shell", () => {
       assert.deepStrictEqual(Hologram.takeOverPopstates(), {
-        isPopstateRecorded: false,
+        hasLeftEntry: false,
+        isMoveHandled: false,
+        key: null,
         pathname: window.location.pathname,
         state: "history-current-entry",
       });
 
       assert.deepStrictEqual(Hologram.bootStateWaiters, []);
+    });
+
+    // The browser names the entry it loaded the document for, and entries are told apart by key.
+    describe("where the browser has the Navigation API", () => {
+      let handlePopstateEventStub;
+
+      beforeEach(() => {
+        handlePopstateEventStub = sinon.stub(Hologram, "handlePopstateEvent");
+        stubLoad("back_forward");
+      });
+
+      afterEach(() => {
+        sessionStorage.removeItem("hologram_untagged_entries");
+        Hologram.untaggedEntries = new Map();
+      });
+
+      // The tab's history holds 3 entries unless a test says otherwise, and the document was
+      // loaded for the middle one.
+      const stubNavigation = (currentEntry, entryCount = 3) => {
+        globalThis.navigation = {
+          activation: {
+            entry: {index: 1, key: "key-document-entry", url: documentUrl()},
+          },
+          currentEntry: {url: window.location.href, ...currentEntry},
+          entries: () => Array(entryCount).fill({}),
+        };
+      };
+
+      // replaceState keeps the entry's key, so a rewritten address is still the document's entry.
+      it("takes the entry the browser is on when it is the document's own, and leaves the recorded popstate", () => {
+        recordShell({state: "history-other-entry"});
+        stubNavigation({index: 1, key: "key-document-entry"});
+
+        assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+          hasLeftEntry: false,
+          isMoveHandled: false,
+          key: "key-document-entry",
+          pathname: window.location.pathname,
+          state: "history-current-entry",
+        });
+
+        sinon.assert.notCalled(handlePopstateEventStub);
+      });
+
+      it("takes the shell's record when it is of the document's entry, and handles the recorded popstate", () => {
+        const recordedPopstate = {state: "history-current-entry"};
+        recordShell(recordedPopstate);
+        stubNavigation({index: 0, key: "key-current-entry"});
+
+        assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+          hasLeftEntry: true,
+          isMoveHandled: true,
+          key: "key-document-entry",
+          pathname: "/my-document-path",
+          state: "history-document-entry",
+        });
+
+        sinon.assert.calledOnceWithExactly(
+          handlePopstateEventStub,
+          recordedPopstate,
+        );
+      });
+
+      // The shell ran once the browser was on another entry.
+      it("returns no id when the shell recorded another entry, and handles the recorded popstate", () => {
+        const recordedPopstate = {state: "history-current-entry"};
+        recordShell(recordedPopstate, {
+          key: "key-other-entry",
+          pathname: window.location.pathname,
+        });
+
+        stubNavigation({index: 0, key: "key-current-entry"});
+
+        assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+          hasLeftEntry: true,
+          isMoveHandled: true,
+          key: "key-document-entry",
+          pathname: "/my-document-path",
+          state: null,
+        });
+
+        sinon.assert.calledOnceWithExactly(
+          handlePopstateEventStub,
+          recordedPopstate,
+        );
+      });
+
+      describe("address of the document's entry the browser left", () => {
+        let consoleErrorStub, originalHistoryId, originalHref, originalPagePath;
+
+        beforeEach(() => {
+          consoleErrorStub = sinon.stub(console, "error");
+          originalHistoryId = Hologram.historyId;
+          originalHref = window.location.href;
+          originalPagePath = Hologram.pagePath;
+        });
+
+        afterEach(() => {
+          consoleErrorStub.restore();
+          history.replaceState(null, "", originalHref);
+          Hologram.historyId = originalHistoryId;
+          Hologram.pagePath = originalPagePath;
+        });
+
+        const entryUrl = (path) => new URL(path, window.location.href).href;
+
+        // The start of the document's page (see #init), then a Back or Forward to the entry the
+        // document was loaded for, which shows the rewritten address.
+        const startAndReturn = async (documentEntry) => {
+          Hologram.pagePath = documentEntry.pathname;
+          Hologram.initHistoryId(documentEntry);
+
+          handlePopstateEventStub.restore();
+          Hologram.bootState = "rendered";
+          history.replaceState(null, "", "/my-rewritten-path");
+          globalThis.navigation.currentEntry = {key: "key-document-entry"};
+
+          await Hologram.handlePopstateEvent({state: null});
+        };
+
+        const stubEntries = (entries) => {
+          globalThis.navigation.entries = () => entries;
+        };
+
+        // The activation entry keeps the address the document was loaded under, and the shell ran
+        // once the browser was on another entry. The entry is listed under the rewritten path,
+        // which the return to it compares with.
+        it("is read from the browser's list of entries when a script rewrote it and the browser left it before the shell ran", async () => {
+          recordShell(
+            {state: "history-current-entry"},
+            {key: "key-other-entry", pathname: window.location.pathname},
+          );
+
+          stubNavigation({index: 0, key: "key-current-entry"});
+
+          stubEntries([
+            {key: "key-current-entry", url: window.location.href},
+            {key: "key-document-entry", url: entryUrl("/my-rewritten-path")},
+          ]);
+
+          const documentEntry = Hologram.takeOverPopstates();
+
+          assert.deepStrictEqual(documentEntry, {
+            hasLeftEntry: true,
+            isMoveHandled: true,
+            key: "key-document-entry",
+            pathname: "/my-rewritten-path",
+            state: null,
+          });
+
+          await startAndReturn(documentEntry);
+
+          assert.equal(history.state, Hologram.historyId);
+          assert.equal(Hologram.untaggedEntries.size, 0);
+        });
+
+        // The shell's record holds the address from before the rewrite.
+        it("is read from the browser's list of entries when a script rewrote it after the shell ran", async () => {
+          recordShell({state: "history-current-entry"}, {state: null});
+          stubNavigation({index: 0, key: "key-current-entry"});
+
+          stubEntries([
+            {key: "key-current-entry", url: window.location.href},
+            {key: "key-document-entry", url: entryUrl("/my-rewritten-path")},
+          ]);
+
+          const documentEntry = Hologram.takeOverPopstates();
+
+          assert.deepStrictEqual(documentEntry, {
+            hasLeftEntry: true,
+            isMoveHandled: true,
+            key: "key-document-entry",
+            pathname: "/my-rewritten-path",
+            state: null,
+          });
+
+          await startAndReturn(documentEntry);
+
+          assert.equal(history.state, Hologram.historyId);
+          assert.equal(Hologram.untaggedEntries.size, 0);
+        });
+
+        it("is the shell's when the browser's list of entries doesn't hold the entry", () => {
+          recordShell(
+            {state: "history-current-entry"},
+            {href: entryUrl("/my-shell-path"), pathname: "/my-shell-path"},
+          );
+
+          stubNavigation({index: 0, key: "key-current-entry"});
+          stubEntries([{key: "key-current-entry", url: window.location.href}]);
+
+          assert.equal(Hologram.takeOverPopstates().pathname, "/my-shell-path");
+        });
+
+        it("is the one the document was loaded under when neither the browser's list of entries nor the shell's record holds the entry", () => {
+          recordShell(
+            {state: "history-current-entry"},
+            {
+              href: entryUrl("/my-shell-path"),
+              key: "key-other-entry",
+              pathname: "/my-shell-path",
+            },
+          );
+
+          stubNavigation({index: 0, key: "key-current-entry"});
+          stubEntries([{key: "key-current-entry", url: window.location.href}]);
+
+          assert.equal(
+            Hologram.takeOverPopstates().pathname,
+            "/my-document-path",
+          );
+        });
+      });
+
+      // A popstate before the shell ran, or a push by a script.
+      describe("move no popstate was recorded for", () => {
+        beforeEach(() => {
+          recordShell(null, {
+            key: "key-current-entry",
+            pathname: window.location.pathname,
+          });
+        });
+
+        it("is a Back press when the entry is before the document's", () => {
+          stubNavigation({index: 0, key: "key-current-entry"});
+
+          assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+            hasLeftEntry: true,
+            isMoveHandled: true,
+            key: "key-document-entry",
+            pathname: "/my-document-path",
+            state: null,
+          });
+
+          sinon.assert.calledOnceWithExactly(handlePopstateEventStub, {
+            isFoundByAddress: false,
+            state: "history-current-entry",
+          });
+        });
+
+        it("is a Back press in a reloaded document too", () => {
+          stubLoad("reload");
+          stubNavigation({index: 0, key: "key-current-entry"});
+
+          Hologram.takeOverPopstates();
+
+          sinon.assert.calledOnce(handlePopstateEventStub);
+        });
+
+        it("is a Forward press when the entry is after the document's and isn't the last", () => {
+          stubNavigation({index: 2, key: "key-current-entry"}, 4);
+
+          Hologram.takeOverPopstates();
+
+          sinon.assert.calledOnce(handlePopstateEventStub);
+        });
+
+        it("is a Forward press to the last entry when its state is an id Hologram made", () => {
+          history.replaceState("hologram-current-entry", null);
+          stubNavigation({index: 2, key: "key-current-entry"});
+
+          Hologram.takeOverPopstates();
+
+          sinon.assert.calledOnce(handlePopstateEventStub);
+        });
+
+        // A push drops the entries after the one it is made from, so the pushed entry is the last.
+        it("is a script's push to the last entry when its state isn't an id Hologram made", () => {
+          stubNavigation({index: 2, key: "key-current-entry"});
+
+          const documentEntry = Hologram.takeOverPopstates();
+
+          assert.isTrue(documentEntry.hasLeftEntry);
+          assert.isFalse(documentEntry.isMoveHandled);
+          sinon.assert.notCalled(handlePopstateEventStub);
+        });
+
+        // No entries the earlier page pushed come with a document loaded by a navigation.
+        it("isn't looked at in a document loaded by a navigation", () => {
+          stubLoad("navigate");
+          stubNavigation({index: 0, key: "key-current-entry"});
+
+          Hologram.takeOverPopstates();
+
+          sinon.assert.notCalled(handlePopstateEventStub);
+        });
+      });
+    });
+
+    // The same order goes by address, against the one the document was loaded from.
+    describe("where the browser has no Navigation API", () => {
+      let handlePopstateEventStub;
+
+      beforeEach(() => {
+        handlePopstateEventStub = sinon.stub(Hologram, "handlePopstateEvent");
+      });
+
+      it("takes the entry the browser is on when its address is the load's but for the fragment, and leaves the recorded popstate", () => {
+        recordShell({state: "history-other-entry"});
+        stubLoad("back_forward", `${window.location.href}#my-fragment`);
+
+        assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+          hasLeftEntry: false,
+          isMoveHandled: false,
+          key: null,
+          pathname: window.location.pathname,
+          state: "history-current-entry",
+        });
+
+        sinon.assert.notCalled(handlePopstateEventStub);
+      });
+
+      it("takes the shell's record when its address is the load's, and handles the recorded popstate", () => {
+        const recordedPopstate = {state: "history-current-entry"};
+        recordShell(recordedPopstate);
+        stubLoad("reload");
+
+        assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+          hasLeftEntry: true,
+          isMoveHandled: true,
+          key: null,
+          pathname: "/my-document-path",
+          state: "history-document-entry",
+        });
+
+        sinon.assert.calledOnceWithExactly(
+          handlePopstateEventStub,
+          recordedPopstate,
+        );
+      });
+
+      it("returns no id when neither address is the load's", () => {
+        recordShell(null, {
+          href: window.location.href,
+          pathname: window.location.pathname,
+        });
+        stubLoad("back_forward");
+
+        assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+          hasLeftEntry: true,
+          isMoveHandled: true,
+          key: null,
+          pathname: "/my-document-path",
+          state: null,
+        });
+      });
+
+      // The address changed, which is all that is known of the move.
+      it("handles a move no popstate was recorded for as a press found by address", () => {
+        recordShell(null, {href: window.location.href});
+        stubLoad("back_forward");
+
+        Hologram.takeOverPopstates();
+
+        sinon.assert.calledOnceWithExactly(handlePopstateEventStub, {
+          isFoundByAddress: true,
+          state: "history-current-entry",
+        });
+      });
+
+      // A change of address in a document loaded by a navigation is one a script made.
+      it("takes the shell's record in a document loaded by a navigation", () => {
+        recordShell(null);
+        stubLoad("navigate");
+
+        assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+          hasLeftEntry: false,
+          isMoveHandled: false,
+          key: null,
+          pathname: "/my-document-path",
+          state: "history-document-entry",
+        });
+
+        sinon.assert.notCalled(handlePopstateEventStub);
+      });
     });
   });
 

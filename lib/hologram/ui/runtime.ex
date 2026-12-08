@@ -19,10 +19,13 @@ defmodule Hologram.UI.Runtime do
   # assets/js/hologram.mjs). A script's error and load events don't bubble, so they are caught in
   # the capture phase, and a load event never reaches the window.
   #
-  # It also records the history entry the document was loaded for and the last popstate before the
-  # runtime listens for them: going between the entries the earlier page pushed fires popstate in
-  # a document loaded from history too, and the runtime handles a recorded one once it starts (see
-  # #init() in assets/js/hologram.mjs).
+  # It also records the history entry the browser is on as it runs, which is the one the document
+  # was loaded for unless the browser left it before, and the last popstate before the runtime
+  # listens for them: going between the entries the earlier page pushed fires popstate in a
+  # document loaded from history too, and the runtime handles a recorded one once it starts (see
+  # takeOverPopstates() in assets/js/hologram.mjs). The entry's key, where the browser has the
+  # Navigation API, tells the runtime whether it is the document's own. The API is read through
+  # globalThis, since a bare navigation throws where it doesn't exist.
   @impl Component
   def template do
     ~HOLO"""
@@ -51,7 +54,12 @@ defmodule Hologram.UI.Runtime do
           \}
         \}, true);
 
-        globalThis.Hologram._documentEntry = \{pathname: window.location.pathname, state: history.state\};
+        globalThis.Hologram._documentEntry = \{
+          href: window.location.href,
+          key: globalThis.navigation?.currentEntry?.key,
+          pathname: window.location.pathname,
+          state: history.state
+        \};
         globalThis.Hologram._pendingPopstate = null;
 
         globalThis.Hologram._recordPopstate = function(event) \{
