@@ -1,6 +1,7 @@
 defmodule Hologram.Migration.RowEffectsTest do
   use Hologram.Test.BasicCase, async: true
 
+  alias Hologram.DB.Mapper
   alias Hologram.Entity.Model
   alias Hologram.Migration.Renderer
   alias Hologram.Migration.RowEffects
@@ -94,6 +95,27 @@ defmodule Hologram.Migration.RowEffectsTest do
   defp assert_differ(runs, row \\ @row) do
     refute same?(runs)
     refute rows_same?(runs, row)
+  end
+
+  # The model the base and the runs leave.
+  defp runs_model(runs, base) do
+    run_ops =
+      runs
+      |> run_versions()
+      |> Enum.flat_map(fn {version, body} -> ops(version, body) end)
+
+    Model.empty()
+    |> Model.fold(base_ops(base))
+    |> Model.fold(run_ops)
+  end
+
+  defp join_table_name(model, entity_type, relationship) do
+    model
+    |> Mapper.derive_from_model!()
+    |> Map.fetch!(entity_type)
+    |> Map.fetch!(:join_tables)
+    |> Enum.find(&(&1.relationship == relationship))
+    |> Map.fetch!(:name)
   end
 
   describe "of/2 and same?/2, for column ops" do
@@ -846,29 +868,236 @@ defmodule Hologram.Migration.RowEffectsTest do
     end
 
     test "a to-one widened to a to-many moves its values into the join table" do
-      {dev, production} =
-        effects(
-          [
-            ~s(update_entity_type MyApp.Address do
-                 add_attribute :city, :string, default: "Rome"
-               end),
-            ~s{update_entity_type MyApp.Account do
-                 update_relationship :address, type: [MyApp.Address]
-               end}
-          ],
-          @accounts_base
-        )
+      runs = [
+        ~s(update_entity_type MyApp.Address do
+             add_attribute :city, :string, default: "Rome"
+           end),
+        ~s{update_entity_type MyApp.Account do
+             update_relationship :address, type: [MyApp.Address]
+           end}
+      ]
+
+      {dev, production} = effects(runs, @accounts_base)
 
       assert RowEffects.same?(dev, production)
 
-      assert [join_table] =
-               dev
-               |> Map.keys()
-               |> Enum.filter(&String.contains?(&1, "join"))
+      join_table = join_table_name(runs_model(runs, @accounts_base), MyApp.Account, :address)
 
       assert dev[join_table].columns == %{
                "target_id" => {:orig, "my_app_account", "address_id", "uuid"}
              }
+    end
+
+    test "a to-one of created rows widened to a to-many moves their values into a join table group" do
+      base =
+        @base <>
+          """
+
+          create_entity_type MyApp.Place do
+            add_attribute :name, :string
+            add_relationship :address, MyApp.Address, optional: true
+          end
+          """
+
+      runs = [
+        ~s{update_entity_type MyApp.Address do
+             add_relationship :place, MyApp.Place, optional: true, backfill: create(name: street)
+           end},
+        ~s{update_entity_type MyApp.Place do
+             update_relationship :address, type: [MyApp.Address]
+           end}
+      ]
+
+      {dev, production} = effects(runs, base)
+
+      assert RowEffects.same?(dev, production)
+
+      join_table = join_table_name(runs_model(runs, base), MyApp.Place, :address)
+
+      assert dev[join_table].columns == %{
+               "target_id" => {:orig, "my_app_place", "address_id", "uuid"}
+             }
+
+      assert %{
+               columns: %{"target_id" => {:const, nil, "uuid"}},
+               entity_type: MyApp.Place,
+               members: %{"target_id" => :address},
+               row_sets: [{:widen_to_many, %{table: {"my_app_place", 0}}, []}]
+             } = dev[{join_table, 0}]
+    end
+
+    test "rows created from a group of created rows are a group made from it" do
+      base =
+        @places_base <>
+          """
+
+          create_entity_type MyApp.Spot do
+            add_attribute :label, :string
+          end
+          """
+
+      {dev, production} =
+        effects(
+          [
+            ~s{update_entity_type MyApp.Address do
+                 add_relationship :place, MyApp.Place, optional: true, backfill: create(name: street)
+               end},
+            ~s{update_entity_type MyApp.Place do
+                 add_relationship :spot, MyApp.Spot, optional: true, backfill: create(label: name)
+               end}
+          ],
+          base
+        )
+
+      assert RowEffects.same?(dev, production)
+
+      assert [{:create_rows, _own_term, [{"my_app_place", _own_columns}]}] =
+               dev[{"my_app_spot", 0}].row_sets
+
+      assert [{:create_rows, _group_term, [{{"my_app_place", 0}, group_columns}]}] =
+               dev[{"my_app_spot", 1}].row_sets
+
+      assert {"name", {:computed, %{column: "name"}, _inputs}} =
+               List.keyfind(group_columns, "name", 0)
+    end
+
+    test "rows created from a group dev refused a column over are left out" do
+      base =
+        @places_base <>
+          """
+
+          create_entity_type MyApp.Spot do
+            add_attribute :label, :string
+          end
+          """
+
+      {dev, production} =
+        effects(
+          [
+            ~s{update_entity_type MyApp.Place do
+                 add_attribute :kind, :string, optional: true, backfill: "x"
+               end
+
+               update_entity_type MyApp.Address do
+                 add_relationship :place, MyApp.Place, optional: true, backfill: create(name: street)
+               end},
+            ~s(update_entity_type MyApp.Place do
+                 update_attribute :kind, optional: false
+               end),
+            ~s{update_entity_type MyApp.Place do
+                 add_relationship :spot, MyApp.Spot, optional: true, backfill: create(label: name)
+               end},
+            ~s(update_entity_type MyApp.Spot do
+                 add_attribute :zone, :string, default: "A"
+               end),
+            ~s(update_entity_type MyApp.Spot do
+                 update_attribute :zone, default: "B"
+               end)
+          ],
+          base
+        )
+
+      assert %{refused: ["kind"]} = dev[{"my_app_place", 0}]
+      assert Map.has_key?(dev, {"my_app_spot", 1})
+
+      assert [
+               %{table: "my_app_spot", column: "zone"},
+               %{table: {"my_app_spot", 0}, column: "zone"}
+             ] = RowEffects.differences(dev, production)
+    end
+
+    test "rows created in a table holding rows by two creates are two groups" do
+      base =
+        @accounts_base <>
+          """
+
+          create_entity_type MyApp.Place do
+            add_attribute :name, :string
+          end
+          """
+
+      {dev, production} =
+        effects(
+          [
+            ~s{update_entity_type MyApp.Place do
+                 add_attribute :kind, :string, optional: true, backfill: "x"
+               end
+
+               update_entity_type MyApp.Address do
+                 add_relationship :place, MyApp.Place, optional: true, backfill: create(name: street)
+               end
+
+               update_entity_type MyApp.Account do
+                 add_relationship :place, MyApp.Place, optional: true, backfill: create(name: name)
+               end},
+            ~s(update_entity_type MyApp.Place do
+                 update_attribute :kind, optional: false, default: "A"
+               end),
+            ~s(update_entity_type MyApp.Place do
+                 update_attribute :kind, default: "B"
+               end)
+          ],
+          base
+        )
+
+      assert [
+               %{
+                 table: {"my_app_place", 0},
+                 column: "kind",
+                 dev: {:const, "A", "text"},
+                 production: {:const, "B", "text"}
+               },
+               %{
+                 table: {"my_app_place", 1},
+                 column: "kind",
+                 dev: {:const, "A", "text"},
+                 production: {:const, "B", "text"}
+               }
+             ] = RowEffects.differences(dev, production)
+
+      sources =
+        for number <- [0, 1] do
+          [{:create_rows, _term, [{source, _columns}]}] =
+            dev[{"my_app_place", number}].row_sets
+
+          source
+        end
+
+      assert Enum.sort(sources) == ["my_app_account", "my_app_address"]
+    end
+
+    test "a join table that exists from the start keeps its values" do
+      base =
+        @base <>
+          """
+
+          create_entity_type MyApp.Account do
+            add_attribute :name, :string
+            add_relationship :addresses, [MyApp.Address]
+          end
+          """
+
+      runs = [
+        ~s(update_entity_type MyApp.Address do
+             add_attribute :city, :string, default: "Rome"
+           end),
+        ~s(update_entity_type MyApp.Account do
+             add_attribute :label, :string, default: "none"
+           end)
+      ]
+
+      {dev, production} = effects(runs, base)
+
+      assert RowEffects.same?(dev, production)
+
+      join_table = join_table_name(runs_model(runs, base), MyApp.Account, :addresses)
+
+      assert %{
+               columns: %{"target_id" => {:orig, ^join_table, "target_id", "uuid"}},
+               entity_type: MyApp.Account,
+               members: %{"target_id" => :addresses},
+               row_sets: []
+             } = dev[join_table]
     end
   end
 
@@ -1045,6 +1274,35 @@ defmodule Hologram.Migration.RowEffectsTest do
         ])
 
       assert [%{column: "zone"}, %{column: "label"}] = RowEffects.differences(dev, production)
+    end
+
+    test "puts a row set that differs only in what its create read after the column it read" do
+      {dev, production} =
+        effects(
+          [
+            ~s(update_entity_type MyApp.Address do
+                 add_attribute :city, :string, default: "Rome"
+               end),
+            ~s{update_entity_type MyApp.Address do
+                 update_attribute :city, default: "Paris"
+                 add_relationship :abbey, MyApp.Abbey, optional: true, backfill: create(name: street)
+               end}
+          ],
+          @base <>
+            """
+
+            create_entity_type MyApp.Abbey do
+              add_attribute :name, :string
+            end
+            """
+        )
+
+      assert [
+               %{table: "my_app_address", column: "city"},
+               %{table: {"my_app_abbey", 0}, column: "name"},
+               %{table: {"my_app_abbey", 0}, column: nil},
+               %{table: "my_app_address", column: "abbey_id"}
+             ] = RowEffects.differences(dev, production)
     end
   end
 end
