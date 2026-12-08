@@ -1554,6 +1554,11 @@ defmodule Hologram.Migrator.Dev do
   # restore_uncompacted/4 moved aside, and the compacted text is written there only where no file is.
   # So is a draft a finalize moved aside and didn't put back (see Generator.finalize_draft/4), which
   # goes back in place of no draft.ex, unless the finalize wrote the migration it became.
+  #
+  # Beside the compacted draft.ex, the draft moved aside is the one the dev database applied until
+  # the compacted draft is recorded, and nothing here tells which it is: the check runs before a
+  # reset too, with no database to read. A run with the compacted draft where it isn't the one
+  # recorded finds the database out of step, and changes nothing.
   defp stranded_draft(opts) do
     aside_path = compacting_path(opts)
     compacted_path = compacted_path(opts)
@@ -1575,10 +1580,18 @@ defmodule Hologram.Migrator.Dev do
          "#{Path.relative_to_cwd(finalizing_path)} is a draft a finalize moved aside and didn't " <>
            "put back - keep what you need from it, delete it and run again"}
 
-      File.exists?(aside_path) ->
+      File.exists?(aside_path) and not draft_exists?(opts) ->
         {:failed,
          "#{Path.relative_to_cwd(aside_path)} is a draft a run moved aside to compact it and " <>
-           "didn't put back - keep what you need from it, delete it and run again"}
+           "didn't put back - rename it to draft.ex and run again"}
+
+      File.exists?(aside_path) ->
+        {:failed,
+         "#{Path.relative_to_cwd(aside_path)} is the draft a run compacted into draft.ex, and the " <>
+           "run stopped before it finished, so the dev database may hold either of the two - move " <>
+           "#{Path.relative_to_cwd(aside_path)} out of #{Path.relative_to_cwd(opts[:dir])} and " <>
+           "run again, then delete it, unless the run says the dev database is out of step: " <>
+           "then put it back as draft.ex in place of the compacted draft and run again"}
 
       File.exists?(compacted_path) ->
         {:failed,

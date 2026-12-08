@@ -1403,10 +1403,31 @@ defmodule Hologram.Migrator.DevRunTest do
 
         assert {:failed, reason} = run([@create], nil, current_model, @context, opts)
         assert reason =~ "#{Path.relative_to_cwd(aside_path)} is a draft a run moved aside"
+        assert reason =~ "rename it to draft.ex and run again"
         refute column_exists?("title")
       end)
 
       refute draft_written?(opts)
+      assert File.read!(aside_path) == "# The draft.\n"
+    end
+
+    test "fails, saying how to tell which draft to keep, when a compaction left a draft moved aside beside the compacted one",
+         %{scratch: scratch} do
+      opts = opts!("stranded_compacting_beside_compacted")
+      aside_path = draft_path(opts) <> ".compacting"
+      File.write!(aside_path, "# The draft.\n")
+      write_draft(opts, "# The compacted draft.\n")
+
+      route(scratch, fn ->
+        current_model = model_after([add_attribute(:title, 3)])
+
+        assert {:failed, reason} = run([@create], nil, current_model, @context, opts)
+        assert reason =~ "#{Path.relative_to_cwd(aside_path)} is the draft a run compacted"
+        assert reason =~ "unless the run says the dev database is out of step"
+        refute column_exists?("title")
+      end)
+
+      assert read_draft(opts) == "# The compacted draft.\n"
       assert File.read!(aside_path) == "# The draft.\n"
     end
 
