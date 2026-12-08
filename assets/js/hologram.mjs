@@ -1344,23 +1344,32 @@ export default class Hologram {
   // fail. A script's error and load events don't bubble, so they are caught in the capture phase,
   // and a load event never reaches the window. A script is told by its path, which the URL's path
   // ends with, so that a script of another tool whose file name ends with the same digest isn't
-  // taken for it. By its end, since the app can be served under a path of its own. A script of
-  // another tool can have a src that isn't a URL, which the src property then gives as written, and
-  // which is none of the document's own.
+  // taken for it. By its end, since the app can be served under a path of its own. The server
+  // writes a src with no query string or fragment, so a script whose src has one, like a copy
+  // another tool loads with a version of its own, is another request, whose failure says nothing
+  // about the document's own, even while that one still loads. A script of another tool can have a
+  // src that isn't a URL, which the src property then gives as written, and which is none of the
+  // document's own.
   static trackInitialScripts() {
     const initialScripts = $.#initialScripts();
 
     const withInitialDigest = (src, callback) => {
-      let urlPath;
+      let url;
 
       // URL.canParse would read better, but Safari has it only from version 17.
       try {
-        urlPath = new URL(src, document.baseURI).pathname;
+        url = new URL(src, document.baseURI);
       } catch {
         return;
       }
 
-      const script = initialScripts.find(({path}) => urlPath.endsWith(path));
+      if (url.search !== "" || url.hash !== "" || src.includes("#")) {
+        return;
+      }
+
+      const script = initialScripts.find(({path}) =>
+        url.pathname.endsWith(path),
+      );
 
       if (script !== undefined) {
         callback(script.digest);

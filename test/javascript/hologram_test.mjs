@@ -11271,6 +11271,35 @@ describe("Hologram", () => {
       ]);
     });
 
+    it("leaves a document's own script loading when a script with its path and a query string fails", () => {
+      requireInitialScripts();
+
+      Hologram.trackInitialScripts();
+
+      const errors = errorsRaisedLater(() =>
+        errorListener()({target: scriptWithSrc(`${chunkUrl}?v=2`)}),
+      );
+
+      assert.deepStrictEqual(errors, []);
+
+      assert.deepStrictEqual(statuses(), [
+        ["my_page_digest", "requested"],
+        ["CCCCCCCC", "requested"],
+      ]);
+    });
+
+    it("leaves a document's own script loading when the shell recorded a failed script with its path and a fragment", () => {
+      requireInitialScripts();
+      globalThis.Hologram._failedScripts = [`${chunkUrl}#v2`];
+
+      Hologram.trackInitialScripts();
+
+      assert.deepStrictEqual(statuses(), [
+        ["my_page_digest", "requested"],
+        ["CCCCCCCC", "requested"],
+      ]);
+    });
+
     it("marks failed the document's own scripts that failed before it, from the URLs the shell recorded", () => {
       globalThis.Hologram._failedScripts = [chunkUrl, pageUrl];
 
