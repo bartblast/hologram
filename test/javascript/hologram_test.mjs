@@ -6392,6 +6392,33 @@ describe("Hologram", () => {
         assert.equal(Hologram.navigationCount, navigationCount);
       });
 
+      // A reload would be checked again, and a script's push taken for a press would load the page
+      // over and over.
+      it("loads the entry through a replace when the start failed and the press was found by address", async () => {
+        Hologram.bootState = "failed";
+
+        const replaceLocationStub = sinon.stub(
+          Hologram,
+          "replaceBrowserLocation",
+        );
+
+        try {
+          await Hologram.handlePopstateEvent({
+            isFoundByAddress: true,
+            state: "history-before-first-render-3",
+          });
+
+          sinon.assert.calledOnceWithExactly(
+            replaceLocationStub,
+            window.location.href,
+          );
+
+          sinon.assert.notCalled(reloadStub);
+        } finally {
+          replaceLocationStub.restore();
+        }
+      });
+
       it("reloads the entry when the first render fails while it waits", async () => {
         seedSnapshot("history-before-first-render-4", IdentityTracker.period);
 

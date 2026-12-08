@@ -2179,14 +2179,21 @@ export default class Hologram {
     // own render against the page the server sent, and a page mounted before it would be matched
     // instead. The popstate then carries on as one on a running page. When the start failed the
     // page may never render, so the browser loads the entry it is on afresh, which is a normal
-    // load and can't come back here.
+    // load and can't come back here. A Back or Forward found by address before the runtime started
+    // (see takeOverPopstates) loads it through a replace, as below, since a reload would be checked
+    // again.
     const bootState =
       $.bootState === "pending"
         ? await new Promise((resolve) => $.bootStateWaiters.push(resolve))
         : $.bootState;
 
     if (bootState === "failed") {
-      Hologram.reloadBrowserLocation();
+      if (event.isFoundByAddress) {
+        Hologram.replaceBrowserLocation(window.location.href);
+      } else {
+        Hologram.reloadBrowserLocation();
+      }
+
       return;
     }
 
