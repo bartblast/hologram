@@ -10554,6 +10554,20 @@ describe("Hologram", () => {
         );
       });
 
+      it("handles the recorded popstate with the state app code gave the entry after the press", () => {
+        recordShell({state: "history-current-entry"});
+        stubNavigation({index: 0, key: "key-current-entry"});
+        history.replaceState("app-state", null);
+
+        Hologram.takeOverPopstates();
+
+        sinon.assert.calledOnceWithExactly(handlePopstateEventStub, {
+          href: window.location.href,
+          key: null,
+          state: "app-state",
+        });
+      });
+
       it("leaves the recorded popstate when the browser is no longer on the entry it went to", () => {
         recordShell({key: "key-pressed-entry", state: "history-pressed-entry"});
         stubNavigation({index: 0, key: "key-current-entry"});

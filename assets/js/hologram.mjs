@@ -1456,7 +1456,10 @@ export default class Hologram {
         return {...documentEntry, isMoveHandled: false};
       }
 
-      Hologram.handlePopstateEvent(recordedPopstate);
+      // App code can replace the entry's state after the press, before the runtime listens, and the
+      // popstate is handled with the state the entry has now, as one that waits for the first render
+      // reads it.
+      Hologram.handlePopstateEvent({...recordedPopstate, state: history.state});
     } else if ($.#isMissedPress()) {
       // Without the Navigation API the press was found by address, and a page loaded for it with
       // nothing saved is reloaded with a note the next document skips the check for (see
