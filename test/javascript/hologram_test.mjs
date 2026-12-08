@@ -5132,6 +5132,61 @@ describe("Hologram", () => {
       }
     });
 
+    // Two presses before the first render both wait for it, and the second is what the visitor did
+    // last: the first must not act once the second has begun, whatever its own lookups take.
+    it("drops a popstate a later one took over from while it looked up its entry's page", async () => {
+      const instanceId = App.instanceId;
+
+      const pageSnapshot = {
+        componentRegistryEntries: Type.map(),
+        identityPeriod: IdentityTracker.period,
+        instanceId: "popstate-instance",
+        pageModule: Type.atom("Elixir.Hologram.Test.Fixtures.Module7"),
+        pageParams: Type.map(),
+        scrollPosition: [0, 0],
+        subscriptionReceipts: [],
+      };
+
+      sessionStorage.setItem(
+        "hologram_page_snapshot_history-superseded-second",
+        Serializer.serialize(pageSnapshot, "client"),
+      );
+
+      const consoleErrorStub = sinon.stub(console, "error");
+      const fetchStub = sinon.stub(Client, "fetchPageDigest");
+      const reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
+
+      Hologram.bootState = "pending";
+
+      try {
+        const firstPopstate = Hologram.handlePopstateEvent({
+          state: "history-superseded-first",
+        });
+
+        const secondPopstate = Hologram.handlePopstateEvent({
+          state: "history-superseded-second",
+        });
+
+        Hologram.bootState = "rendered";
+        Hologram.bootStateWaiters.forEach((waiter) => waiter("rendered"));
+        Hologram.bootStateWaiters = [];
+
+        await Promise.all([firstPopstate, secondPopstate]);
+
+        sinon.assert.notCalled(reloadStub);
+        assert.equal(Hologram.registryEpoch, 1);
+      } finally {
+        reloadStub.restore();
+        fetchStub.restore();
+        consoleErrorStub.restore();
+        sessionStorage.clear();
+        ComponentRegistry.clear();
+        App.instanceId = instanceId;
+        Hologram.domEpoch = 0;
+        Hologram.registryEpoch = 0;
+      }
+    });
+
     // The state a snapshot holds can carry values of struct types whose protocol implementations
     // only the chunks it was taken with have, so it is restored once they are in. A snapshot can be
     // older than the build that serves the app now, and its chunks are named by digest, so the

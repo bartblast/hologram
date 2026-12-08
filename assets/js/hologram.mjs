@@ -2236,6 +2236,9 @@ export default class Hologram {
         (!$.#isSnapshotOfCurrentIdentity(pageSnapshot) ||
           (await $.#isSnapshotOutdated(pageSnapshot)));
 
+      // A navigation the visitor began while the lookups above ran is what they did last, like a
+      // second Back while the first one's copy was read from OPFS, so this one gives way before it
+      // takes an epoch.
       // What the registry answers for is about to change either way: a restore swaps it for the
       // snapshot's, a snapshot that cannot be restored gives way to the page the server renders,
       // and with no snapshot the document is loaded afresh. So the epoch advances here -
