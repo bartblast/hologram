@@ -1563,6 +1563,59 @@ describe("Vdom", () => {
         assert.equal(booted.children[0].elm, nodes[0]);
       });
 
+      it("pairs a stylesheet with its own link rather than a link another tool added to preload the same file", () => {
+        const {element, patched} = adoptIn(
+          "head",
+          [
+            vnode(
+              "link",
+              {
+                attrs: {rel: "stylesheet", href: "/app.css"},
+                key: "__hologramLink__:/app.css",
+              },
+              [],
+            ),
+          ],
+          '<link rel="preload" href="/app.css" as="style"><link rel="stylesheet" href="/app.css">',
+        );
+
+        const [preload, stylesheet] = element.children;
+        const booted = patched();
+
+        assert.deepStrictEqual(Array.from(element.children), [
+          preload,
+          stylesheet,
+        ]);
+
+        assert.equal(booted.children[0].elm, stylesheet);
+        assert.equal(preload.getAttribute("rel"), "preload");
+      });
+
+      it("pairs a stylesheet whose attributes changed before boot rather than a changed element of another type it can't pair along with", () => {
+        const {element, patched} = adoptIn(
+          "head",
+          [
+            vnode("meta", {attrs: {name: "a"}, key: "k1"}, []),
+            vnode(
+              "link",
+              {
+                attrs: {rel: "stylesheet", href: "/app.css", media: "print"},
+                key: "__hologramLink__:/app.css",
+              },
+              [],
+            ),
+          ],
+          '<link rel="stylesheet" href="/app.css" media="all"><meta name="b">',
+        );
+
+        const [stylesheet, meta] = element.children;
+        const booted = patched();
+
+        assert.equal(booted.children[1].elm, stylesheet);
+        assert.notEqual(booted.children[0].elm, meta);
+        assert.equal(meta.getAttribute("name"), "b");
+      });
+
       it("pairs a layout element with the earliest of two elements it matches equally well", () => {
         const {element, patched} = adoptIn(
           "body",
@@ -1816,8 +1869,8 @@ describe("Vdom", () => {
         };
 
         // How a rendered element and a page element pair, worked out from what generated them: the
-        // attributes that differ, plus one for a <style> whose text differs. A link pairs by its
-        // URL alone, and an input's value isn't compared.
+        // attributes that differ, plus one for a <style> whose text differs. A link pairs only with
+        // a link of its URL, and always as an exact pair, and an input's value isn't compared.
         const itemScore = (renderedItem, pageItem) => {
           if (
             renderedItem.tag !== pageItem.tag ||
@@ -1846,7 +1899,7 @@ describe("Vdom", () => {
           }
 
           if (renderedItem.tag === "link") {
-            return {differences: 0, shared};
+            return {differences, exact: true, shared};
           }
 
           if (
@@ -1856,7 +1909,7 @@ describe("Vdom", () => {
             differences += 1;
           }
 
-          return {differences, shared};
+          return {differences, exact: differences === 0, shared};
         };
 
         const isExact = (renderedItem, pageItem) =>
@@ -1942,7 +1995,7 @@ describe("Vdom", () => {
 
               const paired = {
                 differences: next.differences + score.differences,
-                exactPairs: next.exactPairs + (score.differences === 0 ? 1 : 0),
+                exactPairs: next.exactPairs + (score.exact ? 1 : 0),
                 pairs: next.pairs + 1,
                 shared: next.shared + score.shared,
                 step: "pair",

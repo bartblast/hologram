@@ -1029,7 +1029,8 @@ export default class Vdom {
 
   // Whether the DOM element is the element the rendered one would print, which is what makes it
   // Hologram's directly inside <head> or <body> (see #claimChildNodes): it can stand for it, and
-  // they have no differences (see #pairScore). Both are given as their pair infos.
+  // they have no differences (see #pairScore), a link or script loading the same thing included.
+  // Both are given as their pair infos.
   static #matchesExactly(renderedInfo, domInfo) {
     return $.#pairScore(renderedInfo, domInfo)?.differences === 0;
   }
@@ -1192,7 +1193,7 @@ export default class Vdom {
           paired.differences[0] =
             nextRow.differences[offset] + score.differences;
           paired.exactPairs[0] =
-            nextRow.exactPairs[offset] + (score.differences === 0 ? 1 : 0);
+            nextRow.exactPairs[offset] + (score.exact ? 1 : 0);
           paired.pairs[0] = nextRow.pairs[offset] + 1;
           paired.shared[0] = nextRow.shared[offset] + score.shared;
 
@@ -1356,10 +1357,12 @@ export default class Vdom {
   // #comparableAttrs), plus one for a <style> whose text differs and one for a script without a
   // resource key whose URL or code differs. The shared attributes are the names with equal values.
   //
-  // A link or script with a resource key has no differences: it pairs by what it loads alone (see
-  // #renderedResourceKey). It can change its own attributes before the first render, like a
-  // stylesheet loaded with media="print" switching itself on, and taking it for another tool's
-  // would have the patch load or run it again.
+  // A pair is exact when it has no differences, and a link or script with a resource key always
+  // makes an exact pair with an element loading the same thing (see #renderedResourceKey): it can
+  // change its own attributes before the first render, like a stylesheet loaded with media="print"
+  // switching itself on, and taking it for another tool's would have the patch load or run it
+  // again. Its differences still count, so of two elements loading the same thing, like a preload
+  // link another tool adds next to a stylesheet, it takes the one it would print.
   static #pairScore(renderedInfo, domInfo) {
     if (
       domInfo.tagName !== renderedInfo.tagName ||
@@ -1390,7 +1393,7 @@ export default class Vdom {
     }
 
     if (renderedInfo.resourceKey !== null) {
-      return {differences: 0, shared};
+      return {differences, exact: true, shared};
     }
 
     // A script is what it loads or runs, so one loading or running something else is another
@@ -1412,7 +1415,7 @@ export default class Vdom {
       differences += 1;
     }
 
-    return {differences, shared};
+    return {differences, exact: differences === 0, shared};
   }
 
   // The part of a trusted HTML error or warning naming the module whose template rendered it.
