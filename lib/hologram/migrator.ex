@@ -131,6 +131,9 @@ defmodule Hologram.Migrator do
   the row as they were, while an index build failing after the commit raises with the ops applied
   and the row recorded. The applied versions aren't read: a draft has none.
 
+  The entity types the ops leave are added to the oplog's enum of them before the transaction, the
+  way `apply_pending/3` adds a file's, and stay when it then fails, which is harmless.
+
   The rest of a draft is folded without the check of required members added without a value for
   their rows (see `Hologram.Entity.Model.fold/3`), since it can't tell an entity type the draft's
   applied ops created from one that stood before the draft. The caller folds the draft whole first.
