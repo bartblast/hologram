@@ -98,6 +98,8 @@ defmodule Hologram.Template.Helpers do
   # no case at all: the tokenizer lowercases it before anything else sees it, and only these names
   # are given their spelling back.
   #
+  # WARNING: must match SVG_ADJUSTED_TAG_NAMES in the client (renderer.mjs).
+  #
   # See: https://html.spec.whatwg.org/multipage/parsing.html#adjust-svg-tag-name
   @svg_adjusted_tag_names %{
     "altglyph" => "altGlyph",
@@ -138,6 +140,26 @@ defmodule Hologram.Template.Helpers do
     "textpath" => "textPath"
   }
 
+  # The attribute names, in each of their spellings, whose spelling depends on the namespace of the
+  # element they're on. Any other name is spelled all in lower case everywhere.
+  #
+  # WARNING: must match NAMESPACE_DEPENDENT_ATTRIBUTE_NAMES in the client (renderer.mjs).
+  @namespace_dependent_attribute_names [
+                                         @svg_adjusted_attribute_names,
+                                         @mathml_adjusted_attribute_names
+                                       ]
+                                       |> Enum.flat_map(&(Map.keys(&1) ++ Map.values(&1)))
+                                       |> MapSet.new()
+
+  # The tag names, in each of their spellings, whose spelling depends on the namespace of the
+  # element. Any other name is spelled all in lower case everywhere.
+  #
+  # WARNING: must match NAMESPACE_DEPENDENT_TAG_NAMES in the client (renderer.mjs).
+  @namespace_dependent_tag_names MapSet.new(
+                                   Map.keys(@svg_adjusted_tag_names) ++
+                                     Map.values(@svg_adjusted_tag_names)
+                                 )
+
   @doc """
   Returns how an attribute name is spelled on an element in the given namespace once the HTML
   parser has read it.
@@ -160,21 +182,36 @@ defmodule Hologram.Template.Helpers do
   end
 
   @doc """
-  Spells a tag name the way the HTML parser would.
+  Whether the spelling of the attribute name, as written, depends on the namespace of the element
+  it's on.
 
   ## Examples
 
-      iex> normalize_tag_name("DIV")
-      "div"
+      iex> namespace_dependent_attribute_name?("viewBox")
+      true
 
-      iex> normalize_tag_name("lineargradient")
-      "linearGradient"
+      iex> namespace_dependent_attribute_name?("class")
+      false
   """
-  @spec normalize_tag_name(String.t()) :: String.t()
-  def normalize_tag_name(tag_name) do
-    downcased = String.downcase(tag_name)
+  @spec namespace_dependent_attribute_name?(String.t()) :: boolean
+  def namespace_dependent_attribute_name?(name) do
+    MapSet.member?(@namespace_dependent_attribute_names, name)
+  end
 
-    Map.get(@svg_adjusted_tag_names, downcased, downcased)
+  @doc """
+  Whether the spelling of the tag name, as written, depends on the namespace of the element.
+
+  ## Examples
+
+      iex> namespace_dependent_tag_name?("lineargradient")
+      true
+
+      iex> namespace_dependent_tag_name?("div")
+      false
+  """
+  @spec namespace_dependent_tag_name?(String.t()) :: boolean
+  def namespace_dependent_tag_name?(tag_name) do
+    MapSet.member?(@namespace_dependent_tag_names, tag_name)
   end
 
   @doc """

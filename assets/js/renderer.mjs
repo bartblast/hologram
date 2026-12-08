@@ -221,15 +221,89 @@ const JSON_STRING_TEXT_ESCAPES = {
 // eslint-disable-next-line no-control-regex
 const JSON_STRING_TEXT_ESCAPABLE_CHARS = /[\\"<\u0000-\u001F]/g;
 
+// The attribute names whose case the HTML parser restores on an SVG element. Everywhere else an
+// attribute name has no case: the tokenizer lowercases it, and only these names are given their
+// spelling back.
+//
+// WARNING: must match @svg_adjusted_attribute_names in Hologram.Template.Helpers.
+//
+// See: https://html.spec.whatwg.org/multipage/parsing.html#adjust-svg-attributes
+const SVG_ADJUSTED_ATTRIBUTE_NAMES = {
+  attributename: "attributeName",
+  attributetype: "attributeType",
+  basefrequency: "baseFrequency",
+  baseprofile: "baseProfile",
+  calcmode: "calcMode",
+  clippathunits: "clipPathUnits",
+  diffuseconstant: "diffuseConstant",
+  edgemode: "edgeMode",
+  filterunits: "filterUnits",
+  glyphref: "glyphRef",
+  gradienttransform: "gradientTransform",
+  gradientunits: "gradientUnits",
+  kernelmatrix: "kernelMatrix",
+  kernelunitlength: "kernelUnitLength",
+  keypoints: "keyPoints",
+  keysplines: "keySplines",
+  keytimes: "keyTimes",
+  lengthadjust: "lengthAdjust",
+  limitingconeangle: "limitingConeAngle",
+  markerheight: "markerHeight",
+  markerunits: "markerUnits",
+  markerwidth: "markerWidth",
+  maskcontentunits: "maskContentUnits",
+  maskunits: "maskUnits",
+  numoctaves: "numOctaves",
+  pathlength: "pathLength",
+  patterncontentunits: "patternContentUnits",
+  patterntransform: "patternTransform",
+  patternunits: "patternUnits",
+  pointsatx: "pointsAtX",
+  pointsaty: "pointsAtY",
+  pointsatz: "pointsAtZ",
+  preservealpha: "preserveAlpha",
+  preserveaspectratio: "preserveAspectRatio",
+  primitiveunits: "primitiveUnits",
+  refx: "refX",
+  refy: "refY",
+  repeatcount: "repeatCount",
+  repeatdur: "repeatDur",
+  requiredextensions: "requiredExtensions",
+  requiredfeatures: "requiredFeatures",
+  specularconstant: "specularConstant",
+  specularexponent: "specularExponent",
+  spreadmethod: "spreadMethod",
+  startoffset: "startOffset",
+  stddeviation: "stdDeviation",
+  stitchtiles: "stitchTiles",
+  surfacescale: "surfaceScale",
+  systemlanguage: "systemLanguage",
+  tablevalues: "tableValues",
+  targetx: "targetX",
+  targety: "targetY",
+  textlength: "textLength",
+  viewbox: "viewBox",
+  viewtarget: "viewTarget",
+  xchannelselector: "xChannelSelector",
+  ychannelselector: "yChannelSelector",
+  zoomandpan: "zoomAndPan",
+};
+
+// The attribute names whose case the HTML parser restores on a MathML element.
+//
+// WARNING: must match @mathml_adjusted_attribute_names in Hologram.Template.Helpers.
+//
+// See: https://html.spec.whatwg.org/multipage/parsing.html#adjust-mathml-attributes
+const MATHML_ADJUSTED_ATTRIBUTE_NAMES = {
+  definitionurl: "definitionURL",
+};
+
 // The tag names whose case the HTML parser restores inside <svg>. Everywhere else a tag name has
 // no case at all: the tokenizer lowercases it before anything else sees it, and only these names
 // are given their spelling back.
 //
-// Reached only for a tag name that comes from a value, since a name written in a template is
-// spelled by the compiler instead.
-//
 // WARNING: must match @svg_adjusted_tag_names in Hologram.Template.Helpers. The two sides have to
-// spell an element the same way, or the boot patch rebuilds it instead of adopting it.
+// refuse the same spellings.
 //
 // See: https://html.spec.whatwg.org/multipage/parsing.html#adjust-svg-tag-name
 const SVG_ADJUSTED_TAG_NAMES = {
@@ -270,6 +344,25 @@ const SVG_ADJUSTED_TAG_NAMES = {
   radialgradient: "radialGradient",
   textpath: "textPath",
 };
+
+// The attribute names, in each of their spellings, whose spelling depends on the namespace of the
+// element they're on. Any other name is spelled all in lower case everywhere.
+//
+// WARNING: must match @namespace_dependent_attribute_names in Hologram.Template.Helpers.
+const NAMESPACE_DEPENDENT_ATTRIBUTE_NAMES = new Set(
+  [SVG_ADJUSTED_ATTRIBUTE_NAMES, MATHML_ADJUSTED_ATTRIBUTE_NAMES].flatMap(
+    (names) => [...Object.keys(names), ...Object.values(names)],
+  ),
+);
+
+// The tag names, in each of their spellings, whose spelling depends on the namespace of the
+// element. Any other name is spelled all in lower case everywhere.
+//
+// WARNING: must match @namespace_dependent_tag_names in Hologram.Template.Helpers.
+const NAMESPACE_DEPENDENT_TAG_NAMES = new Set([
+  ...Object.keys(SVG_ADJUSTED_TAG_NAMES),
+  ...Object.values(SVG_ADJUSTED_TAG_NAMES),
+]);
 
 // The elements trusted HTML can't be interpolated in: the HTML parser reads their content as text.
 //
@@ -396,10 +489,12 @@ export default class Renderer {
   // {level, outer} where one does - see #renderLoopItem.
   //
   // ancestors mirrors the server's Env.ancestors: the elements the nodes sit in, innermost first,
-  // each {tag, namespace, context, module} with the module whose template wrote it, as far as this
-  // render reaches up. An empty array when the parent is unknown, and null where nothing is checked:
-  // inside a public comment, whose content is text, inside a <hologram-fill> marker, and in a tree
-  // the server already rendered and checked.
+  // each {tag, checkedSpelling, namespace, context, module} with the module whose template wrote
+  // it, as far as this render reaches up. checkedSpelling tells whether the build checked the names
+  // of the elements the same template writes inside it, see #childrenCheckedSpelling. An empty
+  // array when the parent is unknown, and null where nothing is checked: inside a public comment,
+  // whose content is text, inside a <hologram-fill> marker, and in a tree the server already
+  // rendered and checked.
   static renderDom(
     dom,
     context,
@@ -980,6 +1075,40 @@ export default class Renderer {
     source?.(event);
   }
 
+  static #asciiDowncase(text) {
+    return text.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
+  }
+
+  // Based on Hologram.Template.Helpers.attribute_name_spelling/2
+  //
+  // How an attribute name is spelled on an element in the given namespace once the HTML parser has
+  // read it. Names are lowercased in ASCII only, as the parser's tokenizer does.
+  static #attributeNameSpelling(name, namespace) {
+    const downcased = $.#asciiDowncase(name);
+
+    const adjustedNames =
+      namespace === "svg"
+        ? SVG_ADJUSTED_ATTRIBUTE_NAMES
+        : namespace === "math"
+          ? MATHML_ADJUSTED_ATTRIBUTE_NAMES
+          : null;
+
+    return adjustedNames !== null && Object.hasOwn(adjustedNames, downcased)
+      ? adjustedNames[downcased]
+      : downcased;
+  }
+
+  // Based on attribute_spelling_check/2
+  //
+  // How much of an element's attribute names the render checks, see #validateNameSpellings.
+  static #attributeSpellingCheck(spelling, isOpen) {
+    if (spelling === "dynamic_tag" || spelling === "spread") {
+      return "all";
+    }
+
+    return isOpen ? "namespace_dependent" : "none";
+  }
+
   // Builds one event binding from a "$"-prefixed attribute, shared by element and window bindings.
   // Returns an {eventName, handler} descriptor (the handler runs modifier matching, dispatch, and
   // debounce/throttle), or null when the attribute is not an event binding. slotKey identifies the
@@ -1179,6 +1308,23 @@ export default class Renderer {
       .map((propDom) => Renderer.#normalizePropName(propDom));
 
     return Erlang_Maps["from_list/1"](Type.list(propsTuples));
+  }
+
+  // Based on children_checked_spelling?/3
+  //
+  // Whether the build checked the names of the elements its template writes inside the element for
+  // their namespace: once the element tells their namespace, and until something it doesn't write,
+  // like a component or slot content, starts. An element whose start tag ends SVG or MathML content
+  // is in HTML, and so tells it. A dynamic tag's content goes where the render puts it, and an
+  // annotation-xml's encoding can come from an expression, so neither tells it.
+  //
+  // WARNING: must match children_checked_spelling?/3 on the server.
+  static #childrenCheckedSpelling(tagName, spelling, checkedSpelling) {
+    if (spelling === "dynamic_tag" || tagName === "annotation-xml") {
+      return false;
+    }
+
+    return checkedSpelling || Nesting.isForeignBreakout(tagName, []);
   }
 
   // Records each $click_outside attribute on the element as a document-level "click" binding: it
@@ -2890,6 +3036,13 @@ export default class Renderer {
     }
   }
 
+  // Based on namespace_label/1
+  //
+  // WARNING: must match namespace_label/1 on the server.
+  static #namespaceLabel(namespace) {
+    return {html: "HTML", math: "MathML", svg: "SVG"}[namespace];
+  }
+
   // Based on nesting_children_ancestors/3
   //
   // Checks the element against the elements it sits in, and returns the ones its children sit in. A
@@ -2897,18 +3050,40 @@ export default class Renderer {
   // element with its children, so neither it nor anything in it is checked.
   //
   // WARNING: must match nesting_children_ancestors/3 on the server.
-  static #nestingChildrenAncestors(tagName, attrs, parentModule, ancestors) {
+  static #nestingChildrenAncestors(
+    tagName,
+    attrs,
+    parentModule,
+    ancestors,
+    spelling,
+  ) {
     if (ancestors === null || tagName === "hologram-fill") {
       return null;
     }
 
-    $.#validateElementNesting(tagName, attrs, parentModule, ancestors);
-
-    const context = ancestors.length === 0 ? "html" : ancestors[0].context;
+    const isParentKnown = ancestors.length !== 0;
+    const context = isParentKnown ? ancestors[0].context : "html";
+    const checkedSpelling = isParentKnown && ancestors[0].checkedSpelling;
     const namespace = Nesting.elementNamespace(tagName, context);
+
+    $.#validateNameSpellings(
+      tagName,
+      attrs,
+      namespace,
+      spelling,
+      checkedSpelling,
+      parentModule,
+    );
+
+    $.#validateElementNesting(tagName, attrs, parentModule, ancestors);
 
     const entry = {
       tag: tagName,
+      checkedSpelling: $.#childrenCheckedSpelling(
+        tagName,
+        spelling,
+        checkedSpelling,
+      ),
       namespace,
       context: Nesting.childrenContext(tagName, attrs, namespace),
       module: parentModule,
@@ -2995,20 +3170,6 @@ export default class Renderer {
     ]);
   }
 
-  // Spells a tag name the way the HTML parser would. A name written in a template is spelled by
-  // the compiler; a name that first exists at render time is spelled here.
-  //
-  // The table is keyed by tag names taken from a value, so a lookup goes through Object.hasOwn - a
-  // tag named like an Object.prototype member would otherwise resolve to the inherited value
-  // instead of to itself.
-  static #normalizeTagName(tagName) {
-    const downcased = tagName.toLowerCase();
-
-    return Object.hasOwn(SVG_ADJUSTED_TAG_NAMES, downcased)
-      ? SVG_ADJUSTED_TAG_NAMES[downcased]
-      : downcased;
-  }
-
   // Returns true when the modifiers map carries a once modifier, which fires the binding a single
   // time then stops re-dispatching.
   // Deps: [:maps.is_key/2]
@@ -3020,6 +3181,24 @@ export default class Renderer {
     return Type.isTrue(
       Erlang_Maps["is_key/2"](Type.atom("once"), modifiersDom),
     );
+  }
+
+  // Based on open_spelling/1
+  //
+  // The ancestors of nodes another template writes, whose names the build checked with no namespace
+  // known, see #childrenCheckedSpelling.
+  //
+  // WARNING: must match open_spelling/1 on the server.
+  static #openSpelling(ancestors) {
+    if (ancestors === null || ancestors.length === 0) {
+      return ancestors;
+    }
+
+    const [parent, ...rest] = ancestors;
+
+    return parent.checkedSpelling
+      ? [{...parent, checkedSpelling: false}, ...rest]
+      : ancestors;
   }
 
   // Based on outer_key_parts/1
@@ -3245,16 +3424,10 @@ export default class Renderer {
 
     // Expand spreads into unboxed [name, valueDom] pairs, then filter out event attributes
     // (starting with $).
-    //
-    // A nonce the template wrote on a link, script or style element is dropped, as the server's
-    // print_dom/2 drops it: only the document's nonce is in the policy, and the diff sets that one
-    // on the element itself. Set as an attribute it would replace the document's nonce.
     const isNoncedElement = Vdom.isNoncedElement(tagName);
 
     const regularAttrs = $.#expandAttributeSpreads(attrsDom).filter(
-      ([name]) =>
-        !name.startsWith("$") &&
-        !(isNoncedElement && name.toLowerCase() === "nonce"),
+      ([name]) => !name.startsWith("$"),
     );
 
     // Check if this is a form element with special handling of checked and value attributes
@@ -3297,6 +3470,14 @@ export default class Renderer {
             name,
             typeof valueText === "string" ? valueText : "",
           ]);
+        }
+
+        // A nonce the template wrote on a link, script or style element is dropped, as the server's
+        // print_dom/2 drops it: only the document's nonce is in the policy, and the diff sets that
+        // one on the element itself. Set as an attribute it would replace the document's nonce. It
+        // stays in the nesting attributes, whose names are checked for spelling as on the server.
+        if (isNoncedElement && name.toLowerCase() === "nonce") {
+          continue;
         }
 
         if (tagName === "script" && name.toLowerCase() === "type") {
@@ -3563,16 +3744,12 @@ export default class Renderer {
 
     // Mirrors the server's is_binary/1 guard - a non-binary bitstring is not a tag name.
     if (Type.isBinary(value)) {
-      const tagNameText = Renderer.#normalizeTagName(Bitstring.toText(value));
-
       if ($.#findAttribute(attrsDom, "$ref") !== null) {
-        $.#validateRefTag(tagNameText);
+        $.#validateRefTag(Bitstring.toText(value));
       }
 
-      const tagName = Type.bitstring(tagNameText);
-
-      return Renderer.renderDom(
-        Type.tuple([Type.atom("element"), tagName, attrsDom, childrenDom]),
+      return Renderer.#renderElement(
+        Type.tuple([Type.atom("element"), value, attrsDom, childrenDom]),
         context,
         slots,
         defaultTarget,
@@ -3581,6 +3758,7 @@ export default class Renderer {
         slotsParentModule,
         keyScope,
         ancestors,
+        "dynamic_tag",
       );
     }
 
@@ -3644,7 +3822,9 @@ export default class Renderer {
     return EFFECT_ALLOWED_VALUES[effectSet.join(",")];
   }
 
-  // Based on render_tree/3 (element & slot case)
+  // Based on render_tree/3 (element & slot case) and render_element/6
+  //
+  // The origin tells whether the element was written in a template or named by a dynamic tag.
   static #renderElement(
     dom,
     context,
@@ -3655,6 +3835,7 @@ export default class Renderer {
     slotsParentModule,
     keyScope,
     ancestors,
+    origin = "template",
   ) {
     const currentTagName = Bitstring.toText(dom.data[1]);
 
@@ -3702,6 +3883,7 @@ export default class Renderer {
       nestingAttrs,
       parentModule,
       ancestors,
+      $.#spellingSource(origin, attrsDom),
     );
 
     // Before the children, so an element is claimed ahead of the elements inside it, as the server
@@ -4294,7 +4476,7 @@ export default class Renderer {
       slotsParentModule,
       slotsParentModule,
       keyScope,
-      ancestors,
+      $.#openSpelling(ancestors),
     );
   }
 
@@ -4370,7 +4552,7 @@ export default class Renderer {
       moduleProxy.__exModule__,
       parentModule,
       keyScope,
-      ancestors,
+      $.#openSpelling(ancestors),
     );
   }
 
@@ -4414,6 +4596,43 @@ export default class Renderer {
     });
   }
 
+  // Based on spelling_namespace/3
+  //
+  // The namespace an element's names are spelled for. An element whose start tag ends SVG or MathML
+  // content, like a <font> with a color, is spelled as in HTML, the only place the nesting check
+  // lets it render, as the build spells it.
+  //
+  // WARNING: must match spelling_namespace/3 on the server.
+  static #spellingNamespace(tagName, attrs, namespace) {
+    return Nesting.isForeignBreakout(tagName, attrs) ? "html" : namespace;
+  }
+
+  // Based on spelling_source/2
+  //
+  // Where the names of an element come from, as far as the build's spelling check goes: a dynamic
+  // tag, whose names the build never sees, a template with a spread, whose attribute names the
+  // build never sees, or a template alone.
+  static #spellingSource(origin, attrsDom) {
+    if (origin === "dynamic_tag") {
+      return "dynamic_tag";
+    }
+
+    return attrsDom.data.some((attrDom) =>
+      Type.isRecordTuple(attrDom, "spread", 2),
+    )
+      ? "spread"
+      : "template";
+  }
+
+  // Based on spelling_unchecked?/3
+  static #spellingUnchecked(name, check, namespaceDependentNames) {
+    if (check === "all") {
+      return true;
+    }
+
+    return check === "namespace_dependent" && namespaceDependentNames.has(name);
+  }
+
   // Based on spread_entries/1
   // Returns [key, value] term pairs. Structs are maps, but their __struct__ key is not a name.
   static #spreadEntries(value) {
@@ -4451,6 +4670,32 @@ export default class Renderer {
     return module !== null && Type.isAtom(module)
       ? `#m${$.#escapeKeyText(module.value)}`
       : "";
+  }
+
+  // Based on Hologram.Template.Helpers.tag_name_spelling/2
+  //
+  // How a tag name is spelled in the given namespace once the HTML parser has read it. The table is
+  // keyed by tag names taken from a value, so a lookup goes through Object.hasOwn - a tag named
+  // like an Object.prototype member would otherwise resolve to the inherited value instead of to
+  // itself.
+  static #tagNameSpelling(tagName, namespace) {
+    const downcased = $.#asciiDowncase(tagName);
+
+    return namespace === "svg" &&
+      Object.hasOwn(SVG_ADJUSTED_TAG_NAMES, downcased)
+      ? SVG_ADJUSTED_TAG_NAMES[downcased]
+      : downcased;
+  }
+
+  // Based on tag_spelling_check/2
+  //
+  // How much of an element's tag name the render checks, see #validateNameSpellings.
+  static #tagSpellingCheck(spelling, isOpen) {
+    if (spelling === "dynamic_tag") {
+      return "all";
+    }
+
+    return isOpen ? "namespace_dependent" : "none";
   }
 
   // Returns the throttle window in milliseconds from a modifiers map, or null when there is no
@@ -4573,6 +4818,31 @@ export default class Renderer {
     element.value = newValue;
   }
 
+  // Based on validate_attribute_name_spelling/5
+  static #validateAttributeNameSpelling(
+    name,
+    check,
+    tagName,
+    namespace,
+    parentModule,
+  ) {
+    if (
+      name.startsWith("$") ||
+      !$.#spellingUnchecked(name, check, NAMESPACE_DEPENDENT_ATTRIBUTE_NAMES)
+    ) {
+      return;
+    }
+
+    const spelling = $.#attributeNameSpelling(name, namespace);
+
+    if (spelling !== name) {
+      Interpreter.raiseMisuseError(
+        `the ${name} attribute on the <${tagName}> rendered by ${$.#nestingWriter(parentModule)} ` +
+          `has to be written ${spelling} in ${$.#namespaceLabel(namespace)}`,
+      );
+    }
+  }
+
   // A component module is recognized by its __props__/0 function, which the compiler bundles for
   // every component it reaches (a page module carries __params__/0 instead). A module that isn't in
   // the bundle at all has no proxy: the compiler can follow only module atoms appearing as literals
@@ -4611,6 +4881,52 @@ export default class Renderer {
     if (error !== null) {
       Interpreter.raiseMisuseError(
         $.#nestingMessage(`<${tagName}>`, parentModule, ancestors, error),
+      );
+    }
+  }
+
+  // Based on validate_name_spellings/6
+  //
+  // Refuses a name the build left unchecked that the browser's HTML parser would spell differently
+  // in the element's namespace: a dynamic tag's name and attribute names, the attribute names a
+  // spread gives, and the names of an element whose namespace the build didn't know. The build
+  // refused those last ones when spelled wrong in every namespace, so only a name with another
+  // spelling in some namespace can be wrong here, which takes one lookup.
+  //
+  // WARNING: must match validate_name_spellings/6 on the server.
+  static #validateNameSpellings(
+    tagName,
+    attrs,
+    namespace,
+    spelling,
+    checkedSpelling,
+    parentModule,
+  ) {
+    const isOpen = !checkedSpelling && !Nesting.isForeignBreakout(tagName, []);
+
+    const tagCheck = $.#tagSpellingCheck(spelling, isOpen);
+
+    const attributeCheck = $.#attributeSpellingCheck(spelling, isOpen);
+
+    if (tagCheck === "none" && attributeCheck === "none") {
+      return;
+    }
+
+    const spellingNamespace = $.#spellingNamespace(tagName, attrs, namespace);
+
+    if (
+      $.#spellingUnchecked(tagName, tagCheck, NAMESPACE_DEPENDENT_TAG_NAMES)
+    ) {
+      $.#validateTagNameSpelling(tagName, spellingNamespace, parentModule);
+    }
+
+    for (const [name] of attrs) {
+      $.#validateAttributeNameSpelling(
+        name,
+        attributeCheck,
+        tagName,
+        spellingNamespace,
+        parentModule,
       );
     }
   }
@@ -4736,6 +5052,18 @@ export default class Renderer {
     if (error !== null) {
       Interpreter.raiseMisuseError(
         $.#nestingMessage("an HTML comment", parentModule, ancestors, error),
+      );
+    }
+  }
+
+  // Based on validate_tag_name_spelling/3
+  static #validateTagNameSpelling(tagName, namespace, parentModule) {
+    const spelling = $.#tagNameSpelling(tagName, namespace);
+
+    if (spelling !== tagName) {
+      Interpreter.raiseMisuseError(
+        `<${tagName}> rendered by ${$.#nestingWriter(parentModule)} has to be written <${spelling}> ` +
+          `in ${$.#namespaceLabel(namespace)}`,
       );
     }
   }

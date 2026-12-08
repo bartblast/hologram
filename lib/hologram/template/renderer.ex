@@ -230,7 +230,10 @@ defmodule Hologram.Template.Renderer do
     # ancestors holds the elements the nodes sit in, innermost first, each with the module whose
     # template wrote it, as far as this render reaches up: an empty list when the parent is unknown,
     # and nil where nothing is checked: inside a public comment, whose content is text, and inside a
-    # <hologram-fill> marker, whose children are never printed.
+    # <hologram-fill> marker, whose children are never printed. An element's checked_spelling? tells
+    # whether the build checked the names of the elements in it for the namespace they're in, which
+    # it does for the elements its own template writes inside it, once that template tells their
+    # namespace (see Hologram.Template.DOM).
     #
     # json_script? tells whether the nodes are the content of a script element holding JSON.
     defstruct ancestors: [],
@@ -247,6 +250,7 @@ defmodule Hologram.Template.Renderer do
               [
                 %{
                   tag: String.t(),
+                  checked_spelling?: boolean,
                   namespace: Hologram.Template.HTMLNormalizer.namespace(),
                   context: Hologram.Template.HTMLNormalizer.context(),
                   scopes: Hologram.Template.Nesting.scopes(),
@@ -565,18 +569,21 @@ defmodule Hologram.Template.Renderer do
   end
 
   # A dynamic tag decides between the element and the component branch at render time, then behaves
-  # exactly like the equivalent static tag would. That includes its spelling: a name that only
-  # exists once the page renders is out of the compiler's reach, so it is spelled the way the
-  # parser would spell it here instead.
+  # exactly like the equivalent static tag would. Its name and attribute names only exist once the
+  # page renders, out of the compiler's reach, so their spelling is checked by the render.
   def render_tree({:dynamic_tag, {tag_name}, attrs_dom, children_dom}, env, server_struct)
       when is_binary(tag_name) do
-    normalized_tag_name = Helpers.normalize_tag_name(tag_name)
-
     if List.keymember?(attrs_dom, "$ref", 0) do
-      validate_ref_tag(normalized_tag_name)
+      validate_ref_tag(tag_name)
     end
 
-    render_tree({:element, normalized_tag_name, attrs_dom, children_dom}, env, server_struct)
+    # The slot, window and document clauses take only a tag with no children, the one shape they
+    # have, and anything else renders as an element like any other dynamic tag.
+    if tag_name in ["document", "slot", "window"] and children_dom == [] do
+      render_tree({:element, tag_name, attrs_dom, children_dom}, env, server_struct)
+    else
+      render_element(tag_name, attrs_dom, children_dom, env, server_struct, :dynamic_tag)
+    end
   end
 
   def render_tree({:dynamic_tag, {module}, props_dom, children_dom}, env, server_struct)
@@ -613,11 +620,14 @@ defmodule Hologram.Template.Renderer do
     # Slot content was written in the template that supplied it, not in the one holding the <slot />,
     # so a component in it belongs to the supplier. Without this a page's whole template would be
     # attributed to its layout, since a page's DOM is the layout's slot content.
-    render_tree(
-      env.slots[:default],
-      %Env{env | slots: [], parent_module: env.slots_parent_module},
-      server_struct
-    )
+    slot_env = %Env{
+      env
+      | ancestors: open_spelling(env.ancestors),
+        slots: [],
+        parent_module: env.slots_parent_module
+    }
+
+    render_tree(env.slots[:default], slot_env, server_struct)
   end
 
   # The <window> and <document> tags bind events to the window or document on the client. They have
@@ -640,55 +650,7 @@ defmodule Hologram.Template.Renderer do
   # WARNING: must match the client renderer's #renderElement, which clears the key scope for the
   # children the same way.
   def render_tree({:element, tag_name, attrs_dom, children_dom}, %Env{} = env, server_struct) do
-    attributes = render_tree_attributes(attrs_dom, env.key_scope)
-
-    children_ancestors = nesting_children_ancestors(tag_name, attributes, env)
-
-    # Before the children, so an element is claimed ahead of the elements inside it, as the client
-    # renderer claims it.
-    put_rendered_ref(attrs_dom, env.parent_module)
-
-    validate_data_transfer(attrs_dom, nil)
-
-    json_script? = json_script?(tag_name, attributes)
-
-    children_env = %Env{
-      env
-      | ancestors: children_ancestors,
-        json_script?: json_script?,
-        key_scope: nil,
-        tag_name: tag_name
-    }
-
-    {children, component_registry, mutated_server_struct} =
-      render_tree(children_dom, children_env, server_struct)
-
-    # Checked on the rendered children rather than where the value is interpolated, since the value
-    # can get here through a nested element, which doesn't carry this tag name, and the browser
-    # reads all of it as text all the same.
-    if tag_name in @trusted_html_refused_parents and contains_trusted_html?(children) do
-      raise ArgumentError,
-        message:
-          "trusted HTML can't be interpolated inside a <#{tag_name}> element, whose content the browser reads as text"
-    end
-
-    if tag_name in @raw_text_elems do
-      validate_text_only(children, tag_name)
-    end
-
-    final_children =
-      cond do
-        json_script? ->
-          write_json_script_children(children)
-
-        tag_name in @raw_text_elems ->
-          write_code_children(children, tag_name)
-
-        true ->
-          children
-      end
-
-    {{:element, tag_name, attributes, final_children}, component_registry, mutated_server_struct}
+    render_element(tag_name, attrs_dom, children_dom, env, server_struct, :template)
   end
 
   # Trusted HTML stays a node of its own in the tree, holding the string it was given: normalizing
@@ -863,6 +825,14 @@ defmodule Hologram.Template.Renderer do
     |> String.replace(@style_text_escapable_chars, &Map.fetch!(@style_text_escapes, &1))
   end
 
+  # How much of an element's attribute names the render checks, see validate_name_spellings/6.
+  defp attribute_spelling_check(spelling, _open?) when spelling in [:dynamic_tag, :spread],
+    do: :all
+
+  defp attribute_spelling_check(_spelling, true), do: :namespace_dependent
+
+  defp attribute_spelling_check(_spelling, false), do: :none
+
   defp build_layout_props_dom(page_module, page_state) do
     page_module.__layout_props__()
     |> Enum.into(%{cid: "layout"})
@@ -877,6 +847,21 @@ defmodule Hologram.Template.Renderer do
     |> Stream.map(&evaluate_prop_value/1)
     |> Stream.map(&normalize_prop_name/1)
     |> Enum.into(%{})
+  end
+
+  # Whether the build checked the names of the elements its template writes inside the element for
+  # their namespace: once the element tells their namespace, and until something it doesn't write,
+  # like a component or slot content, starts. An element whose start tag ends SVG or MathML content
+  # is in HTML, and so tells it. A dynamic tag's content goes where the render puts it, and an
+  # annotation-xml's encoding can come from an expression, so neither tells it.
+  #
+  # WARNING: must match the client renderer's #childrenCheckedSpelling (renderer.mjs).
+  defp children_checked_spelling?(_tag_name, :dynamic_tag, _checked_spelling?), do: false
+
+  defp children_checked_spelling?("annotation-xml", _spelling, _checked_spelling?), do: false
+
+  defp children_checked_spelling?(tag_name, _spelling, checked_spelling?) do
+    checked_spelling? or Nesting.foreign_breakout?(tag_name, [])
   end
 
   # The context the children of an element printed in the given context sit in. Attribute values
@@ -1651,27 +1636,45 @@ defmodule Hologram.Template.Renderer do
     (is_map(value) and not is_struct(value)) or (is_list(value) and Keyword.keyword?(value))
   end
 
+  # WARNING: must match the client renderer's #namespaceLabel (renderer.mjs).
+  defp namespace_label(:html), do: "HTML"
+
+  defp namespace_label(:math), do: "MathML"
+
+  defp namespace_label(:svg), do: "SVG"
+
   # Checks the element against the elements it sits in, and returns the ones its children sit in. A
   # <hologram-fill> marker is printed as the HTML filed under its name, never as an element with its
   # children, so neither it nor anything in it is checked.
   #
   # WARNING: must match the client renderer's #nestingChildrenAncestors (renderer.mjs).
-  defp nesting_children_ancestors(_tag_name, _attributes, %Env{ancestors: nil}), do: nil
+  defp nesting_children_ancestors(_tag_name, _attributes, %Env{ancestors: nil}, _spelling),
+    do: nil
 
-  defp nesting_children_ancestors("hologram-fill", _attributes, _env), do: nil
+  defp nesting_children_ancestors("hologram-fill", _attributes, _env, _spelling), do: nil
 
-  defp nesting_children_ancestors(tag_name, attributes, %Env{ancestors: ancestors} = env) do
-    validate_element_nesting(tag_name, attributes, env)
-
-    context =
+  defp nesting_children_ancestors(
+         tag_name,
+         attributes,
+         %Env{ancestors: ancestors} = env,
+         spelling
+       ) do
+    {context, checked_spelling?} =
       case ancestors do
-        [] -> :html
-        [parent | _ancestors] -> parent.context
+        [] -> {:html, false}
+        [parent | _ancestors] -> {parent.context, parent.checked_spelling?}
       end
+
+    namespace = HTMLNormalizer.element_namespace(tag_name, context)
+
+    validate_name_spellings(tag_name, attributes, namespace, spelling, checked_spelling?, env)
+
+    validate_element_nesting(tag_name, attributes, env)
 
     entry = %{
       tag: tag_name,
-      namespace: HTMLNormalizer.element_namespace(tag_name, context),
+      checked_spelling?: children_checked_spelling?(tag_name, spelling, checked_spelling?),
+      namespace: namespace,
       context: children_context(tag_name, attributes, context),
       module: env.parent_module
     }
@@ -1811,6 +1814,16 @@ defmodule Hologram.Template.Renderer do
     %{context: :html, csp_stamp: csp_stamp(opts), fills: opts[:fills] || %{}}
   end
 
+  # The ancestors of nodes another template writes, whose names the build checked with no namespace
+  # known, see children_checked_spelling?/3.
+  #
+  # WARNING: must match the client renderer's #openSpelling (renderer.mjs).
+  defp open_spelling([%{checked_spelling?: true} = parent | ancestors]) do
+    [%{parent | checked_spelling?: false} | ancestors]
+  end
+
+  defp open_spelling(ancestors), do: ancestors
+
   defp put_initial_page_flag_context(page_component_struct, initial_page?) do
     Component.put_context(
       page_component_struct,
@@ -1912,6 +1925,61 @@ defmodule Hologram.Template.Renderer do
   defp rendered_from(nil), do: ""
 
   defp rendered_from(module), do: ~s/, rendered from "#{Reflection.module_name(module)}"/
+
+  # The origin tells whether the element was written in a template or named by a dynamic tag.
+  defp render_element(tag_name, attrs_dom, children_dom, %Env{} = env, server_struct, origin) do
+    attributes = render_tree_attributes(attrs_dom, env.key_scope)
+
+    spelling = spelling_source(origin, attrs_dom)
+
+    children_ancestors = nesting_children_ancestors(tag_name, attributes, env, spelling)
+
+    # Before the children, so an element is claimed ahead of the elements inside it, as the client
+    # renderer claims it.
+    put_rendered_ref(attrs_dom, env.parent_module)
+
+    validate_data_transfer(attrs_dom, nil)
+
+    json_script? = json_script?(tag_name, attributes)
+
+    children_env = %Env{
+      env
+      | ancestors: children_ancestors,
+        json_script?: json_script?,
+        key_scope: nil,
+        tag_name: tag_name
+    }
+
+    {children, component_registry, mutated_server_struct} =
+      render_tree(children_dom, children_env, server_struct)
+
+    # Checked on the rendered children rather than where the value is interpolated, since the value
+    # can get here through a nested element, which doesn't carry this tag name, and the browser
+    # reads all of it as text all the same.
+    if tag_name in @trusted_html_refused_parents and contains_trusted_html?(children) do
+      raise ArgumentError,
+        message:
+          "trusted HTML can't be interpolated inside a <#{tag_name}> element, whose content the browser reads as text"
+    end
+
+    if tag_name in @raw_text_elems do
+      validate_text_only(children, tag_name)
+    end
+
+    final_children =
+      cond do
+        json_script? ->
+          write_json_script_children(children)
+
+        tag_name in @raw_text_elems ->
+          write_code_children(children, tag_name)
+
+        true ->
+          children
+      end
+
+    {{:element, tag_name, attributes, final_children}, component_registry, mutated_server_struct}
+  end
 
   defp render_initialized_page(
          page_module,
@@ -2054,7 +2122,8 @@ defmodule Hologram.Template.Renderer do
        ) do
     template_env = %Env{
       env
-      | key_scope: key_scope,
+      | ancestors: open_spelling(env.ancestors),
+        key_scope: key_scope,
         parent_module: module,
         slots: [default: children_dom],
         slots_parent_module: env.parent_module
@@ -2188,6 +2257,32 @@ defmodule Hologram.Template.Renderer do
     if sequence_start?(candidate, tag_name), do: candidate, else: ""
   end
 
+  # The namespace an element's names are spelled for. An element whose start tag ends SVG or MathML
+  # content, like a <font> with a color, is spelled as in HTML, the only place the nesting check
+  # lets it render, as the build spells it.
+  #
+  # WARNING: must match the client renderer's #spellingNamespace (renderer.mjs).
+  defp spelling_namespace(tag_name, attributes, namespace) do
+    if Nesting.foreign_breakout?(tag_name, attributes), do: :html, else: namespace
+  end
+
+  # Where the names of an element come from, as far as the build's spelling check goes: a dynamic
+  # tag, whose names the build never sees, a template with a spread, whose attribute names the build
+  # never sees, or a template alone.
+  defp spelling_source(:dynamic_tag, _attrs_dom), do: :dynamic_tag
+
+  defp spelling_source(:template, attrs_dom) do
+    if Enum.any?(attrs_dom, &match?({:spread, _value}, &1)), do: :spread, else: :template
+  end
+
+  defp spelling_unchecked?(_name, :all, _namespace_dependent?), do: true
+
+  defp spelling_unchecked?(_name, :none, _namespace_dependent?), do: false
+
+  defp spelling_unchecked?(name, :namespace_dependent, namespace_dependent?) do
+    namespace_dependent?.(name)
+  end
+
   defp spread_entries(value)
 
   # Structs are maps, but their __struct__ key is not a name.
@@ -2219,6 +2314,13 @@ defmodule Hologram.Template.Renderer do
   end
 
   defp struct_key_part(_map), do: ""
+
+  # How much of an element's tag name the render checks, see validate_name_spellings/6.
+  defp tag_spelling_check(:dynamic_tag, _open?), do: :all
+
+  defp tag_spelling_check(_spelling, true), do: :namespace_dependent
+
+  defp tag_spelling_check(_spelling, false), do: :none
 
   # A key named like a prop (a param on a page) can't be declared, since the state would shadow it,
   # so the hint points at the props instead: the usual cause is init copying its props into state. A
@@ -2272,6 +2374,22 @@ defmodule Hologram.Template.Renderer do
       end
 
     ~s/undefined var @#{key} in the template of "#{Reflection.module_name(module)}", #{available_vars}/
+  end
+
+  defp validate_attribute_name_spelling("$" <> _rest, _check, _tag_name, _namespace, _module),
+    do: :ok
+
+  defp validate_attribute_name_spelling(name, check, tag_name, namespace, module) do
+    if spelling_unchecked?(name, check, &Helpers.namespace_dependent_attribute_name?/1) do
+      spelling = Helpers.attribute_name_spelling(name, namespace)
+
+      if spelling != name do
+        raise Hologram.MisuseError,
+          message:
+            "the #{name} attribute on the <#{tag_name}> rendered by #{nesting_writer(module)} " <>
+              "has to be written #{spelling} in #{namespace_label(namespace)}"
+      end
+    end
   end
 
   # The build judges a literal $data_transfer. This judges the value it renders with, literal or not.
@@ -2338,6 +2456,41 @@ defmodule Hologram.Template.Renderer do
           message:
             nesting_message("<#{tag_name}>", env.parent_module, ancestors, index, explanation)
     end
+  end
+
+  # Refuses a name the build left unchecked that the browser's HTML parser would spell differently
+  # in the element's namespace, see Hologram.Template.DOM: a dynamic tag's name and attribute names,
+  # the attribute names a spread gives, and the names of an element whose namespace the build didn't
+  # know. The build refused those last ones when spelled wrong in every namespace, so only a name
+  # with another spelling in some namespace can be wrong here, which takes one lookup.
+  #
+  # WARNING: must match the client renderer's #validateNameSpellings (renderer.mjs).
+  defp validate_name_spellings(tag_name, attributes, namespace, spelling, checked_spelling?, env) do
+    open? = not checked_spelling? and not Nesting.foreign_breakout?(tag_name, [])
+
+    tag_check = tag_spelling_check(spelling, open?)
+
+    attribute_check = attribute_spelling_check(spelling, open?)
+
+    if tag_check != :none or attribute_check != :none do
+      spelling_namespace = spelling_namespace(tag_name, attributes, namespace)
+
+      if spelling_unchecked?(tag_name, tag_check, &Helpers.namespace_dependent_tag_name?/1) do
+        validate_tag_name_spelling(tag_name, spelling_namespace, env.parent_module)
+      end
+
+      Enum.each(attributes, fn {name, _value} ->
+        validate_attribute_name_spelling(
+          name,
+          attribute_check,
+          tag_name,
+          spelling_namespace,
+          env.parent_module
+        )
+      end)
+    end
+
+    :ok
   end
 
   # Only a page's init/3 ends the request. A component is initialized after it, in template order,
@@ -2438,6 +2591,17 @@ defmodule Hologram.Template.Renderer do
   end
 
   defp validate_spread_key(key), do: key
+
+  defp validate_tag_name_spelling(tag_name, namespace, module) do
+    spelling = Helpers.tag_name_spelling(tag_name, namespace)
+
+    if spelling != tag_name do
+      raise Hologram.MisuseError,
+        message:
+          "<#{tag_name}> rendered by #{nesting_writer(module)} has to be written <#{spelling}> " <>
+            "in #{namespace_label(namespace)}"
+    end
+  end
 
   # Refuses an HTML comment the browser's HTML parser would read as text.
   #

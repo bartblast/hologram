@@ -139,36 +139,42 @@ defmodule Hologram.Template.HelpersTest do
     end
   end
 
-  describe "normalize_tag_name/1" do
-    test "HTML tag name with uppercase chars" do
-      assert normalize_tag_name("DIV") == "div"
-      assert normalize_tag_name("DiV") == "div"
-    end
-
-    test "HTML tag name that is already lowercase" do
-      assert normalize_tag_name("div") == "div"
-    end
-
-    test "SVG tag name that lost its case" do
-      assert normalize_tag_name("lineargradient") == "linearGradient"
-      assert normalize_tag_name("LINEARGRADIENT") == "linearGradient"
-    end
-
-    test "SVG tag name that is already spelled the way the parser spells it" do
-      assert normalize_tag_name("linearGradient") == "linearGradient"
-    end
-
-    test "SVG tag name the parser has no spelling for" do
-      # The list belongs to the HTML parsing spec and predates feDropShadow, so no markup produces
-      # that element. The name is treated like any other name the parser does not restore.
-      assert normalize_tag_name("feDropShadow") == "fedropshadow"
-    end
-
-    test "every SVG tag name whose case the parser restores" do
-      for {lowercased, restored} <- @svg_adjusted_tag_names do
-        assert normalize_tag_name(lowercased) == restored
-        assert normalize_tag_name(restored) == restored
+  describe "namespace_dependent_attribute_name?/1" do
+    test "every SVG attribute name whose case the parser restores, in each spelling" do
+      for {lowercased, restored} <- @svg_adjusted_attribute_names do
+        assert namespace_dependent_attribute_name?(lowercased)
+        assert namespace_dependent_attribute_name?(restored)
       end
+    end
+
+    test "MathML attribute name whose case the parser restores, in each spelling" do
+      assert namespace_dependent_attribute_name?("definitionurl")
+      assert namespace_dependent_attribute_name?("definitionURL")
+    end
+
+    test "other spelling of a name whose case the parser restores" do
+      refute namespace_dependent_attribute_name?("VIEWBOX")
+    end
+
+    test "attribute name spelled the same everywhere" do
+      refute namespace_dependent_attribute_name?("class")
+    end
+  end
+
+  describe "namespace_dependent_tag_name?/1" do
+    test "every SVG tag name whose case the parser restores, in each spelling" do
+      for {lowercased, restored} <- @svg_adjusted_tag_names do
+        assert namespace_dependent_tag_name?(lowercased)
+        assert namespace_dependent_tag_name?(restored)
+      end
+    end
+
+    test "other spelling of a name whose case the parser restores" do
+      refute namespace_dependent_tag_name?("LINEARGRADIENT")
+    end
+
+    test "tag name spelled the same everywhere" do
+      refute namespace_dependent_tag_name?("div")
     end
   end
 

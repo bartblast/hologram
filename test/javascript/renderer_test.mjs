@@ -38,6 +38,9 @@ import {defineModule136Fixture} from "./support/fixtures/renderer/module_136.mjs
 import {defineModule139Fixture} from "./support/fixtures/renderer/module_139.mjs";
 import {defineModule140Fixture} from "./support/fixtures/renderer/module_140.mjs";
 import {defineModule141Fixture} from "./support/fixtures/renderer/module_141.mjs";
+import {defineModule144Fixture} from "./support/fixtures/renderer/module_144.mjs";
+import {defineModule145Fixture} from "./support/fixtures/renderer/module_145.mjs";
+import {defineModule146Fixture} from "./support/fixtures/renderer/module_146.mjs";
 import {defineModule14Fixture} from "./support/fixtures/renderer/module_14.mjs";
 import {defineModule15Fixture} from "./support/fixtures/renderer/module_15.mjs";
 import {defineModule16Fixture} from "./support/fixtures/renderer/module_16.mjs";
@@ -158,6 +161,9 @@ defineModule136Fixture();
 defineModule139Fixture();
 defineModule140Fixture();
 defineModule141Fixture();
+defineModule144Fixture();
+defineModule145Fixture();
+defineModule146Fixture();
 defineModule14Fixture();
 defineModule15Fixture();
 defineModule16Fixture();
@@ -8765,28 +8771,77 @@ describe("Renderer", () => {
 
     it("tag name with uppercase chars", () => {
       // <{"DIV"}></{"DIV"}>
-      const result = render(dynamicTag(Type.bitstring("DIV")));
-
-      assert.deepStrictEqual(result, vnode("div", {attrs: {}, on: {}}, []));
-    });
-
-    it("SVG tag name that lost its case", () => {
-      // <{"lineargradient"}></{"lineargradient"}>
-      const result = render(dynamicTag(Type.bitstring("lineargradient")));
-
-      assert.deepStrictEqual(
-        result,
-        vnode("linearGradient", {attrs: {}, on: {}}, []),
+      assertBoxedError(
+        () => render(dynamicTag(Type.bitstring("DIV"))),
+        "Hologram.MisuseError",
+        "<DIV> rendered by a template has to be written <div> in HTML",
       );
     });
 
-    it("SVG tag name that is already spelled the way the parser spells it", () => {
-      // <{"linearGradient"}></{"linearGradient"}>
-      const result = render(dynamicTag(Type.bitstring("linearGradient")));
+    it("tag name with mixed case chars", () => {
+      // <{"dIV"}></{"dIV"}>
+      assertBoxedError(
+        () => render(dynamicTag(Type.bitstring("dIV"))),
+        "Hologram.MisuseError",
+        "<dIV> rendered by a template has to be written <div> in HTML",
+      );
+    });
+
+    it("SVG tag name spelled the way the parser spells it, inside SVG", () => {
+      // <svg><{"linearGradient"}></{"linearGradient"}></svg>
+      const node = Type.tuple([
+        Type.atom("element"),
+        Type.bitstring("svg"),
+        Type.list(),
+        Type.list([dynamicTag(Type.bitstring("linearGradient"))]),
+      ]);
 
       assert.deepStrictEqual(
-        result,
-        vnode("linearGradient", {attrs: {}, on: {}}, []),
+        render(node),
+        vnode("svg", {attrs: {}, on: {}}, [
+          vnode("linearGradient", {attrs: {}, on: {}}, []),
+        ]),
+      );
+    });
+
+    it("SVG tag name that lost its case, inside SVG", () => {
+      // <svg><{"lineargradient"}></{"lineargradient"}></svg>
+      const node = Type.tuple([
+        Type.atom("element"),
+        Type.bitstring("svg"),
+        Type.list(),
+        Type.list([dynamicTag(Type.bitstring("lineargradient"))]),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<lineargradient> rendered by a template has to be written <linearGradient> in SVG",
+      );
+    });
+
+    it("SVG tag name spelled the way the parser spells it in SVG, outside SVG", () => {
+      // <{"linearGradient"}></{"linearGradient"}>
+      assertBoxedError(
+        () => render(dynamicTag(Type.bitstring("linearGradient"))),
+        "Hologram.MisuseError",
+        "<linearGradient> rendered by a template has to be written <lineargradient> in HTML",
+      );
+    });
+
+    it("attribute name with uppercase chars", () => {
+      // <{"div"} tabIndex="1"></{"div"}>
+      const attrsDom = Type.list([
+        Type.tuple([
+          Type.bitstring("tabIndex"),
+          Type.keywordList([[Type.atom("text"), Type.bitstring("1")]]),
+        ]),
+      ]);
+
+      assertBoxedError(
+        () => render(dynamicTag(Type.bitstring("div"), attrsDom)),
+        "Hologram.MisuseError",
+        "the tabIndex attribute on the <div> rendered by a template has to be written tabindex in HTML",
       );
     });
 
@@ -15318,6 +15373,237 @@ describe("Renderer", () => {
       const result = render(node);
 
       assert.equal(result.children[0].sel, "hologram-fill");
+    });
+  });
+
+  // IMPORTANT!
+  // Keep client-side Renderer "name spelling" and server-side Renderer "name spelling" unit tests
+  // consistent.
+  describe("name spelling", () => {
+    const componentNode = (name, childrenDom = []) =>
+      Type.tuple([
+        Type.atom("component"),
+        Type.alias(`Hologram.Test.Fixtures.Template.Renderer.${name}`),
+        Type.list(),
+        Type.list(childrenDom),
+      ]);
+
+    const elementWith = (tagName, attrsDom, childrenDom) =>
+      Type.tuple([
+        Type.atom("element"),
+        Type.bitstring(tagName),
+        Type.list(attrsDom),
+        Type.list(childrenDom),
+      ]);
+
+    const spread = (value) =>
+      Type.tuple([Type.atom("spread"), Type.tuple([value])]);
+
+    const textAttribute = (name, value) =>
+      Type.tuple([
+        Type.bitstring(name),
+        Type.keywordList([[Type.atom("text"), Type.bitstring(value)]]),
+      ]);
+
+    const render = (node) =>
+      Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+
+    it("spread key with uppercase chars", () => {
+      // <div {...%{tabIndex: 1}}></div>
+      const node = elementWith(
+        "div",
+        [spread(Type.map([[Type.atom("tabIndex"), Type.integer(1)]]))],
+        [],
+      );
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "the tabIndex attribute on the <div> rendered by a template has to be written tabindex in HTML",
+      );
+    });
+
+    it("spread key spelled the way the parser spells it in SVG, inside SVG", () => {
+      // <svg {...%{viewBox: "0 0 1 1"}}></svg>
+      const node = elementWith(
+        "svg",
+        [spread(Type.map([[Type.atom("viewBox"), Type.bitstring("0 0 1 1")]]))],
+        [],
+      );
+
+      assert.deepStrictEqual(
+        render(node),
+        vnode("svg", {attrs: {viewBox: "0 0 1 1"}, on: {}}, []),
+      );
+    });
+
+    it("attribute name that lost its case, on a component's top-level element inside SVG", () => {
+      // <div><svg><Module144 /></svg></div>, where Module144 is <path viewbox="0 0 1 1" />
+      const node = elementWith(
+        "div",
+        [],
+        [elementWith("svg", [], [componentNode("Module144")])],
+      );
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "the viewbox attribute on the <path> rendered by Hologram.Test.Fixtures.Template.Renderer.Module144 has to be written viewBox in SVG",
+      );
+    });
+
+    it("attribute name spelled the way the parser spells it, on a component's top-level element inside SVG", () => {
+      // <div><svg><Module145 /></svg></div>, where Module145 is <path viewBox="0 0 1 1" />
+      const node = elementWith(
+        "div",
+        [],
+        [elementWith("svg", [], [componentNode("Module145")])],
+      );
+
+      assert.deepStrictEqual(
+        render(node),
+        vnode("div", {attrs: {}, on: {}}, [
+          vnode("svg", {attrs: {}, on: {}}, [
+            vnode("path", {attrs: {viewBox: "0 0 1 1"}, on: {}}, []),
+          ]),
+        ]),
+      );
+    });
+
+    it("attribute name spelled the way the parser spells it in SVG, on a component's top-level element outside SVG", () => {
+      // <div><Module145 /></div>, where Module145 is <path viewBox="0 0 1 1" />
+      const node = elementWith("div", [], [componentNode("Module145")]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "the viewBox attribute on the <path> rendered by Hologram.Test.Fixtures.Template.Renderer.Module145 has to be written viewbox in HTML",
+      );
+    });
+
+    it("attribute name that lost its case, in slot content placed inside SVG", () => {
+      // <Module146><path viewbox="0 0 1 1" /></Module146>, where Module146 is
+      // <div><svg><slot /></svg></div>
+      const pathNode = elementWith(
+        "path",
+        [textAttribute("viewbox", "0 0 1 1")],
+        [],
+      );
+
+      assertBoxedError(
+        () => render(componentNode("Module146", [pathNode])),
+        "Hologram.MisuseError",
+        "the viewbox attribute on the <path> rendered by a template has to be written viewBox in SVG",
+      );
+    });
+
+    it("attribute name that lost its case, inside a dynamic tag rendered as SVG", () => {
+      // <div><{"svg"}><path viewbox="0 0 1 1" /></{"svg"}></div>
+      const pathNode = elementWith(
+        "path",
+        [textAttribute("viewbox", "0 0 1 1")],
+        [],
+      );
+
+      const node = elementWith(
+        "div",
+        [],
+        [
+          Type.tuple([
+            Type.atom("dynamic_tag"),
+            Type.tuple([Type.bitstring("svg")]),
+            Type.list(),
+            Type.list([pathNode]),
+          ]),
+        ],
+      );
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "the viewbox attribute on the <path> rendered by a template has to be written viewBox in SVG",
+      );
+    });
+
+    it("attribute name that lost its case, inside an annotation-xml", () => {
+      // <div><math><annotation-xml encoding="application/x"><mi definitionurl="a"></mi></annotation-xml></math></div>
+      const miNode = elementWith(
+        "mi",
+        [textAttribute("definitionurl", "a")],
+        [],
+      );
+
+      const annotationXmlNode = elementWith(
+        "annotation-xml",
+        [textAttribute("encoding", "application/x")],
+        [miNode],
+      );
+
+      const node = elementWith(
+        "div",
+        [],
+        [elementWith("math", [], [annotationXmlNode])],
+      );
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "the definitionurl attribute on the <mi> rendered by a template has to be written definitionURL in MathML",
+      );
+    });
+
+    it("attribute name on an element that ends SVG content, in slot content placed inside SVG", () => {
+      // <Module146><font color="red" viewbox="0 0 1 1"></font></Module146>, where Module146 is
+      // <div><svg><slot /></svg></div>
+      const fontNode = elementWith(
+        "font",
+        [textAttribute("color", "red"), textAttribute("viewbox", "0 0 1 1")],
+        [],
+      );
+
+      assertBoxedError(
+        () => render(componentNode("Module146", [fontNode])),
+        "Hologram.MisuseError",
+        "<font> rendered by a template can't be inside the <svg> rendered by Hologram.Test.Fixtures.Template.Renderer.Module146, since the browser's HTML parser ends the <svg> before it",
+      );
+    });
+
+    it("nonce spread key with uppercase chars", () => {
+      // <script {...%{NONCE: "a"}}></script>
+      const node = elementWith(
+        "script",
+        [spread(Type.map([[Type.atom("NONCE"), Type.bitstring("a")]]))],
+        [],
+      );
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "the NONCE attribute on the <script> rendered by a template has to be written nonce in HTML",
+      );
+    });
+
+    it("attribute name spelled the way the parser spells it in MathML, inside MathML", () => {
+      // <math><{"mi"} definitionURL="a"></{"mi"}></math>
+      const node = elementWith(
+        "math",
+        [],
+        [
+          Type.tuple([
+            Type.atom("dynamic_tag"),
+            Type.tuple([Type.bitstring("mi")]),
+            Type.list([textAttribute("definitionURL", "a")]),
+            Type.list(),
+          ]),
+        ],
+      );
+
+      assert.deepStrictEqual(
+        render(node),
+        vnode("math", {attrs: {}, on: {}}, [
+          vnode("mi", {attrs: {definitionURL: "a"}, on: {}}, []),
+        ]),
+      );
     });
   });
 
