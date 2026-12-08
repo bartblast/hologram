@@ -996,7 +996,7 @@ describe("Vdom", () => {
         const rendered = vnode(tagName, {attrs: {}}, renderedChildren);
         const mirrored = Vdom.mirror(rendered, element);
 
-        return {element, patched: () => patch(mirrored, rendered)};
+        return {element, mirrored, patched: () => patch(mirrored, rendered)};
       };
 
       it("leaves foreign elements at the start, middle and end of the head alone", () => {
@@ -1816,17 +1816,16 @@ describe("Vdom", () => {
       it("raises on a range that lost its end comment and has a layout element after it", () => {
         // The render has the <div> before the range, so the <div> must not be claimed past the
         // range's start comment, which would leave the range nothing to pair with.
-        const element = document.implementation.createHTMLDocument("").body;
-
-        element.innerHTML = "<!--hologram-html--><b>a</b><div></div>";
-
-        const rendered = vnode("body", {attrs: {}}, [
-          vnode("div", {attrs: {}, key: "k1"}, []),
-          Vdom.trustedHtmlVnode("<b>a</b>", null),
-        ]);
-
         assert.throws(
-          () => Vdom.mirror(rendered, element),
+          () =>
+            adoptIn(
+              "body",
+              [
+                vnode("div", {attrs: {}, key: "k1"}, []),
+                Vdom.trustedHtmlVnode("<b>a</b>", null),
+              ],
+              "<!--hologram-html--><b>a</b><div></div>",
+            ),
           HologramRuntimeError,
           "trusted HTML was moved by the browser's HTML parser",
         );
@@ -1892,14 +1891,12 @@ describe("Vdom", () => {
             : `<div id="a${index}"></div>`,
         ).join("");
 
-        const {element} = adoptIn(
+        const {element, mirrored} = adoptIn(
           "body",
           renderedChildren,
           toolHtml + layoutHtml,
         );
         const nodes = Array.from(element.children);
-        const rendered = vnode("body", {attrs: {}}, renderedChildren);
-        const mirrored = Vdom.mirror(rendered, element);
 
         const claims = mirrored.children.map((child) => [
           child.key,
@@ -2219,13 +2216,13 @@ describe("Vdom", () => {
             const renderedChildren = Vdom.finalizeChildren(
               renderedItems.map(itemVnode),
             );
-            const {element} = adoptIn("body", renderedChildren, html);
+            const {element, mirrored} = adoptIn("body", renderedChildren, html);
             const nodes = Array.from(element.childNodes);
-            const rendered = vnode("body", {attrs: {}}, renderedChildren);
 
-            const claims = Vdom.mirror(rendered, element).children.map(
-              (child) => [child.key, nodes.indexOf(child.elm)],
-            );
+            const claims = mirrored.children.map((child) => [
+              child.key,
+              nodes.indexOf(child.elm),
+            ]);
 
             const expectedClaims = expectedIndexes(renderedItems, pageItems)
               .map((pageIndex, renderedIndex) => [
