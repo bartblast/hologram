@@ -68,9 +68,10 @@ defmodule Hologram.Test.MigrationCase do
   system fields are always allowed), a value of the wrong kind for a to-one or a to-many, a nested
   row whose id or reference the row holding it contradicts, and a field a backfill or an
   `old_clients_get:` reads that the row doesn't give, so a row written for the wrong side of the
-  migration fails at once. The one exception is a type the migration deletes:
-  `down/2` gives `:withheld` for its rows, spelled as the model has it right before the migration,
-  without checking their fields.
+  migration fails at once. The one exception is a type the migration deletes with
+  `old_clients_get: []`: `down/2` gives `:withheld` for its rows, spelled as the model has it right
+  before the migration, without checking their fields. A delete without it has old tabs reload, so
+  `down/2` raises, as below.
 
   Both raise `Hologram.CompileError` for any file the migrator refuses whatever the rows hold, such
   as a constant backfill or default that doesn't suit the member's type or rules, an
@@ -168,7 +169,8 @@ defmodule Hologram.Test.MigrationCase do
   Returns what a tab built right before the migration gets for the given row of the given entity
   type, under the names the tab knows, or `:withheld` when such a tab isn't given the row. The type
   and the row are spelled as the model has them right after the migration, except a type the
-  migration deletes, spelled as before it, whose rows are withheld with their fields unchecked.
+  migration deletes with `old_clients_get: []`, spelled as before it, whose rows are withheld with
+  their fields unchecked.
 
   See the module docs for the shape of a row and what raises.
   """
