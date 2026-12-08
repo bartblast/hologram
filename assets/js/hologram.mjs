@@ -2167,14 +2167,23 @@ export default class Hologram {
     // and the copy under that id is restored as usual. Never with the history id, which is that of
     // whichever page is on screen then. Only while the browser is still on the entry, else the
     // entry stays listed for the next return.
+    //
+    // The entry was looked up before the wait for the first render, and app code can replace it in
+    // the meantime, keeping its key for another page. The entry is then dropped as findUntaggedEntry
+    // drops it, and its id is read from the entry as it is now, not from the event.
     let historyEntryId = event.state;
 
     if (
       untaggedEntry !== null &&
       globalThis.navigation.currentEntry.key === entryKey
     ) {
-      historyEntryId = untaggedEntry.pageId;
-      history.replaceState(historyEntryId, null);
+      if (window.location.pathname === untaggedEntry.path) {
+        historyEntryId = untaggedEntry.pageId;
+        history.replaceState(historyEntryId, null);
+      } else {
+        historyEntryId = history.state;
+      }
+
       $.#removeUntaggedEntry(entryKey);
     }
 
