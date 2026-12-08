@@ -248,6 +248,25 @@ describe("Client", () => {
       assert.strictEqual(result, "?amount=0");
     });
 
+    it("skips params whose value is nil", () => {
+      const params = Type.map([
+        [Type.atom("category"), Type.nil()],
+        [Type.atom("page"), Type.integer(2)],
+      ]);
+
+      const result = Client.buildPageQueryString(params);
+
+      assert.strictEqual(result, "?page=2");
+    });
+
+    it("returns empty string when every param is nil", () => {
+      const params = Type.map([[Type.atom("category"), Type.nil()]]);
+
+      const result = Client.buildPageQueryString(params);
+
+      assert.strictEqual(result, "");
+    });
+
     it("handles empty string value", () => {
       const params = Type.map([[Type.atom("search"), Type.bitstring("")]]);
 
@@ -688,8 +707,8 @@ describe("Client", () => {
       originalInstanceId = App.instanceId;
       App.instanceId = "test-instance-id";
 
-      // The request names the tab's build, read from here: a test file before this one can leave
-      // it set to settings without one.
+      // The request names the tab's build, read from here. These tests pin a build that has no
+      // data model, so there are no sync settings.
       originalSync = globalThis.Hologram.sync;
       globalThis.Hologram.sync = null;
 
@@ -1042,7 +1061,7 @@ describe("Client", () => {
       const answering = Client.sendSyncOps("my_token", REQUEST, OPS);
       const {signal} = fetching.firstCall.args[1];
 
-      await clock.tickAsync(Config.mutationTimeoutMs - 1);
+      await clock.tickAsync(Config.writeTimeoutMs - 1);
       assert.isFalse(signal.aborted);
 
       await clock.tickAsync(1);

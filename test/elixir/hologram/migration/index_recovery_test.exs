@@ -29,6 +29,7 @@ defmodule Hologram.Migration.IndexRecoveryTest do
   alias Hologram.DB.Connection
   alias Hologram.DB.DDL
   alias Hologram.DB.Mapper
+  alias Hologram.DB.Schema
   alias Hologram.Entity.Model
   alias Hologram.Migration.Value
 
@@ -61,6 +62,10 @@ defmodule Hologram.Migration.IndexRecoveryTest do
     nulls_distinct: false,
     unique: true
   }
+
+  @retired_index "my_app_task_slug_kind_$old_uidx"
+
+  @slug_kind_index "my_app_task_slug_kind_$uidx"
 
   @duplicate_key_msg ~s{found 1 duplicate key in "my_app_task" over ("kind", "code") - a unique index cannot be built while rows repeat a key - update the rows or drop the unique declaration}
 
@@ -121,6 +126,21 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       Connection.query(~s|SELECT COUNT(*) FROM "hologram_data".#{from_where}|)
 
     count
+  end
+
+  # The key's index as the given model derives it, under its retired name - what the file's
+  # retirement leaves from the index the file replaced.
+  defp create_retired_index(model, name \\ @retired_index) do
+    definition =
+      model
+      |> Mapper.derive_from_model!()
+      |> Schema.from_mapping()
+      |> get_in([Access.key!(:tables), "my_app_task", :indexes, @slug_kind_index])
+
+    %{op: :create_index, table: "my_app_task", index: name}
+    |> Map.merge(definition)
+    |> DDL.statements()
+    |> Enum.each(&({:ok, _result} = Connection.query(&1)))
   end
 
   defp delete_all_rows_but_one(table) do
@@ -253,6 +273,15 @@ defmodule Hologram.Migration.IndexRecoveryTest do
     """
 
     {:ok, _result} = Connection.query(statement, [kind, code])
+  end
+
+  defp insert_slug_kind_code(slug, kind, code) do
+    statement = """
+    INSERT INTO "hologram_data"."my_app_task" ("id", "slug", "kind", "code", "created_at", "server_created_at", "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions")
+    VALUES (gen_random_uuid(), $1, $2, $3, now(), now(), 0, now(), 0, now(), '{}')
+    """
+
+    {:ok, _result} = Connection.query(statement, [slug, kind, code])
   end
 
   defp insert_task(slug) do
@@ -687,6 +716,91 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       end)
     end
 
+    # An invalid index enforces its key only partly, if at all, so a file replacing it drops it as
+    # before rather than keeping it under its retired name, where it would check the file's later
+    # writes against rows it never validated. Seen while the new index builds, held in its first
+    # wait by a session queued for the table behind the file's transaction.
+    test "drops an invalid index a file replaces rather than retiring it", %{
+      chain: chain,
+      model: model,
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      keyed =
+        migration("20260813091523000", [
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :code,
+            type: :string,
+            opts: [optional: true],
+            line: 3
+          },
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :kind,
+            type: :string,
+            opts: [optional: true],
+            line: 4
+          },
+          %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :code], opts: [], line: 5}
+        ])
+
+      reordered =
+        migration("20260813091524000", [
+          %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :code], line: 3},
+          %{op: :add_unique, entity_type: MyApp.Task, fields: [:code, :kind], opts: [], line: 4}
+        ])
+
+      keyed_chain = Enum.concat(chain, [keyed])
+      keyed_model = Model.fold(model, keyed.ops)
+      full_chain = Enum.concat(keyed_chain, [reordered])
+      full_model = Model.fold(keyed_model, reordered.ops)
+
+      route(scratch, fn ->
+        :ok = run(keyed_chain, keyed_model, @context)
+        insert_kind_and_code("a", "1")
+        set_index_ready("my_app_task_kind_code_$uidx", false)
+      end)
+
+      lock_statement = ~s(LOCK TABLE "hologram_data"."my_app_task" IN ROW EXCLUSIVE MODE)
+
+      writer = hold_in_transaction(scratch_opts, lock_statement)
+      assert_receive {:holding, writer_pid} when writer_pid == writer.pid, 5_000
+
+      boot =
+        Task.async(fn ->
+          {:ok, session} = Postgrex.start_link(scratch_opts)
+
+          route(session, fn -> run(full_chain, full_model, @context) end)
+        end)
+
+      wait_for_blocked_sessions(scratch_opts, 1)
+
+      locker = hold_in_transaction(scratch_opts, lock_statement)
+      wait_for_blocked_sessions(scratch_opts, 2)
+
+      send(writer.pid, :release)
+      assert {:ok, :ok} = Task.await(writer)
+      assert_receive {:holding, locker_pid} when locker_pid == locker.pid, 5_000
+
+      route(scratch, fn ->
+        wait_until(fn -> index_validity("my_app_task_code_kind_$uidx") == false end)
+
+        assert index_names("my_app_task") == ["my_app_task_code_kind_$uidx"]
+      end)
+
+      send(locker.pid, :release)
+      assert {:ok, :ok} = Task.await(locker)
+      assert Task.await(boot, 30_000) == :ok
+
+      route(scratch, fn ->
+        assert index_names("my_app_task") == ["my_app_task_code_kind_$uidx"]
+        assert index_validity("my_app_task_code_kind_$uidx") == true
+      end)
+    end
+
     # The file's check counts the rows before it commits, and nothing enforces the key until
     # its tail's build finishes, so a running node can write a repeat in between. A write left
     # open across the check lands exactly there: the build waits for it to end.
@@ -769,6 +883,655 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       route(scratch, fn ->
         assert make_unique.version in applied_versions()
         assert index_validity("my_app_task_slug_$uidx") == false
+      end)
+    end
+  end
+
+  # A file replacing a key keeps the old index under its retired name until the new one is
+  # built, and its tail drops it last. A node stopping before the end of the tail leaves one of
+  # three states: the new index absent or invalid beside the retired one, the retired one invalid
+  # from a drop killed partway, or both valid. Each is staged by hand after the files applied.
+  describe "run/3 after a replacement a stopped node left" do
+    @code_index "my_app_task_code_$uidx"
+
+    @duplicate_slug_kind_msg ~s{found 1 duplicate key in "my_app_task" over ("slug", "kind") - a unique index cannot be built while rows repeat a key - update the rows or drop the unique declaration}
+
+    # Every task without a kind given "plain": over the rows staged below, it repeats the key
+    # without its condition, which counts a nil slug as a value, and not the key with it.
+    @fill_kind %{
+      version: "20260813091526000",
+      path: "app/migrations/20260813091526000.ex",
+      ops: [
+        %{
+          op: :update_attribute,
+          entity_type: MyApp.Task,
+          name: :kind,
+          changes: [optional: false, backfill: "plain"],
+          line: 3
+        }
+      ]
+    }
+
+    # The key losing its condition again, under the same name.
+    @tightened %{
+      version: "20260813091526000",
+      path: "app/migrations/20260813091526000.ex",
+      ops: [
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:slug, :kind], line: 3},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :kind], opts: [], line: 4}
+      ]
+    }
+
+    setup %{chain: chain, model: model, scratch: scratch} do
+      keyed =
+        migration("20260813091523000", [
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :slug,
+            type: :string,
+            opts: [optional: true],
+            line: 3
+          },
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :kind,
+            type: :string,
+            opts: [optional: true],
+            line: 4
+          },
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :code,
+            type: :string,
+            opts: [optional: true, unique: true],
+            line: 5
+          },
+          %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :kind], opts: [], line: 6}
+        ])
+
+      # The key gaining a condition, so its new index takes the old one's name.
+      loosened =
+        migration("20260813091524000", [
+          %{op: :delete_unique, entity_type: MyApp.Task, fields: [:slug, :kind], line: 3},
+          %{
+            op: :add_unique,
+            entity_type: MyApp.Task,
+            fields: [:slug, :kind],
+            opts: [when: [slug: {:!=, nil}]],
+            line: 4
+          }
+        ])
+
+      keyed_model = Model.fold(model, keyed.ops)
+      key_chain = Enum.concat(chain, [keyed, loosened])
+      key_model = Model.fold(keyed_model, loosened.ops)
+
+      route(scratch, fn ->
+        :ok = run(key_chain, key_model, @context)
+      end)
+
+      [chain: key_chain, keyed_model: keyed_model, model: key_model]
+    end
+
+    test "builds the replacing index the node never got to and drops the retired one", %{
+      chain: chain,
+      keyed_model: keyed_model,
+      model: model,
+      scratch: scratch
+    } do
+      route(scratch, fn ->
+        drop_index(@slug_kind_index)
+        create_retired_index(keyed_model)
+
+        assert run(chain, model, @context) == :ok
+
+        assert index_names("my_app_task") == [@code_index, @slug_kind_index]
+        assert index_validity(@slug_kind_index) == true
+        assert index_definition(@slug_kind_index) =~ "WHERE (slug IS NOT NULL)"
+      end)
+    end
+
+    test "rebuilds the replacing index a build left invalid and drops the retired one", %{
+      chain: chain,
+      keyed_model: keyed_model,
+      model: model,
+      scratch: scratch
+    } do
+      route(scratch, fn ->
+        set_index_ready(@slug_kind_index, false)
+        create_retired_index(keyed_model)
+
+        assert run(chain, model, @context) == :ok
+
+        assert index_names("my_app_task") == [@code_index, @slug_kind_index]
+        assert index_validity(@slug_kind_index) == true
+      end)
+    end
+
+    # The leftover goes by its own replacement, whatever else on the table waits for the repair.
+    test "drops a retired index whose replacement is built before the pending files while " <>
+           "another unique index on its table is invalid",
+         %{chain: chain, keyed_model: keyed_model, model: model, scratch: scratch} do
+      route(scratch, fn ->
+        insert_slug_kind_code(nil, nil, "a")
+        insert_slug_kind_code(nil, "plain", "b")
+        create_retired_index(keyed_model)
+        set_index_ready(@code_index, false)
+
+        assert run(Enum.concat(chain, [@fill_kind]), Model.fold(model, @fill_kind.ops), @context) ==
+                 :ok
+
+        assert index_names("my_app_task") == [@code_index, @slug_kind_index]
+        assert index_validity(@code_index) == true
+        assert count_rows(~s{"my_app_task" WHERE "kind" = 'plain'}) == 2
+      end)
+    end
+
+    # The repair refuses to build the new index over rows repeating its key, and the retired
+    # index goes on refusing repeats under the old rules rather than leaving the key unenforced.
+    test "refuses while rows repeat the replacing index's key, keeping the retired one", %{
+      chain: chain,
+      model: model,
+      scratch: scratch
+    } do
+      tightened_chain = Enum.concat(chain, [@tightened])
+      tightened_model = Model.fold(model, @tightened.ops)
+
+      route(scratch, fn ->
+        :ok = run(tightened_chain, tightened_model, @context)
+
+        drop_index(@slug_kind_index)
+        create_retired_index(model)
+        insert_slug_kind_code(nil, "plain", "a")
+        insert_slug_kind_code(nil, "plain", "b")
+
+        assert_error RuntimeError, @duplicate_slug_kind_msg, fn ->
+          run(tightened_chain, tightened_model, @context)
+        end
+
+        assert index_validity(@slug_kind_index) == :absent
+        assert index_validity(@retired_index) == true
+      end)
+    end
+
+    # Kept, the leftover would refuse the fill under the key's old rules on every boot, since the
+    # repair that builds the replacement runs after the files.
+    test "rebuilds a replacement a build left invalid and drops the retired index before the " <>
+           "pending files",
+         %{chain: chain, keyed_model: keyed_model, model: model, scratch: scratch} do
+      route(scratch, fn ->
+        insert_slug_kind_code(nil, nil, "a")
+        insert_slug_kind_code(nil, "plain", "b")
+        set_index_ready(@slug_kind_index, false)
+        create_retired_index(keyed_model)
+
+        assert run(Enum.concat(chain, [@fill_kind]), Model.fold(model, @fill_kind.ops), @context) ==
+                 :ok
+
+        assert index_names("my_app_task") == [@code_index, @slug_kind_index]
+        assert index_validity(@slug_kind_index) == true
+        assert count_rows(~s{"my_app_task" WHERE "kind" = 'plain'}) == 2
+      end)
+    end
+
+    # Rows repeating the replacement's key: the rebuild before the files is skipped, leaving both
+    # indexes as they were, so the pending files meet the retired index and the repair after them
+    # refuses.
+    test "keeps a retired index and its replacement a build left invalid over repeats of the " <>
+           "new key through the pending files",
+         %{chain: chain, model: model, scratch: scratch} do
+      tightened_chain = Enum.concat(chain, [@tightened])
+      tightened_model = Model.fold(model, @tightened.ops)
+
+      add_note =
+        migration("20260813091527000", [
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :note,
+            type: :string,
+            opts: [optional: true],
+            line: 3
+          }
+        ])
+
+      route(scratch, fn ->
+        :ok = run(tightened_chain, tightened_model, @context)
+
+        set_index_ready(@slug_kind_index, false)
+        create_retired_index(model)
+        insert_slug_kind_code(nil, "plain", "a")
+        insert_slug_kind_code(nil, "plain", "b")
+        replacement_oid = index_oid(@slug_kind_index)
+
+        assert_error RuntimeError, @duplicate_slug_kind_msg, fn ->
+          run(
+            Enum.concat(tightened_chain, [add_note]),
+            Model.fold(tightened_model, add_note.ops),
+            @context
+          )
+        end
+
+        assert add_note.version in applied_versions()
+        assert index_validity(@retired_index) == true
+        assert index_validity(@slug_kind_index) == false
+        assert index_oid(@slug_kind_index) == replacement_oid
+      end)
+    end
+
+    # The pending file deletes the key, so the retired index the boot kept beside the replacement
+    # it couldn't build goes with the key's index, before the file's fill: kept, it would refuse
+    # the fill under rules nothing declares any more, on every boot.
+    test "drops a retired index kept through the pending files with the index of the key a " <>
+           "pending file deletes",
+         %{chain: chain, model: model, scratch: scratch} do
+      tightened_chain = Enum.concat(chain, [@tightened])
+      tightened_model = Model.fold(model, @tightened.ops)
+
+      unkeyed =
+        migration("20260813091527000", [
+          %{op: :delete_unique, entity_type: MyApp.Task, fields: [:slug, :kind], line: 3},
+          %{
+            op: :update_attribute,
+            entity_type: MyApp.Task,
+            name: :kind,
+            changes: [optional: false, backfill: "plain"],
+            line: 4
+          }
+        ])
+
+      route(scratch, fn ->
+        :ok = run(tightened_chain, tightened_model, @context)
+
+        set_index_ready(@slug_kind_index, false)
+        create_retired_index(model)
+        insert_slug_kind_code(nil, "plain", "a")
+        insert_slug_kind_code(nil, "plain", "b")
+        insert_slug_kind_code("s", nil, "c")
+        insert_slug_kind_code("s", "plain", "d")
+
+        assert run(
+                 Enum.concat(tightened_chain, [unkeyed]),
+                 Model.fold(tightened_model, unkeyed.ops),
+                 @context
+               ) == :ok
+
+        assert index_names("my_app_task") == [@code_index]
+        assert count_rows(~s{"my_app_task" WHERE "kind" = 'plain'}) == 4
+      end)
+    end
+
+    # The earlier file's copy writes every row, through the replacement, which takes writes over
+    # the repeats of its key, so the boot drops it ahead of the copy, since the later file drops
+    # it anyway. The retired index stays through the copy, which writes none of its key, so the old
+    # rules stay enforced until the later file deletes the key - committed on its own, the earlier
+    # file would leave them unenforced were the later file refused.
+    test "drops a replacement taking writes ahead of an earlier file's write, and keeps the " <>
+           "retired index until a later pending file deletes the key",
+         %{chain: chain, model: model, scratch: scratch} do
+      tightened_chain = Enum.concat(chain, [@tightened])
+      tightened_model = Model.fold(model, @tightened.ops)
+
+      copied =
+        migration("20260813091527000", [
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :note,
+            type: :string,
+            opts: [optional: true, backfill: %Value{term: {:name, [:code]}}],
+            line: 3
+          }
+        ])
+
+      unkeyed =
+        migration("20260813091528000", [
+          %{op: :delete_unique, entity_type: MyApp.Task, fields: [:slug, :kind], line: 3},
+          %{
+            op: :update_attribute,
+            entity_type: MyApp.Task,
+            name: :kind,
+            changes: [optional: false, backfill: "plain"],
+            line: 4
+          }
+        ])
+
+      pending = [copied, unkeyed]
+      post_model = Enum.reduce(pending, tightened_model, &Model.fold(&2, &1.ops))
+
+      route(scratch, fn ->
+        :ok = run(tightened_chain, tightened_model, @context)
+
+        set_index_ready(@slug_kind_index, false)
+        create_retired_index(model)
+        insert_slug_kind_code(nil, "plain", "a")
+        insert_slug_kind_code(nil, "plain", "b")
+        insert_slug_kind_code("s", nil, "c")
+        insert_slug_kind_code("s", "plain", "d")
+        set_index_ready(@slug_kind_index, true)
+
+        level = Logger.level()
+        Logger.configure(level: :info)
+
+        log =
+          try do
+            ExUnit.CaptureLog.capture_log([level: :info], fn ->
+              assert run(Enum.concat(tightened_chain, pending), post_model, @context) == :ok
+            end)
+          after
+            Logger.configure(level: level)
+          end
+
+        assert log =~ ~s(Hologram: dropping unbuilt unique index "#{@slug_kind_index}")
+        refute log =~ "ahead of a change it would check"
+
+        assert log =~
+                 ~s(Hologram: dropping retired unique index "#{@retired_index}" on table "my_app_task" - a migration op drops the key it kept enforced)
+
+        assert index_names("my_app_task") == [@code_index]
+        assert count_rows(~s{"my_app_task" WHERE "kind" = 'plain'}) == 4
+      end)
+    end
+
+    # The earlier file's fill makes rows repeat a key of the retired index, which the boot kept
+    # beside the replacement it couldn't build, so the boot drops it ahead of the fill, since the
+    # later file deletes its key anyway: kept, it would refuse the fill on every boot.
+    test "drops a retired index kept through the pending files ahead of a write when a later " <>
+           "pending file deletes its key",
+         %{chain: chain, model: model, scratch: scratch} do
+      tightened_chain = Enum.concat(chain, [@tightened])
+      tightened_model = Model.fold(model, @tightened.ops)
+
+      filled =
+        migration("20260813091527000", [
+          %{
+            op: :update_attribute,
+            entity_type: MyApp.Task,
+            name: :kind,
+            changes: [optional: false, backfill: "plain"],
+            line: 3
+          }
+        ])
+
+      unkeyed =
+        migration("20260813091528000", [
+          %{op: :delete_unique, entity_type: MyApp.Task, fields: [:slug, :kind], line: 3}
+        ])
+
+      pending = [filled, unkeyed]
+      post_model = Enum.reduce(pending, tightened_model, &Model.fold(&2, &1.ops))
+
+      route(scratch, fn ->
+        :ok = run(tightened_chain, tightened_model, @context)
+
+        set_index_ready(@slug_kind_index, false)
+        create_retired_index(model)
+        insert_slug_kind_code(nil, "plain", "a")
+        insert_slug_kind_code(nil, "plain", "b")
+        insert_slug_kind_code("s", nil, "c")
+        insert_slug_kind_code("s", "plain", "d")
+
+        level = Logger.level()
+        Logger.configure(level: :info)
+
+        log =
+          try do
+            ExUnit.CaptureLog.capture_log([level: :info], fn ->
+              assert run(Enum.concat(tightened_chain, pending), post_model, @context) == :ok
+            end)
+          after
+            Logger.configure(level: level)
+          end
+
+        assert log =~
+                 ~s(Hologram: dropping retired unique index "#{@retired_index}" on table "my_app_task" ahead of a change it would check - a later migration op drops its key)
+
+        assert index_names("my_app_task") == [@code_index]
+        assert count_rows(~s{"my_app_task" WHERE "kind" = 'plain'}) == 4
+      end)
+    end
+
+    # The same when the later file replaces the key once more rather than deleting it: its
+    # retirement ends the retired index, under the same name, and the fill passes the new rules.
+    test "drops a retired index kept through the pending files ahead of a write when a later " <>
+           "pending file replaces its key",
+         %{chain: chain, model: model, scratch: scratch} do
+      tightened_chain = Enum.concat(chain, [@tightened])
+      tightened_model = Model.fold(model, @tightened.ops)
+
+      filled =
+        migration("20260813091527000", [
+          %{
+            op: :update_attribute,
+            entity_type: MyApp.Task,
+            name: :slug,
+            changes: [optional: false, backfill: "s"],
+            line: 3
+          }
+        ])
+
+      rekeyed =
+        migration("20260813091528000", [
+          %{op: :delete_unique, entity_type: MyApp.Task, fields: [:slug, :kind], line: 3},
+          %{
+            op: :add_unique,
+            entity_type: MyApp.Task,
+            fields: [:slug, :kind],
+            opts: [when: [kind: {:!=, nil}]],
+            line: 4
+          }
+        ])
+
+      pending = [filled, rekeyed]
+      post_model = Enum.reduce(pending, tightened_model, &Model.fold(&2, &1.ops))
+
+      route(scratch, fn ->
+        :ok = run(tightened_chain, tightened_model, @context)
+
+        set_index_ready(@slug_kind_index, false)
+        create_retired_index(model)
+        insert_slug_kind_code(nil, nil, "a")
+        insert_slug_kind_code(nil, nil, "b")
+
+        level = Logger.level()
+        Logger.configure(level: :info)
+
+        log =
+          try do
+            ExUnit.CaptureLog.capture_log([level: :info], fn ->
+              assert run(Enum.concat(tightened_chain, pending), post_model, @context) == :ok
+            end)
+          after
+            Logger.configure(level: level)
+          end
+
+        assert log =~
+                 ~s(Hologram: dropping retired unique index "#{@retired_index}" on table "my_app_task" ahead of a change it would check - a later migration op drops its key)
+
+        assert index_names("my_app_task") == [@code_index, @slug_kind_index]
+        assert index_validity(@slug_kind_index) == true
+        assert count_rows(~s{"my_app_task" WHERE "slug" = 's'}) == 2
+      end)
+    end
+
+    # The same for a leftover under a numbered retired name - a file whose renames had
+    # another retirement take the plain one - which the later file's retirement, under the plain
+    # name, ends all the same.
+    test "drops a numbered retired index kept through the pending files ahead of a write when a " <>
+           "later pending file replaces its key",
+         %{chain: chain, model: model, scratch: scratch} do
+      numbered = "my_app_task_slug_kind_$old_uidx_2"
+      tightened_chain = Enum.concat(chain, [@tightened])
+      tightened_model = Model.fold(model, @tightened.ops)
+
+      filled =
+        migration("20260813091527000", [
+          %{
+            op: :update_attribute,
+            entity_type: MyApp.Task,
+            name: :slug,
+            changes: [optional: false, backfill: "n"],
+            line: 3
+          }
+        ])
+
+      rekeyed =
+        migration("20260813091528000", [
+          %{op: :delete_unique, entity_type: MyApp.Task, fields: [:slug, :kind], line: 3},
+          %{
+            op: :add_unique,
+            entity_type: MyApp.Task,
+            fields: [:slug, :kind],
+            opts: [when: [kind: {:!=, nil}]],
+            line: 4
+          }
+        ])
+
+      pending = [filled, rekeyed]
+      post_model = Enum.reduce(pending, tightened_model, &Model.fold(&2, &1.ops))
+
+      route(scratch, fn ->
+        :ok = run(tightened_chain, tightened_model, @context)
+
+        set_index_ready(@slug_kind_index, false)
+        create_retired_index(model, numbered)
+        insert_slug_kind_code(nil, nil, "a")
+        insert_slug_kind_code(nil, nil, "b")
+
+        assert run(Enum.concat(tightened_chain, pending), post_model, @context) == :ok
+
+        assert index_names("my_app_task") == [@code_index, @slug_kind_index]
+        assert index_validity(@slug_kind_index) == true
+        assert count_rows(~s{"my_app_task" WHERE "slug" = 'n'}) == 2
+      end)
+    end
+
+    # No node stopped: the file's own retirement keeps the key enforced until its tail builds the
+    # new index, though the file writes the table and a later file deletes the key.
+    test "keeps the index a file retires through its write when a later pending file deletes " <>
+           "the key",
+         %{chain: chain, model: model, scratch: scratch} do
+      rekeyed =
+        migration("20260813091526000", [
+          %{op: :delete_unique, entity_type: MyApp.Task, fields: [:slug, :kind], line: 3},
+          %{
+            op: :add_unique,
+            entity_type: MyApp.Task,
+            fields: [:slug, :kind],
+            opts: [when: [kind: {:!=, nil}]],
+            line: 4
+          },
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :note,
+            type: :string,
+            opts: [optional: true, backfill: "x"],
+            line: 5
+          }
+        ])
+
+      unkeyed =
+        migration("20260813091527000", [
+          %{op: :delete_unique, entity_type: MyApp.Task, fields: [:slug, :kind], line: 3}
+        ])
+
+      pending = [rekeyed, unkeyed]
+      post_model = Enum.reduce(pending, model, &Model.fold(&2, &1.ops))
+
+      route(scratch, fn ->
+        insert_slug_kind_code("s", "plain", "a")
+
+        level = Logger.level()
+        Logger.configure(level: :info)
+
+        log =
+          try do
+            ExUnit.CaptureLog.capture_log([level: :info], fn ->
+              assert run(Enum.concat(chain, pending), post_model, @context) == :ok
+            end)
+          after
+            Logger.configure(level: level)
+          end
+
+        refute log =~ "ahead of a change it would check"
+        assert index_names("my_app_task") == [@code_index]
+        assert count_rows(~s{"my_app_task" WHERE "note" = 'x'}) == 1
+      end)
+    end
+
+    test "drops a retired index a killed drop left invalid", %{
+      chain: chain,
+      keyed_model: keyed_model,
+      model: model,
+      scratch: scratch
+    } do
+      route(scratch, fn ->
+        create_retired_index(keyed_model)
+        set_index_dead(@retired_index)
+
+        assert run(chain, model, @context) == :ok
+
+        assert index_names("my_app_task") == [@code_index, @slug_kind_index]
+      end)
+    end
+
+    # Nothing pending and every model index valid, so only the leftover sends the boot to the
+    # locked procedure.
+    test "drops a retired index left beside its built replacement with nothing pending", %{
+      chain: chain,
+      keyed_model: keyed_model,
+      model: model,
+      scratch: scratch
+    } do
+      route(scratch, fn ->
+        create_retired_index(keyed_model)
+
+        assert run(chain, model, @context) == :ok
+
+        assert index_names("my_app_task") == [@code_index, @slug_kind_index]
+      end)
+    end
+
+    # Kept, the leftover would refuse the fill under the key's old rules.
+    test "drops a retired index left beside its built replacement before the pending files", %{
+      chain: chain,
+      keyed_model: keyed_model,
+      model: model,
+      scratch: scratch
+    } do
+      route(scratch, fn ->
+        insert_slug_kind_code(nil, nil, "a")
+        insert_slug_kind_code(nil, "plain", "b")
+        create_retired_index(keyed_model)
+
+        assert run(Enum.concat(chain, [@fill_kind]), Model.fold(model, @fill_kind.ops), @context) ==
+                 :ok
+
+        assert index_names("my_app_task") == [@code_index, @slug_kind_index]
+        assert count_rows(~s{"my_app_task" WHERE "kind" = 'plain'}) == 2
+      end)
+    end
+
+    # The pending file retires the built index under the name the leftover holds.
+    test "drops a retired index before a pending file replacing the same key again", %{
+      chain: chain,
+      keyed_model: keyed_model,
+      model: model,
+      scratch: scratch
+    } do
+      route(scratch, fn ->
+        create_retired_index(keyed_model)
+
+        assert run(Enum.concat(chain, [@tightened]), Model.fold(model, @tightened.ops), @context) ==
+                 :ok
+
+        assert index_names("my_app_task") == [@code_index, @slug_kind_index]
+        assert index_validity(@slug_kind_index) == true
+        refute index_definition(@slug_kind_index) =~ "WHERE"
       end)
     end
   end

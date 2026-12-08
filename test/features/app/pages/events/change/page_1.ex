@@ -32,7 +32,7 @@ defmodule HologramFeatureTests.Events.Change.Page1 do
 
   def template do
     ~HOLO"""
-    <p>
+    <div>
       <form>
         <input $change="handle_text_input_change" type="text" id="text_input_elem" value={@text} />
         <br /><br />
@@ -68,7 +68,7 @@ defmodule HologramFeatureTests.Events.Change.Page1 do
           <option value="option_4" selected={"option_4" in @multiple_select}>Option 4</option>
         </select>
       </form>
-    </p>
+    </div>
 
     <p>
       <button>Blur</button>

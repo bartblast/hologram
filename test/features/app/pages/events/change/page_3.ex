@@ -19,14 +19,14 @@ defmodule HologramFeatureTests.Events.Change.Page3 do
   # a field (localName) and to look the form's fields up (elements).
   def template do
     ~HOLO"""
-    <p>
+    <div>
       <form $change="handle_form_change">
         <input type="text" name="localName" />
         <br /><br />
 
         <input type="checkbox" name="elements" checked />
       </form>
-    </p>
+    </div>
 
     <p>
       <button>Blur</button>

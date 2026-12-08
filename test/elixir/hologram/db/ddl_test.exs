@@ -1214,6 +1214,22 @@ defmodule Hologram.DB.DDLTest do
     end
   end
 
+  describe "statements/1 for retire_index" do
+    test "renders the rename to the retired name" do
+      op = %{
+        op: :retire_index,
+        table: "task",
+        index: "task_kind_slug_$uidx",
+        retired: "task_kind_slug_$old_uidx"
+      }
+
+      assert statements(op) == [
+               ~s(ALTER INDEX "hologram_data"."task_kind_slug_$uidx" ) <>
+                 ~s(RENAME TO "task_kind_slug_$old_uidx")
+             ]
+    end
+  end
+
   describe "statements/1 for rename_table" do
     test "renders the table rename" do
       op = %{op: :rename_table, from: "draft", to: "sketch"}

@@ -25,6 +25,8 @@ defineRuntimeGlobals();
 // among them - only that enqueuing one is an ordinary create of its row, and that cancelling one is
 // a write asking the server to.
 describe("Elixir_Hologram_Job", () => {
+  let originalSync;
+
   const NOTIFY = "MyApp.Jobs.Notify";
   const TASK = "MyApp.Task";
   const USER = "MyApp.User";
@@ -58,6 +60,8 @@ describe("Elixir_Hologram_Job", () => {
     );
 
   beforeEach(() => {
+    originalSync = globalThis.Hologram.sync;
+
     globalThis.Hologram.sync = {
       model: {
         [NOTIFY]: {
@@ -146,6 +150,8 @@ describe("Elixir_Hologram_Job", () => {
     timers.restore();
     Batches.reset();
     LocalDatabase.actorEntityId = null;
+
+    globalThis.Hologram.sync = originalSync;
   });
 
   // Both forms go through the same steps once the job is named, so each case runs over both.

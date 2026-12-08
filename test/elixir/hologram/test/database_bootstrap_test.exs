@@ -19,7 +19,6 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Job
-  alias Hologram.Mutation.Record
   alias Hologram.Test.DatabaseBootstrap
   alias Hologram.Test.DatabaseBootstrap.Connection
   alias Hologram.Test.Fixtures.Entity.Module14
@@ -29,6 +28,7 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
   alias Hologram.Test.Fixtures.Job.Module1
   alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyModule1
   alias Hologram.Test.TLSProxy
+  alias Hologram.WriteBatch.Record
 
   @claim %{
     otp_app: "hologram",

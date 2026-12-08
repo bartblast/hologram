@@ -10,12 +10,12 @@ defmodule Hologram.DB.OplogTest do
   alias Hologram.DB.ModelHistory
   alias Hologram.Entity.Model
   alias Hologram.Job.Ref, as: JobRef
-  alias Hologram.Mutation.Ref, as: MutationRef
   alias Hologram.Sync.Cursor
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Entity.Module2
   alias Hologram.Test.Fixtures.Entity.Module3
   alias Hologram.Test.Fixtures.Job.Module3, as: JobModule3
+  alias Hologram.WriteBatch.Ref, as: WriteBatchRef
 
   @replica_id_1 "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e11"
   @replica_id_2 "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e12"
@@ -1497,7 +1497,7 @@ defmodule Hologram.DB.OplogTest do
     test "records the batch an effect was written under" do
       effect = %{op: :delete, entity_type: Module2, entity_id: @entity_id, old_data: %{c: "gone"}}
 
-      assert MutationRef.with_ref(%{replica_id: @replica_id_1, seq: 7}, fn ->
+      assert WriteBatchRef.with_ref(%{replica_id: @replica_id_1, seq: 7}, fn ->
                append(timed([effect]))
              end) ==
                :ok

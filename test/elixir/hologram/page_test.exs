@@ -15,6 +15,7 @@ defmodule Hologram.PageTest do
   alias Hologram.Test.Fixtures.Page.Module6
   alias Hologram.Test.Fixtures.Page.Module7
   alias Hologram.Test.Fixtures.Page.Module8
+  alias Hologram.Test.Fixtures.Page.Module9
 
   describe "__derived__/0" do
     test "lists the derived fields, reading params and state" do
@@ -102,7 +103,27 @@ defmodule Hologram.PageTest do
     end
 
     test "valid string representation of float value, cast to float" do
-      assert cast_params(%{b: "1.23abc"}, Module6) == %{b: 1.23}
+      assert cast_params(%{b: "1.23"}, Module6) == %{b: 1.23}
+    end
+
+    test "string representation of float value followed by other characters" do
+      expected_msg =
+        ~s/can't cast param "b" with value "1.23abc" to float / <>
+          ~s/in page "Hologram.Test.Fixtures.Page.Module6"/
+
+      assert_raise Hologram.ParamError, expected_msg, fn ->
+        cast_params(%{b: "1.23abc"}, Module6)
+      end
+    end
+
+    test "string representation of float value followed by a space" do
+      expected_msg =
+        ~s/can't cast param "b" with value "1.23 " to float / <>
+          ~s/in page "Hologram.Test.Fixtures.Page.Module6"/
+
+      assert_raise Hologram.ParamError, expected_msg, fn ->
+        cast_params(%{b: "1.23 "}, Module6)
+      end
     end
 
     test "invalid string representation of float value" do
@@ -120,7 +141,27 @@ defmodule Hologram.PageTest do
     end
 
     test "valid string representation of integer value, cast to integer" do
-      assert cast_params(%{c: "123abc"}, Module6) == %{c: 123}
+      assert cast_params(%{c: "123"}, Module6) == %{c: 123}
+    end
+
+    test "string representation of integer value followed by other characters" do
+      expected_msg =
+        ~s/can't cast param "c" with value "2abc" to integer / <>
+          ~s/in page "Hologram.Test.Fixtures.Page.Module6"/
+
+      assert_raise Hologram.ParamError, expected_msg, fn ->
+        cast_params(%{c: "2abc"}, Module6)
+      end
+    end
+
+    test "string representation of integer value followed by a space" do
+      expected_msg =
+        ~s/can't cast param "c" with value "5 " to integer / <>
+          ~s/in page "Hologram.Test.Fixtures.Page.Module6"/
+
+      assert_raise Hologram.ParamError, expected_msg, fn ->
+        cast_params(%{c: "5 "}, Module6)
+      end
     end
 
     test "invalid string representation of integer value" do
@@ -130,6 +171,27 @@ defmodule Hologram.PageTest do
 
       assert_raise Hologram.ParamError, expected_msg, fn ->
         cast_params(%{c: "abc"}, Module6)
+      end
+    end
+
+    test "string value that isn't valid UTF-8 for a string param" do
+      expected_msg =
+        ~s/can't cast param "d" with value <<224, 164>> to string / <>
+          ~s/in page "Hologram.Test.Fixtures.Page.Module6", because it's not valid UTF-8/
+
+      assert_raise Hologram.ParamError, expected_msg, fn ->
+        cast_params(%{d: <<224, 164>>}, Module6)
+      end
+    end
+
+    test "string value that isn't valid UTF-8 for an atom param" do
+      expected_msg =
+        ~s/can't cast param "a" with value <<224, 164>> to atom / <>
+          ~s/in page "Hologram.Test.Fixtures.Page.Module6", / <>
+          "because it's not an already existing atom"
+
+      assert_raise Hologram.ParamError, expected_msg, fn ->
+        cast_params(%{a: <<224, 164>>}, Module6)
       end
     end
 
@@ -338,18 +400,341 @@ defmodule Hologram.PageTest do
   end
 
   describe "param/3" do
-    test "raises when any option is given" do
+    test "accepts a default on a param the route doesn't name" do
+      {{:module, module, _binary, _result}, _bindings} =
+        Code.eval_string("""
+        defmodule Hologram.Test.Fixtures.Page.ParamDefault do
+          use Hologram.Page
+
+          param :id, :integer
+          param :page, :integer, default: 1
+
+          route "/hologram-test-fixtures-page-param-default/:id"
+
+          layout Hologram.Test.Fixtures.LayoutFixture
+
+          def template do
+            ~HOLO""
+          end
+        end
+        """)
+
+      assert module.__params__() == [{:id, :integer, []}, {:page, :integer, [default: 1]}]
+    end
+
+    test "accepts a nil default for every type" do
+      {{:module, module, _binary, _result}, _bindings} =
+        Code.eval_string("""
+        defmodule Hologram.Test.Fixtures.Page.ParamNilDefault do
+          use Hologram.Page
+
+          param :a, :atom, default: nil
+          param :b, :float, default: nil
+          param :c, :integer, default: nil
+          param :d, :string, default: nil
+
+          route "/hologram-test-fixtures-page-param-nil-default"
+
+          layout Hologram.Test.Fixtures.LayoutFixture
+
+          def template do
+            ~HOLO""
+          end
+        end
+        """)
+
+      assert module.__params__() == [
+               {:a, :atom, [default: nil]},
+               {:b, :float, [default: nil]},
+               {:c, :integer, [default: nil]},
+               {:d, :string, [default: nil]}
+             ]
+    end
+
+    test "raises when an unknown option is given" do
       expected_error_msg =
-        ~s/params don't support options yet, got :default for param "b" in Hologram.Test.Fixtures.Page.ParamOpt/
+        ~s/invalid option :required for param "b" in Hologram.Test.Fixtures.Page.ParamUnknownOpt, / <>
+          "expected one of: :default"
 
       assert_error Hologram.CompileError, expected_error_msg, fn ->
         Code.eval_string("""
-        defmodule Hologram.Test.Fixtures.Page.ParamOpt do
+        defmodule Hologram.Test.Fixtures.Page.ParamUnknownOpt do
+          use Hologram.Page
+
+          param :b, :integer, required: true
+
+          route "/hologram-test-fixtures-page-param-unknown-opt"
+
+          layout Hologram.Test.Fixtures.LayoutFixture
+
+          def template do
+            ~HOLO""
+          end
+        end
+        """)
+      end
+    end
+
+    test "raises when an unknown option is given in options that are not a literal" do
+      expected_error_msg =
+        ~s/invalid option :required for param "b" in Hologram.Test.Fixtures.Page.ParamUnknownNonLiteralOpt, / <>
+          "expected one of: :default"
+
+      assert_error Hologram.CompileError, expected_error_msg, fn ->
+        Code.eval_string("""
+        defmodule Hologram.Test.Fixtures.Page.ParamUnknownNonLiteralOpt do
+          use Hologram.Page
+
+          @my_opts [required: true]
+
+          param :b, :integer, @my_opts
+
+          route "/hologram-test-fixtures-page-param-unknown-non-literal-opt"
+
+          layout Hologram.Test.Fixtures.LayoutFixture
+
+          def template do
+            ~HOLO""
+          end
+        end
+        """)
+      end
+    end
+
+    test "raises when options that are not a literal evaluate to something other than a list" do
+      expected_error_msg =
+        ~s/the options for param "b" in Hologram.Test.Fixtures.Page.ParamNonListNonLiteralOpts / <>
+          "must be a keyword list, got: :default"
+
+      assert_error Hologram.CompileError, expected_error_msg, fn ->
+        Code.eval_string("""
+        defmodule Hologram.Test.Fixtures.Page.ParamNonListNonLiteralOpts do
+          use Hologram.Page
+
+          @my_opts :default
+
+          param :b, :integer, @my_opts
+
+          route "/hologram-test-fixtures-page-param-non-list-non-literal-opts"
+
+          layout Hologram.Test.Fixtures.LayoutFixture
+
+          def template do
+            ~HOLO""
+          end
+        end
+        """)
+      end
+    end
+
+    test "raises when options that are not a literal evaluate to a list that is not a keyword list" do
+      expected_error_msg =
+        ~s/invalid option "default" for param "b" in Hologram.Test.Fixtures.Page.ParamNonKeywordNonLiteralOpts, / <>
+          "options must be given as a keyword list"
+
+      assert_error Hologram.CompileError, expected_error_msg, fn ->
+        Code.eval_string("""
+        defmodule Hologram.Test.Fixtures.Page.ParamNonKeywordNonLiteralOpts do
+          use Hologram.Page
+
+          @my_opts ["default"]
+
+          param :b, :integer, @my_opts
+
+          route "/hologram-test-fixtures-page-param-non-keyword-non-literal-opts"
+
+          layout Hologram.Test.Fixtures.LayoutFixture
+
+          def template do
+            ~HOLO""
+          end
+        end
+        """)
+      end
+    end
+
+    test "raises when a param named in a route declared after it has a default" do
+      expected_error_msg =
+        ~s/param "b" in Hologram.Test.Fixtures.Page.RouteParamDefaultRouteAfter is named in the route / <>
+          ~s/"\/hologram-test-fixtures-page-route-param-default-route-after\/:b", so it can't have a default/
+
+      assert_error Hologram.CompileError, expected_error_msg, fn ->
+        Code.eval_string("""
+        defmodule Hologram.Test.Fixtures.Page.RouteParamDefaultRouteAfter do
           use Hologram.Page
 
           param :b, :integer, default: 1
 
-          route "/hologram-test-fixtures-page-param-opt/:b"
+          route "/hologram-test-fixtures-page-route-param-default-route-after/:b"
+
+          layout Hologram.Test.Fixtures.LayoutFixture
+
+          def template do
+            ~HOLO""
+          end
+        end
+        """)
+      end
+    end
+
+    test "raises when a param named in a route declared before it has a default" do
+      expected_error_msg =
+        ~s/param "b" in Hologram.Test.Fixtures.Page.RouteParamDefaultRouteBefore is named in the route / <>
+          ~s/"\/hologram-test-fixtures-page-route-param-default-route-before\/:b", so it can't have a default/
+
+      assert_error Hologram.CompileError, expected_error_msg, fn ->
+        Code.eval_string("""
+        defmodule Hologram.Test.Fixtures.Page.RouteParamDefaultRouteBefore do
+          use Hologram.Page
+
+          route "/hologram-test-fixtures-page-route-param-default-route-before/:b"
+
+          param :b, :integer, default: 1
+
+          layout Hologram.Test.Fixtures.LayoutFixture
+
+          def template do
+            ~HOLO""
+          end
+        end
+        """)
+      end
+    end
+
+    test "compiles a page whose route calls a function the page defines" do
+      {{:module, module, _beam, _result}, _binding} =
+        Code.eval_string("""
+        defmodule Hologram.Test.Fixtures.Page.RouteLocalFunction do
+          use Hologram.Page
+
+          route local_route()
+
+          param :b, :integer, default: 1
+
+          layout Hologram.Test.Fixtures.LayoutFixture
+
+          def template do
+            ~HOLO""
+          end
+
+          defp local_route, do: "/hologram-test-fixtures-page-route-local-function"
+        end
+        """)
+
+      assert module.__route__() == "/hologram-test-fixtures-page-route-local-function"
+    end
+
+    test "raises when a literal default isn't of the param's type" do
+      expected_error_msg =
+        ~s/the default "1" for param "b" in Hologram.Test.Fixtures.Page.ParamDefaultWrongType / <>
+          "isn't of type :integer"
+
+      assert_error Hologram.CompileError, expected_error_msg, fn ->
+        Code.eval_string("""
+        defmodule Hologram.Test.Fixtures.Page.ParamDefaultWrongType do
+          use Hologram.Page
+
+          param :b, :integer, default: "1"
+
+          route "/hologram-test-fixtures-page-param-default-wrong-type"
+
+          layout Hologram.Test.Fixtures.LayoutFixture
+
+          def template do
+            ~HOLO""
+          end
+        end
+        """)
+      end
+    end
+
+    test "raises when an id default isn't an entity id" do
+      expected_error_msg =
+        ~s/the default "abc" for param "b" in Hologram.Test.Fixtures.Page.ParamDefaultInvalidId / <>
+          "isn't of type :id"
+
+      assert_error Hologram.CompileError, expected_error_msg, fn ->
+        Code.eval_string("""
+        defmodule Hologram.Test.Fixtures.Page.ParamDefaultInvalidId do
+          use Hologram.Page
+
+          param :b, :id, default: "abc"
+
+          route "/hologram-test-fixtures-page-param-default-invalid-id"
+
+          layout Hologram.Test.Fixtures.LayoutFixture
+
+          def template do
+            ~HOLO""
+          end
+        end
+        """)
+      end
+    end
+
+    test "raises when a string default isn't valid UTF-8" do
+      expected_error_msg =
+        ~s/the default <<224, 164>> for param "b" in Hologram.Test.Fixtures.Page.ParamDefaultInvalidUtf8 / <>
+          "isn't of type :string"
+
+      assert_error Hologram.CompileError, expected_error_msg, fn ->
+        Code.eval_string("""
+        defmodule Hologram.Test.Fixtures.Page.ParamDefaultInvalidUtf8 do
+          use Hologram.Page
+
+          param :b, :string, default: <<224, 164>>
+
+          route "/hologram-test-fixtures-page-param-default-invalid-utf8"
+
+          layout Hologram.Test.Fixtures.LayoutFixture
+
+          def template do
+            ~HOLO""
+          end
+        end
+        """)
+      end
+    end
+
+    test "raises when a default given as a module attribute isn't of the param's type" do
+      expected_error_msg =
+        ~s/the default 1 for param "b" in Hologram.Test.Fixtures.Page.ParamAttrDefaultWrongType / <>
+          "isn't of type :string"
+
+      assert_error Hologram.CompileError, expected_error_msg, fn ->
+        Code.eval_string("""
+        defmodule Hologram.Test.Fixtures.Page.ParamAttrDefaultWrongType do
+          use Hologram.Page
+
+          @my_default 1
+
+          param :b, :string, default: @my_default
+
+          route "/hologram-test-fixtures-page-param-attr-default-wrong-type"
+
+          layout Hologram.Test.Fixtures.LayoutFixture
+
+          def template do
+            ~HOLO""
+          end
+        end
+        """)
+      end
+    end
+
+    test "raises when the default for a float param is an integer" do
+      expected_error_msg =
+        ~s/the default 1 for param "b" in Hologram.Test.Fixtures.Page.ParamFloatIntegerDefault / <>
+          "isn't of type :float"
+
+      assert_error Hologram.CompileError, expected_error_msg, fn ->
+        Code.eval_string("""
+        defmodule Hologram.Test.Fixtures.Page.ParamFloatIntegerDefault do
+          use Hologram.Page
+
+          param :b, :float, default: 1
+
+          route "/hologram-test-fixtures-page-param-float-integer-default"
 
           layout Hologram.Test.Fixtures.LayoutFixture
 
@@ -457,6 +842,69 @@ defmodule Hologram.PageTest do
       component = %Component{__meta__: %Metadata{unready: %{items: true}}}
 
       assert module.action(:run, %{}, component).state == %{ready: false}
+    end
+  end
+
+  describe "resolve_params/2" do
+    test "casts the present values" do
+      assert resolve_params(%{"a" => "x", "b" => "2", "c" => "y", "d" => "3"}, Module9) == %{
+               a: "x",
+               b: 2,
+               c: "y",
+               d: 3
+             }
+    end
+
+    test "ignores params the page doesn't declare" do
+      assert resolve_params(%{"a" => "x", "d" => "3", "utm_source" => "z", "a[]" => "w"}, Module9) ==
+               %{a: "x", b: 1, c: nil, d: 3}
+    end
+
+    test "takes the default for a missing param that has one" do
+      assert resolve_params(%{"a" => "x", "d" => "3"}, Module9) == %{a: "x", b: 1, c: nil, d: 3}
+    end
+
+    test "takes the default for a param whose value is empty" do
+      assert resolve_params(%{"a" => "x", "b" => "", "c" => "", "d" => "3"}, Module9) == %{
+               a: "x",
+               b: 1,
+               c: nil,
+               d: 3
+             }
+    end
+
+    test "raises when a param without a default is missing" do
+      assert_raise Hologram.ParamError,
+                   ~s/page "Hologram.Test.Fixtures.Page.Module9" expects "d" param/,
+                   fn ->
+                     resolve_params(%{"a" => "x"}, Module9)
+                   end
+    end
+
+    test "raises when a param without a default has an empty value" do
+      assert_raise Hologram.ParamError,
+                   ~s/page "Hologram.Test.Fixtures.Page.Module9" expects "d" param/,
+                   fn ->
+                     resolve_params(%{"a" => "x", "d" => ""}, Module9)
+                   end
+    end
+
+    test "raises when a present value isn't valid UTF-8" do
+      assert_raise Hologram.ParamError,
+                   ~s/can't cast param "c" with value <<224, 164>> to string / <>
+                     ~s/in page "Hologram.Test.Fixtures.Page.Module9", because it's not valid UTF-8/,
+                   fn ->
+                     resolve_params(%{"a" => "x", "c" => <<224, 164>>, "d" => "3"}, Module9)
+                   end
+    end
+
+    test "raises when a present value can't be cast" do
+      assert_raise Hologram.ParamError,
+                   ~s/can't cast param "b" with value "abc" to integer / <>
+                     ~s/in page "Hologram.Test.Fixtures.Page.Module9"/,
+                   fn ->
+                     resolve_params(%{"a" => "x", "b" => "abc", "d" => "3"}, Module9)
+                   end
     end
   end
 

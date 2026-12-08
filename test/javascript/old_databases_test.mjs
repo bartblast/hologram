@@ -17,7 +17,6 @@ import Clock from "../../assets/js/clock.mjs";
 import Durability from "../../assets/js/durability.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
-import Mutations from "../../assets/js/mutations.mjs";
 import OldDatabases from "../../assets/js/old_databases.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
 import Replica from "../../assets/js/replica.mjs";
@@ -26,6 +25,7 @@ import Sse from "../../assets/js/sse.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
 import Tabs from "../../assets/js/tabs.mjs";
 import Type from "../../assets/js/type.mjs";
+import Writes from "../../assets/js/writes.mjs";
 
 defineRuntimeGlobals();
 registerWebApis();
@@ -126,7 +126,7 @@ describe("OldDatabases", () => {
     delayStub = sinon.stub(Sse, "computeReconnectDelay").returns(60_000);
     warnStub = sinon.stub(console, "warn");
 
-    sendStub = sinon.stub(Mutations, "send").callsFake(async (batch) => {
+    sendStub = sinon.stub(Writes, "send").callsFake(async (batch) => {
       sent.push(batch.id);
 
       return confirmed();
@@ -1225,7 +1225,7 @@ describe("OldDatabases", () => {
 
       sendStub
         .onFirstCall()
-        .rejects(new HologramRuntimeError("mutation failed: nope"));
+        .rejects(new HologramRuntimeError("write failed: nope"));
 
       await OldDatabases.drain();
       await OldDatabases.drain();
@@ -1743,7 +1743,7 @@ describe("OldDatabases", () => {
 
       sendStub
         .onFirstCall()
-        .rejects(new HologramRuntimeError("mutation failed: nope"));
+        .rejects(new HologramRuntimeError("write failed: nope"));
 
       await OldDatabases.drain();
       await OldDatabases.drain();

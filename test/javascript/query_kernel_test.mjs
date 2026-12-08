@@ -19,6 +19,16 @@ defineRuntimeGlobals();
 // proves the client answers what the reference does. The rows here hold what the wire spells
 // rather than what Postgres returns: dates and datetimes as canonical strings.
 describe("QueryKernel", () => {
+  let originalSync;
+
+  beforeEach(() => {
+    originalSync = globalThis.Hologram.sync;
+  });
+
+  afterEach(() => {
+    globalThis.Hologram.sync = originalSync;
+  });
+
   const matches = QueryKernel.matches;
 
   const rows = {

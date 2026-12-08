@@ -323,6 +323,115 @@ defmodule Hologram.Template.HTMLNormalizerTest do
                ~s(<path d="a"></path><path d="b"></path>)
     end
 
+    test "a stray end tag for the tbody wrapper starting the content is dropped, as in the browser" do
+      assert normalize("</tbody><tr><td>a</td></tr>", "tbody", :html) == "<tr><td>a</td></tr>"
+    end
+
+    test "a stray end tag for the tr wrapper starting the content is dropped, as in the browser" do
+      assert normalize("</tr><td>a</td>", "tr", :html) == "<td>a</td>"
+    end
+
+    test "a stray end tag for the colgroup wrapper starting the content is dropped, as in the browser" do
+      assert normalize("</colgroup><col>", "colgroup", :html) == "<col>"
+    end
+
+    test "a stray end tag for the table wrapper starting the content is dropped, as in the browser" do
+      assert normalize("</table><tr></tr>", "table", :html) == "<tbody><tr></tr></tbody>"
+    end
+
+    test "a stray end tag for the template wrapper starting the content is dropped, as in the browser" do
+      assert normalize("</template><tr></tr>", "template", :html) == "<tr></tr>"
+    end
+
+    test "a stray end tag for the SVG wrapper starting the content is dropped, as in the browser" do
+      assert normalize("</svg><foreignObject></foreignObject>", "g", :svg) ==
+               "<foreignObject></foreignObject>"
+    end
+
+    test "stray end tags for the annotation-xml wrappers starting the content are dropped, as in the browser" do
+      html = ~s(</annotation-xml></math><mi definitionurl="x"></mi>)
+
+      assert normalize(html, "annotation-xml", :annotation_xml) == ~s(<mi definitionURL="x"></mi>)
+    end
+
+    test "every stray end tag starting the content is dropped" do
+      assert normalize("</td></tbody></table><tr></tr>", "tbody", :html) == "<tr></tr>"
+    end
+
+    test "whitespace around stray end tags starting the content is kept" do
+      assert normalize(" \n</tbody>\n<tr></tr>", "tbody", :html) == " \n\n<tr></tr>"
+    end
+
+    test "a stray end tag starting the content is dropped whatever its case and attributes" do
+      assert normalize(~s(</TBODY class=">" id='>'><tr></tr>), "tbody", :html) == "<tr></tr>"
+    end
+
+    test "a stray end tag the content ends in the middle of is dropped" do
+      assert normalize("</tbody", "tbody", :html) == ""
+    end
+
+    test "a stray </p> end tag starting the content opens an empty paragraph, as in the browser" do
+      assert normalize("</p>a", "div", :html) == "<p></p>a"
+    end
+
+    test "stray end tags after a stray </p> end tag starting the content are dropped too" do
+      assert normalize("</p></tbody><tr></tr>", "tbody", :html) == "<p></p><tr></tr>"
+    end
+
+    test "rows after a stray </p> and a stray table end tag starting the content are kept" do
+      assert normalize("</p></table><tr></tr>", "table", :html) ==
+               "<p></p><tbody><tr></tr></tbody>"
+    end
+
+    test "stray </p> and </br> end tags starting colgroup content are dropped, as in the browser" do
+      assert normalize("</p></br></colgroup><col>", "colgroup", :html) == "<col>"
+    end
+
+    test "stray </p> and </br> end tags starting template content are dropped, as in the browser" do
+      assert normalize("</p></br></template><tr></tr>", "template", :html) == "<tr></tr>"
+    end
+
+    test "a stray </br> end tag starting SVG content is an HTML line break, as in the browser" do
+      assert normalize("</br>a", "g", :svg) == "<br>a"
+    end
+
+    test "comments before stray end tags starting the content are kept" do
+      assert normalize("<!--c--></tbody><tr></tr>", "tbody", :html) == "<!--c--><tr></tr>"
+    end
+
+    test "a CDATA section before stray end tags starting table content is a bogus comment" do
+      assert normalize("<![CDATA[x]]></tbody><tr></tr>", "tbody", :html) ==
+               "<!--[CDATA[x]]--><tr></tr>"
+    end
+
+    test "whitespace and comments before a stray </p> end tag starting the content keep their order" do
+      assert normalize(" <!--a--></tbody> </p> <!--b--></tbody><tr></tr>", "tbody", :html) ==
+               " <!--a--> <p></p> <!--b--><tr></tr>"
+    end
+
+    test "comments that end early before stray end tags starting the content are kept" do
+      assert normalize("<!--><!---><!--a--!></tbody><tr></tr>", "tbody", :html) ==
+               "<!----><!----><!--a--><tr></tr>"
+    end
+
+    test "bogus comments and doctypes before stray end tags starting the content close nothing" do
+      html = "</><!doctype html><?x></ y></tbody><tr></tr>"
+
+      assert normalize(html, "tbody", :html) == "<!--?x--><!-- y--><tr></tr>"
+    end
+
+    test "a stray </br> end tag starting the content is a line break, as in the browser" do
+      assert normalize("</br>a", "div", :html) == "<br>a"
+    end
+
+    test "a comment after a stray </body> end tag starting the content is kept, as in the browser" do
+      assert normalize("</body><!--x-->a", "div", :html) == "<!--x-->a"
+    end
+
+    test "a bogus comment starting the content is kept, as in the browser" do
+      assert normalize("</ x><td></td>", "tr", :html) == "<!-- x--><td></td>"
+    end
+
     test "HTML inside an SVG foreignObject element" do
       html = "<svg><foreignObject><style>a > b {}</style><p>a<br>b</p></foreignObject></svg>"
 
@@ -510,6 +619,116 @@ defmodule Hologram.Template.HTMLNormalizerTest do
 
     test "drops bogus comments carrying a range marker" do
       assert normalize("a<!hologram-html>b", "div", :html) == "ab"
+    end
+  end
+
+  describe "page_nodes/3" do
+    test "elements, text and comments" do
+      assert page_nodes(~s(<p class="a">b</p>c<!-- d -->), "div", :html) ==
+               [{"p", [{"class", "a"}], ["b"]}, "c", {:comment, " d "}]
+    end
+
+    test "unclosed elements are closed and stray end tags dropped" do
+      assert page_nodes("<div><b>bold</i>", "div", :html) == [{"div", [], [{"b", [], ["bold"]}]}]
+    end
+
+    test "a stray </p> end tag opens an empty paragraph" do
+      assert page_nodes("a</p>b", "p", :html) == ["a", {"p", [], []}, "b"]
+    end
+
+    test "a CR and an LF around a dropped leading end tag stay two line breaks" do
+      assert page_nodes("\r</span>\n<b>x</b>", "div", :html) == ["\n\n", {"b", [], ["x"]}]
+    end
+
+    test "a CRLF before a dropped leading end tag stays one line break" do
+      assert page_nodes("\r\n</span><b>x</b>", "div", :html) == ["\n", {"b", [], ["x"]}]
+    end
+
+    test "the shadowroot attributes of template elements are dropped" do
+      assert page_nodes(
+               ~s(<template id="t" shadowrootmode="open"><p>a</p></template>),
+               "div",
+               :html
+             ) == [{"template", [{"id", "t"}], [{"p", [], ["a"]}]}]
+    end
+
+    test "the shadowroot attributes of an SVG template element are kept" do
+      assert page_nodes(~s(<template shadowrootmode="open"></template>), "svg", :svg) ==
+               [{"template", [{"shadowrootmode", "open"}], []}]
+    end
+
+    test "rows under a table parent get the tbody the browser adds" do
+      assert page_nodes("<tr><td>a</td></tr>", "table", :html) ==
+               [{"tbody", [], [{"tr", [], [{"td", [], ["a"]}]}]}]
+    end
+
+    test "rows under a tbody parent stay rows" do
+      assert page_nodes("<tr><td>a</td></tr>", "tbody", :html) ==
+               [{"tr", [], [{"td", [], ["a"]}]}]
+    end
+
+    test "text a table can't hold is put before the rest" do
+      assert page_nodes("<tr></tr>abc", "table", :html) == [
+               "abc",
+               {"tbody", [], [{"tr", [], []}]}
+             ]
+    end
+
+    test "a hidden input under a tbody parent stays where it is" do
+      assert page_nodes(~s(<input type="hidden"><tr></tr>), "tbody", :html) ==
+               [{"input", [{"type", "hidden"}], []}, {"tr", [], []}]
+    end
+
+    test "a template's content is its children" do
+      assert page_nodes("<template><tr></tr></template>", "div", :html) ==
+               [{"template", [], [{"tr", [], []}]}]
+    end
+
+    test "SVG content" do
+      assert page_nodes(~s(<circle r="1"/><foreignObject></foreignObject>), "svg", :svg) ==
+               [{"circle", [{"r", "1"}], []}, {"foreignObject", [], []}]
+    end
+
+    test "an HTML element breaking out of SVG content is a sibling of the rest" do
+      assert page_nodes("<g><p>a</p></g>", "svg", :svg) == [{"g", [], []}, {"p", [], ["a"]}]
+    end
+
+    test "annotation-xml content" do
+      assert page_nodes("<svg></svg><mi>x</mi>", "annotation-xml", :annotation_xml) ==
+               [{"svg", [], []}, {"mi", [], ["x"]}]
+    end
+
+    test "a stray end tag for the tbody wrapper starting the content is dropped, as in the browser" do
+      assert page_nodes("</tbody><tr><td>a</td></tr>", "tbody", :html) ==
+               [{"tr", [], [{"td", [], ["a"]}]}]
+    end
+
+    test "a stray end tag for the tr wrapper starting the content is dropped, as in the browser" do
+      assert page_nodes("</tr><td>a</td>", "tr", :html) == [{"td", [], ["a"]}]
+    end
+
+    test "a stray end tag for the colgroup wrapper starting the content is dropped, as in the browser" do
+      assert page_nodes("</colgroup><col>", "colgroup", :html) == [{"col", [], []}]
+    end
+
+    test "rows after a stray </p> and a stray table end tag starting the content are kept" do
+      assert page_nodes("</p></table><tr></tr>", "table", :html) ==
+               [{"p", [], []}, {"tbody", [], [{"tr", [], []}]}]
+    end
+
+    test "a stray end tag for the SVG wrapper starting the content is dropped, as in the browser" do
+      assert page_nodes("</svg><foreignObject><p>a</p></foreignObject>", "svg", :svg) ==
+               [{"foreignObject", [], [{"p", [], ["a"]}]}]
+    end
+
+    test "leaves out what normalize/3 drops, at every depth" do
+      html = "<script>a</script><div><noscript>b</noscript><!--hologram-html-->c</div>"
+
+      assert page_nodes(html, "div", :html) == [{"div", [], ["c"]}]
+    end
+
+    test "empty content" do
+      assert page_nodes("", "div", :html) == []
     end
   end
 

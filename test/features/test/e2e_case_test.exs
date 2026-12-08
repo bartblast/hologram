@@ -12,16 +12,16 @@ defmodule HologramFeatureTests.E2ECaseTest do
       await_server_todos: 1,
       await_sync_sessions: 2,
       mark_this_page_load: 1,
-      mutation_record_rows: 1,
       script_result: 2,
-      wait_for_user_id: 2
+      wait_for_user_id: 2,
+      write_batch_rows: 1
     ]
 
   import Hologram.Test.FeatureHelpers,
     only: [
       await_pending_writes: 2,
       focus_tab: 2,
-      hold_mutation_requests: 1,
+      hold_write_requests: 1,
       open_tab: 2,
       tab_handle: 1
     ]
@@ -36,8 +36,8 @@ defmodule HologramFeatureTests.E2ECaseTest do
   alias HologramFeatureTests.Entities.Todo
   alias HologramFeatureTests.Entities.User
   alias HologramFeatureTests.Jobs.RestockItem
-  alias HologramFeatureTests.MutationsPage
   alias HologramFeatureTests.WriteQueuePage
+  alias HologramFeatureTests.WritesPage
   alias Wallaby.Metadata
 
   # A session start that gets no answer is retried, as in the other feature tests.
@@ -121,7 +121,7 @@ defmodule HologramFeatureTests.E2ECaseTest do
   feature "delivers a queued write after a reload", %{session: session} do
     session
     |> FeatureHelpers.visit(WriteQueuePage)
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Create alpha"))
     |> assert_has(css("#todos li", text: "alpha 0"))
     |> await_pending_writes(1)
@@ -136,7 +136,7 @@ defmodule HologramFeatureTests.E2ECaseTest do
 
     assert [%Todo{title: "alpha"}] = await_server_todos(1)
 
-    assert [%{seq: 1, status: "confirmed"}] = mutation_record_rows(first_replica_id)
+    assert [%{seq: 1, status: "confirmed"}] = write_batch_rows(first_replica_id)
   end
 
   feature "runs a command, and the job it creates as the session's user", %{session: session} do
@@ -145,7 +145,7 @@ defmodule HologramFeatureTests.E2ECaseTest do
     |> DB.create!()
 
     session
-    |> FeatureHelpers.visit(MutationsPage)
+    |> FeatureHelpers.visit(WritesPage)
     |> click(button("Log in"))
     |> assert_has(css("#result", text: "logged_in"))
 

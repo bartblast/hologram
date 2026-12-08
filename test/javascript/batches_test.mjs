@@ -23,7 +23,6 @@ import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import Logger from "../../assets/js/logger.mjs";
 import Model from "../../assets/js/model.mjs";
-import Mutations from "../../assets/js/mutations.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
 import Replica from "../../assets/js/replica.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
@@ -31,10 +30,13 @@ import Sse from "../../assets/js/sse.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
 import Tabs from "../../assets/js/tabs.mjs";
 import Type from "../../assets/js/type.mjs";
+import Writes from "../../assets/js/writes.mjs";
 
 defineRuntimeGlobals();
 
 describe("Batches", () => {
+  let originalSync;
+
   const TAG = "MyApp.Tag";
   const TODO = "MyApp.Todo";
 
@@ -66,6 +68,8 @@ describe("Batches", () => {
   };
 
   beforeEach(() => {
+    originalSync = globalThis.Hologram.sync;
+
     Batches.reset();
   });
 
@@ -89,6 +93,8 @@ describe("Batches", () => {
 
     Replica.reset();
     sinon.restore();
+
+    globalThis.Hologram.sync = originalSync;
   });
 
   const wrote = (id) => {
@@ -154,7 +160,7 @@ describe("Batches", () => {
       Model.reset();
 
       renderStub = sinon.stub(SyncStream, "scheduleRender");
-      sendStub = sinon.stub(Mutations, "send");
+      sendStub = sinon.stub(Writes, "send");
     });
 
     afterEach(() => {
@@ -3869,7 +3875,7 @@ describe("Batches", () => {
     // A malformed envelope is this client's own bug - retrying it forever would hide that.
     it("lets a malformed envelope raise rather than retrying it", async () => {
       sealed(creating("t1", "first"));
-      sendStub.rejects(new HologramRuntimeError("mutation failed: nope"));
+      sendStub.rejects(new HologramRuntimeError("write failed: nope"));
 
       let errorThrown = false;
 
@@ -3877,7 +3883,7 @@ describe("Batches", () => {
         await Batches.flush();
       } catch (error) {
         errorThrown = true;
-        assert.equal(error.message, "mutation failed: nope");
+        assert.equal(error.message, "write failed: nope");
       }
 
       assert.isTrue(errorThrown, "Expected HologramRuntimeError to be thrown");
@@ -3888,7 +3894,7 @@ describe("Batches", () => {
       sealed(creating("t1", "first"));
       sendStub
         .onFirstCall()
-        .rejects(new HologramRuntimeError("mutation failed: nope"));
+        .rejects(new HologramRuntimeError("write failed: nope"));
       sendStub.onSecondCall().resolves(confirmed());
 
       try {
@@ -3928,7 +3934,7 @@ describe("Batches", () => {
       let answer, fail;
 
       const sending = new Promise((resolve) => {
-        sinon.stub(Mutations, "send").callsFake(() => {
+        sinon.stub(Writes, "send").callsFake(() => {
           resolve();
 
           return new Promise((done, reject) => {
@@ -3982,7 +3988,7 @@ describe("Batches", () => {
     it("is false after a send that raised", async () => {
       const {fail, flushing} = await sent();
 
-      fail(new HologramRuntimeError("mutation failed"));
+      fail(new HologramRuntimeError("write failed"));
       await flushing.catch(() => {});
 
       assert.isFalse(Batches.isSending());
@@ -4758,14 +4764,14 @@ describe("Batches", () => {
         replacement_values: {},
         status: "confirmed",
       };
-      const sendStub = sinon.stub(Mutations, "send").resolves(answer);
+      const sendStub = sinon.stub(Writes, "send").resolves(answer);
 
       assert.equal(await Batches.answerFor(batch, origin), answer);
       sinon.assert.calledOnceWithExactly(sendStub, batch, origin);
     });
 
     it("answers a failure with nobody's answer", async () => {
-      sinon.stub(Mutations, "send").rejects(new Error("offline"));
+      sinon.stub(Writes, "send").rejects(new Error("offline"));
 
       assert.deepStrictEqual(await Batches.answerFor(new Batch(), origin), {
         httpStatus: "offline",
@@ -4775,10 +4781,10 @@ describe("Batches", () => {
 
     it("raises over a malformed batch, and leaves it pending", async () => {
       const batch = new Batch();
-      const error = new HologramRuntimeError("mutation failed: nope");
+      const error = new HologramRuntimeError("write failed: nope");
 
       batch.mark("sending");
-      sinon.stub(Mutations, "send").rejects(error);
+      sinon.stub(Writes, "send").rejects(error);
 
       let raised = null;
 
@@ -4795,7 +4801,7 @@ describe("Batches", () => {
     it("doesn't count as sending this tab's own queue", async () => {
       let sending = null;
 
-      sinon.stub(Mutations, "send").callsFake(async () => {
+      sinon.stub(Writes, "send").callsFake(async () => {
         sending = Batches.isSending();
 
         return {
@@ -6016,7 +6022,7 @@ describe("Batches", () => {
           });
         });
 
-        sendStub = sinon.stub(Mutations, "send");
+        sendStub = sinon.stub(Writes, "send");
       });
 
       afterEach(() => {
@@ -6316,7 +6322,7 @@ describe("Batches", () => {
     // a synchronous assertion here passes whether or not this function sends - it would be reading
     // the moment before the first await either way.
     it("sends nothing", async () => {
-      const sendStub = sinon.stub(Mutations, "send");
+      const sendStub = sinon.stub(Writes, "send");
 
       Batches.adopt([stored(3, "t1")]);
 

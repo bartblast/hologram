@@ -2285,6 +2285,253 @@ defmodule Hologram.Migration.RendererTest do
     end
   end
 
+  describe "render/2, a replaced key whose columns the file writes" do
+    setup do
+      pre_model =
+        model(%{
+          MyApp.Task => %{
+            attributes: [
+              {:grade, :enum, [values: [:a, :b]]},
+              {:kind, :string, []},
+              {:seats, :integer, []},
+              {:slug, :string, [optional: true]}
+            ],
+            uniques: [{[:kind, :slug], []}, {[:grade, :seats], []}]
+          },
+          MyApp.User => %{
+            attributes: [{:handle, :string, []}, {:name, :string, []}],
+            uniques: [{[:handle, :name], []}]
+          }
+        })
+
+      [pre_model: pre_model]
+    end
+
+    defp loosened_key_ops(later_ops) do
+      [
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3},
+        %{
+          op: :add_unique,
+          entity_type: MyApp.Task,
+          fields: [:kind, :slug],
+          opts: [when: [slug: {:!=, nil}]],
+          line: 4
+        }
+        | later_ops
+      ]
+    end
+
+    defp reordered_key_ops(entity_type, fields, later_ops) do
+      [
+        %{op: :delete_unique, entity_type: entity_type, fields: fields, line: 3},
+        %{
+          op: :add_unique,
+          entity_type: entity_type,
+          fields: Enum.reverse(fields),
+          opts: [],
+          line: 4
+        }
+        | later_ops
+      ]
+    end
+
+    defp slug_fill(backfill) do
+      %{
+        op: :update_attribute,
+        entity_type: MyApp.Task,
+        name: :slug,
+        changes: [optional: false, backfill: backfill],
+        line: 5
+      }
+    end
+
+    defp assert_built_in_transaction(result, dropped_index, built_index) do
+      refute Enum.any?(result.transactional, &(&1.op == :retire_index))
+      assert result.tail == []
+
+      assert %{op: :drop_index} =
+               Enum.find(result.transactional, &(&1[:index] == dropped_index))
+
+      assert %{op: :create_index, unique: true} = build = List.last(result.transactional)
+      assert build.index == built_index
+      refute Map.has_key?(build, :concurrently)
+
+      build
+    end
+
+    test "drops the old index and builds the new one at the end of the transaction after a fill",
+         %{pre_model: pre_model} do
+      fill = slug_fill(%Value{term: {:coalesce, [{:name, [:slug]}, {:name, [:kind]}]}})
+
+      result = render(loosened_key_ops([fill]), pre_model)
+
+      assert %{op: :fill_column, column: "slug"} =
+               Enum.find(result.transactional, &(&1.op == :fill_column))
+
+      build =
+        assert_built_in_transaction(
+          result,
+          "my_app_task_kind_slug_$uidx",
+          "my_app_task_kind_slug_$uidx"
+        )
+
+      assert build.not_null == ["slug"]
+    end
+
+    test "does the same after a constant fill of a tightening", %{pre_model: pre_model} do
+      result = render(loosened_key_ops([slug_fill("none")]), pre_model)
+
+      assert %{fill: "none"} =
+               Enum.find(result.transactional, &(&1.op == :alter_column and &1.column == "slug"))
+
+      assert_built_in_transaction(
+        result,
+        "my_app_task_kind_slug_$uidx",
+        "my_app_task_kind_slug_$uidx"
+      )
+    end
+
+    test "does the same after a type change", %{pre_model: pre_model} do
+      retype = %{
+        op: :update_attribute,
+        entity_type: MyApp.Task,
+        name: :seats,
+        changes: [type: :string],
+        line: 5
+      }
+
+      result = render(reordered_key_ops(MyApp.Task, [:grade, :seats], [retype]), pre_model)
+
+      assert_built_in_transaction(
+        result,
+        "my_app_task_grade_seats_$uidx",
+        "my_app_task_seats_grade_$uidx"
+      )
+    end
+
+    test "does the same after an enum rebuild", %{pre_model: pre_model} do
+      delete_value = %{
+        op: :delete_enum_value,
+        entity_type: MyApp.Task,
+        attribute: :grade,
+        value: :b,
+        line: 5
+      }
+
+      result = render(reordered_key_ops(MyApp.Task, [:grade, :seats], [delete_value]), pre_model)
+
+      assert Enum.any?(result.transactional, &(&1.op == :rebuild_enum_type))
+
+      assert_built_in_transaction(
+        result,
+        "my_app_task_grade_seats_$uidx",
+        "my_app_task_seats_grade_$uidx"
+      )
+    end
+
+    test "does the same after a create backfill making rows in the table", %{
+      pre_model: pre_model
+    } do
+      extract = %{
+        op: :add_relationship,
+        entity_type: MyApp.Task,
+        name: :owner,
+        type: MyApp.User,
+        opts: [
+          optional: true,
+          backfill: %Value{term: {:create, [handle: {:name, [:kind]}, name: {:name, [:kind]}]}}
+        ],
+        line: 5
+      }
+
+      result = render(reordered_key_ops(MyApp.User, [:handle, :name], [extract]), pre_model)
+
+      assert Enum.any?(result.transactional, &(&1.op == :create_rows))
+
+      assert_built_in_transaction(
+        result,
+        "my_app_user_handle_name_$uidx",
+        "my_app_user_name_handle_$uidx"
+      )
+    end
+
+    test "does the same after a create backfill linking rows through a key's column" do
+      pre_model =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}],
+            relationships: [{:owner, MyApp.User, [optional: true]}],
+            uniques: [{[:owner, :kind], []}]
+          },
+          MyApp.User => %{attributes: [{:name, :string, [optional: true]}]}
+        })
+
+      tighten = %{
+        op: :update_relationship,
+        entity_type: MyApp.Task,
+        name: :owner,
+        changes: [
+          optional: false,
+          backfill: %Value{term: {:create, [name: {:name, [:kind]}]}}
+        ],
+        line: 5
+      }
+
+      result = render(reordered_key_ops(MyApp.Task, [:owner, :kind], [tighten]), pre_model)
+
+      assert %{table: "my_app_task", column: "owner_id"} =
+               Enum.find(result.transactional, &(&1.op == :create_rows))
+
+      assert_built_in_transaction(
+        result,
+        "my_app_task_owner_id_kind_$uidx",
+        "my_app_task_kind_owner_id_$uidx"
+      )
+    end
+
+    test "still retires the old index after a backfilled add to the table", %{
+      pre_model: pre_model
+    } do
+      add = %{
+        op: :add_attribute,
+        entity_type: MyApp.Task,
+        name: :code,
+        type: :string,
+        opts: [backfill: "none"],
+        line: 5
+      }
+
+      result = render(loosened_key_ops([add]), pre_model)
+
+      assert %{op: :retire_index, index: "my_app_task_kind_slug_$uidx"} =
+               Enum.find(result.transactional, &(&1.op == :retire_index))
+
+      assert [
+               %{op: :create_index, index: "my_app_task_kind_slug_$uidx", concurrently: true},
+               %{op: :drop_index, index: "my_app_task_kind_slug_$old_uidx"}
+             ] = result.tail
+    end
+
+    test "builds the new index as a later table rename leaves it", %{pre_model: pre_model} do
+      ops =
+        loosened_key_ops([
+          slug_fill("none"),
+          %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Chore, line: 6}
+        ])
+
+      result = render(ops, pre_model)
+
+      build =
+        assert_built_in_transaction(
+          result,
+          "my_app_task_kind_slug_$uidx",
+          "my_app_chore_kind_slug_$uidx"
+        )
+
+      assert build.table == "my_app_chore"
+    end
+  end
+
   describe "render/2" do
     test "renders an entity creation as its table with columns and constraints" do
       ops = [
@@ -2848,7 +3095,7 @@ defmodule Hologram.Migration.RendererTest do
       assert [%{op: :drop_index, index: "my_app_task_kind_slug_$uidx"}] = result.transactional
     end
 
-    test "renders a key whose field order changed as its index dropped and built again" do
+    test "retires the index of a key whose field order changed until its new index is built" do
       pre =
         model(%{
           MyApp.Task => %{
@@ -2864,16 +3111,276 @@ defmodule Hologram.Migration.RendererTest do
 
       result = render(ops, pre)
 
-      assert [%{op: :drop_index, index: "my_app_task_kind_slug_$uidx"}] = result.transactional
+      assert result.transactional == [
+               %{
+                 op: :retire_index,
+                 table: "my_app_task",
+                 index: "my_app_task_kind_slug_$uidx",
+                 retired: "my_app_task_kind_slug_$old_uidx",
+                 key_columns: ["kind", "slug"]
+               }
+             ]
 
       assert [
                %{
                  op: :create_index,
                  index: "my_app_task_slug_kind_$uidx",
-                 columns: ["slug", "kind"]
+                 columns: ["slug", "kind"],
+                 concurrently: true
+               },
+               %{
+                 op: :drop_index,
+                 table: "my_app_task",
+                 index: "my_app_task_kind_slug_$old_uidx",
+                 key_columns: ["kind", "slug"],
+                 concurrently: true,
+                 if_exists: true
                }
-             ] =
-               result.tail
+             ] = result.tail
+    end
+
+    test "stamps a retirement with the key's columns at its place and the tail's drop with them at the end of the file" do
+      pre =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}, {:slug, :string, []}],
+            uniques: [{[:kind, :slug], []}]
+          }
+        })
+
+      ops = [
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :kind], opts: [], line: 4},
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 5}
+      ]
+
+      result = render(ops, pre)
+
+      assert [
+               %{
+                 op: :retire_index,
+                 retired: "my_app_task_kind_slug_$old_uidx",
+                 key_columns: ["kind", "slug"]
+               }
+               | _renames
+             ] = result.transactional
+
+      assert %{key_columns: ["kind", "handle"]} =
+               Enum.find(result.tail, &(&1.op == :drop_index))
+    end
+
+    test "numbers the retired name of a key whose index a column rename gave a name already retired from" do
+      pre =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}, {:slug, :string, []}, {:code, :string, []}],
+            uniques: [{[:slug, :kind], []}, {[:code, :kind], []}]
+          }
+        })
+
+      ops = [
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:slug, :kind], line: 3},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], opts: [], line: 4},
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 5},
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :code, to: :slug, line: 6},
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:slug, :kind], line: 7},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], opts: [], line: 8}
+      ]
+
+      result = render(ops, pre)
+
+      assert [
+               %{
+                 index: "my_app_task_slug_kind_$uidx",
+                 retired: "my_app_task_slug_kind_$old_uidx",
+                 key_columns: ["slug", "kind"]
+               },
+               %{
+                 index: "my_app_task_slug_kind_$uidx",
+                 retired: "my_app_task_slug_kind_$old_uidx_2",
+                 key_columns: ["slug", "kind"]
+               }
+             ] = Enum.filter(result.transactional, &(&1.op == :retire_index))
+
+      assert [
+               %{index: "my_app_task_slug_kind_$old_uidx", key_columns: ["handle", "kind"]},
+               %{index: "my_app_task_slug_kind_$old_uidx_2", key_columns: ["slug", "kind"]}
+             ] = Enum.filter(result.tail, &(&1.op == :drop_index))
+    end
+
+    test "retires the index of a key whose condition changed, freeing its name for the new index" do
+      pre =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}, {:slug, :string, [optional: true]}],
+            uniques: [{[:kind, :slug], []}]
+          }
+        })
+
+      ops = [
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3},
+        %{
+          op: :add_unique,
+          entity_type: MyApp.Task,
+          fields: [:kind, :slug],
+          opts: [when: [slug: {:!=, nil}]],
+          line: 4
+        }
+      ]
+
+      result = render(ops, pre)
+
+      assert result.transactional == [
+               %{
+                 op: :retire_index,
+                 table: "my_app_task",
+                 index: "my_app_task_kind_slug_$uidx",
+                 retired: "my_app_task_kind_slug_$old_uidx",
+                 key_columns: ["kind", "slug"]
+               }
+             ]
+
+      assert [
+               %{op: :create_index, index: "my_app_task_kind_slug_$uidx", not_null: ["slug"]},
+               %{op: :drop_index, table: "my_app_task", index: "my_app_task_kind_slug_$old_uidx"}
+             ] = result.tail
+    end
+
+    test "drops the index of a key replaced by one over other fields" do
+      pre =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}, {:size, :string, []}, {:slug, :string, []}],
+            uniques: [{[:kind, :slug], []}]
+          }
+        })
+
+      ops = [
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:size, :slug], opts: [], line: 4}
+      ]
+
+      result = render(ops, pre)
+
+      assert result.transactional == [
+               %{
+                 op: :drop_index,
+                 table: "my_app_task",
+                 index: "my_app_task_kind_slug_$uidx",
+                 columns: ["kind", "slug"]
+               }
+             ]
+
+      assert [%{op: :create_index, index: "my_app_task_size_slug_$uidx"}] = result.tail
+    end
+
+    test "drops the index of a key replaced on a table born in the file" do
+      ops = [
+        %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
+        %{
+          op: :add_attribute,
+          entity_type: MyApp.Task,
+          name: :kind,
+          type: :string,
+          opts: [],
+          line: 4
+        },
+        %{
+          op: :add_attribute,
+          entity_type: MyApp.Task,
+          name: :slug,
+          type: :string,
+          opts: [],
+          line: 5
+        },
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :slug], opts: [], line: 6},
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :slug, to: :handle, line: 7},
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :handle], line: 8},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:handle, :kind], opts: [], line: 9}
+      ]
+
+      result = render(ops, Model.empty())
+
+      assert result.tail == []
+      refute Enum.any?(result.transactional, &(&1.op == :retire_index))
+      assert %{op: :drop_index} = Enum.find(result.transactional, &(&1.op == :drop_index))
+
+      assert %{op: :create_index} =
+               Enum.find(result.transactional, &(&1[:index] == "my_app_task_handle_kind_$uidx"))
+    end
+
+    test "retires the index of a key replaced before its entity type is renamed" do
+      pre =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}, {:slug, :string, []}],
+            uniques: [{[:kind, :slug], []}]
+          }
+        })
+
+      ops = [
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3},
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :kind], opts: [], line: 4},
+        %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Chore, line: 5}
+      ]
+
+      result = render(ops, pre)
+
+      assert [
+               %{
+                 op: :retire_index,
+                 table: "my_app_task",
+                 index: "my_app_task_kind_slug_$uidx",
+                 retired: "my_app_task_kind_slug_$old_uidx"
+               }
+               | _renames
+             ] = result.transactional
+
+      refute Enum.any?(result.transactional, &(&1.op == :drop_index))
+
+      assert [
+               %{
+                 op: :create_index,
+                 table: "my_app_chore",
+                 index: "my_app_chore_slug_kind_$uidx"
+               },
+               %{op: :drop_index, table: "my_app_chore", index: "my_app_task_kind_slug_$old_uidx"}
+             ] = result.tail
+    end
+
+    test "drops the index of a replaced key whose field's column the file drops after it" do
+      pre =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}, {:slug, :string, []}],
+            uniques: [{[:kind, :slug], []}]
+          }
+        })
+
+      ops = [
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug], line: 3},
+        %{op: :delete_attribute, entity_type: MyApp.Task, name: :kind, line: 4},
+        %{
+          op: :add_attribute,
+          entity_type: MyApp.Task,
+          name: :kind,
+          type: :string,
+          opts: [optional: true],
+          line: 5
+        },
+        %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :kind], opts: [], line: 6}
+      ]
+
+      result = render(ops, pre)
+
+      assert [%{op: :drop_index, index: "my_app_task_kind_slug_$uidx"} | _rest] =
+               result.transactional
+
+      assert %{op: :drop_column, column: "kind"} =
+               Enum.find(result.transactional, &(&1.op == :drop_column))
+
+      refute Enum.any?(result.transactional, &(&1.op == :retire_index))
+      assert [%{op: :create_index, index: "my_app_task_slug_kind_$uidx"}] = result.tail
     end
 
     test "builds a unique reference index of a table born in the file inside the transaction" do
@@ -3661,7 +4168,12 @@ defmodule Hologram.Migration.RendererTest do
                  from: "my_app_task_kind_slug_$uidx",
                  to: "my_app_task_kind_handle_$uidx"
                },
-               %{op: :drop_index, index: "my_app_task_kind_handle_$uidx"}
+               %{
+                 op: :drop_index,
+                 table: "my_app_task",
+                 index: "my_app_task_kind_handle_$uidx",
+                 columns: ["kind", "handle"]
+               }
              ]
 
       assert [%{op: :create_index, index: "my_app_task_handle_size_$uidx"}] = result.tail
@@ -4750,6 +5262,474 @@ defmodule Hologram.Migration.RendererTest do
 
       assert result.post_model ==
                model(%{MyApp.Task => %{roles: [{:editor, [granted_to: :creator]}]}})
+    end
+  end
+
+  describe "render/2, the removals" do
+    setup do
+      pre_model =
+        model(%{
+          MyApp.Place => %{},
+          MyApp.Task => %{
+            attributes: [{:code, :integer, [optional: true]}, {:title, :string, []}],
+            relationships: [{:place, MyApp.Place, [optional: true]}]
+          }
+        })
+
+      [pre_model: pre_model]
+    end
+
+    defp removed(kind, name, line) do
+      %{op: kind, entity_type: MyApp.Task, name: name, line: line}
+    end
+
+    defp renamed(name, to, line) do
+      %{op: :rename_attribute, entity_type: MyApp.Task, from: name, to: to, line: line}
+    end
+
+    defp removals(ops, pre_model), do: render(ops, pre_model).removals
+
+    test "names a dropped attribute's column as it stood before the file", %{
+      pre_model: pre_model
+    } do
+      assert removals([removed(:delete_attribute, :code, 3)], pre_model) == [
+               %{op: :drop_column, table: "my_app_task", column: "code"}
+             ]
+    end
+
+    test "names a column renamed and then dropped by its name before the file", %{
+      pre_model: pre_model
+    } do
+      ops = [renamed(:code, :number, 3), removed(:delete_attribute, :number, 4)]
+
+      assert removals(ops, pre_model) == [
+               %{op: :drop_column, table: "my_app_task", column: "code"}
+             ]
+    end
+
+    test "follows two columns swapping names to their names before the file", %{
+      pre_model: pre_model
+    } do
+      pre_model =
+        put_in(
+          pre_model.entity_types[MyApp.Task].attributes,
+          [{:code, :integer, [optional: true]}, {:rank, :integer, [optional: true]}]
+        )
+
+      ops = [
+        renamed(:code, :swap, 3),
+        renamed(:rank, :code, 4),
+        renamed(:swap, :rank, 5),
+        removed(:delete_attribute, :code, 6)
+      ]
+
+      assert removals(ops, pre_model) == [
+               %{op: :drop_column, table: "my_app_task", column: "rank"}
+             ]
+    end
+
+    test "names a column dropped from a renamed table under the table's name before the file", %{
+      pre_model: pre_model
+    } do
+      ops = [
+        %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Job, line: 3},
+        %{op: :delete_attribute, entity_type: MyApp.Job, name: :code, line: 4}
+      ]
+
+      assert removals(ops, pre_model) == [
+               %{op: :drop_column, table: "my_app_task", column: "code"}
+             ]
+    end
+
+    test "leaves out a column the file added and dropped again", %{pre_model: pre_model} do
+      ops = [
+        %{
+          op: :add_attribute,
+          entity_type: MyApp.Task,
+          name: :rank,
+          type: :integer,
+          opts: [optional: true],
+          line: 3
+        },
+        renamed(:rank, :position, 4),
+        removed(:delete_attribute, :position, 5)
+      ]
+
+      assert removals(ops, pre_model) == []
+    end
+
+    test "names a column dropped and added again in one chunk once", %{pre_model: pre_model} do
+      ops = [
+        removed(:delete_attribute, :code, 3),
+        %{
+          op: :add_attribute,
+          entity_type: MyApp.Task,
+          name: :code,
+          type: :integer,
+          opts: [optional: true],
+          line: 4
+        }
+      ]
+
+      assert removals(ops, pre_model) == [
+               %{op: :drop_column, table: "my_app_task", column: "code"}
+             ]
+    end
+
+    test "leaves out the column of a to-one widened to a to-many", %{pre_model: pre_model} do
+      ops = [
+        %{
+          op: :update_relationship,
+          entity_type: MyApp.Task,
+          name: :place,
+          changes: [type: [MyApp.Place], optional: false],
+          line: 3
+        }
+      ]
+
+      assert removals(ops, pre_model) == []
+    end
+
+    test "names a dropped to-one's column", %{pre_model: pre_model} do
+      assert removals([removed(:delete_relationship, :place, 3)], pre_model) == [
+               %{op: :drop_column, table: "my_app_task", column: "place_id"}
+             ]
+    end
+
+    test "names a dropped attribute's companion columns too", %{pre_model: pre_model} do
+      assert removals([removed(:delete_attribute, :title, 3)], pre_model) == [
+               %{op: :drop_column, table: "my_app_task", column: "title"},
+               %{op: :drop_column, table: "my_app_task", column: "title_$search"},
+               %{op: :drop_column, table: "my_app_task", column: "title_$sort"}
+             ]
+    end
+
+    test "names a deleted entity type's table as it stood before the file", %{
+      pre_model: pre_model
+    } do
+      ops = [
+        %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Job, line: 3},
+        %{op: :delete_entity_type, entity_type: MyApp.Job, line: 4}
+      ]
+
+      assert removals(ops, pre_model) == [%{op: :drop_table, table: "my_app_task"}]
+    end
+
+    # The rename puts the drops in chunks of their own, so the column's drop renders on its own.
+    test "names a deleted entity type's table in place of its columns dropped before", %{
+      pre_model: pre_model
+    } do
+      ops = [
+        removed(:delete_attribute, :code, 3),
+        renamed(:title, :name, 4),
+        %{op: :delete_entity_type, entity_type: MyApp.Task, line: 5}
+      ]
+
+      assert removals(ops, pre_model) == [%{op: :drop_table, table: "my_app_task"}]
+    end
+
+    test "keeps a to-one's column dropped ahead of the type it pointed at", %{
+      pre_model: pre_model
+    } do
+      ops = [
+        removed(:delete_relationship, :place, 3),
+        %{op: :delete_entity_type, entity_type: MyApp.Place, line: 4}
+      ]
+
+      assert removals(ops, pre_model) == [
+               %{op: :drop_column, table: "my_app_task", column: "place_id"},
+               %{op: :drop_table, table: "my_app_place"}
+             ]
+    end
+
+    test "leaves out the table of an entity type the file created and deleted again", %{
+      pre_model: pre_model
+    } do
+      ops = [
+        %{op: :create_entity_type, entity_type: MyApp.Stop, line: 3},
+        %{op: :delete_entity_type, entity_type: MyApp.Stop, line: 4}
+      ]
+
+      assert removals(ops, pre_model) == []
+    end
+
+    test "names the join table of a deleted to-many", %{pre_model: pre_model} do
+      pre_model =
+        put_in(
+          pre_model.entity_types[MyApp.Task].relationships,
+          [{:places, [MyApp.Place], []}]
+        )
+
+      assert removals([removed(:delete_relationship, :places, 3)], pre_model) == [
+               %{op: :drop_table, table: "my_app_task_places_$join"}
+             ]
+    end
+
+    test "names the role grant store emptied on a user entity type change" do
+      pre_model = model(%{UserEntity => %{}, MyApp.Member => %{}})
+
+      ops = [
+        %{op: :delete_role_grants, line: 3},
+        %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 4}
+      ]
+
+      assert removals(ops, pre_model) == [%{op: :delete_rows, table: "hologram_role_grant"}]
+    end
+
+    test "names the role grant store dropped with the user entity type once" do
+      pre_model = model(%{UserEntity => %{}, MyApp.Member => %{}})
+
+      ops = [
+        %{op: :delete_role_grants, line: 3},
+        %{op: :delete_entity_type, entity_type: UserEntity, line: 4}
+      ]
+
+      assert removals(ops, pre_model) == [
+               %{op: :drop_table, table: "hologram_role_grant"},
+               %{op: :drop_table, table: Mapper.table_name(UserEntity)}
+             ]
+    end
+  end
+
+  describe "render/2, the filled columns" do
+    setup do
+      pre_model =
+        model(%{
+          MyApp.Task => %{attributes: [{:code, :integer, [optional: true]}]}
+        })
+
+      [pre_model: pre_model]
+    end
+
+    defp added(name, opts, line) do
+      %{
+        op: :add_attribute,
+        entity_type: MyApp.Task,
+        name: name,
+        type: :integer,
+        opts: opts,
+        line: line
+      }
+    end
+
+    defp converted(line) do
+      %{
+        op: :update_attribute,
+        entity_type: MyApp.Task,
+        name: :code,
+        changes: [type: :string],
+        line: line
+      }
+    end
+
+    defp filled(ops, pre_model), do: render(ops, pre_model).filled
+
+    defp tightened(changes, line) do
+      %{op: :update_attribute, entity_type: MyApp.Task, name: :code, changes: changes, line: line}
+    end
+
+    test "names a constant fill of an added column, whose rows held nil", %{pre_model: pre_model} do
+      assert filled([added(:rank, [optional: true, backfill: 3], 3)], pre_model) == [
+               %{column: "rank", number: 1, old_nil: true, scope: :all, table: "my_app_task"}
+             ]
+    end
+
+    test "names a computed fill of every row of an added column", %{pre_model: pre_model} do
+      ops = [added(:rank, [optional: true, backfill: %Value{term: {:name, [:code]}}], 3)]
+
+      assert filled(ops, pre_model) == [
+               %{column: "rank", number: 1, old_nil: true, scope: :all, table: "my_app_task"}
+             ]
+    end
+
+    test "names a type change of a column standing before the file as writing its values", %{
+      pre_model: pre_model
+    } do
+      assert filled([converted(3)], pre_model) == [
+               %{
+                 column: "code",
+                 number: 1,
+                 old_nil: false,
+                 scope: :non_null,
+                 table: "my_app_task"
+               }
+             ]
+    end
+
+    test "leaves out an added column without a backfill", %{pre_model: pre_model} do
+      assert filled([added(:rank, [optional: true], 3)], pre_model) == []
+    end
+
+    # The diff applies an add ahead of a type change in one chunk.
+    test "numbers the steps in the order they apply", %{pre_model: pre_model} do
+      ops = [converted(3), added(:rank, [optional: true, backfill: 3], 4)]
+
+      numbered =
+        ops
+        |> filled(pre_model)
+        |> Enum.map(&{&1.number, &1.column})
+
+      assert numbered == [
+               {1, "rank"},
+               {2, "code"}
+             ]
+    end
+
+    test "names a filled column by the name the file leaves", %{pre_model: pre_model} do
+      ops = [
+        added(:rank, [optional: true, backfill: 3], 3),
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :rank, to: :position, line: 4},
+        %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Job, line: 5}
+      ]
+
+      assert filled(ops, pre_model) == [
+               %{column: "position", number: 1, old_nil: true, scope: :all, table: "my_app_job"}
+             ]
+    end
+
+    test "leaves out a column the file fills and drops again", %{pre_model: pre_model} do
+      ops = [
+        added(:rank, [optional: true, backfill: 3], 3),
+        %{op: :delete_attribute, entity_type: MyApp.Task, name: :rank, line: 4}
+      ]
+
+      assert filled(ops, pre_model) == []
+    end
+
+    test "leaves out the columns of a table the file drops", %{pre_model: pre_model} do
+      ops = [converted(3), %{op: :delete_entity_type, entity_type: MyApp.Task, line: 4}]
+
+      assert filled(ops, pre_model) == []
+    end
+
+    test "names a value given on turning a column required, numbered on its op", %{
+      pre_model: pre_model
+    } do
+      ops = [tightened([optional: false, backfill: 7], 3)]
+      rendered = render(ops, pre_model)
+
+      assert rendered.filled == [
+               %{column: "code", number: 1, old_nil: true, scope: :ids, table: "my_app_task"}
+             ]
+
+      assert [%{op: :alter_column, fill_number: 1}] = rendered.transactional
+    end
+
+    test "names a computed fill of the rows holding nil, numbered on its op", %{
+      pre_model: pre_model
+    } do
+      ops = [
+        added(:rank, [optional: true], 3),
+        tightened([optional: false, backfill: %Value{term: {:name, [:rank]}}], 4)
+      ]
+
+      rendered = render(ops, pre_model)
+
+      assert rendered.filled == [
+               %{column: "code", number: 1, old_nil: true, scope: :ids, table: "my_app_task"}
+             ]
+
+      assert [%{fill_number: 1}] = Enum.filter(rendered.transactional, &(&1.op == :fill_column))
+    end
+
+    test "numbers a fill of the rows holding nil among the other steps", %{pre_model: pre_model} do
+      ops = [
+        added(:rank, [optional: true, backfill: 3], 3),
+        tightened([optional: false, backfill: 7], 4)
+      ]
+
+      rendered = render(ops, pre_model)
+
+      assert Enum.map(rendered.filled, &{&1.number, &1.column, &1.scope}) == [
+               {1, "rank", :all},
+               {2, "code", :ids}
+             ]
+
+      assert [%{fill_number: 2}] = Enum.filter(rendered.transactional, &Map.has_key?(&1, :fill))
+    end
+  end
+
+  describe "render/2, the widened to-ones" do
+    setup do
+      pre_model =
+        model(%{
+          MyApp.Place => %{},
+          MyApp.Task => %{relationships: [{:place, MyApp.Place, [optional: true]}]}
+        })
+
+      [pre_model: pre_model]
+    end
+
+    defp widened(ops, pre_model), do: render(ops, pre_model).widened
+
+    defp widened_place(line) do
+      %{
+        op: :update_relationship,
+        entity_type: MyApp.Task,
+        name: :place,
+        changes: [type: [MyApp.Place]],
+        line: line
+      }
+    end
+
+    test "names the join table a widening fills", %{pre_model: pre_model} do
+      assert widened([widened_place(3)], pre_model) == [
+               %{join_table: "my_app_task_place_$join", link_numbers: []}
+             ]
+    end
+
+    test "names the join table by the name the file leaves", %{pre_model: pre_model} do
+      ops = [
+        widened_place(3),
+        %{op: :rename_relationship, entity_type: MyApp.Task, from: :place, to: :spots, line: 4},
+        %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.Job, line: 5}
+      ]
+
+      assert widened(ops, pre_model) == [
+               %{join_table: "my_app_job_spots_$join", link_numbers: []}
+             ]
+    end
+
+    test "names the creates whose link the widening moves", %{pre_model: pre_model} do
+      ops = [
+        %{
+          op: :update_relationship,
+          entity_type: MyApp.Task,
+          name: :place,
+          changes: [optional: false, backfill: %Value{term: {:create, []}}],
+          line: 3
+        },
+        widened_place(4)
+      ]
+
+      assert widened(ops, pre_model) == [
+               %{join_table: "my_app_task_place_$join", link_numbers: [1]}
+             ]
+    end
+
+    test "names the column of a widened to-one whose join table the file drops as removed", %{
+      pre_model: pre_model
+    } do
+      ops = [
+        widened_place(3),
+        %{op: :delete_relationship, entity_type: MyApp.Task, name: :place, line: 4}
+      ]
+
+      rendered = render(ops, pre_model)
+
+      assert rendered.widened == []
+      assert rendered.removals == [%{op: :drop_column, table: "my_app_task", column: "place_id"}]
+    end
+
+    test "names only the table of a widened to-one whose table the file drops", %{
+      pre_model: pre_model
+    } do
+      ops = [widened_place(3), %{op: :delete_entity_type, entity_type: MyApp.Task, line: 4}]
+
+      rendered = render(ops, pre_model)
+
+      assert rendered.widened == []
+      assert rendered.removals == [%{op: :drop_table, table: "my_app_task"}]
     end
   end
 end

@@ -984,6 +984,25 @@ defmodule Hologram.DB.EntityOperationsTest do
                {:error, %{a: [unique: [:a, :b]], b: [unique: [:a, :b]]}}
     end
 
+    # A migration replacing the key keeps its index enforcing under the retired name until the
+    # replacement is built. The rename stays in the test's transaction.
+    test "returns the violation on every field of a key refused by its retired index" do
+      {name, _index} =
+        DB.mapping()
+        |> Map.fetch!(Module53)
+        |> Map.fetch!(:indexes)
+        |> Enum.find(fn {_name, index} -> index.columns == ["a", "b"] end)
+
+      Connection.query!(
+        ~s|ALTER INDEX "hologram_data"."#{name}" RENAME TO "#{Mapper.retired_index_name(name)}"|
+      )
+
+      {:ok, _entity} = create(keyed(Module53, a: "retired_a", b: "retired_b"))
+
+      assert create(keyed(Module53, a: "retired_a", b: "retired_b")) ==
+               {:error, %{a: [unique: [:a, :b]], b: [unique: [:a, :b]]}}
+    end
+
     test "names a key's to-one by its reference field" do
       {:ok, owner} = create(Module1.new())
       {:ok, _entity} = create(keyed(Module53, c: "key_c", kind: :x, owner_id: owner.id))

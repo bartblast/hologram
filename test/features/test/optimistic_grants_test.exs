@@ -105,7 +105,7 @@ defmodule HologramFeatureTests.OptimisticGrantsTest do
   } do
     session
     |> sign_in_as(document, :owner)
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Grant editor"))
     |> assert_text(css("#result"), "grant_editor_ok")
     |> assert_text(css("#grants"), "editor:#{other_user.id}")
@@ -114,7 +114,7 @@ defmodule HologramFeatureTests.OptimisticGrantsTest do
     assert grants(other_user.id) == []
 
     session
-    |> release_mutations()
+    |> release_writes()
     |> await_pending_writes(0)
 
     assert grants(other_user.id) == [:editor]
@@ -127,7 +127,7 @@ defmodule HologramFeatureTests.OptimisticGrantsTest do
   } do
     session
     |> sign_in_as(document, :owner)
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Grant editor"))
     |> assert_text(css("#grants"), "editor:#{other_user.id}")
     |> await_pending_writes(1)
@@ -152,7 +152,7 @@ defmodule HologramFeatureTests.OptimisticGrantsTest do
     |> sign_in()
     |> reload()
     |> assert_page(OptimisticGrantsPage)
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Create and share"))
     |> assert_text(css("#result"), "create_and_share_ok")
     |> assert_text(css("#grants"), "editor:#{other_user.id}")
@@ -161,7 +161,7 @@ defmodule HologramFeatureTests.OptimisticGrantsTest do
     assert grants(other_user.id) == []
 
     session
-    |> release_mutations()
+    |> release_writes()
     |> await_pending_writes(0)
 
     assert grants(other_user.id) == [:editor]
@@ -213,11 +213,11 @@ defmodule HologramFeatureTests.OptimisticGrantsTest do
       )
 
     session
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Revoke editor"))
     |> assert_text(css("#result"), "revoke_editor_ok")
     |> refute_has(css("#grants", text: "editor:#{other_user.id}"))
-    |> release_mutations()
+    |> release_writes()
 
     assert [%{"rejectionWriteIndex" => 0}] = await_rejected_writes(session)
 
@@ -236,7 +236,7 @@ defmodule HologramFeatureTests.OptimisticGrantsTest do
     session = sign_in_as(session, document, :editor)
 
     session
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Leave"))
     |> assert_text(css("#result"), "leave_ok")
     |> refute_has(css("#grants", text: "editor:#{session_user().id}"))
@@ -244,7 +244,7 @@ defmodule HologramFeatureTests.OptimisticGrantsTest do
     assert grants(session_user().id) == [:editor]
 
     session
-    |> release_mutations()
+    |> release_writes()
     |> await_pending_writes(0)
 
     assert grants(session_user().id) == []

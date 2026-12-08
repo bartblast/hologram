@@ -1442,12 +1442,16 @@ defmodule Hologram.DB.EntityOperations do
   # unique index is not ours to explain and keeps raising: a duplicate primary key is a
   # framework bug rather than something a caller did, and the grant store's index derives from
   # no declaration - its type declares no key - so neither matches the shapes below.
+  #
+  # A retired index - one a migration keeps enforcing a replaced key under the old rules while
+  # the index replacing it is built - is answered as the unique index of this type's mapping it
+  # was renamed from, which a node on the release before the migration still derives.
   defp unique_violations(entity_type, %Postgrex.Error{
          postgres: %{code: :unique_violation, constraint: constraint}
        }) do
     %{columns: columns, indexes: indexes} = Map.fetch!(DB.mapping(), entity_type)
 
-    case indexes[constraint] do
+    case indexes[constraint] || retired_index(indexes, constraint) do
       %{unique: true, columns: [column_name]} ->
         case Enum.find(columns, &(&1.name == column_name)) do
           %{source: {kind, _name}} = column when kind in [:attribute, :relationship] ->
@@ -1469,6 +1473,14 @@ defmodule Hologram.DB.EntityOperations do
   end
 
   defp unique_violations(_entity_type, _error), do: nil
+
+  defp retired_index(indexes, constraint) do
+    if Mapper.retired_index?(constraint) do
+      Enum.find_value(indexes, fn {name, index} ->
+        index.unique and Mapper.retired_index_name(name) == constraint and index
+      end)
+    end
+  end
 
   defp columns_by_field(entity_type) do
     %{columns: columns} = Map.fetch!(DB.mapping(), entity_type)

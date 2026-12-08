@@ -12,13 +12,13 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
   alias Hologram.DB.Oplog
   alias Hologram.Entity
   alias Hologram.Entity.Model
-  alias Hologram.Mutation.Record
   alias Hologram.Policy
   alias Hologram.Sync.Cursor
   alias Hologram.Sync.Frame
   alias Hologram.Sync.Lens
   alias Hologram.Sync.Rebuild
   alias Hologram.Test.Fixtures.Entity.Module2
+  alias Hologram.WriteBatch.Record
 
   @cursor_digest "00112233445566778899aabbccddeeff"
   @entity_id "02y1zRviSAYGVwSyzxs4q7"

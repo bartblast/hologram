@@ -95,7 +95,7 @@ defmodule HologramFeatureTests.TimeAttributeTest do
     |> refute_has(css("#shops li"))
 
     assert DB.read(Shop) == []
-    assert mutation_record_rows(page_replica_id(session)) == []
+    assert write_batch_rows(page_replica_id(session)) == []
   end
 
   # The declarations are baked into the bundle, so the browser judges this one on its own - and it
@@ -111,6 +111,6 @@ defmodule HologramFeatureTests.TimeAttributeTest do
     |> assert_text(css("#result"), "refused_max_20")
 
     assert DB.read(Shop) == []
-    assert mutation_record_rows(page_replica_id(session)) == []
+    assert write_batch_rows(page_replica_id(session)) == []
   end
 end

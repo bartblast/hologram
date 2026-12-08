@@ -482,7 +482,9 @@ defmodule Hologram.DB.DDL do
   the schema-qualified drop (indexes are schema-level objects). Both render their
   CONCURRENTLY form for an op carrying `concurrently: true`. :drop_index and
   :rename_index render their IF EXISTS form for an op carrying `if_exists: true`, which
-  skips an index that is not there instead of failing on it.
+  skips an index that is not there instead of failing on it. :retire_index renames a unique
+  index to its retired name, which a migration's transaction does in place of dropping an index
+  the tail replaces (see `Hologram.DB.Mapper.retired_index_name/2`).
 
   An entity table's :drop_column and :rename_column carry `revisions: true`, and then also move
   the column's key in the row's revisions: a drop removes it first, a rename moves it to the new
@@ -652,6 +654,12 @@ defmodule Hologram.DB.DDL do
     concurrently_sql = if op[:concurrently], do: "CONCURRENTLY ", else: ""
 
     ["DROP INDEX #{concurrently_sql}#{if_exists_sql(op)}#{qualified(op.index)}"]
+  end
+
+  # The index keeps enforcing its key under the retired name until the tail drops it, once the
+  # index replacing it is built - see the :drop_index clause above for that drop.
+  def statements(%{op: :retire_index} = op) do
+    ["ALTER INDEX #{qualified(op.index)} RENAME TO #{Mapper.quote_identifier(op.retired)}"]
   end
 
   def statements(%{op: :drop_table} = op) do

@@ -62,7 +62,6 @@ defmodule Hologram.AuthContentionTest do
   alias Hologram.DB.SetLock
   alias Hologram.Entity
   alias Hologram.Entity.Model
-  alias Hologram.Mutation
   alias Hologram.Runtime.Serializer
   alias Hologram.Server
   alias Hologram.Test.Fixtures.Entity.Module14
@@ -77,6 +76,7 @@ defmodule Hologram.AuthContentionTest do
   alias Hologram.Test.Fixtures.Policy.Module40
   alias Hologram.Test.Fixtures.Policy.Module41
   alias Hologram.Test.Fixtures.Policy.Module5
+  alias Hologram.WriteBatch
 
   @key_range 4_294_967_296
 
@@ -339,7 +339,7 @@ defmodule Hologram.AuthContentionTest do
   # A batch applied on a session of its own under the given user, as a request applies it.
   defp start_batch(scratch_opts, actor, batch) do
     Task.async(fn ->
-      on_own_session(scratch_opts, fn -> Mutation.run(batch, %Server{user_id: actor.id}) end)
+      on_own_session(scratch_opts, fn -> WriteBatch.run(batch, %Server{user_id: actor.id}) end)
     end)
   end
 

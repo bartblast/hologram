@@ -15,8 +15,6 @@ defmodule Hologram.Controller do
   alias Hologram.LiveReload.Diagnostic
   alias Hologram.Migrator.Dev
   alias Hologram.Migrator.DevNotice
-  alias Hologram.Mutation
-  alias Hologram.Mutation.Body, as: MutationBody
   alias Hologram.Page
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
@@ -39,6 +37,8 @@ defmodule Hologram.Controller do
   alias Hologram.Sync.Frame
   alias Hologram.Sync.Request, as: SyncRequest
   alias Hologram.Template.Renderer
+  alias Hologram.WriteBatch
+  alias Hologram.WriteBatch.Body, as: WriteBatchBody
   alias Phoenix.Controller
   alias Plug.Conn.WrapperError
 
@@ -233,9 +233,10 @@ defmodule Hologram.Controller do
 
   Uses the same resolution the router uses for an incoming request, which is what keeps a redirect
   landing on the page a browser would have landed on. Params come from both places a page can carry
-  them, the path and the query string, cast the way the page declares them. A query param the page
-  does not declare is left out rather than refused, since a redirect URL can carry params meant for
-  something other than the page.
+  them, the path and the query string, resolved the way an incoming request's are: a path param wins
+  over a query param of the same name, a missing param takes its default, and the values are cast
+  the way the page declares them. A query param the page does not declare is left out rather than
+  refused, since a redirect URL can carry params meant for something other than the page.
 
   A target no page owns - an external URL, or a path the framework itself serves - resolves to no
   module, leaving the client to hand it to the browser.
@@ -253,22 +254,9 @@ defmodule Hologram.Controller do
       is_nil(host) && is_nil(scheme) && path && PageModuleResolver.resolve(path)
 
     if page_module do
-      query_params = if query, do: URI.decode_query(query), else: %{}
-
-      # Only the params the page declares are cast. A redirect target is a URL someone wrote, and
-      # it can carry query params that belong to something else entirely - a tracking tag, a
-      # campaign id - which the page never declared and Page.cast_params/2 refuses. Casting those
-      # would turn a redirect into a 500. They stay in the URL either way, since that is what the
-      # browser is given.
-      declared_names =
-        Enum.map(page_module.__params__(), fn {name, _type, _opts} -> Atom.to_string(name) end)
-
-      params =
-        path
-        |> extract_params(page_module)
-        |> Map.merge(query_params)
-        |> Map.take(declared_names)
-        |> Page.cast_params(page_module)
+      # Undeclared query params are left out of the params, but stay in the URL, since that is
+      # what the browser is given.
+      params = resolve_page_params(path, query || "", page_module)
 
       {:redirect, to, page_module, params}
     else
@@ -394,27 +382,6 @@ defmodule Hologram.Controller do
       {^session_id, ^user_id} -> :owned
       {^session_id, _other_user_id} -> :user_changed
       _other_identity -> :foreign
-    end
-  end
-
-  defp handle_validated_mutation_request(conn) do
-    ownership = instance_ownership(conn, conn.body_params["instance_id"])
-
-    cond do
-      ownership == :foreign ->
-        forbid(conn, "instance_id cross-check failed")
-
-      ownership == :user_changed or not batch_of_session_user?(conn) ->
-        conn
-        |> Plug.Conn.put_status(409)
-        |> Controller.text("Conflict")
-        |> Plug.Conn.halt()
-
-      not replica_identity_verified?(conn) ->
-        forbid(conn, "replica identity check failed")
-
-      true ->
-        send_mutation_response(conn)
     end
   end
 
@@ -548,6 +515,27 @@ defmodule Hologram.Controller do
     end
   end
 
+  defp handle_validated_write_request(conn) do
+    ownership = instance_ownership(conn, conn.body_params["instance_id"])
+
+    cond do
+      ownership == :foreign ->
+        forbid(conn, "instance_id cross-check failed")
+
+      ownership == :user_changed or not batch_of_session_user?(conn) ->
+        conn
+        |> Plug.Conn.put_status(409)
+        |> Controller.text("Conflict")
+        |> Plug.Conn.halt()
+
+      not replica_identity_verified?(conn) ->
+        forbid(conn, "replica identity check failed")
+
+      true ->
+        send_write_response(conn)
+    end
+  end
+
   @doc """
   Handles the dev database notice's HTTP POST asking for a generator run: brings the dev database,
   the migration draft and the data model in step, as mix holo.gen.migration does (see
@@ -669,10 +657,7 @@ defmodule Hologram.Controller do
   def handle_initial_page_request(initial_conn, page_module) do
     conn = PlugConnUtils.init_conn(initial_conn)
 
-    params =
-      conn.request_path
-      |> extract_params(page_module)
-      |> Page.cast_params(page_module)
+    params = resolve_page_params(conn.request_path, conn.query_string, page_module)
 
     {conn_with_csrf_token, {masked_csrf_token, _unmasked_csrf_token}} =
       CSRFProtection.ensure_tokens(conn)
@@ -698,65 +683,6 @@ defmodule Hologram.Controller do
     ]
 
     handle_page_request(conn_with_session, page_module, params, [], renderer_opts)
-  end
-
-  @doc """
-  Handles an HTTP POST carrying a batch of client writes.
-
-  Reads the body itself, since the client sends it with no content type and Plug.Parsers leaves it
-  unread. Answers 413 when it's over the limit, 408 when it stopped arriving (unless the web server
-  raises or closes the connection first), and 400 when it isn't a JSON object. In dev, answers 503
-  while the dev database isn't in step with the code (see `Hologram.Migrator.DevNotice.paused?/0`),
-  and the client sends the batch again later. The 503 comes once the body is read and the wait for
-  the data model is over, so a slow upload delays it, and it takes precedence over the CSRF check
-  and those body errors.
-
-  Checks the CSRF token and the instance cross-check exactly as a command request does, checks that
-  the batch was made for the session's user and that its replica id is one the session presenting
-  it was given, applies the batch on behalf of the session, and answers with what became of it as
-  JSON.
-
-  ## Parameters
-
-    * `initial_conn` - The Plug.Conn struct representing the HTTP request, its body not read yet
-
-  ## Returns
-
-  The updated and halted Plug.Conn struct with the JSON response.
-  """
-  @spec handle_mutation_request(Plug.Conn.t()) :: Plug.Conn.t()
-  def handle_mutation_request(initial_conn) do
-    # The body is read before anything is refused, since an answer to a half-sent upload can reach
-    # the browser as a reset connection, and before the session is fetched, since the upload can
-    # take minutes and a session kept on the server may change meanwhile. The wait for the data model
-    # goes between them, since a save can come during the upload, and the wait can be long too.
-    {outcome, value, conn_after_read} = MutationBody.read(initial_conn)
-
-    maybe_await_model()
-
-    # Every reply names the identity, since a tab that only saves learns of a change here (a save
-    # never changes it). Named after Session.init/1, which mints a session for a browser that lost
-    # its own.
-    conn =
-      conn_after_read
-      |> PlugConnUtils.init_conn()
-      |> Session.init()
-      |> put_identity_tag_header()
-
-    cond do
-      # Checked once the wait is over, since a live reload pass changes the status.
-      DevNotice.paused?() ->
-        DevNotice.refuse(conn)
-
-      not validate_csrf_token(conn) ->
-        forbid(conn, "CSRF token validation failed")
-
-      outcome == :ok ->
-        handle_validated_mutation_request(%{conn | body_params: value})
-
-      outcome == :error ->
-        send_mutation_body_error(conn, value)
-    end
   end
 
   # Public for tests so they can drive a page render with a known instance_id
@@ -893,11 +819,12 @@ defmodule Hologram.Controller do
   end
 
   defp answer_subsequent_page_request(conn, page_module, instance_id, client_claimed_sub_keys) do
+    # The route params travel in the query string here too, since the client asks for the page by
+    # its module, not by its URL.
     params =
-      conn
-      |> Plug.Conn.fetch_query_params()
-      |> Map.get(:query_params)
-      |> Page.cast_params(page_module)
+      conn.query_string
+      |> URI.decode_query()
+      |> Page.resolve_params(page_module)
 
     renderer_opts = [initial_page?: false, instance_id: instance_id]
 
@@ -922,7 +849,7 @@ defmodule Hologram.Controller do
   """
   @spec handle_sync_request(sync_conn()) :: Plug.Conn.t()
   def handle_sync_request(initial_conn) do
-    # Every reply names the identity, as a mutation's does.
+    # Every reply names the identity, as a write request's does.
     conn =
       initial_conn
       |> PlugConnUtils.init_conn()
@@ -941,6 +868,65 @@ defmodule Hologram.Controller do
 
       true ->
         route_sync_request(conn)
+    end
+  end
+
+  @doc """
+  Handles an HTTP POST carrying a batch of client writes.
+
+  Reads the body itself, since the client sends it with no content type and Plug.Parsers leaves it
+  unread. Answers 413 when it's over the limit, 408 when it stopped arriving (unless the web server
+  raises or closes the connection first), and 400 when it isn't a JSON object. In dev, answers 503
+  while the dev database isn't in step with the code (see `Hologram.Migrator.DevNotice.paused?/0`),
+  and the client sends the batch again later. The 503 comes once the body is read and the wait for
+  the data model is over, so a slow upload delays it, and it takes precedence over the CSRF check
+  and those body errors.
+
+  Checks the CSRF token and the instance cross-check exactly as a command request does, checks that
+  the batch was made for the session's user and that its replica id is one the session presenting
+  it was given, applies the batch on behalf of the session, and answers with what became of it as
+  JSON.
+
+  ## Parameters
+
+    * `initial_conn` - The Plug.Conn struct representing the HTTP request, its body not read yet
+
+  ## Returns
+
+  The updated and halted Plug.Conn struct with the JSON response.
+  """
+  @spec handle_write_request(Plug.Conn.t()) :: Plug.Conn.t()
+  def handle_write_request(initial_conn) do
+    # The body is read before anything is refused, since an answer to a half-sent upload can reach
+    # the browser as a reset connection, and before the session is fetched, since the upload can
+    # take minutes and a session kept on the server may change meanwhile. The wait for the data model
+    # goes between them, since a save can come during the upload, and the wait can be long too.
+    {outcome, value, conn_after_read} = WriteBatchBody.read(initial_conn)
+
+    maybe_await_model()
+
+    # Every reply names the identity, since a tab that only saves learns of a change here (a save
+    # never changes it). Named after Session.init/1, which mints a session for a browser that lost
+    # its own.
+    conn =
+      conn_after_read
+      |> PlugConnUtils.init_conn()
+      |> Session.init()
+      |> put_identity_tag_header()
+
+    cond do
+      # Checked once the wait is over, since a live reload pass changes the status.
+      DevNotice.paused?() ->
+        DevNotice.refuse(conn)
+
+      not validate_csrf_token(conn) ->
+        forbid(conn, "CSRF token validation failed")
+
+      outcome == :ok ->
+        handle_validated_write_request(%{conn | body_params: value})
+
+      outcome == :error ->
+        send_write_body_error(conn, value)
     end
   end
 
@@ -2040,6 +2026,15 @@ defmodule Hologram.Controller do
         "error page #{Reflection.module_name(error_page)} set the response status to #{status}, but it's shown for a response that already has the status #{response_status}. Render what the error page should show, or have the requested page's middleware or init/3 end the request with put_redirect or with a body (put_response_body), which is sent without an error page."
   end
 
+  # A path param wins over a query param of the same name: the route names it, so the path is
+  # where it belongs.
+  defp resolve_page_params(path, query_string, page_module) do
+    query_string
+    |> URI.decode_query()
+    |> Map.merge(extract_params(path, page_module))
+    |> Page.resolve_params(page_module)
+  end
+
   # Renders an error page in place of the response the requested page's run ended with, or of the one it
   # never got to when it raised, with the status of the given terminal server struct. The identity
   # announce and the decorations compare against the server struct the requested page's run started
@@ -2162,38 +2157,6 @@ defmodule Hologram.Controller do
     if "script" in nonced_elements, do: renderer_opts[:csp_nonce]
   end
 
-  defp send_mutation_body_error(conn, reason) do
-    {status, message} =
-      case reason do
-        :too_large -> {413, "Content Too Large"}
-        :timeout -> {408, "Request Timeout"}
-        :invalid -> {400, "body must be a JSON object"}
-      end
-
-    conn
-    |> Plug.Conn.put_status(status)
-    |> Controller.text(message)
-    |> Plug.Conn.halt()
-  end
-
-  # Transport only: what a batch becomes is Hologram.Mutation's, the spelling of its answer
-  # included - so that a repeated batch is answered with what its first arrival produced, only the
-  # grants it names read again.
-  defp send_mutation_response(conn) do
-    response =
-      case Mutation.run(conn.body_params, Server.from(conn)) do
-        {:ok, answer} ->
-          Controller.json(conn, answer)
-
-        {:invalid, message} ->
-          conn
-          |> Plug.Conn.put_status(400)
-          |> Controller.text(message)
-      end
-
-    Plug.Conn.halt(response)
-  end
-
   defp send_built_response(conn) do
     conn
     |> Plug.Conn.send_resp()
@@ -2236,6 +2199,38 @@ defmodule Hologram.Controller do
     conn
     |> put_json(payload)
     |> Plug.Conn.send_resp()
+  end
+
+  defp send_write_body_error(conn, reason) do
+    {status, message} =
+      case reason do
+        :too_large -> {413, "Content Too Large"}
+        :timeout -> {408, "Request Timeout"}
+        :invalid -> {400, "body must be a JSON object"}
+      end
+
+    conn
+    |> Plug.Conn.put_status(status)
+    |> Controller.text(message)
+    |> Plug.Conn.halt()
+  end
+
+  # Transport only: what a batch becomes is Hologram.WriteBatch's, the spelling of its answer
+  # included - so that a repeated batch is answered with what its first arrival produced, only the
+  # grants it names read again.
+  defp send_write_response(conn) do
+    response =
+      case WriteBatch.run(conn.body_params, Server.from(conn)) do
+        {:ok, answer} ->
+          Controller.json(conn, answer)
+
+        {:invalid, message} ->
+          conn
+          |> Plug.Conn.put_status(400)
+          |> Controller.text(message)
+      end
+
+    Plug.Conn.halt(response)
   end
 
   # Whether the status the exception declares is a 5xx, which it is when it declares none. A status

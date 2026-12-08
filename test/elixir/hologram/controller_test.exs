@@ -48,6 +48,7 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module108
   alias Hologram.Test.Fixtures.Controller.Module11
   alias Hologram.Test.Fixtures.Controller.Module110
+  alias Hologram.Test.Fixtures.Controller.Module111
   alias Hologram.Test.Fixtures.Controller.Module12
   alias Hologram.Test.Fixtures.Controller.Module13
   alias Hologram.Test.Fixtures.Controller.Module14
@@ -1499,7 +1500,7 @@ defmodule Hologram.ControllerTest do
 
   describe "resolve_redirect_target/1" do
     setup do
-      stub_page_module_resolver([Module1, Module11, Module32, Module4])
+      stub_page_module_resolver([Module1, Module111, Module11, Module32, Module4])
     end
 
     test "resolves a path to the page that owns it" do
@@ -1545,6 +1546,20 @@ defmodule Hologram.ControllerTest do
 
       assert {:redirect, ^to, Module11, %{param_a: "hello world", param_b: "x"}} =
                resolve_redirect_target(to)
+    end
+
+    test "gives a query param with an empty value its default" do
+      assert {:redirect, _to, Module111, %{param_a: "x", category: nil, page: 1}} =
+               resolve_redirect_target(
+                 "/hologram-test-fixtures-controller-module111/x?category=&page="
+               )
+    end
+
+    test "keeps the path value of a route param the query string names too" do
+      assert {:redirect, _to, Module11, %{param_a: "hello", param_b: "x"}} =
+               resolve_redirect_target(
+                 "/hologram-test-fixtures-controller-module11/hello/x?param_a=other"
+               )
     end
 
     test "resolves a target no page owns to no module" do
@@ -4032,6 +4047,76 @@ defmodule Hologram.ControllerTest do
         |> handle_initial_page_request(Module1)
 
       assert conn.resp_body == "param_aaa = 111, param_bbb = 222"
+    end
+
+    test "reads and casts the params the route doesn't name from the query string" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module111, :dummy_module_111_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn(
+          "/hologram-test-fixtures-controller-module111/x?category=hello%20world&page=2"
+        )
+        |> Plug.Test.init_test_session(%{})
+        |> handle_initial_page_request(Module111)
+
+      # The template inspects the category, and the render escapes the quotes of the string.
+      assert conn.resp_body == "param_a = x, category = &quot;hello world&quot;, page = 2"
+    end
+
+    test "gives the params missing from the query string their defaults" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module111, :dummy_module_111_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-controller-module111/x")
+        |> Plug.Test.init_test_session(%{})
+        |> handle_initial_page_request(Module111)
+
+      assert conn.resp_body == "param_a = x, category = nil, page = 1"
+    end
+
+    test "ignores query params the page doesn't declare" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module111, :dummy_module_111_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn(
+          "/hologram-test-fixtures-controller-module111/x?utm_source=y&a[]=z&page=3"
+        )
+        |> Plug.Test.init_test_session(%{})
+        |> handle_initial_page_request(Module111)
+
+      assert conn.resp_body == "param_a = x, category = nil, page = 3"
+    end
+
+    test "raises for a query param whose value isn't valid UTF-8" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module111, :dummy_module_111_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-controller-module111/x?category=%E0%A4")
+        |> Plug.Test.init_test_session(%{})
+
+      assert_raise Hologram.ParamError,
+                   ~s/can't cast param "category" with value <<224, 164>> to string / <>
+                     ~s/in page "Hologram.Test.Fixtures.Controller.Module111", / <>
+                     "because it's not valid UTF-8",
+                   fn ->
+                     handle_initial_page_request(conn, Module111)
+                   end
+    end
+
+    test "keeps the path value of a route param the query string names too" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module111, :dummy_module_111_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-controller-module111/x?param_a=y")
+        |> Plug.Test.init_test_session(%{})
+        |> handle_initial_page_request(Module111)
+
+      assert conn.resp_body == "param_a = x, category = nil, page = 1"
     end
 
     test "decodes URL-encoded params" do
@@ -6952,6 +7037,34 @@ defmodule Hologram.ControllerTest do
       assert tree_json =~ "param_bbb = 222"
 
       serialized_params = Serializer.serialize!(%{aaa: 111, bbb: 222})
+      assert response["pageParams"] == Jason.decode!(serialized_params)
+    end
+
+    test "gives the params missing from the query string their defaults" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module111, :dummy_module_111_digest)
+
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module111?param_a=x&category="
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module111)
+
+      response = Jason.decode!(conn.resp_body)
+
+      serialized_params = Serializer.serialize!(%{param_a: "x", category: nil, page: 1})
+      assert response["pageParams"] == Jason.decode!(serialized_params)
+    end
+
+    test "ignores query params the page doesn't declare" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module111, :dummy_module_111_digest)
+
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module111?param_a=x&utm_source=y&page=2"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module111)
+
+      response = Jason.decode!(conn.resp_body)
+
+      serialized_params = Serializer.serialize!(%{param_a: "x", category: nil, page: 2})
       assert response["pageParams"] == Jason.decode!(serialized_params)
     end
 

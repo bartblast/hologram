@@ -124,6 +124,11 @@ export default class DataLayer {
   // The catch-up waiting out CATCH_UP_DELAY_MS, if any.
   static catchUpTimer = null;
 
+  // How many times the logged-in user changed (see LocalDatabase.actorKeyChanges).
+  static actorKeyChanges() {
+    return LocalDatabase.actorKeyChanges;
+  }
+
   // Based on run_query!/4
   //
   // Answers the given normalized term a derived field of the given module is defined by, for the

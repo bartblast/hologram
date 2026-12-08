@@ -30,7 +30,7 @@ export default class Sse {
   // unsent writes only in memory. On the reconnect backoff that's a little over 40 seconds. It's a
   // limit because a write the server keeps refusing never leaves, and the tab has no live stream
   // until it reloads. A send that is out when it's reached is still waited for, since a big batch
-  // can take longer to upload (see Mutations.send).
+  // can take longer to upload (see Writes.send).
   static MAX_RELOAD_DEFERRALS = 12;
 
   static RECONNECT_BACKOFF_FACTOR = 2;
@@ -175,7 +175,7 @@ export default class Sse {
 
         const deadline = setTimeout(
           () => controller.abort(),
-          Config.mutationTimeoutMs,
+          Config.writeTimeoutMs,
         );
 
         try {
@@ -242,10 +242,7 @@ export default class Sse {
     let deadline = null;
 
     const limit = () => {
-      deadline ??= setTimeout(
-        () => controller.abort(),
-        Config.mutationTimeoutMs,
-      );
+      deadline ??= setTimeout(() => controller.abort(), Config.writeTimeoutMs);
     };
 
     $.#limitPending = limit;

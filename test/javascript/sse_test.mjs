@@ -171,6 +171,10 @@ describe("Sse", () => {
 
       sinon.stub(Hologram.dataLayer, "listenToStream");
 
+      // The stream opened once a pair arrives greets with no page, so it needs no sync settings: a
+      // test file before this one can leave the runtime on a page it mounted.
+      sinon.stub(Hologram, "pageModule").returns(null);
+
       Replica.offer({id: "replica-page", token: "token-page"});
       Replica.requestMint();
       Replica.refuseMint();
@@ -273,7 +277,7 @@ describe("Sse", () => {
       Sse.askForReplica();
 
       await timers.tickAsync(
-        Config.mutationTimeoutMs + Sse.MAX_RECONNECT_DELAY * 2,
+        Config.writeTimeoutMs + Sse.MAX_RECONNECT_DELAY * 2,
       );
 
       assert.equal(Replica.id, "replica-minted");
@@ -505,11 +509,11 @@ describe("Sse", () => {
 
       const {signal} = fetchStub.firstCall.args[1];
 
-      timers.tick(Config.mutationTimeoutMs);
+      timers.tick(Config.writeTimeoutMs);
       assert.isFalse(signal.aborted);
 
       Sse.limitHandshake();
-      timers.tick(Config.mutationTimeoutMs - 1);
+      timers.tick(Config.writeTimeoutMs - 1);
       Sse.limitHandshake();
       assert.isFalse(signal.aborted);
 
@@ -527,7 +531,7 @@ describe("Sse", () => {
 
       const {signal} = fetchStub.firstCall.args[1];
 
-      timers.tick(Config.mutationTimeoutMs);
+      timers.tick(Config.writeTimeoutMs);
 
       assert.isFalse(signal.aborted);
       sinon.assert.calledOnce(globalThis.EventSource);
@@ -537,7 +541,7 @@ describe("Sse", () => {
       await Sse.connect();
 
       Sse.limitHandshake();
-      timers.tick(Config.mutationTimeoutMs);
+      timers.tick(Config.writeTimeoutMs);
 
       assert.isFalse(fetchStub.firstCall.args[1].signal.aborted);
     });
@@ -1129,7 +1133,7 @@ describe("Sse", () => {
 
           sinon.assert.calledTwice(fetchStub);
 
-          timers.tick(Config.mutationTimeoutMs);
+          timers.tick(Config.writeTimeoutMs);
           await settle();
 
           timers.tick(Sse.MAX_RECONNECT_DELAY);
@@ -1146,7 +1150,7 @@ describe("Sse", () => {
 
           const {signal} = fetchStub.firstCall.args[1];
 
-          timers.tick(Config.mutationTimeoutMs);
+          timers.tick(Config.writeTimeoutMs);
 
           assert.isTrue(signal.aborted);
         });
@@ -1164,7 +1168,7 @@ describe("Sse", () => {
 
           const {signal} = fetchStub.secondCall.args[1];
 
-          timers.tick(Config.mutationTimeoutMs);
+          timers.tick(Config.writeTimeoutMs);
 
           assert.isTrue(signal.aborted);
         });
@@ -1285,7 +1289,7 @@ describe("Sse", () => {
 
         const connecting = Sse.connect();
 
-        timers.tick(Config.mutationTimeoutMs);
+        timers.tick(Config.writeTimeoutMs);
         await connecting;
 
         assert.isTrue(Replica.awaitingMint);
@@ -1316,7 +1320,7 @@ describe("Sse", () => {
 
         const connecting = Sse.connect();
 
-        timers.tick(Config.mutationTimeoutMs);
+        timers.tick(Config.writeTimeoutMs);
         await connecting;
 
         assert.isTrue(Replica.awaitingFresh);
@@ -1340,7 +1344,7 @@ describe("Sse", () => {
 
         const {signal} = fetchStub.firstCall.args[1];
 
-        timers.tick(Config.mutationTimeoutMs);
+        timers.tick(Config.writeTimeoutMs);
 
         assert.isFalse(signal.aborted);
       });
@@ -1360,7 +1364,7 @@ describe("Sse", () => {
 
         const {signal} = fetchStub.firstCall.args[1];
 
-        timers.tick(Config.mutationTimeoutMs);
+        timers.tick(Config.writeTimeoutMs);
 
         assert.isTrue(signal.aborted);
       });
@@ -1382,7 +1386,7 @@ describe("Sse", () => {
 
           const {signal} = fetchStub.firstCall.args[1];
 
-          timers.tick(Config.mutationTimeoutMs);
+          timers.tick(Config.writeTimeoutMs);
 
           assert.isTrue(signal.aborted);
         } finally {
@@ -1405,7 +1409,7 @@ describe("Sse", () => {
 
           const {signal} = fetchStub.firstCall.args[1];
 
-          timers.tick(Config.mutationTimeoutMs);
+          timers.tick(Config.writeTimeoutMs);
 
           assert.isTrue(signal.aborted);
         } finally {
@@ -1428,7 +1432,7 @@ describe("Sse", () => {
 
           const {signal} = fetchStub.firstCall.args[1];
 
-          timers.tick(Config.mutationTimeoutMs);
+          timers.tick(Config.writeTimeoutMs);
 
           assert.isTrue(signal.aborted);
         } finally {
@@ -1447,7 +1451,7 @@ describe("Sse", () => {
 
         const {signal} = fetchStub.firstCall.args[1];
 
-        timers.tick(Config.mutationTimeoutMs);
+        timers.tick(Config.writeTimeoutMs);
 
         assert.isFalse(signal.aborted);
       });

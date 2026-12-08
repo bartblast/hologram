@@ -23,6 +23,8 @@ defineRuntimeGlobals();
 // which the rules judge on the server only, and what a session's reads leave out, as the client
 // holds only the rows its user may read.
 describe("Job actors", () => {
+  let originalSync;
+
   const OWN = "MyApp.Jobs.Own";
   const SHARED = "MyApp.Jobs.Shared";
   const USER = "MyApp.User";
@@ -174,6 +176,8 @@ describe("Job actors", () => {
   };
 
   beforeEach(() => {
+    originalSync = globalThis.Hologram.sync;
+
     globalThis.Hologram.sync = {
       model: {
         [OWN]: jobEntry(
@@ -284,6 +288,8 @@ describe("Job actors", () => {
     LocalDatabase.reset();
     LocalDatabase.actorKey = null;
     LocalDatabase.actorEntityId = null;
+
+    globalThis.Hologram.sync = originalSync;
   });
 
   describe("an include", () => {

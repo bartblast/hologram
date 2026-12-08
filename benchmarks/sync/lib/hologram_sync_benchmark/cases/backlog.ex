@@ -26,8 +26,8 @@ defmodule HologramSyncBenchmark.Cases.Backlog do
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
   alias Hologram.DB.Oplog
-  alias Hologram.Mutation.Ref
   alias Hologram.Sync.Dispatcher
+  alias Hologram.WriteBatch.Ref
   alias HologramSyncBenchmark.Client
   alias HologramSyncBenchmark.Clients
   alias HologramSyncBenchmark.DB, as: BenchDB

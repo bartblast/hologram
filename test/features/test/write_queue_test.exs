@@ -10,7 +10,7 @@ defmodule HologramFeatureTests.WriteQueueTest do
 
   # What the browser does with a write it could not deliver, or whose answer it never got, across a
   # page load. The lever in every scenario but the resent writes, which hold the answer instead, is
-  # `hold_mutation_requests/1`: it parks the batch's request on the page that made it, and a reload
+  # `hold_write_requests/1`: it parks the batch's request on the page that made it, and a reload
   # takes that page - and the parked request - with it. Whatever reaches the server afterwards was
   # taken up by the NEXT page load, out of the browser's own store.
   #
@@ -66,9 +66,9 @@ defmodule HologramFeatureTests.WriteQueueTest do
   defp assert_recorded_once(session, first_replica_id) do
     assert_script_result(session, "return globalThis.Hologram.writes.rejected();", [])
 
-    assert [%{seq: 1, status: "confirmed"}] = mutation_record_rows(first_replica_id)
+    assert [%{seq: 1, status: "confirmed"}] = write_batch_rows(first_replica_id)
 
-    assert mutation_record_rows(replica_id(session)) == []
+    assert write_batch_rows(replica_id(session)) == []
   end
 
   # Every vote is a move, so one applied or shown a second time reads as 2.
@@ -110,7 +110,7 @@ defmodule HologramFeatureTests.WriteQueueTest do
     |> assert_text(css("#result"), "logged_in_alice")
     |> reload()
     |> assert_page(WriteQueuePage)
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Create alpha"))
     |> assert_text(css("#todos"), "alpha 0")
     |> await_pending_writes(1)
@@ -148,13 +148,13 @@ defmodule HologramFeatureTests.WriteQueueTest do
       |> visit(WriteQueuePage)
       |> await_local_fill()
       |> refuse_next_batch_as_too_large()
-      |> hold_mutation_requests()
+      |> hold_write_requests()
       |> click(button("Create alpha"))
       |> assert_text(css("#todos"), "alpha 0")
       |> click(button("Create gamma"))
       |> assert_text(css("#todos"), "gamma 0")
       |> await_pending_writes(2)
-      |> release_mutations()
+      |> release_writes()
 
     assert [%{"rejectionReason" => ":batch_too_large", "rejectionWriteIndex" => nil, "seq" => 1}] =
              await_rejected_writes(session)
@@ -192,7 +192,7 @@ defmodule HologramFeatureTests.WriteQueueTest do
   #
   # Signed in throughout, and not incidentally: the server keeps a refused batch only when it has
   # an actor to keep it FOR (`keep_refused/5` writes the record inside `if actor_id`), so the
-  # record assertion at the end is only true under a user. `mutations_test.exs`'s "keeps nothing of
+  # record assertion at the end is only true under a user. `writes_test.exs`'s "keeps nothing of
   # a batch refused before anyone is logged in" is the feature that pins the other half.
   feature "rolls back a write refused after a reload", %{session: session} do
     %{slug: "taken", title: "taken"}
@@ -207,7 +207,7 @@ defmodule HologramFeatureTests.WriteQueueTest do
       |> reload()
       |> assert_page(WriteQueuePage)
       |> assert_text(css("#todos"), "taken 0")
-      |> hold_mutation_requests()
+      |> hold_write_requests()
       |> click(button("Create a duplicate slug"))
       |> assert_text(css("#todos"), "dup 0")
       |> await_pending_writes(1)
@@ -221,7 +221,7 @@ defmodule HologramFeatureTests.WriteQueueTest do
 
     assert [%Todo{title: "taken"}] = DB.read(Todo)
 
-    assert [%{seq: 1, status: "rejected"}] = mutation_record_rows(replica_id(session))
+    assert [%{seq: 1, status: "rejected"}] = write_batch_rows(replica_id(session))
   end
 
   # A batch the server applied, resent under a new identity because the answer never came and the
@@ -237,7 +237,7 @@ defmodule HologramFeatureTests.WriteQueueTest do
       |> visit(WriteQueuePage)
       |> await_local_fill()
       |> assert_text(css("#todos"), "alpha 0")
-      |> hold_mutation_answers()
+      |> hold_write_answers()
       |> click(button("Vote"))
       |> assert_text(css("#todos"), "alpha 1")
 
@@ -270,7 +270,7 @@ defmodule HologramFeatureTests.WriteQueueTest do
       |> assert_page(WriteQueuePage)
       |> await_local_fill()
       |> assert_text(css("#todos"), "alpha 0")
-      |> hold_mutation_answers()
+      |> hold_write_answers()
       |> click(button("Vote"))
       |> assert_text(css("#todos"), "alpha 1")
 
@@ -310,7 +310,7 @@ defmodule HologramFeatureTests.WriteQueueTest do
     |> simulate_sse_disconnect()
 
     session
-    |> hold_mutation_answers()
+    |> hold_write_answers()
     |> click(button("Vote"))
     |> assert_text(css("#todos"), "alpha 1")
 
@@ -324,9 +324,9 @@ defmodule HologramFeatureTests.WriteQueueTest do
     |> hold_resent_answers_on_load(first_replica_id)
     |> delete_session_cookie()
     |> reload()
-    |> await_script("return globalThis.__hologramMutationGate?.holding === true;")
+    |> await_script("return globalThis.__hologramWriteGate?.holding === true;")
     |> assert_text(css("#todos"), "alpha 2")
-    |> release_mutations()
+    |> release_writes()
     |> await_resent(first_replica_id)
     |> assert_voted_once(first_replica_id)
   end
@@ -337,7 +337,7 @@ defmodule HologramFeatureTests.WriteQueueTest do
       session
       |> visit(WriteQueuePage)
       |> await_local_fill()
-      |> hold_mutation_answers()
+      |> hold_write_answers()
       |> click(button("Create alpha"))
       |> assert_text(css("#todos"), "alpha 0")
 
@@ -361,7 +361,7 @@ defmodule HologramFeatureTests.WriteQueueTest do
     session =
       session
       |> visit(WriteQueuePage)
-      |> hold_mutation_requests()
+      |> hold_write_requests()
       |> click(button("Create alpha"))
       |> assert_text(css("#todos"), "alpha 0")
       |> await_pending_writes(1)
@@ -380,7 +380,7 @@ defmodule HologramFeatureTests.WriteQueueTest do
     |> await_pending_writes(0)
     |> assert_script_result("return globalThis.Hologram.writes.pendingCount();", 0)
 
-    assert [%{seq: 1, status: "confirmed"}] = mutation_record_rows(held)
+    assert [%{seq: 1, status: "confirmed"}] = write_batch_rows(held)
   end
 
   # The second batch names the row the first one created, so the order is load-bearing: were the
@@ -390,7 +390,7 @@ defmodule HologramFeatureTests.WriteQueueTest do
     session =
       session
       |> visit(WriteQueuePage)
-      |> hold_mutation_requests()
+      |> hold_write_requests()
       |> click(button("Create alpha"))
       |> assert_text(css("#todos"), "alpha 0")
       |> click(button("Rename alpha"))
@@ -405,6 +405,6 @@ defmodule HologramFeatureTests.WriteQueueTest do
     assert [
              %{seq: 1, status: "confirmed"},
              %{seq: 2, status: "confirmed"}
-           ] = mutation_record_rows(replica_id(session))
+           ] = write_batch_rows(replica_id(session))
   end
 end

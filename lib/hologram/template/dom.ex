@@ -8,11 +8,20 @@ defmodule Hologram.Template.DOM do
   alias Hologram.Template.EventModifiers
   alias Hologram.Template.Helpers
   alias Hologram.Template.HTMLNormalizer
+  alias Hologram.Template.Nesting
   alias Hologram.Template.Parser
   alias Hologram.TemplateSyntaxError
 
   # The refs that name the window and the document, which a template can't give an element.
   @built_in_refs [:window, :document]
+
+  # The tags that look like elements but render no element of their own here: <window> and
+  # <document> render nothing, <slot> renders content another template places, and <hologram-fill>
+  # is printed as whatever HTML fills it.
+  @html_nesting_unknown_tags ["document", "hologram-fill", "slot", "window"]
+
+  # The attributes a nesting rule reads: an input's type, and a font's color, face and size.
+  @nesting_attribute_names ["color", "face", "size", "type"]
 
   # The elements whose text the HTML parser reads as it is written, without decoding entities in it,
   # unless they are SVG or MathML elements.
@@ -58,17 +67,31 @@ defmodule Hologram.Template.DOM do
   @doc """
   Builds DOM AST from the given parsed tags.
 
+  ## Options
+
+    * `:lines` - the file line each tag starts on, in a list parallel to the tags
+    * `:source` - where the template is written, a map with the `:file` and the `:module` (or
+      nil), which, given with `:lines`, lets an error about a tag name the file and the line it's
+      on. Errors name no location when either option is missing
+
   ## Examples
 
       iex> tags = [{:start_tag, {"div", []}}, {:text, "abc"}, {:end_tag, "div"}]
       iex> build_ast(tags)
       [{:{}, [line: 1], [:element, "div", [{"$key", [text: "kqd760:0"]}], [text: "abc"]]}]
   """
-  @spec build_ast(list(Parser.parsed_tag())) :: AST.t()
-  def build_ast(tags) do
+  @spec build_ast(list(Parser.parsed_tag()), keyword) :: AST.t()
+  def build_ast(tags, opts \\ []) do
+    lines = Keyword.get(opts, :lines, Enum.map(tags, fn _tag -> nil end))
+    source = opts[:source]
+
     # The code below is built from fragments that pair up only when the tags do, so tags that don't
     # are refused here, with a message about the template rather than about the generated code.
-    validate_nesting(tags)
+    validate_nesting(tags, lines, source)
+
+    validate_unique_attributes(tags, lines, source)
+
+    validate_html_nesting(tags, lines, source)
 
     # The keys name places in this template, so they are built from the hash of the template as
     # written, before any of them has been added to it.
@@ -168,19 +191,82 @@ defmodule Hologram.Template.DOM do
     code_acc <> code
   end
 
-  # Closes the innermost open entry with the given closer, or refuses the closer when it can't.
-  defp close_entry([], closer) do
-    raise TemplateSyntaxError,
-      message: "#{describe_closer(closer)} has no matching #{describe_opener(closer)}"
+  # Checks the tag against the open elements, and returns the open elements its next tag sits in.
+  #
+  # The stack holds the open tags, innermost first: an element as the ancestor Nesting takes, with
+  # the line it starts on, a component, dynamic tag or tag in @html_nesting_unknown_tags as
+  # {:unknown, context}, and a public comment, an element whose children sit in a context only the
+  # render knows, or a component or dynamic tag in SVG or MathML, as :unchecked. Blocks leave no
+  # entry: the tags in an {%if} branch, an {%else} branch or a loop are closed inside it, so each
+  # branch starts from the elements the block sits in, as do the tags after the block.
+  defp check_html_nesting({{:start_tag, {tag_name, attributes}}, line}, stack, source) do
+    [html_nesting_entry(tag_name, attributes, line, stack, source) | stack]
   end
 
-  defp close_entry([top | rest], closer) do
-    if matches_closer?(top, closer) do
-      reopen_entry(rest, closer)
-    else
-      match = Enum.find(rest, &matches_closer?(&1, closer))
+  defp check_html_nesting({{:self_closing_tag, {tag_name, attributes}}, line}, stack, source) do
+    html_nesting_entry(tag_name, attributes, line, stack, source)
 
-      refuse_closer(top, match, closer)
+    stack
+  end
+
+  defp check_html_nesting({{:end_tag, _tag_name}, _line}, [_entry | rest], _source), do: rest
+
+  defp check_html_nesting({:public_comment_start, line}, stack, source) do
+    with {:ok, ancestors} <- known_nesting_ancestors(stack),
+         {:error, index, explanation} <- Nesting.check_comment(ancestors) do
+      parent = Enum.at(ancestors, index)
+
+      raise_syntax_error(
+        "an HTML comment can't be inside <#{parent.tag}>, since the browser's HTML parser #{explanation}",
+        [{"<#{parent.tag}>", parent.line}, {"HTML comment", line}],
+        source
+      )
+    end
+
+    [:unchecked | stack]
+  end
+
+  defp check_html_nesting({:public_comment_end, _line}, [_entry | rest], _source), do: rest
+
+  defp check_html_nesting({{:text, text}, line}, stack, source) do
+    # The browser reads whitespace written as entities as whitespace, which it keeps where only
+    # whitespace is kept.
+    decoded_text = HtmlEntities.decode(text)
+
+    with {:ok, ancestors} <- known_nesting_ancestors(stack),
+         {:error, index, explanation} <- Nesting.check_text(decoded_text, ancestors) do
+      parent = Enum.at(ancestors, index)
+
+      raise_syntax_error(
+        "text can't be directly inside <#{parent.tag}>, since the browser's HTML parser #{explanation}",
+        [{"<#{parent.tag}>", parent.line}, {"text", line}],
+        source
+      )
+    end
+
+    stack
+  end
+
+  defp check_html_nesting(_tag_with_line, stack, _source), do: stack
+
+  # Closes the innermost open entry with the given closer, or refuses the closer when it can't.
+  # Each stack item is an entry with the line it was opened on.
+  defp close_entry([], closer, closer_line, source) do
+    raise_syntax_error(
+      "#{describe_closer(closer)} has no matching #{describe_opener(closer)}",
+      [{describe_closer(closer), closer_line}],
+      source
+    )
+  end
+
+  defp close_entry([{top, top_line} | rest], closer, closer_line, source) do
+    if matches_closer?(top, closer) do
+      reopen_entry(rest, closer, top_line)
+    else
+      match =
+        Enum.find_value(rest, fn {entry, _line} -> matches_closer?(entry, closer) && entry end)
+
+      refuse_closer({top, top_line}, match, {closer, closer_line}, source)
     end
   end
 
@@ -296,6 +382,16 @@ defmodule Hologram.Template.DOM do
 
   defp describe_entry_closer({:tag, tag_name}), do: "</#{tag_name_source(tag_name)}>"
 
+  # How a location names the tag that opened the entry. An {%if} block that has reached its
+  # {%else} is located at its {%if}, which is what describe_entry/1 calls it.
+  defp describe_entry_opener({:block, "else"}), do: "{%if}"
+
+  defp describe_entry_opener({:block, block_name}), do: "{%#{block_name}}"
+
+  defp describe_entry_opener(:public_comment), do: "<!--"
+
+  defp describe_entry_opener({:tag, tag_name}), do: "<#{tag_name_source(tag_name)}>"
+
   defp describe_opener({:block_end, block_name}), do: "{%#{block_name}}"
 
   defp describe_opener({:end_tag, tag_name}), do: "<#{tag_name_source(tag_name)}>"
@@ -308,6 +404,22 @@ defmodule Hologram.Template.DOM do
   end
 
   defp drop_attribute?(_spread), do: false
+
+  # The normalized name and the namespace of an element opened in the given context, and the context
+  # its children sit in.
+  defp element_contexts(tag_name, attributes, context) do
+    normalized_tag_name = Helpers.normalize_tag_name(tag_name)
+    namespace = HTMLNormalizer.element_namespace(normalized_tag_name, context)
+
+    children_context =
+      HTMLNormalizer.children_context(
+        normalized_tag_name,
+        literal_attributes(attributes),
+        namespace
+      )
+
+    {normalized_tag_name, namespace, children_context}
+  end
 
   # Escapes the text for a double-quoted string in the generated code, so that the string's value is
   # the text exactly. Besides the characters that mean something in such a string, those are the line
@@ -342,6 +454,59 @@ defmodule Hologram.Template.DOM do
 
   defp bind_loop_item_pattern(pattern) do
     {:=, [], [pattern, {@loop_item_var, [], nil}]}
+  end
+
+  # The context the children of the innermost open tag sit in. A component's or dynamic tag's
+  # content is taken to sit where the tag does, as in open_tag/3, and so is an unchecked entry's,
+  # whose content isn't checked anyway.
+  defp html_nesting_context(stack) do
+    Enum.find_value(stack, :html, fn
+      %{context: context} -> context
+      {:unknown, context} -> context
+      :unchecked -> nil
+    end)
+  end
+
+  # Checks the element against the open elements, and returns the entry it opens for its children.
+  defp html_nesting_entry(tag_name, attributes, line, stack, source) do
+    context = html_nesting_context(stack)
+
+    with true <- is_binary(tag_name) and Helpers.tag_type(tag_name) == :element,
+         {normalized_tag_name, namespace, children_context}
+         when normalized_tag_name not in @html_nesting_unknown_tags <-
+           element_contexts(tag_name, attributes, context) do
+      entry = %{
+        tag: normalized_tag_name,
+        namespace: namespace,
+        context: children_context,
+        line: line
+      }
+
+      checked_html_nesting_entry(entry, attributes, stack, source)
+    else
+      _unknown -> unknown_html_nesting_entry(context)
+    end
+  end
+
+  # A component or dynamic tag in SVG or MathML, a MathML text point included, may put its content in
+  # a foreignObject or another element that switches it to HTML, so the content is left to the
+  # render, which knows.
+  defp unknown_html_nesting_entry(context)
+       when context in [:annotation_xml, :math, :mathml_text, :svg],
+       do: :unchecked
+
+  defp unknown_html_nesting_entry(context), do: {:unknown, context}
+
+  defp checked_html_nesting_entry(entry, attributes, stack, source) do
+    case known_nesting_ancestors(stack) do
+      {:ok, ancestors} ->
+        entry = Nesting.put_scopes(entry, ancestors)
+        validate_element_nesting(entry, attributes, ancestors, source)
+        if unknown_children_context?(entry, attributes), do: :unchecked, else: entry
+
+      :skip ->
+        :unchecked
+    end
   end
 
   # The accumulator holds the index of the next keyed element and the stack of tags and blocks open
@@ -425,6 +590,34 @@ defmodule Hologram.Template.DOM do
 
   defp generator?(_qualifier), do: false
 
+  # The open elements known here, innermost first, cut at the innermost component or dynamic tag:
+  # its content is slot content another template places, or sits in an element only the render
+  # knows. Nothing inside a public comment is checked, since the browser reads its content as text,
+  # and nothing inside an element whose children sit in a context only the render knows. Nor is
+  # anything below a <noscript>, also past a component, see Nesting.check_element/3.
+  defp known_nesting_ancestors(stack) do
+    if Enum.any?(stack, &(&1 == :unchecked or match?(%{scopes: %{noscript?: true}}, &1))) do
+      :skip
+    else
+      {:ok, Enum.take_while(stack, &is_map/1)}
+    end
+  end
+
+  # Whether the context the element's children sit in depends on an attribute value only the render
+  # knows: an annotation-xml's children are HTML only with an HTML encoding.
+  defp unknown_children_context?(%{tag: "annotation-xml", namespace: :math}, attributes) do
+    Enum.any?(attributes, fn
+      {name, value_parts} when is_binary(name) ->
+        String.downcase(name) == "encoding" and
+          !Enum.all?(value_parts, &match?({:text, _text}, &1))
+
+      _spread ->
+        true
+    end)
+  end
+
+  defp unknown_children_context?(_entry, _attributes), do: false
+
   # The attributes whose values are known from the source, each with its value as a string.
   defp literal_attributes(attributes) do
     Enum.flat_map(attributes, fn
@@ -453,6 +646,23 @@ defmodule Hologram.Template.DOM do
   end
 
   defp literal_value(ast), do: ast
+
+  # Where the given tags are, like ": <p> on line 10 and <div> on line 12 of lib/my_app/page.ex
+  # (MyApp.Page)", or nothing when the template's source or a tag's line isn't known.
+  defp location(_located_tags, nil), do: ""
+
+  defp location(located_tags, source) do
+    if Enum.any?(located_tags, fn {_label, line} -> is_nil(line) end) do
+      ""
+    else
+      tags_text =
+        Enum.map_join(located_tags, " and ", fn {label, line} -> "#{label} on line #{line}" end)
+
+      module_text = if source.module, do: " (#{inspect(source.module)})", else: ""
+
+      ": #{tags_text} of #{source.file}#{module_text}"
+    end
+  end
 
   # Gives the text directly in a script or style element the value the HTML parser reads it as, since
   # the parser decodes no entities there. Inside <svg> and <math> it does, except in CDATA sections,
@@ -533,6 +743,41 @@ defmodule Hologram.Template.DOM do
 
   defp matches_closer?(_entry, _closer), do: false
 
+  # The attributes as Nesting takes them, each with its value as a string, or nil when an expression
+  # gives it. Spreads are left out, since what they give is only known at render time.
+  # A spread can set any attribute, and the last value written wins, so an attribute a nesting rule
+  # reads that no literal one follows the last spread with is known only to the render, which the
+  # nil value says.
+  defp nesting_attributes(attributes) do
+    literal_attributes =
+      Enum.flat_map(attributes, fn
+        {name, value_parts} when is_binary(name) -> [{name, nesting_attribute_value(value_parts)}]
+        _spread -> []
+      end)
+
+    spread_set_names =
+      attributes
+      |> Enum.reduce(MapSet.new(), fn
+        {:spread, _expression}, _acc ->
+          MapSet.new(@nesting_attribute_names)
+
+        {name, _value_parts}, acc when is_binary(name) ->
+          MapSet.delete(acc, String.downcase(name))
+      end)
+      |> Enum.sort()
+
+    Enum.map(spread_set_names, &{&1, nil}) ++
+      Enum.reject(literal_attributes, &(String.downcase(elem(&1, 0)) in spread_set_names))
+  end
+
+  defp nesting_attribute_value(value_parts) do
+    if Enum.all?(value_parts, &match?({:text, _text}, &1)) do
+      value_parts
+      |> Enum.map_join(fn {:text, text} -> text end)
+      |> HtmlEntities.decode()
+    end
+  end
+
   # Wraps implicit keyword list.
   # {a: 1, b: 2} is not valid Elixir code, although {123, a: 1, b: 2} is allowed.
   defp normalize_implicit_keyword_list(templ_expr) do
@@ -578,15 +823,8 @@ defmodule Hologram.Template.DOM do
   defp open_tag(tag_name, attributes, context) do
     # A component's name is a module alias, so <SCRIPT> is a component rather than a script element.
     if Helpers.tag_type(tag_name) == :element do
-      normalized_tag_name = Helpers.normalize_tag_name(tag_name)
-      namespace = HTMLNormalizer.element_namespace(normalized_tag_name, context)
-
-      children_context =
-        HTMLNormalizer.children_context(
-          normalized_tag_name,
-          literal_attributes(attributes),
-          namespace
-        )
+      {normalized_tag_name, namespace, children_context} =
+        element_contexts(tag_name, attributes, context)
 
       text_mode =
         cond do
@@ -599,6 +837,24 @@ defmodule Hologram.Template.DOM do
     else
       {:markup, context}
     end
+  end
+
+  # Raises a syntax error with the message followed by where the given tags are, each a label like
+  # "<div>" with its line, when the template's source and the lines are known.
+  @spec raise_syntax_error(String.t(), list({String.t(), pos_integer | nil}), map | nil) ::
+          no_return
+  defp raise_syntax_error(message, located_tags, source) do
+    raise TemplateSyntaxError, message: message <> location(located_tags, source)
+  end
+
+  @spec raise_unclosed_before({term, pos_integer | nil}, {term, pos_integer | nil}, map | nil) ::
+          no_return
+  defp raise_unclosed_before({top, top_line}, {closer, closer_line}, source) do
+    raise_syntax_error(
+      "#{describe_entry(top)} isn't closed before #{describe_closer(closer)}, add #{describe_entry_closer(top)}",
+      [{describe_entry_opener(top), top_line}, {describe_closer(closer), closer_line}],
+      source
+    )
   end
 
   # Reads the text of a script or style in SVG or MathML up to its end, and returns it with the way the
@@ -679,26 +935,37 @@ defmodule Hologram.Template.DOM do
   # Tags inside a public comment are text, so an end tag reaches an open comment only when the
   # parser didn't end the comment, and is told the comment isn't closed, whether or not it closes
   # something outside the comment.
-  defp refuse_closer(:public_comment, _match, {:end_tag, _tag_name} = closer) do
-    raise TemplateSyntaxError, message: unclosed_before_message(:public_comment, closer)
+  @spec refuse_closer({term, pos_integer | nil}, term, {term, pos_integer | nil}, map | nil) ::
+          no_return
+  defp refuse_closer(
+         {:public_comment, _top_line} = top,
+         _match,
+         {{:end_tag, _tag_name}, _line} = closer,
+         source
+       ) do
+    raise_unclosed_before(top, closer, source)
   end
 
-  defp refuse_closer(top, nil, closer) do
-    raise TemplateSyntaxError,
-      message:
-        "#{describe_closer(closer)} has no matching #{describe_opener(closer)} inside #{describe_entry(top)}"
+  defp refuse_closer({top, _top_line}, nil, {closer, closer_line}, source) do
+    raise_syntax_error(
+      "#{describe_closer(closer)} has no matching #{describe_opener(closer)} inside #{describe_entry(top)}",
+      [{describe_closer(closer), closer_line}],
+      source
+    )
   end
 
   # The parser reads block markers inside a public comment, so a commented-out {%else} or {/if}
   # reaches here as one.
-  defp refuse_closer(:public_comment, match, closer) do
-    raise TemplateSyntaxError,
-      message:
-        "#{describe_closer(closer)} belongs to #{describe_entry(match)} outside the public comment"
+  defp refuse_closer({:public_comment, _top_line}, match, {closer, closer_line}, source) do
+    raise_syntax_error(
+      "#{describe_closer(closer)} belongs to #{describe_entry(match)} outside the public comment",
+      [{describe_closer(closer), closer_line}],
+      source
+    )
   end
 
-  defp refuse_closer(top, _match, closer) do
-    raise TemplateSyntaxError, message: unclosed_before_message(top, closer)
+  defp refuse_closer(top, _match, closer, source) do
+    raise_unclosed_before(top, closer, source)
   end
 
   defp render_attribute_code({:spread, templ_expr}, _tag_type) do
@@ -885,9 +1152,10 @@ defmodule Hologram.Template.DOM do
 
   # An {%else} closes the branch of its {%if} block before it and opens the one after it, which can
   # only be closed by {/if}.
-  defp reopen_entry(rest, {:block_start, "else"}), do: [{:block, "else"} | rest]
+  defp reopen_entry(rest, {:block_start, "else"}, if_line),
+    do: [{{:block, "else"}, if_line} | rest]
 
-  defp reopen_entry(rest, _closer), do: rest
+  defp reopen_entry(rest, _closer, _top_line), do: rest
 
   # Two sources of a dynamic tag name name the same tag when they are the same code, however they
   # are spaced. A source that isn't valid code can only be the same as itself. Their warnings aren't
@@ -966,74 +1234,176 @@ defmodule Hologram.Template.DOM do
 
   defp tag_name_source(tag_name), do: tag_name
 
-  defp track_nesting({:block_end, _block_name} = closer, stack) do
-    close_entry(stack, closer)
+  defp track_nesting({{:block_end, _block_name} = closer, line}, stack, source) do
+    close_entry(stack, closer, line, source)
   end
 
-  defp track_nesting({:block_start, "else"} = closer, stack) do
+  defp track_nesting({{:block_start, "else"} = closer, line}, stack, source) do
     # Found past the tags and comments open inside it, so that an {%else} in an element in an {%if}
     # block is told it's inside the element, and one in a {%for} block is told it belongs in an if.
-    innermost_block = Enum.find(stack, &match?({:block, _block_name}, &1))
+    innermost_block =
+      Enum.find_value(stack, fn {entry, _line} ->
+        match?({:block, _block_name}, entry) && entry
+      end)
 
     cond do
       innermost_block not in [{:block, "if"}, {:block, "else"}] ->
-        raise TemplateSyntaxError, message: "{%else} can only be used in an {%if} block"
+        raise_syntax_error(
+          "{%else} can only be used in an {%if} block",
+          [{"{%else}", line}],
+          source
+        )
 
-      match?([{:block, "else"} | _rest], stack) ->
-        raise TemplateSyntaxError, message: "the {%if} block has more than one {%else}"
+      match?([{{:block, "else"}, _line} | _rest], stack) ->
+        raise_syntax_error(
+          "the {%if} block has more than one {%else}",
+          [{"{%else}", line}],
+          source
+        )
 
       true ->
-        close_entry(stack, closer)
+        close_entry(stack, closer, line, source)
     end
   end
 
-  defp track_nesting({:block_start, "raw"}, stack), do: [{:block, "raw"} | stack]
-
-  defp track_nesting({:block_start, {block_name, _expression}}, stack) do
-    [{:block, block_name} | stack]
+  defp track_nesting({{:block_start, "raw"}, line}, stack, _source) do
+    [{{:block, "raw"}, line} | stack]
   end
 
-  defp track_nesting({:end_tag, tag_name} = closer, stack) do
+  defp track_nesting({{:block_start, {block_name, _expression}}, line}, stack, _source) do
+    [{{:block, block_name}, line} | stack]
+  end
+
+  defp track_nesting({{:end_tag, tag_name} = closer, line}, stack, source) do
     # The parser reads the start tag of a void element as self-closing, testing the name as written,
     # so a void element's end tag closes something only when its start tag is spelled in another
     # case, like <iNPUT></input>. Any other one is refused as an end tag the element can't have.
-    if void_end_tag?(tag_name) and not Enum.any?(stack, &matches_closer?(&1, closer)) do
-      raise TemplateSyntaxError,
-        message: "</#{tag_name}> isn't allowed, since <#{tag_name}> has no end tag"
+    if void_end_tag?(tag_name) and
+         not Enum.any?(stack, fn {entry, _line} -> matches_closer?(entry, closer) end) do
+      raise_syntax_error(
+        "</#{tag_name}> isn't allowed, since <#{tag_name}> has no end tag",
+        [{describe_closer(closer), line}],
+        source
+      )
     end
 
-    close_entry(stack, closer)
+    close_entry(stack, closer, line, source)
   end
 
-  defp track_nesting(:public_comment_end = closer, stack) do
-    close_entry(stack, closer)
+  defp track_nesting({:public_comment_end = closer, line}, stack, source) do
+    close_entry(stack, closer, line, source)
   end
 
-  defp track_nesting(:public_comment_start, stack), do: [:public_comment | stack]
-
-  defp track_nesting({:start_tag, {tag_name, _attributes}}, stack) do
-    [{:tag, tag_name} | stack]
+  defp track_nesting({:public_comment_start, line}, stack, _source) do
+    [{:public_comment, line} | stack]
   end
 
-  defp track_nesting(_tag, stack), do: stack
-
-  defp unclosed_before_message(top, closer) do
-    "#{describe_entry(top)} isn't closed before #{describe_closer(closer)}, add #{describe_entry_closer(top)}"
+  defp track_nesting({{:start_tag, {tag_name, _attributes}}, line}, stack, _source) do
+    [{{:tag, tag_name}, line} | stack]
   end
 
-  defp validate_closed([]), do: :ok
+  defp track_nesting(_tag_with_line, stack, _source), do: stack
 
-  defp validate_closed([top | _rest]) do
-    raise TemplateSyntaxError,
-      message: "#{describe_entry(top)} isn't closed, add #{describe_entry_closer(top)}"
+  defp validate_closed([], _source), do: :ok
+
+  defp validate_closed([{top, top_line} | _rest], source) do
+    raise_syntax_error(
+      "#{describe_entry(top)} isn't closed, add #{describe_entry_closer(top)}",
+      [{describe_entry_opener(top), top_line}],
+      source
+    )
+  end
+
+  defp validate_element_nesting(entry, attributes, ancestors, source) do
+    case Nesting.check_element(entry.tag, nesting_attributes(attributes), ancestors) do
+      :ok ->
+        :ok
+
+      {:error, nil, explanation} ->
+        raise_syntax_error(
+          "<#{entry.tag}> can't be used, since the browser's HTML parser #{explanation}",
+          [{"<#{entry.tag}>", entry.line}],
+          source
+        )
+
+      {:error, index, explanation} ->
+        ancestor = Enum.at(ancestors, index)
+
+        raise_syntax_error(
+          "<#{entry.tag}> can't be inside <#{ancestor.tag}>, since the browser's HTML parser #{explanation}",
+          [{"<#{ancestor.tag}>", ancestor.line}, {"<#{entry.tag}>", entry.line}],
+          source
+        )
+    end
+  end
+
+  # Checks that the elements written in the template are each kept by the browser's HTML parser where
+  # the template puts them, as far as this template alone tells. Expressions are left to the render,
+  # which knows their values.
+  defp validate_html_nesting(tags, lines, source) do
+    _open_tags =
+      tags
+      |> Enum.zip(lines)
+      |> Enum.reduce([], &check_html_nesting(&1, &2, source))
+
+    :ok
   end
 
   # Checks that every start tag, block and public comment is closed by its own closer, and every
   # closer closes an open one, innermost first.
-  defp validate_nesting(tags) do
+  defp validate_nesting(tags, lines, source) do
     tags
-    |> Enum.reduce([], &track_nesting/2)
-    |> validate_closed()
+    |> Enum.zip(lines)
+    |> Enum.reduce([], &track_nesting(&1, &2, source))
+    |> validate_closed(source)
+  end
+
+  # A tag takes each attribute once, since the browser's HTML parser keeps only the first of two
+  # with the same name. Element and dynamic tag attribute
+  # names are compared the way the browser reads them, regardless of case, and component props as
+  # written, since they become atoms. Event bindings are left out, since an element takes several,
+  # and so are $key, $ref and $data_transfer, which refuse a second one themselves. Spreads are left
+  # to the renderers, which keep the last value.
+  defp validate_unique_attributes(tags, lines, source) do
+    tags
+    |> Enum.zip(lines)
+    |> Enum.each(fn
+      {{tag_type, {tag_name, attributes}}, line}
+      when tag_type in [:start_tag, :self_closing_tag] ->
+        validate_unique_tag_attributes(tag_name, attributes, line, source)
+
+      _tag_with_line ->
+        :ok
+    end)
+  end
+
+  defp validate_unique_tag_attributes(tag_name, attributes, line, source) do
+    component? = is_binary(tag_name) and Helpers.tag_type(tag_name) == :component
+
+    _seen_names =
+      attributes
+      |> Enum.flat_map(fn
+        {"$" <> _rest, _value_parts} -> []
+        {name, _value_parts} when is_binary(name) -> [name]
+        _spread -> []
+      end)
+      |> Enum.reduce(MapSet.new(), fn name, seen ->
+        key = if component?, do: name, else: String.downcase(name, :ascii)
+
+        if MapSet.member?(seen, key) do
+          tag_text = "<#{tag_name_source(tag_name)}>"
+
+          raise_syntax_error(
+            "the #{name} attribute is written twice on #{tag_text}",
+            [{tag_text, line}],
+            source
+          )
+        end
+
+        MapSet.put(seen, key)
+      end)
+
+    :ok
   end
 
   # An event binding names an action or a command. A literal true names neither, and is almost

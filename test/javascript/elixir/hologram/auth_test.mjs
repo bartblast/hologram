@@ -39,6 +39,8 @@ defineRuntimeGlobals();
 // does not hold) follow the mirrored ones, in their own group. The role checks close the block and
 // mirror test/elixir/hologram/auth_test.exs instead, sharing this block's model and rows.
 describe("Elixir_Hologram_Auth", () => {
+  let originalSync;
+
   const ADMIN = "MyApp.Roles.Admin";
   const DOCUMENT = "MyApp.Document";
   const FOLDER = "MyApp.Folder";
@@ -354,8 +356,14 @@ describe("Elixir_Hologram_Auth", () => {
   };
 
   beforeEach(() => {
+    originalSync = globalThis.Hologram.sync;
+
     defineModel();
     LocalDatabase.reset();
+  });
+
+  afterEach(() => {
+    globalThis.Hologram.sync = originalSync;
   });
 
   // Mirrors "grants?/5" - which rule of which operation is asked at all.
@@ -6860,6 +6868,8 @@ describe("deriveGrantId()", () => {
 // Both are taken over the grant the deriveGrantId() vectors above pin, so the id asserted here is
 // the one the server derives for the same four parts.
 describe("a grant written into a batch", () => {
+  let originalSync;
+
   // The type is spelled as the vectors above spell it: a grant row names its scope by the entity
   // type's own name, so the pinned id derives from the same four parts the server hashes.
   const ENTITY_TYPE = "Hologram.Test.Fixtures.Policy.Module2";
@@ -6874,6 +6884,8 @@ describe("a grant written into a batch", () => {
   let timers;
 
   beforeEach(() => {
+    originalSync = globalThis.Hologram.sync;
+
     globalThis.Hologram.sync = {
       model: {
         [ENTITY_TYPE]: {
@@ -6893,6 +6905,8 @@ describe("a grant written into a batch", () => {
 
   afterEach(() => {
     timers.restore();
+
+    globalThis.Hologram.sync = originalSync;
   });
 
   describe("grantEntry()", () => {
@@ -6982,6 +6996,8 @@ const defineGates = (policy) => {
 };
 
 describe("unqualifiedRoleMessage()", () => {
+  let originalSync;
+
   const DOCUMENT = GATED_DOCUMENT;
   const GRANT = GATED_GRANT;
   const ALICE = GATED_ALICE;
@@ -6990,8 +7006,14 @@ describe("unqualifiedRoleMessage()", () => {
   const grantRow = gatedGrantRow;
 
   beforeEach(() => {
+    originalSync = globalThis.Hologram.sync;
+
     defineGates({});
     LocalDatabase.reset();
+  });
+
+  afterEach(() => {
+    globalThis.Hologram.sync = originalSync;
   });
 
   it("names the resource when the acting user holds no role there", () => {
@@ -7141,6 +7163,8 @@ describe("trustedWriteMessage()", () => {
 // the row in the batch, its visibility before anything is sent, and the action it must run in.
 // Always update both together.
 describe("grant_role/3", () => {
+  let originalSync;
+
   const grant = Elixir_Hologram_Auth["grant_role/3"];
   const can = Elixir_Hologram_Auth["can?/3"];
 
@@ -7153,6 +7177,8 @@ describe("grant_role/3", () => {
   let timers;
 
   beforeEach(() => {
+    originalSync = globalThis.Hologram.sync;
+
     defineGates({"grant_role:viewer": [gateRule([["own", ["editor"]]])]});
     Batches.reset();
     Clock.reset();
@@ -7176,6 +7202,8 @@ describe("grant_role/3", () => {
     Batches.reset();
     LocalDatabase.actorKey = null;
     LocalDatabase.actorEntityId = null;
+
+    globalThis.Hologram.sync = originalSync;
   });
 
   it("appends a create of the grant row with the acting user as its granter", () => {
@@ -7608,6 +7636,8 @@ describe("grant_role/2", () => {
 // the delete in the batch carrying the row's revisions, the row gone from can?/3's view before
 // anything is sent, and a row the client does not hold. Always update both together.
 describe("revoke_role/3", () => {
+  let originalSync;
+
   const revoke = Elixir_Hologram_Auth["revoke_role/3"];
   const can = Elixir_Hologram_Auth["can?/3"];
 
@@ -7630,6 +7660,8 @@ describe("revoke_role/3", () => {
   let timers;
 
   beforeEach(() => {
+    originalSync = globalThis.Hologram.sync;
+
     defineGates({
       read: [gateRule([["own", ["viewer"]]])],
       "revoke_role:viewer": [gateRule([["own", ["editor"]]])],
@@ -7650,6 +7682,8 @@ describe("revoke_role/3", () => {
     Batches.reset();
     LocalDatabase.actorKey = null;
     LocalDatabase.actorEntityId = null;
+
+    globalThis.Hologram.sync = originalSync;
   });
 
   it("appends the same delete through revoke_role/4 with no options", () => {
@@ -7848,6 +7882,8 @@ describe("revoke_role/2", () => {
 // database alone, before anything is sent. The unit twin of the feature that grants on a row the
 // same action created.
 describe("a creator's own grant", () => {
+  let originalSync;
+
   const NOTE = "MyApp.Note";
 
   const NOTE_ID = "02wSyz8E9khZO7aC2RayET";
@@ -7866,6 +7902,8 @@ describe("a creator's own grant", () => {
   const note = () => Model.box(NOTE, {id: NOTE_ID, title: "alpha"});
 
   beforeEach(() => {
+    originalSync = globalThis.Hologram.sync;
+
     globalThis.Hologram.sync = {
       model: {
         [NOTE]: {
@@ -7908,6 +7946,8 @@ describe("a creator's own grant", () => {
     Batches.reset();
     LocalDatabase.actorKey = null;
     LocalDatabase.actorEntityId = null;
+
+    globalThis.Hologram.sync = originalSync;
   });
 
   it("lets the creator do what the role it takes gates", () => {

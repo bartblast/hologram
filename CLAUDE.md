@@ -8,7 +8,8 @@ The test apps under `test/` that depend on Hologram through a git dep (the `git:
 - Bump a test app's ref only when the library changed since the commit the ref points at. A feature test commit never makes another bump needed.
 - Before implementing feature tests, bump the ref in all feature test apps to the last commit that changed the library, then compile the feature test app. Skip the bump when the refs already point there, for example on a second feature test commit with no library change in between.
 - A branch that changes the library ends with a commit that bumps the refs in all test apps to the last commit that changed the library, even when it has no feature tests. That commit skips any test app whose ref already points there. A branch that changes only CI, config or the test apps themselves gets no bump commit.
-- After any bump, run `mix deps.get` in each bumped test app, then delete the formatter caches by running `find test/*/_build -name cached_dot_formatter -delete` from the repo root. If a format check still asks for parentheses on `attribute`, `allow`, `relationship`, `role` or `policy`, the test app's Hologram copy is stale. Never fix it by formatting the files.
+- After any bump, update each bumped test app's `mix.lock` by replacing the old Hologram commit hash with the new one. It appears twice on the `hologram` line, and the umbrella apps share `test/umbrella/mix.lock`. For a bump commit, don't run `mix deps.get`, compile the test apps or run their tests: CI does all of that.
+- Before running a test app's tests or checks locally, for example the feature tests right after their bump, run `mix deps.get` in it, then delete the formatter caches by running `find test/*/_build -name cached_dot_formatter -delete` from the repo root. If a format check still asks for parentheses on `attribute`, `allow`, `relationship`, `role` or `policy`, the test app's Hologram copy is stale. Never fix it by formatting the files.
 
 ## Running tests
 

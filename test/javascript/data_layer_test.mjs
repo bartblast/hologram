@@ -58,11 +58,37 @@ const clearHandshakeWake = () => {
 };
 
 describe("DataLayer", () => {
+  let originalSync;
+
+  beforeEach(() => {
+    originalSync = globalThis.Hologram.sync;
+  });
+
   afterEach(() => {
     // Any test that follows another user sets it, and renders nothing that would clear it.
     DataLayer.isRenderedForPreviousUser = false;
 
     sinon.restore();
+
+    globalThis.Hologram.sync = originalSync;
+  });
+
+  describe("actorKeyChanges()", () => {
+    let actorKeyChanges;
+
+    beforeEach(() => {
+      actorKeyChanges = LocalDatabase.actorKeyChanges;
+    });
+
+    afterEach(() => {
+      LocalDatabase.actorKeyChanges = actorKeyChanges;
+    });
+
+    it("answers how many times the logged-in user changed", () => {
+      LocalDatabase.actorKeyChanges = 3;
+
+      assert.strictEqual(DataLayer.actorKeyChanges(), 3);
+    });
   });
 
   describe("answerDerivedQuery()", () => {

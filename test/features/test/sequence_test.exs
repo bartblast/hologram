@@ -74,7 +74,7 @@ defmodule HologramFeatureTests.SequenceTest do
     |> await_local_read("Show view", "view", "first | first | first | first | first")
     |> click(button("Mark read"))
     |> await_local_read("Show view", "view", "first | first | first | none | first")
-    |> hold_mutation_requests()
+    |> hold_write_requests()
     |> click(button("Write mine"))
     |> await_pending_writes(1)
     |> await_local_read(
@@ -86,7 +86,7 @@ defmodule HologramFeatureTests.SequenceTest do
     held = hold_save("held")
 
     session
-    |> release_mutations()
+    |> release_writes()
     |> await_pending_writes(0)
 
     create_notice("theirs")
