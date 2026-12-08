@@ -150,6 +150,21 @@ defmodule Hologram.Migrator.Dev do
   end
 
   @doc """
+  Checks the draft's files in the migrations directory as a run or `apply_draft/5` checks them
+  before they touch the database, and returns :ok, or `{:failed, reason}` for a draft file that
+  needs a hand first: one a compaction or a finalize moved aside and didn't put back, a file a
+  compaction left behind, or a draft.ex that isn't the text the given draft, or nil for none,
+  compiled from. Lets mix holo.db.reset refuse before it drops the schemas. Options: `:dir`, the
+  directory of the draft (required).
+  """
+  @spec check_draft_files(%{atom => any} | nil, keyword) :: :ok | {:failed, String.t()}
+  def check_draft_files(draft, opts) do
+    with :ok <- stranded_draft(opts) do
+      draft_file_compiled(draft, opts)
+    end
+  end
+
+  @doc """
   Claims the connected dev database and brings its system tables to the running layout, as
   `boot/4` does first, and returns :ok: what `run/5` needs before it runs on a database no boot
   prepared, as mix holo.gen.migration's. Applies no migration and repairs no index. On a session
@@ -537,8 +552,7 @@ defmodule Hologram.Migrator.Dev do
   # The run's steps up to the amend: past them the database applied the finalized migrations and
   # the draft's ops, unless a step returns why not. Returns {:applied, whether it applied draft ops}.
   defp apply_draft_steps(migrations, draft, model, context, opts) do
-    with :ok <- stranded_draft(opts),
-         :ok <- draft_file_compiled(draft, opts),
+    with :ok <- check_draft_files(draft, opts),
          :ok <- run_refresh(migrations, model, context, opts[:status_stamp]),
          :mismatch <- held_run_status(migrations, draft, model, context, opts[:status_stamp]),
          :ok <- draft_question(draft, opts) do

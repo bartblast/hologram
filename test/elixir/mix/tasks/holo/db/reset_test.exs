@@ -145,6 +145,43 @@ defmodule Mix.Tasks.Holo.Db.ResetTest do
     end
   end
 
+  describe "refuse_draft_files!/2" do
+    setup %{seeds_path: seeds_path} do
+      [dir: Path.dirname(seeds_path)]
+    end
+
+    test "passes a draft file the draft compiled from", %{dir: dir} do
+      source_code = "defmodule MyApp.Migrations.Draft do\nend\n"
+      dir |> Path.join("draft.ex") |> File.write!(source_code)
+      draft = %{source_code: source_code}
+
+      assert Task.refuse_draft_files!(draft, dir) == :ok
+    end
+
+    test "refuses a draft a finalize moved aside and didn't put back", %{dir: dir} do
+      path = Path.join(dir, "draft.ex.finalizing")
+      File.write!(path, "defmodule MyApp.Migrations.Draft do\nend\n")
+
+      message =
+        "#{Path.relative_to_cwd(path)} is a draft a finalize moved aside and didn't put back - " <>
+          "rename it to draft.ex and run again, or delete it if #{Path.relative_to_cwd(dir)} " <>
+          "holds the finalized migration it became"
+
+      assert_raise Mix.Error, message, fn -> Task.refuse_draft_files!(nil, dir) end
+    end
+
+    test "refuses a draft file that compiled to no draft module", %{dir: dir} do
+      path = Path.join(dir, "draft.ex")
+      File.write!(path, "")
+
+      message =
+        "#{Path.relative_to_cwd(path)} changed since it last compiled - wait for the reload, " <>
+          "or fix what keeps it from compiling, then run again"
+
+      assert_raise Mix.Error, message, fn -> Task.refuse_draft_files!(nil, dir) end
+    end
+  end
+
   describe "run_seeds/1" do
     test "runs the seeds file", %{seeds_path: seeds_path} do
       Process.register(self(), :holo_db_reset_test)

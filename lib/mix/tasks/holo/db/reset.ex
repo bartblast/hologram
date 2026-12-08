@@ -317,8 +317,20 @@ defmodule Mix.Tasks.Holo.Db.Reset do
   # be built from the migrations and the draft after it.
   defp refuse_uncompiled_migrations! do
     if Model.exists?() do
-      raise_as_task_error(&Loader.migrations_dir!/0)
+      dir = raise_as_task_error(&Loader.migrations_dir!/0)
       raise_as_task_error(&Loader.validate_project_draft_in_app!/0)
+      refuse_draft_files!(Loader.draft(), dir)
+    end
+  end
+
+  @doc false
+  # Before the drop, so a draft file that needs a hand first, like one a finalize moved aside,
+  # refuses with the database as it was (see Hologram.Migrator.Dev.check_draft_files/2).
+  @spec refuse_draft_files!(%{atom => any} | nil, String.t()) :: :ok
+  def refuse_draft_files!(draft, dir) do
+    case Dev.check_draft_files(draft, dir: dir) do
+      :ok -> :ok
+      {:failed, reason} -> Mix.raise(reason)
     end
   end
 
