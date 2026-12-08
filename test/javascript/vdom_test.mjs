@@ -2011,7 +2011,10 @@ describe("Vdom", () => {
           for (let index = 0; index < caseCount; index += 1) {
             const {pageItems, renderedItems} = randomCase(random, maxCount);
             const html = pageItems.map(itemHtml).join("");
-            const renderedChildren = renderedItems.map(itemVnode);
+            // As the renderer hands them over, with a repeated link's key numbered.
+            const renderedChildren = Vdom.finalizeChildren(
+              renderedItems.map(itemVnode),
+            );
             const {element} = adoptIn("body", renderedChildren, html);
             const nodes = Array.from(element.childNodes);
             const rendered = vnode("body", {attrs: {}}, renderedChildren);
