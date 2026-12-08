@@ -278,6 +278,43 @@ defmodule Hologram.Migrator.DevBootTest do
       end)
     end
 
+    # As a branch switch brings: recorded after the migrations it sorts before, it would leave a
+    # database their replay in version order doesn't build.
+    test "applies and records nothing when the one pending migration holding the applied draft's ops sorts before an applied one",
+         %{scratch: scratch} do
+      older = add_title("20260814091522000")
+      model = fold([@create])
+
+      route(scratch, fn ->
+        boot([@create], nil, model, @context)
+
+        add_priority =
+          migration("20260816091522000", [
+            %{
+              op: :add_attribute,
+              entity_type: MyApp.Task,
+              name: :priority,
+              type: :integer,
+              opts: [optional: true],
+              line: 3
+            }
+          ])
+
+        boot([@create, add_priority], nil, fold([@create, add_priority]), @context)
+
+        older.ops
+        |> draft()
+        |> Migrator.apply_draft_ops!(older.ops, fold([@create, add_priority]), @context)
+
+        migrations = [@create, older, add_priority]
+
+        assert boot(migrations, nil, fold(migrations), @context) == :out_of_step
+
+        assert applied_versions() == [@create.version, add_priority.version]
+        assert Migrator.draft_row() != nil
+      end)
+    end
+
     test "applies and records nothing when the one pending migration holds the applied draft's ops with an Elixir fn written otherwise",
          %{scratch: scratch} do
       add_title = add_title("20260814091522000")

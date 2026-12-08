@@ -236,7 +236,7 @@ defmodule Hologram.Migrator.Dev do
   `Hologram.Migrator.create_missing_indexes/1`). A database that applied a draft gets nothing
   applied, since a finalized migration it hasn't applied beside a draft is out of step (see
   `status/4`) - except the draft finalized: the one pending migration holds the applied draft's
-  ops and Elixir fns (see `status/4`), so it's recorded as applied, from the ops the database
+  ops and Elixir fns, and sorts after every applied migration (see `status/4`), so it's recorded as applied, from the ops the database
   applied as the draft, without running it, and the draft row deleted, in one transaction. A
   database that applied a migration the code doesn't have, or a migration file edited since, gets
   nothing applied either, being out of step too. Nor does one schema reconciliation manages.
@@ -427,7 +427,8 @@ defmodule Hologram.Migrator.Dev do
       (see `Hologram.Migrator.draft_row/0`) the draft no longer begins with (no draft counts as
       one with no ops), or a draft beside a finalized migration it hasn't applied, like one a
       teammate merged or another branch's. The one such migration holding the very ops of the
-      applied draft, and its Elixir fns' code, is the draft finalized, which isn't out of step
+      applied draft, and its Elixir fns' code, and sorting after every migration it applied, is
+      the draft finalized, which isn't out of step
     * `:mismatch` - what `mix holo.gen.migration` brings in step: finalized migrations it hasn't
       applied, the draft finalized, a draft with unanswered questions or with ops past the ones it
       applied, or a data model the finalized migrations and the draft don't produce, folding them
@@ -872,6 +873,15 @@ defmodule Hologram.Migrator.Dev do
 
   defp finalized?(_pending, _applied_draft, _context), do: false
 
+  # The applied draft finalized, recorded in its place without running: only when it sorts after
+  # every migration the database applied, as a finalized draft does. One sorting before them, as a
+  # branch switch can bring, would run before them where the migrations replay, so recording it
+  # after them leaves a database the replay wouldn't build.
+  defp adoptable?(pending, applied_draft, applied_versions, context) do
+    finalized?(pending, applied_draft, context) and
+      Enum.all?(applied_versions, &(&1 < hd(pending).version))
+  end
+
   # The formatter finalize formats the finalized file with: the run's, or the project's.
   defp fn_format(context) do
     case Map.fetch(context, :format) do
@@ -1023,7 +1033,8 @@ defmodule Hologram.Migrator.Dev do
 
   defp out_of_step?(recorded, migrations, pending, applied_draft, draft, context) do
     history_changed?(recorded, migrations, context) or
-      (applied_draft != nil and not finalized?(pending, applied_draft, context) and
+      (applied_draft != nil and
+         not adoptable?(pending, applied_draft, Enum.map(recorded, & &1.version), context) and
          (pending != [] or not applied_prefix?(applied_draft, draft)))
   end
 
@@ -1121,7 +1132,7 @@ defmodule Hologram.Migrator.Dev do
           applied_draft == nil ->
             apply_finalized(migrations, applied, pending, context)
 
-          finalized?(pending, applied_draft, context) ->
+          adoptable?(pending, applied_draft, applied, context) ->
             record_finalized(hd(pending), migrations, applied, context)
 
           true ->
