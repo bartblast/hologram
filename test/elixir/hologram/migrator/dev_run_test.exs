@@ -1355,8 +1355,8 @@ defmodule Hologram.Migrator.DevRunTest do
                    "draft, over the :city values the dev database gave them: production applies " <>
                    "line 6 together with the lines above it, the dev database applied it on its " <>
                    "own. Keep the change for a migration of its own: undo it in the code and take " <>
-                   "line 6 out of the draft, run mix holo.gen.migration --finalize, then make the " <>
-                   "change again and run mix holo.gen.migration"
+                   "line 6 out of the draft, run mix holo.db.finalize, then make the change again " <>
+                   "and run mix holo.db.migrate"
 
         assert length(Migrator.draft_row().ops) == 1
         assert read_draft(opts) == text
@@ -1401,8 +1401,8 @@ defmodule Hologram.Migrator.DevRunTest do
                    "production applies lines 6-7 together with the lines above them, the dev " <>
                    "database applied them on their own. Run mix holo.db.reset to apply the whole " <>
                    "draft again. Or keep the change for a migration of its own: undo it in the " <>
-                   "code and take lines 6-7 out of the draft, run mix holo.gen.migration " <>
-                   "--finalize, then make the change again and run mix holo.gen.migration"
+                   "code and take lines 6-7 out of the draft, run mix holo.db.finalize, then make " <>
+                   "the change again and run mix holo.db.migrate"
 
         assert length(Migrator.draft_row().ops) == 1
         assert read_draft(opts) == text

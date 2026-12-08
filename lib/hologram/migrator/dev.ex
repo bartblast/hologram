@@ -694,8 +694,7 @@ defmodule Hologram.Migrator.Dev do
 
   defp own_migration_advice(lead, numbers) do
     "#{lead} the change for a migration of its own: undo it in the code and take #{numbers} out " <>
-      "of the draft, run mix holo.gen.migration --finalize, then make the change again and run " <>
-      "mix holo.gen.migration"
+      "of the draft, run mix holo.db.finalize, then make the change again and run mix holo.db.migrate"
   end
 
   # A difference names the entity type of its table, also for a group of rows a create made in it,
