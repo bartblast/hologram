@@ -1201,6 +1201,11 @@ defmodule Hologram.Migrator.Dev do
       raise "the finalized migrations and the compacted draft don't produce the data model"
     end
 
+    if not keeps_rows?(draft, compacted, migrations, opts) do
+      raise "the compacted draft isn't shown to leave the rows that predate the draft as the " <>
+              "draft does"
+    end
+
     # A row with no ops would hold back the pending finalized migrations, which match no draft.
     Migrator.with_migration_lock(fn ->
       if compacted.ops == [],
@@ -1217,6 +1222,26 @@ defmodule Hologram.Migrator.Dev do
     error -> restore_uncompacted(draft, compacted_source, error, opts)
   catch
     :exit, reason -> restore_uncompacted(draft, compacted_source, reason, opts)
+  end
+
+  # The compacted draft leaves the rows that predate the draft as the draft does, each rendered whole
+  # from the finalized migrations' model, which is what dev's rows hold and what production does
+  # with the draft (see Hologram.Migration.RowEffects.same_rows?/4). Its Elixir fns are compared by
+  # their code, which a compaction moves and merges, renaming the functions they compile to. Both
+  # sources are read through the formatter the compacted text went through, so what its plugins
+  # rewrite reads alike, trusting a rewrite to keep what an fn computes, as finalize does (see
+  # Hologram.Migration.HistoryCheck.same_formatted_fn_code?/5). A fill by an fn whose code can't be
+  # read keeps the draft uncompacted.
+  defp keeps_rows?(draft, compacted, migrations, opts) do
+    format = Keyword.get(opts, :format, & &1)
+
+    RowEffects.same_rows?(
+      draft.ops,
+      compacted.ops,
+      fold_ops(migrations),
+      {HistoryCheck.fn_codes(draft.ops, draft.source_code, format),
+       HistoryCheck.fn_codes(compacted.ops, compacted.source_code, format)}
+    )
   end
 
   # Stores the status the run leaves, and repairs the indexes when it's in step - unless a live

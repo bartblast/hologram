@@ -199,6 +199,41 @@ defmodule Hologram.Migrator.DevRunTest do
     assert stored_status() == :in_step
   end
 
+  # A run compacting away the chain holding the draft's first fn backfill, which leaves the second
+  # one, and returns the compacted draft's text.
+  defp assert_compacts_fn_backfills(scratch, opts) do
+    path = draft_path(opts)
+
+    route(scratch, fn ->
+      assert run([@create], nil, model_after([add_attribute(:title, 3)]), @context, opts) ==
+               :done
+
+      text =
+        opts
+        |> read_draft()
+        |> append_block(
+          "add_attribute :zone, :string, optional: true, backfill: fn title -> String.trim(title) end"
+        )
+        |> append_block("delete_attribute :zone")
+        |> append_block(
+          "add_attribute :label, :string, optional: true, backfill: fn title -> String.upcase(title) end"
+        )
+
+      File.write!(path, text)
+      draft = Generator.compile_draft(path)
+      current_model = model_after([add_attribute(:title, 3), add_attribute(:label, 4)])
+
+      assert run([@create], draft, current_model, @context, opts) == :done
+      assert draft_ops() == [:add_attribute, :add_attribute]
+      assert stored_status() == :in_step
+    end)
+
+    text = read_draft(opts)
+    refute text =~ "zone"
+
+    text
+  end
+
   defp column_exists?(column) do
     {:ok, %{rows: [[exists?]]}} =
       Connection.query(
@@ -1427,6 +1462,70 @@ defmodule Hologram.Migrator.DevRunTest do
 
       assert text =~ "add_attribute :heading, :string, optional: true"
       refute text =~ "rename_attribute"
+    end
+
+    # The compaction drops the chain holding the draft's first fn, so the fn left compiles to
+    # another function: the check that the compacted draft keeps the rows compares fns by code.
+    test "compacts a draft whose fn backfills the compaction renumbers", %{scratch: scratch} do
+      text = assert_compacts_fn_backfills(scratch, opts!("compacts_fn_backfills"))
+
+      assert text =~ "fn title -> String.upcase(title) end"
+    end
+
+    # The project's formatter runs over the compacted text, here rewriting the fn left, so the
+    # check reads the draft's fns through it too.
+    test "compacts a draft whose fn backfill the project's formatter rewrites", %{
+      scratch: scratch
+    } do
+      opts =
+        "compacts_formatted_fn_backfill"
+        |> opts!()
+        |> Keyword.put(
+          :format,
+          &String.replace(&1, "String.upcase(title)", "title |> String.upcase()")
+        )
+
+      text = assert_compacts_fn_backfills(scratch, opts)
+
+      assert text =~ "fn title -> title |> String.upcase() end"
+    end
+
+    # The project's formatter runs over the compacted text, here changing the backfill the update
+    # gave the rows, so the compacted draft would fill them otherwise than the draft did.
+    test "keeps the draft as written when the compacted draft would leave other rows", %{
+      scratch: scratch
+    } do
+      opts =
+        "compaction_changes_rows"
+        |> opts!()
+        |> Keyword.put(:format, &String.replace(&1, ~s(backfill: "a"), ~s(backfill: "b")))
+
+      path = draft_path(opts)
+
+      route(scratch, fn ->
+        assert run([@create], nil, model_after([add_attribute(:title, 3)]), @context, opts) ==
+                 :done
+
+        text =
+          opts
+          |> read_draft()
+          |> append_block("add_attribute :zone, :string, optional: true")
+          |> append_block(~s(update_attribute :zone, optional: false, backfill: "a"))
+
+        File.write!(path, text)
+        draft = Generator.compile_draft(path)
+
+        log =
+          capture_log(fn ->
+            assert run([@create], draft, model_after(draft.ops), @context, opts) == :done
+          end)
+
+        assert log =~ "compacting #{Path.relative_to_cwd(path)} failed, so it stays as written"
+        assert log =~ "the compacted draft isn't shown to leave the rows that predate the draft"
+        assert read_draft(opts) == text
+        assert draft_ops() == [:add_attribute, :add_attribute, :update_attribute]
+        assert stored_status() == :in_step
+      end)
     end
 
     test "deletes the applied draft row when compacting leaves the draft no ops", %{

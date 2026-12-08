@@ -3,9 +3,59 @@ defmodule Hologram.Migration.CompactorTest do
 
   import Hologram.Migration.Compactor
 
+  alias Hologram.Entity.Model
   alias Hologram.Migration
+  alias Hologram.Migration.HistoryCheck
+  alias Hologram.Migration.RowEffects
 
   @formatter_opts [locals_without_parens: Migration.locals_without_parens()]
+
+  # The entity types the drafts' rows predate, for the check that a compaction keeps them.
+  @rows_base """
+  create_entity_type MyApp.User do
+    add_attribute :name, :string
+  end
+
+  create_entity_type MyApp.Hotel do
+    add_attribute :name, :string
+  end
+
+  create_entity_type MyApp.Trip do
+    add_attribute :destination, :string
+    add_attribute :title, :string
+    add_relationship :owner, MyApp.User
+  end
+  """
+
+  @rows_base_without_trip """
+  create_entity_type MyApp.User do
+    add_attribute :name, :string
+  end
+
+  create_entity_type MyApp.Hotel do
+    add_attribute :name, :string
+  end
+  """
+
+  @rows_base_with_city @rows_base <>
+                         """
+
+                         update_entity_type MyApp.Trip do
+                           add_attribute :city, :string
+                         end
+                         """
+
+  @rows_base_with_address @rows_base <>
+                            """
+
+                            create_entity_type MyApp.Address do
+                              add_attribute :street, :string
+                            end
+
+                            update_entity_type MyApp.Trip do
+                              add_attribute :street, :string
+                            end
+                            """
 
   # The draft text holding the given body under its use line, with LF line breaks, which the
   # formatter writes, also where the test file is checked out with CRLF ones.
@@ -29,8 +79,48 @@ defmodule Hologram.Migration.CompactorTest do
     """)
   end
 
-  defp assert_compacts(body, expected) do
+  # The compacted draft is the expected one, and leaves the rows that predate the draft as the draft
+  # does, as the dev run's check that keeps a compaction measures it (see
+  # Hologram.Migrator.Dev.install_compacted/6), from the model the given migration body leaves. A
+  # nil body is for a draft no dev database could run as written, as a required add with no value
+  # over rows, whose rows aren't checked.
+  defp assert_compacts(body, expected, rows_base \\ @rows_base) do
     assert compact(draft(body), @formatter_opts) == draft(expected)
+
+    if rows_base do
+      assert keeps_rows?(body, expected, rows_base)
+    end
+  end
+
+  defp keeps_rows?(body, expected, rows_base) do
+    model =
+      Model.fold(
+        Model.empty(),
+        compile_migration("20261208090000000", rows_base).__hologram_migration__().ops
+      )
+
+    {ops, source} = compile_draft(body)
+    {compacted_ops, compacted_source} = compile_draft(expected)
+
+    fn_codes = HistoryCheck.fn_codes(ops, source, & &1)
+    compacted_fn_codes = HistoryCheck.fn_codes(compacted_ops, compacted_source, & &1)
+
+    RowEffects.same_rows?(ops, compacted_ops, model, {fn_codes, compacted_fn_codes})
+  end
+
+  # The ops and the source of the draft holding the given body, compiled under a module of its own.
+  defp compile_draft(body) do
+    # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+    module = Module.concat(random_module(), Draft)
+
+    source =
+      body
+      |> draft()
+      |> String.replace("MyApp.Migrations.Draft", inspect(module), global: false)
+
+    [{^module, _bytecode}] = Code.compile_string(source, "app/migrations/draft.ex")
+
+    {module.__hologram_migration__().ops, source}
   end
 
   defp refute_compacts(body) do
@@ -114,7 +204,8 @@ defmodule Hologram.Migration.CompactorTest do
         update_entity_type MyApp.Trip do
           rename_attribute :city, :place
         end
-        """
+        """,
+        @rows_base_with_city
       )
     end
 
@@ -134,7 +225,8 @@ defmodule Hologram.Migration.CompactorTest do
         update_entity_type MyApp.Trip do
           add_attribute :city, :string
         end
-        """
+        """,
+        nil
       )
     end
 
@@ -231,7 +323,8 @@ defmodule Hologram.Migration.CompactorTest do
           add_attribute :name, :string
           update_attribute :city, optional: true
         end
-        """
+        """,
+        @rows_base_without_trip
       )
     end
   end
@@ -252,7 +345,8 @@ defmodule Hologram.Migration.CompactorTest do
         create_entity_type MyApp.Trip do
           add_relationship :author, MyApp.User, optional: true
         end
-        """
+        """,
+        @rows_base_without_trip
       )
     end
 
@@ -497,13 +591,13 @@ defmodule Hologram.Migration.CompactorTest do
       assert_compacts(
         """
         update_entity_type MyApp.Trip do
-          add_attribute :city, :string, optional: true, backfill: fn trip -> trip.destination end
+          add_attribute :city, :string, optional: true, backfill: fn destination -> String.trim(destination) end
           update_attribute :city, optional: false
         end
         """,
         """
         update_entity_type MyApp.Trip do
-          add_attribute :city, :string, backfill: fn trip -> trip.destination end
+          add_attribute :city, :string, backfill: fn destination -> String.trim(destination) end
         end
         """
       )
@@ -712,7 +806,8 @@ defmodule Hologram.Migration.CompactorTest do
         update_entity_type MyApp.Trip do
           add_relationship :address, MyApp.Address, optional: true, backfill: create(street: street)
         end
-        """
+        """,
+        @rows_base_with_address
       )
     end
 
@@ -742,7 +837,8 @@ defmodule Hologram.Migration.CompactorTest do
         create_entity_type MyApp.Trip do
           add_attribute :city, :string, backfill: "Paris"
         end
-        """
+        """,
+        @rows_base_without_trip
       )
     end
 
@@ -784,6 +880,32 @@ defmodule Hologram.Migration.CompactorTest do
         """
         update_entity_type MyApp.Trip do
           add_attribute :name, :string
+        end
+        """,
+        nil
+      )
+    end
+
+    # The fn left compiles to another function, as the fns are numbered in the module: the rows
+    # check compares fns by their code.
+    test "drops a chain whose add has an fn backfill above another fn backfill" do
+      assert_compacts(
+        """
+        update_entity_type MyApp.Hotel do
+          add_attribute :label, :string, optional: true, backfill: fn name -> String.trim(name) end
+        end
+
+        update_entity_type MyApp.Hotel do
+          delete_attribute :label
+        end
+
+        update_entity_type MyApp.Trip do
+          add_attribute :city, :string, backfill: fn destination -> String.trim(destination) end
+        end
+        """,
+        """
+        update_entity_type MyApp.Trip do
+          add_attribute :city, :string, backfill: fn destination -> String.trim(destination) end
         end
         """
       )
@@ -882,7 +1004,8 @@ defmodule Hologram.Migration.CompactorTest do
         update_entity_type MyApp.Trip do
           update_attribute :city, max_length: 20, optional: true
         end
-        """
+        """,
+        @rows_base_with_city
       )
     end
 
@@ -993,7 +1116,8 @@ defmodule Hologram.Migration.CompactorTest do
         """,
         """
         create_entity_type MyApp.Trip
-        """
+        """,
+        nil
       )
     end
   end
@@ -1018,7 +1142,8 @@ defmodule Hologram.Migration.CompactorTest do
           add_attribute :city, :string, optional: true, max_length: 20
           add_attribute :seats, :integer, optional: true
         end
-        """
+        """,
+        @rows_base_without_trip
       )
     end
 
@@ -1132,7 +1257,8 @@ defmodule Hologram.Migration.CompactorTest do
           add_attribute :street, :string
           add_unique [:street]
         end
-        """
+        """,
+        nil
       )
 
       refute_compacts("""
@@ -1274,7 +1400,8 @@ defmodule Hologram.Migration.CompactorTest do
         update_entity_type MyApp.Place do
           add_unique [:street]
         end
-        """
+        """,
+        nil
       )
     end
 
@@ -1348,7 +1475,8 @@ defmodule Hologram.Migration.CompactorTest do
         update_entity_type MyApp.Trip do
           add_attribute :city, :string, optional: true
         end
-        """
+        """,
+        nil
       )
     end
 
@@ -1390,7 +1518,8 @@ defmodule Hologram.Migration.CompactorTest do
         update_entity_type Elixir.Elixir.MyApp.Address do
           add_attribute :street, :string
         end
-        """
+        """,
+        nil
       )
     end
 
@@ -1699,7 +1828,8 @@ defmodule Hologram.Migration.CompactorTest do
         defp helper(value), do: value
 
         # Hotels get stars.
-        """
+        """,
+        nil
       )
     end
   end

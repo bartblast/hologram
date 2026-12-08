@@ -190,6 +190,34 @@ defmodule Hologram.Migration.RowEffects do
   def same_rows?(ops, other_ops, model), do: same?(of([ops], model), of([other_ops], model))
 
   @doc """
+  Returns whether the given ops leave the rows that existed before them as the other given ops do,
+  as `same_rows?/3` compares them, but with the Elixir fn fills of each compared by the code their
+  functions run, given by function name for each side (see
+  `Hologram.Migration.HistoryCheck.fn_codes/3`). A function's name follows the fn's place in its
+  module, so ops moved or dropped above an fn rename it while its code stays. A fill whose code is
+  `:unknown` equals no fill of the other side.
+  """
+  @spec same_rows?(
+          list(%{atom => any}),
+          list(%{atom => any}),
+          %{atom => any},
+          {%{atom => any}, %{atom => any}}
+        ) :: boolean
+  def same_rows?(ops, other_ops, model, {fn_codes, other_fn_codes}) do
+    effects =
+      [ops]
+      |> of(model)
+      |> code_functions(fn_codes, :ops)
+
+    other_effects =
+      [other_ops]
+      |> of(model)
+      |> code_functions(other_fn_codes, :other_ops)
+
+    same?(effects, other_effects)
+  end
+
+  @doc """
   Returns whether the rows dev's renders leave equal the ones production's leave, given their
   effects (see `of/2`): no `differences/2`.
   """
@@ -674,14 +702,20 @@ defmodule Hologram.Migration.RowEffects do
   end
 
   # An Elixir fn reads only its arguments, an SQL expression any column of its table and of the
-  # tables it reads. One filling only the nils leaves the other values.
+  # tables it reads. One filling only the nils leaves the other values, which fill_nil/3 says, so
+  # the value it computes for a row is the one a fill of every row computes.
   defp interpret(%{op: :fill_column} = op, state) do
     case get_in(state, [:tables, op.table, :columns, op.column]) do
       nil ->
         state
 
       expr ->
-        computed = {:computed, stable(op), fill_inputs(op, state)}
+        term =
+          op
+          |> Map.delete(:nulls_only)
+          |> stable()
+
+        computed = {:computed, term, fill_inputs(op, state)}
         value = if op.nulls_only, do: fill_nil(expr, computed, state), else: computed
 
         put_column(state, op.table, op.column, if(refused?(expr), do: expr, else: value))
@@ -879,6 +913,34 @@ defmodule Hologram.Migration.RowEffects do
   defp stable(list) when is_list(list), do: Enum.map(list, &stable/1)
 
   defp stable(term), do: term
+
+  # The effects with each Elixir fn fill's function, which stable/1 left as its name, the code it
+  # runs, given by name. An unknown code is tagged with its side, so it equals none of the other's.
+  defp code_functions(map, codes, side) when is_map(map) and not is_struct(map) do
+    Map.new(map, fn
+      {:function, name} when is_atom(name) and is_map_key(codes, name) ->
+        {:function, function_code(Map.fetch!(codes, name), side)}
+
+      {key, value} ->
+        {key, code_functions(value, codes, side)}
+    end)
+  end
+
+  defp code_functions(list, codes, side) when is_list(list),
+    do: Enum.map(list, &code_functions(&1, codes, side))
+
+  defp code_functions(tuple, codes, side) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> code_functions(codes, side)
+    |> List.to_tuple()
+  end
+
+  defp code_functions(term, _codes, _side), do: term
+
+  defp function_code(:unknown, side), do: {:unknown, side}
+
+  defp function_code(code, _side), do: {:code, code}
 
   defp add_value(values, %{position: {:before, next}, value: value}),
     do: List.insert_at(values, Enum.find_index(values, &(&1 == next)) || -1, value)

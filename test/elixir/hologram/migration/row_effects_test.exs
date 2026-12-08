@@ -3,9 +3,11 @@ defmodule Hologram.Migration.RowEffectsTest do
 
   alias Hologram.DB.Mapper
   alias Hologram.Entity.Model
+  alias Hologram.Migration.HistoryCheck
   alias Hologram.Migration.Renderer
   alias Hologram.Migration.RowEffects
   alias Hologram.Migration.Rows
+  alias Hologram.Migration.Value
 
   @base_version "20261208090000000"
 
@@ -107,6 +109,28 @@ defmodule Hologram.Migration.RowEffectsTest do
     Model.empty()
     |> Model.fold(base_ops(base))
     |> Model.fold(run_ops)
+  end
+
+  # The ops and the source of a draft holding the given body, compiled under a module of its own.
+  defp draft_ops_and_source(body) do
+    # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+    module = Module.concat(random_module(), Draft)
+
+    source = """
+    defmodule #{inspect(module)} do
+      use Hologram.Migration
+    #{body}
+    end
+    """
+
+    [{^module, _bytecode}] = Code.compile_string(source, "app/migrations/draft.ex")
+
+    {module.__hologram_migration__().ops, source}
+  end
+
+  defp fn_codes(ops, source, other_ops, other_source) do
+    {HistoryCheck.fn_codes(ops, source, & &1),
+     HistoryCheck.fn_codes(other_ops, other_source, & &1)}
   end
 
   defp join_table_name(model, entity_type, relationship) do
@@ -606,6 +630,27 @@ defmodule Hologram.Migration.RowEffectsTest do
 
       assert [%{column: "zone"}, %{column: "label", dev: {:computed, _term, _inputs}}] =
                RowEffects.differences(dev, production)
+    end
+
+    # The update fills only the nils the add left, which are all of the column's values.
+    test "an optional add made required with an Elixir fn backfill leaves the rows the add with the backfill does" do
+      model = Model.fold(Model.empty(), base_ops())
+
+      ops =
+        ops("20261208090000001", ~s{update_entity_type MyApp.Address do
+             add_attribute :label, :string, optional: true
+           end
+
+           update_entity_type MyApp.Address do
+             update_attribute :label, optional: false, backfill: fn street -> String.upcase(street) end
+           end})
+
+      other_ops =
+        ops("20261208090000001", ~s{update_entity_type MyApp.Address do
+             add_attribute :label, :string, backfill: fn street -> String.upcase(street) end
+           end})
+
+      assert RowEffects.same_rows?(ops, other_ops, model)
     end
 
     # Rendered whole, the add's fill takes the byte limit the key puts on it.
@@ -1303,6 +1348,109 @@ defmodule Hologram.Migration.RowEffectsTest do
                %{table: {"my_app_abbey", 0}, column: nil},
                %{table: "my_app_address", column: "abbey_id"}
              ] = RowEffects.differences(dev, production)
+    end
+  end
+
+  describe "same_rows?/4" do
+    test "Elixir fn fills running the same code under other function names leave the same rows" do
+      model = Model.fold(Model.empty(), base_ops())
+
+      {ops, source} =
+        draft_ops_and_source(~s{
+          update_entity_type MyApp.Address do
+            add_attribute :zone, :string, optional: true, backfill: fn code -> String.trim(code) end
+            delete_attribute :zone
+            add_attribute :label, :string, backfill: fn street -> String.upcase(street) end
+          end
+        })
+
+      {other_ops, other_source} =
+        draft_ops_and_source(~s{
+          update_entity_type MyApp.Address do
+            add_attribute :label, :string, backfill: fn street -> String.upcase(street) end
+          end
+        })
+
+      refute RowEffects.same_rows?(ops, other_ops, model)
+
+      assert RowEffects.same_rows?(
+               ops,
+               other_ops,
+               model,
+               fn_codes(ops, source, other_ops, other_source)
+             )
+    end
+
+    test "Elixir fn fills running other code under the same function name leave other rows" do
+      model = Model.fold(Model.empty(), base_ops())
+
+      {ops, source} =
+        draft_ops_and_source(~s{
+          update_entity_type MyApp.Address do
+            add_attribute :label, :string, backfill: fn street -> String.upcase(street) end
+          end
+        })
+
+      {other_ops, other_source} =
+        draft_ops_and_source(~s{
+          update_entity_type MyApp.Address do
+            add_attribute :label, :string, backfill: fn street -> String.downcase(street) end
+          end
+        })
+
+      assert RowEffects.same_rows?(ops, other_ops, model)
+
+      refute RowEffects.same_rows?(
+               ops,
+               other_ops,
+               model,
+               fn_codes(ops, source, other_ops, other_source)
+             )
+    end
+
+    test "an Elixir fn fill whose code can't be read leaves rows unlike any other" do
+      model = Model.fold(Model.empty(), base_ops())
+
+      {ops, _source} =
+        draft_ops_and_source(~s{
+          update_entity_type MyApp.Address do
+            add_attribute :label, :string, backfill: fn street -> String.upcase(street) end
+          end
+        })
+
+      refute RowEffects.same_rows?(ops, ops, model, fn_codes(ops, nil, ops, nil))
+    end
+
+    test "an Elixir fn fill whose code can't be read leaves the rows alike when no row gets its values" do
+      model = Model.fold(Model.empty(), base_ops())
+
+      {ops, source} =
+        draft_ops_and_source(~s{
+          update_entity_type MyApp.Address do
+            add_attribute :zone, :string, optional: true, backfill: fn code -> String.trim(code) end
+            delete_attribute :zone
+            add_attribute :label, :string, backfill: fn street -> String.upcase(street) end
+          end
+        })
+
+      {other_ops, other_source} =
+        draft_ops_and_source(~s{
+          update_entity_type MyApp.Address do
+            add_attribute :label, :string, backfill: fn street -> String.upcase(street) end
+          end
+        })
+
+      %Value{term: {:function, _module, zone_function, _args}} =
+        Enum.find(ops, &(&1.name == :zone)).opts[:backfill]
+
+      {codes, other_codes} = fn_codes(ops, source, other_ops, other_source)
+
+      assert RowEffects.same_rows?(
+               ops,
+               other_ops,
+               model,
+               {Map.put(codes, zone_function, :unknown), other_codes}
+             )
     end
   end
 end

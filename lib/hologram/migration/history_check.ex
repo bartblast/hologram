@@ -156,6 +156,72 @@ defmodule Hologram.Migration.HistoryCheck do
     end
   end
 
+  @doc """
+  Returns the code each Elixir fn of the given ops runs, read from the given source as
+  `same_fn_code?/4` reads it, by the name of the function the fn compiles to: the code of the fns
+  in its op's statement with its place among the op's fns, or `:unknown` when the op's fns aren't
+  found or the source is nil, as nothing then tells what the fn runs. Two fns with equal codes are
+  the same code wherever their ops stand, so ops moved or merged keep them comparable. The source
+  goes through the given formatter first, as `same_formatted_fn_code?/5` formats it, so a source
+  that went through it, as a draft the formatter wrote, reads alike; it's read as it is when the
+  formatter fails on it. Empty when the ops hold no Elixir fn.
+  """
+  @spec fn_codes(list(%{atom => any}), String.t() | nil, (String.t() -> String.t())) :: %{
+          atom => {any, non_neg_integer} | :unknown
+        }
+  def fn_codes(ops, source, format) do
+    if function_backfill?(ops) do
+      {read_ops, read_source} =
+        case formatted(ops, source, format) do
+          {:ok, read} -> read
+          :error -> {ops, source}
+        end
+
+      module = if read_source, do: read_module(read_source)
+
+      Enum.reduce(read_ops, %{}, &Map.merge(&2, op_fn_codes(&1, module)))
+    else
+      %{}
+    end
+  end
+
+  # The op's fns are found by its name and line, the ones of an op with no source not at all.
+  defp op_fn_codes(op, module) do
+    names =
+      op
+      |> function_names([])
+      |> Enum.reverse()
+
+    code = if names != [] and module != nil, do: fn_code(op, module), else: :not_found
+
+    names
+    |> Enum.with_index()
+    |> Map.new(fn
+      {name, _index} when code == :not_found -> {name, :unknown}
+      {name, index} -> {name, {code, index}}
+    end)
+  end
+
+  # The names of the functions the term's Elixir fns compile to, last first. A map's entries are
+  # walked in order, so an op's fns are numbered alike wherever the op stands.
+  defp function_names(%Value{term: {:function, _module, name, _args}}, names), do: [name | names]
+
+  defp function_names(struct, names) when is_struct(struct), do: names
+
+  defp function_names(map, names) when is_map(map) do
+    map
+    |> Enum.sort()
+    |> function_names(names)
+  end
+
+  defp function_names(list, names) when is_list(list) do
+    Enum.reduce(list, names, &function_names/2)
+  end
+
+  defp function_names({key, value}, names), do: function_names(value, function_names(key, names))
+
+  defp function_names(_term, names), do: names
+
   # A block of one expression is that expression: parentheses make one of it, as does a body left
   # with one after an ignored attribute is taken out.
   defp comparable_node({:__block__, _meta, statements}) when is_list(statements) do
