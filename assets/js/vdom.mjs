@@ -1027,11 +1027,11 @@ export default class Vdom {
     );
   }
 
-  // Whether the DOM node is the element the rendered vnode would print, which is what makes it
+  // Whether the DOM element is the element the rendered one would print, which is what makes it
   // Hologram's directly inside <head> or <body> (see #claimChildNodes): it can stand for it, and
-  // they have no differences (see #pairScore).
-  static #matchesExactly(renderedVnode, domNode) {
-    return $.#pairScore(renderedVnode, domNode)?.differences === 0;
+  // they have no differences (see #pairScore). Both are given as their pair infos.
+  static #matchesExactly(renderedInfo, domInfo) {
+    return $.#pairScore(renderedInfo, domInfo)?.differences === 0;
   }
 
   static #isResourceKey(key) {
@@ -1045,7 +1045,7 @@ export default class Vdom {
   // Pairs rendered elements with DOM elements in order, with as many exact matches as it can, then
   // as many pairs, then the fewest differences, then the most shared attributes (see #pairScore).
   // Among pairings that score the same, a rendered element takes the earliest DOM element it can.
-  // Returns [vnode, domElement] pairs.
+  // Takes both as their pair infos and returns [vnode, domElement] pairs.
   //
   // So a tag of Hologram's whose attributes changed before the first render - by a browser
   // extension, or a <details> the user toggled - is still told apart from another tool's tag of
@@ -1053,80 +1053,302 @@ export default class Vdom {
   // An exact match is never given up to pair one more tag. When no exact match is at stake, a tag
   // of Hologram's missing from the page can take another tool's tag of the same type in its place,
   // since nothing tells that apart from a tag of Hologram's whose attributes all changed.
-  static #pairElements(renderedElements, domElements) {
-    const domCount = domElements.length;
-    const empty = {exactPairs: 0, pairs: 0, differences: 0, shared: 0};
+  //
+  // The best pairing is searched for within a band of diagonals around the ones the two lists line
+  // up along (see #pairInBand), first a narrow one, then twice as wide each time, until no pairing
+  // outside the band can score as well. One that pairs a rendered element with a DOM element more
+  // than margin places off the band's middle skips enough of the shorter list to have at most
+  // min(N, M) - margin - 1 pairs, so it loses when the band's best has more exact pairs than that,
+  // or as many as any pairing can have (see #exactPairCeiling) and more pairs than that. The
+  // result is then the one a search of every pairing gives, ties included, at a cost of about
+  // (N + M) times the number of elements that are off, rather than N times M.
+  static #pairElements(renderedInfos, domInfos) {
+    const renderedCount = renderedInfos.length;
+    const domCount = domInfos.length;
 
-    const scores = renderedElements.map((renderedVnode) =>
-      domElements.map((domElement) => $.#pairScore(renderedVnode, domElement)),
-    );
+    if (renderedCount === 0 || domCount === 0) {
+      return [];
+    }
 
-    // best[i][j] is the best pairing of the rendered elements from i on with the DOM elements from
-    // j on.
-    const best = Array.from({length: renderedElements.length + 1}, () =>
-      new Array(domCount + 1).fill(empty),
-    );
+    const exactPairCeiling = $.#exactPairCeiling(renderedInfos, domInfos);
+    const shorterCount = Math.min(renderedCount, domCount);
 
-    const pairedScore = (renderedIndex, domIndex) => {
-      const score = scores[renderedIndex][domIndex];
+    for (let margin = 1; ; margin *= 2) {
+      const lowDiagonal = Math.min(0, domCount - renderedCount) - margin;
+      const highDiagonal = Math.max(0, domCount - renderedCount) + margin;
 
-      if (score === null) {
-        return null;
+      const {exactPairs, pairs, scorePairs} = $.#pairInBand(
+        renderedInfos,
+        domInfos,
+        lowDiagonal,
+        highDiagonal,
+      );
+
+      const outsideMaxPairs = shorterCount - margin - 1;
+
+      if (
+        (lowDiagonal <= -renderedCount && highDiagonal >= domCount) ||
+        exactPairs > outsideMaxPairs ||
+        (exactPairs >= exactPairCeiling && scorePairs > outsideMaxPairs)
+      ) {
+        return pairs;
       }
+    }
+  }
 
-      const rest = best[renderedIndex + 1][domIndex + 1];
+  // The best pairing of the rendered elements with the DOM elements, as #pairElements ranks them,
+  // among the pairings whose pairs all lie between two diagonals: those of a rendered element i and
+  // a DOM element j with lowDiagonal <= j - i <= highDiagonal. Returns the pairing's
+  // [vnode, domElement] pairs, and its exact pairs and pairs as scorePairs.
+  //
+  // best(i, j) is the best pairing of the rendered elements from i on with the DOM elements from j
+  // on, and is kept for two rows of i at a time, in typed arrays indexed by the cell's place in the
+  // band. Each cell keeps the step its best pairing starts with, which is all the walk that reads
+  // the pairing back needs: pair i with j, skip DOM element j, or skip rendered element i, taken in
+  // that order of preference among steps that score the same. A cell out of the lists has a score
+  // of -1 exact pairs, below any pairing's.
+  static #pairInBand(renderedInfos, domInfos, lowDiagonal, highDiagonal) {
+    const renderedCount = renderedInfos.length;
+    const domCount = domInfos.length;
+    const width = highDiagonal - lowDiagonal + 1;
 
-      return {
-        exactPairs: rest.exactPairs + (score.differences === 0 ? 1 : 0),
-        pairs: rest.pairs + 1,
-        differences: rest.differences + score.differences,
-        shared: rest.shared + score.shared,
-      };
+    const newRow = () => ({
+      differences: new Int32Array(width),
+      exactPairs: new Int32Array(width),
+      pairs: new Int32Array(width),
+      shared: new Int32Array(width),
+    });
+
+    const steps = new Uint8Array(renderedCount * width);
+    let nextRow = newRow();
+    let row = newRow();
+
+    const compare = (left, leftIndex, right, rightIndex) =>
+      left.exactPairs[leftIndex] - right.exactPairs[rightIndex] ||
+      left.pairs[leftIndex] - right.pairs[rightIndex] ||
+      right.differences[rightIndex] - left.differences[leftIndex] ||
+      left.shared[leftIndex] - right.shared[rightIndex];
+
+    const setCell = (target, index, source, sourceIndex) => {
+      target.differences[index] = source.differences[sourceIndex];
+      target.exactPairs[index] = source.exactPairs[sourceIndex];
+      target.pairs[index] = source.pairs[sourceIndex];
+      target.shared[index] = source.shared[sourceIndex];
     };
 
-    const compare = (left, right) =>
-      left.exactPairs - right.exactPairs ||
-      left.pairs - right.pairs ||
-      right.differences - left.differences ||
-      left.shared - right.shared;
+    const setEdge = (target, index, isInside) => {
+      target.differences[index] = 0;
+      target.exactPairs[index] = isInside ? 0 : -1;
+      target.pairs[index] = 0;
+      target.shared[index] = 0;
+    };
 
-    for (let i = renderedElements.length - 1; i >= 0; i -= 1) {
-      for (let j = domCount - 1; j >= 0; j -= 1) {
-        const skipped =
-          compare(best[i][j + 1], best[i + 1][j]) >= 0
-            ? best[i][j + 1]
-            : best[i + 1][j];
+    // The pairing that pairs i with j, then goes on with the best one from i + 1 and j + 1, kept in
+    // a scratch cell of its own.
+    const paired = newRow();
 
-        const paired = pairedScore(i, j);
+    for (let offset = 0; offset < width; offset += 1) {
+      const domIndex = renderedCount + lowDiagonal + offset;
 
-        best[i][j] =
-          paired !== null && compare(paired, skipped) >= 0 ? paired : skipped;
+      setEdge(nextRow, offset, domIndex >= 0 && domIndex <= domCount);
+    }
+
+    for (let i = renderedCount - 1; i >= 0; i -= 1) {
+      for (let offset = width - 1; offset >= 0; offset -= 1) {
+        const j = i + lowDiagonal + offset;
+
+        if (j < 0 || j >= domCount) {
+          setEdge(row, offset, j === domCount);
+          continue;
+        }
+
+        // Skipping DOM element j stays in row i, one place up the band, and skipping rendered
+        // element i goes to row i + 1, one place down it. Off the band is out of reach.
+        let skippedRow = null;
+        let skippedIndex = 0;
+        let skippedStep = 0;
+
+        if (offset + 1 < width) {
+          skippedRow = row;
+          skippedIndex = offset + 1;
+          skippedStep = 1;
+        }
+
+        if (
+          offset > 0 &&
+          (skippedRow === null ||
+            compare(nextRow, offset - 1, skippedRow, skippedIndex) > 0)
+        ) {
+          skippedRow = nextRow;
+          skippedIndex = offset - 1;
+          skippedStep = 2;
+        }
+
+        const score = $.#pairScore(renderedInfos[i], domInfos[j]);
+
+        if (score !== null) {
+          paired.differences[0] =
+            nextRow.differences[offset] + score.differences;
+          paired.exactPairs[0] =
+            nextRow.exactPairs[offset] + (score.differences === 0 ? 1 : 0);
+          paired.pairs[0] = nextRow.pairs[offset] + 1;
+          paired.shared[0] = nextRow.shared[offset] + score.shared;
+
+          if (compare(paired, 0, skippedRow, skippedIndex) >= 0) {
+            setCell(row, offset, paired, 0);
+            steps[i * width + offset] = 0;
+            continue;
+          }
+        }
+
+        setCell(row, offset, skippedRow, skippedIndex);
+        steps[i * width + offset] = skippedStep;
       }
+
+      [nextRow, row] = [row, nextRow];
     }
 
     const pairs = [];
     let i = 0;
     let j = 0;
 
-    while (i < renderedElements.length && j < domCount) {
-      const paired = pairedScore(i, j);
+    while (i < renderedCount && j < domCount) {
+      const step = steps[i * width + j - i - lowDiagonal];
 
-      if (paired !== null && compare(paired, best[i][j]) === 0) {
-        pairs.push([renderedElements[i], domElements[j]]);
+      if (step === 0) {
+        pairs.push([renderedInfos[i].vnode, domInfos[j].node]);
         i += 1;
         j += 1;
-      } else if (compare(best[i][j + 1], best[i][j]) === 0) {
+      } else if (step === 1) {
         j += 1;
       } else {
         i += 1;
       }
     }
 
-    return pairs;
+    return {
+      exactPairs: nextRow.exactPairs[-lowDiagonal],
+      pairs,
+      scorePairs: nextRow.pairs[-lowDiagonal],
+    };
   }
 
-  // How well a rendered element and a DOM element pair, or null when the rendered element can't
-  // stand for the DOM one (see #correspondsTo).
+  // The most exact pairs any pairing of the rendered elements with the DOM elements can have. An
+  // exact pair's two elements have the same key here, which leaves out the attributes an exact
+  // match can skip and the text and URL a script or <style> is compared by, so elements with the
+  // same key need not match exactly, and the count is at most this. A DOM element with a resource
+  // key has a second key, for the rendered link or script it can stand for by that alone.
+  static #exactPairCeiling(renderedInfos, domInfos) {
+    const domKeyCounts = new Map();
+
+    for (const domInfo of domInfos) {
+      for (const key of domInfo.exactPairKeys) {
+        domKeyCounts.set(key, (domKeyCounts.get(key) ?? 0) + 1);
+      }
+    }
+
+    const renderedKeyCounts = new Map();
+
+    for (const {exactPairKey} of renderedInfos) {
+      renderedKeyCounts.set(
+        exactPairKey,
+        (renderedKeyCounts.get(exactPairKey) ?? 0) + 1,
+      );
+    }
+
+    let ceiling = 0;
+
+    for (const [key, count] of renderedKeyCounts) {
+      ceiling += Math.min(count, domKeyCounts.get(key) ?? 0);
+    }
+
+    return ceiling;
+  }
+
+  // The key #exactPairCeiling counts an element's possible exact pairs by: its tag name and its
+  // comparable attributes other than those an exact match can skip, in name order.
+  static #exactPairAttrsKey(tagName, comparableAttrs) {
+    const attrs = Array.from(comparableAttrs).filter(
+      ([name]) => name !== "checked" && name !== "src" && name !== "value",
+    );
+
+    attrs.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+
+    return JSON.stringify(["attrs", tagName, attrs]);
+  }
+
+  // What pairing a DOM element compares, read once rather than for each rendered element it is
+  // compared with (see #pairScore). Its comparable attributes leave out only what no element
+  // compares, since the attributes an exact match skips depend on the rendered element.
+  static #domPairInfo(domNode) {
+    const attrs = $.#domNodeAttrs(domNode);
+    const comparableAttrs = $.#comparableAttrs(attrs, {});
+    const resourceKey = $.#resourceKey(domNode, attrs);
+    const tagName = domNode.tagName.toLowerCase();
+    const exactPairKeys = [$.#exactPairAttrsKey(tagName, comparableAttrs)];
+
+    if (resourceKey !== null) {
+      exactPairKeys.push(JSON.stringify(["resource", tagName, resourceKey]));
+    }
+
+    return {
+      comparableAttrs,
+      exactPairKeys,
+      localName: domNode.localName,
+      node: domNode,
+      resourceKey,
+      src: attrs.src,
+      tagName,
+      textContent: domNode.textContent,
+    };
+  }
+
+  // What pairing a rendered element compares, read once (see #domPairInfo), with the names of the
+  // attributes it carries outside its attributes, which the DOM element's are compared without.
+  static #renderedPairInfo(renderedVnode) {
+    const data = renderedVnode.data ?? {};
+    const tagName = renderedVnode.sel.toLowerCase();
+
+    const resourceKey = $.#isResourceKey(renderedVnode.key)
+      ? $.#renderedResourceKey(renderedVnode)
+      : null;
+
+    const comparableAttrs = $.#comparableAttrs(data.attrs ?? {}, renderedVnode);
+
+    const skippedNames = new Set();
+
+    if (data.hologramFormInputValue !== undefined) {
+      skippedNames.add("value");
+    }
+
+    if (data.hologramFormInputChecked !== undefined) {
+      skippedNames.add("checked");
+    }
+
+    if (data.hologramScript !== undefined) {
+      skippedNames.add("src");
+    }
+
+    return {
+      comparableAttrs,
+      exactPairKey:
+        resourceKey === null
+          ? $.#exactPairAttrsKey(tagName, comparableAttrs)
+          : JSON.stringify(["resource", tagName, resourceKey]),
+      resourceKey,
+      script: data.hologramScript,
+      skippedNames,
+      styleText:
+        tagName === "style"
+          ? $.#withLineFeeds($.#renderedText(renderedVnode))
+          : null,
+      tagName,
+      vnode: renderedVnode,
+    };
+  }
+
+  // How well a rendered element and a DOM element pair, given as their pair infos, or null when the
+  // rendered element can't stand for the DOM one (see #correspondsTo).
   //
   // The differences are the attribute names one side lacks or whose values differ (see
   // #comparableAttrs), plus one for a <style> whose text differs and one for a script without a
@@ -1136,53 +1358,52 @@ export default class Vdom {
   // #renderedResourceKey). It can change its own attributes before the first render, like a
   // stylesheet loaded with media="print" switching itself on, and taking it for another tool's
   // would have the patch load or run it again.
-  static #pairScore(renderedVnode, domNode) {
-    if (!$.#correspondsTo(renderedVnode, domNode)) {
+  static #pairScore(renderedInfo, domInfo) {
+    if (
+      domInfo.tagName !== renderedInfo.tagName ||
+      (renderedInfo.resourceKey !== null &&
+        domInfo.resourceKey !== renderedInfo.resourceKey)
+    ) {
       return null;
     }
 
-    const domAttrs = $.#domNodeAttrs(domNode);
-
-    const renderedComparableAttrs = $.#comparableAttrs(
-      renderedVnode.data?.attrs ?? {},
-      renderedVnode,
-    );
-
-    const domComparableAttrs = $.#comparableAttrs(domAttrs, renderedVnode);
     let differences = 0;
     let shared = 0;
 
-    for (const [name, value] of renderedComparableAttrs) {
-      if (domComparableAttrs.get(name) === value) {
+    for (const [name, value] of renderedInfo.comparableAttrs) {
+      if (domInfo.comparableAttrs.get(name) === value) {
         shared += 1;
       } else {
         differences += 1;
       }
     }
 
-    for (const name of domComparableAttrs.keys()) {
-      if (!renderedComparableAttrs.has(name)) {
+    for (const name of domInfo.comparableAttrs.keys()) {
+      if (
+        !renderedInfo.skippedNames.has(name) &&
+        !renderedInfo.comparableAttrs.has(name)
+      ) {
         differences += 1;
       }
     }
 
-    if ($.#isResourceKey(renderedVnode.key)) {
+    if (renderedInfo.resourceKey !== null) {
       return {differences: 0, shared};
     }
 
-    const script = renderedVnode.data?.hologramScript;
+    const script = renderedInfo.script;
 
     if (
       script !== undefined &&
-      ($.scriptSrc(domAttrs.src) !== script.src ||
-        domNode.textContent !== (script.code ?? ""))
+      ($.scriptSrc(domInfo.src) !== script.src ||
+        domInfo.textContent !== (script.code ?? ""))
     ) {
       differences += 1;
     }
 
     if (
-      domNode.localName === "style" &&
-      $.#withLineFeeds($.#renderedText(renderedVnode)) !== domNode.textContent
+      domInfo.localName === "style" &&
+      renderedInfo.styleText !== domInfo.textContent
     ) {
       differences += 1;
     }
@@ -1271,48 +1492,56 @@ export default class Vdom {
   // appends its tags there, and one of the same type as the last rendered element would be taken
   // for it, while the pairing keeps the earliest of the DOM elements that pair as well.
   static #segmentClaims(renderedElements, domElements) {
+    const renderedInfos = renderedElements.map((renderedVnode) =>
+      $.#renderedPairInfo(renderedVnode),
+    );
+
+    const domInfos = domElements.map((domElement) =>
+      $.#domPairInfo(domElement),
+    );
+
     const claims = [];
     let searchIndex = 0;
 
-    for (const renderedVnode of renderedElements) {
+    for (const renderedInfo of renderedInfos) {
       let index = searchIndex;
 
       while (
-        index < domElements.length &&
-        !$.#matchesExactly(renderedVnode, domElements[index])
+        index < domInfos.length &&
+        !$.#matchesExactly(renderedInfo, domInfos[index])
       ) {
         index += 1;
       }
 
-      if (index === domElements.length) {
+      if (index === domInfos.length) {
         break;
       }
 
-      claims.push([renderedVnode, domElements[index]]);
+      claims.push([renderedInfo.vnode, domInfos[index].node]);
       searchIndex = index + 1;
     }
 
-    if (claims.length === renderedElements.length) {
+    if (claims.length === renderedInfos.length) {
       return claims;
     }
 
-    const sameCount = Math.min(renderedElements.length, domElements.length);
+    const sameCount = Math.min(renderedInfos.length, domInfos.length);
     let leadCount = 0;
 
     while (
       leadCount < sameCount &&
-      $.#matchesExactly(renderedElements[leadCount], domElements[leadCount])
+      $.#matchesExactly(renderedInfos[leadCount], domInfos[leadCount])
     ) {
       leadCount += 1;
     }
 
-    const leadPairs = renderedElements
+    const leadPairs = renderedInfos
       .slice(0, leadCount)
-      .map((renderedVnode, index) => [renderedVnode, domElements[index]]);
+      .map((renderedInfo, index) => [renderedInfo.vnode, domInfos[index].node]);
 
     const restPairs = $.#pairElements(
-      renderedElements.slice(leadCount),
-      domElements.slice(leadCount),
+      renderedInfos.slice(leadCount),
+      domInfos.slice(leadCount),
     );
 
     return [...leadPairs, ...restPairs];

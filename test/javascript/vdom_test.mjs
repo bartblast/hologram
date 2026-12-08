@@ -1631,6 +1631,375 @@ describe("Vdom", () => {
         );
       });
 
+      it("pairs layout elements far from where the page has them", () => {
+        const renderedChildren = Array.from({length: 25}, (_item, index) =>
+          vnode("div", {attrs: {id: `a${index}`}, key: `k${index}`}, []),
+        );
+
+        const toolHtml = '<div class="x-tool"></div>'.repeat(15);
+
+        const layoutHtml = Array.from({length: 10}, (_item, index) =>
+          index === 5
+            ? '<div id="a5" data-x-tool></div>'
+            : `<div id="a${index}"></div>`,
+        ).join("");
+
+        const {element} = adoptIn(
+          "body",
+          renderedChildren,
+          toolHtml + layoutHtml,
+        );
+        const nodes = Array.from(element.children);
+        const rendered = vnode("body", {attrs: {}}, renderedChildren);
+        const mirrored = Vdom.mirror(rendered, element);
+
+        const claims = mirrored.children.map((child) => [
+          child.key,
+          nodes.indexOf(child.elm),
+        ]);
+        const expected = Array.from({length: 10}, (_item, index) => [
+          `k${index}`,
+          index + 15,
+        ]);
+
+        assert.deepStrictEqual(claims, expected);
+      });
+
+      describe("pairing on random pages", () => {
+        // A seeded generator, so a failure names a page that can be run again.
+        const randomGenerator = (seed) => {
+          let state = seed;
+
+          return () => {
+            state = (state + 0x6d2b79f5) | 0;
+            let value = Math.imul(state ^ (state >>> 15), 1 | state);
+            value ^= value + Math.imul(value ^ (value >>> 7), 61 | value);
+            return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+          };
+        };
+
+        const attrsChoices = [
+          {},
+          {class: "a"},
+          {class: "b"},
+          {id: "x"},
+          {class: "a", id: "x"},
+          {"data-x-tool": true},
+        ];
+
+        const randomItem = (random) => {
+          const pick = (list) => list[Math.floor(random() * list.length)];
+          const kind = random();
+
+          if (kind < 0.15) {
+            return {
+              attrs: {href: pick(["/a.css", "/b.css"]), rel: "stylesheet"},
+              tag: "link",
+            };
+          }
+
+          if (kind < 0.25) {
+            return {attrs: {name: "q", value: pick(["1", "2"])}, tag: "input"};
+          }
+
+          if (kind < 0.35) {
+            return {attrs: {}, tag: "style", text: pick(["p {}", "a {}"])};
+          }
+
+          return {
+            attrs: {...pick(attrsChoices)},
+            tag: pick(["div", "p"]),
+            text: "",
+          };
+        };
+
+        const changedItem = (random, item) => {
+          const attrs = {...item.attrs};
+          const change = random();
+
+          if (change < 0.4) {
+            attrs["data-x-tool"] = true;
+          } else if (change < 0.7) {
+            attrs.class = ["a", "b", "c"][Math.floor(random() * 3)];
+          } else {
+            delete attrs.id;
+          }
+
+          return {...item, attrs};
+        };
+
+        const itemHtml = (item) => {
+          const attrs = Object.entries(item.attrs)
+            .map(([name, value]) =>
+              value === true ? ` ${name}` : ` ${name}="${value}"`,
+            )
+            .join("");
+
+          return item.tag === "link" || item.tag === "input"
+            ? `<${item.tag}${attrs}>`
+            : `<${item.tag}${attrs}>${item.text}</${item.tag}>`;
+        };
+
+        const itemVnode = (item, index) => {
+          if (item.tag === "link") {
+            return vnode(
+              "link",
+              {
+                attrs: {...item.attrs},
+                key: `__hologramLink__:${item.attrs.href}`,
+              },
+              [],
+            );
+          }
+
+          if (item.tag === "input") {
+            const {value, ...attrs} = item.attrs;
+
+            return vnode(
+              "input",
+              {attrs, hologramFormInputValue: value, key: `k${index}`},
+              [],
+            );
+          }
+
+          return vnode(
+            item.tag,
+            {attrs: {...item.attrs}, key: `k${index}`},
+            item.text ? [item.text] : [],
+          );
+        };
+
+        // How a rendered element and a page element pair, worked out from what generated them: the
+        // attributes that differ, plus one for a <style> whose text differs. A link pairs by its
+        // URL alone, and an input's value isn't compared.
+        const itemScore = (renderedItem, pageItem) => {
+          if (
+            renderedItem.tag !== pageItem.tag ||
+            (renderedItem.tag === "link" &&
+              renderedItem.attrs.href !== pageItem.attrs.href)
+          ) {
+            return null;
+          }
+
+          const comparable = (attrs) =>
+            Object.entries(attrs).filter(
+              ([name]) => !(renderedItem.tag === "input" && name === "value"),
+            );
+
+          const pageAttrs = new Map(comparable(pageItem.attrs));
+          const renderedAttrs = new Map(comparable(renderedItem.attrs));
+          let differences = 0;
+          let shared = 0;
+
+          for (const [name, value] of renderedAttrs) {
+            pageAttrs.get(name) === value ? (shared += 1) : (differences += 1);
+          }
+
+          for (const name of pageAttrs.keys()) {
+            differences += renderedAttrs.has(name) ? 0 : 1;
+          }
+
+          if (renderedItem.tag === "link") {
+            return {differences: 0, shared};
+          }
+
+          if (
+            renderedItem.tag === "style" &&
+            renderedItem.text !== pageItem.text
+          ) {
+            differences += 1;
+          }
+
+          return {differences, shared};
+        };
+
+        const isExact = (renderedItem, pageItem) =>
+          itemScore(renderedItem, pageItem)?.differences === 0;
+
+        // The page element each rendered element is paired with, or -1, by a search of every
+        // pairing: the first page element after the last one that matches exactly when every
+        // rendered element has one, otherwise the leading exact matches in place, then the most
+        // exact pairs, the most pairs, the fewest differences and the most shared attributes, a
+        // rendered element taking the earliest page element it can among pairings that tie.
+        const expectedIndexes = (renderedItems, pageItems) => {
+          const firstExact = [];
+          let searchIndex = 0;
+
+          for (const renderedItem of renderedItems) {
+            while (
+              searchIndex < pageItems.length &&
+              !isExact(renderedItem, pageItems[searchIndex])
+            ) {
+              searchIndex += 1;
+            }
+
+            if (searchIndex === pageItems.length) {
+              break;
+            }
+
+            firstExact.push(searchIndex);
+            searchIndex += 1;
+          }
+
+          if (firstExact.length === renderedItems.length) {
+            return firstExact;
+          }
+
+          const indexes = renderedItems.map(() => -1);
+          let leadCount = 0;
+
+          while (
+            leadCount < Math.min(renderedItems.length, pageItems.length) &&
+            isExact(renderedItems[leadCount], pageItems[leadCount])
+          ) {
+            indexes[leadCount] = leadCount;
+            leadCount += 1;
+          }
+
+          const compare = (left, right) =>
+            left.exactPairs - right.exactPairs ||
+            left.pairs - right.pairs ||
+            right.differences - left.differences ||
+            left.shared - right.shared;
+
+          const memo = new Map();
+
+          const best = (i, j) => {
+            if (i === renderedItems.length || j === pageItems.length) {
+              return {
+                differences: 0,
+                exactPairs: 0,
+                pairs: 0,
+                shared: 0,
+                step: null,
+              };
+            }
+
+            const memoKey = `${i},${j}`;
+
+            if (memo.has(memoKey)) {
+              return memo.get(memoKey);
+            }
+
+            const skippedPage = best(i, j + 1);
+            const skippedRendered = best(i + 1, j);
+
+            let result =
+              compare(skippedPage, skippedRendered) >= 0
+                ? {...skippedPage, step: "page"}
+                : {...skippedRendered, step: "rendered"};
+
+            const score = itemScore(renderedItems[i], pageItems[j]);
+
+            if (score !== null) {
+              const next = best(i + 1, j + 1);
+
+              const paired = {
+                differences: next.differences + score.differences,
+                exactPairs: next.exactPairs + (score.differences === 0 ? 1 : 0),
+                pairs: next.pairs + 1,
+                shared: next.shared + score.shared,
+                step: "pair",
+              };
+
+              if (compare(paired, result) >= 0) {
+                result = paired;
+              }
+            }
+
+            memo.set(memoKey, result);
+
+            return result;
+          };
+
+          let i = leadCount;
+          let j = leadCount;
+
+          while (i < renderedItems.length && j < pageItems.length) {
+            const {step} = best(i, j);
+
+            if (step === "pair") {
+              indexes[i] = j;
+              i += 1;
+              j += 1;
+            } else if (step === "page") {
+              j += 1;
+            } else {
+              i += 1;
+            }
+          }
+
+          return indexes;
+        };
+
+        // Rendered elements with a page made from them: some left out, some changed, some twice,
+        // with other tools' elements in between.
+        const randomCase = (random, maxCount) => {
+          const renderedItems = Array.from(
+            {length: Math.floor(random() * (maxCount + 1))},
+            () => randomItem(random),
+          );
+
+          const pageItems = random() < 0.3 ? [randomItem(random)] : [];
+
+          for (const item of renderedItems) {
+            const roll = random();
+
+            if (roll >= 0.15) {
+              pageItems.push(roll < 0.35 ? changedItem(random, item) : item);
+            }
+
+            if (random() < 0.15) {
+              pageItems.push(item);
+            }
+
+            if (random() < 0.2) {
+              pageItems.push(randomItem(random));
+            }
+          }
+
+          return {pageItems, renderedItems};
+        };
+
+        const checkCases = (seed, caseCount, maxCount) => {
+          const random = randomGenerator(seed);
+
+          for (let index = 0; index < caseCount; index += 1) {
+            const {pageItems, renderedItems} = randomCase(random, maxCount);
+            const html = pageItems.map(itemHtml).join("");
+            const renderedChildren = renderedItems.map(itemVnode);
+            const {element} = adoptIn("body", renderedChildren, html);
+            const nodes = Array.from(element.childNodes);
+            const rendered = vnode("body", {attrs: {}}, renderedChildren);
+
+            const claims = Vdom.mirror(rendered, element).children.map(
+              (child) => [child.key, nodes.indexOf(child.elm)],
+            );
+
+            const expectedClaims = expectedIndexes(renderedItems, pageItems)
+              .map((pageIndex, renderedIndex) => [
+                renderedChildren[renderedIndex].key,
+                pageIndex,
+              ])
+              .filter(([_key, pageIndex]) => pageIndex !== -1);
+
+            assert.deepStrictEqual(
+              claims,
+              expectedClaims,
+              `seed ${seed}, case ${index}: ${html}`,
+            );
+          }
+        };
+
+        it("pairs as a search of every pairing does on small pages", () => {
+          checkCases(1, 300, 8);
+        });
+
+        it("pairs as a search of every pairing does on bigger pages", () => {
+          checkCases(2, 60, 30);
+        });
+      });
+
       // Known limit: nothing tells the two apart, so the content shows twice. The changed details
       // element has the pairing run.
       it("takes a foreign element identical to the layout's and placed before it for the layout's", () => {
