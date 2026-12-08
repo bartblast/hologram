@@ -672,8 +672,12 @@ defmodule Hologram.Migrator.Dev do
 
   # A step that fails, like an index over values too long for it, is logged and the plan left
   # unstored, so the next boot or reload tries it again: the boot never raises on data. So is a plan
-  # converged while ops replaced tables its indexes may stand on (see forget_plan/0).
+  # converged while ops replaced tables its indexes may stand on (see forget_plan/0). The plan stored
+  # before goes first, since the steps taken before one fails can drop its indexes, and a plan
+  # coming back to it would find it stored and skip it.
   defp converge_and_store(plan, migrations) do
+    :persistent_term.erase(@plan_key)
+
     generation = :persistent_term.get(@plan_generation_key, nil)
 
     outcome =

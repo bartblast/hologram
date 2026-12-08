@@ -759,6 +759,35 @@ defmodule Hologram.Migrator.DevBootTest do
       end)
     end
 
+    test "converges the stored plan again after a converge to another plan failed", %{
+      scratch: scratch
+    } do
+      model = fold([@create])
+      stored = plan(model)
+      blocked = "my_app_task_blocked_$idx"
+
+      # The stored plan with one more index, which a table is in the way of.
+      other =
+        Map.update!(stored, "my_app_task", &Map.put(&1, blocked, Map.fetch!(&1, @index)))
+
+      route(scratch, fn ->
+        :in_step = boot([@create], nil, model, @context)
+        converge_plan(stored, [@create])
+
+        {:ok, _result} =
+          Connection.query(~s{CREATE TABLE "hologram_data"."#{blocked}" ("id" integer)})
+
+        capture_log(fn -> converge_plan(other, [@create]) end)
+
+        # What the failed converge's steps could have dropped.
+        {:ok, _result} = Connection.query(~s(DROP INDEX "hologram_data"."#{@index}"))
+
+        assert converge_plan(stored, [@create]) == :ok
+
+        assert index_exists?(@index)
+      end)
+    end
+
     test "skips a plan it converged to already", %{scratch: scratch} do
       model = fold([@create])
 
