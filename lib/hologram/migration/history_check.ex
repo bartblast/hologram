@@ -702,6 +702,11 @@ defmodule Hologram.Migration.HistoryCheck do
     {dot, call_meta, List.duplicate(nil, arity)}
   end
 
+  # Kernel.|>(title, slug()) is the pipe written as a call.
+  defp as_call({{:., _dot_meta, [receiver, :|>]}, meta, [left, right]} = node) do
+    if kernel?(receiver), do: as_call({:|>, meta, [left, right]}), else: node
+  end
+
   defp as_call({:|>, _meta, [left, {call, call_meta, args}]}) when is_list(args) do
     {call, call_meta, [left | args]}
   end
@@ -1235,6 +1240,12 @@ defmodule Hologram.Migration.HistoryCheck do
   end
 
   # Elixir.MyApp.Trip is MyApp.Trip.
+  defp kernel?(Kernel), do: true
+
+  defp kernel?({:__aliases__, _meta, segments}), do: unrooted(segments) == [:Kernel]
+
+  defp kernel?(_receiver), do: false
+
   defp unrooted([:"Elixir" | segments]), do: segments
 
   defp unrooted(segments), do: segments

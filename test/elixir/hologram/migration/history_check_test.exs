@@ -1074,6 +1074,9 @@ defmodule Hologram.Migration.HistoryCheckTest do
       piped_body =
         edit(@fn_body, "fn title -> slug(title) end", "fn title -> title |> slug() end")
 
+      kernel_piped_body =
+        edit(@fn_body, "fn title -> slug(title) end", "fn title -> Kernel.|>(title, slug()) end")
+
       captured_body =
         edit(
           @fn_body,
@@ -1081,7 +1084,7 @@ defmodule Hologram.Migration.HistoryCheckTest do
           "fn title -> Enum.map_join([title], &slug/1) end"
         )
 
-      for applied_body <- [piped_body, captured_body] do
+      for applied_body <- [piped_body, kernel_piped_body, captured_body] do
         body = edit(applied_body, "String.replace(", "String.replace_leading(")
 
         refute same_fn_code_of?(applied_body, body)
