@@ -1201,7 +1201,8 @@ defmodule Hologram.Sync.Lens do
   defp old_known_row(lens, entity_type, {row, implied}, model, definitions) do
     server_only = server_only_names(definitions.attributes)
 
-    # The row nested rows take what they imply from, with what was implied for this one.
+    # The row nested rows take what they imply from, with what was implied for this one and what
+    # the rows of its {Type, ref} lists give of it, which the labels it holds are checked in.
     given_row = full_row(row, implied)
 
     fields =
@@ -1223,7 +1224,7 @@ defmodule Hologram.Sync.Lens do
     end)
 
     with true <- old_type(lens, entity_type) != @new,
-         true <- known_labels?(lens, entity_type, row, fn -> definitions.attributes end),
+         true <- known_labels?(lens, entity_type, given_row, fn -> definitions.attributes end),
          true <-
            Enum.all?(
              type_entry(lens, entity_type).required,

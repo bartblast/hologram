@@ -212,6 +212,13 @@ defmodule Hologram.Sync.Lens.OldRowTest do
     assert old_row([@add_snack], @stop, %{kind: :meal}) == {:ok, %{kind: :meal}}
   end
 
+  test "a row holding an enum value added since, given by a row of a {Type, ref} list, is withheld" do
+    ops = [%{op: :add_enum_value, entity_type: @trip, attribute: :status, value: :done, opts: []}]
+    row = %{:id => "t1", {@stop, :trip} => [%{trip: %{status: :done}}]}
+
+    assert old_row(ops, @trip, row) == :withheld
+  end
+
   test "an enum value added since that old clients get as an older one goes out as it" do
     ops = [Map.put(@add_snack, :opts, old_clients_get: :meal)]
 
