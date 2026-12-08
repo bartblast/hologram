@@ -517,7 +517,7 @@ defmodule Hologram.Migrator.Dev do
   defp apply_draft_steps(migrations, draft, model, context, opts) do
     with :ok <- stranded_draft(opts),
          :ok <- draft_file_compiled(draft, opts),
-         :ok <- run_refresh(migrations, model, context),
+         :ok <- run_refresh(migrations, model, context, opts[:status_stamp]),
          :mismatch <- held_run_status(migrations, draft, model, context, opts[:status_stamp]),
          :ok <- draft_question(draft, opts) do
       {:applied, draft != nil and apply_draft_rest(migrations, draft, applied_count(), context)}
@@ -1246,6 +1246,24 @@ defmodule Hologram.Migrator.Dev do
     end
   end
 
+  # A run that a live reload pass superseded since it started, under the given stamp, applies no
+  # finalized migration of the older model it read: checked under the migration lock, which the
+  # pass's own refresh takes after it stores its status, so the pass's model decides what applies.
+  # held_run_status/5 then fails the run, or returns the pass's status.
+  defp run_refresh(migrations, model, context, start_stamp) do
+    refreshed =
+      Migrator.with_migration_lock(fn ->
+        if superseded?(model, start_stamp),
+          do: :ok,
+          else: refresh_locked(migrations, model, context)
+      end)
+
+    case refreshed do
+      :ok -> :ok
+      {:error, _what, error} -> {:failed, error_message(error)}
+    end
+  end
+
   # Computes the status and stores it as hold_status/2 does, under the status lock.
   defp held_status(migrations, draft, model, context) do
     with_status_lock(fn ->
@@ -1266,11 +1284,8 @@ defmodule Hologram.Migrator.Dev do
     with_status_lock(fn ->
       status = compute_status(migrations, draft, model, context)
 
-      superseded? =
-        :persistent_term.get(@status_stamp_key, nil) != start_stamp and not stored_for?(model)
-
       cond do
-        not superseded? ->
+        not superseded?(model, start_stamp) ->
           hold_status(status, model)
 
         status == :in_step ->
@@ -1470,6 +1485,11 @@ defmodule Hologram.Migrator.Dev do
   defp status_stamp, do: :persistent_term.get(@status_stamp_key, nil)
 
   # Whether the stored status was computed against the given model.
+  # Whether a status computed against another model was stored since the given stamp's.
+  defp superseded?(model, start_stamp) do
+    status_stamp() != start_stamp and not stored_for?(model)
+  end
+
   defp stored_for?(model) do
     :persistent_term.get(@status_model_key, nil) == :erlang.phash2(model)
   end

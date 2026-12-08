@@ -275,7 +275,7 @@ defmodule Hologram.Migrator.DevRunTest do
 
   # Runs the run on the given model while a live reload pass stores the status for the given newer
   # model, as the run waits for the migration lock past taking the generator key.
-  defp run_superseded(model, newer_model, scratch, scratch_opts, opts) do
+  defp run_superseded(model, newer_model, scratch, scratch_opts, opts, migrations \\ [@create]) do
     {:ok, holder} = Postgrex.start_link(scratch_opts)
 
     %{rows: [[true]]} =
@@ -283,7 +283,7 @@ defmodule Hologram.Migrator.DevRunTest do
 
     running =
       Task.async(fn ->
-        route(scratch, fn -> run([@create], nil, model, @context, opts) end)
+        route(scratch, fn -> run(migrations, nil, model, @context, opts) end)
       end)
 
     wait_until(fn -> generator_key_taken?(holder) end)
@@ -668,6 +668,31 @@ defmodule Hologram.Migrator.DevRunTest do
       refute draft_written?(opts)
 
       route(scratch, fn -> refute column_exists?("title") end)
+    end
+
+    # The newer model's code may not hold the migration, as after a branch switch.
+    test "applies no pending finalized migration when a live reload stored a status for a newer model while it waited",
+         %{scratch: scratch, scratch_opts: scratch_opts} do
+      opts = opts!("superseded_pending_finalized")
+      add_title = migration("20260814091522000", [add_attribute(:title, 3)])
+      current_model = model_after(add_title.ops)
+      newer_model = model_after([add_attribute(:note, 3)])
+
+      assert run_superseded(
+               current_model,
+               newer_model,
+               scratch,
+               scratch_opts,
+               opts,
+               [@create, add_title]
+             ) ==
+               {:failed,
+                "the data model changed while the run waited for the dev database - run it again"}
+
+      route(scratch, fn ->
+        refute column_exists?("title")
+        refute MapSet.member?(Migrator.applied_versions(), add_title.version)
+      end)
     end
 
     # Another process, as a dev server on another node, takes the migration lock between the run's
