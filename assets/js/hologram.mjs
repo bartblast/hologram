@@ -1983,7 +1983,18 @@ export default class Hologram {
 
     const loadUrl = $.#navigationTiming().name;
 
-    if ($.#isSameDocumentAddress(window.location.href, loadUrl)) {
+    // Two entries can share an address, as two visits of the same page do. A popstate the shell
+    // recorded to an entry whose state isn't the document's own went to another one, even with the
+    // same address, and is handled as a move from the entry the shell recorded.
+    const isRecordedMoveToAnotherEntry =
+      shellEntry !== null &&
+      recordedPopstate !== null &&
+      recordedPopstate.state !== shellEntry.state;
+
+    if (
+      $.#isSameDocumentAddress(window.location.href, loadUrl) &&
+      !isRecordedMoveToAnotherEntry
+    ) {
       return $.#currentDocumentEntry(null);
     }
 

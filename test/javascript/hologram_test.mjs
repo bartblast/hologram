@@ -10810,8 +10810,12 @@ describe("Hologram", () => {
         handlePopstateEventStub = sinon.stub(Hologram, "handlePopstateEvent");
       });
 
-      it("takes the entry the browser is on when its address is the load's but for the fragment, and leaves the recorded popstate", () => {
-        recordShell({state: "history-other-entry"});
+      it("takes the entry the browser is on when its address is the load's but for the fragment, and leaves a recorded popstate to the document's own entry", () => {
+        recordShell(
+          {state: "history-document-entry"},
+          {href: `${window.location.href}#my-fragment`},
+        );
+
         stubLoad("back_forward", `${window.location.href}#my-fragment`);
 
         assert.deepStrictEqual(Hologram.takeOverPopstates(), {
@@ -10823,6 +10827,30 @@ describe("Hologram", () => {
         });
 
         sinon.assert.notCalled(handlePopstateEventStub);
+      });
+
+      // Two visits of the same page, the second reloaded, and Back to the first before the start.
+      it("takes the shell's record when the browser is on another entry with the load's address, and handles the recorded popstate", () => {
+        recordShell(
+          {state: "history-other-entry"},
+          {href: window.location.href},
+        );
+        stubLoad("reload", window.location.href);
+        history.replaceState("history-other-entry", null);
+
+        assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+          hasLeftEntry: true,
+          isMoveHandled: true,
+          key: null,
+          pathname: "/my-document-path",
+          state: "history-document-entry",
+        });
+
+        sinon.assert.calledOnceWithExactly(handlePopstateEventStub, {
+          href: window.location.href,
+          key: null,
+          state: "history-other-entry",
+        });
       });
 
       it("takes the shell's record when its address is the load's, and handles the recorded popstate", () => {
