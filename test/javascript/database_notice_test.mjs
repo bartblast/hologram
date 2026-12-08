@@ -156,6 +156,44 @@ describe("DatabaseNotice", () => {
       assert.equal(doc.activeElement, button());
     });
 
+    it("leaves a compilation error overlay added while it shows above it and not inert", async () => {
+      DatabaseNotice.mount(doc, "token");
+      button().focus();
+
+      const overlay = doc.createElement("div");
+      overlay.id = "hologram-live-reload-error-overlay";
+      doc.body.appendChild(overlay);
+      await Promise.resolve();
+
+      const other = doc.createElement("div");
+      doc.body.appendChild(other);
+      await Promise.resolve();
+
+      const children = [...doc.body.children];
+
+      assert.deepStrictEqual(children.slice(-2), [notice(), overlay]);
+      assert.isFalse(overlay.hasAttribute("inert"));
+      assert.isTrue(other.hasAttribute("inert"));
+      assert.equal(doc.activeElement, button());
+    });
+
+    it("places a compilation error overlay shown before it above it, not inert", async () => {
+      doc.body.innerHTML =
+        "<div id='content'></div><div id='hologram-live-reload-error-overlay'></div>";
+
+      const overlay = doc.getElementById("hologram-live-reload-error-overlay");
+
+      DatabaseNotice.mount(doc, "token");
+      await Promise.resolve();
+
+      const children = [...doc.body.children];
+
+      assert.deepStrictEqual(children.slice(-2), [notice(), overlay]);
+      assert.isFalse(overlay.hasAttribute("inert"));
+      assert.isTrue(doc.getElementById("content").hasAttribute("inert"));
+      assert.equal(doc.activeElement, notice());
+    });
+
     it("keeps keys typed in it from the page's listeners", () => {
       const pageListener = sinon.spy();
 
@@ -187,6 +225,28 @@ describe("DatabaseNotice", () => {
 
       sinon.assert.notCalled(pageListener);
       assert.equal(runCalls().length, 1);
+    });
+
+    it("keeps clicks and keys in a compilation error overlay above it from the page's listeners", () => {
+      const pageListener = sinon.spy();
+
+      doc.addEventListener("click", pageListener, true);
+      doc.addEventListener("keydown", pageListener);
+
+      DatabaseNotice.mount(doc, "token");
+
+      const overlay = doc.createElement("div");
+      overlay.id = "hologram-live-reload-error-overlay";
+      doc.body.appendChild(overlay);
+
+      overlay.click();
+
+      overlay.dispatchEvent(
+        new doc.defaultView.KeyboardEvent("keydown", {bubbles: true, key: "a"}),
+      );
+
+      sinon.assert.notCalled(pageListener);
+      assert.equal(runCalls().length, 0);
     });
 
     it("lets keys and clicks outside it through", () => {

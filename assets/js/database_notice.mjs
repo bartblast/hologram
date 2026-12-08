@@ -29,6 +29,10 @@ const COLOR_BUTTON_ACTIVE = "#8b5cf6";
 
 const COLOR_TEXT = "#c2bbd3";
 
+// The overlay live reload shows a compilation error in (see LiveReload), which stays above the
+// notice, since the dev database can't be brought in step before the code compiles.
+const COMPILATION_ERROR_OVERLAY_ID = "hologram-live-reload-error-overlay";
+
 const DONE_TEXT = "Done. The draft is updated and applied to the dev database.";
 
 const ID = "hologram-database-notice-overlay";
@@ -206,14 +210,21 @@ export default class DatabaseNotice {
 
     doc.body.appendChild(notice);
 
-    // Clicks and keys in the notice go no further than the window's capture phase, so they don't
-    // reach the page's listeners - its click_outside ones listen in the document's capture phase,
-    // ahead of the notice. The window runs the button's click itself, also the one a key pressed on
-    // the button makes. Stopping them leaves their default actions, like Tab moving the focus.
+    // Clicks and keys in the notice, or in the compilation error overlay above it, go no further
+    // than the window's capture phase, so they don't reach the page's listeners - its click_outside
+    // ones listen in the document's capture phase, ahead of the notice. The window runs the
+    // button's click itself, also the one a key pressed on the button makes. Stopping them leaves
+    // their default actions, like Tab moving the focus.
     const stopAtNotice = (event) => {
       const target = event.target;
 
-      if (!(target instanceof doc.defaultView.Node) || !notice.contains(target))
+      if (
+        !(target instanceof doc.defaultView.Node) ||
+        !(
+          notice.contains(target) ||
+          doc.getElementById(COMPILATION_ERROR_OVERLAY_ID)?.contains(target)
+        )
+      )
         return;
 
       event.stopPropagation();
@@ -230,10 +241,15 @@ export default class DatabaseNotice {
     // The page under the notice takes no focus and no input, so typing goes nowhere and Tab
     // reaches only the button. The focus moves to the notice itself, not the button, so a key
     // pressed while typing in the page doesn't start a run. Elements the page adds to the body
-    // while the notice shows, like ones a delayed action renders, are made inert too.
+    // while the notice shows, like ones a delayed action renders, are made inert too. The live
+    // reload compilation error overlay isn't: the dev reads the error in it to fix the code.
     const makeInert = (elements) => {
       for (const element of elements) {
-        if (element !== notice && element.nodeType === 1) {
+        if (
+          element !== notice &&
+          element.nodeType === 1 &&
+          element.id !== COMPILATION_ERROR_OVERLAY_ID
+        ) {
           element.setAttribute("inert", "");
         }
       }
@@ -243,25 +259,37 @@ export default class DatabaseNotice {
 
     // An element added after the notice, like an error overlay a delayed action shows, has the
     // notice's z-index at most, so the notice moves back to the end of the body to stay above it.
+    // The live reload compilation error overlay goes after the notice, so it shows above it.
     // Moving takes the focus away, so it goes back to where it was. A notice taken out stays out.
-    const keepNoticeLast = () => {
-      if (
-        notice.parentNode !== doc.body ||
-        doc.body.lastElementChild === notice
-      )
-        return;
+    const keepNoticeOnTop = () => {
+      if (notice.parentNode !== doc.body) return;
 
-      const focused = notice.contains(doc.activeElement)
+      const overlay = doc.getElementById(COMPILATION_ERROR_OVERLAY_ID);
+
+      const top =
+        overlay?.parentNode === doc.body ? [notice, overlay] : [notice];
+
+      const isInPlace = top.every(
+        (element, index) =>
+          element ===
+          doc.body.children[doc.body.children.length - top.length + index],
+      );
+
+      if (isInPlace) return;
+
+      const focused = top.some((element) => element.contains(doc.activeElement))
         ? doc.activeElement
         : null;
 
-      doc.body.appendChild(notice);
+      for (const element of top) doc.body.appendChild(element);
       focused?.focus();
     };
 
+    keepNoticeOnTop();
+
     new doc.defaultView.MutationObserver((records) => {
       for (const record of records) makeInert(record.addedNodes);
-      keepNoticeLast();
+      keepNoticeOnTop();
     }).observe(doc.body, {childList: true});
 
     notice.focus();
