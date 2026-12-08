@@ -1302,6 +1302,9 @@ defmodule Hologram.Migration.Compactor do
   #     and updates in one chunk render as one change from the chunk's start to its end: type
   #     changes ending on the type the chunk started with cast nothing, and a tightening next to a
   #     type change fills no nils with the default (see Hologram.Migration.Renderer)
+  #   * a moved add filling the rows with its default moves past none either, as it fills with the
+  #     default its chunk leaves: a later update in the chunk it would leave, like one turning the
+  #     member optional, would no longer change what it fills
   #   * a moved member that cuts the chunks, like a rename, moves past none either, as it would
   #     join the chunks around the place it leaves
   #   * each moved member's options move past them as moves_clear?/2 allows
@@ -1334,7 +1337,7 @@ defmodule Hologram.Migration.Compactor do
 
   defp member_moves?(%{class: :member} = member, between, between_types) do
     not mentions_type?(member, between_types) and moves_clear?(member, between) and
-      (between == [] or not (member.action == :update or cuts_chunks?(member)))
+      (between == [] or not (changes_rows?(member) or cuts_chunks?(member)))
   end
 
   defp member_moves?(member, between, between_types) do

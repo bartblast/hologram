@@ -1465,6 +1465,30 @@ defmodule Hologram.Migration.CompactorTest do
       """)
     end
 
+    test "keeps an add filling rows with its default from moving past other statements, which can cut the chunks" do
+      refute_compacts("""
+      update_entity_type MyApp.Trip do
+        add_attribute :memo, :string, optional: true
+      end
+
+      update_entity_type MyApp.Hotel do
+        rename_attribute :stars, :rating
+      end
+
+      update_entity_type MyApp.Trip do
+        add_attribute :city, :string, default: "Rome"
+      end
+
+      update_entity_type MyApp.Guide do
+        add_attribute :code, :string, optional: true
+      end
+
+      update_entity_type MyApp.Trip do
+        update_attribute :city, optional: true
+      end
+      """)
+    end
+
     test "joins three blocks in a row under a comment" do
       assert_compacts(
         """
