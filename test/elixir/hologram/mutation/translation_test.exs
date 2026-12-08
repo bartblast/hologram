@@ -1691,7 +1691,7 @@ defmodule Hologram.Mutation.TranslationTest do
     assert {:ok, %{"writes" => [created]}, _info} =
              translate(batch([create(%{"city" => nil})]), steps)
 
-    assert created["new_data"]["city"] == nil
+    assert %{"city" => nil} = created["new_data"]
   end
 
   test "fills the default the chunk leaves on an old create when an op on the way retypes it and back" do
