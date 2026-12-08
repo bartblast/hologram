@@ -418,10 +418,8 @@ describe("Vdom", () => {
       assert.equal(container.querySelector("em").tagName, "EM");
     });
 
-    // The boot render omits the runtime's own scripts: they are guarded by page_mounted?, which
-    // the server sets to true in the struct it serializes to the client. So the render is not a
-    // node-for-node prefix of the head, and the stylesheet after those scripts still has to be
-    // adopted rather than re-fetched.
+    // The render is not always a node-for-node prefix of the page, and a stylesheet after nodes the
+    // render doesn't have still has to be adopted rather than re-fetched.
     it("passes over nodes the render omits and adopts what follows", () => {
       const {container, patched} = adopt(
         [
@@ -879,6 +877,473 @@ describe("Vdom", () => {
           container.innerHTML,
           "<!--hologram-html--><b>b</b><!--/hologram-html-->",
         );
+      });
+    });
+
+    describe("in head and body", () => {
+      // Mirror against the head or body of a document of its own, then run the boot patch the way
+      // render() will.
+      const adoptIn = (tagName, renderedChildren, html) => {
+        const element = document.implementation.createHTMLDocument("")[tagName];
+
+        element.innerHTML = html;
+
+        const rendered = vnode(tagName, {attrs: {}}, renderedChildren);
+        const mirrored = Vdom.mirror(rendered, element);
+
+        return {element, patched: () => patch(mirrored, rendered)};
+      };
+
+      it("leaves foreign elements at the start, middle and end of the head alone", () => {
+        const html =
+          '<meta name="x-tool:first">' +
+          '<meta charset="utf-8">' +
+          '<meta name="x-tool:middle" content="1">' +
+          "<title>App</title>" +
+          "<script>tool();</script>";
+
+        const {element, patched} = adoptIn(
+          "head",
+          [
+            vnode("meta", {attrs: {charset: "utf-8"}, key: "k1"}, []),
+            vnode("title", {attrs: {}, key: "k2"}, ["App"]),
+          ],
+          html,
+        );
+
+        const nodes = Array.from(element.childNodes);
+
+        patched();
+
+        assert.equal(element.innerHTML, html);
+        assert.deepStrictEqual(Array.from(element.childNodes), nodes);
+      });
+
+      it("doesn't adopt a foreign meta placed before the layout's for it", () => {
+        const {element, patched} = adoptIn(
+          "head",
+          [
+            vnode(
+              "meta",
+              {attrs: {name: "description", content: "my_content"}, key: "k1"},
+              [],
+            ),
+          ],
+          '<meta name="x-tool"><meta name="description" content="my_content">',
+        );
+
+        const [foreignMeta, layoutMeta] = element.children;
+
+        patched();
+
+        assert.deepStrictEqual(Array.from(element.children), [
+          foreignMeta,
+          layoutMeta,
+        ]);
+
+        assert.equal(foreignMeta.getAttribute("name"), "x-tool");
+        assert.isFalse(foreignMeta.hasAttribute("content"));
+      });
+
+      it("leaves the text of a foreign style placed before the layout's alone", () => {
+        const {element, patched} = adoptIn(
+          "head",
+          [vnode("style", {attrs: {}, key: "k1"}, ["body { color: red; }"])],
+          "<style>.x-tool {}</style><style>body { color: red; }</style>",
+        );
+
+        const [foreignStyle, layoutStyle] = element.children;
+
+        patched();
+
+        assert.deepStrictEqual(Array.from(element.children), [
+          foreignStyle,
+          layoutStyle,
+        ]);
+
+        assert.equal(foreignStyle.textContent, ".x-tool {}");
+        assert.equal(layoutStyle.textContent, "body { color: red; }");
+      });
+
+      it("adopts a layout element carrying a nonce", () => {
+        const {element, patched} = adoptIn(
+          "head",
+          [vnode("style", {attrs: {}, key: "k1"}, ["a {}"])],
+          '<style>.x-tool {}</style><style nonce="my_nonce">a {}</style>',
+        );
+
+        const [foreignStyle, layoutStyle] = element.children;
+
+        patched();
+
+        assert.deepStrictEqual(Array.from(element.children), [
+          foreignStyle,
+          layoutStyle,
+        ]);
+      });
+
+      it("adopts an element carrying a nonce the render keeps", () => {
+        const {element, patched} = adoptIn(
+          "body",
+          [vnode("div", {attrs: {nonce: "my_nonce"}, key: "k1"}, [])],
+          '<div id="x-tool"></div><div nonce="my_nonce"></div>',
+        );
+
+        const divs = Array.from(element.children);
+
+        patched();
+
+        assert.deepStrictEqual(Array.from(element.children), divs);
+      });
+
+      it("adopts controlled form inputs directly in the body", () => {
+        const {element, patched} = adoptIn(
+          "body",
+          [
+            vnode(
+              "input",
+              {
+                attrs: {type: "text"},
+                hologramFormInputValue: "my_value",
+                key: "k1",
+              },
+              [],
+            ),
+            vnode(
+              "input",
+              {
+                attrs: {type: "checkbox"},
+                hologramFormInputChecked: true,
+                key: "k2",
+              },
+              [],
+            ),
+          ],
+          '<input type="hidden" name="x-tool">' +
+            '<input type="text" value="my_value">' +
+            '<input type="checkbox" checked>',
+        );
+
+        const inputs = Array.from(element.children);
+
+        patched();
+
+        assert.deepStrictEqual(Array.from(element.children), inputs);
+        assert.equal(inputs[0].getAttribute("type"), "hidden");
+      });
+
+      it("adopts an element whose attribute names differ from the rendered ones only in case", () => {
+        const {element, patched} = adoptIn(
+          "body",
+          [vnode("div", {attrs: {tabIndex: "0"}, key: "k1"}, [])],
+          '<div id="x-tool"></div><div tabindex="0"></div>',
+        );
+
+        const divs = Array.from(element.children);
+
+        patched();
+
+        assert.deepStrictEqual(Array.from(element.children), divs);
+        assert.equal(divs[0].id, "x-tool");
+      });
+
+      it("leaves foreign elements at the start and end of the body alone", () => {
+        const html =
+          '<div id="x-tool-start"></div><div id="app"></div><div id="x-tool-end"></div>';
+
+        const {element, patched} = adoptIn(
+          "body",
+          [vnode("div", {attrs: {id: "app"}, key: "k1"}, [])],
+          html,
+        );
+
+        const nodes = Array.from(element.childNodes);
+
+        patched();
+
+        assert.equal(element.innerHTML, html);
+        assert.deepStrictEqual(Array.from(element.childNodes), nodes);
+      });
+
+      it("doesn't let a rendered element that claimed nothing take another's claim", () => {
+        const {element, patched} = adoptIn(
+          "head",
+          [
+            vnode("meta", {attrs: {name: "a"}, key: "k1"}, []),
+            vnode("meta", {attrs: {name: "b"}, key: "k2"}, []),
+          ],
+          '<meta name="b">',
+        );
+
+        const serverMeta = element.firstChild;
+
+        patched();
+
+        assert.equal(element.children.length, 2);
+        assert.equal(element.children[0].getAttribute("name"), "a");
+        assert.equal(element.children[1], serverMeta);
+        assert.equal(serverMeta.getAttribute("name"), "b");
+      });
+
+      it("adopts a stylesheet whose attributes changed before boot by its key", () => {
+        const {element, patched} = adoptIn(
+          "head",
+          [
+            vnode(
+              "link",
+              {
+                attrs: {rel: "stylesheet", href: "/app.css", media: "print"},
+                key: "__hologramLink__:/app.css",
+              },
+              [],
+            ),
+          ],
+          '<link rel="stylesheet" href="/app.css" media="all"><meta name="x-tool">',
+        );
+
+        const nodes = Array.from(element.children);
+
+        patched();
+
+        assert.deepStrictEqual(Array.from(element.children), nodes);
+      });
+
+      it("claims as many identical elements as the render has and leaves a surplus one alone", () => {
+        const {element, patched} = adoptIn(
+          "body",
+          [vnode("div", {attrs: {}}, []), vnode("div", {attrs: {}}, [])],
+          "<div></div><div></div><div></div>",
+        );
+
+        const divs = Array.from(element.children);
+
+        patched();
+
+        assert.deepStrictEqual(Array.from(element.children), divs);
+      });
+
+      it("adopts a trusted HTML range with its content, and not that content for the element after the range", () => {
+        const html =
+          '<!--hologram-html--><b>x</b><!--/hologram-html--><b>x</b><div id="x-tool"></div>';
+
+        const {element, patched} = adoptIn(
+          "body",
+          [
+            Vdom.trustedHtmlVnode("<b>x</b>", null),
+            vnode("b", {attrs: {}, key: "k1"}, ["x"]),
+          ],
+          html,
+        );
+
+        const nodes = Array.from(element.childNodes);
+
+        patched();
+
+        assert.equal(element.innerHTML, html);
+        assert.deepStrictEqual(Array.from(element.childNodes), nodes);
+      });
+
+      it("adopts an element whose rendered attribute value holds carriage returns", () => {
+        const {element, patched} = adoptIn(
+          "head",
+          [
+            vnode(
+              "meta",
+              {attrs: {name: "description", content: "a\r\nb\rc"}, key: "k1"},
+              [],
+            ),
+          ],
+          '<meta name="x-tool"><meta name="description" content="a\r\nb\rc">',
+        );
+
+        const metas = Array.from(element.children);
+
+        assert.equal(metas[1].getAttribute("content"), "a\nb\nc");
+
+        patched();
+
+        assert.deepStrictEqual(Array.from(element.children), metas);
+      });
+
+      it("adopts a script with an empty source", () => {
+        const {element, patched} = adoptIn(
+          "head",
+          [
+            vnode(
+              "script",
+              {attrs: {}, hologramScript: {code: null, src: ""}, key: "k1"},
+              [],
+            ),
+          ],
+          '<script src=""></script><meta name="x-tool">',
+        );
+
+        const nodes = Array.from(element.children);
+
+        patched();
+
+        assert.deepStrictEqual(Array.from(element.children), nodes);
+      });
+
+      it("adopts each of two identical scripts, though the render numbers the repeat's key", () => {
+        const scriptVnode = () =>
+          vnode(
+            "script",
+            {
+              attrs: {},
+              hologramScript: {code: null, src: "/my.js"},
+              key: "__hologramScript__:/my.js",
+            },
+            [],
+          );
+
+        const renderedChildren = Vdom.dedupeKeys([
+          scriptVnode(),
+          scriptVnode(),
+        ]);
+
+        const {element, patched} = adoptIn(
+          "head",
+          renderedChildren,
+          '<script src="/my.js"></script><script src="/my.js"></script>',
+        );
+
+        const scripts = Array.from(element.children);
+
+        patched();
+
+        assert.deepStrictEqual(Array.from(element.children), scripts);
+      });
+
+      it("adopts an inline script whose rendered code holds carriage returns", () => {
+        const {element, patched} = adoptIn(
+          "head",
+          [
+            vnode(
+              "script",
+              {
+                attrs: {},
+                hologramScript: {code: "a();\r\nb();", src: null},
+                key: "__hologramScript__:a();\r\nb();",
+              },
+              [],
+            ),
+          ],
+          "<script>a();\r\nb();</script>",
+        );
+
+        const scripts = Array.from(element.children);
+
+        patched();
+
+        assert.deepStrictEqual(Array.from(element.children), scripts);
+      });
+
+      it("adopts an inline script whose rendered code is empty", () => {
+        const {element, patched} = adoptIn(
+          "head",
+          [
+            vnode(
+              "script",
+              {attrs: {}, hologramScript: {code: "", src: null}, key: "k1"},
+              [],
+            ),
+          ],
+          "<script></script>",
+        );
+
+        const scripts = Array.from(element.children);
+
+        patched();
+
+        assert.deepStrictEqual(Array.from(element.children), scripts);
+      });
+
+      it("adopts an element with two attribute names differing only in case by the first", () => {
+        const {element, patched} = adoptIn(
+          "body",
+          [vnode("div", {attrs: {Title: "a", title: "b"}, key: "k1"}, [])],
+          '<div title="a" title="b"></div>',
+        );
+
+        const divs = Array.from(element.children);
+
+        patched();
+
+        assert.deepStrictEqual(Array.from(element.children), divs);
+      });
+
+      it("removes Hologram's own nodes the render no longer has", () => {
+        const layoutMetaA = vnode("meta", {attrs: {name: "a"}, key: "k1"}, []);
+        const layoutMetaB = vnode("meta", {attrs: {name: "b"}, key: "k2"}, []);
+
+        const {element, patched} = adoptIn(
+          "head",
+          [layoutMetaA, layoutMetaB],
+          '<!--my_comment--><meta name="a"><meta name="b"><meta name="x-tool">',
+        );
+
+        const [serverMetaA, serverMetaB, foreignMeta] = element.children;
+
+        const booted = patched();
+
+        // The comment the render passed over is Hologram's, so the boot patch removes it.
+        assert.equal(
+          element.innerHTML,
+          '<meta name="a"><meta name="b"><meta name="x-tool">',
+        );
+
+        patch(booted, vnode("head", {attrs: {}}, [layoutMetaB]));
+
+        assert.deepStrictEqual(Array.from(element.children), [
+          serverMetaB,
+          foreignMeta,
+        ]);
+
+        assert.isNull(serverMetaA.parentNode);
+      });
+
+      it("leaves foreign elements alone through a later patch that adds a node", () => {
+        const layoutMeta = vnode("meta", {attrs: {name: "a"}, key: "k1"}, []);
+
+        const {element, patched} = adoptIn(
+          "head",
+          [layoutMeta],
+          '<meta name="x-tool:first"><meta name="a"><meta name="x-tool:last">',
+        );
+
+        const [firstForeignMeta, , lastForeignMeta] = element.children;
+
+        const booted = patched();
+
+        patch(
+          booted,
+          vnode("head", {attrs: {}}, [
+            layoutMeta,
+            vnode("meta", {attrs: {name: "b"}, key: "k2"}, []),
+          ]),
+        );
+
+        assert.equal(element.children.length, 4);
+        assert.include(Array.from(element.children), firstForeignMeta);
+        assert.include(Array.from(element.children), lastForeignMeta);
+        assert.isNotNull(element.querySelector('meta[name="b"]'));
+      });
+
+      it("removes a foreign element inside a layout element in the body", () => {
+        const {element, patched} = adoptIn(
+          "body",
+          [
+            vnode("div", {attrs: {id: "app"}, key: "k1"}, [
+              vnode("p", {attrs: {}, key: "k2"}, []),
+            ]),
+          ],
+          '<div id="app"><p></p><span id="x-tool"></span></div>',
+        );
+
+        patched();
+
+        assert.equal(element.innerHTML, '<div id="app"><p></p></div>');
       });
     });
   });

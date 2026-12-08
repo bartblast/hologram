@@ -416,6 +416,13 @@ export default class Vdom {
   // resource keys included, so the patch aligns and repairs that region on its own terms through
   // the same create, move and remove paths every later patch runs. Repair is not implemented
   // here.
+  //
+  // Directly inside <head> and <body> an element is Hologram's only when a rendered element
+  // matches it exactly (see #claimChildNodes). Other tools put their own tags there - a dev
+  // toolbar's <meta> or <script>, a browser extension's <div> - so the elements nothing claims are
+  // left out of the mirror, and the patch, which only touches nodes the old side holds, leaves
+  // them alone. That needs the render to be of the state the document was served with, or a tag
+  // Hologram rendered with other values would be taken for another tool's.
   static mirror(renderedVnode, domNode) {
     return $.#correspondsTo(renderedVnode, domNode)
       ? $.#mirrorNode(renderedVnode, domNode)
@@ -607,15 +614,21 @@ export default class Vdom {
   //
   // Leftover DOM nodes are NOT consumed here: only the element owning the list knows the span is
   // exhausted, so #mirrorNode appends them after this returns.
-  static #mirrorChildren(renderedChildren, domNodes, cursor) {
+  //
+  // Claims, when given, are the DOM elements the rendered elements matched exactly (see
+  // #claimChildNodes): an element then takes only its own claim.
+  static #mirrorChildren(renderedChildren, domNodes, cursor, claims = null) {
     const mirroredChildren = [];
 
     for (const renderedChild of renderedChildren) {
-      // The render is not always a prefix-by-prefix match for the page: a boot render omits the
-      // runtime's own scripts, which the server did emit. So an element takes the first DOM node
-      // it can correspond to rather than only the one at the cursor, and the nodes passed over are
-      // mirrored as they are, for the patch to match or remove.
-      const domIndex = $.#correspondingIndex(renderedChild, domNodes, cursor);
+      // The render is not always a prefix-by-prefix match for the page: something other than
+      // Hologram may have changed it before the first render. So an element takes the first DOM
+      // node it can correspond to rather than only the one at the cursor, and the nodes passed
+      // over are mirrored as they are, for the patch to match or remove.
+      const domIndex =
+        claims !== null && $.#isElementVnode(renderedChild)
+          ? $.#claimedIndex(renderedChild, domNodes, cursor, claims)
+          : $.#correspondingIndex(renderedChild, domNodes, cursor);
 
       if (domIndex === -1) {
         // Nothing left this child could be: the patch creates it.
@@ -686,20 +699,27 @@ export default class Vdom {
       return $.#scriptVnodeOfDomNode(renderedVnode.sel, data, domNode);
     }
 
+    const renderedChildren = renderedVnode.children ?? [];
+
+    const {claims, domNodes} =
+      domNode.localName === "head" || domNode.localName === "body"
+        ? $.#claimChildNodes(renderedChildren, domNode)
+        : {claims: null, domNodes: domNode.childNodes};
+
     const cursor = {index: 0};
 
     const mirroredChildren = $.#mirrorChildren(
-      renderedVnode.children ?? [],
-      domNode.childNodes,
+      renderedChildren,
+      domNodes,
       cursor,
+      claims,
     );
 
     // DOM nodes past the rendered children - third-party insertions or divergence - are mirrored
-    // as themselves, so the patch removes them.
-    while (cursor.index < domNode.childNodes.length) {
-      mirroredChildren.push(
-        $.#vnodeOfDomNode(domNode.childNodes[cursor.index]),
-      );
+    // as themselves, so the patch removes them. In <head> and <body> the elements no rendered
+    // element claimed aren't among them, so they stay.
+    while (cursor.index < domNodes.length) {
+      mirroredChildren.push($.#vnodeOfDomNode(domNodes[cursor.index]));
       cursor.index += 1;
     }
 
@@ -807,6 +827,128 @@ export default class Vdom {
       : true;
   }
 
+  // Tells Hologram's direct children of <head> or <body> from the ones other tools put there, by
+  // matching the rendered children against the DOM's exactly, in order: each rendered element
+  // claims the first DOM element after the previous claim that it matches exactly (see
+  // #matchesExactly). A rendered element that matches none claims nothing, and the patch creates
+  // it.
+  //
+  // Returns the claims, a map from rendered element to DOM element, and the DOM nodes the mirror
+  // runs on: every text node and comment, since nothing tells another tool's apart from
+  // Hologram's, every claimed element, and every node inside a trusted HTML range, since a range's
+  // content is HTML Hologram printed, whatever it holds. A rendered range moves the search past the
+  // range it will take, and an element inside a range is never claimed, so a rendered element
+  // can't take a range's content.
+  static #claimChildNodes(renderedChildren, domNode) {
+    const domChildren = Array.from(domNode.childNodes);
+    const rangeSpans = $.#trustedHtmlRangeSpans(domChildren);
+    const inRangeIndexes = new Set();
+
+    for (const {startIndex, endIndex} of rangeSpans) {
+      for (let index = startIndex; index <= endIndex; index += 1) {
+        inRangeIndexes.add(index);
+      }
+    }
+
+    const claims = new Map();
+    let searchIndex = 0;
+
+    for (const renderedChild of renderedChildren) {
+      if (renderedChild.sel === TRUSTED_HTML_SEL) {
+        const rangeSpan = rangeSpans.find(
+          ({startIndex}) => startIndex >= searchIndex,
+        );
+
+        if (rangeSpan !== undefined) {
+          searchIndex = rangeSpan.endIndex + 1;
+        }
+
+        continue;
+      }
+
+      if (!$.#isElementVnode(renderedChild)) {
+        continue;
+      }
+
+      for (let index = searchIndex; index < domChildren.length; index += 1) {
+        if (
+          !inRangeIndexes.has(index) &&
+          $.#matchesExactly(renderedChild, domChildren[index])
+        ) {
+          claims.set(renderedChild, domChildren[index]);
+          searchIndex = index + 1;
+          break;
+        }
+      }
+    }
+
+    const claimedNodes = new Set(claims.values());
+
+    const domNodes = domChildren.filter(
+      (node, index) =>
+        node.nodeType !== Node.ELEMENT_NODE ||
+        claimedNodes.has(node) ||
+        inRangeIndexes.has(index),
+    );
+
+    return {claims, domNodes};
+  }
+
+  // The index of the DOM node the rendered element claimed, or -1 when it claimed none or the
+  // cursor is already past it.
+  static #claimedIndex(renderedVnode, domNodes, cursor, claims) {
+    const claim = claims.get(renderedVnode);
+    const index = claim === undefined ? -1 : domNodes.indexOf(claim);
+
+    return index < cursor.index ? -1 : index;
+  }
+
+  // An element's attributes as an exact match compares them, by name and value:
+  //
+  // - names lowercased, since the browser's parser lowercases an HTML attribute's name while the
+  //   rendered side keeps the template's spelling, and the first of two names differing only in
+  //   case
+  // - no nonce, which the browser hides and the renderer drops
+  // - no value or checked on a controlled form input, which the rendered side carries outside its
+  //   attributes
+  // - no src on a script, which the rendered side carries in data.hologramScript
+  // - a valueless attribute and an empty one alike, and false as no attribute, as the patch sets
+  //   them
+  // - carriage returns turned into line feeds, as the browser's parser turns them, while the
+  //   server prints them as they are
+  static #comparableAttrs(attrs, renderedVnode) {
+    const data = renderedVnode.data ?? {};
+    const comparableAttrs = new Map();
+
+    for (const [name, value] of Object.entries(attrs)) {
+      const lowercaseName = name.toLowerCase();
+
+      if (
+        value === false ||
+        lowercaseName === "nonce" ||
+        (lowercaseName === "value" &&
+          data.hologramFormInputValue !== undefined) ||
+        (lowercaseName === "checked" &&
+          data.hologramFormInputChecked !== undefined) ||
+        (lowercaseName === "src" && data.hologramScript !== undefined)
+      ) {
+        continue;
+      }
+
+      // Of two names differing only in case the browser's parser keeps the first.
+      if (comparableAttrs.has(lowercaseName)) {
+        continue;
+      }
+
+      comparableAttrs.set(
+        lowercaseName,
+        value === true || value === "" ? true : $.#withLineFeeds(String(value)),
+      );
+    }
+
+    return comparableAttrs;
+  }
+
   // The index of the first DOM node from the cursor on that the rendered vnode can stand for, or
   // -1 when there is none left.
   //
@@ -835,6 +977,75 @@ export default class Vdom {
     return -1;
   }
 
+  // Whether the rendered vnode is an element: not text, a comment or a trusted HTML range.
+  static #isElementVnode(vnode) {
+    return (
+      vnode.sel !== undefined &&
+      vnode.sel !== "!" &&
+      vnode.sel !== TRUSTED_HTML_SEL
+    );
+  }
+
+  // Whether the DOM node is the element the rendered vnode would print, which is what makes it
+  // Hologram's directly inside <head> or <body> (see #claimChildNodes).
+  //
+  // A link or script with a resource key matches by what it loads alone (see
+  // #renderedResourceKey): it can change its own attributes before the first render, like a
+  // stylesheet loaded with media="print" switching itself on, and taking it for another tool's
+  // would have the patch load or run it again. Anything else matches when its attributes are equal
+  // (see #comparableAttrs), and for a <style> its text, a script without a resource key when it has
+  // the same URL and its code is as empty.
+  static #matchesExactly(renderedVnode, domNode) {
+    if (
+      domNode.nodeType !== Node.ELEMENT_NODE ||
+      domNode.tagName.toLowerCase() !== renderedVnode.sel.toLowerCase()
+    ) {
+      return false;
+    }
+
+    if ($.#isResourceKey(renderedVnode.key)) {
+      return (
+        $.#resourceKey(domNode, $.#domNodeAttrs(domNode)) ===
+        $.#renderedResourceKey(renderedVnode)
+      );
+    }
+
+    const domAttrs = $.#domNodeAttrs(domNode);
+
+    const renderedComparableAttrs = $.#comparableAttrs(
+      renderedVnode.data?.attrs ?? {},
+      renderedVnode,
+    );
+
+    const domComparableAttrs = $.#comparableAttrs(domAttrs, renderedVnode);
+
+    if (
+      renderedComparableAttrs.size !== domComparableAttrs.size ||
+      Array.from(renderedComparableAttrs).some(
+        ([name, value]) => domComparableAttrs.get(name) !== value,
+      )
+    ) {
+      return false;
+    }
+
+    const script = renderedVnode.data?.hologramScript;
+
+    if (script !== undefined) {
+      return (
+        $.scriptSrc(domAttrs.src) === script.src &&
+        domNode.textContent === (script.code ?? "")
+      );
+    }
+
+    if (domNode.localName === "style") {
+      return (
+        $.#withLineFeeds($.#renderedText(renderedVnode)) === domNode.textContent
+      );
+    }
+
+    return true;
+  }
+
   static #isResourceKey(key) {
     return (
       typeof key === "string" &&
@@ -846,6 +1057,34 @@ export default class Vdom {
   // The part of a trusted HTML error or warning naming the module whose template rendered it.
   static #renderedIn(module) {
     return module === null ? "" : ` rendered in ${module}`;
+  }
+
+  // The resource key of a rendered link or script as #resourceKey() reads it off the DOM element:
+  // without the number Vdom.dedupeKeys gives a repeat of it, and with carriage returns turned into
+  // line feeds, as the browser's HTML parser turns them in the URL and the code the server prints.
+  static #renderedResourceKey(renderedVnode) {
+    const script = renderedVnode.data.hologramScript;
+
+    return script === undefined
+      ? `__hologramLink__:${$.#withLineFeeds(renderedVnode.data.attrs.href)}`
+      : `__hologramScript__:${$.#withLineFeeds(script.src || script.code)}`;
+  }
+
+  // The text of a rendered element's children, as textContent reads it off the DOM element.
+  static #renderedText(renderedVnode) {
+    if (renderedVnode.children === undefined) {
+      return renderedVnode.text ?? "";
+    }
+
+    return renderedVnode.children
+      .map((child) => {
+        if (typeof child === "string") {
+          return child;
+        }
+
+        return child.sel === "!" ? "" : $.#renderedText(child);
+      })
+      .join("");
   }
 
   // The key a link or script element carries by what it loads, or null for anything else. Mirrors
@@ -910,6 +1149,31 @@ export default class Vdom {
     throw $.#trustedHtmlMovedError(renderedVnode.data.hologramHtml.module);
   }
 
+  // The spans of the trusted HTML ranges among the given sibling nodes, each from its start
+  // comment to its end comment. A start comment whose end comes only after the next range starts,
+  // or never, begins no span: mirroring raises on it when the render has a range there.
+  static #trustedHtmlRangeSpans(domNodes) {
+    const spans = [];
+    let startIndex = null;
+
+    for (let index = 0; index < domNodes.length; index += 1) {
+      const node = domNodes[index];
+
+      if (node.nodeType !== Node.COMMENT_NODE) {
+        continue;
+      }
+
+      if (node.data === TRUSTED_HTML_RANGE_START) {
+        startIndex = index;
+      } else if (node.data === TRUSTED_HTML_RANGE_END && startIndex !== null) {
+        spans.push({startIndex, endIndex: index});
+        startIndex = null;
+      }
+    }
+
+    return spans;
+  }
+
   static #trustedHtmlMovedError(module) {
     return new HologramRuntimeError(
       `trusted HTML${$.#renderedIn(module)} was moved by the browser's HTML parser, because it isn't valid HTML where it's placed, like a <div> inside a <p> - see ${TRUSTED_HTML_DOCS_URL}`,
@@ -959,6 +1223,12 @@ export default class Vdom {
     );
 
     return rawVnode(domNode.localName, data, children, undefined, domNode);
+  }
+
+  // The string with each carriage return, alone or before a line feed, turned into a line feed, as
+  // the browser's HTML parser turns them.
+  static #withLineFeeds(string) {
+    return string.replace(/\r\n?/g, "\n");
   }
 
   static #warnDuplicateKey(key) {
