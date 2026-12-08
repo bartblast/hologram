@@ -50,6 +50,8 @@ defmodule Mix.Tasks.Holo.Db.Reset do
     * when objects outside Hologram's schemas depend on them, since dropping the schemas would
       delete those objects too,
     * when the configured database name is longer than PostgreSQL's limit of 63 bytes,
+    * in dev, when the app declares entity types and the project doesn't compile
+      `app/migrations/`, since the database is built from the migrations there,
     * when an earlier task in the same mix command, like one of an alias, compiled or started
       the app already - the reset runs in a command of its own.
 
@@ -92,6 +94,7 @@ defmodule Mix.Tasks.Holo.Db.Reset do
     database_opts = resolve_database_opts!(env)
 
     if env == :dev do
+      refuse_uncompiled_migrations!()
       print("Data made by hand in the dev database gets replaced")
     end
 
@@ -245,6 +248,14 @@ defmodule Mix.Tasks.Holo.Db.Reset do
     )
   end
 
+  # A dev project with entity types that doesn't compile app/migrations/ gets the loader's error
+  # before the drop, since its database couldn't be built from the migrations after it.
+  defp refuse_uncompiled_migrations! do
+    if Model.exists?() do
+      raise_as_task_error(&Loader.migrations_dir!/0)
+    end
+  end
+
   # Mix runs app.start once per command too, so an app an earlier task started would keep
   # running, its connections counting as other clients, and no boot would build the schema. The
   # check looks for Hologram, which the app starts first, since an umbrella root can't name its
@@ -260,8 +271,7 @@ defmodule Mix.Tasks.Holo.Db.Reset do
   end
 
   # In dev, the app's boot built the database from the finalized migrations, and the draft is
-  # applied on top. Its directory is read here, after the boot, so a project that doesn't compile
-  # app/migrations/ gets the loader's error.
+  # applied on top, from the directory refuse_uncompiled_migrations!/0 checked.
   defp report_build(database, env) do
     cond do
       not Model.exists?() ->
