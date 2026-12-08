@@ -241,8 +241,27 @@ export default class DatabaseNotice {
 
     makeInert(doc.body.children);
 
+    // An element added after the notice, like an error overlay a delayed action shows, has the
+    // notice's z-index at most, so the notice moves back to the end of the body to stay above it.
+    // Moving takes the focus away, so it goes back to where it was. A notice taken out stays out.
+    const keepNoticeLast = () => {
+      if (
+        notice.parentNode !== doc.body ||
+        doc.body.lastElementChild === notice
+      )
+        return;
+
+      const focused = notice.contains(doc.activeElement)
+        ? doc.activeElement
+        : null;
+
+      doc.body.appendChild(notice);
+      focused?.focus();
+    };
+
     new doc.defaultView.MutationObserver((records) => {
       for (const record of records) makeInert(record.addedNodes);
+      keepNoticeLast();
     }).observe(doc.body, {childList: true});
 
     notice.focus();

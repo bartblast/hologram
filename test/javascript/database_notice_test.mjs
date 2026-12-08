@@ -142,6 +142,20 @@ describe("DatabaseNotice", () => {
       assert.isFalse(notice().hasAttribute("inert"));
     });
 
+    it("stays above elements added to the body while it shows, keeping the focus", async () => {
+      DatabaseNotice.mount(doc, "token");
+      button().focus();
+
+      const overlay = doc.createElement("div");
+      doc.body.appendChild(overlay);
+      doc.body.appendChild(doc.createTextNode("text"));
+      await Promise.resolve();
+
+      assert.equal(doc.body.lastElementChild.id, notice().id);
+      assert.isTrue(overlay.hasAttribute("inert"));
+      assert.equal(doc.activeElement, button());
+    });
+
     it("keeps keys typed in it from the page's listeners", () => {
       const pageListener = sinon.spy();
 
