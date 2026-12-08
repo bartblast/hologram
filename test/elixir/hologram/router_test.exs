@@ -47,11 +47,20 @@ defmodule Hologram.RouterTest do
     original_hologram_start_flag = System.get_env("HOLOGRAM_START")
     System.put_env("HOLOGRAM_START", "1")
 
+    # Tests running in or outside dev set HOLOGRAM_ENV, and the env the run had comes back after.
+    original_hologram_env = System.get_env("HOLOGRAM_ENV")
+
     on_exit(fn ->
       if original_hologram_start_flag do
         System.put_env("HOLOGRAM_START", original_hologram_start_flag)
       else
         System.delete_env("HOLOGRAM_START")
+      end
+
+      if original_hologram_env do
+        System.put_env("HOLOGRAM_ENV", original_hologram_env)
+      else
+        System.delete_env("HOLOGRAM_ENV")
       end
     end)
 
@@ -245,10 +254,7 @@ defmodule Hologram.RouterTest do
       # Loaded, so its calls can be counted.
       Code.ensure_loaded!(Dev)
 
-      on_exit(fn ->
-        System.delete_env("HOLOGRAM_ENV")
-        :persistent_term.erase({Dev, :status})
-      end)
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
     end
 
     test "answers GET with whether the dev database is in step, in dev" do
@@ -283,6 +289,8 @@ defmodule Hologram.RouterTest do
     end
 
     test "answers GET with 404 outside dev" do
+      System.put_env("HOLOGRAM_ENV", "test")
+
       conn =
         :get
         |> Plug.Test.conn("/hologram/dev/database")
@@ -293,6 +301,8 @@ defmodule Hologram.RouterTest do
     end
 
     test "answers POST with 404 outside dev" do
+      System.put_env("HOLOGRAM_ENV", "test")
+
       count =
         count_calls({Dev, :run, 0}, fn ->
           conn =
@@ -568,7 +578,7 @@ defmodule Hologram.RouterTest do
     setup do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module1, :dummy_module_1_digest)
 
-      on_exit(fn -> System.delete_env("HOLOGRAM_ENV") end)
+      :ok
     end
 
     # A save holds the data model until its live reload has compiled it, and a page reads it.
@@ -649,6 +659,8 @@ defmodule Hologram.RouterTest do
     end
 
     test "a page request doesn't wait on the data model outside dev" do
+      System.put_env("HOLOGRAM_ENV", "test")
+
       count =
         count_calls({LiveReload, :await_model, 0}, fn ->
           :get
@@ -665,10 +677,7 @@ defmodule Hologram.RouterTest do
     setup do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module1, :dummy_module_1_digest)
 
-      on_exit(fn ->
-        System.delete_env("HOLOGRAM_ENV")
-        :persistent_term.erase({Dev, :status})
-      end)
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
 
       System.put_env("HOLOGRAM_ENV", "dev")
       :persistent_term.put({Dev, :status}, :mismatch)
