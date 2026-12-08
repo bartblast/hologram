@@ -112,6 +112,18 @@ defmodule Hologram.Migration.HistoryCheckTest do
     %{migration | source_code: source_code}
   end
 
+  # The migration with its module named MyApp.Migrations.Draft and its alias of __MODULE__ as Self,
+  # through which it calls its functions, written as the given alias and the name it gives.
+  defp named_draft(migration, alias_line, self_name) do
+    source_code =
+      migration.source_code
+      |> edit(module_name(migration), "MyApp.Migrations.Draft")
+      |> edit("alias __MODULE__, as: Self", alias_line)
+      |> edit("Self.", self_name <> ".")
+
+    %{migration | source_code: source_code}
+  end
+
   # The migration with its module named MyApp.Migrations.Draft and its calls on __MODULE__ made
   # through the atom naming that module.
   defp called_through_atom(migration) do
@@ -1329,6 +1341,31 @@ defmodule Hologram.Migration.HistoryCheckTest do
       refute same_fn_code_of?(applied_body, body)
     end
 
+    test "is true for a function the fn calls holding aliases of other modules, with an op written past it" do
+      applied_body = """
+      update_entity_type MyApp.Task do
+        add_attribute :slug, :string, backfill: fn title -> decorate(title) end
+      end
+
+      defp decorate(title) do
+        alias String.Chars, as: Text
+        alias Enum, as: Items
+        Text.to_string(Items.join([title]))
+      end
+      """
+
+      body =
+        applied_body <>
+          """
+
+          update_entity_type MyApp.Task do
+            add_attribute :code, :string, backfill: fn title -> String.downcase(title) end
+          end
+          """
+
+      assert same_fn_code_of?(applied_body, body)
+    end
+
     test "is false for an edited function the fn calls through an alias of the module inside a function it calls" do
       applied_body = """
       update_entity_type MyApp.Task do
@@ -1347,6 +1384,91 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
       assert same_fn_code_of?(applied_body, applied_body)
       refute same_fn_code_of?(applied_body, body)
+    end
+
+    test "is false for an edited function the fn calls through an alias of a namespace the module sits in, inside a function it calls" do
+      applied_body = """
+      update_entity_type MyApp.Task do
+        add_attribute :slug, :string, backfill: fn title -> decorate(title) end
+      end
+
+      defp decorate(title) do
+        alias __MODULE__, as: Self
+        Self.label(title)
+      end
+
+      def label(title), do: title <> "!"
+      """
+
+      body = edit(applied_body, ~s(title <> "!"), ~s(title <> "?"))
+
+      row =
+        applied_body
+        |> migration("draft")
+        |> named_draft("alias MyApp.Migrations, as: Parent", "Parent.Draft")
+        |> record()
+
+      draft =
+        named_draft(
+          migration(body, "draft"),
+          "alias MyApp.Migrations, as: Parent",
+          "Parent.Draft"
+        )
+
+      assert same_fn_code?(row.ops, row.source_code, row.ops, row.source_code)
+      refute same_fn_code?(row.ops, row.source_code, draft.ops, draft.source_code)
+    end
+
+    test "is false for an edited function the fn calls through a multi-alias of the module inside a function it calls" do
+      applied_body = """
+      update_entity_type MyApp.Task do
+        add_attribute :slug, :string, backfill: fn title -> decorate(title) end
+      end
+
+      defp decorate(title) do
+        alias __MODULE__, as: Self
+        Self.label(title)
+      end
+
+      def label(title), do: title <> "!"
+      """
+
+      body = edit(applied_body, ~s(title <> "!"), ~s(title <> "?"))
+
+      row =
+        applied_body
+        |> migration("draft")
+        |> named_draft("alias MyApp.Migrations.{Draft}", "Draft")
+        |> record()
+
+      draft = named_draft(migration(body, "draft"), "alias MyApp.Migrations.{Draft}", "Draft")
+
+      assert same_fn_code?(row.ops, row.source_code, row.ops, row.source_code)
+      refute same_fn_code?(row.ops, row.source_code, draft.ops, draft.source_code)
+    end
+
+    test "is true for the draft finalized, with a function the fn calls holding a multi-alias of a module nested in it" do
+      body = """
+      update_entity_type MyApp.Task do
+        add_attribute :slug, :string, backfill: fn title -> decorate(title) end
+      end
+
+      defp decorate(title) do
+        alias String.{Chars}
+        Chars.to_string(title)
+      end
+      """
+
+      migration = migration(body, "draft")
+
+      source_code =
+        migration.source_code
+        |> edit(module_name(migration), "MyApp.Migrations.Draft")
+        |> edit("alias String.{Chars}", "alias MyApp.Migrations.{Draft.Sub, Chars}")
+
+      draft = %{migration | source_code: source_code}
+
+      assert same_fn_code?(draft.ops, draft.source_code, draft.ops, finalized(draft).source_code)
     end
 
     test "is false for an edited alias above the module" do

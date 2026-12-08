@@ -336,15 +336,19 @@ defmodule Hologram.Migration.HistoryCheck do
 
     called = if fns != [], do: called_definitions(fns, indexed_statements, own_names), else: []
 
-    scoped =
-      Enum.map(op_statements, fn {statement, _index} -> statement end) ++
-        Enum.map(called, fn {definition, _index} -> definition end)
+    # The fns and the functions they call are compared whole, a directive inside them too, but
+    # not the rest of the op's statements, as an if around the op.
+    op_code_around_fns =
+      Enum.map(op_statements, fn {statement, _index} -> without_fns(statement) end)
+
+    compared_code = fns ++ Enum.map(called, fn {definition, _index} -> definition end)
 
     case op_statements do
       [{_statement, index} | _rest] when fns != [] ->
-        if Enum.any?(scoped, &scoped_directive?/1),
-          do: :not_found,
-          else: comparable_fn_code(fns, index, called, with_context, name)
+        if Enum.any?(op_code_around_fns, &scoped_directive?/1) or
+             Enum.any?(compared_code, &self_directive?(&1, statements, name, own_names)),
+           do: :not_found,
+           else: comparable_fn_code(fns, index, called, with_context, name)
 
       _no_fns ->
         :not_found
@@ -361,11 +365,115 @@ defmodule Hologram.Migration.HistoryCheck do
   end
 
   # Whether the code holds an alias, import or require, which binds names only the top-level ones
-  # above an op are read for, as one inside an if around the op, or inside a function the fn calls.
+  # above an op are read for, as one inside an if around the op.
   defp scoped_directive?(code) do
     code
     |> Macro.prewalker()
     |> Enum.any?(&match?({kind, _meta, args} when kind in @directives and is_list(args), &1))
+  end
+
+  # Whether the code holds an alias, import or require through which it can call the module's
+  # functions by a name only the top-level ones are read for, as one inside a function the fn calls.
+  # That's any import or require, as a macro they bring in can call the module's functions, and an
+  # alias that can name the module: one of the module, of a namespace it sits in or a module nested
+  # in it, through a name an alias binds, or one that can't be read. An alias of another module is
+  # compared with the code it's in.
+  defp self_directive?(code, statements, name, own_names) do
+    bound_names =
+      case alias_bound_names(statements, name) do
+        {:ok, names} -> names
+        :error -> :error
+      end
+
+    code
+    |> Macro.prewalker()
+    |> Enum.any?(fn
+      {:alias, _meta, [target | _opts]} -> not other_module?(target, name, own_names, bound_names)
+      {kind, _meta, args} when kind in @directives and is_list(args) -> true
+      _node -> false
+    end)
+  end
+
+  defp other_module?(_target, nil, _own_names, _bound_names), do: false
+
+  defp other_module?(_target, _name, _own_names, :error), do: false
+
+  defp other_module?({:__aliases__, _meta, segments} = target, name, own_names, bound_names) do
+    case segments do
+      [:"Elixir" | rest] ->
+        Enum.all?(rest, &is_atom/1) and not own_module?(target, own_names) and
+          not related_module?(rest, name)
+
+      [first | _rest] ->
+        Enum.all?(segments, &is_atom/1) and first not in bound_names and
+          not own_module?(target, own_names) and not related_module?(segments, name)
+
+      [] ->
+        false
+    end
+  end
+
+  defp other_module?({{:., _dot_meta, [base, :{}]}, _call_meta, items}, name, own_names, bound) do
+    case multi_alias_base(base) do
+      {:ok, base_segments} ->
+        Enum.all?(items, fn
+          {:__aliases__, _meta, segments} ->
+            other_module?({:__aliases__, [], base_segments ++ segments}, name, own_names, bound)
+
+          _item ->
+            false
+        end)
+
+      :error ->
+        false
+    end
+  end
+
+  defp other_module?(module, name, _own_names, _bound_names) when is_atom(module) do
+    case module_name(module) do
+      nil -> false
+      segments -> not related_module?(segments, name)
+    end
+  end
+
+  defp other_module?(_target, _name, _own_names, _bound_names), do: false
+
+  # Whether the module is the given one, a namespace it sits in or a module nested in it.
+  defp related_module?(segments, name) do
+    List.starts_with?(name, segments) or List.starts_with?(segments, name)
+  end
+
+  # The short names the aliases in the module's code bind, and the requires with as:, wherever
+  # they are, or :error when one can't be read.
+  defp alias_bound_names(statements, name) do
+    statements
+    |> Macro.prewalker()
+    |> Enum.reduce_while({:ok, []}, fn
+      {kind, meta, [_target | _opts] = args}, {:ok, names} when kind in [:alias, :require] ->
+        case bound_names({kind, meta, args}, name) do
+          {:ok, new_names} -> {:cont, {:ok, new_names ++ names}}
+          :error -> {:halt, :error}
+        end
+
+      _node, acc ->
+        {:cont, acc}
+    end)
+  end
+
+  defp bound_names({:require, _meta, [_target]}, _name), do: {:ok, []}
+
+  defp bound_names({_kind, meta, args}, name) do
+    case alias_entries({:alias, meta, args}, name) do
+      {:ok, entries} -> {:ok, Enum.map(entries, fn {short_name, _target} -> short_name end)}
+      :error -> :error
+    end
+  end
+
+  defp without_fns(code) do
+    Macro.prewalk(code, fn
+      {:fn, _meta, _clauses} -> :fn
+      node -> node
+    end)
   end
 
   # The code with the values every assignment of the module attributes it reads gives them, and
