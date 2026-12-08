@@ -17789,6 +17789,38 @@ describe("Renderer", () => {
       }
     });
 
+    it("a ref on a slot, window or document tag a dynamic tag renders with children that render nothing, in content passed through a slot", () => {
+      for (const tagName of ["slot", "window", "document"]) {
+        // <Module148><{"window"} $ref={:root}>{%if false}abc{/if}</{"window"}></Module148>
+        const node = Type.tuple([
+          Type.atom("component"),
+          Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module148"),
+          Type.list(),
+          Type.list([
+            Type.tuple([
+              Type.atom("dynamic_tag"),
+              Type.tuple([Type.bitstring(tagName)]),
+              Type.list([
+                Type.tuple([
+                  Type.bitstring("$ref"),
+                  Type.keywordList([
+                    [Type.atom("expression"), Type.tuple([Type.atom("root")])],
+                  ]),
+                ]),
+              ]),
+              Type.list([Type.nil()]),
+            ]),
+          ]),
+        ]);
+
+        const [vdom] = render(node);
+
+        assert.strictEqual(vdom.sel, tagName);
+
+        Renderer.refBindings.clear();
+      }
+    });
+
     it("raises for a ref on a tag a dynamic tag renders that the build keeps refs off", () => {
       const messages = {
         window:

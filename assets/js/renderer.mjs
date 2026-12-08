@@ -2090,6 +2090,12 @@ export default class Renderer {
 
   // Based on expand_slots/3 (including fallback case)
   static #expandSlots(dom, slots, supplier) {
+    // A nil node, like an if block whose condition is false, stays where it is, as on the server:
+    // the children of a tag still count it, whatever template passes the tag on.
+    if (Type.isNil(dom)) {
+      return dom;
+    }
+
     if (Type.isList(dom)) {
       return Renderer.#expandSlotsInNodes(dom, slots, supplier);
     }
@@ -2179,9 +2185,7 @@ export default class Renderer {
   static #expandSlotsInNodes(nodes, slots, supplier) {
     return Erlang_Lists["flatten/1"](
       Type.list(
-        nodes.data
-          .filter((node) => !Type.isNil(node))
-          .map((node) => Renderer.#expandSlots(node, slots, supplier)),
+        nodes.data.map((node) => Renderer.#expandSlots(node, slots, supplier)),
       ),
     );
   }
