@@ -922,16 +922,28 @@ defmodule Hologram.Migration.Rows do
   # graph holds with its id, else a row holding only the id, and nil no link. Nothing holds the rows
   # pointing at a row by it any more.
   defp widen_rows(graph, op, target) do
-    graph =
-      Enum.reduce(graph.nodes, graph, fn
-        {key, %{type: type} = node}, graph when type == op.entity_type ->
-          widen_row(graph, {key, node}, op, target)
+    graph
+    |> widen_from(0, op, target)
+    |> update_all_rows(&drop_slots(&1, fn slot -> slot == {op.entity_type, op.name} end))
+  end
 
-        {_key, _node}, graph ->
-          graph
+  # A copy widening a row makes to show an id is widened in turn, unless it copies a row widened
+  # already, as it can copy a row not widened yet.
+  defp widen_from(graph, first, op, target) do
+    next = graph.next
+
+    widened =
+      graph.nodes
+      |> Enum.filter(fn {key, node} ->
+        key >= first and node.type == op.entity_type and
+          not match?({:many, _keys}, node.slots[op.name])
+      end)
+      |> Enum.sort()
+      |> Enum.reduce(graph, fn {key, _node}, graph ->
+        widen_row(graph, {key, graph.nodes[key]}, op, target)
       end)
 
-    update_all_rows(graph, &drop_slots(&1, fn slot -> slot == {op.entity_type, op.name} end))
+    if widened.next == next, do: widened, else: widen_from(widened, next, op, target)
   end
 
   # A row holding only its id that stands in for one the graph holds elsewhere is widened through

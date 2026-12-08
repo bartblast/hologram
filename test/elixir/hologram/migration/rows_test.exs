@@ -1860,6 +1860,56 @@ defmodule Hologram.Migration.RowsTest do
   end
 
   describe "migrate/3 relationship type changes" do
+    test "widens the copy of a row widening another row makes to show its id" do
+      body = """
+      update_entity_type MyApp.Person do
+        update_relationship :manager, type: [MyApp.Person]
+      end
+      """
+
+      base_extra = """
+      create_entity_type MyApp.Person do
+        add_attribute :name, :string
+        add_relationship :manager, MyApp.Person, optional: true
+      end
+
+      update_entity_type MyApp.Trip do
+        add_relationship :boss, MyApp.Person, optional: true
+        add_relationship :deputy, MyApp.Person, optional: true
+      end
+      """
+
+      row = %{
+        boss_id: "a",
+        boss: %{name: "A", manager_id: "b"},
+        deputy_id: "b",
+        deputy: %{name: "B", manager_id: "a"},
+        title: "Paris"
+      }
+
+      context = context(body, base_extra)
+
+      assert Rows.migrate(context, MyApp.Trip, row) == %{
+               boss: %{
+                 manager: [
+                   %{
+                     id: "b",
+                     manager: [%{id: "a", manager: [%{id: "b"}], name: "A"}],
+                     name: "B"
+                   }
+                 ],
+                 name: "A"
+               },
+               boss_id: "a",
+               deputy: %{
+                 manager: [%{id: "a", manager: [%{id: "b"}], name: "A"}],
+                 name: "B"
+               },
+               deputy_id: "b",
+               title: "Paris"
+             }
+    end
+
     @widen """
     update_entity_type MyApp.Trip do
       update_relationship :guide, type: [MyApp.Guide]
