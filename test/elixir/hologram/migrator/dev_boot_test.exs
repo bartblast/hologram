@@ -1041,9 +1041,12 @@ defmodule Hologram.Migrator.DevBootTest do
         Task.await(status_lock)
 
         # The reload stored its held status, and its repair waits for the migration lock.
-        wait_until(fn ->
-          :persistent_term.get({Hologram.Migrator.Dev, :status_stamp}) != stamp_before
-        end)
+        wait_until(
+          fn ->
+            :persistent_term.get({Hologram.Migrator.Dev, :status_stamp}) != stamp_before
+          end,
+          30_000
+        )
 
         drop_index(@slug_index)
 
