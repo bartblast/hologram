@@ -10,16 +10,22 @@ defmodule Hologram.Migrator.DevNoticeTest do
 
   setup do
     original_env = System.get_env("HOLOGRAM_ENV")
+    original_status = :persistent_term.get({Dev, :status}, nil)
+    :persistent_term.erase({Dev, :status})
 
     on_exit(fn ->
       restore_env("HOLOGRAM_ENV", original_env)
-      :persistent_term.erase({Dev, :status})
+      restore_status(original_status)
     end)
   end
 
   defp restore_env(name, nil), do: System.delete_env(name)
 
   defp restore_env(name, value), do: System.put_env(name, value)
+
+  defp restore_status(nil), do: :persistent_term.erase({Dev, :status})
+
+  defp restore_status(status), do: :persistent_term.put({Dev, :status}, status)
 
   describe "paused?/0" do
     test "true in dev while the dev database isn't in step" do
