@@ -15,13 +15,28 @@ defmodule Hologram.Migration.RowEffects do
   #   * {:const, value, type} - a constant, nil included, encoded as the column stores it
   #   * {:fill_nil, expr, value} - expr, with its nils replaced by value
   #   * {:cast, type, expr} - expr cast to the type
+  #   * {:remap, %{from => to}, expr} - expr with enum values renamed, holding only the values expr
+  #     can hold
+  #   * {:computed, term, inputs} - what a computed or Elixir fn fill, or a create backfill, gives
+  #     the row, equal only to the same term over the same inputs: the values the fill reads, by
+  #     table, as they were right before it. The term is the physical op without what differs
+  #     between renders of the same fill: its line, the byte limits, the numbering, the companions,
+  #     rules, revision times and the mapping it carries
   #   * {:refused, table, column} - a required add nothing fills, or a tightening nothing fills
   #     over a column nil in every row, which the migrator refuses over any row; it stays refused
   #     whatever follows
   #   * {:opaque, op, inputs} - written by an op whose values aren't modelled, equal only to the
-  #     same op over the same values of its table and the tables its fill reads. The op leaves out
-  #     what differs between renders of the same fill: its line, the byte limits, the numbering, the
-  #     companions, rules and revision times
+  #     same op over the same values of the tables it writes: a rebuild remapping an enum's values
+  #     only in the rows another column singles out, which only the grant store's role takes
+  #
+  # The rows a create backfill makes in a table the draft creates are that table's rows, so their
+  # columns are tracked from then on like any other's. Rows it makes in a table holding rows already,
+  # and the rows a later create backfill makes there, are a group of their own, kept as a table of
+  # its own under {table, n}, n counting the table's groups in the order they're made: every op on
+  # the table applies to each group too. Which rows a create makes is a change of the row set of the
+  # table it made them in, or of their group's: the op over the values it read. The rows a to-one
+  # widened to a to-many moves into its join table are tracked by the reference value they take, as
+  # a group of the join table for the rows a group holds.
   #
   # A tightening nothing fills over a column that can hold nil is refused only over the rows holding
   # it, so the rows that get past it hold a value there: the column keeps its value, which is noted
@@ -50,18 +65,20 @@ defmodule Hologram.Migration.RowEffects do
           members: %{String.t() => atom},
           refused: list(String.t()),
           required: list({String.t(), expr}),
-          row_sets: list(any)
+          row_sets: list(tuple)
         }
 
-  @type t :: %{String.t() => table_effects}
+  @type table_key :: String.t() | {String.t(), non_neg_integer}
+
+  @type t :: %{table_key => table_effects}
 
   @type difference :: %{
-          column: String.t(),
-          dev: expr | nil,
+          column: String.t() | nil,
+          dev: expr | list(any) | nil,
           entity_type: module | nil,
           member: atom | nil,
-          production: expr | nil,
-          table: String.t()
+          production: expr | list(any) | nil,
+          table: table_key
         }
 
   # The ops that change no member value. The grant store's rows, which delete_role_grants deletes and
@@ -69,7 +86,6 @@ defmodule Hologram.Migration.RowEffects do
   @passing_ops [
     :add_foreign_key,
     :create_index,
-    :create_table,
     :delete_role_grants,
     :drop_foreign_key,
     :drop_index,
@@ -80,32 +96,41 @@ defmodule Hologram.Migration.RowEffects do
     :retire_index
   ]
 
-  # The ops writing values this module doesn't model yet: every column they write becomes opaque
-  # (see opaque_columns/2).
-  @opaque_ops [
-    :create_rows,
-    :fill_column,
-    :rebuild_enum_type,
-    :rename_enum_type,
-    :rename_enum_value,
-    :widen_to_many
-  ]
-
   # The keys of a physical op, at any depth, that differ between renders of the same fill: where the
   # line is, what the column's byte limit and rules are where the chunk ends, how the render numbers
-  # its fills and created rows, the companions and the revision times, none of which is a member
-  # value of a row that predates the draft.
+  # its fills and created rows, the companions, the revision times and whether a link keeps one, the
+  # mapping and entry the chunk ends with, and whether a fill is checked to leave no nil, none of
+  # which is a member value of a row that predates the draft. A required fill that left a nil would
+  # have stopped the render that ran it.
   @unstable_keys [
     :companions,
     :created_max_bytes,
+    :entry,
     :fill_number,
     :line,
+    :link_kept,
+    :mapping,
     :max_bytes,
     :number,
+    :required,
     :rules,
     :skipped_times,
     :times
   ]
+
+  # The ops on a table that apply to the groups of rows created in it as well.
+  @group_ops [
+    :add_column,
+    :alter_column,
+    :create_rows,
+    :drop_column,
+    :fill_column,
+    :rename_column,
+    :widen_to_many
+  ]
+
+  # A $n parameter of a create backfill's SQL.
+  @param_regex ~r/\$(\d+)/
 
   @logical_types %{
     "boolean" => :boolean,
@@ -122,14 +147,18 @@ defmodule Hologram.Migration.RowEffects do
   @doc """
   Returns what the given renders leave in the rows that existed before them, by table: the final
   value of every member column, the columns a render refused over any row, the values a render
-  refused the rows holding nil in, by the column they were in, and the row-set changes. Each table
-  also names its entity type and the member each column holds.
+  refused the rows holding nil in, by the column they were in, and the row-set changes: which rows
+  a create backfill made. Each table also names its entity type and the member each column holds.
+  The rows a create backfill made in a table holding rows already are a group, keyed by the table
+  and the group's number, with the table's entity type and members.
 
   Each render is a list of logical ops, rendered one after another as `Hologram.Migrator`
   applies a draft's runs (`validate_filled_adds: true` only for the first), each from the model
   the one before leaves, starting at the given model. The tables are those of the given model's
-  mapping, keyed by their names in the model the renders leave, and the columns are the attribute
-  and to-one reference columns of that model's mapping.
+  mapping, the tables the renders create that a create backfill makes rows in and the join tables
+  a widened to-one moves rows into, keyed by their names in the model the renders leave. The columns
+  are the attribute and to-one reference columns of that model's mapping, and a join table's
+  target_id.
   """
   @spec of(list(list(%{atom => any})), %{atom => any}) :: t
   def of(renders, model) do
@@ -143,7 +172,7 @@ defmodule Hologram.Migration.RowEffects do
       |> Enum.with_index()
       |> Enum.reduce({initial_state(term), model}, fn {ops, index}, {state, current} ->
         render = Renderer.render(ops, current, validate_filled_adds: index == 0)
-        state = Enum.reduce(render.transactional ++ render.tail, state, &interpret/2)
+        state = Enum.reduce(render.transactional ++ render.tail, state, &interpret_with_groups/2)
 
         {state, render.post_model}
       end)
@@ -153,27 +182,21 @@ defmodule Hologram.Migration.RowEffects do
 
   @doc """
   Returns whether the rows dev's renders leave equal the ones production's leave, given their
-  effects (see `of/2`): no `differences/2` and the same row-set changes.
+  effects (see `of/2`): no `differences/2`.
   """
   @spec same?(t, t) :: boolean
-  def same?(dev, production) do
-    differences(dev, production) == [] and
-      Enum.all?(production, fn {table, production_table} ->
-        case dev[table] do
-          %{refused: [], row_sets: row_sets} -> row_sets == production_table.row_sets
-          _skipped_or_missing -> true
-        end
-      end)
-  end
+  def same?(dev, production), do: differences(dev, production) == []
 
   @doc """
   Returns every column whose value in the rows dev's renders leave differs from production's,
-  given their effects (see `of/2`), with its table, entity type and member. A column whose
-  difference is only in what an op read comes after the others, so the columns that cause a
-  difference come first. Otherwise they're ordered by table and column.
+  given their effects (see `of/2`), with its table, entity type and member. A table whose row-set
+  changes differ is in it too, with nil for the column and the member and the two lists of changes
+  as the values. A difference only in what an op read comes after the others, so the columns that
+  cause a difference come first. Otherwise they're ordered by table and column, a table's row set
+  after its columns and its groups after it.
 
-  A table dev refused a column over held no row when dev ran, so no row of it can differ: it's
-  skipped. A value dev required holds a value in every row of dev's database, since dev got past
+  A table or group dev refused a column over held no row when dev ran, so no row of it can differ:
+  it's skipped, and so is one whose rows were made from it. A value dev required holds a value in every row of dev's database, since dev got past
   the step requiring it, so both sides are compared as if it can't be nil. A column production
   refused, or required a value in that can be nil even so, differs with `{:refused, table, column}`
   as production's value: production would refuse rows dev holds.
@@ -187,17 +210,51 @@ defmodule Hologram.Migration.RowEffects do
       |> Enum.flat_map(fn {_column, expr} -> non_nil_with_inputs(expr) end)
       |> MapSet.new()
 
+    empty = empty_keys(dev)
+
     {own, inherited} =
       (Map.keys(dev) ++ Map.keys(production))
       |> Enum.uniq()
-      |> Enum.sort()
+      |> Enum.reject(&MapSet.member?(empty, &1))
+      |> Enum.sort_by(&key_order/1)
       |> Enum.flat_map(&table_differences(&1, dev[&1], production[&1], facts))
       |> Enum.split_with(&own_difference?({&1.table, &1.column}, &1.dev, &1.production))
 
     own ++ inherited
   end
 
-  defp table_differences(_table, %{refused: [_first | _rest]}, _production_table, _facts), do: []
+  # The tables and groups dev held no row of: the ones it refused a column over, and the ones whose
+  # rows were made from one of those.
+  defp empty_keys(dev) do
+    refused = for {key, %{refused: [_first | _rest]}} <- dev, into: MapSet.new(), do: key
+
+    sources =
+      for {key, %{row_sets: [row_set | _rest]}} <- dev, into: %{}, do: {key, source(row_set)}
+
+    add_made_from_empty(refused, sources)
+  end
+
+  defp add_made_from_empty(empty, sources) do
+    made_from_empty =
+      for {key, source} <- sources,
+          MapSet.member?(empty, source),
+          not MapSet.member?(empty, key),
+          do: key
+
+    case made_from_empty do
+      [] -> empty
+      keys -> add_made_from_empty(MapSet.union(empty, MapSet.new(keys)), sources)
+    end
+  end
+
+  # The table or group the rows of a row set were made from: a create's own inputs come first.
+  defp source({:create_rows, _term, [{key, _columns} | _rest]}), do: key
+
+  defp source({:widen_to_many, %{table: key}, []}), do: key
+
+  defp key_order({table, number}), do: {table, number}
+
+  defp key_order(table), do: {table, -1}
 
   defp table_differences(table, dev_table, production_table, facts) do
     dev_columns = assume_columns(dev_table, facts)
@@ -221,19 +278,43 @@ defmodule Hologram.Migration.RowEffects do
           %{}
       end
 
-    differing
-    |> Map.merge(refused)
-    |> Enum.sort()
-    |> Enum.map(fn {column, production_value} ->
-      %{
-        column: column,
-        dev: dev_columns[column],
-        entity_type: table_info(dev_table, production_table, & &1.entity_type),
-        member: table_info(dev_table, production_table, & &1.members[column]),
-        production: production_value,
-        table: table
-      }
-    end)
+    entity_type = table_info(dev_table, production_table, & &1.entity_type)
+
+    column_differences =
+      differing
+      |> Map.merge(refused)
+      |> Enum.sort()
+      |> Enum.map(fn {column, production_value} ->
+        %{
+          column: column,
+          dev: dev_columns[column],
+          entity_type: entity_type,
+          member: table_info(dev_table, production_table, & &1.members[column]),
+          production: production_value,
+          table: table
+        }
+      end)
+
+    dev_row_sets = assume_row_sets(dev_table, facts)
+    production_row_sets = assume_row_sets(production_table, facts)
+
+    row_set_differences =
+      if dev_row_sets == production_row_sets do
+        []
+      else
+        [
+          %{
+            column: nil,
+            dev: dev_row_sets,
+            entity_type: entity_type,
+            member: nil,
+            production: production_row_sets,
+            table: table
+          }
+        ]
+      end
+
+    Enum.concat(column_differences, row_set_differences)
   end
 
   defp table_info(dev_table, production_table, fun) do
@@ -246,13 +327,29 @@ defmodule Hologram.Migration.RowEffects do
   # Whether the two values of the given column differ other than only in what the same op read
   # from other columns: a difference in what the column itself held before the op is its own. The
   # inputs name the columns as they were when the op ran, so an op naming the one column it writes
-  # is looked up by that name, which a later rename doesn't change.
-  defp own_difference?(column, {:opaque, op, dev_inputs}, {:opaque, op, production_inputs}) do
-    written = written_column(op, column)
+  # is looked up by that name, which a later rename doesn't change. Row sets differ on their own
+  # unless they're the same changes, each over other values.
+  defp own_difference?(column, {kind, term, dev_inputs}, {kind, term, production_inputs})
+       when kind in [:computed, :opaque] do
+    written = written_column(term, column)
 
     input_names(dev_inputs) != input_names(production_inputs) or
       input_value(dev_inputs, written) != input_value(production_inputs, written)
   end
+
+  defp own_difference?({_table, nil}, dev_row_sets, production_row_sets)
+       when is_list(dev_row_sets) and is_list(production_row_sets) do
+    length(dev_row_sets) != length(production_row_sets) or
+      dev_row_sets
+      |> Enum.zip(production_row_sets)
+      |> Enum.any?(fn
+        {{kind, term, _dev_inputs}, {kind, term, _production_inputs}} -> false
+        _other -> true
+      end)
+  end
+
+  defp own_difference?(column, {:remap, mapping, dev_expr}, {:remap, mapping, production_expr}),
+    do: own_part?(column, dev_expr, production_expr)
 
   defp own_difference?(
          column,
@@ -299,16 +396,26 @@ defmodule Hologram.Migration.RowEffects do
 
   defp assume({:cast, type, expr}, facts), do: {:cast, type, assume(expr, facts)}
 
-  defp assume({:opaque, op, inputs}, facts) do
-    inputs =
-      Enum.map(inputs, fn {table, columns} ->
-        {table, Enum.map(columns, fn {name, expr} -> {name, assume(expr, facts)} end)}
-      end)
+  defp assume({:remap, mapping, expr}, facts), do: {:remap, mapping, assume(expr, facts)}
 
-    {:opaque, op, inputs}
-  end
+  defp assume({kind, term, inputs}, facts) when kind in [:computed, :opaque],
+    do: {kind, term, assume_inputs(inputs, facts)}
 
   defp assume(expr, _facts), do: expr
+
+  defp assume_inputs(inputs, facts) do
+    Enum.map(inputs, fn {table, columns} ->
+      {table, Enum.map(columns, fn {name, expr} -> {name, assume(expr, facts)} end)}
+    end)
+  end
+
+  defp assume_row_sets(nil, _facts), do: []
+
+  defp assume_row_sets(table_effects, facts) do
+    Enum.map(table_effects.row_sets, fn {kind, term, inputs} ->
+      {kind, term, assume_inputs(inputs, facts)}
+    end)
+  end
 
   defp initial_state(term) do
     tables =
@@ -318,15 +425,7 @@ defmodule Hologram.Migration.RowEffects do
             {column, {:orig, table, column, type}}
           end)
 
-        {table,
-         %{
-           columns: columns,
-           entity_type: nil,
-           members: %{},
-           refused: [],
-           required: [],
-           row_sets: []
-         }}
+        {table, new_table(columns, definition.columns)}
       end)
 
     # The columns NOT NULL at the start can't be nil, nor can a value a tightening required.
@@ -336,23 +435,54 @@ defmodule Hologram.Migration.RowEffects do
           into: MapSet.new(),
           do: {:orig, table, column, type}
 
-    %{enum_types: term.enum_types, non_nil: non_nil, tables: tables}
+    # The values of each enum type at the start are the ones a row can hold there. The tables the
+    # renders create are kept, by their column definitions, until rows are made in them.
+    %{
+      created: MapSet.new(),
+      enum_types: term.enum_types,
+      non_nil: non_nil,
+      start_enum_types: term.enum_types,
+      tables: tables
+    }
   end
 
+  defp new_table(columns, definitions) do
+    %{
+      columns: columns,
+      entity_type: nil,
+      members: %{},
+      refused: [],
+      required: [],
+      row_sets: [],
+      types: Map.new(definitions, fn {column, %{type: type}} -> {column, type} end)
+    }
+  end
+
+  # An entity's table and the join tables of its to-manys, whose target_id column holds the
+  # relationship, each with its groups.
   defp effects(state, mapping) do
     for {entity_type, entry} <- mapping,
-        %{} = table_effects <- [state.tables[entry.table]],
+        {table, members} <- [{entry.table, entity_members(entry)} | join_members(entry)],
+        key <- [table | group_keys(state, table)],
+        %{} = table_effects <- [state.tables[key]],
         into: %{} do
-      members = for column <- entry.columns, member <- member(column), into: %{}, do: member
-
-      {entry.table,
-       %{
-         table_effects
-         | columns: Map.take(table_effects.columns, Map.keys(members)),
-           entity_type: entity_type,
-           members: members
-       }}
+      {key,
+       table_effects
+       |> Map.delete(:types)
+       |> Map.merge(%{
+         columns: Map.take(table_effects.columns, Map.keys(members)),
+         entity_type: entity_type,
+         members: members
+       })}
     end
+  end
+
+  defp entity_members(entry),
+    do: for(column <- entry.columns, member <- member(column), into: %{}, do: member)
+
+  defp join_members(entry) do
+    for join_table <- Map.get(entry, :join_tables, []),
+        do: {join_table.name, %{"target_id" => join_table.relationship}}
   end
 
   # The to-ones are the only relationships an entity table holds a column of.
@@ -364,6 +494,8 @@ defmodule Hologram.Migration.RowEffects do
   # Column definitions hold no default, so a column added without a backfill holds nil in every row
   # that predates it - a declared default the renderer stamps arrives as the backfill.
   defp interpret(%{op: :add_column} = op, state) do
+    state = put_type(state, op.table, op.column, op.definition.type)
+
     cond do
       Map.has_key?(op, :backfill) ->
         put_column(state, op.table, op.column, {:const, op.backfill, op.definition.type})
@@ -382,44 +514,71 @@ defmodule Hologram.Migration.RowEffects do
   # cast. A change of nullability or default alone changes no value.
   defp interpret(%{op: :alter_column} = op, state) do
     case get_in(state, [:tables, op.table, :columns, op.column]) do
-      nil -> state
-      expr -> alter(op, expr, state)
+      nil ->
+        state
+
+      expr ->
+        op
+        |> alter(expr, state)
+        |> put_type(op.table, op.column, op.after.type)
     end
   end
 
   defp interpret(%{op: :drop_column} = op, state) do
-    update_table(state, op.table, &%{&1 | columns: Map.delete(&1.columns, op.column)})
+    update_table(state, op.table, fn table_effects ->
+      %{
+        table_effects
+        | columns: Map.delete(table_effects.columns, op.column),
+          types: Map.delete(table_effects.types, op.column)
+      }
+    end)
+  end
+
+  defp interpret(%{op: :create_table} = op, state) do
+    %{state | created: MapSet.put(state.created, op.table)}
   end
 
   defp interpret(%{op: :drop_table} = op, state) do
-    %{state | tables: Map.delete(state.tables, op.table)}
+    %{
+      state
+      | created: MapSet.delete(state.created, op.table),
+        tables: Map.drop(state.tables, [op.table | group_keys(state, op.table)])
+    }
   end
 
   defp interpret(%{op: :rename_column} = op, state) do
     rename = fn column -> if column == op.from, do: op.to, else: column end
 
     update_table(state, op.table, fn table_effects ->
-      columns =
-        case Map.pop(table_effects.columns, op.from) do
-          {nil, columns} -> columns
-          {expr, columns} -> Map.put(columns, op.to, expr)
-        end
-
       %{
         table_effects
-        | columns: columns,
+        | columns: rename_key(table_effects.columns, op.from, op.to),
           refused: Enum.map(table_effects.refused, rename),
           required:
-            Enum.map(table_effects.required, fn {column, expr} -> {rename.(column), expr} end)
+            Enum.map(table_effects.required, fn {column, expr} -> {rename.(column), expr} end),
+          types: rename_key(table_effects.types, op.from, op.to)
       }
     end)
   end
 
   defp interpret(%{op: :rename_table} = op, state) do
-    case Map.pop(state.tables, op.from) do
-      {nil, _tables} -> state
-      {table_effects, tables} -> %{state | tables: Map.put(tables, op.to, table_effects)}
-    end
+    created =
+      if MapSet.member?(state.created, op.from) do
+        state.created
+        |> MapSet.delete(op.from)
+        |> MapSet.put(op.to)
+      else
+        state.created
+      end
+
+    tables =
+      state
+      |> group_keys(op.from)
+      |> Enum.reduce(rename_key(state.tables, op.from, op.to), fn {_from, number} = key, tables ->
+        rename_key(tables, key, {op.to, number})
+      end)
+
+    %{state | created: created, tables: tables}
   end
 
   defp interpret(%{op: :add_enum_value} = op, state) do
@@ -437,41 +596,260 @@ defmodule Hologram.Migration.RowEffects do
     %{state | enum_types: Map.delete(state.enum_types, op.enum_type)}
   end
 
-  defp interpret(%{op: kind}, state) when kind in @passing_ops, do: state
+  # Only the type's name changes, in every value of the type too.
+  defp interpret(%{op: :rename_enum_type, from: from, to: to}, state) do
+    rename = &rename_type(&1, from, to)
 
-  defp interpret(%{op: kind} = op, state) when kind in @opaque_ops do
-    written = opaque_columns(op, state)
-    tables = Enum.map(written, fn {table, _columns} -> table end)
-
-    # What the op's tables and the tables its fill reads hold right before it.
-    inputs =
-      for table <- Enum.uniq(tables ++ Map.get(op, :reads, [])),
-          %{columns: columns} <- [state.tables[table]],
-          do: {table, Enum.sort(columns)}
-
-    expr = {:opaque, stable(op), inputs}
-
-    state =
-      Enum.reduce(written, state, fn {table, columns}, state ->
-        make_opaque(state, table, columns, expr)
+    tables =
+      Map.new(state.tables, fn {table, table_effects} ->
+        {table,
+         %{
+           table_effects
+           | columns:
+               Map.new(table_effects.columns, fn {name, expr} -> {name, rename.(expr)} end),
+             required:
+               Enum.map(table_effects.required, fn {name, expr} -> {name, rename.(expr)} end),
+             row_sets:
+               Enum.map(table_effects.row_sets, fn {kind, term, inputs} ->
+                 {kind, term, rename_inputs(inputs, from, to)}
+               end),
+             types:
+               Map.new(table_effects.types, fn {name, type} ->
+                 {name, rename_name(type, from, to)}
+               end)
+         }}
       end)
 
-    case op do
-      %{op: :rebuild_enum_type} ->
-        %{state | enum_types: Map.put(state.enum_types, op.enum_type, op.values)}
+    %{
+      state
+      | enum_types: rename_key(state.enum_types, from, to),
+        non_nil: MapSet.new(state.non_nil, rename),
+        start_enum_types: rename_key(state.start_enum_types, from, to),
+        tables: tables
+    }
+  end
 
-      %{op: :rename_enum_type} ->
-        {values, enum_types} = Map.pop(state.enum_types, op.from)
-        %{state | enum_types: Map.put(enum_types, op.to, values)}
+  # It names no table: every column of its type follows the label.
+  defp interpret(%{op: :rename_enum_value} = op, state) do
+    columns =
+      for {table, table_effects} <- state.tables,
+          {column, type} <- table_effects.types,
+          type == op.enum_type,
+          do: {table, column}
 
-      _other ->
+    rename = fn values -> Enum.map(values, &if(&1 == op.from, do: op.to, else: &1)) end
+
+    state
+    |> remap_columns(columns, %{op.from => op.to})
+    |> Map.update!(:enum_types, &Map.replace_lazy(&1, op.enum_type, rename))
+  end
+
+  # A rebuild without a remap carries each label over as it is. One remapping only the rows another
+  # column singles out leaves the columns it converts opaque.
+  defp interpret(%{op: :rebuild_enum_type} = op, state) do
+    remap = Map.get(op, :remap, [])
+
+    columns =
+      Enum.flat_map(op.columns, fn {table, column} ->
+        [{table, column} | Enum.map(group_keys(state, table), &{&1, column})]
+      end)
+
+    state =
+      if Enum.any?(remap, & &1.scope) do
+        opaque(state, op, columns)
+      else
+        remap_columns(state, columns, Map.new(remap, &{&1.from, &1.to}))
+      end
+
+    %{state | enum_types: Map.put(state.enum_types, op.enum_type, op.values)}
+  end
+
+  # An Elixir fn reads only its arguments, an SQL expression any column of its table and of the
+  # tables it reads. One filling only the nils leaves the other values.
+  defp interpret(%{op: :fill_column} = op, state) do
+    case get_in(state, [:tables, op.table, :columns, op.column]) do
+      nil ->
         state
+
+      expr ->
+        computed = {:computed, stable(op), fill_inputs(op, state)}
+        value = if op.nulls_only, do: fill_nil(expr, computed, state), else: computed
+
+        put_column(state, op.table, op.column, if(refused?(expr), do: expr, else: value))
     end
   end
+
+  # A create backfill makes rows only for the source rows whose link is nil, which it then points at
+  # them. A link holds the new row's id, so only which rows get one tells two links apart. A source
+  # table not tracked holds no row to make one for.
+  defp interpret(%{op: :create_rows} = op, state) do
+    case get_in(state, [:tables, op.table, :columns, op.column]) do
+      nil ->
+        state
+
+      link ->
+        inputs = table_inputs(state, op.table, op.reads)
+        which = {:computed, which_rows(op), inputs}
+
+        state
+        |> put_column(op.table, op.column, fill_nil(link, which, state))
+        |> put_created_rows(op, inputs)
+    end
+  end
+
+  # The join table the draft creates takes a row for each row whose reference isn't nil, holding the
+  # reference's value. For a group's rows, it takes a group of its own.
+  defp interpret(%{op: :widen_to_many} = op, state) do
+    with %{columns: columns, types: types} <- state.tables[op.table],
+         {:ok, reference} <- Map.fetch(columns, op.column),
+         {:ok, key} <- join_key(state, op) do
+      join_table =
+        new_table(%{"target_id" => reference}, %{"target_id" => %{type: types[op.column]}})
+
+      join_table =
+        if refused?(reference), do: %{join_table | refused: ["target_id"]}, else: join_table
+
+      join_table = %{
+        join_table
+        | row_sets: [{:widen_to_many, Map.take(op, [:column, :join_table, :table]), []}]
+      }
+
+      %{
+        state
+        | created: MapSet.delete(state.created, op.join_table),
+          tables: Map.put(state.tables, key, join_table)
+      }
+    else
+      _untracked -> state
+    end
+  end
+
+  defp interpret(%{op: kind}, state) when kind in @passing_ops, do: state
 
   defp interpret(op, _state) do
     raise ArgumentError, "row effects don't know the physical op kind #{inspect(op.op)}"
   end
+
+  # An op on a table, then the same op on each group of rows created in it before.
+  defp interpret_with_groups(%{op: kind, table: table} = op, state) when kind in @group_ops do
+    keys = group_keys(state, table)
+
+    Enum.reduce(keys, interpret(op, state), &interpret(%{op | table: &1}, &2))
+  end
+
+  defp interpret_with_groups(op, state), do: interpret(op, state)
+
+  # The rows made in a table the draft creates are its rows, and in a table tracked already a group.
+  defp put_created_rows(state, op, inputs) do
+    target = op.entry.table
+
+    cond do
+      Map.has_key?(state.tables, target) ->
+        key = {target, length(group_keys(state, target))}
+        %{state | tables: Map.put(state.tables, key, created_rows(op, inputs))}
+
+      MapSet.member?(state.created, target) ->
+        %{
+          state
+          | created: MapSet.delete(state.created, target),
+            tables: Map.put(state.tables, target, created_rows(op, inputs))
+        }
+
+      true ->
+        state
+    end
+  end
+
+  # Each column given to the rows made holds what the op computes for it, and every other column
+  # nil. Which source rows get one is the row set.
+  defp created_rows(op, inputs) do
+    nils = Map.new(op.entry.columns, &{&1.name, {:const, nil, &1.sql_type}})
+    given = Map.new(op.columns, &{&1.column, {:computed, created_term(op, &1), inputs}})
+    definitions = Map.new(op.entry.columns, &{&1.name, %{type: &1.sql_type}})
+
+    %{
+      new_table(Map.merge(nils, given), definitions)
+      | row_sets: [{:create_rows, which_rows(op), inputs}]
+    }
+  end
+
+  defp join_key(state, op) do
+    cond do
+      MapSet.member?(state.created, op.join_table) ->
+        {:ok, op.join_table}
+
+      is_tuple(op.table) and Map.has_key?(state.tables, op.join_table) ->
+        {:ok, {op.join_table, length(group_keys(state, op.join_table))}}
+
+      true ->
+        :error
+    end
+  end
+
+  # The keys the groups of rows created in a table are kept under, in the order they were made.
+  defp group_keys(state, table) do
+    state.tables
+    |> Map.keys()
+    |> Enum.filter(&match?({^table, _number}, &1))
+    |> Enum.sort()
+  end
+
+  # The SQL of one column of the rows made, with the parameters it binds, numbered in the order it
+  # binds them: the op binds one list across all its columns.
+  defp created_term(op, column) do
+    {values, joins, params} = op.sql
+    {_name, sql} = List.keyfind(values, column.column, 0)
+
+    numbers =
+      @param_regex
+      |> Regex.scan(sql, capture: :all_but_first)
+      |> Enum.map(fn [number] -> number end)
+      |> Enum.uniq()
+
+    renumbered =
+      Regex.replace(@param_regex, sql, fn _param, number ->
+        "$#{Enum.find_index(numbers, &(&1 == number)) + 1}"
+      end)
+
+    used = Enum.map(numbers, &Enum.at(params, String.to_integer(&1) - 1))
+
+    column
+    |> stable()
+    |> Map.merge(%{joins: joins, params: used, sql: renumbered})
+  end
+
+  # What decides which source rows get a row: the given values' SQL with skip_nil, and the link.
+  defp which_rows(op) do
+    op
+    |> stable()
+    |> Map.drop([:columns, :enum_uses, :sort_keys, :sql])
+  end
+
+  defp fill_inputs(%{arg_columns: arg_columns} = op, state) do
+    columns = state.tables[op.table].columns
+
+    [{op.table, Enum.map(arg_columns, fn {name, _type} -> {name, columns[name]} end)}]
+  end
+
+  defp fill_inputs(op, state), do: table_inputs(state, op.table, op.reads)
+
+  # What an op's own rows, and the tables it reads with the groups of rows created in them, hold
+  # right before it: a row's values are computed from its own and those of the tables read.
+  defp table_inputs(state, own, reads) do
+    read_keys =
+      reads
+      |> Enum.map(&table_name/1)
+      |> Enum.uniq()
+      |> Enum.flat_map(&[&1 | group_keys(state, &1)])
+
+    for key <- Enum.uniq([own | read_keys]),
+        %{columns: columns} <- [state.tables[key]],
+        do: {key, Enum.sort(columns)}
+  end
+
+  defp table_name({table, _number}), do: table
+
+  defp table_name(table), do: table
 
   # An Elixir fn fill names the migration's own module, which a draft and its finalized file name
   # otherwise, so only the function's name, unique within the module, is kept. The name stands for
@@ -498,50 +876,70 @@ defmodule Hologram.Migration.RowEffects do
 
   defp add_value(values, %{value: value}), do: List.insert_at(values, -1, value)
 
-  # The columns the op writes, by table, or :all of a table's. A fill writes its column, a create
-  # backfill links the rows it makes from the source table's column, and a rebuild converts the
-  # columns it names. Another op writes every column of the table it names, else of every table:
-  # an enum type's rename names none. The table a create backfill makes rows in counts whole.
-  defp opaque_columns(%{op: :fill_column} = op, _state), do: [{op.table, [op.column]}]
-
-  defp opaque_columns(%{op: :create_rows} = op, _state) do
-    targets =
-      op.columns
-      |> Enum.map(& &1.table)
-      |> Enum.uniq()
-      |> Enum.map(&{&1, :all})
-
-    [{op.table, [op.column]} | targets]
+  defp rename_key(map, from, to) do
+    case Map.pop(map, from) do
+      {nil, map} -> map
+      {value, map} -> Map.put(map, to, value)
+    end
   end
 
-  defp opaque_columns(%{op: :rebuild_enum_type} = op, _state) do
-    op.columns
-    |> Enum.group_by(fn {table, _column} -> table end, fn {_table, column} -> column end)
-    |> Enum.sort()
-  end
+  defp rename_name(from, from, to), do: to
 
-  defp opaque_columns(%{table: table}, _state), do: [{table, :all}]
+  defp rename_name(name, _from, _to), do: name
 
-  defp opaque_columns(_op, state) do
-    state.tables
-    |> Map.keys()
-    |> Enum.map(&{&1, :all})
-  end
+  defp rename_type({:orig, table, column, type}, from, to),
+    do: {:orig, table, column, rename_name(type, from, to)}
 
-  defp make_opaque(state, table, columns, expr) do
-    update_table(state, table, fn table_effects ->
-      %{
-        table_effects
-        | columns: Map.new(table_effects.columns, &opaque_column(&1, columns, expr))
-      }
+  defp rename_type({:const, value, type}, from, to),
+    do: {:const, value, rename_name(type, from, to)}
+
+  defp rename_type({:cast, type, expr}, from, to),
+    do: {:cast, rename_name(type, from, to), rename_type(expr, from, to)}
+
+  defp rename_type({:fill_nil, expr, value}, from, to),
+    do: {:fill_nil, rename_type(expr, from, to), rename_type(value, from, to)}
+
+  defp rename_type({:remap, mapping, expr}, from, to),
+    do: {:remap, mapping, rename_type(expr, from, to)}
+
+  defp rename_type({kind, term, inputs}, from, to) when kind in [:computed, :opaque],
+    do: {kind, term, rename_inputs(inputs, from, to)}
+
+  defp rename_type(expr, _from, _to), do: expr
+
+  defp rename_inputs(inputs, from, to) do
+    Enum.map(inputs, fn {table, columns} ->
+      {table, Enum.map(columns, fn {name, expr} -> {name, rename_type(expr, from, to)} end)}
     end)
   end
 
-  # A refused column stays refused whatever follows.
-  defp opaque_column({_name, {:refused, _table, _column}} = column, _columns, _expr), do: column
+  defp remap_columns(state, columns, mapping) do
+    Enum.reduce(columns, state, fn {table, column}, state ->
+      case get_in(state, [:tables, table, :columns, column]) do
+        nil -> state
+        expr -> put_column(state, table, column, remap(mapping, expr, state))
+      end
+    end)
+  end
 
-  defp opaque_column({name, value}, columns, expr) do
-    if columns == :all or name in columns, do: {name, expr}, else: {name, value}
+  # The columns become the op over what their tables hold right before it. A refused column stays
+  # refused.
+  defp opaque(state, op, columns) do
+    tables =
+      columns
+      |> Enum.map(fn {table, _column} -> table end)
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    expr = {:opaque, stable(op), Enum.flat_map(tables, &table_inputs(state, &1, []))}
+
+    Enum.reduce(columns, state, fn {table, column}, state ->
+      case get_in(state, [:tables, table, :columns, column]) do
+        nil -> state
+        {:refused, _table, _column} -> state
+        _expr -> put_column(state, table, column, expr)
+      end
+    end)
   end
 
   defp alter(op, expr, state) do
@@ -574,8 +972,10 @@ defmodule Hologram.Migration.RowEffects do
     |> update_table(table, &%{&1 | required: Enum.uniq([{column, expr} | &1.required])})
   end
 
-  # A value that can't be nil, and the values it can't be nil without: a cast of nil is nil.
-  defp non_nil_with_inputs({:cast, _type, input} = expr), do: [expr | non_nil_with_inputs(input)]
+  # A value that can't be nil, and the values it can't be nil without: a cast or a remap of nil is
+  # nil.
+  defp non_nil_with_inputs({kind, _type_or_mapping, input} = expr) when kind in [:cast, :remap],
+    do: [expr | non_nil_with_inputs(input)]
 
   defp non_nil_with_inputs(expr), do: [expr]
 
@@ -603,6 +1003,10 @@ defmodule Hologram.Migration.RowEffects do
     update_table(state, table, &%{&1 | columns: Map.put(&1.columns, column, expr)})
   end
 
+  defp put_type(state, table, column, type) do
+    update_table(state, table, &%{&1 | types: Map.put(&1.types, column, type)})
+  end
+
   defp refuse(state, table, column) do
     update_table(state, table, fn table_effects ->
       refused =
@@ -618,7 +1022,8 @@ defmodule Hologram.Migration.RowEffects do
     end)
   end
 
-  # Only the tables tracked from the start: another table holds no row that predates the renders.
+  # Only the tables tracked: another table holds no row that predates the renders, or that a render
+  # made from one.
   defp update_table(state, table, fun) do
     case Map.fetch(state.tables, table) do
       {:ok, table_effects} -> %{state | tables: Map.put(state.tables, table, fun.(table_effects))}
@@ -649,7 +1054,8 @@ defmodule Hologram.Migration.RowEffects do
 
   defp structurally_nil?({:fill_nil, _expr, value}, non_nil), do: nil?(value, non_nil)
 
-  defp structurally_nil?({:cast, _type, expr}, non_nil), do: nil?(expr, non_nil)
+  defp structurally_nil?({kind, _type_or_mapping, expr}, non_nil) when kind in [:cast, :remap],
+    do: nil?(expr, non_nil)
 
   defp structurally_nil?(_expr, _non_nil), do: true
 
@@ -661,7 +1067,74 @@ defmodule Hologram.Migration.RowEffects do
 
   defp type_of({:cast, type, _expr}), do: type
 
+  defp type_of({:remap, _mapping, expr}), do: type_of(expr)
+
   defp type_of(_expr), do: nil
+
+  # A remap of a remap is the two composed, and of a constant the constant remapped. It keeps only
+  # the values the expression can hold that it renames to another one, so renames that meet the
+  # same values compare equal: a label renamed twice is the label renamed once.
+  defp remap(_mapping, {:refused, _table, _column} = expr, _state), do: expr
+
+  defp remap(_mapping, {:const, nil, _type} = expr, _state), do: expr
+
+  defp remap(mapping, {:const, value, type}, _state),
+    do: {:const, Map.get(mapping, value, value), type}
+
+  defp remap(mapping, {:remap, inner_mapping, expr}, state),
+    do: remap(compose(inner_mapping, mapping), expr, state)
+
+  defp remap(mapping, expr, state) do
+    held =
+      case values(expr, state) do
+        :any -> mapping
+        values -> Map.take(mapping, values)
+      end
+
+    case Map.reject(held, fn {from, to} -> from == to end) do
+      empty when empty == %{} -> expr
+      renames -> {:remap, renames, expr}
+    end
+  end
+
+  # The first mapping, then the second: a value the first renames goes on through the second, and
+  # one it leaves takes the second's rename.
+  defp compose(first, second) do
+    second
+    |> Map.drop(Map.keys(first))
+    |> Map.merge(Map.new(first, fn {from, to} -> {from, Map.get(second, to, to)} end))
+  end
+
+  # The non-nil values the expression can hold, or :any. A row holds a value of its column's enum
+  # type at the start.
+  defp values({:orig, _table, _column, type}, state),
+    do: Map.get(state.start_enum_types, type, :any)
+
+  defp values({:const, nil, _type}, _state), do: []
+
+  defp values({:const, value, _type}, _state), do: [value]
+
+  defp values({:fill_nil, expr, value}, state) do
+    case {values(expr, state), values(value, state)} do
+      {:any, _value_values} -> :any
+      {_expr_values, :any} -> :any
+      {expr_values, value_values} -> Enum.uniq(expr_values ++ value_values)
+    end
+  end
+
+  defp values({:remap, mapping, expr}, state) do
+    case values(expr, state) do
+      :any ->
+        :any
+
+      expr_values ->
+        expr_values
+        |> Enum.map(&Map.get(mapping, &1, &1))
+        |> Enum.uniq()
+    end
+  end
+
+  defp values(_expr, _state), do: :any
 
   defp cast(to_type, expr, state) do
     case {type_of(expr), expr} do

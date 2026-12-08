@@ -2,6 +2,7 @@ defmodule Hologram.Migration.RowEffectsTest do
   use Hologram.Test.BasicCase, async: true
 
   alias Hologram.Entity.Model
+  alias Hologram.Migration.Renderer
   alias Hologram.Migration.RowEffects
   alias Hologram.Migration.Rows
 
@@ -14,6 +15,15 @@ defmodule Hologram.Migration.RowEffectsTest do
     add_attribute :street, :string
   end
   """
+
+  @accounts_base @base <>
+                   """
+
+                   create_entity_type MyApp.Account do
+                     add_attribute :name, :string
+                     add_relationship :address, MyApp.Address
+                   end
+                   """
 
   @row %{id: "address", code: "007", note: nil, street: "Main"}
 
@@ -29,8 +39,8 @@ defmodule Hologram.Migration.RowEffectsTest do
 
   # Whether dev, applying the runs one at a time, leaves the rows that predate them as production,
   # applying them as one file, does.
-  defp same?(runs) do
-    {dev, production} = effects(runs)
+  defp same?(runs, base \\ @base) do
+    {dev, production} = effects(runs, base)
 
     RowEffects.same?(dev, production)
   end
@@ -277,8 +287,14 @@ defmodule Hologram.Migration.RowEffectsTest do
              end}
         ])
 
-      assert [%{column: "city"}, %{column: "place_id", dev: {:opaque, _op, _inputs}}] =
-               RowEffects.differences(dev, production)
+      differences = RowEffects.differences(dev, production)
+
+      assert Enum.map(differences, &{&1.table, &1.column}) == [
+               {"my_app_address", "city"},
+               {"my_app_address", "place_id"},
+               {"my_app_place", "name"},
+               {"my_app_place", nil}
+             ]
     end
   end
 
@@ -434,16 +450,429 @@ defmodule Hologram.Migration.RowEffectsTest do
     end
   end
 
+  describe "of/2 and same?/2, for enums, computed fills and created rows" do
+    @enum_base """
+    create_entity_type MyApp.Address do
+      add_attribute :code, :string
+      add_attribute :phase, :enum, values: [:draft, :live], default: :draft
+      add_attribute :street, :string
+    end
+    """
+
+    @places_base @base <>
+                   """
+
+                   create_entity_type MyApp.Place do
+                     add_attribute :name, :string
+                   end
+                   """
+
+    test "an enum value renamed in two runs is the value renamed once" do
+      model = Model.fold(Model.empty(), base_ops(@enum_base))
+
+      dev =
+        RowEffects.of(
+          [
+            ops("20261208090000001", ~s(update_entity_type MyApp.Address do
+                 rename_enum_value :phase, :draft, :fresh
+               end)),
+            ops("20261208090000002", ~s(update_entity_type MyApp.Address do
+                 rename_enum_value :phase, :fresh, :new
+               end))
+          ],
+          model
+        )
+
+      once =
+        RowEffects.of(
+          [
+            ops("20261208090000001", ~s(update_entity_type MyApp.Address do
+                 rename_enum_value :phase, :draft, :new
+               end))
+          ],
+          model
+        )
+
+      assert RowEffects.same?(dev, once)
+
+      assert {:remap, %{"draft" => "new"}, {:orig, "my_app_address", "phase", _type}} =
+               dev["my_app_address"].columns["phase"]
+    end
+
+    test "an enum value renamed and back leaves the column as it was" do
+      {dev, production} =
+        effects(
+          [
+            ~s(update_entity_type MyApp.Address do
+                 rename_enum_value :phase, :draft, :fresh
+               end),
+            ~s(update_entity_type MyApp.Address do
+                 rename_enum_value :phase, :fresh, :draft
+               end)
+          ],
+          @enum_base
+        )
+
+      assert RowEffects.same?(dev, production)
+      assert {:orig, "my_app_address", "phase", _type} = dev["my_app_address"].columns["phase"]
+    end
+
+    test "an enum value renamed after the run that added its attribute is the same" do
+      assert_same([
+        ~s(update_entity_type MyApp.Address do
+             add_attribute :grade, :enum, values: [:a, :b], default: :a
+           end),
+        ~s(update_entity_type MyApp.Address do
+             rename_enum_value :grade, :a, :x
+           end)
+      ])
+    end
+
+    test "an enum rebuilt after the run that added its attribute is the same" do
+      assert_same([
+        ~s(update_entity_type MyApp.Address do
+             add_attribute :grade, :enum, values: [:a, :b, :c], default: :a
+           end),
+        ~s(update_entity_type MyApp.Address do
+             delete_enum_value :grade, :b
+           end)
+      ])
+    end
+
+    test "a value of an enum type renamed takes the type's new name" do
+      {dev, production} =
+        effects([
+          ~s(update_entity_type MyApp.Address do
+               add_attribute :grade, :enum, values: [:a, :b], default: :a
+             end),
+          ~s(update_entity_type MyApp.Address do
+               rename_attribute :grade, :level
+             end)
+        ])
+
+      assert RowEffects.same?(dev, production)
+      assert {:const, "a", type} = dev["my_app_address"].columns["level"]
+      assert type =~ "level"
+    end
+
+    test "an Elixir fn fill doesn't differ over a column it doesn't read" do
+      {dev, production} =
+        effects([
+          ~s(update_entity_type MyApp.Address do
+               add_attribute :zone, :string, default: "A"
+             end),
+          ~s{update_entity_type MyApp.Address do
+               update_attribute :zone, default: "B"
+               add_attribute :label, :string, backfill: fn street -> String.upcase(street) end
+             end}
+        ])
+
+      assert [%{column: "zone"}] = RowEffects.differences(dev, production)
+    end
+
+    test "an Elixir fn fill reading a column that differs differs" do
+      {dev, production} =
+        effects([
+          ~s(update_entity_type MyApp.Address do
+               add_attribute :zone, :string, default: "A"
+             end),
+          ~s{update_entity_type MyApp.Address do
+               update_attribute :zone, default: "B"
+               add_attribute :label, :string, backfill: fn zone -> String.upcase(zone) end
+             end}
+        ])
+
+      assert [%{column: "zone"}, %{column: "label", dev: {:computed, _term, _inputs}}] =
+               RowEffects.differences(dev, production)
+    end
+
+    # Rendered whole, the add's fill takes the byte limit the key puts on it.
+    test "a fill limited by a key added in the next run is the same" do
+      runs = [
+        ~s(update_entity_type MyApp.Address do
+             add_attribute :label, :string, backfill: street <> "!"
+           end),
+        ~s(update_entity_type MyApp.Address do
+             add_unique [:label, :street]
+           end)
+      ]
+
+      production_ops =
+        runs
+        |> run_versions()
+        |> Enum.flat_map(fn {version, body} -> ops(version, body) end)
+
+      model = Model.fold(Model.empty(), base_ops())
+      render = Renderer.render(production_ops, model)
+
+      assert %{max_bytes: max_bytes} = Enum.find(render.transactional, &(&1.op == :fill_column))
+      assert is_integer(max_bytes)
+
+      assert same?(runs)
+    end
+
+    # The create backfill renders in a chunk of its own, so production makes the rows before the
+    # default changes too.
+    test "a default of created rows changed in the next run is the same" do
+      {dev, production} =
+        effects([
+          ~s{create_entity_type MyApp.Place do
+               add_attribute :name, :string
+               add_attribute :kind, :string, default: "city"
+             end
+
+             update_entity_type MyApp.Address do
+               add_relationship :place, MyApp.Place, optional: true, backfill: create(name: street)
+             end},
+          ~s(update_entity_type MyApp.Place do
+               update_attribute :kind, default: "town"
+             end)
+        ])
+
+      assert RowEffects.same?(dev, production)
+
+      assert {:computed, %{column: "kind", params: ["city"], sql: "$1::text"}, _inputs} =
+               dev["my_app_place"].columns["kind"]
+    end
+
+    test "rows created the same way in a table the draft creates are the same" do
+      assert same?([
+               ~s{create_entity_type MyApp.Place do
+                    add_attribute :name, :string
+                  end},
+               ~s{update_entity_type MyApp.Address do
+                    add_relationship :place, MyApp.Place, optional: true, backfill: create(name: street)
+                  end}
+             ])
+    end
+
+    test "rows created in a table holding rows are a change of its row set" do
+      {dev, production} =
+        effects(
+          [
+            ~s(update_entity_type MyApp.Address do
+                 add_attribute :city, :string, default: "Rome"
+               end),
+            ~s{update_entity_type MyApp.Address do
+                 update_attribute :city, default: "Paris"
+                 add_relationship :place, MyApp.Place, optional: true, backfill: create(name: city)
+               end}
+          ],
+          @places_base
+        )
+
+      assert [
+               %{table: "my_app_address", column: "city"},
+               %{table: "my_app_address", column: "place_id"},
+               %{table: {"my_app_place", 0}, column: "name"},
+               %{
+                 table: {"my_app_place", 0},
+                 column: nil,
+                 member: nil,
+                 entity_type: MyApp.Place,
+                 dev: [{:create_rows, _dev_term, _dev_inputs}],
+                 production: [{:create_rows, _production_term, _production_inputs}]
+               }
+             ] = RowEffects.differences(dev, production)
+    end
+
+    test "rows created the same way in a table holding rows are the same" do
+      assert same?(
+               [
+                 ~s(update_entity_type MyApp.Address do
+                      add_attribute :city, :string, default: "Rome"
+                    end),
+                 ~s{update_entity_type MyApp.Address do
+                      add_relationship :place, MyApp.Place, optional: true, backfill: create(name: city)
+                    end}
+               ],
+               @places_base
+             )
+    end
+
+    test "a default of rows created in a table holding rows changed in two later runs differs" do
+      {dev, production} =
+        effects(
+          [
+            ~s{update_entity_type MyApp.Place do
+                 add_attribute :kind, :string, optional: true, backfill: "x"
+               end
+
+               update_entity_type MyApp.Address do
+                 add_relationship :place, MyApp.Place, optional: true, backfill: create(name: street)
+               end},
+            ~s(update_entity_type MyApp.Place do
+                 update_attribute :kind, optional: false, default: "A"
+               end),
+            ~s(update_entity_type MyApp.Place do
+                 update_attribute :kind, default: "B"
+               end)
+          ],
+          @places_base
+        )
+
+      assert [
+               %{
+                 table: {"my_app_place", 0},
+                 column: "kind",
+                 dev: {:const, "A", "text"},
+                 production: {:const, "B", "text"}
+               }
+             ] = RowEffects.differences(dev, production)
+    end
+
+    test "a tightening dev got past only by refusing created rows compares the table's own rows" do
+      {dev, production} =
+        effects(
+          [
+            ~s{update_entity_type MyApp.Place do
+                 add_attribute :kind, :string, optional: true, backfill: "x"
+               end
+
+               update_entity_type MyApp.Address do
+                 add_relationship :place, MyApp.Place, optional: true, backfill: create(name: street)
+               end},
+            ~s(update_entity_type MyApp.Place do
+                 update_attribute :kind, optional: false
+                 add_attribute :zone, :string, default: "A"
+               end),
+            ~s(update_entity_type MyApp.Place do
+                 update_attribute :zone, default: "B"
+               end)
+          ],
+          @places_base
+        )
+
+      assert [%{table: "my_app_place", column: "zone"}] = RowEffects.differences(dev, production)
+    end
+
+    test "a tightening dev got past only by refusing a table's own rows compares its created rows" do
+      {dev, production} =
+        effects(
+          [
+            ~s{update_entity_type MyApp.Place do
+                 add_attribute :kind, :string, optional: true
+               end
+
+               update_entity_type MyApp.Address do
+                 add_relationship :place, MyApp.Place,
+                   optional: true,
+                   backfill: create(name: street, kind: street)
+               end},
+            ~s(update_entity_type MyApp.Place do
+                 update_attribute :kind, optional: false
+               end),
+            ~s(update_entity_type MyApp.Place do
+                 add_attribute :zone, :string, optional: true
+               end),
+            ~s(update_entity_type MyApp.Place do
+                 update_attribute :zone, optional: false, default: "A"
+               end),
+            ~s(update_entity_type MyApp.Place do
+                 update_attribute :zone, default: "B"
+               end)
+          ],
+          @places_base
+        )
+
+      assert [%{table: {"my_app_place", 0}, column: "zone"}] =
+               RowEffects.differences(dev, production)
+    end
+
+    test "rows created from a table dev refused a column over are left out" do
+      {dev, production} =
+        effects(
+          [
+            ~s(update_entity_type MyApp.Address do
+                 add_attribute :city, :string, optional: true
+               end),
+            ~s(update_entity_type MyApp.Address do
+                 update_attribute :city, optional: false
+               end),
+            ~s{update_entity_type MyApp.Address do
+                 update_attribute :city, default: "Rome"
+                 add_relationship :place, MyApp.Place, optional: true, backfill: create(name: city)
+               end}
+          ],
+          @places_base
+        )
+
+      assert %{refused: ["city"]} = dev["my_app_address"]
+      assert Map.has_key?(dev, {"my_app_place", 0})
+      assert RowEffects.differences(dev, production) == []
+    end
+
+    test "a default of rows created in a table the draft creates changed in two later runs differs" do
+      {dev, production} =
+        effects([
+          ~s{create_entity_type MyApp.Place do
+               add_attribute :name, :string
+               add_attribute :kind, :string, optional: true
+             end
+
+             update_entity_type MyApp.Address do
+               add_relationship :place, MyApp.Place, optional: true, backfill: create(name: street)
+             end},
+          ~s(update_entity_type MyApp.Place do
+               update_attribute :kind, optional: false, default: "A"
+             end),
+          ~s(update_entity_type MyApp.Place do
+               update_attribute :kind, default: "B"
+             end)
+        ])
+
+      assert [%{table: "my_app_place", column: "kind"}] = RowEffects.differences(dev, production)
+    end
+
+    test "rows created from a table the draft creates are left out" do
+      assert same?([
+               ~s{create_entity_type MyApp.Spot do
+                    add_attribute :label, :string
+                  end
+
+                  create_entity_type MyApp.Shop do
+                    add_attribute :title, :string
+                  end},
+               ~s{update_entity_type MyApp.Shop do
+                    add_relationship :spot, MyApp.Spot, optional: true, backfill: create(label: title)
+                  end},
+               ~s(update_entity_type MyApp.Spot do
+                    add_attribute :zone, :string, default: "A"
+                  end),
+               ~s(update_entity_type MyApp.Spot do
+                    update_attribute :zone, default: "B"
+                  end)
+             ])
+    end
+
+    test "a to-one widened to a to-many moves its values into the join table" do
+      {dev, production} =
+        effects(
+          [
+            ~s(update_entity_type MyApp.Address do
+                 add_attribute :city, :string, default: "Rome"
+               end),
+            ~s{update_entity_type MyApp.Account do
+                 update_relationship :address, type: [MyApp.Address]
+               end}
+          ],
+          @accounts_base
+        )
+
+      assert RowEffects.same?(dev, production)
+
+      assert [join_table] =
+               dev
+               |> Map.keys()
+               |> Enum.filter(&String.contains?(&1, "join"))
+
+      assert dev[join_table].columns == %{
+               "target_id" => {:orig, "my_app_account", "address_id", "uuid"}
+             }
+    end
+  end
+
   describe "differences/2" do
-    @accounts_base @base <>
-                     """
-
-                     create_entity_type MyApp.Account do
-                       add_attribute :name, :string
-                       add_relationship :address, MyApp.Address
-                     end
-                     """
-
     test "is empty for the same effects" do
       {dev, production} =
         effects([
@@ -556,7 +985,7 @@ defmodule Hologram.Migration.RowEffectsTest do
 
       assert [
                %{table: "my_app_address", column: "city"},
-               %{table: "my_app_account", column: "label", dev: {:opaque, _op, _inputs}}
+               %{table: "my_app_account", column: "label", dev: {:computed, _term, _inputs}}
              ] = RowEffects.differences(dev, production)
     end
 
@@ -574,7 +1003,7 @@ defmodule Hologram.Migration.RowEffectsTest do
 
       assert [
                %{column: "zone", dev: {:const, "A", "text"}, production: {:const, "B", "text"}},
-               %{column: "label", dev: {:opaque, _op, _inputs}}
+               %{column: "label", dev: {:computed, _term, _inputs}}
              ] = RowEffects.differences(dev, production)
     end
 
