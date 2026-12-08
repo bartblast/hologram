@@ -2156,6 +2156,7 @@ export default class Hologram {
   static async handlePopstateEvent(event) {
     // Read before anything is awaited: the browser can be on another entry by then.
     const entryKey = globalThis.navigation?.currentEntry?.key ?? null;
+    const entryHref = window.location.href;
     const untaggedEntry = $.#findUntaggedEntry(
       entryKey,
       window.location.pathname,
@@ -2173,6 +2174,19 @@ export default class Hologram {
 
     if (bootState === "failed") {
       Hologram.reloadBrowserLocation();
+      return;
+    }
+
+    // App code can push an entry while the popstate waits, or the browser can move on to another
+    // one. The entry this popstate went to is then no longer the one on screen, so its copy isn't
+    // restored under another entry's address. Told by key where the browser gives one, since app
+    // code can replace the entry, keeping its key, and that is handled below. Without keys, by the
+    // address.
+    if (
+      entryKey !== null
+        ? globalThis.navigation.currentEntry.key !== entryKey
+        : window.location.href !== entryHref
+    ) {
       return;
     }
 

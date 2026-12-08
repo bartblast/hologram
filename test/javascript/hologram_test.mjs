@@ -5747,6 +5747,65 @@ describe("Hologram", () => {
         );
       });
 
+      // App code pushed another entry while the popstate waited for the first render.
+      it("doesn't restore the entry's copy when the browser is on another entry by the time the first render settles", async () => {
+        Hologram.historyId = "history-untagged-link-8";
+        seedSnapshot("history-untagged-old-8");
+        stubCurrentEntry("key-untagged-8");
+        Hologram.bootState = "pending";
+
+        const popstate = Hologram.handlePopstateEvent({
+          state: "history-untagged-old-8",
+        });
+
+        stubCurrentEntry("key-pushed-8");
+
+        Hologram.bootState = "rendered";
+        Hologram.bootStateWaiters.forEach((waiter) => waiter("rendered"));
+        Hologram.bootStateWaiters = [];
+
+        await popstate;
+
+        assert.equal(Hologram.historyId, "history-untagged-link-8");
+        assert.equal(Hologram.registryEpoch, 0);
+        sinon.assert.notCalled(fetchStub);
+        sinon.assert.notCalled(reloadStub);
+      });
+
+      it("doesn't restore the entry's copy when the address changed by the time the first render settles, in a browser without entry keys", async () => {
+        const originalUrl = window.location.href;
+
+        Hologram.historyId = "history-untagged-link-9";
+        seedSnapshot("history-untagged-old-9");
+        Hologram.bootState = "pending";
+
+        try {
+          const popstate = Hologram.handlePopstateEvent({
+            state: "history-untagged-old-9",
+          });
+
+          replaceStateStub.wrappedMethod.call(
+            history,
+            null,
+            "",
+            "/untagged-pushed-9",
+          );
+
+          Hologram.bootState = "rendered";
+          Hologram.bootStateWaiters.forEach((waiter) => waiter("rendered"));
+          Hologram.bootStateWaiters = [];
+
+          await popstate;
+
+          assert.equal(Hologram.historyId, "history-untagged-link-9");
+          assert.equal(Hologram.registryEpoch, 0);
+          sinon.assert.notCalled(fetchStub);
+          sinon.assert.notCalled(reloadStub);
+        } finally {
+          replaceStateStub.wrappedMethod.call(history, null, "", originalUrl);
+        }
+      });
+
       // App code replaced the entry while the popstate waited, keeping its key for another page.
       it("drops the entry when its path changed while the popstate waited for the first render", async () => {
         const originalUrl = window.location.href;
