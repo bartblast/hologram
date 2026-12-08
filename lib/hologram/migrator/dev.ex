@@ -401,8 +401,10 @@ defmodule Hologram.Migrator.Dev do
     * `{:failed, reason}` - something raised, and the reason is its message: a
       finalized migration or the draft failed to apply, the draft failed to compile, folding the
       migrations and the draft raised, the draft rendered whole was refused, as a reset or a
-      finalize would refuse it, with none of its ops applied past the ones applied before, or
-      another run holds the database. A draft the run wrote
+      finalize would refuse it, with none of its ops applied past the ones applied before, the
+      finalized migrations or the draft the database applied changed while the run waited for the
+      migration lock, as by a live reload pass, with no draft ops applied, or another run holds the
+      database. A draft the run wrote
       stays as written, and the next run applies it. Also when draft.ex isn't the text the given
       draft compiled from - saved since, deleted since, or there with no draft given since it
       fails to compile - or can't be read: the run then applies no draft ops and writes nothing,
@@ -547,26 +549,57 @@ defmodule Hologram.Migrator.Dev do
   # Hologram.Migrator.apply_draft_ops!/4). The indexes the ops the database applied derive are
   # built first, and the key replacements a stopped run left finished, as before finalized
   # migrations (see apply_finalized/4).
+  #
+  # The run worked the ops out from the history it read before the migration lock, which a live
+  # reload pass can change meanwhile, as by applying a finalized migration another branch's code
+  # holds. So under the lock, the database has to hold the given finalized migrations, and no other,
+  # and the given number of the draft's ops as its applied draft, or the run applies nothing and
+  # fails, saying to run it again.
   defp apply_draft_rest(migrations, draft, applied_count, context) do
     if length(draft.ops) > applied_count do
       finalized_model = fold_ops(migrations)
       Renderer.render(draft.ops, finalized_model)
 
-      {applied_ops, ops} = Enum.split(draft.ops, applied_count)
-      pre_model = Model.fold(finalized_model, applied_ops)
+      pre_model = Model.fold(finalized_model, Enum.take(draft.ops, applied_count))
 
       Migrator.with_migration_lock(fn ->
-        forget_plan()
-        Migrator.create_missing_indexes(pre_model)
-        Migrator.recover_replacements(pre_model)
-        Migrator.apply_draft_ops!(draft, ops, pre_model, context)
+        apply_held_rest(migrations, draft, applied_count, pre_model, context)
       end)
-
-      true
     else
       false
     end
   end
+
+  defp apply_held_rest(migrations, draft, applied_count, pre_model, context) do
+    if history_held?(migrations, draft, applied_count) do
+      forget_plan()
+      Migrator.create_missing_indexes(pre_model)
+      Migrator.recover_replacements(pre_model)
+      Migrator.apply_draft_ops!(draft, Enum.drop(draft.ops, applied_count), pre_model, context)
+
+      true
+    else
+      {:failed, "the dev database changed while the run waited for it - run it again"}
+    end
+  end
+
+  defp history_held?(migrations, draft, applied_count) do
+    held_draft? =
+      case Migrator.draft_row() do
+        nil ->
+          applied_count == 0
+
+        applied_draft ->
+          length(applied_draft.ops) == applied_count and applied_prefix?(applied_draft, draft)
+      end
+
+    held_draft? and Migrator.applied_versions() == MapSet.new(migrations, & &1.version)
+  end
+
+  defp apply_draft_rest(_migrations, nil, _context), do: false
+
+  defp apply_draft_rest(migrations, draft, context),
+    do: apply_draft_rest(migrations, draft, applied_count(), context)
 
   # The run's steps up to the amend: past them the database applied the finalized migrations and
   # the draft's ops, unless a step returns why not. Returns {:applied, whether it applied draft ops}.
@@ -574,8 +607,9 @@ defmodule Hologram.Migrator.Dev do
     with :ok <- check_draft_files(draft, opts),
          :ok <- run_refresh(migrations, model, context, opts[:status_stamp]),
          :mismatch <- held_run_status(migrations, draft, model, context, opts[:status_stamp]),
-         :ok <- draft_question(draft, opts) do
-      {:applied, draft != nil and apply_draft_rest(migrations, draft, applied_count(), context)}
+         :ok <- draft_question(draft, opts),
+         applied? when is_boolean(applied?) <- apply_draft_rest(migrations, draft, context) do
+      {:applied, applied?}
     end
   end
 
@@ -790,12 +824,14 @@ defmodule Hologram.Migrator.Dev do
 
     if applied_draft == nil or applied_prefix?(applied_draft, written) do
       draft_count = if draft, do: length(draft.ops), else: 0
-      apply_draft_rest(migrations, written, draft_count, context)
 
-      compacted = compact_draft(migrations, written, model, context, opts)
+      with applied? when is_boolean(applied?) <-
+             apply_draft_rest(migrations, written, draft_count, context) do
+        compacted = compact_draft(migrations, written, model, context, opts)
 
-      leave_status(migrations, compacted, model, context)
-      :done
+        leave_status(migrations, compacted, model, context)
+        :done
+      end
     else
       {:failed,
        "#{Path.relative_to_cwd(path)} no longer begins with the ops the dev database applied, " <>

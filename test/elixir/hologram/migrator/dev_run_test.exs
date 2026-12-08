@@ -792,6 +792,79 @@ defmodule Hologram.Migrator.DevRunTest do
       assert stored_status() == :out_of_step
     end
 
+    test "applies no draft ops when another process applied a migration while it waited for the migration lock",
+         %{scratch: scratch, scratch_opts: scratch_opts} do
+      opts = opts!("history_changed_while_waiting")
+      ops = [add_attribute(:title, 3)]
+      current_model = model_after(ops)
+      draft = saved_draft(opts, ops)
+      test_pid = self()
+
+      status_lock =
+        Task.async(fn ->
+          :global.trans({{Hologram.Migrator.Dev, :status}, self()}, fn ->
+            send(test_pid, :status_locked)
+
+            receive do
+              :release -> :ok
+            end
+          end)
+        end)
+
+      assert_receive :status_locked
+      stamp_before = :persistent_term.get({Hologram.Migrator.Dev, :status_stamp})
+
+      running =
+        Task.async(fn ->
+          route(scratch, fn -> run([@create], draft, current_model, @context, opts) end)
+        end)
+
+      wait_until(fn -> waits_in_global?(running.pid) end, 5_000)
+
+      {:ok, holder} = Postgrex.start_link(scratch_opts)
+
+      wait_until(
+        fn ->
+          %Postgrex.Result{rows: [[taken?]]} =
+            Postgrex.query!(holder, "SELECT pg_try_advisory_lock($1)", [@migration_lock_key])
+
+          taken?
+        end,
+        30_000
+      )
+
+      send(status_lock.pid, :release)
+      Task.await(status_lock)
+
+      # The run stored its held mismatch, and its draft ops wait for the migration lock. The status
+      # lock's retries back off for up to 8 seconds.
+      wait_until(
+        fn -> :persistent_term.get({Hologram.Migrator.Dev, :status_stamp}) != stamp_before end,
+        30_000
+      )
+
+      route(scratch, fn ->
+        "20260815091522000"
+        |> migration([])
+        |> Migrator.record_applied(
+          DateTime.utc_now(:microsecond),
+          @context.hologram_version,
+          model_after([])
+        )
+      end)
+
+      Postgrex.query!(holder, "SELECT pg_advisory_unlock($1)", [@migration_lock_key])
+      GenServer.stop(holder)
+
+      assert Task.await(running, 30_000) ==
+               {:failed, "the dev database changed while the run waited for it - run it again"}
+
+      route(scratch, fn ->
+        assert draft_ops() == nil
+        refute column_exists?("title")
+      end)
+    end
+
     test "takes a draft with no text to compare as it is", %{scratch: scratch} do
       opts = opts!("no_source_code")
       ops = [add_attribute(:title, 3)]
