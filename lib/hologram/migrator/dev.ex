@@ -23,6 +23,7 @@ defmodule Hologram.Migrator.Dev do
   alias Hologram.Migration.Generator
   alias Hologram.Migration.HistoryCheck
   alias Hologram.Migration.Loader
+  alias Hologram.Migration.Renderer
   alias Hologram.Migrator
   alias Hologram.Reflection
   alias Mix.Tasks.Format
@@ -399,7 +400,9 @@ defmodule Hologram.Migrator.Dev do
       the path, one it held or one the run wrote, and the rest of what the run wrote waits for it
     * `{:failed, reason}` - something raised, and the reason is its message: a
       finalized migration or the draft failed to apply, the draft failed to compile, folding the
-      migrations and the draft raised, or another run holds the database. A draft the run wrote
+      migrations and the draft raised, the draft rendered whole was refused, as a reset or a
+      finalize would refuse it, with none of its ops applied past the ones applied before, or
+      another run holds the database. A draft the run wrote
       stays as written, and the next run applies it. Also when draft.ex isn't the text the given
       draft compiled from - saved since, deleted since, or there with no draft given since it
       fails to compile - or can't be read: the run then applies no draft ops and writes nothing,
@@ -537,15 +540,17 @@ defmodule Hologram.Migrator.Dev do
   end
 
   # Applies the draft ops past the given number of them the database applied, when there are any,
-  # and returns whether it applied any. The draft is folded whole first, with its every check, since
-  # the rest of it is folded without the check of filled adds (see
+  # and returns whether it applied any. The draft is rendered whole first, as finalizing it renders
+  # it, so a draft that a reset or a finalize refuses doesn't apply in parts, like a default the
+  # draft adds to its enum after a cut, which only its whole render sees. That folds it with its
+  # every check too, which the rest needs, since it's folded without the check of filled adds (see
   # Hologram.Migrator.apply_draft_ops!/4). The indexes the ops the database applied derive are
   # built first, and the key replacements a stopped run left finished, as before finalized
   # migrations (see apply_finalized/4).
   defp apply_draft_rest(migrations, draft, applied_count, context) do
     if length(draft.ops) > applied_count do
       finalized_model = fold_ops(migrations)
-      Model.fold(finalized_model, draft.ops)
+      Renderer.render(draft.ops, finalized_model)
 
       {applied_ops, ops} = Enum.split(draft.ops, applied_count)
       pre_model = Model.fold(finalized_model, applied_ops)

@@ -239,6 +239,36 @@ defmodule Hologram.Migrator.DevRunTest do
     :ok
   end
 
+  defp grade_attribute(values, line) do
+    %{
+      op: :add_attribute,
+      entity_type: MyApp.Task,
+      name: :grade,
+      type: :enum,
+      opts: [values: values, optional: true],
+      line: line
+    }
+  end
+
+  defp grade_required(line) do
+    %{
+      op: :update_attribute,
+      entity_type: MyApp.Task,
+      name: :grade,
+      changes: [optional: false, default: :fresh],
+      line: line
+    }
+  end
+
+  defp null_grades do
+    {:ok, %{rows: [[count]]}} =
+      Connection.query(
+        ~s|SELECT COUNT(*) FROM "hologram_data"."my_app_task" WHERE "grade" IS NULL|
+      )
+
+    count
+  end
+
   defp parent_relationship(line) do
     %{
       op: :add_relationship,
@@ -904,6 +934,67 @@ defmodule Hologram.Migrator.DevRunTest do
 
       assert read_draft(opts) == draft(ops).source_code
       assert stored_status() == :in_step
+    end
+
+    test "applies none of the draft ops past the applied ones when the whole draft is refused", %{
+      model: model,
+      scratch: scratch
+    } do
+      opts = opts!("whole_draft_refused")
+
+      # The computed fill cuts the draft, so its whole render adds :fresh to the type with ALTER
+      # TYPE, where the default making grade required can't use it in the same transaction.
+      applied_ops = [
+        grade_attribute([:a], 3),
+        add_attribute(:title, 4),
+        %{
+          add_attribute(:copy, 5)
+          | opts: [optional: true, backfill: %Value{term: {:name, [:title]}}]
+        },
+        %{
+          op: :add_enum_value,
+          entity_type: MyApp.Task,
+          attribute: :grade,
+          value: :fresh,
+          opts: [],
+          line: 6
+        }
+      ]
+
+      ops = Enum.concat(applied_ops, [grade_required(7)])
+
+      route(scratch, fn ->
+        apply_whole_draft(applied_ops, model)
+        insert_task()
+
+        draft = saved_draft(opts, ops)
+
+        assert {:failed, reason} = run([@create], draft, model_after(ops), @context, opts)
+        assert reason =~ ~s{the default "fresh" of column "grade"}
+        assert length(Migrator.draft_row().ops) == length(applied_ops)
+        assert null_grades() == 1
+      end)
+    end
+
+    test "applies the draft ops past the applied ones using an enum value a finalized migration added",
+         %{model: model, scratch: scratch} do
+      opts = opts!("whole_draft_finalized_value")
+      add_grade = migration("20260814091522000", [grade_attribute([:a, :fresh], 3)])
+      migrations = [@create, add_grade]
+      applied_ops = [add_attribute(:title, 3)]
+      ops = [add_attribute(:title, 3), grade_required(4)]
+
+      route(scratch, fn ->
+        Migrator.apply_pending([add_grade], model, @context)
+        apply_whole_draft(applied_ops, model_after(add_grade.ops))
+        insert_task()
+
+        draft = saved_draft(opts, ops)
+
+        assert run(migrations, draft, model_after(add_grade.ops ++ ops), @context, opts) == :done
+        assert length(Migrator.draft_row().ops) == length(ops)
+        assert null_grades() == 0
+      end)
     end
 
     test "compacts the draft it applied and records the compacted draft as the applied one", %{
