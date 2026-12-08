@@ -1601,6 +1601,19 @@ defmodule Hologram.MigratorTest do
       assert_error RuntimeError, expected_msg, fn -> ensure_managed!(@context) end
     end
 
+    test "raises for Hologram schemas without a marker table" do
+      claim_as("migrations")
+      {:ok, _result} = Connection.query(~s(DROP TABLE "hologram_system"."database"))
+
+      expected_msg =
+        "the configured database contains Hologram schemas but no managed-database " <>
+          "marker - it is not managed by migrations - drop the " <>
+          ~s("hologram_system" and "hologram_data" schemas or point the config ) <>
+          "at another database"
+
+      assert_error RuntimeError, expected_msg, fn -> ensure_managed!(@context) end
+    end
+
     test "raises for a database belonging to another app" do
       claim_as("migrations")
 

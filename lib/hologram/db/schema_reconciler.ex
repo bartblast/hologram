@@ -187,6 +187,15 @@ defmodule Hologram.DB.SchemaReconciler do
   end
 
   @doc """
+  Returns the managed-database marker, or nil when the marker table is missing or holds none - what
+  a database with Hologram schemas a partial restore left reads as, where read_marker/0 would fail.
+  """
+  @spec existing_marker() :: %{atom => any} | nil
+  def existing_marker do
+    if marker_table_exists?(), do: read_marker()
+  end
+
+  @doc """
   Returns the managed-database marker, or nil when none has been written.
 
   The marker is a map with :otp_app, :env, and :managed_by (the guard facts, as
@@ -742,10 +751,6 @@ defmodule Hologram.DB.SchemaReconciler do
         raise "upgrading the system tables to layout version #{version} failed - " <>
                 Exception.message(error)
     end
-  end
-
-  defp existing_marker do
-    if marker_table_exists?(), do: read_marker()
   end
 
   defp fill_column(table, column, encoded_value) do

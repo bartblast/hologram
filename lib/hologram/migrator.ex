@@ -1232,7 +1232,7 @@ defmodule Hologram.Migrator do
   defp changes_phrase(_differing), do: "changes have"
 
   defp check_marker!(context) do
-    marker = SchemaReconciler.read_marker()
+    marker = SchemaReconciler.existing_marker()
 
     cond do
       marker == nil ->
