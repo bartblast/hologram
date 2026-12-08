@@ -1329,10 +1329,8 @@ defmodule Hologram.Migrator.DevRunTest do
       assert stored_status() == :in_step
     end
 
-    test "fails, saying how to go on, when production would refuse the rows the runs filled", %{
-      model: model,
-      scratch: scratch
-    } do
+    test "asks which values the rows get when production would refuse the rows the runs filled",
+         %{model: model, scratch: scratch} do
       opts = opts!("production_refuses_rows")
       path = draft_path(opts)
 
@@ -1346,13 +1344,79 @@ defmodule Hologram.Migrator.DevRunTest do
           """)
 
         File.write!(path, text)
+
         draft = Generator.compile_draft(path)
 
-        assert {:failed, reason} = run([@create], draft, model_after(draft.ops), @context, opts)
+        assert {:question, ^path, line} =
+                 run([@create], draft, model_after(draft.ops), @context, opts)
+
+        lines =
+          opts
+          |> read_draft()
+          |> String.split("\n")
+
+        assert Enum.slice(lines, (line - 4)..(line - 1)) == [
+                 ~s(    # RESOLVE: MyApp.Task rows that existed before this draft hold "Rome" ) <>
+                   "for :city in the dev database, but the finalized migration would refuse " <>
+                   "them: production applies line 6 together with the add_attribute :city line " <>
+                   "(line 5), while the dev database applied it on its own.",
+                 ~s(    # To keep "Rome": add backfill: "Rome" to the add_attribute :city line, ) <>
+                   "then delete the resolve! line.",
+                 "    # To give them another value: add backfill: with that value instead, " <>
+                   "delete the resolve! line, and run mix holo.db.reset.",
+                 "    resolve! :backfill, attribute: :city"
+               ]
+
+        assert length(Migrator.draft_row().ops) == 1
+        assert cities() == ["Rome"]
+
+        # answer_backfill/3 runs the question again.
+        File.write!(path, text)
+        answer_backfill(opts, :city, ~s("Rome"))
+        draft = Generator.compile_draft(path)
+
+        assert run([@create], draft, model_after(draft.ops), @context, opts) == :done
+        assert cities() == ["Rome"]
+
+        assert read_draft(opts) =~
+                 ~s(add_attribute :city, :string, default: nil, backfill: "Rome")
+      end)
+
+      assert stored_status() == :in_step
+    end
+
+    test "fails, saying how to go on, when production would refuse rows no backfill can fill", %{
+      scratch: scratch
+    } do
+      opts = opts!("production_refuses_rows_no_backfill")
+      path = draft_path(opts)
+      migrations = [@create, migration("20260813091523000", [add_attribute(:code, 3)])]
+      model = model_after([add_attribute(:code, 3)])
+
+      route(scratch, fn ->
+        :in_step = boot(migrations, nil, model, @context)
+
+        apply_first_run(
+          opts,
+          task_draft_text(opts, "    update_attribute :code, type: :integer"),
+          model
+        )
+
+        text =
+          task_draft_text(opts, """
+              update_attribute :code, type: :integer
+              update_attribute :code, optional: false, default: 0\
+          """)
+
+        File.write!(path, text)
+        draft = Generator.compile_draft(path)
+
+        assert {:failed, reason} =
+                 run(migrations, draft, Model.fold(model, draft.ops), @context, opts)
 
         assert reason ==
                  "the finalized migration would refuse MyApp.Task rows that existed before the " <>
-                   "draft, over the :city values the dev database gave them: production applies " <>
+                   "draft, over the :code values the dev database gave them: production applies " <>
                    "line 6 together with the lines above it, the dev database applied it on its " <>
                    "own. Keep the change for a migration of its own: undo it in the code and take " <>
                    "line 6 out of the draft, run mix holo.db.finalize, then make the change again " <>
@@ -1360,7 +1424,6 @@ defmodule Hologram.Migrator.DevRunTest do
 
         assert length(Migrator.draft_row().ops) == 1
         assert read_draft(opts) == text
-        assert cities() == ["Rome"]
       end)
     end
 

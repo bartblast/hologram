@@ -406,9 +406,9 @@ defmodule Hologram.Migrator.Dev do
       when the draft ops past the ones the database applied, applied on their own, would give
       them other values than the whole draft gives them, as production applies it: none of those
       ops are applied (see `Hologram.Migration.Generator.ask_backfill/3`)
-    * `{:failed, reason}` - those ops would give the rows other values and no backfill on a line
-      the database applied makes the two match, or working out their values raised: none of them
-      are applied, and the reason says how to go on. Or something raised, and the reason is its
+    * `{:failed, reason}` - those ops would give the rows other values, or production would
+      refuse them, and no backfill on a line the database applied makes the two match, or
+      working out their values raised: none of them are applied, and the reason says how to go on. Or something raised, and the reason is its
       message: a finalized migration or the draft failed to apply, the draft failed to compile, folding the
       migrations and the draft raised, the draft rendered whole was refused, as a reset or a
       finalize would refuse it, with none of its ops applied past the ones applied before, the
@@ -598,8 +598,9 @@ defmodule Hologram.Migrator.Dev do
   # applied_prefix?/3), so the ops past them are compared, applied after that render, with the
   # whole draft's render (see Hologram.Migration.RowEffects). Returns :same when they leave the
   # rows alike. Otherwise the draft gets the question asking which values the rows get, answered
-  # with a backfill on an applied line (see Hologram.Migration.DraftFills), or the run fails,
-  # naming the ways past, when production would refuse the rows or no backfill makes the two match.
+  # with a backfill on an applied line (see Hologram.Migration.DraftFills), also when production
+  # would refuse the rows, or the run fails, naming the ways past, when no backfill makes the two
+  # match.
   defp draft_fills(_draft, 0, _finalized_model, _opts), do: :same
 
   defp draft_fills(draft, applied_count, finalized_model, opts) do
@@ -626,26 +627,14 @@ defmodule Hologram.Migrator.Dev do
     error -> {:error, Exception.message(error)}
   end
 
-  # A column production refuses fails the run whatever backfill the search finds, since a reset
+  # The search checks a backfill against the applied ops the dev database holds, as the next run's
+  # applied_prefix?/3 does, which the draft's can differ from in backfills already answered. With
+  # no answer, a column production refuses fails the run with no reset offered, since a reset
   # can't get past it: a dev database holding no such rows lets the draft through, and production
   # still refuses it.
   defp fills_differ(draft, applied_count, finalized_model, {dev, production}, opts) do
     differences = RowEffects.differences(dev, production)
-
-    case Enum.find(differences, &match?(%{production: {:refused, _table, _column}}, &1)) do
-      nil ->
-        ask_backfill(draft, applied_count, finalized_model, {dev, production, differences}, opts)
-
-      refused ->
-        {:failed, refused_message(refused, new_lines(draft, applied_count))}
-    end
-  end
-
-  # The search checks a backfill against the applied ops the dev database holds, as the next run's
-  # applied_prefix?/3 does, which the draft's can differ from in backfills already answered.
-  defp ask_backfill(draft, applied_count, finalized_model, {dev, production, differences}, opts) do
     lines = new_lines(draft, applied_count)
-
     applied_ops = Migrator.draft_row().ops
 
     case DraftFills.backfill_answer(draft.ops, applied_ops, finalized_model, dev, production) do
@@ -656,7 +645,10 @@ defmodule Hologram.Migrator.Dev do
         {:question, path, line}
 
       :none ->
-        {:failed, fills_differ_message(hd(differences), lines)}
+        case Enum.find(differences, &match?(%{production: {:refused, _table, _column}}, &1)) do
+          nil -> {:failed, fills_differ_message(hd(differences), lines)}
+          refused -> {:failed, refused_message(refused, lines)}
+        end
     end
   end
 

@@ -27,7 +27,7 @@ defmodule Hologram.Migration.DraftFills do
           entity_type: module,
           member: {:attribute | :relationship, atom},
           op: %{atom => any},
-          production: {:value, any} | :other,
+          production: {:value, any} | :other | :refused,
           production_backfill?: boolean
         }
 
@@ -50,9 +50,9 @@ defmodule Hologram.Migration.DraftFills do
   Returns {:ok, answer}, a map with the fields of a `Hologram.Migration.Generator.ask_backfill/3`
   question but its :lines, or :none. The member is named by its kind and the name the draft's
   end gives it, the entity type by the module whose table, or group of created rows in it, differs.
-  `:production` is production's value when it's a constant, nil included, and
-  `:production_backfill?` whether a backfill of it on the same op leaves production's rows as they
-  are.
+  `:production` is production's value when it's a constant, nil included, `:refused` when
+  production would refuse the rows, and `:production_backfill?` whether a backfill of it on the
+  same op leaves production's rows as they are.
   """
   @spec backfill_answer(
           list(%{atom => any}),
@@ -261,6 +261,7 @@ defmodule Hologram.Migration.DraftFills do
            {:ok, value} <- decode(constant, type) do
         {:value, value}
       else
+        {:refused, _table, _column} -> :refused
         _other -> :other
       end
 
@@ -284,7 +285,7 @@ defmodule Hologram.Migration.DraftFills do
     _error -> false
   end
 
-  defp production_backfill?(_context, _index, :other), do: false
+  defp production_backfill?(_context, _index, _other_or_refused), do: false
 
   defp with_backfill(ops, index, value) do
     List.update_at(ops, index, fn

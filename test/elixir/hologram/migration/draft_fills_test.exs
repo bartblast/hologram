@@ -222,6 +222,37 @@ defmodule Hologram.Migration.DraftFillsTest do
                )
     end
 
+    test "answers a column production would refuse with no production backfill" do
+      assert {:ok, answer} =
+               answer(
+                 ~s(update_entity_type MyApp.Address do
+                      add_attribute :city, :string, default: "Rome"
+                    end),
+                 ~s(update_entity_type MyApp.Address do
+                      update_attribute :city, default: nil
+                    end)
+               )
+
+      assert %{
+               dev: "Rome",
+               member: {:attribute, :city},
+               op: %{op: :add_attribute, name: :city},
+               production: :refused,
+               production_backfill?: false
+             } = answer
+    end
+
+    test "has no answer for a column production would refuse over a cast before a tightening" do
+      assert answer(
+               ~s(update_entity_type MyApp.Address do
+                    update_attribute :note, type: :integer
+                  end),
+               ~s(update_entity_type MyApp.Address do
+                    update_attribute :note, optional: false, default: 0
+                  end)
+             ) == :none
+    end
+
     test "has no answer for a cast and its way back in two runs" do
       assert answer(
                ~s(update_entity_type MyApp.Address do

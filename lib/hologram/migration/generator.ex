@@ -107,7 +107,10 @@ defmodule Hologram.Migration.Generator do
     * `:dev` - the value the dev database gave the rows, a constant other than nil, since a
       backfill can't be nil
     * `:production` - `{:value, value}` when production gives the rows a constant, nil included,
-      or `:other` when it gives them something else
+      `:other` when it gives them something else, or `:refused` when it would refuse them. A
+      refusal offers no reset, since a dev database holding no such rows lets the draft through,
+      and production still refuses it: the other answer is a backfill of another value, then a
+      reset
     * `:production_backfill?` - whether a backfill of production's value on the same op leaves
       production's rows as they are, so it can be offered as an answer. Only true with a
       `:production` of `{:value, value}` and a value other than nil. Without it, the other answer
@@ -2196,12 +2199,14 @@ defmodule Hologram.Migration.Generator do
   defp render_question(%{kind: :backfill} = question, _ops) do
     line_name = "#{question.op.op} #{inspect(question.op.name)} line"
     {_kind, member} = question.member
+    dev = render_opt_value(question.dev)
 
     production =
       case question.production do
         {:value, nil} -> "leave them empty"
         {:value, value} -> "give them #{render_opt_value(value)}"
         :other -> "give them other values"
+        :refused -> "refuse them"
       end
 
     {noun, applied} =
@@ -2211,36 +2216,12 @@ defmodule Hologram.Migration.Generator do
 
     fact =
       "RESOLVE: #{inspect(question.entity_type)} rows that existed before this draft hold " <>
-        "#{render_opt_value(question.dev)} for #{inspect(member)} in the dev database, but " <>
+        "#{dev} for #{inspect(member)} in the dev database, but " <>
         "the finalized migration would #{production}: production applies #{noun} " <>
         "#{line_numbers(question.lines)} together with the #{line_name} " <>
         "(line #{question.op.line}), while the dev database applied #{applied}."
 
-    keep = {render_opts(backfill: question.dev), "the rows keep what the dev database gave them"}
-
-    answer_lines =
-      if question.production_backfill? do
-        {:value, value} = question.production
-
-        reset =
-          {render_opts(backfill: value),
-           "then run mix holo.db.reset, so the dev database gives them " <>
-             "#{render_opt_value(value)} too"}
-
-        ["Add one of these to the #{line_name}, then delete the resolve! line:"] ++
-          aligned_answers([keep, reset])
-      else
-        Enum.concat([
-          ["Add this to the #{line_name}, then delete the resolve! line:"],
-          aligned_answers([keep]),
-          [
-            "Or delete the resolve! line and run mix holo.db.reset, so the dev database gives " <>
-              "them what the finalized migration would."
-          ]
-        ])
-      end
-
-    render_comment_block([fact | answer_lines], question)
+    render_comment_block([fact | backfill_answer_lines(question, line_name, dev)], question)
   end
 
   defp render_question(question, ops) do
@@ -2277,6 +2258,42 @@ defmodule Hologram.Migration.Generator do
         order_note(question),
       question
     )
+  end
+
+  # A refusal offers no reset on its own: a dev database holding no such rows lets the draft
+  # through, and production still refuses it.
+  defp backfill_answer_lines(%{production: :refused} = question, line_name, dev) do
+    [
+      "To keep #{dev}: add #{render_opts(backfill: question.dev)} to the #{line_name}, then " <>
+        "delete the resolve! line.",
+      "To give them another value: add backfill: with that value instead, delete the resolve! " <>
+        "line, and run mix holo.db.reset."
+    ]
+  end
+
+  defp backfill_answer_lines(question, line_name, _dev) do
+    keep = {render_opts(backfill: question.dev), "the rows keep what the dev database gave them"}
+
+    if question.production_backfill? do
+      {:value, value} = question.production
+
+      reset =
+        {render_opts(backfill: value),
+         "then run mix holo.db.reset, so the dev database gives them " <>
+           "#{render_opt_value(value)} too"}
+
+      ["Add one of these to the #{line_name}, then delete the resolve! line:"] ++
+        aligned_answers([keep, reset])
+    else
+      Enum.concat([
+        ["Add this to the #{line_name}, then delete the resolve! line:"],
+        aligned_answers([keep]),
+        [
+          "Or delete the resolve! line and run mix holo.db.reset, so the dev database gives " <>
+            "them what the finalized migration would."
+        ]
+      ])
+    end
   end
 
   # The answers of a question, each a call and its outcome, with the outcomes lined up.

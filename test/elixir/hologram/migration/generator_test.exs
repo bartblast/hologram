@@ -2064,6 +2064,37 @@ defmodule Hologram.Migration.GeneratorTest do
       assert File.read!(path) == module_text(draft_module(opts), expected)
     end
 
+    test "offers a backfill of another value, with no reset alone, when production would refuse the rows" do
+      opts = opts!("ask_backfill_refused")
+      {path, body, draft} = write_city_draft(opts, ["update_attribute :city, default: nil"])
+
+      question = %{
+        entity_type: MyApp.Address,
+        member: {:attribute, :city},
+        op: %{op: :add_attribute, name: :city, line: 7},
+        lines: [11],
+        dev: "Rome",
+        production: :refused,
+        production_backfill?: false
+      }
+
+      assert ask_backfill(draft, question, opts) == {:ok, path, [18]}
+
+      expected =
+        body <>
+          """
+
+          update_entity_type MyApp.Address do
+            # RESOLVE: MyApp.Address rows that existed before this draft hold "Rome" for :city in the dev database, but the finalized migration would refuse them: production applies line 11 together with the add_attribute :city line (line 7), while the dev database applied it on its own.
+            # To keep "Rome": add backfill: "Rome" to the add_attribute :city line, then delete the resolve! line.
+            # To give them another value: add backfill: with that value instead, delete the resolve! line, and run mix holo.db.reset.
+            resolve! :backfill, attribute: :city
+          end
+          """
+
+      assert File.read!(path) == module_text(draft_module(opts), expected)
+    end
+
     test "names a to-one in the resolve! line and writes other values for production's" do
       opts = opts!("ask_backfill_relationship")
 
