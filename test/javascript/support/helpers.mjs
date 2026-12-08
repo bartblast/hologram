@@ -156,6 +156,16 @@ function assertCapturedBoxedError(
   }
 }
 
+// Asserts that what the callable queued with queueMicrotask raises one error, of the given class
+// and with the given message (see errorsRaisedLater).
+export function assertRaisedLater(callable, errorClass, message) {
+  const errors = errorsRaisedLater(callable);
+
+  assert.equal(errors.length, 1);
+  assert.instanceOf(errors[0], errorClass);
+  assert.equal(errors[0].message, message);
+}
+
 export function assertRegexParseError(source, message, position, opts = {}) {
   let error = null;
 
@@ -1217,6 +1227,31 @@ function formatStacktraceEntry(entry) {
     : formatMfa(module, fun.value, arityOrArgs.value);
 
   return `${file.join("")}:${line}: ${call}`;
+}
+
+// Calls the callable with queueMicrotask holding what it is given, then runs what it was given,
+// each on its own, and returns the errors they raised, whatever queued them. For code that raises
+// outside the current call, which would otherwise end the test run as an uncaught error.
+export function errorsRaisedLater(callable) {
+  const callbacks = [];
+  const queueMicrotask = globalThis.queueMicrotask;
+
+  globalThis.queueMicrotask = (callback) => callbacks.push(callback);
+
+  try {
+    callable();
+  } finally {
+    globalThis.queueMicrotask = queueMicrotask;
+  }
+
+  return callbacks.flatMap((callback) => {
+    try {
+      callback();
+      return [];
+    } catch (error) {
+      return [error];
+    }
+  });
 }
 
 // Based on deepFreeze() from: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Object/freeze

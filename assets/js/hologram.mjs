@@ -1083,7 +1083,6 @@ export default class Hologram {
         digest: digest,
         path: $.#chunkBundlePath(digest),
       })),
-      (digest) => $.#handleScriptFailure(digest),
     );
   }
 
@@ -1145,11 +1144,8 @@ export default class Hologram {
       await Hologram.#init();
     }
 
-    // The document's own page bundle and chunks are what its mount waits for. Their script
-    // elements are in the document the server sent, so they are not requested here. When one of
-    // them fails the mount never comes, and the start has failed.
-    MountGate.require($.#initialScriptDigests());
-
+    // When one of the document's own scripts fails the mount never comes (see #init), and the start
+    // has failed.
     ScriptRegistry.whenLoaded($.#initialScriptDigests()).catch(() =>
       $.#failBoot(),
     );
@@ -1157,10 +1153,19 @@ export default class Hologram {
     // A snapshot can need more chunks than the server rendered the page with. It is restored
     // once they are in. When one cannot be had the snapshot is passed over, and the page mounts
     // from the state the server has just rendered, which the document carries.
+    //
+    // A start one of whose own scripts failed has failed, and restores nothing: its mount never
+    // comes, and the epoch recorded dead for it (see handleScriptFailure) is the one it has, which
+    // a restore would move past. Checked before the chunks are asked for, so that a chunk of the
+    // document's that failed is not fetched again for the snapshot, and after they are in, for a
+    // script that failed while they loaded.
     const pageSnapshot = $.#documentSnapshot;
 
     const isRestorable =
-      pageSnapshot !== null && (await $.#loadSnapshotChunks(pageSnapshot));
+      pageSnapshot !== null &&
+      !ScriptRegistry.hasFailed($.#initialScriptDigests()) &&
+      (await $.#loadSnapshotChunks(pageSnapshot)) &&
+      !ScriptRegistry.hasFailed($.#initialScriptDigests());
 
     $.#documentSnapshot = null;
 
@@ -2152,15 +2157,18 @@ export default class Hologram {
     }
   }
 
-  // A page bundle or a chunk could not be fetched. When the mount waits for it, the mount is never
+  // Made public to make tests easier
+  //
+  // A page bundle or a chunk failed, one the document carried from the start or one requested
+  // since (see ScriptRegistry.failureHandler). When the mount waits for it, the mount is never
   // going to run, so the epoch is recorded dead: what belongs to it is dropped rather than held
   // (see #runActions). A script no longer required belongs to a navigation a later one superseded,
   // and its failure says nothing about the one now in flight.
   //
   // Answers whether the failure is one the tab is prepared for, which is what keeps it from being
-  // raised (see ScriptRegistry.request()): a chunk that only a snapshot restore waits for, which
-  // goes on without the snapshot when it cannot have it.
-  static #handleScriptFailure(digest) {
+  // raised: a chunk that only a snapshot restore waits for, which goes on without the snapshot when
+  // it cannot have it.
+  static handleScriptFailure(digest) {
     if (MountGate.requires(digest)) {
       MountGate.cancel();
       $.deadEpochs.add(Math.max($.domEpoch, $.registryEpoch));
@@ -2299,7 +2307,14 @@ export default class Hologram {
       Hologram.#defineLoadedScripts(),
     );
 
-    ScriptRegistry.markRequested($.#initialScriptDigests());
+    // The document's own page bundle and chunks are what its mount waits for. Their script
+    // elements are in the document the server sent, so they are not requested. The mount's wait
+    // and the failure handler are set before the scripts are tracked, which can find some of them
+    // failed already.
+    MountGate.require($.#initialScriptDigests());
+    ScriptRegistry.failureHandler = (digest) => $.handleScriptFailure(digest);
+
+    ScriptRegistry.markRequested($.#initialScripts());
     $.trackInitialScripts();
 
     (globalThis.Hologram.initialChunkDigests ?? []).forEach((digest) =>
@@ -2321,6 +2336,27 @@ export default class Hologram {
     return pageDigest === undefined
       ? chunkDigests
       : [pageDigest, ...chunkDigests];
+  }
+
+  // The scripts #initialScriptDigests names, each as {digest, path}, the path built the way a
+  // navigation builds the one it requests.
+  static #initialScripts() {
+    const pageDigest = globalThis.Hologram.initialPageDigest;
+
+    const chunkScripts = (globalThis.Hologram.initialChunkDigests ?? []).map(
+      (digest) => ({digest: digest, path: $.#chunkBundlePath(digest)}),
+    );
+
+    if (pageDigest === undefined) {
+      return chunkScripts;
+    }
+
+    const pageModule = Deserializer.deserialize($.#bootData.pageModule);
+
+    return [
+      {digest: pageDigest, path: $.#pageBundlePath(pageModule, pageDigest)},
+      ...chunkScripts,
+    ];
   }
 
   // Whether a navigation has begun whose page is not mounted yet: a popstate is deciding what to
@@ -3050,8 +3086,6 @@ export default class Hologram {
     });
   }
 
-  // Fetches a page's own code, which announces itself when it has run (see ScriptRegistry). A
-  // bundle that cannot be fetched ends the navigation: see #handleScriptFailure.
   // Renders the page the document was served with, from its boot data block, against a registry of
   // the served state. The mounted registry is put back afterwards, whether the render finished or
   // raised.
@@ -3068,11 +3102,12 @@ export default class Hologram {
     }
   }
 
+  // Fetches a page's own code, which announces itself when it has run (see ScriptRegistry). A
+  // bundle that cannot be fetched ends the navigation: see handleScriptFailure.
   static #requestPageBundle(pageModule, pageDigest) {
-    ScriptRegistry.request(
-      [{digest: pageDigest, path: $.#pageBundlePath(pageModule, pageDigest)}],
-      (digest) => $.#handleScriptFailure(digest),
-    );
+    ScriptRegistry.request([
+      {digest: pageDigest, path: $.#pageBundlePath(pageModule, pageDigest)},
+    ]);
   }
 
   // The identity period is the one the restored state answers for, which the page keeps.

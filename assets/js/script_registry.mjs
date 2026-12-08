@@ -13,8 +13,9 @@ import TrustedTypes from "./trusted_types.mjs";
 // globalThis.Hologram.pendingScripts with its digest and dispatches hologram:scriptLoaded, since it
 // can run before the runtime does. The registry defines them when it is asked to.
 //
-// The registry holds the statuses and the promises waiting for them (see whenLoaded), and nothing
-// else. It knows no page, no epoch and no action: Hologram decides what waits for which script.
+// The registry holds the statuses, the promises waiting for them (see whenLoaded) and the paths
+// a failure is reported with (see markFailed), and nothing else. It knows no page, no epoch and
+// no action: Hologram decides what waits for which script.
 export default class ScriptRegistry {
   // Made public to make tests easier
   static statuses = new Map();
@@ -23,17 +24,21 @@ export default class ScriptRegistry {
   // The promises still waiting for scripts, each with the digests it waits for.
   static waiters = [];
 
+  // The function that hears of every failure of a script with a path (see markFailed), set once by
+  // the runtime. It answers true when the failure is one the runtime is prepared for, and the
+  // failure is then not raised.
+  static failureHandler = null;
+
   // Made public to make tests easier
   // The scripts requested and not loaded or failed yet, each with the path it was requested from
-  // and the function its caller gave to hear of its failure (see request).
-  static failureHandlers = new Map();
+  // (see markRequested and request), which a failure is reported with.
+  static paths = new Map();
 
   // Defines the functions of every script that ran since the last call, with the given deps, and
   // marks those scripts loaded. Returns their digests, in the order the scripts ran. A script
   // whose definitions raise is marked failed once they all are defined, and the scripts after it
   // are still defined. The first error raised is raised again then, so that it still surfaces as
-  // an uncaught error, and what reporting the failures raises (see markFailed) is raised after it,
-  // each in a task of its own, so that none hides another.
+  // an uncaught error, and the failures are reported (see markFailed) before it is.
   static defineLoaded(deps) {
     const pendingScripts = globalThis.Hologram.pendingScripts ?? [];
     globalThis.Hologram.pendingScripts = [];
@@ -45,7 +50,7 @@ export default class ScriptRegistry {
       try {
         define(deps);
         $.statuses.set(digest, "loaded");
-        $.failureHandlers.delete(digest);
+        $.paths.delete(digest);
       } catch (error) {
         $.statuses.set(digest, "failed");
         errors.push(error);
@@ -56,13 +61,7 @@ export default class ScriptRegistry {
     $.#resolveWaiters();
 
     for (const digest of failedDigests) {
-      try {
-        $.markFailed(digest, "Failed to define script");
-      } catch (reportError) {
-        setTimeout(() => {
-          throw reportError;
-        });
-      }
+      $.markFailed(digest, "Failed to define script");
     }
 
     if (errors.length > 0) {
@@ -83,8 +82,12 @@ export default class ScriptRegistry {
   }
 
   // Marks the script with the given digest failed, rejects the promises waiting for it, and
-  // reports the failure, with the given reason, to the caller that requested the script, once (see
-  // request). The report happens as the script fails, while what its caller waits for still is.
+  // reports the failure, with the given reason, once per request of the script, when the script has
+  // a path (see failureHandler). The report happens as the script fails, while what waits for it
+  // still does.
+  //
+  // A failure the handler isn't prepared for is raised outside the current call, so that it reaches
+  // the console without cutting short the caller, which can be marking other scripts failed.
   static markFailed(digest, reason = "Failed to load script") {
     $.statuses.set(digest, "failed");
     $.#rejectWaiters(digest);
@@ -101,12 +104,13 @@ export default class ScriptRegistry {
     }
   }
 
-  // Marks the scripts with the given digests requested, unless they have a status already. For the
-  // scripts the document carries as script elements from the start.
-  static markRequested(digests) {
-    for (const digest of digests) {
+  // Marks the given scripts, each given as {digest, path}, requested, unless they have a status
+  // already. For the scripts the document carries as script elements from the start.
+  static markRequested(scripts) {
+    for (const {digest, path} of scripts) {
       if (!$.statuses.has(digest)) {
         $.statuses.set(digest, "requested");
+        $.paths.set(digest, path);
       }
     }
   }
@@ -117,14 +121,13 @@ export default class ScriptRegistry {
   // A script fails when it can't be fetched, when it ran without announcing itself, as a script
   // with a syntax error does (see markFailedUnlessAnnounced), and when its definitions raised (see
   // defineLoaded). Without the failure path a script that never loads would leave whatever waits
-  // for it waiting in silence: the given function, called with the digest when the script fails
-  // (see markFailed), is what lets the caller stop waiting. It answers true when the failure is
-  // one its caller is prepared for, and the failure is then not raised.
+  // for it waiting in silence: the failure handler, called with the digest when the script fails
+  // (see markFailed), is what lets the runtime stop waiting.
   //
   // Raising the failure does not reach whoever asked for the script, since the failure comes off
   // the event loop. It surfaces as an uncaught error instead, which is what the console and the
   // feature tests read.
-  static request(scripts, onFailure) {
+  static request(scripts) {
     for (const {digest, path} of scripts) {
       const status = $.statuses.get(digest);
 
@@ -146,7 +149,7 @@ export default class ScriptRegistry {
         script.nonce = App.cspNonce;
       }
 
-      $.failureHandlers.set(digest, {onFailure: onFailure, path: path});
+      $.paths.set(digest, path);
 
       script.onerror = () => $.markFailed(digest, "Failed to load script");
       script.onload = () => $.markFailedUnlessAnnounced(digest);
@@ -199,23 +202,27 @@ export default class ScriptRegistry {
     rejectedWaiters.forEach((waiter) => waiter.reject(digest));
   }
 
-  // Reports the failure of the script with the given digest to the caller that requested it, and
-  // forgets the caller, so that a failure is reported once. Raises it unless the caller answers
-  // that it was prepared for it.
+  // Reports the failure of the script with the given digest to the failure handler, and forgets
+  // the script's path, so that a failure is reported once. Raises it, in a microtask of its own,
+  // unless the handler answers that the runtime was prepared for it.
   static #reportFailure(digest, reason) {
-    const handler = $.failureHandlers.get(digest);
+    const path = $.paths.get(digest);
 
-    if (handler === undefined) {
+    if (path === undefined) {
       return;
     }
 
-    $.failureHandlers.delete(digest);
+    $.paths.delete(digest);
 
-    if (handler.onFailure(digest) === true) {
+    if ($.failureHandler?.(digest) === true) {
       return;
     }
 
-    throw new HologramRuntimeError(`${reason}: ${handler.path}`);
+    const error = new HologramRuntimeError(`${reason}: ${path}`);
+
+    queueMicrotask(() => {
+      throw error;
+    });
   }
 
   // Resolves the promises whose scripts are all loaded, and forgets them.

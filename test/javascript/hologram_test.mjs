@@ -4,7 +4,9 @@ import {
   assert,
   assertBoxedError,
   assertBoxedErrorAsync,
+  assertRaisedLater,
   defineRuntimeGlobals,
+  errorsRaisedLater,
   registerWebApis,
   sinon,
   UUID_REGEX,
@@ -63,10 +65,17 @@ const clearIdentityTracker = () => {
 };
 
 describe("Hologram", () => {
-  // A script a test requested keeps the failure handler it was requested with, which a later test
-  // marking the script failed would call.
+  // The runtime sets the failure handler when the document starts, which runs once per file.
+  beforeEach(() => {
+    ScriptRegistry.failureHandler = (digest) =>
+      Hologram.handleScriptFailure(digest);
+  });
+
+  // A script a test requested keeps its path, which a later test marking the script failed would
+  // report the failure with.
   afterEach(() => {
-    ScriptRegistry.failureHandlers.clear();
+    ScriptRegistry.failureHandler = null;
+    ScriptRegistry.paths.clear();
   });
 
   describe("checkIdentity()", () => {
@@ -4096,7 +4105,7 @@ describe("Hologram", () => {
             payloadWithChunks("chunks-5", ["AAAAAAAA"]),
           );
 
-          assert.throws(
+          assertRaisedLater(
             () => chunkScript("AAAAAAAA").onerror(),
             HologramRuntimeError,
             "Failed to load script: /hologram/chunk-AAAAAAAA.js",
@@ -4168,7 +4177,7 @@ describe("Hologram", () => {
             payloadWithChunks("chunks-8", ["AAAAAAAA"]),
           );
 
-          assert.throws(
+          assertRaisedLater(
             () => chunkScript("AAAAAAAA").onerror(),
             HologramRuntimeError,
             "Failed to load script: /hologram/chunk-AAAAAAAA.js",
@@ -4257,7 +4266,10 @@ describe("Hologram", () => {
           payloadWithChunks("chunks-7", ["BBBBBBBB"]),
         );
 
-        assert.throws(() => supersededScript.onerror(), HologramRuntimeError);
+        assert.lengthOf(
+          errorsRaisedLater(() => supersededScript.onerror()),
+          1,
+        );
 
         assert.deepStrictEqual(Array.from(MountGate.requiredDigests), [
           "chunks-7",
@@ -4629,7 +4641,7 @@ describe("Hologram", () => {
 
         assert.isNotNull(script);
 
-        assert.throws(
+        assertRaisedLater(
           () => script.onerror(),
           HologramRuntimeError,
           `Failed to load script: ${bundlePath("eee")}`,
@@ -4641,9 +4653,9 @@ describe("Hologram", () => {
 
         assert.isNotNull(MountGate.pendingMount);
 
-        assert.throws(
-          () => bundleScript("fff").onerror(),
-          HologramRuntimeError,
+        assert.lengthOf(
+          errorsRaisedLater(() => bundleScript("fff").onerror()),
+          1,
         );
 
         assert.isNull(MountGate.pendingMount);
@@ -4657,7 +4669,10 @@ describe("Hologram", () => {
 
         await Hologram.loadNewPage("/target-jjj", payloadFor("jjj"));
 
-        assert.throws(() => supersededScript.onerror(), HologramRuntimeError);
+        assert.lengthOf(
+          errorsRaisedLater(() => supersededScript.onerror()),
+          1,
+        );
 
         assert.deepStrictEqual(Array.from(MountGate.requiredDigests), ["jjj"]);
         assert.isNotNull(MountGate.pendingMount);
@@ -4668,7 +4683,10 @@ describe("Hologram", () => {
         await Hologram.loadNewPage("/target-kkk", payloadFor("kkk"));
 
         const failedScript = bundleScript("kkk");
-        assert.throws(() => failedScript.onerror(), HologramRuntimeError);
+        assert.lengthOf(
+          errorsRaisedLater(() => failedScript.onerror()),
+          1,
+        );
         failedScript.remove();
 
         await Hologram.loadNewPage("/target-kkk", payloadFor("kkk"));
@@ -4693,7 +4711,7 @@ describe("Hologram", () => {
         try {
           await Hologram.loadNewPage("/target-hhh", payloadFor("hhh"));
 
-          assert.throws(
+          assertRaisedLater(
             () => bundleScript("hhh").onerror(),
             HologramRuntimeError,
             `Failed to load script: ${bundlePath("hhh")}`,
@@ -5124,7 +5142,10 @@ describe("Hologram", () => {
         const [script] = snapshotChunkScripts();
 
         // The restore is prepared for it, so it is no error.
-        assert.doesNotThrow(() => script.onerror());
+        assert.deepStrictEqual(
+          errorsRaisedLater(() => script.onerror()),
+          [],
+        );
 
         await flushPromises();
 
@@ -8510,7 +8531,7 @@ describe("Hologram", () => {
 
       const [script] = chunkScripts();
 
-      assert.throws(
+      assertRaisedLater(
         () => script.onerror(),
         HologramRuntimeError,
         "Failed to load script: /hologram/chunk-AAAAAAAA.js",
@@ -8800,7 +8821,7 @@ describe("Hologram", () => {
     // A popstate waits for the start to settle (see handlePopstateEvent()).
     it("fails the start when its setup raises", async () => {
       const error = new Error("my setup error");
-      sandbox.stub(MountGate, "require").throws(error);
+      sandbox.stub(ScriptRegistry, "whenLoaded").throws(error);
       const waiter = sinon.spy();
       Hologram.bootStateWaiters = [waiter];
 
@@ -8829,11 +8850,15 @@ describe("Hologram", () => {
       const waiter = sinon.spy();
       Hologram.bootStateWaiters = [waiter];
 
+      // What the start requires when the document starts, which happens once per file.
+      MountGate.require(["document-error-page"]);
+
       await runDocument();
 
       sinon.assert.notCalled(waiter);
 
-      ScriptRegistry.markFailed("document-error-page");
+      // Raised only when the document starts in this test, which takes the script's path then.
+      errorsRaisedLater(() => ScriptRegistry.markFailed("document-error-page"));
       await waitForEventLoop();
 
       assert.equal(Hologram.bootState, "failed");
@@ -9162,7 +9187,10 @@ describe("Hologram", () => {
 
         const [script] = chunkScripts();
 
-        assert.throws(() => script.onerror(), HologramRuntimeError);
+        assert.lengthOf(
+          errorsRaisedLater(() => script.onerror()),
+          1,
+        );
         await flushPromises();
 
         sinon.assert.notCalled(scheduleActionStub);
@@ -9361,7 +9389,72 @@ describe("Hologram", () => {
       globalThis.Hologram.pendingScripts = originalPendingScripts;
       delete globalThis.Hologram._failedScripts;
       delete globalThis.Hologram._loadedScripts;
+      Hologram.deadEpochs.clear();
+      MountGate.require([]);
+      MountGate.cancel();
       ScriptRegistry.statuses.clear();
+    });
+
+    // What the start does before it tracks the scripts (see Hologram.#init).
+    const requireInitialScripts = () => {
+      ScriptRegistry.statuses.clear();
+
+      ScriptRegistry.markRequested([
+        {
+          digest: "my_page_digest",
+          path: "/hologram/page-MyPage-my_page_digest.js",
+        },
+        {digest: "CCCCCCCC", path: "/hologram/chunk-CCCCCCCC.js"},
+      ]);
+
+      MountGate.require(["my_page_digest", "CCCCCCCC"]);
+    };
+
+    const messages = (errors) =>
+      errors.map((error) => [error.constructor, error.message]);
+
+    const pageEpoch = () => Math.max(Hologram.domEpoch, Hologram.registryEpoch);
+
+    // An empty or cut-off file, for one, which would otherwise leave a dead page and a clean
+    // console.
+    it("reports the document's own scripts that failed before it, records the page's epoch dead and tracks the rest", () => {
+      requireInitialScripts();
+
+      globalThis.Hologram._failedScripts = [pageUrl];
+      globalThis.Hologram._loadedScripts = [chunkUrl];
+
+      const errors = errorsRaisedLater(() => Hologram.trackInitialScripts());
+
+      assert.deepStrictEqual(messages(errors), [
+        [
+          HologramRuntimeError,
+          "Failed to load script: /hologram/page-MyPage-my_page_digest.js",
+        ],
+        [
+          HologramRuntimeError,
+          "Failed to run script: /hologram/chunk-CCCCCCCC.js",
+        ],
+      ]);
+
+      assert.deepStrictEqual(Array.from(Hologram.deadEpochs), [pageEpoch()]);
+      assert.isFunction(errorListener());
+      assert.isFunction(loadListener());
+    });
+
+    it("reports the document's own scripts that fail after it, and ends the mount that waits for them", () => {
+      requireInitialScripts();
+      MountGate.mountWhenReady(() => null);
+
+      Hologram.trackInitialScripts();
+
+      assertRaisedLater(
+        () => errorListener()({target: scriptWithSrc(pageUrl)}),
+        HologramRuntimeError,
+        "Failed to load script: /hologram/page-MyPage-my_page_digest.js",
+      );
+
+      assert.isNull(MountGate.pendingMount);
+      assert.deepStrictEqual(Array.from(Hologram.deadEpochs), [pageEpoch()]);
     });
 
     it("marks failed the document's own scripts that failed before it, from the URLs the shell recorded", () => {
