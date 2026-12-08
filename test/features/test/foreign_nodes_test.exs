@@ -5,7 +5,8 @@ defmodule HologramFeatureTests.ForeignNodesTest do
   alias HologramFeatureTests.ForeignNodes.Page2
 
   # The nodes HologramFeatureTestsWeb.Plugs.ForeignNodes adds: at the start, in the middle and at
-  # the end of the head, and at the start and the end of the body.
+  # the end of the head, and at the start and the end of the body, the one before the end with
+  # the class a restored snapshot gives page 1's root.
   @foreign_nodes [
     ~s(head > meta[name="x-tool:first"][content="1"]),
     ~s(head > meta[name="x-tool:middle"][content="1"]),
@@ -13,6 +14,7 @@ defmodule HologramFeatureTests.ForeignNodesTest do
     "head > style#x-tool-style",
     "head > script:not([src])",
     "body > div#x-tool-start",
+    "body > div.page-1-root.dark:not(:has(h1))",
     "body > div#x-tool-end"
   ]
 
@@ -60,7 +62,7 @@ defmodule HologramFeatureTests.ForeignNodesTest do
     |> click(link("Page 2 link"))
     |> assert_page(Page2)
     |> assert_text("Foreign nodes page 2")
-    |> refute_has(css("#page-1-root"))
+    |> refute_has(css("div.page-1-root:has(h1)"))
     |> assert_foreign_nodes()
 
     assert current_instance_id(session) == instance_id
@@ -76,15 +78,15 @@ defmodule HologramFeatureTests.ForeignNodesTest do
     session
     |> visit(Page1)
     |> click(button("Switch to dark theme"))
-    |> assert_has(css("#page-1-root.dark"))
+    |> assert_has(css("div.page-1-root.dark:has(h1)"))
     |> mark_document()
     |> visit("/external")
     |> assert_text("External Page")
     |> go_back()
     |> assert_page(Page1)
     |> wait_for_unmarked_document()
-    |> assert_has(css("#page-1-root.dark", count: 1))
-    |> refute_has(css("#page-1-root.light"))
+    |> assert_has(css("div.page-1-root.dark:has(h1)", count: 1))
+    |> refute_has(css("div.page-1-root.light"))
     |> assert_foreign_nodes()
   end
 end

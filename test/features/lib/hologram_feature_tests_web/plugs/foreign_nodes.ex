@@ -18,7 +18,8 @@ defmodule HologramFeatureTestsWeb.Plugs.ForeignNodes do
        ~s(<style id="x-tool-style">.x-tool {}</style>) <>
        "<script>globalThis.xToolRan = true;</script></head>"},
     {"<body>", ~s(<body><div id="x-tool-start"></div>)},
-    {"</body>", ~s(<div id="x-tool-end"></div></body>)}
+    {"</body>",
+     ~s(<div class="page-1-root dark">x-tool dark</div><div id="x-tool-end"></div></body>)}
   ]
 
   @spec init(keyword) :: keyword
