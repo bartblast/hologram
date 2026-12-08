@@ -268,7 +268,7 @@ defmodule Hologram.Template.Nesting do
 
   def foreign_breakout?("font", attrs) do
     Enum.any?(attrs, fn {name, value} ->
-      value != nil and String.downcase(name) in @font_breakout_attrs
+      value != nil and name in @font_breakout_attrs
     end)
   end
 
@@ -374,7 +374,7 @@ defmodule Hologram.Template.Nesting do
   # Rule 1: foreign content.
   defp check_in_context(tag_name, attrs, ancestors, context)
        when context in [:annotation_xml, :math, :svg] do
-    if foreign_breakout?(String.downcase(tag_name), attrs) do
+    if foreign_breakout?(tag_name, attrs) do
       index = foreign_root_index(ancestors)
       {:error, index, "ends the <#{Enum.at(ancestors, index).tag}> before it"}
     else
@@ -643,10 +643,10 @@ defmodule Hologram.Template.Nesting do
     max(length(run) - 1, 0)
   end
 
-  # The parser reads attribute names without regard to case, and takes the first of two with one
-  # name. An input whose type isn't literal counts as hidden, since its type isn't known yet.
+  # A type value is read in any case, as the browser reads it. An input whose type isn't literal
+  # counts as hidden, since its type isn't known yet.
   defp hidden_input?("input", attrs) do
-    case Enum.find(attrs, fn {name, _value} -> String.downcase(name) == "type" end) do
+    case List.keyfind(attrs, "type", 0) do
       {_name, nil} -> true
       {_name, value} -> String.downcase(value) == "hidden"
       nil -> false

@@ -1518,7 +1518,7 @@ defmodule Hologram.Template.Renderer do
   #
   # WARNING: must match the client renderer's #isJsonScript (renderer.mjs).
   defp json_script?("script", attributes) do
-    types = for {name, value} <- attributes, String.downcase(name, :ascii) == "type", do: value
+    types = for {"type", value} <- attributes, do: value
 
     types != [] and Enum.all?(types, &json_script_type?/1)
   end
@@ -1598,7 +1598,7 @@ defmodule Hologram.Template.Renderer do
 
   defp maybe_stamp_csp_nonce(attributes, tag_name, csp_stamp) when tag_name in @nonce_elems do
     attributes_without_nonce =
-      Enum.reject(attributes, fn {name, _value} -> String.downcase(name) == "nonce" end)
+      Enum.reject(attributes, &match?({"nonce", _value}, &1))
 
     case csp_stamp do
       {csp_nonce, nonced_elements} ->

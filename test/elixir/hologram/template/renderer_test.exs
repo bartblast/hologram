@@ -4354,10 +4354,6 @@ defmodule Hologram.Template.RendererTest do
       assert json_script?([{:spread, {%{type: "application/json"}}}])
     end
 
-    test "attribute name in uppercase" do
-      assert json_script?([{"TYPE", [text: "application/json"]}])
-    end
-
     test "two JSON types" do
       assert json_script?([
                {"type", [text: "application/json"]},
@@ -4379,13 +4375,6 @@ defmodule Hologram.Template.RendererTest do
              ])
     end
 
-    test "JavaScript type and a JSON type under names of different case" do
-      refute json_script?([
-               {"TYPE", [text: "text/javascript"]},
-               {"type", [text: "application/json"]}
-             ])
-    end
-
     test "nil" do
       refute json_script?([{"type", [expression: {nil}]}])
     end
@@ -4397,7 +4386,7 @@ defmodule Hologram.Template.RendererTest do
     test "nil next to a JSON type" do
       assert json_script?([
                {"type", [text: "application/json"]},
-               {"TYPE", [expression: {nil}]}
+               {"type", [expression: {nil}]}
              ])
     end
 
@@ -6174,8 +6163,8 @@ defmodule Hologram.Template.RendererTest do
     end
 
     test "script element with a nonce the template wrote, which the CSP nonce replaces" do
-      # <script NONCE="written" src="/app.js"></script>
-      dom = {:element, "script", [{"NONCE", [text: "written"]}, {"src", [text: "/app.js"]}], []}
+      # <script nonce="written" src="/app.js"></script>
+      dom = {:element, "script", [{"nonce", [text: "written"]}, {"src", [text: "/app.js"]}], []}
 
       assert print_dom(dom, csp_nonce: @csp_nonce, csp_nonced_elements: @csp_nonced_elements) ==
                ~s(<script nonce="#{@csp_nonce}" src="/app.js"></script>)

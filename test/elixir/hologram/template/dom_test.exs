@@ -5821,10 +5821,10 @@ defmodule Hologram.Template.DOMTest do
                    fn -> build_markup(~s(<img src="a" src={@b} />)) end
     end
 
-    test "refuses a dynamic tag attribute written twice in a different case" do
-      assert_error Hologram.TemplateSyntaxError,
-                   "the Id attribute is written twice on <{@tag}>: <{@tag}> on line 1 of lib/a.ex",
-                   fn -> build_markup(~s(<{@tag} id="a" Id="b"></{@tag}>)) end
+    # A dynamic tag can name a component, whose props keep their case. When it renders an element,
+    # the render refuses the wrongly spelled name.
+    test "allows dynamic tag attributes that differ in case" do
+      assert build_markup(~s(<{@tag} id="a" Id="b"></{@tag}>))
     end
 
     test "refuses a component prop written twice" do

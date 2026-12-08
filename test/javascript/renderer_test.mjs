@@ -1279,6 +1279,42 @@ describe("Renderer", () => {
             Hologram.handleUiEvent.restore();
           });
 
+          // The browser reads a type value in any case.
+          it("keeps $change event for checkbox element whose type value is upper case", () => {
+            const node = Type.tuple([
+              Type.atom("element"),
+              Type.bitstring("input"),
+              Type.list([
+                Type.tuple([
+                  Type.bitstring("type"),
+                  Type.keywordList([
+                    [Type.atom("text"), Type.bitstring("CHECKBOX")],
+                  ]),
+                ]),
+                Type.tuple([
+                  Type.bitstring("$change"),
+                  Type.list([
+                    Type.tuple([
+                      Type.atom("text"),
+                      Type.bitstring("my_action"),
+                    ]),
+                  ]),
+                ]),
+              ]),
+              Type.list(),
+            ]);
+
+            const vdom = Renderer.renderDom(
+              node,
+              context,
+              slots,
+              defaultTarget,
+              parentTagName,
+            );
+
+            assert.deepStrictEqual(Object.keys(vdom.data.on), ["change"]);
+          });
+
           it("maps $change event to $input event for textarea element", () => {
             const node = Type.tuple([
               Type.atom("element"),
@@ -2770,87 +2806,6 @@ describe("Renderer", () => {
 
           assert.deepStrictEqual(result, expected);
         });
-
-        // The browser's parser lowercases the name, so the key reads it whatever case the
-        // template writes it in.
-        it("link element with href attribute name in another case", () => {
-          const node = Type.tuple([
-            Type.atom("element"),
-            Type.bitstring("link"),
-            Type.list([
-              Type.tuple([
-                Type.bitstring("HREF"),
-                Type.keywordList([
-                  [Type.atom("text"), Type.bitstring("my_href")],
-                ]),
-              ]),
-            ]),
-            Type.list(),
-          ]);
-
-          const result = Renderer.renderDom(
-            node,
-            context,
-            slots,
-            defaultTarget,
-            parentTagName,
-          );
-
-          const expected = vnode(
-            "link",
-            {
-              key: "__hologramLink__:my_href",
-              attrs: {href: "my_href"},
-              on: {},
-            },
-            [],
-          );
-
-          assert.deepStrictEqual(result, expected);
-        });
-
-        // The browser's parser keeps the first of two attributes whose names differ only in case.
-        it("link element with href attribute names differing in case", () => {
-          const node = Type.tuple([
-            Type.atom("element"),
-            Type.bitstring("link"),
-            Type.list([
-              Type.tuple([
-                Type.bitstring("Href"),
-                Type.keywordList([
-                  [Type.atom("text"), Type.bitstring("my_href_1")],
-                ]),
-              ]),
-              Type.tuple([
-                Type.bitstring("href"),
-                Type.keywordList([
-                  [Type.atom("text"), Type.bitstring("my_href_2")],
-                ]),
-              ]),
-            ]),
-            Type.list(),
-          ]);
-
-          const result = Renderer.renderDom(
-            node,
-            context,
-            slots,
-            defaultTarget,
-            parentTagName,
-          );
-
-          const expected = vnode(
-            "link",
-            {
-              key: "__hologramLink__:my_href_1",
-              attrs: {href: "my_href_1"},
-              on: {},
-            },
-            [],
-          );
-
-          assert.deepStrictEqual(result, expected);
-        });
       });
 
       describe("script element vnode key", () => {
@@ -3004,144 +2959,6 @@ describe("Renderer", () => {
               key: "__hologramScript__:my_src",
               attrs: {},
               hologramScript: {code: null, src: "my_src"},
-              on: {},
-            },
-            [],
-          );
-
-          assert.deepStrictEqual(result, expected);
-        });
-
-        // The browser's parser lowercases the name, so the script's URL is read whatever case the
-        // template writes it in, and no attribute is left to set it again.
-        it("script element with src attribute name in another case, inside a head element", () => {
-          const node = Type.tuple([
-            Type.atom("element"),
-            Type.bitstring("head"),
-            Type.list(),
-            Type.list([
-              Type.tuple([
-                Type.atom("element"),
-                Type.bitstring("script"),
-                Type.list([
-                  Type.tuple([
-                    Type.bitstring("SRC"),
-                    Type.keywordList([
-                      [Type.atom("text"), Type.bitstring("my_src")],
-                    ]),
-                  ]),
-                ]),
-                Type.list(),
-              ]),
-            ]),
-          ]);
-
-          const result = Renderer.renderDom(
-            node,
-            context,
-            slots,
-            defaultTarget,
-            parentTagName,
-          );
-
-          const expected = vnode("head", {attrs: {}, on: {}}, [
-            vnode(
-              "script",
-              {
-                key: "__hologramScript__:my_src",
-                attrs: {},
-                hologramScript: {code: null, src: "my_src"},
-                on: {},
-              },
-              [],
-            ),
-          ]);
-
-          assert.deepStrictEqual(result, expected);
-        });
-
-        it("script element with src attribute name in another case, inside a div element", () => {
-          const node = Type.tuple([
-            Type.atom("element"),
-            Type.bitstring("div"),
-            Type.list(),
-            Type.list([
-              Type.tuple([
-                Type.atom("element"),
-                Type.bitstring("script"),
-                Type.list([
-                  Type.tuple([
-                    Type.bitstring("SRC"),
-                    Type.keywordList([
-                      [Type.atom("text"), Type.bitstring("my_src")],
-                    ]),
-                  ]),
-                ]),
-                Type.list(),
-              ]),
-            ]),
-          ]);
-
-          const result = Renderer.renderDom(
-            node,
-            context,
-            slots,
-            defaultTarget,
-            parentTagName,
-          );
-
-          const expected = vnode("div", {attrs: {}, on: {}}, [
-            vnode(
-              "script",
-              {
-                key: "__hologramScript__:my_src",
-                attrs: {},
-                hologramScript: {code: null, src: "my_src"},
-                on: {},
-              },
-              [],
-            ),
-          ]);
-
-          assert.deepStrictEqual(result, expected);
-        });
-
-        // The browser's parser keeps the first of two attributes whose names differ only in case.
-        it("script element with src attribute names differing in case", () => {
-          const node = Type.tuple([
-            Type.atom("element"),
-            Type.bitstring("script"),
-            Type.list([
-              Type.tuple([
-                Type.bitstring("Src"),
-                Type.keywordList([
-                  [Type.atom("text"), Type.bitstring("my_src_1")],
-                ]),
-              ]),
-              Type.tuple([
-                Type.bitstring("SRC"),
-                Type.keywordList([
-                  [Type.atom("text"), Type.bitstring("my_src_2")],
-                ]),
-              ]),
-            ]),
-            Type.list(),
-          ]);
-
-          const result = Renderer.renderDom(
-            node,
-            context,
-            slots,
-            defaultTarget,
-            parentTagName,
-          );
-
-          const expected = vnode(
-            "script",
-            {
-              key: "__hologramScript__:my_src_1",
-              attrs: {},
-              hologramScript: {code: null, src: "my_src_1"},
               on: {},
             },
             [],
@@ -4984,6 +4801,44 @@ describe("Renderer", () => {
           assert.isUndefined(result.data.hologramFormInputValue);
         });
 
+        // The browser reads a type value in any case.
+        it("radio element whose type value is upper case treats value as regular attribute", () => {
+          const node = Type.tuple([
+            Type.atom("element"),
+            Type.bitstring("input"),
+            Type.list([
+              Type.tuple([
+                Type.bitstring("type"),
+                Type.keywordList([
+                  [Type.atom("text"), Type.bitstring("RADIO")],
+                ]),
+              ]),
+              Type.tuple([
+                Type.bitstring("value"),
+                Type.keywordList([
+                  [Type.atom("text"), Type.bitstring("option1")],
+                ]),
+              ]),
+            ]),
+            Type.list(),
+          ]);
+
+          const result = Renderer.renderDom(
+            node,
+            context,
+            slots,
+            defaultTarget,
+            parentTagName,
+          );
+
+          assert.deepStrictEqual(result.data.attrs, {
+            type: "RADIO",
+            value: "option1",
+          });
+
+          assert.isUndefined(result.data.hologramFormInputValue);
+        });
+
         it("radio element with checked attribute sets up hooks", () => {
           const node = Type.tuple([
             Type.atom("element"),
@@ -5604,14 +5459,6 @@ describe("Renderer", () => {
 
     it("dropped from a style element", () => {
       const result = render(elementWithNonce("style"));
-
-      const expected = vnode("style", {attrs: {rel: "stylesheet"}, on: {}}, []);
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("dropped whatever its case", () => {
-      const result = render(elementWithNonce("style", "NONCE"));
 
       const expected = vnode("style", {attrs: {rel: "stylesheet"}, on: {}}, []);
 
@@ -14723,12 +14570,6 @@ describe("Renderer", () => {
         assert.isTrue(isJsonScript([spread]));
       });
 
-      it("attribute name in uppercase", () => {
-        assert.isTrue(
-          isJsonScript([typeAttribute("application/json", "TYPE")]),
-        );
-      });
-
       it("two JSON types", () => {
         assert.isTrue(
           isJsonScript([
@@ -14756,15 +14597,6 @@ describe("Renderer", () => {
         );
       });
 
-      it("JavaScript type and a JSON type under names of different case", () => {
-        assert.isFalse(
-          isJsonScript([
-            typeAttribute("text/javascript", "TYPE"),
-            typeAttribute("application/json"),
-          ]),
-        );
-      });
-
       it("nil", () => {
         assert.isFalse(
           isJsonScript([attribute("type", [expressionNode(Type.nil())])]),
@@ -14783,7 +14615,7 @@ describe("Renderer", () => {
         assert.isTrue(
           isJsonScript([
             typeAttribute("application/json"),
-            attribute("TYPE", [expressionNode(Type.nil())]),
+            attribute("type", [expressionNode(Type.nil())]),
           ]),
         );
       });

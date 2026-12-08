@@ -457,8 +457,7 @@ export default class Nesting {
     if (tagName === "font") {
       return attrs.some(
         ([name, value]) =>
-          value !== null &&
-          Nesting.#FONT_BREAKOUT_ATTRS.has(name.toLowerCase()),
+          value !== null && Nesting.#FONT_BREAKOUT_ATTRS.has(name),
       );
     }
 
@@ -762,7 +761,7 @@ export default class Nesting {
       context === "math" ||
       context === "svg"
     ) {
-      if (Nesting.isForeignBreakout(tagName.toLowerCase(), attrs)) {
+      if (Nesting.isForeignBreakout(tagName, attrs)) {
         const index = Nesting.#foreignRootIndex(ancestors);
 
         return Nesting.#error(
@@ -1109,16 +1108,14 @@ export default class Nesting {
     return Math.max(runLength - 1, 0);
   }
 
-  // The parser reads attribute names without regard to case, and takes the first of two with one
-  // name. An input whose type isn't literal counts as hidden, since its type isn't known yet.
+  // A type value is read in any case, as the browser reads it. An input whose type isn't literal
+  // counts as hidden, since its type isn't known yet.
   static #isHiddenInput(tagName, attrs) {
     if (tagName !== "input") {
       return false;
     }
 
-    const typeAttr = attrs.find(
-      ([name, _value]) => name.toLowerCase() === "type",
-    );
+    const typeAttr = attrs.find(([name, _value]) => name === "type");
 
     if (!typeAttr) {
       return false;

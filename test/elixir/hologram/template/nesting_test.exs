@@ -65,11 +65,6 @@ defmodule Hologram.Template.NestingTest do
                {:error, 1, "ends the <math> before it"}
     end
 
-    test "an element that ends foreign content, written in uppercase" do
-      assert check_element("DIV", [], ancestors(~w(svg))) ==
-               {:error, 0, "ends the <svg> before it"}
-    end
-
     test "an element that ends foreign content, with no svg or math ancestor in the stack" do
       stack = [put_scopes(%{tag: "g", namespace: :svg, context: :svg}, [])]
 
@@ -100,11 +95,6 @@ defmodule Hologram.Template.NestingTest do
 
     test "font with a color attribute inside svg" do
       assert check_element("font", [{"color", "red"}], ancestors(~w(svg))) ==
-               {:error, 0, "ends the <svg> before it"}
-    end
-
-    test "font with an uppercase size attribute inside svg" do
-      assert check_element("font", [{"SIZE", "3"}], ancestors(~w(svg))) ==
                {:error, 0, "ends the <svg> before it"}
     end
 
@@ -408,8 +398,8 @@ defmodule Hologram.Template.NestingTest do
       assert check_element("input", [{"type", "hidden"}], ancestors(~w(body table))) == :ok
     end
 
-    test "hidden input written in another case" do
-      assert check_element("input", [{"TYPE", "Hidden"}], ancestors(~w(body table))) == :ok
+    test "hidden input whose type value is written in another case" do
+      assert check_element("input", [{"type", "Hidden"}], ancestors(~w(body table))) == :ok
     end
 
     test "input with a type that isn't literal" do

@@ -1796,7 +1796,9 @@ export default class Renderer {
     switch (tagName) {
       case "input":
         typeAttr = attrs.find(([name, _valueDom]) => name === "type");
-        return typeAttr ? Renderer.#valueDomToText(typeAttr[1]) : "text";
+        return typeAttr
+          ? $.#lowercaseTypeValue(Renderer.#valueDomToText(typeAttr[1]))
+          : "text";
 
       case "select":
         return "select";
@@ -2835,31 +2837,16 @@ export default class Renderer {
     return (keyScope.level ?? "") + keyScope.outer;
   }
 
-  // Leaves one attribute of the given lowercase name, holding the value of the first one the template
-  // writes in any case, as the browser's parser keeps the first and lowercases its name.
-  static #lowercaseAttributeName(attrs, lowercaseName) {
-    const names = Object.keys(attrs).filter(
-      (name) => name.toLowerCase() === lowercaseName,
-    );
-
-    if (
-      names.length === 0 ||
-      (names.length === 1 && names[0] === lowercaseName)
-    ) {
-      return;
-    }
-
-    const value = attrs[names[0]];
-
-    names.forEach((name) => delete attrs[name]);
-
-    attrs[lowercaseName] = value;
+  // A type value is read in any case, as the browser reads it. A value that isn't text is left as it
+  // is.
+  static #lowercaseTypeValue(type) {
+    return typeof type === "string" ? $.#asciiDowncase(type) : type;
   }
 
   static #mapEventName(eventName, tagName, attrsVdom) {
     if (eventName === "change") {
       if (tagName === "input") {
-        const inputType = attrsVdom?.type || "text";
+        const inputType = $.#lowercaseTypeValue(attrsVdom?.type || "text");
 
         if (inputType !== "checkbox" && inputType !== "radio") {
           return "input";
@@ -3476,11 +3463,11 @@ export default class Renderer {
         // print_dom/2 drops it: only the document's nonce is in the policy, and the diff sets that
         // one on the element itself. Set as an attribute it would replace the document's nonce. It
         // stays in the nesting attributes, whose names are checked for spelling as on the server.
-        if (isNoncedElement && name.toLowerCase() === "nonce") {
+        if (isNoncedElement && name === "nonce") {
           continue;
         }
 
-        if (tagName === "script" && name.toLowerCase() === "type") {
+        if (tagName === "script" && name === "type") {
           scriptTypes.push(valueText);
         }
 
@@ -4034,14 +4021,6 @@ export default class Renderer {
 
     if (Object.keys(hook).length > 0) {
       data.hook = hook;
-    }
-
-    // A template may write the name of what a link or script loads in any case, while the browser's
-    // parser lowercases it, and the key below reads it lowercase.
-    if (currentTagName === "link") {
-      $.#lowercaseAttributeName(attrsVdom, "href");
-    } else if (currentTagName === "script") {
-      $.#lowercaseAttributeName(attrsVdom, "src");
     }
 
     if (

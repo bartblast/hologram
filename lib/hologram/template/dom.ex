@@ -697,7 +697,7 @@ defmodule Hologram.Template.DOM do
   defp unknown_children_context?(%{tag: "annotation-xml", namespace: :math}, attributes) do
     Enum.any?(attributes, fn
       {name, value_parts} when is_binary(name) ->
-        String.downcase(name) == "encoding" and
+        name == "encoding" and
           !Enum.all?(value_parts, &match?({:text, _text}, &1))
 
       _spread ->
@@ -851,12 +851,12 @@ defmodule Hologram.Template.DOM do
           MapSet.new(@nesting_attribute_names)
 
         {name, _value_parts}, acc when is_binary(name) ->
-          MapSet.delete(acc, String.downcase(name))
+          MapSet.delete(acc, name)
       end)
       |> Enum.sort()
 
     Enum.map(spread_set_names, &{&1, nil}) ++
-      Enum.reject(literal_attributes, &(String.downcase(elem(&1, 0)) in spread_set_names))
+      Enum.reject(literal_attributes, &(elem(&1, 0) in spread_set_names))
   end
 
   defp nesting_attribute_value(value_parts) do
@@ -1577,8 +1577,6 @@ defmodule Hologram.Template.DOM do
   end
 
   defp validate_unique_tag_attributes(tag_name, attributes, line, source) do
-    component? = is_binary(tag_name) and Helpers.tag_type(tag_name) == :component
-
     _seen_names =
       attributes
       |> Enum.flat_map(fn
@@ -1587,9 +1585,7 @@ defmodule Hologram.Template.DOM do
         _spread -> []
       end)
       |> Enum.reduce(MapSet.new(), fn name, seen ->
-        key = if component?, do: name, else: String.downcase(name, :ascii)
-
-        if MapSet.member?(seen, key) do
+        if MapSet.member?(seen, name) do
           tag_text = "<#{tag_name_source(tag_name)}>"
 
           raise_syntax_error(
@@ -1599,7 +1595,7 @@ defmodule Hologram.Template.DOM do
           )
         end
 
-        MapSet.put(seen, key)
+        MapSet.put(seen, name)
       end)
 
     :ok

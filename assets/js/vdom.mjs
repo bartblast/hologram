@@ -905,9 +905,6 @@ export default class Vdom {
 
   // An element's attributes as an exact match compares them, by name and value:
   //
-  // - names lowercased, since the browser's parser lowercases an HTML attribute's name while the
-  //   rendered side keeps the template's spelling, and the first of two names differing only in
-  //   case
   // - no nonce, which the browser hides and the renderer drops
   // - no value or checked on a controlled form input, which the rendered side carries outside its
   //   attributes
@@ -921,27 +918,18 @@ export default class Vdom {
     const comparableAttrs = new Map();
 
     for (const [name, value] of Object.entries(attrs)) {
-      const lowercaseName = name.toLowerCase();
-
       if (
         value === false ||
-        lowercaseName === "nonce" ||
-        (lowercaseName === "value" &&
-          data.hologramFormInputValue !== undefined) ||
-        (lowercaseName === "checked" &&
-          data.hologramFormInputChecked !== undefined) ||
-        (lowercaseName === "src" && data.hologramScript !== undefined)
+        name === "nonce" ||
+        (name === "value" && data.hologramFormInputValue !== undefined) ||
+        (name === "checked" && data.hologramFormInputChecked !== undefined) ||
+        (name === "src" && data.hologramScript !== undefined)
       ) {
         continue;
       }
 
-      // Of two names differing only in case the browser's parser keeps the first.
-      if (comparableAttrs.has(lowercaseName)) {
-        continue;
-      }
-
       comparableAttrs.set(
-        lowercaseName,
+        name,
         value === true || value === "" ? true : $.#withLineFeeds(String(value)),
       );
     }
