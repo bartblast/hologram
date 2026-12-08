@@ -181,6 +181,15 @@ defmodule Hologram.Migration.RowEffects do
   end
 
   @doc """
+  Returns whether the given ops leave the rows that existed before them as the other given ops do,
+  each rendered whole from the given model (see `of/2`), the first taken for dev's (see `same?/2`).
+  Elixir fn fills are compared by the function's name only, so whether their code is the same is
+  the caller's to check.
+  """
+  @spec same_rows?(list(%{atom => any}), list(%{atom => any}), %{atom => any}) :: boolean
+  def same_rows?(ops, other_ops, model), do: same?(of([ops], model), of([other_ops], model))
+
+  @doc """
   Returns whether the rows dev's renders leave equal the ones production's leave, given their
   effects (see `of/2`): no `differences/2`.
   """

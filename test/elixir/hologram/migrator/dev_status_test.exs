@@ -52,6 +52,19 @@ defmodule Hologram.Migrator.DevStatusTest do
     }
   end
 
+  # A required city on MyApp.Task with the given options, filled by its default where no backfill
+  # does.
+  defp add_city(opts, line \\ 3) do
+    %{
+      op: :add_attribute,
+      entity_type: MyApp.Task,
+      name: :city,
+      type: :string,
+      opts: [default: "Rome"] ++ opts,
+      line: line
+    }
+  end
+
   # The dev database applying the whole of a draft of the given ops.
   defp apply_draft(ops, model) do
     ops
@@ -224,6 +237,20 @@ defmodule Hologram.Migrator.DevStatusTest do
       end)
     end
 
+    test "is a mismatch when the one pending migration holds the applied draft's ops with a backfill that keeps the rows",
+         %{model: model, scratch: scratch} do
+      applied_ops = [add_city([])]
+      finalized = migration("20260814080000000", [add_city([backfill: "Rome"], 5)])
+
+      current_model = fold([@create.ops, finalized.ops])
+
+      route(scratch, fn ->
+        apply_draft(applied_ops, model)
+
+        assert status([@create, finalized], nil, current_model, @context) == :mismatch
+      end)
+    end
+
     test "is out of step when two migrations are pending beside the applied draft, one of them holding its ops",
          %{model: model, scratch: scratch} do
       applied_ops = [add_attribute(:priority)]
@@ -311,6 +338,106 @@ defmodule Hologram.Migrator.DevStatusTest do
 
         assert status([@create], compiled_migration("draft", grown_body), current_model, @context) ==
                  :mismatch
+      end)
+    end
+
+    test "is in step when a constant backfill put on an applied op keeps the rows", %{
+      model: model,
+      scratch: scratch
+    } do
+      applied_ops = [add_city([])]
+      ops = [add_city(backfill: "Rome")]
+
+      current_model = fold([@create.ops, ops])
+
+      route(scratch, fn ->
+        apply_draft(applied_ops, model)
+
+        assert status([@create], draft(ops), current_model, @context) == :in_step
+      end)
+    end
+
+    test "is out of step when a constant backfill put on an applied op changes the rows", %{
+      model: model,
+      scratch: scratch
+    } do
+      applied_ops = [add_city([])]
+      ops = [add_city(backfill: "Paris")]
+
+      current_model = fold([@create.ops, ops])
+
+      route(scratch, fn ->
+        apply_draft(applied_ops, model)
+
+        assert status([@create], draft(ops), current_model, @context) == :out_of_step
+      end)
+    end
+
+    test "is out of step when the applied ops with a constant backfill edited fail to fold", %{
+      model: model,
+      scratch: scratch
+    } do
+      applied_ops = [add_city([])]
+
+      # Refused as it folds: a backfill must carry a value.
+      ops = [add_city(backfill: nil)]
+
+      current_model = fold([@create.ops, applied_ops])
+
+      route(scratch, fn ->
+        apply_draft(applied_ops, model)
+
+        assert status([@create], draft(ops), current_model, @context) == :out_of_step
+      end)
+    end
+
+    test "is in step when a constant backfill a later applied op overrides is taken off", %{
+      model: model,
+      scratch: scratch
+    } do
+      delete_code = %{op: :delete_attribute, entity_type: MyApp.Task, name: :code, line: 4}
+
+      applied_ops = [
+        %{add_attribute(:code) | opts: [optional: true, backfill: 7]},
+        delete_code
+      ]
+
+      ops = [add_attribute(:code), delete_code]
+
+      current_model = fold([@create.ops, ops])
+
+      route(scratch, fn ->
+        apply_draft(applied_ops, model)
+
+        assert status([@create], draft(ops), current_model, @context) == :in_step
+      end)
+    end
+
+    test "is out of step when an applied Elixir fn was edited beside a constant backfill that keeps the rows",
+         %{model: model, scratch: scratch} do
+      body = """
+      update_entity_type MyApp.Task do
+        add_attribute :code, :string, backfill: fn title -> String.upcase(title) end
+        add_attribute :city, :string, default: "Rome"
+      end
+      """
+
+      applied = compiled_migration("draft", body)
+
+      edited =
+        compiled_migration(
+          "draft",
+          body
+          |> String.replace("upcase", "downcase")
+          |> String.replace(~s(default: "Rome"), ~s(default: "Rome", backfill: "Rome"))
+        )
+
+      current_model = fold([@create.ops, applied.ops])
+
+      route(scratch, fn ->
+        Migrator.apply_draft_ops!(applied, applied.ops, model, @context)
+
+        assert status([@create], edited, current_model, @context) == :out_of_step
       end)
     end
 

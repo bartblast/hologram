@@ -132,6 +132,26 @@ defmodule Hologram.Migrator.DevRunTest do
     """)
   end
 
+  # The draft text of a required city on MyApp.Task, filled by its default.
+  defp city_draft_text(opts) do
+    """
+    defmodule #{inspect(opts[:namespace])}.Draft do
+      use Hologram.Migration
+
+      update_entity_type MyApp.Task do
+        add_attribute :city, :string, default: "Rome"
+      end
+    end
+    """
+  end
+
+  defp cities do
+    {:ok, %{rows: rows}} =
+      Connection.query(~s|SELECT "city" FROM "hologram_data"."my_app_task"|)
+
+    List.flatten(rows)
+  end
+
   defp column_exists?(column) do
     {:ok, %{rows: [[exists?]]}} =
       Connection.query(
@@ -1034,6 +1054,41 @@ defmodule Hologram.Migrator.DevRunTest do
       end)
 
       assert read_draft(opts) == draft(ops).source_code
+      assert stored_status() == :in_step
+    end
+
+    test "applies the draft ops past the applied ones once a constant backfill that keeps the rows is put on one of them",
+         %{model: model, scratch: scratch} do
+      opts = opts!("backfill_keeps_rows")
+      path = draft_path(opts)
+
+      write_draft(opts, city_draft_text(opts))
+
+      [{module, _bytecode}] = Code.compile_file(path)
+      applied_draft = Loader.draft([module])
+
+      route(scratch, fn ->
+        insert_task()
+        Migrator.apply_draft_ops!(applied_draft, applied_draft.ops, model, @context)
+
+        text =
+          opts
+          |> read_draft()
+          |> String.replace(~s(default: "Rome"\n), """
+          default: "Rome", backfill: "Rome"
+              add_attribute :note, :string, optional: true
+          """)
+
+        File.write!(path, text)
+        draft = Generator.compile_draft(path)
+        current_model = model_after(draft.ops)
+
+        assert run([@create], draft, current_model, @context, opts) == :done
+        assert column_exists?("note")
+        assert cities() == ["Rome"]
+        assert draft_ops() == [:add_attribute, :add_attribute]
+      end)
+
       assert stored_status() == :in_step
     end
 
@@ -2101,6 +2156,43 @@ defmodule Hologram.Migrator.DevRunTest do
 
         assert File.read!(finalized_path) =~ "id |> String.slice(0, 8)"
         assert draft_ops() == nil
+
+        version = Path.basename(finalized_path, ".ex")
+        assert version in Enum.map(ModelHistory.fetch_migrations(), & &1.version)
+      end)
+
+      assert stored_status() == :in_step
+    end
+
+    test "records the draft it finalized when a constant backfill that keeps the rows was put on an applied op",
+         %{model: model, scratch: scratch} do
+      opts = opts!("finalize_backfill_keeps_rows")
+      path = draft_path(opts)
+
+      write_draft(opts, city_draft_text(opts))
+
+      [{module, _bytecode}] = Code.compile_file(path)
+      applied_draft = Loader.draft([module])
+
+      route(scratch, fn ->
+        insert_task()
+        Migrator.apply_draft_ops!(applied_draft, applied_draft.ops, model, @context)
+
+        text =
+          opts
+          |> read_draft()
+          |> String.replace(~s(default: "Rome"), ~s(default: "Rome", backfill: "Rome"))
+
+        File.write!(path, text)
+        draft = Generator.compile_draft(path)
+        current_model = model_after(draft.ops)
+
+        assert {:finalized, finalized_path} =
+                 finalize([@create], draft, current_model, @context, opts)
+
+        assert File.read!(finalized_path) =~ ~s(backfill: "Rome")
+        assert draft_ops() == nil
+        assert cities() == ["Rome"]
 
         version = Path.basename(finalized_path, ".ex")
         assert version in Enum.map(ModelHistory.fetch_migrations(), & &1.version)
