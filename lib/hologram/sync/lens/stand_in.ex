@@ -128,6 +128,19 @@ defmodule Hologram.Sync.Lens.StandIn do
   end
 
   @doc """
+  Returns the names of the current fields of the row itself the given stand-in reads as values, each
+  once and sorted: those `fields/1` gives, less the references of the to-ones it only goes through.
+  """
+  @spec read_fields(t | related) :: list(atom)
+  def read_fields(stand_in) do
+    stand_in
+    |> leaves()
+    |> Enum.map(fn {_kind, name} -> name end)
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  @doc """
   Returns true if the given stand-in gives nil for every row it has a value for, whatever it reads
   of them. One that runs a fn is taken as able to give another value.
   """
@@ -295,6 +308,36 @@ defmodule Hologram.Sync.Lens.StandIn do
             do: {[key | chain], further_type, further_names}
 
       [{[key], type, names} | further_paths]
+    end)
+  end
+
+  @doc """
+  Returns, for every chain of keys `paths/1` gives, the names `read_fields/1` gives of the related
+  rows at its end.
+  """
+  @spec read_paths(t | related) :: %{list(atom | {module, atom}) => list(atom)}
+  def read_paths(stand_in) do
+    stand_in
+    |> related()
+    |> Enum.flat_map(fn {:related, link, _type, reads} ->
+      key = row_key(link)
+      related_reads = Map.values(reads)
+
+      names =
+        related_reads
+        |> Enum.flat_map(&read_fields/1)
+        |> Enum.uniq()
+        |> Enum.sort()
+
+      further =
+        for read <- related_reads,
+            {chain, further_names} <- read_paths(read),
+            do: {[key | chain], further_names}
+
+      [{[key], names} | further]
+    end)
+    |> Enum.reduce(%{}, fn {chain, names}, paths ->
+      Map.update(paths, chain, names, &Enum.sort(Enum.uniq(&1 ++ names)))
     end)
   end
 

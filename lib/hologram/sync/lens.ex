@@ -1228,24 +1228,31 @@ defmodule Hologram.Sync.Lens do
   end
 
   # The fields the given stand-in reads have to be in the row, and so do those it reads of related
-  # rows and the keys leading to them. The reference of a to-one it goes through needn't be: the
-  # to-one's row is, and `StandIn.value!/2` raises when the stand-in reads the reference itself and
-  # the row gives no id.
+  # rows and the keys leading to them. The reference of a to-one it only goes through needn't be:
+  # the to-one's row is. One it reads as a value is, whether or not it goes through the to-one too,
+  # as an operand the stand-in doesn't reach for this row may read it for another.
   defp check_reads!(stand_in, row, member) do
     paths = StandIn.paths(stand_in)
+    read_paths = StandIn.read_paths(stand_in)
     chains = Enum.map(paths, &elem(&1, 0))
 
-    check_fields!(row, StandIn.fields(stand_in), {[], chains}, member)
+    check_fields!(
+      row,
+      StandIn.fields(stand_in),
+      StandIn.read_fields(stand_in),
+      {[], chains},
+      member
+    )
 
     for {chain, _type, names} <- paths,
         related_row <- related_rows!(row, chain, member) do
-      check_fields!(related_row, names, {chain, chains}, member)
+      check_fields!(related_row, names, Map.get(read_paths, chain, []), {chain, chains}, member)
     end
 
     :ok
   end
 
-  defp check_fields!(row, names, {chain, chains}, member) do
+  defp check_fields!(row, names, read, {chain, chains}, member) do
     gone_through =
       for [_key | _rest] = further <- chains,
           Enum.drop(further, -1) == chain,
@@ -1254,7 +1261,7 @@ defmodule Hologram.Sync.Lens do
           do: reference_key(key)
 
     Enum.each(names, fn name ->
-      unless Map.has_key?(row, name) or name in gone_through,
+      unless Map.has_key?(row, name) or (name in gone_through and name not in read),
         do: refuse_missing!(chain, name, member)
     end)
   end

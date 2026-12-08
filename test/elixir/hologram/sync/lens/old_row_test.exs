@@ -79,6 +79,13 @@ defmodule Hologram.Sync.Lens.OldRowTest do
       name: :owner,
       type: @person,
       opts: [optional: true]
+    },
+    %{
+      op: :add_relationship,
+      entity_type: @person,
+      name: :manager,
+      type: @person,
+      opts: [optional: true]
     }
   ]
 
@@ -449,6 +456,40 @@ defmodule Hologram.Sync.Lens.OldRowTest do
                {:ok, %{creator: %{name: "Ann"}, note: "Ann"}}
 
       assert old_row(ops, @trip, %{creator: nil}) == {:ok, %{creator: nil, note: nil}}
+    end
+
+    test "a reference a member reads as a value is needed, though the member goes through its to-one" do
+      value = expression({:coalesce, [{:name, [:creator, :manager_id]}, {:name, [:creator_id]}]})
+      ops = [trip_op(:delete_relationship, name: :owner, opts: [old_clients_get: value])]
+
+      assert_raise Hologram.MisuseError,
+                   "a MyApp.Trip row gives no :creator_id, which what old tabs get for :owner is " <>
+                     "computed from - give it in the row",
+                   fn -> old_row(ops, @trip, %{creator: %{manager_id: "p2"}}) end
+
+      assert old_row(ops, @trip, %{creator_id: "p1", creator: %{manager_id: nil}}) ==
+               {:ok, %{creator_id: "p1", creator: %{manager_id: nil}, owner_id: "p1"}}
+
+      assert old_row(ops, @trip, %{creator_id: "p1", creator: %{manager_id: "p2"}}) ==
+               {:ok, %{creator_id: "p1", creator: %{manager_id: "p2"}, owner_id: "p2"}}
+
+      nested =
+        expression(
+          {:coalesce,
+           [{:name, [:creator, :manager, :manager_id]}, {:name, [:creator, :manager_id]}]}
+        )
+
+      nested_ops = [trip_op(:delete_relationship, name: :owner, opts: [old_clients_get: nested])]
+
+      assert_raise Hologram.MisuseError,
+                   ~r/a MyApp.Trip row gives no \[:creator, :manager_id\],/,
+                   fn ->
+                     old_row(nested_ops, @trip, %{creator: %{manager: %{manager_id: "p3"}}})
+                   end
+
+      row = %{creator: %{manager_id: "p2", manager: %{manager_id: nil}}}
+
+      assert old_row(nested_ops, @trip, row) == {:ok, Map.put(row, :owner_id, "p2")}
     end
 
     test "a member computed from {Type, ref} rows" do
