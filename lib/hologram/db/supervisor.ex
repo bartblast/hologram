@@ -30,9 +30,9 @@ defmodule Hologram.DB.Supervisor do
 
   @doc """
   Returns the children of the database unit in the given env, in start order. The index builder
-  is among them only outside dev and test: dev, one node, builds the plan's indexes at boot and on
-  live reload, before it serves (see `Hologram.Migrator.Dev.converge_plan/2`), and test manages its
-  schema from the test helpers.
+  is among them only outside dev and test: dev, one node, tries to build the plan's indexes at boot
+  and on live reload, when the database is in step, and only logs a build that fails (see
+  `Hologram.Migrator.Dev.converge_plan/2`), and test manages its schema from the test helpers.
   """
   @spec children(atom) :: list(Supervisor.child_spec() | module | {module, any})
   def children(env) when env in [:dev, :test],
