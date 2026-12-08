@@ -608,7 +608,40 @@ defmodule Hologram.Migration.Compactor do
     end
   end
 
+  # A remote call or capture through an atom naming the module, or a module nested in it, as
+  # :"Elixir.MyApp.Migrations.Draft".label(x), names the new one. An atom anywhere else is data.
+  defp rename_alias(
+         {:., dot_meta, [{:__block__, atom_meta, [module]}, function]} = node,
+         segments,
+         new_segments
+       )
+       when is_atom(module) and is_atom(function) do
+    names = module_names(module)
+
+    if List.starts_with?(names, Enum.map(segments, &Atom.to_string/1)) do
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      new_module = Module.concat(new_segments ++ Enum.drop(names, length(segments)))
+      {:., dot_meta, [{:__block__, atom_meta, [new_module]}, function]}
+    else
+      node
+    end
+  end
+
   defp rename_alias(node, _segments, _new_segments), do: node
+
+  # The segments of an Elixir module atom's name, as ["MyApp", "Trip"] for MyApp.Trip, or none for
+  # an atom that names no Elixir module, as :erlang.
+  defp module_names(module) do
+    names =
+      module
+      |> Atom.to_string()
+      |> String.split(".")
+
+    case names do
+      ["Elixir" | segments] -> segments
+      _other -> []
+    end
+  end
 
   # Code naming the module, or a module nested in it, names the new one, and an alias of it keeps
   # the short name it binds.

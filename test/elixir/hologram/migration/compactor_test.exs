@@ -1820,6 +1820,39 @@ defmodule Hologram.Migration.CompactorTest do
                {:ok, expected, MyApp.Migrations.V20260813091522123}
     end
 
+    test "renames remote calls and captures through an atom naming the module or a module nested in it, leaving other atoms" do
+      source = """
+      defmodule MyApp.Migrations.Draft do
+        use Hologram.Migration
+
+        update_entity_type MyApp.Task do
+          update_attribute :note, backfill: fn r -> :"Elixir.MyApp.Migrations.Draft".title(r) end
+          update_attribute :body, backfill: &:"Elixir.MyApp.Migrations.Draft".body/1
+          update_attribute :sum, backfill: &:"Elixir.MyApp.Migrations.Draft.Texts".sum/1
+          update_attribute :label, backfill: &:"Elixir.MyApp.Migrations.Drafts".label/1
+          update_attribute :kind, backfill: fn _row -> :"Elixir.MyApp.Migrations.Draft" end
+        end
+
+        def title(_row), do: "untitled"
+      end
+      """
+
+      expected =
+        source
+        |> String.replace("Draft do", "V1 do")
+        |> String.replace(
+          ~S(:"Elixir.MyApp.Migrations.Draft".),
+          ~S(:"Elixir.MyApp.Migrations.V1".)
+        )
+        |> String.replace(
+          ~S(:"Elixir.MyApp.Migrations.Draft.Texts"),
+          ~S(:"Elixir.MyApp.Migrations.V1.Texts")
+        )
+
+      assert rename_module(source, "V1", @formatter_opts) ==
+               {:ok, expected, MyApp.Migrations.V1}
+    end
+
     test "renames a migration module whose use spells Hologram.Migration with a leading Elixir" do
       source = """
       defmodule MyApp.Migrations.Draft do
