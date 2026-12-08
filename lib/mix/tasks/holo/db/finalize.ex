@@ -21,8 +21,8 @@ defmodule Mix.Tasks.Holo.Db.Finalize do
   a comment showing how to write them: `up/2`, `down/2` and, for a migration that should keep
   everything, like a rename, a round trip.
 
-  Finalizing asks no questions: `mix holo.db.migrate` asked them all while it wrote the draft.
-  Anything else the run ends with - a question, a failure - is printed as `mix holo.db.migrate`
+  Finalizing itself asks no questions: the run before it asks them, while it writes the draft.
+  Anything that run ends with - a question, a failure - is printed as `mix holo.db.migrate`
   prints it, and nothing is finalized.
 
   The task runs in the dev env only, since it applies the draft to the dev database, and

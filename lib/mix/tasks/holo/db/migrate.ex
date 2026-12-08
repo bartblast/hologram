@@ -10,7 +10,7 @@ defmodule Mix.Tasks.Holo.Db.Migrate do
   Migrations are modules in the project's `app/migrations/` directory, compiled with the
   app - the task refuses to run when the project does not compile that directory. The finalized
   migrations are the numbered files there, the history production runs. The draft holds the
-  changes in progress on top of them, and the task keeps amending it while they're in progress:
+  changes in progress on top of them, and the task keeps amending it until they are finalized:
   each run appends what the data model changed since the last one, below what the draft already
   holds, comments and hand-written code included. A new draft's module is named after the
   newest migration's namespace, or `<App>.Migrations` for the first one, where `<App>` is the
