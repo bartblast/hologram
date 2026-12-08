@@ -216,7 +216,7 @@ For additional details beyond these rules, see deps/hologram/llms-full.txt or ht
 - `$ref` goes on an element. On a component tag it fails the build, so pass the ref as a prop. It fails on `<slot>`, `<window>`, `<document>` and `<html>` too. `:window` and `:document` are built-in refs.
 - Keep the ref in state, never the element. An action can't look up an element its own state change renders, so look it up in a chained action with `put_action/2`. `JS.element/1` in a template fails the build.
 - Direct DOM manipulation via JS interop is preserved across Hologram re-renders, as long as the container element stays in the template.
-- Tags other tools put directly in `<head>` or `<body>` before the first render, like a dev toolbar's `<script>` or an extension's `<div>`, stay where they are, and so do attributes Hologram didn't render on `<html>`, `<head>` and `<body>`. When one of Hologram's own tags is missing, Hologram can take a tool's tag of the same kind in its place. The first render removes nodes added inside elements Hologram renders. Where Hologram's own live reload runs, it removes Phoenix's live reload iframe.
+- Tags other tools put directly in `<head>` or `<body>` before the first render, like a dev toolbar's `<script>` or an extension's `<div>`, stay where they are, and so do attributes Hologram didn't render on `<html>`, `<head>` and `<body>`. When one of Hologram's own tags is missing, Hologram can take a tool's tag of the same kind in its place. The first render removes nodes added inside elements Hologram renders, except inside trusted HTML, whose nodes stay as they are until its HTML changes. Where Hologram's own live reload runs, it removes Phoenix's live reload iframe.
 
 ## Context
 
