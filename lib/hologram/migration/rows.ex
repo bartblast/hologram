@@ -107,9 +107,9 @@ defmodule Hologram.Migration.Rows do
     end
   end
 
-  # An attribute added or updated, or an enum value deleted, that a later op of its chunk deletes
-  # keeps no column to change, as the migrator drops the column whole and adds any new one the chunk
-  # gives the name.
+  # An attribute added or updated, a to-one added, or an enum value deleted, that a later op of its
+  # chunk deletes keeps no column to change, as the migrator drops the column whole and adds any new
+  # one the chunk gives the name.
   defp mark_dropped(ops) do
     {marked, _dropped} =
       ops
@@ -120,6 +120,16 @@ defmodule Hologram.Migration.Rows do
 
         %{op: :delete_entity_type} = op, dropped ->
           {op, MapSet.put(dropped, op.entity_type)}
+
+        %{op: :delete_relationship} = op, dropped ->
+          {op, MapSet.put(dropped, {op.entity_type, op.name})}
+
+        %{op: :add_relationship, type: type} = op, dropped when not is_list(type) ->
+          gone =
+            MapSet.member?(dropped, op.entity_type) or
+              MapSet.member?(dropped, {op.entity_type, op.name})
+
+          {if(gone, do: Map.put(op, :column_dropped, true), else: op), dropped}
 
         %{op: op_name} = op, dropped
         when op_name in [:add_attribute, :update_attribute, :delete_enum_value] ->
@@ -531,7 +541,7 @@ defmodule Hologram.Migration.Rows do
          {%{op: op_name, column_dropped: true}, _pre_model, _post_model, _chunk_model},
          graph
        )
-       when op_name in [:add_attribute, :update_attribute, :delete_enum_value],
+       when op_name in [:add_attribute, :update_attribute, :add_relationship, :delete_enum_value],
        do: graph
 
   defp apply_step({%{op: op}, _pre_model, _post_model, _chunk_model}, graph)

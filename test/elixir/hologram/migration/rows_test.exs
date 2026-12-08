@@ -402,6 +402,21 @@ defmodule Hologram.Migration.RowsTest do
              }
     end
 
+    test "fills a to-one from its last add when the chunk deletes an earlier one" do
+      body = """
+      update_entity_type MyApp.Trip do
+        add_relationship :driver, MyApp.Guide, optional: true
+        delete_relationship :driver
+        add_relationship :driver, MyApp.Guide, backfill: "0Xq8x4bWZi7mIgbB9A3dBQ"
+      end
+      """
+
+      assert migrate(body, MyApp.Trip, %{title: "Paris"}) == %{
+               driver_id: "0Xq8x4bWZi7mIgbB9A3dBQ",
+               title: "Paris"
+             }
+    end
+
     test "gives an added to-many no rows" do
       body = """
       update_entity_type MyApp.Trip do
