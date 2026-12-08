@@ -1239,6 +1239,29 @@ describe("Vdom", () => {
         assert.deepStrictEqual(Array.from(element.childNodes), nodes);
       });
 
+      // Another tool put an element in place of the comment before the range.
+      it("adopts a trusted HTML range whose rendered comment before it is missing", () => {
+        const {element, patched} = adoptIn(
+          "body",
+          [vnode("!", "my comment"), Vdom.trustedHtmlVnode("<b>x</b>", null)],
+          '<div id="x-tool"></div><!--hologram-html--><b>x</b><!--/hologram-html-->',
+        );
+
+        const rangeNodes = Array.from(element.childNodes).slice(1);
+
+        patched();
+
+        assert.deepStrictEqual(
+          Array.from(element.childNodes).slice(-3),
+          rangeNodes,
+        );
+
+        assert.equal(
+          element.innerHTML,
+          '<div id="x-tool"></div><!--my comment--><!--hologram-html--><b>x</b><!--/hologram-html-->',
+        );
+      });
+
       it("adopts an element whose rendered attribute value holds carriage returns", () => {
         const {element, patched} = adoptIn(
           "head",

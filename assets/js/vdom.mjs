@@ -846,8 +846,14 @@ export default class Vdom {
       );
     }
 
+    // A rendered comment never has a range marker's text, which both sides escape in a template's
+    // comments, so a comment with it is a range's and not one to take.
     if (renderedVnode.sel === "!") {
-      return domNode.nodeType === Node.COMMENT_NODE;
+      return (
+        domNode.nodeType === Node.COMMENT_NODE &&
+        domNode.data !== TRUSTED_HTML_RANGE_START &&
+        domNode.data !== TRUSTED_HTML_RANGE_END
+      );
     }
 
     if (
