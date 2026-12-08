@@ -1393,6 +1393,8 @@ export default class Vdom {
       return {differences: 0, shared};
     }
 
+    // A script is what it loads or runs, so one loading or running something else is another
+    // script, never this one changed: pairing them would leave this one never run.
     const script = renderedInfo.script;
 
     if (
@@ -1400,7 +1402,7 @@ export default class Vdom {
       ($.scriptSrc(domInfo.src) !== script.src ||
         domInfo.textContent !== (script.code ?? ""))
     ) {
-      differences += 1;
+      return null;
     }
 
     if (
