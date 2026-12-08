@@ -8498,6 +8498,60 @@ describe("Renderer", () => {
       );
     });
 
+    it("named slot, window or document, with children", () => {
+      for (const tagName of ["slot", "window", "document"]) {
+        // <{"slot"}><span>abc</span></{"slot"}>
+        const childrenDom = Type.list([
+          Type.tuple([
+            Type.atom("element"),
+            Type.bitstring("span"),
+            Type.list(),
+            Type.list([Type.tuple([Type.atom("text"), Type.bitstring("abc")])]),
+          ]),
+        ]);
+
+        const result = render(
+          dynamicTag(Type.bitstring(tagName), Type.list(), childrenDom),
+        );
+
+        assert.deepStrictEqual(
+          result,
+          vnode(tagName, {attrs: {}, on: {}}, [
+            vnode("span", {attrs: {}, on: {}}, ["abc"]),
+          ]),
+        );
+      }
+    });
+
+    it("named slot, without children", () => {
+      // <{"slot"}></{"slot"}>
+      const slotsWithContent = Type.keywordList([
+        [
+          Type.atom("default"),
+          Type.list([Type.tuple([Type.atom("text"), Type.bitstring("abc")])]),
+        ],
+      ]);
+
+      const result = Renderer.renderDom(
+        dynamicTag(Type.bitstring("slot")),
+        context,
+        slotsWithContent,
+        defaultTarget,
+        parentTagName,
+      );
+
+      assert.deepStrictEqual(result, ["abc"]);
+    });
+
+    it("named window or document, without children", () => {
+      for (const tagName of ["window", "document"]) {
+        // <{"window"}></{"window"}>
+        const result = render(dynamicTag(Type.bitstring(tagName)));
+
+        assert.deepStrictEqual(result, Type.nil());
+      }
+    });
+
     it("cid attribute is rendered as a plain HTML attribute", () => {
       const attrsDom = Type.list([
         Type.tuple([
@@ -15415,6 +15469,34 @@ describe("Renderer", () => {
       );
     });
 
+    it("attribute name that lost its case, inside a dynamic tag named window that holds children", () => {
+      // <div><svg><{"window"}><path viewbox="0 0 1 1" /></{"window"}></svg></div>
+      const pathNode = elementWith(
+        "path",
+        [textAttribute("viewbox", "0 0 1 1")],
+        [],
+      );
+
+      const windowNode = Type.tuple([
+        Type.atom("dynamic_tag"),
+        Type.tuple([Type.bitstring("window")]),
+        Type.list(),
+        Type.list([pathNode]),
+      ]);
+
+      const node = elementWith(
+        "div",
+        [],
+        [elementWith("svg", [], [windowNode])],
+      );
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "the viewbox attribute on the <path> rendered by a template has to be written viewBox in SVG",
+      );
+    });
+
     it("attribute name spelled the way the parser spells it in MathML, inside MathML", () => {
       // <math><{"mi"} definitionURL="a"></{"mi"}></math>
       const node = elementWith(
@@ -17639,6 +17721,35 @@ describe("Renderer", () => {
         Renderer.refBindings.get(Type.encodeMapKey(Type.atom("search"))).vnode,
         vdom,
       );
+    });
+
+    it("a ref on a slot, window or document tag a dynamic tag renders with children", () => {
+      for (const tagName of ["slot", "window", "document"]) {
+        const node = Type.tuple([
+          Type.atom("dynamic_tag"),
+          Type.tuple([Type.bitstring(tagName)]),
+          Type.list([
+            Type.tuple([
+              Type.bitstring("$ref"),
+              Type.keywordList([
+                [Type.atom("expression"), Type.tuple([Type.atom("root")])],
+              ]),
+            ]),
+          ]),
+          Type.list([Type.tuple([Type.atom("text"), Type.bitstring("abc")])]),
+        ]);
+
+        const vdom = render(node);
+
+        assert.strictEqual(vdom.sel, tagName);
+
+        assert.strictEqual(
+          Renderer.refBindings.get(Type.encodeMapKey(Type.atom("root"))).vnode,
+          vdom,
+        );
+
+        Renderer.refBindings.clear();
+      }
     });
 
     it("raises for a ref on a tag a dynamic tag renders that the build keeps refs off", () => {

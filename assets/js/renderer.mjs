@@ -3731,8 +3731,16 @@ export default class Renderer {
 
     // Mirrors the server's is_binary/1 guard - a non-binary bitstring is not a tag name.
     if (Type.isBinary(value)) {
+      const tagName = Bitstring.toText(value);
+
+      // The slot, window and document branches take only a tag with no children, the one shape they
+      // have, and anything else renders as an element like any other dynamic tag.
+      const rendersElement =
+        !["document", "slot", "window"].includes(tagName) ||
+        childrenDom.data.length > 0;
+
       if ($.#findAttribute(attrsDom, "$ref") !== null) {
-        $.#validateRefTag(Bitstring.toText(value));
+        $.#validateRefTag(tagName, rendersElement);
       }
 
       return Renderer.#renderElement(
@@ -3745,7 +3753,7 @@ export default class Renderer {
         slotsParentModule,
         keyScope,
         ancestors,
-        "dynamic_tag",
+        rendersElement ? "dynamic_tag" : "template",
       );
     }
 
@@ -3811,7 +3819,9 @@ export default class Renderer {
 
   // Based on render_tree/3 (element & slot case) and render_element/6
   //
-  // The origin tells whether the element was written in a template or named by a dynamic tag.
+  // The origin tells whether the element was written in a template or named by a dynamic tag. A
+  // template writes slot, window and document only with no children, and a dynamic tag naming one
+  // comes in as written in a template only then, so only that origin takes their branches.
   static #renderElement(
     dom,
     context,
@@ -3826,7 +3836,7 @@ export default class Renderer {
   ) {
     const currentTagName = Bitstring.toText(dom.data[1]);
 
-    if (currentTagName === "slot") {
+    if (origin === "template" && currentTagName === "slot") {
       return Renderer.#renderSlotElement(
         slots,
         context,
@@ -3841,7 +3851,10 @@ export default class Renderer {
     // A <window> or <document> tag has no DOM node: it records its event bindings for the render loop
     // to reconcile into real listeners on the window or document, with the enclosing component
     // (defaultTarget) as the default dispatch target, and renders nil.
-    if (currentTagName === "window" || currentTagName === "document") {
+    if (
+      origin === "template" &&
+      (currentTagName === "window" || currentTagName === "document")
+    ) {
       const target = currentTagName === "window" ? window : document;
       Renderer.#collectListenerBindings(target, dom.data[2], defaultTarget);
       return Type.nil();
@@ -4977,22 +4990,28 @@ export default class Renderer {
     return ref;
   }
 
-  // Based on validate_ref_tag/1
+  // Based on validate_ref_tag/2
   //
-  // WARNING: must match validate_ref_tag/1 on the server.
-  static #validateRefTag(tagName) {
+  // WARNING: must match validate_ref_tag/2 on the server.
+  static #validateRefTag(tagName, rendersElement) {
     switch (tagName) {
       case "window":
       case "document":
-        Interpreter.raiseMisuseError(
-          `$ref can't go on a <${tagName}> tag, which renders no element - JS.element(:${tagName}) returns the ${tagName}`,
-        );
+        if (!rendersElement) {
+          Interpreter.raiseMisuseError(
+            `$ref can't go on a <${tagName}> tag, which renders no element - JS.element(:${tagName}) returns the ${tagName}`,
+          );
+        }
+
         break;
 
       case "slot":
-        Interpreter.raiseMisuseError(
-          "$ref can't go on a <slot> tag, which renders no element of its own - put it on an element in the slot content",
-        );
+        if (!rendersElement) {
+          Interpreter.raiseMisuseError(
+            "$ref can't go on a <slot> tag, which renders no element of its own - put it on an element in the slot content",
+          );
+        }
+
         break;
 
       case "html":

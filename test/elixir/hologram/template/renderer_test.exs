@@ -1736,6 +1736,33 @@ defmodule Hologram.Template.RendererTest do
       assert render_dom(node, @env, @server) == {"<my-widget>abc</my-widget>", %{}, @server}
     end
 
+    test "named slot, window or document, with children" do
+      for tag_name <- ["slot", "window", "document"] do
+        # <{"slot"}><span>abc</span></{"slot"}>
+        node = {:dynamic_tag, {tag_name}, [], [{:element, "span", [], [text: "abc"]}]}
+
+        assert render_dom(node, @env, @server) ==
+                 {"<#{tag_name}><span>abc</span></#{tag_name}>", %{}, @server}
+      end
+    end
+
+    test "named slot, without children" do
+      # <{"slot"}></{"slot"}>
+      node = {:dynamic_tag, {"slot"}, [], []}
+      env = %Renderer.Env{@env | slots: [default: [text: "abc"]]}
+
+      assert render_dom(node, env, @server) == {"abc", %{}, @server}
+    end
+
+    test "named window or document, without children" do
+      for tag_name <- ["window", "document"] do
+        # <{"window"}></{"window"}>
+        node = {:dynamic_tag, {tag_name}, [], []}
+
+        assert render_tree(node, @env, @server) == {nil, %{}, @server}
+      end
+    end
+
     test "filters out attributes that specify event handlers (starting with '$' character)" do
       node =
         {:dynamic_tag, {"div"},
@@ -2495,6 +2522,15 @@ defmodule Hologram.Template.RendererTest do
       node = {:dynamic_tag, {"div"}, [{"$ref", [expression: {:search}]}], []}
 
       assert render_dom(node, @env, @server) == {"<div></div>", %{}, @server}
+    end
+
+    test "a ref on a slot, window or document tag a dynamic tag renders with children" do
+      for tag_name <- ["slot", "window", "document"] do
+        node = {:dynamic_tag, {tag_name}, [{"$ref", [expression: {:root}]}], [text: "abc"]}
+
+        assert render_dom(node, @env, @server) ==
+                 {"<#{tag_name}>abc</#{tag_name}>", %{}, @server}
+      end
     end
 
     test "raises for two elements of one template under one ref" do
@@ -4886,8 +4922,6 @@ defmodule Hologram.Template.RendererTest do
                    fn -> render_dom(node, @env, @server) end
     end
 
-    # Server only: the client renders a dynamic tag named window as the window binding whatever it
-    # holds.
     test "attribute name that lost its case, inside a dynamic tag named window that holds children" do
       # <div><svg><{"window"}><path viewbox="0 0 1 1" /></{"window"}></svg></div>
       path_node = {:element, "path", [{"viewbox", [text: "0 0 1 1"]}], []}

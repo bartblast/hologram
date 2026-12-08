@@ -573,16 +573,18 @@ defmodule Hologram.Template.Renderer do
   # page renders, out of the compiler's reach, so their spelling is checked by the render.
   def render_tree({:dynamic_tag, {tag_name}, attrs_dom, children_dom}, env, server_struct)
       when is_binary(tag_name) do
-    if List.keymember?(attrs_dom, "$ref", 0) do
-      validate_ref_tag(tag_name)
-    end
-
     # The slot, window and document clauses take only a tag with no children, the one shape they
     # have, and anything else renders as an element like any other dynamic tag.
-    if tag_name in ["document", "slot", "window"] and children_dom == [] do
-      render_tree({:element, tag_name, attrs_dom, children_dom}, env, server_struct)
-    else
+    renders_element? = tag_name not in ["document", "slot", "window"] or children_dom != []
+
+    if List.keymember?(attrs_dom, "$ref", 0) do
+      validate_ref_tag(tag_name, renders_element?)
+    end
+
+    if renders_element? do
       render_element(tag_name, attrs_dom, children_dom, env, server_struct, :dynamic_tag)
+    else
+      render_tree({:element, tag_name, attrs_dom, children_dom}, env, server_struct)
     end
   end
 
@@ -2559,28 +2561,29 @@ defmodule Hologram.Template.Renderer do
 
   # A dynamic tag can name a tag the build keeps $ref off, so the build's rule is applied here. The
   # client patches the <html> element's attributes through a node of its own rather than the
-  # rendered one, so a ref there would name nothing.
+  # rendered one, so a ref there would name nothing. A slot, window or document tag holding children
+  # renders as an element, which a ref can name.
   #
   # WARNING: must match the client renderer's #validateRefTag (renderer.mjs).
-  defp validate_ref_tag(tag_name) when tag_name in ["window", "document"] do
+  defp validate_ref_tag(tag_name, false) when tag_name in ["window", "document"] do
     raise Hologram.MisuseError,
       message:
         "$ref can't go on a <#{tag_name}> tag, which renders no element - JS.element(:#{tag_name}) returns the #{tag_name}"
   end
 
-  defp validate_ref_tag("slot") do
+  defp validate_ref_tag("slot", false) do
     raise Hologram.MisuseError,
       message:
         "$ref can't go on a <slot> tag, which renders no element of its own - put it on an element in the slot content"
   end
 
-  defp validate_ref_tag("html") do
+  defp validate_ref_tag("html", _renders_element?) do
     raise Hologram.MisuseError,
       message:
         "$ref can't go on the <html> tag - JS.element(:document) returns the document, whose documentElement is the <html> element"
   end
 
-  defp validate_ref_tag(_tag_name), do: :ok
+  defp validate_ref_tag(_tag_name, _renders_element?), do: :ok
 
   # Event bindings require compile-time modifier parsing and listener collection, so they can be
   # written only as literal attributes. Silently not binding an intended event would be worse than
