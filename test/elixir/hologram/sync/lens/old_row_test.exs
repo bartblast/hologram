@@ -246,7 +246,11 @@ defmodule Hologram.Sync.Lens.OldRowTest do
       opts: [optional: true, server_only: true, values: [:basic]]
     }
 
-    pre_model = Model.fold(Model.empty(), @created ++ [tier])
+    pre_model =
+      Model.empty()
+      |> Model.fold(@created)
+      |> Model.fold([tier])
+
     ops = [%{op: :add_enum_value, entity_type: @trip, attribute: :tier, value: :gold, opts: []}]
     {:ok, lens} = Lens.build(pre_model, ops)
     row = %{title: "Paris", tier: :gold}
