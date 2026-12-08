@@ -400,7 +400,7 @@ defmodule Hologram.Migration.Rows do
     {keys, graph} =
       Enum.map_reduce(rows, graph, fn
         row, graph when is_map(row) ->
-          refuse_unnamed_holder!(node, target, field, row)
+          refuse_unnamed_holder!(graph, node, target, field, row)
           put_row(graph, model, target, row, implied, holder)
 
         row, _graph ->
@@ -419,12 +419,19 @@ defmodule Hologram.Migration.Rows do
   end
 
   # A row of a `{Type, ref}` list that names the row it points at needs the row holding the list
-  # to give that id, rather than the one the graph gives it.
-  defp refuse_unnamed_holder!(%{fields: %{id: _id}}, _target, _field, _row), do: :ok
+  # to give that id, itself or through the reference to it, rather than the one the graph gives it.
+  defp refuse_unnamed_holder!(_graph, %{fields: %{id: _id}}, _target, _field, _row), do: :ok
 
-  defp refuse_unnamed_holder!(node, target, {_type, ref} = field, row) do
-    reference_field = reference_field(ref)
+  defp refuse_unnamed_holder!(graph, node, target, {_type, ref} = field, row) do
+    id = node.internal[:id]
 
+    if id == nil or MapSet.member?(graph.generated, id),
+      do: refuse_unnamed_row!(node, target, field, row, reference_field(ref))
+  end
+
+  defp refuse_unnamed_holder!(_graph, _node, _target, _field, _row), do: :ok
+
+  defp refuse_unnamed_row!(node, target, {_type, ref} = field, row, reference_field) do
     named =
       case row do
         %{^reference_field => id} -> {reference_field, id}
@@ -448,8 +455,6 @@ defmodule Hologram.Migration.Rows do
                 "give it :id #{inspect(id)}"
     end
   end
-
-  defp refuse_unnamed_holder!(_node, _target, _field, _row), do: :ok
 
   # What a field of a row of the given type is at the model's point: a value, a nested to-one row
   # or a list of rows.

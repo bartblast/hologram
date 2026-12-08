@@ -1061,6 +1061,31 @@ defmodule Hologram.Migration.RowsTest do
                    end
     end
 
+    test "takes the id the reference to the row holding a list gives as the one its rows name" do
+      body = """
+      update_entity_type MyApp.Trip do
+        rename_attribute :title, :name
+      end
+      """
+
+      trip = %{{MyApp.Stop, :trip} => [%{place: "Louvre", trip_id: "paris"}], :title => "Paris"}
+
+      assert migrate(body, MyApp.Stop, %{place: "Eiffel", trip: trip, trip_id: "paris"}) == %{
+               place: "Eiffel",
+               trip: %{
+                 {MyApp.Stop, :trip} => [%{place: "Louvre", trip_id: "paris"}],
+                 :name => "Paris"
+               },
+               trip_id: "paris"
+             }
+
+      other = put_in(trip, [{MyApp.Stop, :trip}], [%{place: "Louvre", trip_id: "rome"}])
+
+      assert_raise Hologram.MisuseError, ~r/:trip_id of a MyApp.Stop row is "rome"/, fn ->
+        migrate(body, MyApp.Stop, %{place: "Eiffel", trip: other, trip_id: "paris"})
+      end
+    end
+
     test "merges a nested row of a list into the row holding it, which it is" do
       body = """
       update_entity_type MyApp.Trip do
