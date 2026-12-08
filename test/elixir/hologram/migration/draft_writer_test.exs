@@ -913,9 +913,11 @@ defmodule Hologram.Migration.DraftWriterTest do
       # The draft doesn't produce this model.
       current = model(%{MyApp.Note => %{}, MyApp.Task => %{}})
 
-      assert_raise RuntimeError, fn ->
-        finalize_draft(tasks_history(), current, @timestamp, opts)
-      end
+      assert_raise RuntimeError,
+                   ~r/^shadow verification failed - replaying the migration history does not produce the data model's schema/,
+                   fn ->
+                     finalize_draft(tasks_history(), current, @timestamp, opts)
+                   end
 
       assert File.read!(draft_path) == source
       assert File.ls!(opts[:dir]) == ["draft.ex"]
