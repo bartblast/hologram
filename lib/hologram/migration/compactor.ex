@@ -61,6 +61,9 @@ defmodule Hologram.Migration.Compactor do
 
   @line_meta [:closing, :column, :do, :end, :end_of_expression, :last, :line, :newlines, :parens]
 
+  # The attribute rules a fill's values are checked against, see FillCheck.
+  @rule_keys [:format, :in, :length, :max, :max_length, :min, :min_length]
+
   @type_ops [:create_entity_type, :delete_entity_type, :rename_entity_type]
 
   # As Code.format_string!/2 reads the text it formats, so printing it back changes nothing the
@@ -1092,6 +1095,8 @@ defmodule Hologram.Migration.Compactor do
   #     nil only when the member is optional
   #   * the update's backfill doesn't read the member, as fn trip -> trip.city end does: the merged
   #     add's backfill runs before the member is there
+  #   * an update changing a rule, as min_length:, meets no add's backfill: the values an add's
+  #     backfill gives are checked against the add's rules, and an update's rules check no rows
   #   * no comment stands inside the update, see commented?/2
   defp merge_add_update(%{class: :member, action: :add} = entry, index, entries) do
     with {%{action: :update} = update, between} <- next_on(entries, index, entry, entry.name),
@@ -1109,7 +1114,12 @@ defmodule Hologram.Migration.Compactor do
   defp add_update_merges?(add, update) do
     not update.commented? and not has?(update, :old_clients_get) and
       not mentions?(%{ast: option(update, :backfill)}, [add.name]) and
+      not (has?(add, :backfill) and changes_rules?(update)) and
       fills_merge?(add, update) and defaults_merge?(add, update)
+  end
+
+  defp changes_rules?(update) do
+    Enum.any?(@rule_keys, &has?(update, &1))
   end
 
   defp defaults_merge?(add, update) do
