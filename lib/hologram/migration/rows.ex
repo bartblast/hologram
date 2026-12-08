@@ -1655,8 +1655,8 @@ defmodule Hologram.Migration.Rows do
     end
   end
 
-  # A row holding only its id stands in for the row of its type and id the graph holds elsewhere,
-  # as one the row it points from nests, whether a to-one points at it or a list holds it. The id
+  # A row holding only its id stands in for the row of its type and id the graph holds elsewhere
+  # with more than the id, as one the row it points from nests, whether a to-one points at it or a list holds it. The id
   # is the one the row shows, or the one the graph gave the row it stands in for.
   defp behind_stub(graph, stub) do
     case stub_id(stub) do
@@ -1669,7 +1669,7 @@ defmodule Hologram.Migration.Rows do
     graph.nodes
     |> Enum.sort()
     |> Enum.find_value(fn {_key, node} ->
-      if node != stub and node.type == stub.type and row_id(node) == id, do: node
+      if node.type == stub.type and stub_id(node) == nil and row_id(node) == id, do: node
     end)
   end
 

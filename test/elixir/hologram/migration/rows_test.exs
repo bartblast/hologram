@@ -1866,6 +1866,41 @@ defmodule Hologram.Migration.RowsTest do
                %{guide_id: "ann", leader: "Anne", mentor: mentor}
     end
 
+    test "reads through a row of only the id the row with more than the id it stands in for" do
+      body = """
+      update_entity_type MyApp.Tag do
+        add_attribute :guide_name, :string, optional: true, backfill: guide.name
+      end
+      """
+
+      base_extra = """
+
+      update_entity_type MyApp.Tag do
+        add_relationship :guide, MyApp.Guide, optional: true
+      end
+      """
+
+      row = %{
+        tags: [
+          %{guide: %{id: "ann"}, label: "Art"},
+          %{guide: %{}, guide_id: "ann", label: "Food"},
+          %{guide: %{id: "ann", name: "Ann"}, label: "Music"}
+        ],
+        title: "Paris"
+      }
+
+      context = context(body, base_extra)
+
+      assert Rows.migrate(context, MyApp.Trip, row) == %{
+               tags: [
+                 %{guide: %{id: "ann"}, guide_name: "Ann", label: "Art"},
+                 %{guide: %{}, guide_id: "ann", guide_name: "Ann", label: "Food"},
+                 %{guide: %{id: "ann", name: "Ann"}, guide_name: "Ann", label: "Music"}
+               ],
+               title: "Paris"
+             }
+    end
+
     test "makes no row for a row of only the id that stands in for a row the graph holds" do
       body = """
       update_entity_type MyApp.Tag do
