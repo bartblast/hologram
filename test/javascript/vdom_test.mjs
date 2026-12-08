@@ -1208,16 +1208,18 @@ describe("Vdom", () => {
               [],
             ),
           ],
-          '<meta name="x-tool"><meta name="description" content="a\r\nb\rc">',
+          '<meta name="description" content="other"><meta name="description" content="a\r\nb\rc">',
         );
 
         const metas = Array.from(element.children);
 
         assert.equal(metas[1].getAttribute("content"), "a\nb\nc");
 
-        patched();
+        const booted = patched();
 
         assert.deepStrictEqual(Array.from(element.children), metas);
+        assert.equal(booted.children[0].elm, metas[1]);
+        assert.equal(metas[0].getAttribute("content"), "other");
       });
 
       it("adopts a script with an empty source", () => {
