@@ -191,10 +191,12 @@ defmodule Hologram.Migration.Generator do
   Moves the file at the first path to the second unless a file is there, and returns :ok,
   {:error, :eexist} with both files left, or {:error, reason} with the first file left. It returns
   {:error, {:linked, reason}} when the file is at the second path but the first path failed to go,
-  so both paths name the same file and a write to either changes both.
+  so both paths name the same file and a write to either changes both, and {:error, {:copied,
+  reason}} when, on a filesystem without hard links, the file was copied to the second path but the
+  first path failed to go, so both paths hold the same text.
   """
   @spec move_where_free(String.t(), String.t()) ::
-          :ok | {:error, File.posix() | {:linked, File.posix()}}
+          :ok | {:error, File.posix() | {:linked, File.posix()} | {:copied, File.posix()}}
   def move_where_free(from, to) do
     # A link, unlike a rename, fails on a file already there.
     case File.ln(from, to) do
@@ -233,8 +235,10 @@ defmodule Hologram.Migration.Generator do
   defp copy_where_free(from, to) do
     with {:ok, text} <- File.read(from),
          :ok <- write_new(to, text) do
-      File.rm(from)
-      :ok
+      case File.rm(from) do
+        :ok -> :ok
+        {:error, reason} -> {:error, {:copied, reason}}
+      end
     else
       {:error, :eisdir} -> File.rename(from, to)
       error -> error

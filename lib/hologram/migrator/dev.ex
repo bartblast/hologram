@@ -1558,9 +1558,9 @@ defmodule Hologram.Migrator.Dev do
         File.rm(written_path)
         :saved_after
 
-      # draft.ex holds the compacted text and shares it with the written file, so neither goes,
-      # and the draft stays aside for the next run to refuse on.
-      {:error, {:linked, reason}} ->
+      # draft.ex holds the compacted text, shared with the written file or copied from it, so
+      # neither goes, and the draft stays aside for the next run to refuse on.
+      {:error, {kept, reason}} when kept in [:linked, :copied] ->
         raise File.Error, reason: reason, action: "remove file", path: written_path
 
       {:error, reason} ->
