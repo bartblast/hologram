@@ -310,11 +310,13 @@ defmodule Mix.Tasks.Holo.Db.Reset do
     )
   end
 
-  # A dev project with entity types that doesn't compile app/migrations/ gets the loader's error
-  # before the drop, since its database couldn't be built from the migrations after it.
+  # A dev project with entity types that doesn't compile app/migrations/, or whose draft is in
+  # another app's directory, gets the loader's error before the drop, since its database couldn't
+  # be built from the migrations and the draft after it.
   defp refuse_uncompiled_migrations! do
     if Model.exists?() do
       raise_as_task_error(&Loader.migrations_dir!/0)
+      raise_as_task_error(&Loader.validate_project_draft_in_app!/0)
     end
   end
 

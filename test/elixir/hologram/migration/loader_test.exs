@@ -192,6 +192,41 @@ defmodule Hologram.Migration.LoaderTest do
     end
   end
 
+  describe "validate_draft_in_app!/2" do
+    test "accepts no draft" do
+      assert validate_draft_in_app!(nil, :my_app) == :ok
+    end
+
+    test "accepts a draft the given app owns" do
+      draft = %{module: Hologram.Migration.Loader, path: "app/migrations/draft.ex"}
+
+      assert validate_draft_in_app!(draft, :hologram) == :ok
+    end
+
+    test "accepts a draft module no loaded app owns" do
+      draft = compile_migration("draft", "create_entity_type MyApp.Note")
+
+      assert validate_draft_in_app!(%{module: draft, path: "app/migrations/draft.ex"}, :hologram) ==
+               :ok
+    end
+
+    test "refuses a draft another app owns, naming its file and its app" do
+      draft = %{module: Postgrex, path: "app/migrations/draft.ex"}
+
+      expected_msg =
+        "the migration draft app/migrations/draft.ex is in the :postgrex app, not in the " <>
+          ":hologram app this runs on - run it from the :postgrex app, which holds the draft"
+
+      assert_error RuntimeError, expected_msg, fn -> validate_draft_in_app!(draft, :hologram) end
+    end
+  end
+
+  describe "validate_project_draft_in_app!/0" do
+    test "accepts the project's migrations" do
+      assert validate_project_draft_in_app!() == :ok
+    end
+  end
+
   describe "migrations_dir!/0" do
     test "refuses a project that does not compile app/migrations/" do
       expected_msg =

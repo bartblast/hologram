@@ -182,6 +182,36 @@ defmodule Hologram.Migration.Loader do
   def validate_project_no_draft!(env), do: validate_no_draft!(List.wrap(draft()), env)
 
   @doc """
+  Validates that the project's migration draft, when it has one, is in the OTP app's migrations
+  directory (see `validate_draft_in_app!/2`).
+  """
+  @spec validate_project_draft_in_app!() :: :ok
+  def validate_project_draft_in_app!, do: validate_draft_in_app!(draft(), Reflection.otp_app())
+
+  @doc """
+  Validates that the given migration draft, when there is one, belongs to the given OTP app, whose
+  `app/migrations/` the generator, finalize and the dev reset work on.
+
+  In an umbrella, `draft/0` finds a sibling app's draft too, and a run on the given app's directory
+  would find no draft.ex there and take the draft as deleted. Raises naming the draft's file and the
+  app that holds it instead. A draft module no loaded app owns passes.
+  """
+  @spec validate_draft_in_app!(%{atom => any} | nil, atom) :: :ok
+  def validate_draft_in_app!(nil, _otp_app), do: :ok
+
+  def validate_draft_in_app!(draft, otp_app) do
+    case Application.get_application(draft.module) do
+      app when app in [nil, otp_app] ->
+        :ok
+
+      app ->
+        raise "the migration draft #{app_path(app, draft.path)} is in the #{inspect(app)} app, " <>
+                "not in the #{inspect(otp_app)} app this runs on - run it from the " <>
+                "#{inspect(app)} app, which holds the draft"
+    end
+  end
+
+  @doc """
   Validates that none of the given migrations holds a resolve! op, in a build of the given
   environment.
 
@@ -292,6 +322,19 @@ defmodule Hologram.Migration.Loader do
   end
 
   defp migrations_dir(app_dir), do: Path.join([app_dir, "app", "migrations"])
+
+  # A migration's path is relative to the directory its app compiled in, an umbrella app's own.
+  defp app_path(app, path) do
+    case Mix.Project.apps_paths() do
+      %{^app => app_path} ->
+        app_path
+        |> Path.join(path)
+        |> Path.relative_to_cwd()
+
+      _apps_paths ->
+        path
+    end
+  end
 
   defp migration_files?(app_dir) do
     dir = migrations_dir(app_dir)

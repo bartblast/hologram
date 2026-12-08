@@ -299,11 +299,14 @@ defmodule Hologram.Migrator.Dev do
   directory of the draft (see `Hologram.Migration.Loader.migrations_dir!/0`), the namespace of the
   app's migrations, and the project's own formatter and its options, its line length among them, so
   what the run writes, and the draft it compacts, is formatted the way mix format formats it, and a
-  format check finds nothing to change. Requires a Mix project context.
+  format check finds nothing to change. Raises when the project's draft is in another app's
+  directory, as an umbrella sibling's (see
+  `Hologram.Migration.Loader.validate_project_draft_in_app!/0`). Requires a Mix project context.
   """
   @spec app_run_opts() :: keyword
   def app_run_opts do
     dir = Loader.migrations_dir!()
+    Loader.validate_project_draft_in_app!()
 
     {format, formatter_opts} = app_formatter()
 
