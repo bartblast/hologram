@@ -224,10 +224,15 @@ defmodule Hologram.Component do
     markup = Module.get_attribute(env.module, :__colocated_template_markup__)
 
     if markup do
+      path =
+        env.file
+        |> colocated_template_path()
+        |> Path.relative_to_cwd()
+
       quote do
         @impl unquote(behaviour)
         def template do
-          Hologram.Template.sigil_HOLO(unquote(markup), [])
+          Hologram.Template.__colocated_template__(unquote(markup), unquote(path))
         end
       end
     end

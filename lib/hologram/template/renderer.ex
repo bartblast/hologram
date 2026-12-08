@@ -14,6 +14,7 @@ defmodule Hologram.Template.Renderer do
   alias Hologram.Template.DOM
   alias Hologram.Template.Helpers
   alias Hologram.Template.HTMLNormalizer
+  alias Hologram.Template.Nesting
   alias Hologram.Template.TrustedHTML
 
   # https://html.spec.whatwg.org/multipage/syntax.html#void-elements
@@ -226,8 +227,14 @@ defmodule Hologram.Template.Renderer do
     # has no key) and outer holds the parts of the enclosing loop items whose iteration this node
     # also belongs to the top level of.
     #
+    # ancestors holds the elements the nodes sit in, innermost first, each with the module whose
+    # template wrote it, as far as this render reaches up: an empty list when the parent is unknown,
+    # and nil where nothing is checked: inside a public comment, whose content is text, and inside a
+    # <hologram-fill> marker, whose children are never printed.
+    #
     # json_script? tells whether the nodes are the content of a script element holding JSON.
-    defstruct context: %{},
+    defstruct ancestors: [],
+              context: %{},
               json_script?: false,
               key_scope: nil,
               parent_module: nil,
@@ -236,6 +243,17 @@ defmodule Hologram.Template.Renderer do
               tag_name: nil
 
     @type t :: %__MODULE__{
+            ancestors:
+              [
+                %{
+                  tag: String.t(),
+                  namespace: Hologram.Template.HTMLNormalizer.namespace(),
+                  context: Hologram.Template.HTMLNormalizer.context(),
+                  scopes: Hologram.Template.Nesting.scopes(),
+                  module: module | nil
+                }
+              ]
+              | nil,
             context: %{(atom | {any, atom}) => any},
             json_script?: boolean,
             key_scope: %{level: String.t() | nil, outer: String.t()} | nil,
@@ -624,6 +642,8 @@ defmodule Hologram.Template.Renderer do
   def render_tree({:element, tag_name, attrs_dom, children_dom}, %Env{} = env, server_struct) do
     attributes = render_tree_attributes(attrs_dom, env.key_scope)
 
+    children_ancestors = nesting_children_ancestors(tag_name, attributes, env)
+
     # Before the children, so an element is claimed ahead of the elements inside it, as the client
     # renderer claims it.
     put_rendered_ref(attrs_dom, env.parent_module)
@@ -634,7 +654,8 @@ defmodule Hologram.Template.Renderer do
 
     children_env = %Env{
       env
-      | json_script?: json_script?,
+      | ancestors: children_ancestors,
+        json_script?: json_script?,
         key_scope: nil,
         tag_name: tag_name
     }
@@ -676,7 +697,9 @@ defmodule Hologram.Template.Renderer do
   # WARNING: must match the client renderer's expression case (renderer.mjs). These clauses come
   # before the script and style one, which stringifies the value first. Trusted HTML inside an
   # element whose content is text is refused by the element clause.
-  def render_tree({:expression, {%TrustedHTML{html: html}}}, _env, server_struct) do
+  def render_tree({:expression, {%TrustedHTML{html: html}}}, env, server_struct) do
+    validate_trusted_html_nesting(html, env)
+
     {{:trusted_html, html}, %{}, server_struct}
   end
 
@@ -700,8 +723,12 @@ defmodule Hologram.Template.Renderer do
     {{:interpolated_value, to_string(value)}, %{}, server_struct}
   end
 
-  def render_tree({:expression, {value}}, _env, server_struct) do
-    {{:text, to_string(value)}, %{}, server_struct}
+  def render_tree({:expression, {value}}, env, server_struct) do
+    text = to_string(value)
+
+    validate_text_nesting(text, env)
+
+    {{:text, text}, %{}, server_struct}
   end
 
   # A loop's iteration renders into the children list the loop sits in, so the nodes it places
@@ -716,11 +743,14 @@ defmodule Hologram.Template.Renderer do
   end
 
   def render_tree({:public_comment, children_dom}, %Env{} = env, server_struct) do
-    # A comment's children are not the content of the element it sits in. Inside a script or a style
-    # element the element clause refuses the comment.
+    validate_comment_nesting(env)
+
+    # A comment's children are not the content of the element it sits in, and the browser reads them
+    # as text, so their nesting isn't checked. Inside a script or a style element the element clause
+    # refuses the comment.
     #
     # WARNING: must match the client renderer's #renderPublicComment, which clears the same.
-    children_env = %Env{env | json_script?: false, key_scope: nil, tag_name: nil}
+    children_env = %Env{env | ancestors: nil, json_script?: false, key_scope: nil, tag_name: nil}
 
     {children, component_registry, mutated_server_struct} =
       render_tree(children_dom, children_env, server_struct)
@@ -742,7 +772,9 @@ defmodule Hologram.Template.Renderer do
     render_tree(nodes, %Env{env | parent_module: module}, server_struct)
   end
 
-  def render_tree({:text, text}, _env, server_struct) do
+  def render_tree({:text, text}, env, server_struct) do
+    validate_text_nesting(text, env)
+
     {{:text, text}, %{}, server_struct}
   end
 
@@ -1619,6 +1651,60 @@ defmodule Hologram.Template.Renderer do
     (is_map(value) and not is_struct(value)) or (is_list(value) and Keyword.keyword?(value))
   end
 
+  # Checks the element against the elements it sits in, and returns the ones its children sit in. A
+  # <hologram-fill> marker is printed as the HTML filed under its name, never as an element with its
+  # children, so neither it nor anything in it is checked.
+  #
+  # WARNING: must match the client renderer's #nestingChildrenAncestors (renderer.mjs).
+  defp nesting_children_ancestors(_tag_name, _attributes, %Env{ancestors: nil}), do: nil
+
+  defp nesting_children_ancestors("hologram-fill", _attributes, _env), do: nil
+
+  defp nesting_children_ancestors(tag_name, attributes, %Env{ancestors: ancestors} = env) do
+    validate_element_nesting(tag_name, attributes, env)
+
+    context =
+      case ancestors do
+        [] -> :html
+        [parent | _ancestors] -> parent.context
+      end
+
+    entry = %{
+      tag: tag_name,
+      namespace: HTMLNormalizer.element_namespace(tag_name, context),
+      context: children_context(tag_name, attributes, context),
+      module: env.parent_module
+    }
+
+    [Nesting.put_scopes(entry, ancestors) | ancestors]
+  end
+
+  # WARNING: must match the client renderer's #nestingMessage (renderer.mjs).
+  defp nesting_message(node_description, module, ancestors, index, explanation)
+
+  defp nesting_message(node_description, module, _ancestors, nil, explanation) do
+    "#{node_description} rendered by #{nesting_writer(module)} can't be used, " <>
+      "since the browser's HTML parser #{explanation}"
+  end
+
+  defp nesting_message("text" <> _rest = node_description, module, ancestors, index, explanation) do
+    ancestor = Enum.at(ancestors, index)
+
+    "#{node_description} rendered by #{nesting_writer(module)} can't be directly inside the <#{ancestor.tag}> " <>
+      "rendered by #{nesting_writer(ancestor.module)}, since the browser's HTML parser #{explanation}"
+  end
+
+  defp nesting_message(node_description, module, ancestors, index, explanation) do
+    ancestor = Enum.at(ancestors, index)
+
+    "#{node_description} rendered by #{nesting_writer(module)} can't be inside the <#{ancestor.tag}> " <>
+      "rendered by #{nesting_writer(ancestor.module)}, since the browser's HTML parser #{explanation}"
+  end
+
+  defp nesting_writer(nil), do: "a template"
+
+  defp nesting_writer(module), do: Reflection.module_name(module)
+
   defp normalize_prop_name({name, value}) do
     {String.to_existing_atom(name), value}
   end
@@ -2231,6 +2317,29 @@ defmodule Hologram.Template.Renderer do
     end
   end
 
+  # Refuses an element the browser's HTML parser would put somewhere other than where the render puts
+  # it, given the elements it sits in. These can be written in other templates than the element, so
+  # the build, which sees one template at a time, can't catch it.
+  #
+  # WARNING: must match the client renderer's #validateElementNesting (renderer.mjs).
+  defp validate_element_nesting(tag_name, attributes, %Env{ancestors: ancestors} = env) do
+    nesting_attributes =
+      Enum.map(attributes, fn
+        {name, []} -> {name, ""}
+        {name, [text: value]} -> {name, value}
+      end)
+
+    case Nesting.check_element(tag_name, nesting_attributes, ancestors) do
+      :ok ->
+        :ok
+
+      {:error, index, explanation} ->
+        raise Hologram.MisuseError,
+          message:
+            nesting_message("<#{tag_name}>", env.parent_module, ancestors, index, explanation)
+    end
+  end
+
   # Only a page's init/3 ends the request. A component is initialized after it, in template order,
   # and one started on the client has no request to end. Ignoring the status would show a page it
   # was meant to withhold, so it raises.
@@ -2329,6 +2438,124 @@ defmodule Hologram.Template.Renderer do
   end
 
   defp validate_spread_key(key), do: key
+
+  # Refuses an HTML comment the browser's HTML parser would read as text.
+  #
+  # WARNING: must match the client renderer's #validateCommentNesting (renderer.mjs).
+  defp validate_comment_nesting(%Env{ancestors: nil}), do: :ok
+
+  defp validate_comment_nesting(%Env{ancestors: ancestors} = env) do
+    case Nesting.check_comment(ancestors) do
+      :ok ->
+        :ok
+
+      {:error, index, explanation} ->
+        raise Hologram.MisuseError,
+          message:
+            nesting_message("an HTML comment", env.parent_module, ancestors, index, explanation)
+    end
+  end
+
+  # Refuses text the browser's HTML parser would put somewhere other than where the render puts it.
+  #
+  # WARNING: must match the client renderer's #validateTextNesting (renderer.mjs).
+  defp validate_text_nesting(_text, %Env{ancestors: nil}), do: :ok
+
+  defp validate_text_nesting(text, %Env{ancestors: ancestors} = env) do
+    case Nesting.check_text(text, ancestors) do
+      :ok ->
+        :ok
+
+      {:error, index, explanation} ->
+        raise Hologram.MisuseError,
+          message: nesting_message("text", env.parent_module, ancestors, index, explanation)
+    end
+  end
+
+  # Refuses trusted HTML whose nodes the browser's HTML parser would put somewhere other than where
+  # they are when it parses the page, because of the elements the trusted HTML sits in. Every node of
+  # the tree that reaches the page is checked against the elements above it, its parents in the
+  # tree in front of the outer ones, and only an error about an outer element counts: what's wrong
+  # inside the string itself the parser has already settled, the same way on the server and in the
+  # client, and the hydration check stays the backstop for anything else. Trusted HTML inside an
+  # element that refuses it altogether is left to the element clause, and with no known parent
+  # nothing can be moved, since the nodes the check refuses with no ancestors are dropped from
+  # trusted HTML.
+  #
+  # WARNING: must match the client renderer's #validateTrustedHtmlNesting (renderer.mjs).
+  defp validate_trusted_html_nesting(_html, %Env{ancestors: ancestors})
+       when ancestors in [nil, []],
+       do: :ok
+
+  defp validate_trusted_html_nesting(_html, %Env{tag_name: tag_name})
+       when tag_name in @trusted_html_refused_parents,
+       do: :ok
+
+  defp validate_trusted_html_nesting(html, %Env{ancestors: [parent | _rest] = ancestors} = env) do
+    html
+    |> HTMLNormalizer.page_nodes(parent.tag, parent.context)
+    |> validate_trusted_html_nodes(ancestors, 0, env.parent_module)
+  end
+
+  # The ancestors are the trusted HTML's own elements the nodes sit in, as many as inner_count, in
+  # front of the outer ones.
+  defp validate_trusted_html_nodes(nodes, ancestors, inner_count, module) do
+    Enum.each(nodes, &validate_trusted_html_node(&1, ancestors, inner_count, module))
+  end
+
+  defp validate_trusted_html_node({:comment, _text}, _ancestors, _inner_count, _module), do: :ok
+
+  defp validate_trusted_html_node({tag_name, attrs, children}, ancestors, inner_count, module) do
+    tag_name
+    |> Nesting.check_element(attrs, ancestors)
+    |> raise_trusted_html_nesting_error("<#{tag_name}>", inner_count, ancestors, module)
+
+    # The outer ancestors are never empty, see validate_trusted_html_nesting/2.
+    [parent | _ancestors] = ancestors
+    namespace = HTMLNormalizer.element_namespace(tag_name, parent.context)
+
+    entry = %{
+      tag: tag_name,
+      namespace: namespace,
+      context: HTMLNormalizer.children_context(tag_name, attrs, namespace),
+      module: module
+    }
+
+    validate_trusted_html_nodes(
+      children,
+      [Nesting.put_scopes(entry, ancestors) | ancestors],
+      inner_count + 1,
+      module
+    )
+  end
+
+  defp validate_trusted_html_node(text, ancestors, inner_count, module) do
+    text
+    |> Nesting.check_text(ancestors)
+    |> raise_trusted_html_nesting_error("text", inner_count, ancestors, module)
+  end
+
+  # An error about an element of the trusted HTML itself doesn't count, see
+  # validate_trusted_html_nesting/2. A nil index, which names no element, is only given for a
+  # <plaintext>, which trusted HTML drops.
+  defp raise_trusted_html_nesting_error(:ok, _description, _inner_count, _ancestors, _module),
+    do: :ok
+
+  defp raise_trusted_html_nesting_error(
+         {:error, index, explanation},
+         description,
+         inner_count,
+         ancestors,
+         module
+       ) do
+    if is_integer(index) and index >= inner_count do
+      raise Hologram.MisuseError,
+        message:
+          nesting_message("#{description} in trusted HTML", module, ancestors, index, explanation)
+    end
+
+    :ok
+  end
 
   # The browser reads all that a script or a style element holds as text, so any other node in it would
   # reach the page as code. Only a tag the parser doesn't know for a script or a style can hold one, such
