@@ -178,7 +178,7 @@ export default class Hologram {
   //
   // The entries a document left untagged with the id its page was given, since the browser had
   // left them before the runtime started (see initHistoryId), by the entry's key: the page's id and
-  // the entry's path. The entry is tagged with the id once the browser returns to it, in this
+  // the entry's address (see #entryAddress). The entry is tagged with the id once the browser returns to it, in this
   // document or a later one (see handlePopstateEvent and initHistoryId), and the entry goes from
   // the list. The list is kept in session storage, which belongs to the tab, and read into memory
   // once at the start (see loadUntaggedEntries), and every change is written through. An entry the
@@ -1554,9 +1554,18 @@ export default class Hologram {
     return `/hologram/chunk-${chunkDigest}.js`;
   }
 
+  // The part of an entry's URL that names its page: the path and the query string, since the query
+  // string's params are the page's params too, without the fragment, which is a place in the page.
+  static #entryAddress(url) {
+    const {pathname, search} = new URL(url);
+
+    return pathname + search;
+  }
+
   // The document's own entry, when the browser is still on it.
   static #currentDocumentEntry(key) {
     return {
+      address: $.#entryAddress(window.location.href),
       hasLeftEntry: false,
       key: key,
       pathname: window.location.pathname,
@@ -1982,6 +1991,7 @@ export default class Hologram {
         activation.entry.url;
 
       return {
+        address: $.#entryAddress(url),
         hasLeftEntry: true,
         key: key,
         pathname: new URL(url).pathname,
@@ -1991,6 +2001,7 @@ export default class Hologram {
 
     if (!$.#isLoadFromHistory()) {
       const entry = shellEntry ?? {
+        href: window.location.href,
         pathname: window.location.pathname,
         state: history.state,
       };
@@ -2008,6 +2019,7 @@ export default class Hologram {
         $.#isSameDocumentAddress(window.location.href, shellEntry.href);
 
       return {
+        address: $.#entryAddress(entry.href),
         hasLeftEntry: recordedPopstate !== null && !isFragmentJump,
         key: null,
         pathname: entry.pathname,
@@ -2037,6 +2049,7 @@ export default class Hologram {
       $.#isSameDocumentAddress(shellEntry.href, loadUrl)
     ) {
       return {
+        address: $.#entryAddress(shellEntry.href),
         hasLeftEntry: true,
         key: null,
         pathname: shellEntry.pathname,
@@ -2045,6 +2058,7 @@ export default class Hologram {
     }
 
     return {
+      address: $.#entryAddress(loadUrl),
       hasLeftEntry: true,
       key: null,
       pathname: new URL(loadUrl).pathname,
@@ -2060,16 +2074,17 @@ export default class Hologram {
     return null;
   }
 
-  // The listed entry the tab left untagged under the given key (see untaggedEntries), when its path
-  // is still the given one, the path of the entry with that key. A navigation that replaces the
-  // entry, as location.replace does, keeps its key for another page, and an entry listed under
-  // another path is then dropped.
-  static #findUntaggedEntry(entryKey, path) {
+  // The listed entry the tab left untagged under the given key (see untaggedEntries), when its
+  // address is still the given one, the address of the entry with that key (see #entryAddress). A
+  // navigation that replaces the entry, as location.replace does, keeps its key for another page,
+  // and so can a reload the server redirects to another query string, and an entry listed under
+  // another address is then dropped.
+  static #findUntaggedEntry(entryKey, address) {
     $.#refreshUntaggedEntries();
 
     const untaggedEntry = $.untaggedEntries.get(entryKey) ?? null;
 
-    if (untaggedEntry === null || untaggedEntry.path === path) {
+    if (untaggedEntry === null || untaggedEntry.address === address) {
       return untaggedEntry;
     }
 
@@ -2245,7 +2260,7 @@ export default class Hologram {
     const entryState = history.state;
     const untaggedEntry = $.#findUntaggedEntry(
       entryKey,
-      window.location.pathname,
+      $.#entryAddress(entryHref),
     );
 
     // Back or Forward before the first render waits for it: the first render matches the page's
@@ -2300,7 +2315,7 @@ export default class Hologram {
       globalThis.navigation.currentEntry.key === entryKey
     ) {
       if (
-        window.location.pathname === untaggedEntry.path &&
+        $.#entryAddress(window.location.href) === untaggedEntry.address &&
         history.state === entryState
       ) {
         historyEntryId = untaggedEntry.pageId;
@@ -2549,7 +2564,7 @@ export default class Hologram {
   // takeOverPopstates).
   static initHistoryId(documentEntry) {
     const untaggedEntry = $.#isLoadOfExistingEntry()
-      ? $.#findUntaggedEntry(documentEntry.key, documentEntry.pathname)
+      ? $.#findUntaggedEntry(documentEntry.key, documentEntry.address)
       : $.#dropUntaggedEntry(documentEntry.key);
 
     if (untaggedEntry !== null) {
@@ -2583,8 +2598,8 @@ export default class Hologram {
       $.historyId = $.#newHistoryId();
 
       $.#addUntaggedEntry(documentEntry.key, {
+        address: documentEntry.address,
         pageId: $.historyId,
-        path: documentEntry.pathname,
       });
     } else {
       // The same, where the browser has no key for the entry: the page has no entry to be saved

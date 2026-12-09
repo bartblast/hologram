@@ -4794,14 +4794,16 @@ describe("Hologram", () => {
     it("reads the list from session storage", () => {
       sessionStorage.setItem(
         "hologram_untagged_entries",
-        JSON.stringify({"key-load-1": {pageId: "history-load-1", path: "/a"}}),
+        JSON.stringify({
+          "key-load-1": {address: "/a", pageId: "history-load-1"},
+        }),
       );
 
       Hologram.loadUntaggedEntries();
 
       assert.deepStrictEqual(
         Hologram.untaggedEntries,
-        new Map([["key-load-1", {pageId: "history-load-1", path: "/a"}]]),
+        new Map([["key-load-1", {address: "/a", pageId: "history-load-1"}]]),
       );
     });
 
@@ -5582,10 +5584,14 @@ describe("Hologram", () => {
       };
 
       // As a document that started on another entry listed it.
-      const listEntry = (entryKey, pageId, path = window.location.pathname) => {
+      const listEntry = (
+        entryKey,
+        pageId,
+        address = window.location.pathname,
+      ) => {
         sessionStorage.setItem(
           "hologram_untagged_entries",
-          JSON.stringify({[entryKey]: {pageId: pageId, path: path}}),
+          JSON.stringify({[entryKey]: {address: address, pageId: pageId}}),
         );
 
         Hologram.loadUntaggedEntries();
@@ -5700,7 +5706,7 @@ describe("Hologram", () => {
 
         assert.deepStrictEqual(Hologram.untaggedEntries.get("key-untagged-4"), {
           pageId: "history-untagged-page-4",
-          path: window.location.pathname,
+          address: window.location.pathname,
         });
 
         assert.isNotNull(storedList());
@@ -5911,7 +5917,7 @@ describe("Hologram", () => {
 
         const otherRow = {
           pageId: "history-untagged-other-page",
-          path: "/other-path",
+          address: "/other-path",
         };
 
         it("keeps an entry another document listed", async () => {
@@ -5925,7 +5931,7 @@ describe("Hologram", () => {
               "key-other-document-7": otherRow,
               "key-untagged-7": {
                 pageId: "history-untagged-page-7",
-                path: window.location.pathname,
+                address: window.location.pathname,
               },
             }),
           );
@@ -7571,6 +7577,7 @@ describe("Hologram", () => {
 
     // The browser is on the entry the document was loaded for, unless a test says otherwise.
     const documentEntry = (fields) => ({
+      address: window.location.pathname,
       hasLeftEntry: false,
       isMoveHandled: false,
       key: "key-init-document",
@@ -7580,10 +7587,12 @@ describe("Hologram", () => {
     });
 
     // As an earlier document that started on another entry listed it.
-    const listEntry = (pageId, path = window.location.pathname) => {
+    const listEntry = (pageId, address = window.location.pathname) => {
       sessionStorage.setItem(
         "hologram_untagged_entries",
-        JSON.stringify({"key-init-document": {pageId: pageId, path: path}}),
+        JSON.stringify({
+          "key-init-document": {address: address, pageId: pageId},
+        }),
       );
 
       Hologram.loadUntaggedEntries();
@@ -7637,7 +7646,7 @@ describe("Hologram", () => {
       Hologram.initHistoryId(documentEntry({hasLeftEntry: true}));
 
       const pageId = Hologram.historyId;
-      const untaggedEntry = {pageId: pageId, path: window.location.pathname};
+      const untaggedEntry = {address: window.location.pathname, pageId: pageId};
 
       assert.match(pageId, /^hologram-/);
       assert.equal(history.state, pageId);
@@ -7676,7 +7685,7 @@ describe("Hologram", () => {
 
       assert.deepStrictEqual(
         Hologram.untaggedEntries.get("key-init-document"),
-        {pageId: Hologram.historyId, path: window.location.pathname},
+        {address: window.location.pathname, pageId: Hologram.historyId},
       );
     });
 
@@ -7715,7 +7724,7 @@ describe("Hologram", () => {
       assert.deepStrictEqual(storedList(), {
         "key-init-document": {
           pageId: "history-init-page-2",
-          path: window.location.pathname,
+          address: window.location.pathname,
         },
       });
     });
@@ -7743,6 +7752,21 @@ describe("Hologram", () => {
 
       assert.match(Hologram.historyId, /^hologram-/);
       assert.equal(history.state, Hologram.historyId);
+      assert.equal(Hologram.untaggedEntries.size, 0);
+      assert.isNull(storedList());
+    });
+
+    // A reload the server redirected to another query string kept the entry's key and path for
+    // another page.
+    it("drops a listed entry whose query string is no longer the one it was listed with", () => {
+      listEntry("history-init-page-8");
+      stubCurrentEntry("key-init-document");
+
+      Hologram.initHistoryId(
+        documentEntry({address: `${window.location.pathname}?page=2`}),
+      );
+
+      assert.match(Hologram.historyId, /^hologram-/);
       assert.equal(Hologram.untaggedEntries.size, 0);
       assert.isNull(storedList());
     });
@@ -7790,7 +7814,7 @@ describe("Hologram", () => {
       assert.deepStrictEqual(storedList(), {
         "key-init-document": {
           pageId: "history-init-page-5",
-          path: window.location.pathname,
+          address: window.location.pathname,
         },
       });
     });
@@ -10459,6 +10483,7 @@ describe("Hologram", () => {
       const recordPopstate = recordShell(null);
 
       assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+        address: "/my-document-path?a=1",
         hasLeftEntry: false,
         isMoveHandled: false,
         key: null,
@@ -10484,6 +10509,7 @@ describe("Hologram", () => {
       recordShell({state: "history-current-entry"});
 
       assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+        address: "/my-document-path?a=1",
         hasLeftEntry: true,
         isMoveHandled: true,
         key: null,
@@ -10511,6 +10537,7 @@ describe("Hologram", () => {
       });
 
       assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+        address: "/my-document-path?a=1",
         hasLeftEntry: true,
         isMoveHandled: false,
         key: null,
@@ -10547,6 +10574,7 @@ describe("Hologram", () => {
       );
 
       assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+        address: window.location.pathname,
         hasLeftEntry: false,
         isMoveHandled: false,
         key: null,
@@ -10561,6 +10589,7 @@ describe("Hologram", () => {
       recordShell({state: null}, {key: null, state: null});
 
       assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+        address: "/my-document-path?a=1",
         hasLeftEntry: true,
         isMoveHandled: true,
         key: null,
@@ -10571,6 +10600,7 @@ describe("Hologram", () => {
 
     it("returns the current entry when there is no shell", () => {
       assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+        address: window.location.pathname,
         hasLeftEntry: false,
         isMoveHandled: false,
         key: null,
@@ -10613,6 +10643,7 @@ describe("Hologram", () => {
         stubNavigation({index: 1, key: "key-document-entry"});
 
         assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+          address: window.location.pathname,
           hasLeftEntry: false,
           isMoveHandled: false,
           key: "key-document-entry",
@@ -10629,6 +10660,7 @@ describe("Hologram", () => {
         stubNavigation({index: 0, key: "key-current-entry"});
 
         assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+          address: "/my-document-path?a=1",
           hasLeftEntry: true,
           isMoveHandled: true,
           key: "key-document-entry",
@@ -10675,6 +10707,7 @@ describe("Hologram", () => {
         stubNavigation({index: 0, key: "key-current-entry"});
 
         assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+          address: "/my-document-path?a=1",
           hasLeftEntry: true,
           isMoveHandled: true,
           key: "key-document-entry",
@@ -10744,6 +10777,7 @@ describe("Hologram", () => {
           const documentEntry = Hologram.takeOverPopstates();
 
           assert.deepStrictEqual(documentEntry, {
+            address: "/my-rewritten-path",
             hasLeftEntry: true,
             isMoveHandled: true,
             key: "key-document-entry",
@@ -10770,6 +10804,7 @@ describe("Hologram", () => {
           const documentEntry = Hologram.takeOverPopstates();
 
           assert.deepStrictEqual(documentEntry, {
+            address: "/my-rewritten-path",
             hasLeftEntry: true,
             isMoveHandled: true,
             key: "key-document-entry",
@@ -10828,6 +10863,7 @@ describe("Hologram", () => {
           stubNavigation({index: 0, key: "key-current-entry"});
 
           assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+            address: "/my-document-path?a=1",
             hasLeftEntry: true,
             isMoveHandled: true,
             key: "key-document-entry",
@@ -10907,6 +10943,7 @@ describe("Hologram", () => {
         stubLoad("back_forward", `${window.location.href}#my-fragment`);
 
         assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+          address: window.location.pathname,
           hasLeftEntry: false,
           isMoveHandled: false,
           key: null,
@@ -10927,6 +10964,7 @@ describe("Hologram", () => {
         history.replaceState("history-other-entry", null);
 
         assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+          address: window.location.pathname,
           hasLeftEntry: true,
           isMoveHandled: true,
           key: null,
@@ -10947,6 +10985,7 @@ describe("Hologram", () => {
         stubLoad("reload");
 
         assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+          address: "/my-document-path?a=1",
           hasLeftEntry: true,
           isMoveHandled: true,
           key: null,
@@ -10968,6 +11007,7 @@ describe("Hologram", () => {
         stubLoad("back_forward");
 
         assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+          address: "/my-document-path?a=1",
           hasLeftEntry: true,
           isMoveHandled: true,
           key: null,
@@ -10995,6 +11035,7 @@ describe("Hologram", () => {
         stubLoad("navigate");
 
         assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+          address: "/my-document-path?a=1",
           hasLeftEntry: false,
           isMoveHandled: false,
           key: null,
@@ -11013,6 +11054,7 @@ describe("Hologram", () => {
         stubLoad("reload");
 
         assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+          address: "/my-document-path?a=1",
           hasLeftEntry: false,
           isMoveHandled: false,
           key: null,
@@ -11035,6 +11077,7 @@ describe("Hologram", () => {
         stubLoad("reload");
 
         assert.deepStrictEqual(Hologram.takeOverPopstates(), {
+          address: "/my-document-path?a=1",
           hasLeftEntry: false,
           isMoveHandled: false,
           key: null,
