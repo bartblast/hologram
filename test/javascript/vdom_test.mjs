@@ -2552,6 +2552,103 @@ describe("Vdom", () => {
             '<div class="root"></div>',
         );
       });
+
+      // Another tool removed the first trusted HTML range, so the page's only range is the
+      // render's second one.
+      it("adopts an element before a trusted HTML range when the page lacks a range before it", () => {
+        const {element, patched} = adoptIn(
+          "body",
+          [
+            Vdom.trustedHtmlVnode("<b>a</b>", null),
+            vnode("input", {attrs: {name: "q"}, key: "k1"}, []),
+            Vdom.trustedHtmlVnode("<i>b</i>", null),
+          ],
+          '<input name="q"><!--hologram-html--><i>b</i><!--/hologram-html-->',
+        );
+
+        const input = element.querySelector("input");
+
+        patched();
+
+        const inputs = element.querySelectorAll("input");
+
+        assert.equal(inputs.length, 1);
+        assert.strictEqual(inputs[0], input);
+      });
+
+      // Another tool removed the first trusted HTML range, so the page's only range is the
+      // render's second one.
+      it("shows each trusted HTML range's own content when the page lacks a range before it", () => {
+        const {element, patched} = adoptIn(
+          "body",
+          [
+            Vdom.trustedHtmlVnode("<b>a</b>", null),
+            Vdom.trustedHtmlVnode("<i>b</i>", null),
+          ],
+          "<!--hologram-html--><i>b</i><!--/hologram-html-->",
+        );
+
+        patched();
+
+        assert.equal(
+          element.innerHTML,
+          "<!--hologram-html--><b>a</b><!--/hologram-html-->" +
+            "<!--hologram-html--><i>b</i><!--/hologram-html-->",
+        );
+      });
+
+      // The browser's parser moved a range's end out, and another tool removed the other range.
+      it("raises when the browser's parser split a range and the page lacks another range", () => {
+        assert.throws(
+          () =>
+            adoptIn(
+              "body",
+              [
+                Vdom.trustedHtmlVnode("<b>a</b>", null),
+                Vdom.trustedHtmlVnode("<i>b</i>", null),
+              ],
+              "<!--hologram-html--><b>a</b>",
+            ),
+          HologramRuntimeError,
+          "trusted HTML was moved by the browser's HTML parser, because it isn't valid HTML where it's placed, like a <div> inside a <p> - see https://hologram.page/docs/template-syntax",
+        );
+      });
+
+      // The browser's parser moved a range's content out, and another tool removed the other range.
+      it("raises when the browser's parser emptied a range and the page lacks another range", () => {
+        assert.throws(
+          () =>
+            adoptIn(
+              "body",
+              [
+                Vdom.trustedHtmlVnode("<b>a</b>", null),
+                Vdom.trustedHtmlVnode("<i>b</i>", null),
+              ],
+              "<!--hologram-html--><!--/hologram-html-->",
+            ),
+          HologramRuntimeError,
+          "trusted HTML was moved by the browser's HTML parser, because it isn't valid HTML where it's placed, like a <div> inside a <p> - see https://hologram.page/docs/template-syntax",
+        );
+      });
+
+      it("adopts an empty trusted HTML range when the page lacks another range", () => {
+        const {element, patched} = adoptIn(
+          "body",
+          [
+            Vdom.trustedHtmlVnode("", null),
+            Vdom.trustedHtmlVnode("<i>b</i>", null),
+          ],
+          "<!--hologram-html--><!--/hologram-html-->",
+        );
+
+        patched();
+
+        assert.equal(
+          element.innerHTML,
+          "<!--hologram-html--><!--/hologram-html-->" +
+            "<!--hologram-html--><i>b</i><!--/hologram-html-->",
+        );
+      });
     });
 
     describe("attributes of html, head and body", () => {

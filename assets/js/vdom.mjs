@@ -623,8 +623,8 @@ export default class Vdom {
   // Leftover DOM nodes are NOT consumed here: only the element owning the list knows the span is
   // exhausted, so #mirrorNode appends them after this returns.
   //
-  // Claims, when given, are the indexes of the DOM elements the rendered elements claimed (see
-  // #claimChildNodes): an element then takes only its own claim.
+  // Claims, when given, are the indexes of the DOM nodes the rendered elements and trusted HTML
+  // ranges claimed (see #claimChildNodes): those then take only their own claim.
   static #mirrorChildren(renderedChildren, domNodes, cursor, claims = null) {
     const mirroredChildren = [];
 
@@ -633,10 +633,14 @@ export default class Vdom {
       // Hologram may have changed it before the first render. So an element takes the first DOM
       // node it can correspond to rather than only the one at the cursor, and the nodes passed
       // over are mirrored as they are, for the patch to match or remove.
-      const domIndex =
-        claims !== null && $.#isElementVnode(renderedChild)
-          ? $.#claimedIndex(renderedChild, cursor, claims)
-          : $.#correspondingIndex(renderedChild, domNodes, cursor);
+      const isClaimant =
+        claims !== null &&
+        ($.#isElementVnode(renderedChild) ||
+          renderedChild.sel === TRUSTED_HTML_SEL);
+
+      const domIndex = isClaimant
+        ? $.#claimedIndex(renderedChild, cursor, claims)
+        : $.#correspondingIndex(renderedChild, domNodes, cursor);
 
       if (domIndex === -1) {
         // Nothing left this child could be: the patch creates it.
@@ -740,6 +744,28 @@ export default class Vdom {
     );
   }
 
+  // Whether the page's nodes between a range's start and end comments are what the rendered range's
+  // HTML parses to.
+  static #isTrustedHtmlRangeContent(
+    renderedVnode,
+    domNodes,
+    startIndex,
+    endIndex,
+  ) {
+    const content = Array.from(domNodes).slice(startIndex + 1, endIndex);
+
+    // The nodes are only compared, so the cached ones are read without copying them.
+    const parsedNodes = $.#parsedTrustedHtmlForParent(
+      renderedVnode.data.hologramHtml.html,
+      domNodes[startIndex].parentNode,
+    );
+
+    return (
+      parsedNodes.length === content.length &&
+      parsedNodes.every((node, index) => node.isEqualNode(content[index]))
+    );
+  }
+
   // The old-side vnode of a server-rendered trusted HTML range, adopted with the nodes the page holds
   // between its comments, so the patch, seeing the same HTML on both sides, leaves them alone.
   //
@@ -755,22 +781,25 @@ export default class Vdom {
   ) {
     const start = domNodes[startIndex];
     const end = domNodes[endIndex];
-    const content = Array.from(domNodes).slice(startIndex + 1, endIndex);
     const {html, module} = renderedVnode.data.hologramHtml;
-
-    // The nodes are only compared, so the cached ones are read without copying them.
-    const parsedNodes = $.#parsedTrustedHtmlForParent(html, start.parentNode);
 
     // An empty range for HTML that isn't empty is the browser's parser moving all of it out, as it
     // moves what a table can't hold before the table. Nothing else empties a range: an extension
     // or a translation changes content, but doesn't take all of it away.
-    if (content.length === 0 && parsedNodes.length > 0) {
+    if (
+      endIndex === startIndex + 1 &&
+      $.#parsedTrustedHtmlForParent(html, start.parentNode).length > 0
+    ) {
       throw $.#trustedHtmlMovedError(module);
     }
 
     if (
-      parsedNodes.length !== content.length ||
-      parsedNodes.some((node, index) => !node.isEqualNode(content[index]))
+      !$.#isTrustedHtmlRangeContent(
+        renderedVnode,
+        domNodes,
+        startIndex,
+        endIndex,
+      )
     ) {
       console.warn(
         `Hologram: the page's nodes for trusted HTML${$.#renderedIn(module)} differ from what its HTML parses to, so they're kept as they are until the HTML changes. The browser's HTML parser may have changed them because the HTML isn't valid where it's placed, or something like a browser extension changed the page - see ${TRUSTED_HTML_DOCS_URL}`,
@@ -879,13 +908,14 @@ export default class Vdom {
   // Tells Hologram's direct children of <head> or <body> from the ones other tools put there, by
   // pairing the rendered children with the DOM's in order.
   //
-  // Trusted HTML ranges split both lists into segments - the k-th rendered range takes the k-th
-  // range the page holds - and each segment is paired on its own, so no claim crosses a range (see
+  // Trusted HTML ranges are paired first (see #rangePairs), and each pair splits both lists into
+  // segments, which are paired on their own, so no claim crosses a paired range (see
   // #segmentClaims). An element inside a range is never claimed, so a rendered element can't take
   // a range's content.
   //
-  // Returns the claims, a map from rendered element to the index of the DOM element it claimed
-  // among the DOM nodes, and the DOM nodes the mirror runs on: every text node and comment, since nothing tells another tool's apart from
+  // Returns the claims, a map from a rendered element or trusted HTML range to the index of the DOM
+  // node it claimed among the DOM nodes, which for a range is its start comment, and the DOM nodes
+  // the mirror runs on: every text node and comment, since nothing tells another tool's apart from
   // Hologram's, every claimed element, and every node inside a trusted HTML range, since a range's
   // content is HTML Hologram printed, whatever it holds.
   static #claimChildNodes(renderedChildren, domNode) {
@@ -899,28 +929,31 @@ export default class Vdom {
       }
     }
 
+    const renderedRanges = renderedChildren.filter(
+      (renderedChild) => renderedChild.sel === TRUSTED_HTML_SEL,
+    );
+
+    const rangePairs = $.#rangePairs(renderedRanges, rangeSpans, domChildren);
+    const spanOfRange = new Map(rangePairs);
     const segments = [{renderedElements: [], domElements: []}];
 
     for (const renderedChild of renderedChildren) {
-      if (renderedChild.sel === TRUSTED_HTML_SEL) {
-        // A rendered range the page holds no range for starts no segment, since it takes none of
-        // the page's nodes.
-        if (segments.length <= rangeSpans.length) {
-          segments.push({renderedElements: [], domElements: []});
-        }
+      if (spanOfRange.has(renderedChild)) {
+        segments.push({renderedElements: [], domElements: []});
       } else if ($.#isElementVnode(renderedChild)) {
         segments.at(-1).renderedElements.push(renderedChild);
       }
     }
 
-    // A range the page holds past the rendered ones ends no segment: its content is never claimed,
-    // and the elements after it go with the last segment.
+    // A range left unpaired on either side ends no segment: its content is never claimed, and the
+    // elements on both sides of it pair together.
+    const pairedSpans = rangePairs.map(([, span]) => span);
     let segmentIndex = 0;
 
     for (let index = 0; index < domChildren.length; index += 1) {
       while (
-        segmentIndex < segments.length - 1 &&
-        rangeSpans[segmentIndex].endIndex < index
+        segmentIndex < pairedSpans.length &&
+        pairedSpans[segmentIndex].endIndex < index
       ) {
         segmentIndex += 1;
       }
@@ -933,6 +966,10 @@ export default class Vdom {
     }
 
     const claimants = new Map();
+
+    for (const [renderedRange, {startIndex}] of rangePairs) {
+      claimants.set(domChildren[startIndex], renderedRange);
+    }
 
     for (const {renderedElements, domElements} of segments) {
       for (const [renderedVnode, domElement] of $.#segmentClaims(
@@ -961,7 +998,92 @@ export default class Vdom {
     return {claims, domNodes};
   }
 
-  // The index of the DOM node the rendered element claimed, or -1 when it claimed none or the
+  // Pairs the rendered trusted HTML ranges with the ranges the page holds, in order.
+  //
+  // When both hold as many, the k-th rendered range takes the page's k-th, whatever its content
+  // holds, since the browser's parser or an extension may have changed it (see
+  // #mirrorTrustedHtmlRange). When another tool removed or added one, which is unknown, so a
+  // rendered range takes only a range whose content is what its HTML parses to, and the pairs are
+  // the most such matches in order, the earliest ones when several are as many. A range left
+  // unpaired is created by the patch, or removed by it.
+  //
+  // Returns [rendered range, page range span] pairs.
+  static #rangePairs(renderedRanges, rangeSpans, domChildren) {
+    if (renderedRanges.length === rangeSpans.length) {
+      return renderedRanges.map((renderedRange, index) => [
+        renderedRange,
+        rangeSpans[index],
+      ]);
+    }
+
+    // A range the browser's parser split or emptied is never what its HTML parses to, so it would
+    // pair with no rendered range and no longer raise as it does when mirrored (see
+    // #mirrorTrustedHtmlRange). Which rendered range it is is unknown, so the error names none.
+    // An empty range is the parser's only when no rendered range's HTML parses to nothing.
+    for (const {startIndex, endIndex} of rangeSpans) {
+      if (
+        endIndex === startIndex ||
+        (endIndex === startIndex + 1 &&
+          !renderedRanges.some(
+            (renderedRange) =>
+              $.#parsedTrustedHtmlForParent(
+                renderedRange.data.hologramHtml.html,
+                domChildren[startIndex].parentNode,
+              ).length === 0,
+          ))
+      ) {
+        throw $.#trustedHtmlMovedError(null);
+      }
+    }
+
+    const rows = renderedRanges.length;
+    const cols = rangeSpans.length;
+
+    const isMatch = renderedRanges.map((renderedRange) =>
+      rangeSpans.map(({startIndex, endIndex}) =>
+        $.#isTrustedHtmlRangeContent(
+          renderedRange,
+          domChildren,
+          startIndex,
+          endIndex,
+        ),
+      ),
+    );
+
+    // most[row][col] is the most matches among the rendered ranges from row on and the page's from
+    // col on.
+    const most = Array.from({length: rows + 1}, () =>
+      new Array(cols + 1).fill(0),
+    );
+
+    for (let row = rows - 1; row >= 0; row -= 1) {
+      for (let col = cols - 1; col >= 0; col -= 1) {
+        most[row][col] = isMatch[row][col]
+          ? most[row + 1][col + 1] + 1
+          : Math.max(most[row + 1][col], most[row][col + 1]);
+      }
+    }
+
+    const pairs = [];
+    let row = 0;
+    let col = 0;
+
+    while (row < rows && col < cols) {
+      if (isMatch[row][col] && most[row][col] === most[row + 1][col + 1] + 1) {
+        pairs.push([renderedRanges[row], rangeSpans[col]]);
+        row += 1;
+        col += 1;
+      } else if (most[row + 1][col] >= most[row][col + 1]) {
+        row += 1;
+      } else {
+        col += 1;
+      }
+    }
+
+    return pairs;
+  }
+
+  // The index of the DOM node the rendered element or range claimed, or -1 when it claimed none or the
   // cursor is already past it.
   static #claimedIndex(renderedVnode, cursor, claims) {
     const index = claims.get(renderedVnode) ?? -1;
