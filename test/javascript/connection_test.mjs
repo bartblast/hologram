@@ -11,6 +11,7 @@ import Connection from "../../assets/js/connection.mjs";
 import GlobalRegistry from "../../assets/js/global_registry.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Type from "../../assets/js/type.mjs";
+import Utils from "../../assets/js/utils.mjs";
 
 defineRuntimeGlobals();
 registerWebApis();
@@ -29,6 +30,7 @@ describe("Connection", () => {
     Connection.clearPingTimer();
     Connection.clearPongTimer();
     Connection.clearPendingRequests(false);
+    Connection.connectionWaiters.clear();
 
     sinon.stub(GlobalRegistry, "set");
     clock = sinon.useFakeTimers();
@@ -55,6 +57,10 @@ describe("Connection", () => {
     globalThis.WebSocket.CLOSED = closed;
   });
 
+  // A timer is seen cleared through the clock's own count, never through a spy on a timer global.
+  // Under the fake clock such a spy wraps the fake, and the sandbox's restore, running after the
+  // clock's, writes the fake back - so every later file would clear its real timers through a
+  // function that does not know them.
   afterEach(() => {
     clock.restore();
     sinon.restore();
@@ -391,7 +397,6 @@ describe("Connection", () => {
         const onSuccess = sinon.spy();
         const onError = sinon.spy();
         const timerId = setTimeout(() => {}, 10_000);
-        const clearTimeoutSpy = sinon.spy(globalThis, "clearTimeout");
 
         Connection.pendingRequests.set(correlationId, {
           timerId,
@@ -402,14 +407,14 @@ describe("Connection", () => {
         const message = `["reply","payload","${correlationId}"]`;
         const event = {data: message};
 
+        assert.equal(clock.countTimers(), 1);
+
         Connection.handleMessage(event);
 
         sinon.assert.calledOnce(onSuccess);
         sinon.assert.notCalled(onError);
-        sinon.assert.calledOnceWithExactly(clearTimeoutSpy, timerId);
+        assert.equal(clock.countTimers(), 0);
         assert.isFalse(Connection.pendingRequests.has(correlationId));
-
-        clearTimeoutSpy.restore();
       });
 
       it("ignores reply message with unknown correlation ID", () => {
@@ -620,10 +625,10 @@ describe("Connection", () => {
   });
 
   describe("sendRequest()", () => {
-    let cryptoStub, opts;
+    let opts, uuidStub;
 
     beforeEach(() => {
-      cryptoStub = sinon.stub(crypto, "randomUUID").returns("mock-uuid");
+      uuidStub = sinon.stub(Utils, "uuidv7").returns("mock-uuid");
 
       opts = {
         onSuccess: sinon.spy(),
@@ -633,7 +638,7 @@ describe("Connection", () => {
     });
 
     afterEach(() => {
-      cryptoStub.restore();
+      uuidStub.restore();
     });
 
     it("creates pending request and sends message", () => {
@@ -668,13 +673,12 @@ describe("Connection", () => {
 
     it("calls callbacks and rejects promise on send failure", async () => {
       Connection.status = "disconnected";
-      const clearTimeoutSpy = sinon.spy(globalThis, "clearTimeout");
 
       const promise = Connection.sendRequest("test", Type.atom("abc"), opts);
 
       sinon.assert.calledOnce(opts.onError);
       assert.isFalse(Connection.pendingRequests.has("mock-uuid"));
-      sinon.assert.calledOnce(clearTimeoutSpy);
+      assert.equal(clock.countTimers(), 0);
 
       try {
         await promise;
@@ -835,15 +839,11 @@ describe("Connection", () => {
       const existingTimer = setInterval(() => {}, 10_000);
       Connection.pingTimer = existingTimer;
 
-      const clearIntervalSpy = sinon.spy(globalThis, "clearInterval");
-
       Connection.startPing();
 
-      sinon.assert.calledOnceWithExactly(clearIntervalSpy, existingTimer);
+      assert.equal(clock.countTimers(), 1);
       assert.isNotNull(Connection.pingTimer);
       assert.notEqual(Connection.pingTimer, existingTimer);
-
-      clearIntervalSpy.restore();
     });
 
     it("sends ping at regular intervals when connected", () => {
@@ -868,6 +868,43 @@ describe("Connection", () => {
       clock.tick(Connection.PING_INTERVAL);
 
       sinon.assert.notCalled(sendPingSpy);
+    });
+  });
+
+  describe("whenConnected()", () => {
+    beforeEach(() => {
+      sinon.stub(console, "log");
+    });
+
+    it("answers true at once when connected", async () => {
+      Connection.status = "connected";
+
+      assert.isTrue(await Connection.whenConnected(1_000));
+      assert.equal(clock.countTimers(), 0);
+    });
+
+    it("answers true to everyone waiting once the socket opens", async () => {
+      const first = Connection.whenConnected(1_000);
+      const second = Connection.whenConnected(2_000);
+
+      clock.tick(999);
+      Connection.handleOpen({});
+
+      assert.isTrue(await first);
+      assert.isTrue(await second);
+      assert.equal(Connection.connectionWaiters.size, 0);
+
+      // The ping's.
+      assert.equal(clock.countTimers(), 1);
+    });
+
+    it("answers false when the socket doesn't open in time", async () => {
+      const waiting = Connection.whenConnected(1_000);
+
+      clock.tick(1_000);
+
+      assert.isFalse(await waiting);
+      assert.equal(Connection.connectionWaiters.size, 0);
     });
   });
 });

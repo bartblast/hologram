@@ -2,6 +2,7 @@ alias Hologram.Commons.FileUtils
 alias Hologram.Commons.PLT
 alias Hologram.Compiler
 alias Hologram.Compiler.CallGraph
+alias Hologram.Compiler.Esbuild
 alias Hologram.Reflection
 
 Benchee.run(
@@ -11,14 +12,11 @@ Benchee.run(
     end
   },
   before_scenario: fn _input ->
-    assets_dir = Path.join(Reflection.root_dir(), "assets")
-    node_modules_path = Path.join(assets_dir, "node_modules")
     tmp_dir = Path.join([Reflection.tmp_dir(), "benchmarks", "compiler", "bundle_2"])
 
     opts = [
-      assets_dir: assets_dir,
-      esbuild_bin_path: Path.join([node_modules_path, ".bin", "esbuild"]),
-      js_dir: Path.join([assets_dir, "js"]),
+      esbuild_bin_path: Esbuild.install!(Reflection.esbuild_dir()),
+      js_dir: Path.join([Reflection.root_dir(), "assets", "js"]),
       tmp_dir: tmp_dir,
       static_dir: Path.join(tmp_dir, "static")
     ]
@@ -38,8 +36,11 @@ Benchee.run(
     entry_file_opts =
       Keyword.merge(opts,
         module_info_plt: module_info_plt,
-        module_metadata: Compiler.build_module_metadata(module_info_plt)
+        module_metadata: Compiler.build_module_metadata(module_info_plt),
+        subsystems: [:data_layer]
       )
+
+    page_modules = Reflection.list_pages()
 
     # Must be computed before remove_manually_ported_mfas/1 strips the Task.await/1 vertex.
     async_mfas = CallGraph.list_async_mfas(call_graph)
@@ -69,7 +70,7 @@ Benchee.run(
       |> Compiler.list_js_import_modules(ir_plt, module_info_plt)
       |> MapSet.new()
 
-    mfas_by_page = Compiler.list_mfas_by_page(Reflection.list_pages(), call_graph_for_pages)
+    mfas_by_page = Compiler.list_mfas_by_page(page_modules, call_graph_for_pages)
 
     page_entry_files_info =
       mfas_by_page

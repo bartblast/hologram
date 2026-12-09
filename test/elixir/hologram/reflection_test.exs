@@ -4,6 +4,10 @@ defmodule Hologram.ReflectionTest do
 
   alias Hologram.Commons.PLT
   alias Hologram.Compiler
+  alias Hologram.Query.Shape
+  alias Hologram.Test.Fixtures.Entity
+  alias Hologram.Test.Fixtures.Job
+  alias Hologram.Test.Fixtures.Policy
   alias Hologram.Test.Fixtures.Reflection.Module1
   alias Hologram.Test.Fixtures.Reflection.Module2
   alias Hologram.Test.Fixtures.Reflection.Module3
@@ -11,6 +15,7 @@ defmodule Hologram.ReflectionTest do
   alias Hologram.Test.Fixtures.Reflection.Module7
   alias Hologram.Test.Fixtures.Reflection.Module8
   alias Hologram.Test.Fixtures.Reflection.Module9
+  alias Hologram.Test.Fixtures.Role
 
   # Reproduces the way some Erlang libraries (e.g. luerl) name their modules with an
   # "Elixir." prefix for interop. Such modules are compiled by the Erlang compiler, so
@@ -48,6 +53,23 @@ defmodule Hologram.ReflectionTest do
     {module, binary}
   end
 
+  # Error pages are compiled inline rather than from file fixtures, because file fixtures would be
+  # error pages of the app the compile.hologram Mix task tests compile.
+  defp compile_error_page(name, status) do
+    compile_with_debug_info("""
+    defmodule Hologram.Test.Fixtures.Reflection.#{name} do
+      use Hologram.ErrorPage
+
+      status #{status}
+
+      layout Hologram.Test.Fixtures.LayoutFixture
+
+      @impl Page
+      def template, do: ~HOLO""
+    end
+    """)
+  end
+
   defp compile_to_digest(code) do
     beam_info(compile_with_debug_info(code)).digest
   end
@@ -80,6 +102,30 @@ defmodule Hologram.ReflectionTest do
     :ok = :application.load(spec)
 
     on_exit(fn -> :application.unload(app) end)
+  end
+
+  # A real application that holds a model depends on Hologram, and the entity and role listings
+  # read only the applications that reach it.
+  defp load_app_with_modules(app, modules, deps \\ [:hologram]) do
+    spec =
+      {:application, app,
+       applications: deps,
+       description: ~c"fixture",
+       modules: modules,
+       registered: [],
+       vsn: ~c"0.0.0"}
+
+    :ok = :application.load(spec)
+
+    on_exit(fn -> :application.unload(app) end)
+  end
+
+  defp otp_app_root_in_app(app) do
+    umbrella_dir = Path.join(@fixtures_dir, "umbrella")
+
+    Mix.Project.in_project(:umbrella_fixture, umbrella_dir, [app: app], fn _module ->
+      otp_app_root()
+    end)
   end
 
   # Puts the key back as it was before the test, set or not.
@@ -161,6 +207,11 @@ defmodule Hologram.ReflectionTest do
                size: ^size,
                page?: false,
                component?: false,
+               entity?: false,
+               policy?: false,
+               role?: false,
+               lazy_entity?: false,
+               user_entity?: false,
                protocol?: false,
                protocol_implementation?: false,
                struct?: false,
@@ -171,9 +222,11 @@ defmodule Hologram.ReflectionTest do
                source_path: source_path,
                layout_module: nil,
                route: nil,
+               error_statuses: nil,
                protocol_functions: nil,
                implementation_for: nil,
-               implemented_protocol: nil
+               implemented_protocol: nil,
+               query_shapes: []
              } = beam_info(beam_path)
 
       assert is_integer(digest)
@@ -192,6 +245,20 @@ defmodule Hologram.ReflectionTest do
       assert %{broadcast_caller?: true} = beam_info(:code.which(module))
     end
 
+    test "module recording query shapes" do
+      module = Hologram.Test.Fixtures.Query.Shape.Module2
+
+      attributes = module.__info__(:attributes)
+
+      shapes =
+        attributes
+        |> Keyword.get_values(Shape.attribute())
+        |> Enum.concat()
+
+      assert length(shapes) == 4
+      assert %{query_shapes: ^shapes} = beam_info(:code.which(module))
+    end
+
     test "source path is the one the loaded module reports" do
       assert beam_info(:code.which(Module1)).source_path == source_path(Module1)
       assert beam_info(:code.which(Enum)).source_path == source_path(Enum)
@@ -202,7 +269,8 @@ defmodule Hologram.ReflectionTest do
                page?: true,
                component?: false,
                layout_module: Module4,
-               route: "/hologram-test-fixtures-commons-reflection-module2"
+               route: "/hologram-test-fixtures-commons-reflection-module2",
+               error_statuses: nil
              } = beam_info(:code.which(Module2))
     end
 
@@ -260,8 +328,61 @@ defmodule Hologram.ReflectionTest do
       assert %{page?: true, route: nil} = beam_info(bytecode)
     end
 
+    test "error page module with a status" do
+      bytecode = compile_error_page("ErrorPageWithStatus", ":not_found")
+
+      assert %{page?: true, route: nil, error_statuses: [404]} = beam_info(bytecode)
+    end
+
+    test "error page module with a list of statuses" do
+      bytecode = compile_error_page("ErrorPageWithStatuses", "[:forbidden, 401]")
+
+      assert %{page?: true, route: nil, error_statuses: [401, 403]} = beam_info(bytecode)
+    end
+
+    test "error page module with :any status" do
+      bytecode = compile_error_page("ErrorPageWithAnyStatus", ":any")
+
+      assert %{page?: true, route: nil, error_statuses: :any} = beam_info(bytecode)
+    end
+
     test "component module" do
       assert %{page?: false, component?: true} = beam_info(:code.which(Module3))
+    end
+
+    test "entity type module" do
+      assert %{entity?: true, policy?: false, role?: false, user_entity?: false} =
+               beam_info(:code.which(Entity.Module1))
+
+      assert entity?(Entity.Module1)
+    end
+
+    test "policy module" do
+      assert %{entity?: false, policy?: true, role?: false, user_entity?: false} =
+               beam_info(:code.which(Policy.Shared.Module1))
+
+      assert policy?(Policy.Shared.Module1)
+    end
+
+    test "role module" do
+      assert %{entity?: false, policy?: false, role?: true, user_entity?: false} =
+               beam_info(:code.which(Role.Module1))
+
+      assert role?(Role.Module1)
+    end
+
+    test "lazy entity type module" do
+      assert %{entity?: true, lazy_entity?: true, user_entity?: false} =
+               beam_info(:code.which(Entity.Module62))
+
+      assert lazy_entity?(Entity.Module62)
+    end
+
+    test "user entity type module" do
+      assert %{entity?: true, policy?: false, role?: false, user_entity?: true} =
+               beam_info(:code.which(Entity.Module14))
+
+      assert user_entity?(Entity.Module14)
     end
 
     test "protocol module" do
@@ -461,6 +582,10 @@ defmodule Hologram.ReflectionTest do
     end
   end
 
+  test "data_model_inputs_dump_file_name/0" do
+    assert data_model_inputs_dump_file_name() == "data_model_inputs.bin"
+  end
+
   describe "ecto_schema?/1" do
     test "module which is an Ecto schema" do
       assert ecto_schema?(Module8)
@@ -473,6 +598,78 @@ defmodule Hologram.ReflectionTest do
     test "non-module" do
       refute ecto_schema?(123)
     end
+  end
+
+  describe "ecto_schema?/2" do
+    setup do
+      [module_info_plt: PLT.start()]
+    end
+
+    test "module the PLT holds is answered from it, without consulting the code path", %{
+      module_info_plt: module_info_plt
+    } do
+      PLT.put(module_info_plt, Aaa.Bbb, %{ecto_schema?: true})
+
+      assert ecto_schema?(Aaa.Bbb, module_info_plt)
+    end
+
+    test "the PLT wins over the module", %{module_info_plt: module_info_plt} do
+      PLT.put(module_info_plt, Module8, %{ecto_schema?: false})
+
+      refute ecto_schema?(Module8, module_info_plt)
+    end
+
+    test "module the PLT does not hold is decided the ecto_schema?/1 way", %{
+      module_info_plt: module_info_plt
+    } do
+      assert ecto_schema?(Module8, module_info_plt)
+      refute ecto_schema?(Calendar.ISO, module_info_plt)
+    end
+
+    test "entry without the flag is decided the ecto_schema?/1 way", %{
+      module_info_plt: module_info_plt
+    } do
+      PLT.put(module_info_plt, Module8, %{digest: 1})
+
+      assert ecto_schema?(Module8, module_info_plt)
+    end
+  end
+
+  describe "error_page?/1" do
+    test "is an error page module" do
+      # Inline fixture used, because a file fixture would be an error page of the app the
+      # compile.hologram Mix task tests compile.
+      defmodule InlineErrorPageFixture do
+        use Hologram.ErrorPage
+
+        status 404
+
+        layout Hologram.Test.Fixtures.LayoutFixture
+
+        @impl Page
+        def template do
+          ~HOLO""
+        end
+      end
+
+      assert error_page?(InlineErrorPageFixture)
+    end
+
+    test "is a page module with a route" do
+      refute error_page?(Module2)
+    end
+
+    test "is not a page module" do
+      refute error_page?(__MODULE__)
+    end
+
+    test "is not a module" do
+      refute error_page?(123)
+    end
+  end
+
+  test "esbuild_dir/0" do
+    assert esbuild_dir() == "#{File.cwd!()}/_build/test/lib/hologram/esbuild"
   end
 
   describe "exception?/1" do
@@ -562,6 +759,60 @@ defmodule Hologram.ReflectionTest do
     test "nil IR PLT decides the elixir_module?/1 way" do
       assert elixir_module?(Calendar.ISO, nil)
       refute elixir_module?(Aaa.Bbb, nil)
+    end
+  end
+
+  describe "entity?/1" do
+    test "is an entity type module" do
+      assert entity?(Entity.Module1)
+    end
+
+    test "is not a module" do
+      refute entity?(123)
+    end
+
+    test "is not an entity type module" do
+      refute entity?(__MODULE__)
+    end
+  end
+
+  describe "entity?/2" do
+    setup do
+      [module_info_plt: PLT.start()]
+    end
+
+    test "module the PLT holds is answered from it, without consulting the code path", %{
+      module_info_plt: module_info_plt
+    } do
+      PLT.put(module_info_plt, Aaa.Bbb, %{entity?: true})
+
+      assert entity?(Aaa.Bbb, module_info_plt)
+    end
+
+    test "the PLT wins over the module", %{module_info_plt: module_info_plt} do
+      PLT.put(module_info_plt, Entity.Module1, %{entity?: false})
+
+      refute entity?(Entity.Module1, module_info_plt)
+    end
+
+    test "module the PLT does not hold is decided the entity?/1 way", %{
+      module_info_plt: module_info_plt
+    } do
+      assert entity?(Entity.Module1, module_info_plt)
+      refute entity?(Hologram.Reflection, module_info_plt)
+    end
+
+    test "entry without the flag is decided the entity?/1 way", %{
+      module_info_plt: module_info_plt
+    } do
+      PLT.put(module_info_plt, Entity.Module1, %{digest: 1})
+
+      assert entity?(Entity.Module1, module_info_plt)
+    end
+
+    test "nil PLT decides the entity?/1 way" do
+      assert entity?(Entity.Module1, nil)
+      refute entity?(Hologram.Reflection, nil)
     end
   end
 
@@ -693,10 +944,6 @@ defmodule Hologram.ReflectionTest do
     assert hologram_dep_dir() == File.cwd!() <> "/deps/hologram"
   end
 
-  test "js_deps_install_lock_file_name/0" do
-    assert js_deps_install_lock_file_name() == "hologram_js_deps_install.lock"
-  end
-
   describe "js_imports?/1" do
     test "module that declares JS imports" do
       assert js_imports?(Hologram.Test.Fixtures.Compiler.Module12)
@@ -816,6 +1063,34 @@ defmodule Hologram.ReflectionTest do
     end
   end
 
+  describe "job?/1" do
+    test "is a job type module" do
+      assert job?(Job.Module1)
+    end
+
+    test "is not a module" do
+      refute job?(123)
+    end
+
+    test "is an entity type module that is not a job type module" do
+      refute job?(Entity.Module1)
+    end
+  end
+
+  describe "lazy_entity?/1" do
+    test "entity type declared lazy" do
+      assert lazy_entity?(Entity.Module62)
+    end
+
+    test "entity type not declared lazy" do
+      refute lazy_entity?(Entity.Module1)
+    end
+
+    test "module that is not an entity type" do
+      refute lazy_entity?(Hologram.Reflection)
+    end
+  end
+
   describe "list_consolidated_beams/0" do
     test "leaves out the beams of modules that are not Elixir-named" do
       # The listing reads only the file names, so the files need no content.
@@ -895,6 +1170,7 @@ defmodule Hologram.ReflectionTest do
 
       expected_modules = [
         WebSockAdapter,
+        WebSockAdapter.Plug,
         WebSockAdapter.UpgradeError,
         WebSockAdapter.UpgradeValidation
       ]
@@ -902,7 +1178,7 @@ defmodule Hologram.ReflectionTest do
       assert Enum.sort(result) == expected_modules
     end
 
-    test "OTP app doesn't have ebin dir" do
+    test "OTP app is not on the code path" do
       assert list_ebin_modules(:nonexistent_otp_app) == []
     end
   end
@@ -982,7 +1258,7 @@ defmodule Hologram.ReflectionTest do
 
       assert Calendar.ISO in result
       assert Hologram.Template.Tokenizer in result
-      assert Mix.Tasks.Holo.Test.CheckFileNames in result
+      assert Mix.Tasks.Holo.Check.TestFileNames in result
       assert Sobelow.CI in result
       assert Mix.Tasks.Sobelow in result
 
@@ -1004,7 +1280,7 @@ defmodule Hologram.ReflectionTest do
 
       assert Calendar.ISO in result
       assert Hologram.Template.Tokenizer in result
-      assert Mix.Tasks.Holo.Test.CheckFileNames in result
+      assert Mix.Tasks.Holo.Check.TestFileNames in result
       refute Sobelow.CI in result
       refute Mix.Tasks.Sobelow in result
 
@@ -1033,6 +1309,135 @@ defmodule Hologram.ReflectionTest do
       on_exit(fn -> File.rm!(beam_path) end)
 
       refute module in list_elixir_modules([:hologram])
+    end
+  end
+
+  describe "list_entities/0" do
+    test "lists the entity types of the project, sorted by name" do
+      result = list_entities()
+
+      assert Entity.Module1 in result
+      assert Entity.Module3 in result
+
+      refute Hologram.Compiler.Context in result
+      refute Module2 in result
+
+      assert result == Enum.sort(result)
+    end
+
+    test "includes the role grant store, since the project designates a user entity type" do
+      assert Hologram.Auth.RoleGrant in list_entities()
+    end
+
+    test "lists an entity type whose beam is in an application's ebin directory without loading it" do
+      module = Hologram.Test.Fixtures.Reflection.EntityInEbinOnly
+
+      write_unloaded_module_to_ebin(module, :hologram, "use Hologram.Entity")
+
+      assert module in list_entities()
+      assert :code.is_loaded(module) == false
+    end
+
+    test "asks the code server about no module" do
+      assert count_calls({:code, :which, 1}, &list_entities/0) == 0
+    end
+
+    test "lists an entity type compiled in memory that an application spec declares" do
+      defmodule InMemoryEntityFixture do
+        use Hologram.Entity
+      end
+
+      load_app_with_modules(:hologram_reflection_in_memory_entity_fixture_app, [
+        InMemoryEntityFixture
+      ])
+
+      # No beam on the code path: the module is in the VM alone.
+      assert :code.get_object_code(InMemoryEntityFixture) == :error
+      assert InMemoryEntityFixture in list_entities()
+    end
+
+    test "lists an entity type of an application that depends on Hologram through another one" do
+      defmodule IndirectEntityFixture do
+        use Hologram.Entity
+      end
+
+      load_app_with_modules(:hologram_reflection_indirect_entity_bridge_app, [])
+
+      load_app_with_modules(
+        :hologram_reflection_indirect_entity_fixture_app,
+        [IndirectEntityFixture],
+        [:hologram_reflection_indirect_entity_bridge_app]
+      )
+
+      assert IndirectEntityFixture in list_entities()
+    end
+
+    test "lists no entity type of an application that does not depend on Hologram" do
+      defmodule UnrelatedAppEntityFixture do
+        use Hologram.Entity
+      end
+
+      load_app_with_modules(
+        :hologram_reflection_unrelated_entity_fixture_app,
+        [UnrelatedAppEntityFixture],
+        []
+      )
+
+      refute UnrelatedAppEntityFixture in list_entities()
+    end
+  end
+
+  describe "list_entities/1" do
+    setup do
+      [module_info_plt: PLT.start()]
+    end
+
+    test "excludes the role grant store when the PLT records no user entity type", %{
+      module_info_plt: module_info_plt
+    } do
+      PLT.put(module_info_plt, [
+        {Entity.Module1, %{entity?: true, user_entity?: false}},
+        {Entity.Module3, %{entity?: true, user_entity?: false}},
+        {Hologram.Auth.RoleGrant, %{entity?: true, user_entity?: false}}
+      ])
+
+      assert list_entities(module_info_plt) == [Entity.Module1, Entity.Module3]
+    end
+
+    test "includes the role grant store when the PLT records a user entity type", %{
+      module_info_plt: module_info_plt
+    } do
+      PLT.put(module_info_plt, [
+        {Entity.Module1, %{entity?: true, user_entity?: false}},
+        {Entity.Module14, %{entity?: true, user_entity?: true}},
+        {Hologram.Auth.RoleGrant, %{entity?: true, user_entity?: false}}
+      ])
+
+      assert list_entities(module_info_plt) == [
+               Hologram.Auth.RoleGrant,
+               Entity.Module1,
+               Entity.Module14
+             ]
+    end
+
+    test "lists no module when the PLT records no entity type", %{
+      module_info_plt: module_info_plt
+    } do
+      PLT.put(module_info_plt, Module2, %{entity?: false, user_entity?: false})
+
+      assert list_entities(module_info_plt) == []
+    end
+
+    test "lists the entity types the PLT records, sorted by name, without consulting the code path",
+         %{module_info_plt: module_info_plt} do
+      PLT.put(module_info_plt, [
+        {Entity.Module3, %{entity?: true, user_entity?: false}},
+        {Aaa.Bbb, %{entity?: true, user_entity?: false}},
+        {Module2, %{entity?: false, user_entity?: false}},
+        {Entity.Module1, %{entity?: true, user_entity?: false}}
+      ])
+
+      assert list_entities(module_info_plt) == [Aaa.Bbb, Entity.Module1, Entity.Module3]
     end
   end
 
@@ -1148,6 +1553,124 @@ defmodule Hologram.ReflectionTest do
       assert String.Chars.Atom in result
       assert String.Chars.Hologram.Test.Fixtures.Reflection.Module5 in result
       refute Enumerable.List in result
+    end
+  end
+
+  describe "list_migrations/0" do
+    test "lists no migration of the project, which defines none" do
+      assert list_migrations() == []
+    end
+
+    test "lists a migration compiled in memory that an application spec declares" do
+      module = compile_migration("20260813091522000", "")
+
+      load_app_with_modules(:hologram_reflection_in_memory_migration_fixture_app, [module])
+
+      assert list_migrations() == [module]
+    end
+
+    test "lists no migration of an application that does not depend on Hologram" do
+      module = compile_migration("20260813091522000", "")
+
+      load_app_with_modules(:hologram_reflection_unrelated_migration_fixture_app, [module], [])
+
+      refute module in list_migrations()
+    end
+  end
+
+  describe "list_roles/0" do
+    test "lists the global roles of the project, sorted by name" do
+      result = list_roles()
+
+      assert Role.Module1 in result
+      assert Role.Module2 in result
+
+      refute Entity.Module1 in result
+      refute Hologram.Reflection in result
+
+      assert result == Enum.sort(result)
+    end
+
+    test "lists a role whose beam is in an application's ebin directory without loading it" do
+      module = Hologram.Test.Fixtures.Reflection.RoleInEbinOnly
+
+      write_unloaded_module_to_ebin(module, :hologram, "use Hologram.Role")
+
+      assert module in list_roles()
+      assert :code.is_loaded(module) == false
+    end
+
+    test "lists a role compiled in memory that an application spec declares" do
+      defmodule InMemoryRoleFixture do
+        use Hologram.Role
+      end
+
+      load_app_with_modules(:hologram_reflection_in_memory_role_fixture_app, [
+        InMemoryRoleFixture
+      ])
+
+      # No beam on the code path: the module is in the VM alone.
+      assert :code.get_object_code(InMemoryRoleFixture) == :error
+      assert InMemoryRoleFixture in list_roles()
+    end
+
+    test "asks the code server about no module" do
+      assert count_calls({:code, :which, 1}, &list_roles/0) == 0
+    end
+
+    test "lists a role of an application that depends on Hologram through another one" do
+      defmodule IndirectRoleFixture do
+        use Hologram.Role
+      end
+
+      load_app_with_modules(:hologram_reflection_indirect_role_bridge_app, [])
+
+      load_app_with_modules(
+        :hologram_reflection_indirect_role_fixture_app,
+        [IndirectRoleFixture],
+        [:hologram_reflection_indirect_role_bridge_app]
+      )
+
+      assert IndirectRoleFixture in list_roles()
+    end
+
+    test "lists no role of an application that does not depend on Hologram" do
+      defmodule UnrelatedAppRoleFixture do
+        use Hologram.Role
+      end
+
+      load_app_with_modules(
+        :hologram_reflection_unrelated_role_fixture_app,
+        [UnrelatedAppRoleFixture],
+        []
+      )
+
+      refute UnrelatedAppRoleFixture in list_roles()
+    end
+  end
+
+  describe "list_roles/1" do
+    setup do
+      [module_info_plt: PLT.start()]
+    end
+
+    test "lists no module when the PLT records no role", %{module_info_plt: module_info_plt} do
+      PLT.put(module_info_plt, Entity.Module1, %{role?: false})
+
+      assert list_roles(module_info_plt) == []
+    end
+
+    test "lists the roles the PLT records, sorted by name, without consulting the code path", %{
+      module_info_plt: module_info_plt
+    } do
+      PLT.put(module_info_plt, [
+        {Role.Module2, %{role?: true}},
+        {Aaa.Bbb, %{role?: true}},
+        {Entity.Module1, %{role?: false}},
+        {Role.Module1, %{role?: true}}
+      ])
+
+      assert list_roles(module_info_plt) == [Aaa.Bbb, Role.Module1, Role.Module2]
     end
   end
 
@@ -1317,6 +1840,59 @@ defmodule Hologram.ReflectionTest do
     assert otp_app_priv_dir() == File.cwd!() <> "/_build/test/lib/hologram/priv"
   end
 
+  describe "otp_app_root/0" do
+    test "is spelled the way the app's modules spell it" do
+      load_app_with_modules(:my_api, [LibKanban.Task, MyAPI.Project])
+
+      assert otp_app_root_in_app(:my_api) == "MyAPI"
+    end
+
+    test "is the conventional spelling when the app's modules use it" do
+      load_app_with_modules(:my_api, [LibKanban.Task, MyApi.Project])
+
+      assert otp_app_root_in_app(:my_api) == "MyApi"
+    end
+
+    test "is the conventional spelling when the app's modules use it beside another one" do
+      load_app_with_modules(:my_api, [MyAPI.Project, MyApi.Project])
+
+      assert otp_app_root_in_app(:my_api) == "MyApi"
+    end
+
+    test "is the first other spelling in sorted order when the app's modules use several" do
+      load_app_with_modules(:my_api, [MyaPI.Project, MyAPI.Project])
+
+      assert otp_app_root_in_app(:my_api) == "MyAPI"
+    end
+
+    test "is the conventional spelling when the app has no module under the root" do
+      load_app_with_modules(:my_api, [LibKanban.Task, MyAPIClient.Project])
+
+      assert otp_app_root_in_app(:my_api) == "MyApi"
+    end
+  end
+
+  describe "otp_app_root?/1" do
+    test "is the app's root module name" do
+      assert otp_app_root?("Hologram")
+    end
+
+    test "is the app's root module name in other letter case" do
+      umbrella_dir = Path.join(@fixtures_dir, "umbrella")
+
+      result =
+        Mix.Project.in_project(:umbrella_fixture, umbrella_dir, [app: :my_api], fn _module ->
+          otp_app_root?("MyAPI")
+        end)
+
+      assert result == true
+    end
+
+    test "is not the app's root module name" do
+      refute otp_app_root?("HologramClient")
+    end
+  end
+
   test "otp_app_static_dir/0" do
     assert otp_app_static_dir() == File.cwd!() <> "/_build/test/lib/hologram/priv/static"
   end
@@ -1354,6 +1930,60 @@ defmodule Hologram.ReflectionTest do
       put_env_with_cleanup(:hologram, Module1, [])
 
       assert phoenix_endpoint() == nil
+    end
+  end
+
+  describe "policy?/1" do
+    test "is a policy module" do
+      assert policy?(Policy.Shared.Module1)
+    end
+
+    test "is not a module" do
+      refute policy?(123)
+    end
+
+    test "is not a policy module" do
+      refute policy?(Entity.Module1)
+    end
+  end
+
+  describe "policy?/2" do
+    setup do
+      [module_info_plt: PLT.start()]
+    end
+
+    test "module the PLT holds is answered from it, without consulting the code path", %{
+      module_info_plt: module_info_plt
+    } do
+      PLT.put(module_info_plt, Aaa.Bbb, %{policy?: true})
+
+      assert policy?(Aaa.Bbb, module_info_plt)
+    end
+
+    test "the PLT wins over the module", %{module_info_plt: module_info_plt} do
+      PLT.put(module_info_plt, Policy.Shared.Module1, %{policy?: false})
+
+      refute policy?(Policy.Shared.Module1, module_info_plt)
+    end
+
+    test "module the PLT does not hold is decided the policy?/1 way", %{
+      module_info_plt: module_info_plt
+    } do
+      assert policy?(Policy.Shared.Module1, module_info_plt)
+      refute policy?(Entity.Module1, module_info_plt)
+    end
+
+    test "entry without the flag is decided the policy?/1 way", %{
+      module_info_plt: module_info_plt
+    } do
+      PLT.put(module_info_plt, Policy.Shared.Module1, %{digest: 1})
+
+      assert policy?(Policy.Shared.Module1, module_info_plt)
+    end
+
+    test "nil PLT decides the policy?/1 way" do
+      assert policy?(Policy.Shared.Module1, nil)
+      refute policy?(Entity.Module1, nil)
     end
   end
 
@@ -1456,6 +2086,14 @@ defmodule Hologram.ReflectionTest do
     end
   end
 
+  test "index_needs_plt_dump_file_name/0" do
+    assert index_needs_plt_dump_file_name() == "index_needs.plt"
+  end
+
+  test "queries_plt_dump_file_name/0" do
+    assert queries_plt_dump_file_name() == "queries.plt"
+  end
+
   test "put_env_with_cleanup/3 puts back the value the key had" do
     key = :put_env_with_cleanup_test_key
     Application.put_env(:hologram, key, :before)
@@ -1542,6 +2180,60 @@ defmodule Hologram.ReflectionTest do
     end
   end
 
+  describe "role?/1" do
+    test "is a global role module" do
+      assert role?(Role.Module1)
+    end
+
+    test "is not a module" do
+      refute role?(123)
+    end
+
+    test "is not a global role module" do
+      refute role?(Entity.Module1)
+    end
+  end
+
+  describe "role?/2" do
+    setup do
+      [module_info_plt: PLT.start()]
+    end
+
+    test "module the PLT holds is answered from it, without consulting the code path", %{
+      module_info_plt: module_info_plt
+    } do
+      PLT.put(module_info_plt, Aaa.Bbb, %{role?: true})
+
+      assert role?(Aaa.Bbb, module_info_plt)
+    end
+
+    test "the PLT wins over the module", %{module_info_plt: module_info_plt} do
+      PLT.put(module_info_plt, Role.Module1, %{role?: false})
+
+      refute role?(Role.Module1, module_info_plt)
+    end
+
+    test "module the PLT does not hold is decided the role?/1 way", %{
+      module_info_plt: module_info_plt
+    } do
+      assert role?(Role.Module1, module_info_plt)
+      refute role?(Entity.Module1, module_info_plt)
+    end
+
+    test "entry without the flag is decided the role?/1 way", %{
+      module_info_plt: module_info_plt
+    } do
+      PLT.put(module_info_plt, Role.Module1, %{digest: 1})
+
+      assert role?(Role.Module1, module_info_plt)
+    end
+
+    test "nil PLT decides the role?/1 way" do
+      assert role?(Role.Module1, nil)
+      refute role?(Entity.Module1, nil)
+    end
+  end
+
   test "source_path/1" do
     assert source_path(__MODULE__) == __ENV__.file
   end
@@ -1584,6 +2276,59 @@ defmodule Hologram.ReflectionTest do
         end)
 
       assert result == true
+    end
+  end
+
+  test "user_entity/0" do
+    assert user_entity() == Entity.Module14
+  end
+
+  describe "user_entity/1" do
+    setup do
+      [module_info_plt: PLT.start()]
+    end
+
+    test "returns nil when the PLT records no user entity type", %{
+      module_info_plt: module_info_plt
+    } do
+      PLT.put(module_info_plt, Entity.Module1, %{entity?: true, user_entity?: false})
+
+      assert user_entity(module_info_plt) == nil
+    end
+
+    test "returns the entity type the PLT records as the user entity type, without consulting the code path",
+         %{module_info_plt: module_info_plt} do
+      PLT.put(module_info_plt, [
+        {Entity.Module1, %{entity?: true, user_entity?: false}},
+        {Aaa.Bbb, %{entity?: true, user_entity?: true}}
+      ])
+
+      assert user_entity(module_info_plt) == Aaa.Bbb
+    end
+
+    test "returns the first by name when the PLT records more than one", %{
+      module_info_plt: module_info_plt
+    } do
+      PLT.put(module_info_plt, [
+        {Entity.Module14, %{entity?: true, user_entity?: true}},
+        {Aaa.Bbb, %{entity?: true, user_entity?: true}}
+      ])
+
+      assert user_entity(module_info_plt) == Aaa.Bbb
+    end
+  end
+
+  describe "user_entity?/1" do
+    test "entity type designated as the user entity type" do
+      assert user_entity?(Entity.Module14)
+    end
+
+    test "entity type not designated as the user entity type" do
+      refute user_entity?(Entity.Module1)
+    end
+
+    test "module that is not an entity type" do
+      refute user_entity?(Hologram.Reflection)
     end
   end
 end

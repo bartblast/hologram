@@ -10,6 +10,8 @@ defmodule HologramFeatureTests.Actions.Page1 do
 
   layout HologramFeatureTests.Components.ActionsLayout
 
+  state :result, :any
+
   def init(_params, component, _server) do
     component
     |> put_state(:result, nil)
@@ -33,9 +35,9 @@ defmodule HologramFeatureTests.Actions.Page1 do
     <p>
       Page result: <strong id="page_result"><code>{inspect(@result)}</code></strong>
     </p>
-    <p>
+    <div>
       <Component1 cid="component_1" />
-    </p>
+    </div>
     """
   end
 

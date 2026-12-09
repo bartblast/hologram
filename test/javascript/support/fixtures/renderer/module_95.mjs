@@ -14,17 +14,8 @@ export function defineModule95Fixture() {
         params: (_context) => [],
         guards: [],
         body: (_context) => {
-          return (
-            Interpreter.setFrameLine(1),
-            Elixir_Enum["reverse/1"](
-              Type.list([
-                Type.tuple([Type.atom("a"), Type.atom("map"), Type.list([])]),
-              ]),
-            )
-          );
+          return Type.list();
         },
-        line: 1,
-        blame: {params: [], guards: []},
       },
     ],
   );
@@ -43,45 +34,38 @@ export function defineModule95Fixture() {
             1,
             [
               {
-                params: (_context) => [Type.variablePattern("vars_0")],
+                params: (_context) => [Type.variablePattern("vars")],
                 guards: [],
                 body: (context) => {
-                  (Interpreter.setFrameLine(8),
-                    Interpreter.matchOperator(
-                      context.vars.vars_0,
-                      Type.matchPlaceholder(),
-                      context,
-                    ));
+                  Interpreter.matchOperator(
+                    context.vars.vars,
+                    Type.matchPlaceholder(),
+                    context,
+                  );
                   Interpreter.updateVarsToMatchedValues(context);
                   return Type.list([
-                    Type.tuple([Type.atom("text"), Type.bitstring("a_b = ")]),
                     Type.tuple([
-                      Type.atom("expression"),
-                      Type.tuple([
-                        (Interpreter.setFrameLine(1),
-                        Interpreter.dotOperator(
-                          (Interpreter.setFrameLine(1),
-                          Interpreter.dotOperator(
-                            context.vars.vars_0,
-                            Type.atom("a"),
-                          )),
-                          Type.atom("b"),
-                        )),
+                      Type.atom("element"),
+                      Type.bitstring("textarea"),
+                      Type.list(),
+                      Type.list([
+                        Type.tuple([
+                          Type.atom("element"),
+                          Type.bitstring("slot"),
+                          Type.list(),
+                          Type.list(),
+                        ]),
                       ]),
                     ]),
                   ]);
                 },
-                line: 8,
               },
             ],
             context,
-            "-template/0-fun-0-",
           );
           Interpreter.updateVarsToMatchedValues(context);
           return globalThis.Hologram.return;
         },
-        line: 7,
-        blame: {params: [], guards: []},
       },
     ],
   );

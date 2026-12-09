@@ -4,23 +4,42 @@ import {
   assert,
   defineRuntimeGlobals,
   initComponentRegistryEntry,
+  registerWebApis,
+  setDataLayer,
   sinon,
 } from "./support/helpers.mjs";
 
 import App from "../../assets/js/app.mjs";
+import Batches from "../../assets/js/batches.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
+import Config from "../../assets/js/config.mjs";
+import DataLayer from "../../assets/js/data_layer.mjs";
+import DatabaseNotice from "../../assets/js/database_notice.mjs";
+import Deserializer from "../../assets/js/deserializer.mjs";
 import GlobalRegistry from "../../assets/js/global_registry.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
-import Interpreter from "../../assets/js/interpreter.mjs";
+import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
+import LocalDatabase from "../../assets/js/local_database.mjs";
 import Logger from "../../assets/js/logger.mjs";
+import Replica from "../../assets/js/replica.mjs";
+import Serializer from "../../assets/js/serializer.mjs";
 import Sse from "../../assets/js/sse.mjs";
 import SubscriptionReceiptRegistry from "../../assets/js/subscription_receipt_registry.mjs";
+import SyncStream from "../../assets/js/sync_stream.mjs";
+import Tabs from "../../assets/js/tabs.mjs";
 import Type from "../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
+// Without this the file passes only when something else in the run has installed sessionStorage
+// first: every handler here that logs - a resync, a reload notice, a stream dying inside the
+// stability window - writes there through Logger, and a suite that leans on its neighbours cannot
+// be run by itself or trusted to say which change broke it.
+registerWebApis();
+
 describe("Sse", () => {
+  let animationFrames;
   let fetchStub;
   let mockEventSource;
   let originalInstanceId;
@@ -40,32 +59,35 @@ describe("Sse", () => {
   const receiptA = receipt(Type.atom("room_a"), "page", "token-a");
   const receiptB = receipt(Type.atom("room_b"), "widget", "token-b");
 
+  // A term the way the server sends it: the serialized text for an event whose data is the term
+  // alone, parsed along with its envelope for an action, a broadcast or the handshake reply.
+  const serializedText = (term) => Serializer.serialize(term, "server");
+  const serializedValue = (term) => JSON.parse(serializedText(term));
+
   function stubHandshakeResponse({
     handshakeId = "test-handshake-id",
     heartbeatIntervalMs = 15_000,
     refreshedReceipts = Type.list(),
     ok = true,
+    replica = undefined,
+    replicaRefused = undefined,
     status = 200,
+    ...session
   } = {}) {
+    const serializedRefreshedReceipts = serializedValue(refreshedReceipts);
+
     fetchStub.resolves({
       ok,
       status,
       json: async () => ({
         handshakeId,
         heartbeatIntervalMs,
-        refreshedReceipts: "encoded-refreshed-receipts",
+        refreshedReceipts: serializedRefreshedReceipts,
+        ...session,
+        replica,
+        replicaRefused,
       }),
     });
-
-    return sinon
-      .stub(Interpreter, "evaluateJavaScriptExpression")
-      .callsFake((expression) => {
-        if (expression === "encoded-refreshed-receipts") {
-          return refreshedReceipts;
-        }
-
-        return Type.atom("noop");
-      });
   }
 
   beforeEach(() => {
@@ -78,6 +100,9 @@ describe("Sse", () => {
     Sse.isSuspended = false;
     Sse.reconnectAttempts = 0;
     Sse.reconnectTimer = null;
+    Sse.reloadDeferrals = 0;
+    Sse.isAskingForReplica = false;
+    Sse.replicaAskId = 0;
     Sse.runId = 0;
     Sse.stabilityTimer = null;
 
@@ -96,8 +121,21 @@ describe("Sse", () => {
     globalThis.EventSource = sinon.stub().returns(mockEventSource);
     fetchStub = sinon.stub(globalThis, "fetch");
 
+    SyncStream.renderScheduled = false;
+    SyncStream.syncCursor = null;
+
+    LocalDatabase.reset();
+
     originalWindow = globalThis.window;
-    globalThis.window = {location: {reload: sinon.spy()}};
+
+    // The scheduled repaint is captured rather than run: what a test asserts is that ONE was
+    // asked for, and running it here would drag a whole render into a transport test.
+    animationFrames = [];
+
+    globalThis.window = {
+      location: {reload: sinon.spy()},
+      requestAnimationFrame: (callback) => animationFrames.push(callback),
+    };
 
     originalInstanceId = App.instanceId;
     App.instanceId = "test-instance-id";
@@ -108,11 +146,271 @@ describe("Sse", () => {
 
     delete globalThis.EventSource;
     globalThis.window = originalWindow;
+    Hologram.dataLayer = null;
 
     App.instanceId = originalInstanceId;
 
     ComponentRegistry.clear();
+    Replica.reset();
     SubscriptionReceiptRegistry.entries.clear();
+  });
+
+  describe("askForReplica()", () => {
+    const minted = {id: "replica-minted", token: "token-minted"};
+
+    let flush, timers;
+
+    beforeEach(() => {
+      timers = sinon.useFakeTimers({toFake: ["setTimeout", "clearTimeout"]});
+      flush = sinon.stub(Batches, "flush").resolves();
+
+      sinon.stub(Math, "random").returns(0.5);
+      sinon.stub(Logger, "debug");
+
+      setDataLayer();
+
+      sinon.stub(Hologram.dataLayer, "listenToStream");
+
+      // The stream opened once a pair arrives greets with no page, so it needs no sync settings: a
+      // test file before this one can leave the runtime on a page it mounted.
+      sinon.stub(Hologram, "pageModule").returns(null);
+
+      Replica.offer({id: "replica-page", token: "token-page"});
+      Replica.requestMint();
+      Replica.refuseMint();
+
+      Sse.eventSource = mockEventSource;
+    });
+
+    const askToTheEnd = async () => {
+      const asking = Sse.askForReplica();
+
+      await timers.tickAsync(
+        Sse.MAX_RECONNECT_DELAY * Sse.MAX_REPLICA_ASKS * 2,
+      );
+      await asking;
+    };
+
+    // The stream hears of a sign-in before the browser has the new session cookie.
+    it("takes a pair that arrives after refusals under the old cookie", async () => {
+      fetchStub.onCall(0).resolves({
+        ok: true,
+        json: async () => ({replicaRefused: true}),
+      });
+
+      fetchStub.resolves({
+        ok: true,
+        json: async () => ({
+          handshakeId: "test-handshake-id",
+          heartbeatIntervalMs: 15_000,
+          refreshedReceipts: serializedValue(Type.list()),
+          replica: minted,
+        }),
+      });
+
+      await askToTheEnd();
+
+      assert.equal(Replica.id, "replica-minted");
+      assert.isFalse(Replica.mintRefused);
+      sinon.assert.calledOnce(flush);
+    });
+
+    it("replaces the stream once a pair has arrived", async () => {
+      stubHandshakeResponse({replica: minted});
+
+      await askToTheEnd();
+
+      sinon.assert.calledOnce(mockEventSource.close);
+      sinon.assert.calledOnce(globalThis.EventSource);
+    });
+
+    // A stream reopened under the old cookie would serve the previous user's rows.
+    it("leaves the open stream alone while refused", async () => {
+      stubHandshakeResponse({replicaRefused: true});
+
+      await askToTheEnd();
+
+      sinon.assert.notCalled(mockEventSource.close);
+      sinon.assert.notCalled(globalThis.EventSource);
+      sinon.assert.callCount(fetchStub, Sse.MAX_REPLICA_ASKS);
+      assert.isTrue(Replica.mintRefused);
+    });
+
+    it("keeps asking after a request that failed", async () => {
+      fetchStub.onCall(0).rejects(new Error("offline"));
+
+      fetchStub.resolves({
+        ok: true,
+        json: async () => ({
+          handshakeId: "test-handshake-id",
+          heartbeatIntervalMs: 15_000,
+          refreshedReceipts: serializedValue(Type.list()),
+          replica: minted,
+        }),
+      });
+
+      await askToTheEnd();
+
+      assert.equal(Replica.id, "replica-minted");
+    });
+
+    it("moves on from a request that never answers", async () => {
+      fetchStub.onCall(0).callsFake(
+        (_path, {signal}) =>
+          new Promise((_resolve, reject) => {
+            signal?.addEventListener("abort", () =>
+              reject(new Error("aborted")),
+            );
+          }),
+      );
+
+      fetchStub.resolves({
+        ok: true,
+        json: async () => ({
+          handshakeId: "test-handshake-id",
+          heartbeatIntervalMs: 15_000,
+          refreshedReceipts: serializedValue(Type.list()),
+          replica: minted,
+        }),
+      });
+
+      Sse.askForReplica();
+
+      await timers.tickAsync(
+        Config.writeTimeoutMs + Sse.MAX_RECONNECT_DELAY * 2,
+      );
+
+      assert.equal(Replica.id, "replica-minted");
+    });
+
+    it("stops once the page is left", async () => {
+      stubHandshakeResponse({replica: minted});
+
+      const asking = Sse.askForReplica();
+
+      Sse.suspend();
+
+      await timers.tickAsync(Sse.MAX_RECONNECT_DELAY);
+      await asking;
+
+      sinon.assert.notCalled(fetchStub);
+      assert.isTrue(Replica.mintRefused);
+    });
+
+    it("starts over when the page comes back, with one ask running", async () => {
+      stubHandshakeResponse({replicaRefused: true});
+
+      const asking = Sse.askForReplica();
+
+      Sse.suspend();
+      Sse.resume();
+
+      await timers.tickAsync(
+        Sse.MAX_RECONNECT_DELAY * Sse.MAX_REPLICA_ASKS * 2,
+      );
+      await asking;
+
+      sinon.assert.callCount(fetchStub, Sse.MAX_REPLICA_ASKS);
+      assert.isFalse(Sse.isAskingForReplica);
+    });
+
+    // The new cookie can land after the one handshake the return makes.
+    it("takes a pair that arrives after the page came back", async () => {
+      stubHandshakeResponse({replicaRefused: true});
+
+      Sse.askForReplica();
+      Sse.suspend();
+      Sse.resume();
+
+      await timers.tickAsync(Sse.MAX_RECONNECT_DELAY);
+
+      stubHandshakeResponse({replica: minted});
+
+      await timers.tickAsync(
+        Sse.MAX_RECONNECT_DELAY * Sse.MAX_REPLICA_ASKS * 2,
+      );
+
+      assert.equal(Replica.id, "replica-minted");
+    });
+
+    it("starts no ask on a return when none was running", async () => {
+      Sse.suspend();
+      Sse.resume();
+
+      await timers.tickAsync(Sse.MAX_RECONNECT_DELAY * 2);
+
+      sinon.assert.notCalled(fetchStub);
+    });
+
+    it("starts no ask on a return after the last one ended", async () => {
+      stubHandshakeResponse({replicaRefused: true});
+
+      await askToTheEnd();
+
+      fetchStub.resetHistory();
+
+      Sse.suspend();
+      Sse.resume();
+
+      await timers.tickAsync(Sse.MAX_RECONNECT_DELAY * 2);
+
+      sinon.assert.notCalled(fetchStub);
+    });
+
+    it("drops an answer that arrives after the page was left", async () => {
+      let answer;
+
+      stubHandshakeResponse({replicaRefused: true});
+
+      fetchStub.onFirstCall().returns(
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+      );
+
+      Sse.askForReplica();
+
+      await timers.tickAsync(Sse.MAX_RECONNECT_DELAY);
+
+      Sse.suspend();
+      Sse.resume();
+
+      answer({ok: true, json: async () => ({replica: minted})});
+
+      await timers.tickAsync(
+        Sse.MAX_RECONNECT_DELAY * Sse.MAX_REPLICA_ASKS * 2,
+      );
+
+      assert.equal(Replica.id, "replica-page");
+      assert.isTrue(Replica.mintRefused);
+    });
+
+    it("stops once another handshake has brought a pair", async () => {
+      stubHandshakeResponse({replicaRefused: true});
+
+      const asking = Sse.askForReplica();
+
+      Replica.takeMinted(minted);
+
+      await timers.tickAsync(Sse.MAX_RECONNECT_DELAY);
+      await asking;
+
+      sinon.assert.notCalled(fetchStub);
+    });
+
+    it("leaves only the latest asking running", async () => {
+      stubHandshakeResponse({replicaRefused: true});
+
+      const first = Sse.askForReplica();
+      const second = Sse.askForReplica();
+
+      await timers.tickAsync(
+        Sse.MAX_RECONNECT_DELAY * Sse.MAX_REPLICA_ASKS * 2,
+      );
+      await Promise.all([first, second]);
+
+      sinon.assert.callCount(fetchStub, Sse.MAX_REPLICA_ASKS);
+    });
   });
 
   describe("buildHandshakePayload()", () => {
@@ -142,6 +440,342 @@ describe("Sse", () => {
       ]);
 
       assert.deepStrictEqual(payload, expected);
+    });
+
+    it("asks for an identity while the tab is waiting for one", () => {
+      setDataLayer();
+      Replica.adopt({id: "replica-held", token: "token-held"});
+      Replica.requestMint();
+
+      const payload = Sse.buildHandshakePayload();
+
+      const expected = Type.map([
+        [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+        [Type.atom("receipts"), Type.list()],
+        [Type.atom("replica_id"), Type.bitstring("replica-held")],
+        [Type.atom("replica_token"), Type.bitstring("token-held")],
+      ]);
+
+      assert.deepStrictEqual(payload, expected);
+    });
+  });
+
+  describe("hasStream()", () => {
+    beforeEach(() => {
+      globalThis.EventSource.CLOSED = 2;
+      stubHandshakeResponse();
+    });
+
+    it("is false before the first handshake answers", () => {
+      Sse.connect();
+
+      assert.isFalse(Sse.hasStream());
+    });
+
+    it("is true once a handshake opened a stream", async () => {
+      mockEventSource.readyState = 0;
+
+      await Sse.connect();
+
+      assert.isTrue(Sse.hasStream());
+    });
+
+    it("is false once the stream is closed", async () => {
+      mockEventSource.readyState = 2;
+
+      await Sse.connect();
+
+      assert.isFalse(Sse.hasStream());
+    });
+  });
+
+  describe("limitHandshake()", () => {
+    let timers;
+
+    beforeEach(() => {
+      timers = sinon.useFakeTimers({toFake: ["setTimeout", "clearTimeout"]});
+
+      stubHandshakeResponse();
+    });
+
+    afterEach(() => {
+      timers.restore();
+    });
+
+    it("sets a deadline on a handshake on its way, counted from the first call", () => {
+      fetchStub.returns(new Promise(() => {}));
+
+      Sse.connect();
+
+      const {signal} = fetchStub.firstCall.args[1];
+
+      timers.tick(Config.writeTimeoutMs);
+      assert.isFalse(signal.aborted);
+
+      Sse.limitHandshake();
+      timers.tick(Config.writeTimeoutMs - 1);
+      Sse.limitHandshake();
+      assert.isFalse(signal.aborted);
+
+      timers.tick(1);
+      assert.isTrue(signal.aborted);
+
+      sinon.assert.calledOnce(fetchStub);
+    });
+
+    it("leaves a handshake that answers in time to open its stream", async () => {
+      const connecting = Sse.connect();
+
+      Sse.limitHandshake();
+      await connecting;
+
+      const {signal} = fetchStub.firstCall.args[1];
+
+      timers.tick(Config.writeTimeoutMs);
+
+      assert.isFalse(signal.aborted);
+      sinon.assert.calledOnce(globalThis.EventSource);
+    });
+
+    it("does nothing once the handshake is over", async () => {
+      await Sse.connect();
+
+      Sse.limitHandshake();
+      timers.tick(Config.writeTimeoutMs);
+
+      assert.isFalse(fetchStub.firstCall.args[1].signal.aborted);
+    });
+  });
+
+  describe("reconnect()", () => {
+    // Answered late, it would close the stream the restart opened and open one of its own.
+    it("drops a handshake already in flight", async () => {
+      let answer;
+
+      stubHandshakeResponse();
+
+      fetchStub.onFirstCall().returns(
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+      );
+
+      const overtaken = Sse.connect();
+
+      await Sse.reconnect();
+
+      sinon.assert.calledOnce(globalThis.EventSource);
+
+      answer({
+        json: async () => ({
+          handshakeId: "overtaken",
+          heartbeatIntervalMs: 15_000,
+          refreshedReceipts: serializedValue(Type.list()),
+        }),
+        ok: true,
+        status: 200,
+      });
+
+      await overtaken;
+
+      sinon.assert.calledOnce(globalThis.EventSource);
+      sinon.assert.notCalled(mockEventSource.close);
+    });
+
+    // Both sides. The identity is module state, and the connect() tests below assert their whole
+    // greeting URL - one left adopted here puts a replica on theirs and fails them, a long way
+    // from anything that mentions an identity.
+    beforeEach(() => {
+      Replica.reset();
+    });
+
+    // The greeting is removed here rather than at the end of the test that sets it, as this file's
+    // connect() describe already learned: a failed assertion skips the line and leaves it standing
+    // for every test after it.
+    afterEach(() => {
+      Replica.reset();
+
+      delete globalThis.Hologram.sync;
+    });
+
+    // The greeting is built at connect time and nowhere else, so a client whose identity changed
+    // has to open a stream again for the server to hear about it.
+    it("closes the stream and opens a new one carrying the current identity", async () => {
+      setDataLayer();
+      globalThis.Hologram.sync = {
+        dataModelDigest: "a3f9c2",
+        policyDigest: "0123456789abcdef",
+        protocolVersion: 1,
+      };
+
+      sinon
+        .stub(Hologram, "pageModule")
+        .returns(Type.atom("Elixir.MyApp.BoardPage"));
+
+      sinon.stub(Logger, "debug");
+      stubHandshakeResponse({handshakeId: "abc-handshake-id"});
+
+      Replica.adopt({id: "r-refused", token: "statement-refused"});
+
+      await Sse.connect();
+
+      Replica.adopt({id: "r-fresh", token: "statement-fresh"});
+
+      await Sse.reconnect();
+
+      assert.isTrue(mockEventSource.close.calledOnce);
+      assert.equal(globalThis.EventSource.callCount, 2);
+
+      assert.include(
+        globalThis.EventSource.secondCall.args[0],
+        "replica_id=r-fresh&replica_token=statement-fresh",
+      );
+    });
+
+    // A dying stream schedules its own retry. Left running, it opens a SECOND stream on top of
+    // this one a moment later, and both deliver every action and every frame.
+    it("calls off a retry the dying stream had scheduled", async () => {
+      const timers = sinon.useFakeTimers();
+
+      try {
+        stubHandshakeResponse({handshakeId: "abc-handshake-id"});
+        sinon.stub(Logger, "debug");
+
+        await Sse.connect();
+
+        Sse.eventSource.onerror({type: "error"});
+
+        await Sse.reconnect();
+
+        const opened = globalThis.EventSource.callCount;
+
+        await timers.runAllAsync();
+
+        assert.equal(globalThis.EventSource.callCount, opened);
+      } finally {
+        timers.restore();
+      }
+    });
+
+    // Two connects can be in flight at once, and the one that arrives second must not leave the
+    // first's stream open with nothing referring to it.
+    it("closes a stream another connect had already opened", async () => {
+      stubHandshakeResponse({handshakeId: "abc-handshake-id"});
+      sinon.stub(Logger, "debug");
+
+      await Sse.connect();
+      await Sse.connect();
+
+      assert.isTrue(mockEventSource.close.calledOnce);
+      assert.equal(globalThis.EventSource.callCount, 2);
+    });
+
+    // Made under the session as it was, and answering last it would put its stream in place of
+    // this one.
+    it("calls off a handshake still on its way", async () => {
+      sinon.stub(Logger, "debug");
+
+      let answerFirst;
+
+      fetchStub.onFirstCall().returns(
+        new Promise((resolve) => {
+          answerFirst = resolve;
+        }),
+      );
+
+      fetchStub.onSecondCall().resolves({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          handshakeId: "second",
+          heartbeatIntervalMs: 15_000,
+          refreshedReceipts: serializedValue(Type.list()),
+        }),
+      });
+
+      const first = Sse.connect();
+
+      await Sse.reconnect();
+
+      answerFirst({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          handshakeId: "first",
+          heartbeatIntervalMs: 15_000,
+          refreshedReceipts: serializedValue(Type.list()),
+        }),
+      });
+
+      await first;
+
+      assert.equal(globalThis.EventSource.callCount, 1);
+      assert.include(
+        globalThis.EventSource.firstCall.args[0],
+        "handshake_id=second",
+      );
+    });
+
+    // A left page has no stream to replace, and one opened here would outlive the document.
+    it("opens no stream on a page that has been left", async () => {
+      stubHandshakeResponse({handshakeId: "abc-handshake-id"});
+
+      Sse.suspend();
+
+      await Sse.reconnect();
+
+      sinon.assert.notCalled(fetchStub);
+      sinon.assert.notCalled(globalThis.EventSource);
+    });
+
+    // A stream that is replaced on purpose has earned no delay, and counting it as a failure would
+    // make the next real one back off further than it should.
+    it("leaves the failure count alone", async () => {
+      stubHandshakeResponse({handshakeId: "abc-handshake-id"});
+      sinon.stub(Logger, "debug");
+
+      await Sse.connect();
+      await Sse.reconnect();
+
+      assert.equal(Sse.reconnectAttempts, 0);
+    });
+
+    // Until the new stream opens there is none, and a page that says otherwise lets a test that
+    // waits for the connection go on too early.
+    //
+    // On a fake clock: the opened stream sets the heartbeat watchdog and the stability timer, and a
+    // failed assertion would leave them running into the tests after this one.
+    it("says the page is not connected until the new stream opens", async () => {
+      const timers = sinon.useFakeTimers();
+
+      try {
+        stubHandshakeResponse({handshakeId: "abc-handshake-id"});
+        sinon.stub(Logger, "debug");
+
+        await Sse.connect();
+        Sse.eventSource.onopen({});
+
+        assert.isTrue(GlobalRegistry.get("sseConnected?"));
+
+        fetchStub.returns(new Promise(() => {}));
+
+        const setting = sinon.spy(GlobalRegistry, "set");
+
+        Sse.reconnect();
+
+        sinon.assert.calledOnceWithExactly(setting, "sseConnected?", false);
+      } finally {
+        timers.restore();
+      }
+    });
+
+    it("opens a stream when there is none to close", async () => {
+      stubHandshakeResponse({handshakeId: "abc-handshake-id"});
+      sinon.stub(Logger, "debug");
+
+      await Sse.reconnect();
+
+      assert.equal(globalThis.EventSource.callCount, 1);
     });
   });
 
@@ -193,6 +827,13 @@ describe("Sse", () => {
   describe("connect()", () => {
     let setTimeoutSpy;
 
+    // Removed here rather than at the end of the test that sets it: a failed assertion would skip
+    // that line and leave the greeting in place for every test after it, which reads as a second
+    // failure somewhere unrelated.
+    afterEach(() => {
+      delete globalThis.Hologram.sync;
+    });
+
     beforeEach(() => {
       sinon.stub(Math, "random").returns(0.5);
 
@@ -200,6 +841,620 @@ describe("Sse", () => {
       // setTimeoutSpy below only captures the reconnect timer.
       sinon.stub(Logger, "debug");
       setTimeoutSpy = sinon.stub(globalThis, "setTimeout");
+    });
+
+    describe("an identity the handshake brought", () => {
+      const minted = {id: "replica-minted", token: "token-minted"};
+
+      let flush, greetedWith;
+
+      beforeEach(() => {
+        greetedWith = null;
+        flush = sinon.stub(Batches, "flush").resolves();
+
+        setDataLayer();
+
+        sinon.stub(Hologram.dataLayer, "buildStreamGreeting").callsFake(() => {
+          greetedWith = Replica.id;
+
+          return {};
+        });
+
+        sinon.stub(Hologram.dataLayer, "listenToStream");
+
+        Replica.offer({id: "replica-page", token: "token-page"});
+      });
+
+      it("is taken before the stream is greeted", async () => {
+        Replica.requestMint();
+        stubHandshakeResponse({replica: minted});
+
+        await Sse.connect();
+
+        assert.equal(greetedWith, "replica-minted");
+        assert.isFalse(Replica.awaitingMint);
+      });
+
+      // A proxy can block the stream while writes still get through, so it can't wait for onopen.
+      it("wakes the sender before the stream has opened", async () => {
+        Replica.requestMint();
+        stubHandshakeResponse({replica: minted});
+
+        await Sse.connect();
+
+        sinon.assert.calledOnce(flush);
+      });
+
+      it("is passed over by a tab that is not waiting for one", async () => {
+        stubHandshakeResponse({replica: minted});
+
+        await Sse.connect();
+
+        assert.equal(greetedWith, "replica-page");
+        sinon.assert.notCalled(flush);
+      });
+
+      it("is not taken by a connect the page has left", async () => {
+        Replica.requestMint();
+        stubHandshakeResponse({replica: minted});
+
+        const connecting = Sse.connect();
+
+        Sse.suspend();
+        await connecting;
+
+        assert.equal(Replica.id, "replica-page");
+        assert.isTrue(Replica.awaitingMint);
+      });
+
+      // The server won't mint for this tab's owner, and asking again would get the same answer.
+      it("opens the stream and stops asking when the server refuses", async () => {
+        Replica.requestMint();
+        stubHandshakeResponse({replicaRefused: true});
+
+        await Sse.connect();
+
+        sinon.assert.calledOnce(globalThis.EventSource);
+        assert.isFalse(Replica.awaitingMint);
+        assert.isTrue(Replica.mintRefused);
+        assert.equal(Replica.id, "replica-page");
+        sinon.assert.notCalled(flush);
+      });
+
+      // The stored pair can be from a session that has ended, while the page's own is still good.
+      it("asks again with the page's pair when the stored one is refused", async () => {
+        const timers = sinon.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout"],
+        });
+
+        Replica.adopt({id: "replica-stored", token: "token-stored"});
+        Replica.requestMint();
+        stubHandshakeResponse({replicaRefused: true});
+
+        await Sse.connect();
+
+        sinon.assert.notCalled(globalThis.EventSource);
+        assert.equal(Replica.id, "replica-page");
+        assert.isTrue(Replica.awaitingMint);
+
+        stubHandshakeResponse({replica: minted});
+
+        timers.tick(Sse.MAX_RECONNECT_DELAY * 2);
+        await new Promise((resolve) => setImmediate(resolve));
+
+        assert.equal(Replica.id, "replica-minted");
+      });
+
+      it("still asks with the page's pair after two overlapping refusals", async () => {
+        const timers = sinon.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout"],
+        });
+
+        Replica.adopt({id: "replica-stored", token: "token-stored"});
+        Replica.requestMint();
+        stubHandshakeResponse({replicaRefused: true});
+
+        await Promise.all([Sse.connect(), Sse.connect()]);
+
+        assert.equal(Replica.id, "replica-page");
+        assert.isTrue(Replica.awaitingMint);
+        assert.isFalse(Replica.mintRefused);
+
+        stubHandshakeResponse({replica: minted});
+
+        timers.tick(Sse.MAX_RECONNECT_DELAY * 2);
+        await new Promise((resolve) => setImmediate(resolve));
+
+        assert.equal(Replica.id, "replica-minted");
+      });
+
+      it("leaves no retry running after overlapping refusals and a suspend", async () => {
+        const timers = sinon.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout"],
+        });
+
+        Replica.adopt({id: "replica-stored", token: "token-stored"});
+        Replica.requestMint();
+        stubHandshakeResponse({replicaRefused: true});
+
+        await Promise.all([Sse.connect(), Sse.connect()]);
+
+        Sse.suspend();
+
+        timers.tick(Sse.MAX_RECONNECT_DELAY * 2);
+        await new Promise((resolve) => setImmediate(resolve));
+
+        sinon.assert.calledTwice(fetchStub);
+        sinon.assert.notCalled(globalThis.EventSource);
+      });
+
+      it("takes an identity a later handshake brings after a refusal", async () => {
+        Replica.requestMint();
+        stubHandshakeResponse({replicaRefused: true});
+
+        await Sse.connect();
+
+        const refusedPayload = Sse.buildHandshakePayload();
+
+        assert.isTrue(Replica.mintRefused);
+        assert.include(
+          Serializer.serialize(refusedPayload, "server"),
+          "areplica_id",
+        );
+
+        stubHandshakeResponse({replica: minted});
+
+        await Sse.connect();
+
+        assert.equal(Replica.id, "replica-minted");
+        assert.isFalse(Replica.mintRefused);
+        sinon.assert.calledOnce(flush);
+      });
+
+      it("asks again when the answer brought no identity", async () => {
+        const timers = sinon.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout"],
+        });
+
+        Replica.requestMint();
+        stubHandshakeResponse();
+
+        await Sse.connect();
+
+        sinon.assert.notCalled(globalThis.EventSource);
+        assert.isTrue(Replica.awaitingMint);
+
+        stubHandshakeResponse({replica: minted});
+
+        timers.tick(Sse.MAX_RECONNECT_DELAY * 2);
+        await new Promise((resolve) => setImmediate(resolve));
+
+        assert.equal(Replica.id, "replica-minted");
+        sinon.assert.calledOnce(globalThis.EventSource);
+      });
+
+      // The server matches on these exact encoded values, so the client's spelling is pinned here.
+      it("spells the request the way the server reads it", () => {
+        Replica.requestMint();
+
+        const serialized = Serializer.serialize(
+          Sse.buildHandshakePayload(),
+          "server",
+        );
+
+        assert.include(serialized, '"areplica_id"');
+        assert.include(serialized, '"areplica_token"');
+      });
+
+      // Only this tab's memory holds a write waiting for the identity, so a reload ahead of the
+      // send would lose it.
+      it("lets the sender finish before a reload for expired receipts", async () => {
+        let finishSending;
+
+        flush.returns(
+          new Promise((resolve) => {
+            finishSending = resolve;
+          }),
+        );
+
+        SubscriptionReceiptRegistry.entries.set("key-a", receiptA);
+        Replica.requestMint();
+        stubHandshakeResponse({replica: minted});
+
+        const connecting = Sse.connect();
+
+        await new Promise((resolve) => setImmediate(resolve));
+
+        sinon.assert.calledOnce(flush);
+        sinon.assert.notCalled(globalThis.window.location.reload);
+
+        finishSending();
+        await connecting;
+
+        sinon.assert.calledOnce(globalThis.window.location.reload);
+      });
+
+      describe("a write still unsent when the receipts have expired", () => {
+        let holdsUnsentWrites, timers;
+
+        beforeEach(() => {
+          timers = sinon.useFakeTimers({
+            toFake: ["setTimeout", "clearTimeout"],
+          });
+
+          holdsUnsentWrites = sinon
+            .stub(Hologram.dataLayer, "holdsUnsentWrites")
+            .returns(true);
+
+          SubscriptionReceiptRegistry.entries.set("key-a", receiptA);
+          stubHandshakeResponse();
+        });
+
+        it("puts off the reload and tries the handshake again", async () => {
+          await Sse.connect();
+
+          sinon.assert.notCalled(globalThis.window.location.reload);
+          sinon.assert.notCalled(globalThis.EventSource);
+
+          timers.tick(Sse.MAX_RECONNECT_DELAY * 2);
+          await new Promise((resolve) => setImmediate(resolve));
+
+          sinon.assert.calledTwice(fetchStub);
+        });
+
+        it("reloads once the write has gone", async () => {
+          await Sse.connect();
+
+          holdsUnsentWrites.returns(false);
+
+          await Sse.connect();
+
+          sinon.assert.calledOnce(globalThis.window.location.reload);
+        });
+
+        it("gives up on a later handshake that never answers", async () => {
+          const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+          await Sse.connect();
+
+          holdsUnsentWrites.returns(false);
+
+          fetchStub.onSecondCall().callsFake(
+            (_path, {signal}) =>
+              new Promise((_resolve, reject) => {
+                signal.addEventListener("abort", () =>
+                  reject(new DOMException("aborted", "AbortError")),
+                );
+              }),
+          );
+
+          timers.tick(Sse.MAX_RECONNECT_DELAY);
+          await settle();
+
+          sinon.assert.calledTwice(fetchStub);
+
+          timers.tick(Config.writeTimeoutMs);
+          await settle();
+
+          timers.tick(Sse.MAX_RECONNECT_DELAY);
+          await settle();
+
+          sinon.assert.calledThrice(fetchStub);
+          sinon.assert.calledOnce(globalThis.window.location.reload);
+        });
+
+        it("sets a deadline on the first handshake that could put it off", () => {
+          fetchStub.returns(new Promise(() => {}));
+
+          Sse.connect();
+
+          const {signal} = fetchStub.firstCall.args[1];
+
+          timers.tick(Config.writeTimeoutMs);
+
+          assert.isTrue(signal.aborted);
+        });
+
+        // Leaving the page starts the count again, while the write is still here.
+        it("sets a deadline on the handshake after the page comes back", async () => {
+          await Sse.connect();
+
+          Sse.isStarted = true;
+          Sse.suspend();
+
+          fetchStub.returns(new Promise(() => {}));
+
+          Sse.resume();
+
+          const {signal} = fetchStub.secondCall.args[1];
+
+          timers.tick(Config.writeTimeoutMs);
+
+          assert.isTrue(signal.aborted);
+        });
+
+        // A write the server keeps refusing never leaves the queue.
+        it("reloads anyway once the limit is reached", async () => {
+          for (let i = 0; i < Sse.MAX_RELOAD_DEFERRALS; i++) {
+            await Sse.connect();
+          }
+
+          sinon.assert.notCalled(globalThis.window.location.reload);
+
+          await Sse.connect();
+
+          sinon.assert.calledOnce(globalThis.window.location.reload);
+        });
+
+        // A big batch can take longer to upload than the limit lasts.
+        it("waits past the limit for a send that is out", async () => {
+          const isSending = sinon
+            .stub(Hologram.dataLayer, "isSending")
+            .returns(true);
+
+          for (let i = 0; i <= Sse.MAX_RELOAD_DEFERRALS; i++) {
+            await Sse.connect();
+          }
+
+          sinon.assert.notCalled(globalThis.window.location.reload);
+
+          isSending.returns(false);
+
+          await Sse.connect();
+
+          sinon.assert.calledOnce(globalThis.window.location.reload);
+        });
+
+        it("starts the count again after a handshake with live receipts", async () => {
+          await Sse.connect();
+
+          stubHandshakeResponse({
+            refreshedReceipts: Type.list([
+              Type.tuple([
+                Type.bitstring("key-a"),
+                Type.integer(1),
+                Type.bitstring("token-a"),
+              ]),
+            ]),
+          });
+
+          await Sse.connect();
+
+          assert.equal(Sse.reloadDeferrals, 0);
+        });
+
+        // Leaving the page resets the backoff too, so a count kept across it would spend what's
+        // left of the limit in moments and reload ahead of the sender's next try.
+        it("starts the count again when the page is left", async () => {
+          await Sse.connect();
+
+          assert.equal(Sse.reloadDeferrals, 1);
+
+          Sse.suspend();
+
+          assert.equal(Sse.reloadDeferrals, 0);
+        });
+
+        it("still decides when the sender failed", async () => {
+          flush.rejects(new Error("refused"));
+          Replica.requestMint();
+          stubHandshakeResponse({replica: minted});
+
+          await Sse.connect();
+
+          assert.equal(Sse.reloadDeferrals, 1);
+        });
+      });
+
+      it("does not reload a page left while the sender was finishing", async () => {
+        let finishSending;
+
+        flush.returns(
+          new Promise((resolve) => {
+            finishSending = resolve;
+          }),
+        );
+
+        SubscriptionReceiptRegistry.entries.set("key-a", receiptA);
+        Replica.requestMint();
+        stubHandshakeResponse({replica: minted});
+
+        const connecting = Sse.connect();
+
+        await new Promise((resolve) => setImmediate(resolve));
+
+        Sse.suspend();
+        finishSending();
+        await connecting;
+
+        sinon.assert.notCalled(globalThis.window.location.reload);
+      });
+
+      it("gives up on a handshake that never answers and asks again", async () => {
+        const timers = sinon.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout"],
+        });
+
+        Replica.requestMint();
+        stubHandshakeResponse({replica: minted});
+
+        fetchStub.onFirstCall().callsFake(
+          (_path, {signal}) =>
+            new Promise((_resolve, reject) => {
+              signal.addEventListener("abort", () =>
+                reject(new DOMException("aborted", "AbortError")),
+              );
+            }),
+        );
+
+        const connecting = Sse.connect();
+
+        timers.tick(Config.writeTimeoutMs);
+        await connecting;
+
+        assert.isTrue(Replica.awaitingMint);
+
+        timers.tick(Sse.MAX_RECONNECT_DELAY * 2);
+        await new Promise((resolve) => setImmediate(resolve));
+
+        sinon.assert.calledTwice(fetchStub);
+        assert.equal(Replica.id, "replica-minted");
+      });
+
+      it("gives up on a handshake that never answers while a fresh pair is awaited", async () => {
+        const timers = sinon.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout"],
+        });
+
+        Replica.requestFresh();
+        stubHandshakeResponse({sessionReplica: minted});
+
+        fetchStub.onFirstCall().callsFake(
+          (_path, {signal}) =>
+            new Promise((_resolve, reject) => {
+              signal.addEventListener("abort", () =>
+                reject(new DOMException("aborted", "AbortError")),
+              );
+            }),
+        );
+
+        const connecting = Sse.connect();
+
+        timers.tick(Config.writeTimeoutMs);
+        await connecting;
+
+        assert.isTrue(Replica.awaitingFresh);
+
+        timers.tick(Sse.MAX_RECONNECT_DELAY * 2);
+        await new Promise((resolve) => setImmediate(resolve));
+
+        sinon.assert.calledTwice(fetchStub);
+        assert.isFalse(Replica.awaitingFresh);
+      });
+
+      it("keeps no deadline on a handshake once it has answered", async () => {
+        const timers = sinon.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout"],
+        });
+
+        Replica.requestMint();
+        stubHandshakeResponse({replica: minted});
+
+        await Sse.connect();
+
+        const {signal} = fetchStub.firstCall.args[1];
+
+        timers.tick(Config.writeTimeoutMs);
+
+        assert.isFalse(signal.aborted);
+      });
+
+      // Its writes wait for a handshake to bring an identity, and only a stream can tell it to ask.
+      it("sets a deadline on the handshake of a refused tab", () => {
+        const timers = sinon.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout"],
+        });
+
+        Replica.requestMint();
+        Replica.refuseMint();
+
+        fetchStub.returns(new Promise(() => {}));
+
+        Sse.connect();
+
+        const {signal} = fetchStub.firstCall.args[1];
+
+        timers.tick(Config.writeTimeoutMs);
+
+        assert.isTrue(signal.aborted);
+      });
+
+      // It dropped the previous user's pair, and only this handshake brings the next user's. No
+      // stream is left to tell it to ask again.
+      it("sets a deadline on the handshake of a tab waiting for its new user's pair", () => {
+        const timers = sinon.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout"],
+        });
+
+        Replica.id = null;
+        SyncStream.awaitingPair = true;
+
+        fetchStub.returns(new Promise(() => {}));
+
+        try {
+          Sse.connect();
+
+          const {signal} = fetchStub.firstCall.args[1];
+
+          timers.tick(Config.writeTimeoutMs);
+
+          assert.isTrue(signal.aborted);
+        } finally {
+          SyncStream.awaitingPair = false;
+        }
+      });
+
+      // The tab still holds the previous user's pair, and no stream is left to tell it to ask again.
+      it("sets a deadline on the handshake of a tab catching up with a change of user", () => {
+        const timers = sinon.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout"],
+        });
+
+        DataLayer.caughtUpTag = "2.tag-2";
+
+        fetchStub.returns(new Promise(() => {}));
+
+        try {
+          Sse.connect();
+
+          const {signal} = fetchStub.firstCall.args[1];
+
+          timers.tick(Config.writeTimeoutMs);
+
+          assert.isTrue(signal.aborted);
+        } finally {
+          DataLayer.caughtUpTag = null;
+        }
+      });
+
+      // The tab still holds its writes, and no stream is left to tell it to ask again.
+      it("sets a deadline on the handshake after one whose cookie lagged", () => {
+        const timers = sinon.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout"],
+        });
+
+        SyncStream.laggingCookie = true;
+
+        fetchStub.returns(new Promise(() => {}));
+
+        try {
+          Sse.connect();
+
+          const {signal} = fetchStub.firstCall.args[1];
+
+          timers.tick(Config.writeTimeoutMs);
+
+          assert.isTrue(signal.aborted);
+        } finally {
+          SyncStream.laggingCookie = false;
+        }
+      });
+
+      it("sets no deadline on a handshake while no identity is wanted", async () => {
+        const timers = sinon.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout"],
+        });
+
+        fetchStub.returns(new Promise(() => {}));
+
+        Sse.connect();
+
+        const {signal} = fetchStub.firstCall.args[1];
+
+        timers.tick(Config.writeTimeoutMs);
+
+        assert.isFalse(signal.aborted);
+      });
     });
 
     it("POSTs the handshake payload to the handshake endpoint before opening the EventSource", async () => {
@@ -220,6 +1475,155 @@ describe("Sse", () => {
       sinon.assert.calledOnceWithExactly(
         globalThis.EventSource,
         "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id",
+      );
+    });
+
+    // An app without a data model has no data layer to greet for or to listen with: the stream
+    // carries its realtime traffic and nothing else.
+    it("greets with nothing and listens for no sync kind without a data layer", async () => {
+      globalThis.Hologram.sync = {
+        dataModelDigest: "a3f9c2",
+        policyDigest: "0123456789abcdef",
+        protocolVersion: 1,
+      };
+      sinon
+        .stub(Hologram, "pageModule")
+        .returns(Type.atom("Elixir.MyApp.BoardPage"));
+
+      stubHandshakeResponse({handshakeId: "abc-handshake-id"});
+
+      try {
+        await Sse.connect();
+      } finally {
+        delete globalThis.Hologram.sync;
+      }
+
+      sinon.assert.calledOnceWithExactly(
+        globalThis.EventSource,
+        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id",
+      );
+
+      assert.notProperty(mockEventSource.listeners, "sync_deltas");
+    });
+
+    it("opens the EventSource with the sync greeting when the bundle carries one", async () => {
+      setDataLayer();
+      globalThis.Hologram.sync = {
+        dataModelDigest: "a3f9c2",
+        policyDigest: "0123456789abcdef",
+        protocolVersion: 1,
+      };
+      sinon
+        .stub(Hologram, "pageModule")
+        .returns(Type.atom("Elixir.MyApp.BoardPage"));
+
+      stubHandshakeResponse({handshakeId: "abc-handshake-id"});
+
+      await Sse.connect();
+
+      sinon.assert.calledOnceWithExactly(
+        globalThis.EventSource,
+        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id&data_model_digest=a3f9c2&page=MyApp.BoardPage&protocol_version=1&policy_digest=0123456789abcdef",
+      );
+    });
+
+    // A fill follows a greeting that names no place, with no resync frame in front of it - which
+    // is where a client cut off part way through a fill comes back.
+    it("marks every held row when it greets with no place", async () => {
+      setDataLayer();
+      globalThis.Hologram.sync = {
+        dataModelDigest: "a3f9c2",
+        policyDigest: "0123456789abcdef",
+        protocolVersion: 1,
+      };
+      sinon
+        .stub(Hologram, "pageModule")
+        .returns(Type.atom("Elixir.MyApp.BoardPage"));
+
+      LocalDatabase.putRow("MyApp.Task", {id: "t1", title: "held"});
+      stubHandshakeResponse({handshakeId: "abc-handshake-id"});
+
+      await Sse.connect();
+
+      assert.deepStrictEqual(LocalDatabase.carriedEntries(), [
+        ["MyApp.Task", "t1"],
+      ]);
+    });
+
+    it("leaves the rows alone when it greets with a place", async () => {
+      setDataLayer();
+      globalThis.Hologram.sync = {
+        dataModelDigest: "a3f9c2",
+        policyDigest: "0123456789abcdef",
+        protocolVersion: 1,
+      };
+      sinon
+        .stub(Hologram, "pageModule")
+        .returns(Type.atom("Elixir.MyApp.BoardPage"));
+
+      LocalDatabase.putRow("MyApp.Task", {id: "t1", title: "held"});
+      SyncStream.syncCursor = "Nzc4LjA";
+      stubHandshakeResponse({handshakeId: "abc-handshake-id"});
+
+      await Sse.connect();
+
+      assert.deepStrictEqual(LocalDatabase.carriedEntries(), []);
+    });
+
+    // A tab that does not lead greets with nothing about sync, so NO fill follows - and rows
+    // marked here would be swept the moment the leading tab says the pot is complete, taking away
+    // rows this browser holds rightly. The same goes for a page that has not mounted.
+    it("leaves the rows alone for a tab greeting with no sync at all", async () => {
+      setDataLayer();
+      globalThis.Hologram.sync = {
+        dataModelDigest: "a3f9c2",
+        policyDigest: "0123456789abcdef",
+        protocolVersion: 1,
+      };
+      sinon
+        .stub(Hologram, "pageModule")
+        .returns(Type.atom("Elixir.MyApp.BoardPage"));
+
+      LocalDatabase.putRow("MyApp.Task", {id: "t1", title: "held"});
+      stubHandshakeResponse({handshakeId: "abc-handshake-id"});
+
+      Tabs.leader = false;
+
+      try {
+        await Sse.connect();
+      } finally {
+        Tabs.leader = true;
+      }
+
+      assert.deepStrictEqual(LocalDatabase.carriedEntries(), []);
+    });
+
+    // The listeners are registered again on every new stream, so the place has to outlive the
+    // one that delivered it - a reconnect is exactly when the client needs to say what it has.
+    it("opens the EventSource naming the place a previous stream left it at", async () => {
+      setDataLayer();
+      globalThis.Hologram.sync = {
+        dataModelDigest: "a3f9c2",
+        model: {},
+        policyDigest: "0123456789abcdef",
+        protocolVersion: 1,
+      };
+      sinon
+        .stub(Hologram, "pageModule")
+        .returns(Type.atom("Elixir.MyApp.BoardPage"));
+
+      stubHandshakeResponse({handshakeId: "abc-handshake-id"});
+
+      await Sse.connect();
+      Sse.eventSource.listeners.sync_deltas({
+        data: JSON.stringify({cursor: "Nzc4LjA", deltas: {}}),
+      });
+
+      await Sse.connect();
+
+      sinon.assert.calledWithExactly(
+        globalThis.EventSource,
+        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id&data_model_digest=a3f9c2&page=MyApp.BoardPage&protocol_version=1&policy_digest=0123456789abcdef&cursor=Nzc4LjA",
       );
     });
 
@@ -309,6 +1713,269 @@ describe("Sse", () => {
       sinon.assert.notCalled(globalThis.EventSource);
     });
 
+    // The subscriptions it held were authorized for an identity it has left.
+    describe("after the identity moved", () => {
+      const refusedKey = Type.encodeMapKey(
+        Type.tuple([Type.atom("room_a"), Type.bitstring("page")]),
+      );
+
+      const keptKey = Type.encodeMapKey(
+        Type.tuple([Type.atom("room_b"), Type.bitstring("page")]),
+      );
+
+      const refused = receipt(Type.atom("room_a"), "page", "refused-token");
+      const kept = receipt(Type.atom("room_b"), "page", "kept-token");
+
+      beforeEach(() => {
+        IdentityTracker.init("1.tag-1");
+        Sse.receiptsPeriod = IdentityTracker.period;
+        IdentityTracker.observe("2.tag-2");
+
+        SubscriptionReceiptRegistry.entries.set(refusedKey, refused);
+      });
+
+      afterEach(() => {
+        Sse.receiptsPeriod = null;
+        IdentityTracker.init(null);
+        IdentityTracker.period = null;
+        IdentityTracker.documentPeriod = null;
+      });
+
+      it("drops the refused receipts instead of reloading", async () => {
+        stubHandshakeResponse({refreshedReceipts: Type.list()});
+
+        await Sse.connect();
+
+        sinon.assert.notCalled(globalThis.window.location.reload);
+        assert.equal(SubscriptionReceiptRegistry.entries.size, 0);
+        sinon.assert.calledOnce(globalThis.EventSource);
+      });
+
+      // Refused by one handshake or the next, a receipt mustn't be left to look like a reason to
+      // reload once the others are gone.
+      it("drops a refused receipt when another one is honored", async () => {
+        SubscriptionReceiptRegistry.entries.set(keptKey, kept);
+
+        stubHandshakeResponse({refreshedReceipts: Type.list([kept])});
+
+        await Sse.connect();
+
+        assert.isFalse(SubscriptionReceiptRegistry.entries.has(refusedKey));
+        assert.isTrue(SubscriptionReceiptRegistry.entries.has(keptKey));
+      });
+
+      it("keeps a receipt added while the handshake was under way", async () => {
+        fetchStub.callsFake(async () => {
+          SubscriptionReceiptRegistry.entries.set(keptKey, kept);
+
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              handshakeId: "handshake",
+              heartbeatIntervalMs: 15_000,
+              refreshedReceipts: serializedValue(Type.list()),
+            }),
+          };
+        });
+
+        await Sse.connect();
+
+        assert.isTrue(SubscriptionReceiptRegistry.entries.has(keptKey));
+      });
+
+      // The page the new user mounted meanwhile can hold a subscription the old one held too.
+      it("keeps a receipt that replaced a refused one while the handshake was under way", async () => {
+        const renewed = receipt(Type.atom("room_a"), "page", "renewed-token");
+
+        fetchStub.callsFake(async () => {
+          SubscriptionReceiptRegistry.entries.set(refusedKey, renewed);
+
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              handshakeId: "handshake",
+              heartbeatIntervalMs: 15_000,
+              refreshedReceipts: serializedValue(Type.list()),
+            }),
+          };
+        });
+
+        await Sse.connect();
+
+        assert.strictEqual(
+          SubscriptionReceiptRegistry.entries.get(refusedKey),
+          renewed,
+        );
+      });
+
+      it("expects its receipts to be honored from then on", async () => {
+        stubHandshakeResponse({refreshedReceipts: Type.list()});
+
+        await Sse.connect();
+
+        assert.equal(Sse.receiptsPeriod, IdentityTracker.period);
+      });
+
+      // The receipts are the page's, and a page mounted for the new identity holds them before
+      // any handshake under it answers (see Hologram.pageIdentityPeriod).
+      it("reloads when a page mounted for the new identity had every receipt rejected", async () => {
+        Sse.receiptsPeriod = IdentityTracker.period;
+
+        stubHandshakeResponse({refreshedReceipts: Type.list()});
+
+        await Sse.connect();
+
+        sinon.assert.calledOnce(globalThis.window.location.reload);
+        sinon.assert.notCalled(globalThis.EventSource);
+      });
+
+      // The page stays on screen, and a receipt added for the new identity is the new identity's.
+      it("reloads when a receipt added after the first handshake under it is rejected", async () => {
+        // The page was mounted for the identity the tab left.
+        Hologram.pageIdentityPeriod = Sse.receiptsPeriod;
+
+        try {
+          stubHandshakeResponse({refreshedReceipts: Type.list()});
+
+          await Sse.connect();
+
+          sinon.assert.notCalled(globalThis.window.location.reload);
+
+          SubscriptionReceiptRegistry.entries.set(keptKey, kept);
+
+          await Sse.connect();
+
+          sinon.assert.calledOnce(globalThis.window.location.reload);
+        } finally {
+          Hologram.pageIdentityPeriod = null;
+        }
+      });
+    });
+
+    // What it says of the session: who the cookie signs in, and a pair minted for it.
+    describe("with a data layer", () => {
+      const session = {
+        actorEntityId: "entity-2",
+        actorKey: "u2",
+        identityTag: "2.tag-2",
+        sessionReplica: {id: "replica-2", token: "token-2"},
+      };
+
+      let taking;
+
+      beforeEach(() => {
+        setDataLayer();
+
+        taking = sinon.stub(DataLayer, "takeHandshake").returns(true);
+        sinon.stub(DataLayer, "buildStreamGreeting").returns({});
+        sinon.stub(DataLayer, "listenToStream");
+      });
+
+      afterEach(() => {
+        Sse.receiptsPeriod = null;
+        IdentityTracker.init(null);
+        IdentityTracker.period = null;
+        IdentityTracker.documentPeriod = null;
+      });
+
+      it("hands it what the handshake says of the session", async () => {
+        stubHandshakeResponse(session);
+
+        await Sse.connect();
+
+        sinon.assert.calledOnceWithExactly(taking, {
+          actorEntityId: "entity-2",
+          actorKey: "u2",
+          identityTag: "2.tag-2",
+          replica: {id: "replica-2", token: "token-2"},
+        });
+        sinon.assert.calledOnce(globalThis.EventSource);
+      });
+
+      // A tab the handshake moves to another user has left the identity its receipts were
+      // authorized for, and the server refused them for that.
+      it("hands it over before the receipts are judged", async () => {
+        IdentityTracker.init("1.tag-1");
+
+        taking.callsFake(() => {
+          IdentityTracker.observe("2.tag-2");
+
+          return true;
+        });
+
+        SubscriptionReceiptRegistry.entries.set(
+          "key-a",
+          receipt(Type.atom("room_a"), "page", "refused-token"),
+        );
+
+        stubHandshakeResponse({...session, refreshedReceipts: Type.list()});
+
+        await Sse.connect();
+
+        sinon.assert.notCalled(globalThis.window.location.reload);
+        assert.equal(SubscriptionReceiptRegistry.entries.size, 0);
+        sinon.assert.calledOnce(globalThis.EventSource);
+      });
+
+      // A cookie behind the identity the tab follows: the stream would serve the previous user.
+      describe("when it holds the stream", () => {
+        beforeEach(() => {
+          taking.returns(false);
+        });
+
+        it("opens no stream", async () => {
+          stubHandshakeResponse(session);
+
+          await Sse.connect();
+
+          sinon.assert.notCalled(globalThis.EventSource);
+        });
+
+        // The cookie isn't the session the tab is in, so the next handshake's receipts are judged
+        // against the period the last real one left.
+        it("records no period", async () => {
+          IdentityTracker.init("1.tag-1");
+          Sse.receiptsPeriod = IdentityTracker.period;
+          const previous = Sse.receiptsPeriod;
+          IdentityTracker.observe("2.tag-2");
+
+          stubHandshakeResponse(session);
+
+          await Sse.connect();
+
+          assert.equal(Sse.receiptsPeriod, previous);
+        });
+
+        it("changes no receipts, and reloads for none", async () => {
+          SubscriptionReceiptRegistry.entries.set("key-a", receiptA);
+
+          stubHandshakeResponse({...session, refreshedReceipts: Type.list()});
+
+          await Sse.connect();
+
+          assert.isTrue(SubscriptionReceiptRegistry.entries.has("key-a"));
+          sinon.assert.notCalled(globalThis.window.location.reload);
+        });
+      });
+
+      // A tab whose store already stopped reconnects as it follows.
+      it("opens nothing once the follow has opened a new stream", async () => {
+        taking.callsFake(() => {
+          Sse.runId++;
+
+          return true;
+        });
+
+        stubHandshakeResponse(session);
+
+        await Sse.connect();
+
+        sinon.assert.notCalled(globalThis.EventSource);
+      });
+    });
+
     it("does not reload on the initial fresh load with no stored receipts", async () => {
       stubHandshakeResponse({refreshedReceipts: Type.list()});
 
@@ -359,6 +2026,17 @@ describe("Sse", () => {
       sinon.assert.calledWithExactly(loggerDebugStub, "SSE stream lost: error");
     });
 
+    it("tells the data layer the stream closed", async () => {
+      stubHandshakeResponse();
+      const streamClosed = sinon.stub();
+
+      await Sse.connect();
+      Hologram.dataLayer = {streamClosed};
+      Sse.eventSource.onerror({type: "error"});
+
+      sinon.assert.calledOnce(streamClosed);
+    });
+
     it("closes the failed EventSource", async () => {
       stubHandshakeResponse();
 
@@ -369,14 +2047,38 @@ describe("Sse", () => {
     });
 
     it("flips the sseConnected? signal to false on the global registry", async () => {
+      stubHandshakeResponse();
+
+      await Sse.connect();
+
+      // After the connect, which says so itself before the stream opens.
       const globalRegistrySetSpy = sinon.spy(GlobalRegistry, "set");
+
+      Sse.eventSource.onerror({type: "error"});
+
+      sinon.assert.calledWith(globalRegistrySetSpy, "sseConnected?", false);
+    });
+
+    // The log's session storage can be full, and the tab still has to get its stream back.
+    it("schedules a reconnect when the log can't be written", async () => {
+      loggerDebugStub.restore();
+
+      sinon
+        .stub(Object.getPrototypeOf(sessionStorage), "setItem")
+        .throws(new DOMException("full", "QuotaExceededError"));
 
       stubHandshakeResponse();
 
       await Sse.connect();
+      setTimeoutSpy.resetHistory();
+
       Sse.eventSource.onerror({type: "error"});
 
-      sinon.assert.calledWith(globalRegistrySetSpy, "sseConnected?", false);
+      sinon.assert.calledWith(
+        setTimeoutSpy,
+        sinon.match.func,
+        Sse.BASE_RECONNECT_DELAY,
+      );
     });
 
     it("increments reconnectAttempts and schedules a delayed reconnect", async () => {
@@ -440,6 +2142,63 @@ describe("Sse", () => {
       // A stream loss logs, and the log is kept in session storage, which a run of this file
       // alone has none of.
       sinon.stub(Logger, "debug");
+    });
+
+    // A stream replaced before it had lasted has earned nothing, and the count belongs to the one
+    // replacing it.
+    it("clears nothing for a stream replaced before it lasted", async () => {
+      stubHandshakeResponse();
+
+      await Sse.connect();
+      Sse.eventSource.onopen({});
+
+      fetchStub.returns(new Promise(() => {}));
+
+      Sse.reconnect();
+      Sse.reconnectAttempts = 3;
+
+      clock.tick(Sse.STABLE_CONNECTION_MS);
+
+      assert.equal(Sse.reconnectAttempts, 3);
+    });
+
+    // The same for a stream another connect closed: the count belongs to the one that stands.
+    it("clears nothing for a stream another connect closed before it lasted", async () => {
+      stubHandshakeResponse();
+
+      await Sse.connect();
+      Sse.eventSource.onopen({});
+
+      await Sse.connect();
+      Sse.reconnectAttempts = 3;
+
+      clock.tick(Sse.STABLE_CONNECTION_MS);
+
+      assert.equal(Sse.reconnectAttempts, 3);
+    });
+
+    // A batch whose send got no answer is still pending, and this is the one signal that means
+    // the network is worth trying again.
+    it("sends the pending batches again when the stream comes back", async () => {
+      // A build that ships the data layer carries its sync constants.
+      globalThis.Hologram.sync = {
+        dataModelDigest: "a3f9c2",
+        policyDigest: "0123456789abcdef",
+        protocolVersion: 1,
+      };
+      setDataLayer();
+      stubHandshakeResponse();
+
+      const flushStub = sinon.stub(Batches, "flush");
+
+      try {
+        await Sse.connect();
+        Sse.eventSource.onopen({});
+      } finally {
+        delete globalThis.Hologram.sync;
+      }
+
+      sinon.assert.calledOnce(flushStub);
     });
 
     it("keeps counting failures when a stream dies inside the window", async () => {
@@ -537,12 +2296,70 @@ describe("Sse", () => {
       sinon.assert.calledOnce(mockEventSource.close);
     });
 
+    // A batch whose tab closed before announcing it has nothing else to wake the sender.
+    it("tells the data layer about each heartbeat", async () => {
+      const streamBeat = sinon.stub();
+
+      await Sse.connect();
+      Sse.eventSource.onopen({});
+
+      Hologram.dataLayer = {streamBeat};
+
+      mockEventSource.listeners.heartbeat({});
+
+      sinon.assert.calledOnce(streamBeat);
+    });
+
     it("is cancelled when the browser reports the error first", async () => {
       await Sse.connect();
       Sse.eventSource.onopen({});
       Sse.eventSource.onerror({type: "error"});
 
       clock.tick(1_000 * Sse.HEARTBEAT_TIMEOUT_INTERVALS * 2);
+
+      sinon.assert.calledOnce(mockEventSource.close);
+    });
+
+    // The stream it watched is closed, and a new handshake may still be on its way.
+    it("is cancelled when the stream is replaced on purpose", async () => {
+      await Sse.connect();
+      Sse.eventSource.onopen({});
+
+      fetchStub.returns(new Promise(() => {}));
+
+      Sse.reconnect();
+
+      assert.doesNotThrow(() =>
+        clock.tick(1_000 * Sse.HEARTBEAT_TIMEOUT_INTERVALS * 2),
+      );
+
+      sinon.assert.calledOnce(mockEventSource.close);
+      sinon.assert.calledTwice(fetchStub);
+      assert.equal(Sse.reconnectAttempts, 0);
+    });
+
+    // Left armed, it would end the replacement at the old stream's deadline.
+    it("leaves alone the stream that replaced the one it watched", async () => {
+      await Sse.connect();
+      Sse.eventSource.onopen({});
+
+      await Sse.reconnect();
+
+      clock.tick(1_000 * Sse.HEARTBEAT_TIMEOUT_INTERVALS);
+
+      sinon.assert.calledOnce(mockEventSource.close);
+      assert.equal(Sse.reconnectAttempts, 0);
+    });
+
+    // Two connects in flight: the second closes the first's stream, whose watchdog must not go on
+    // to end the second's.
+    it("is cancelled when another connect closes the stream", async () => {
+      await Sse.connect();
+      Sse.eventSource.onopen({});
+
+      await Sse.connect();
+
+      clock.tick(1_000 * Sse.HEARTBEAT_TIMEOUT_INTERVALS);
 
       sinon.assert.calledOnce(mockEventSource.close);
     });
@@ -572,10 +2389,11 @@ describe("Sse", () => {
     });
 
     it("reconnects the way a browser-reported error does", async () => {
-      const globalRegistrySetSpy = sinon.spy(GlobalRegistry, "set");
-
       await Sse.connect();
       Sse.eventSource.onopen({});
+
+      // After the stream opened, so what it records is the loss.
+      const globalRegistrySetSpy = sinon.spy(GlobalRegistry, "set");
 
       clock.tick(1_000 * Sse.HEARTBEAT_TIMEOUT_INTERVALS);
 
@@ -762,10 +2580,7 @@ describe("Sse", () => {
           json: () => new Promise((resolve) => (resolveJson = resolve)),
         });
 
-        const evaluateStub = sinon.stub(
-          Interpreter,
-          "evaluateJavaScriptExpression",
-        );
+        const deserializeStub = sinon.stub(Deserializer, "deserialize");
 
         Sse.start();
         await clock.tickAsync(0);
@@ -775,12 +2590,12 @@ describe("Sse", () => {
         resolveJson({
           handshakeId: "test-handshake-id",
           heartbeatIntervalMs: 15_000,
-          refreshedReceipts: "encoded-refreshed-receipts",
+          refreshedReceipts: serializedValue(Type.list()),
         });
 
         await clock.runAllAsync();
 
-        sinon.assert.notCalled(evaluateStub);
+        sinon.assert.notCalled(deserializeStub);
         sinon.assert.notCalled(globalThis.EventSource);
       });
 
@@ -875,7 +2690,7 @@ describe("Sse", () => {
           json: async () => ({
             handshakeId,
             heartbeatIntervalMs: 15_000,
-            refreshedReceipts: "encoded-refreshed-receipts",
+            refreshedReceipts: serializedValue(Type.list()),
           }),
         });
 
@@ -925,21 +2740,20 @@ describe("Sse", () => {
         target: cid,
       });
 
-      const evalStub = stubHandshakeResponse();
-      evalStub.withArgs("encoded-action-expression").returns(decodedAction);
+      stubHandshakeResponse();
 
       const scheduleStub = sinon.stub(Hologram, "schedulePushedAction");
 
       await Sse.connect();
 
+      const serializedDecodedAction = serializedValue(decodedAction);
+
       Sse.eventSource.listeners.action({
         data: JSON.stringify({
-          action: "encoded-action-expression",
+          action: serializedDecodedAction,
           chunks: ["AAAAAAAA", "BBBBBBBB"],
         }),
       });
-
-      sinon.assert.calledWith(evalStub, "encoded-action-expression");
 
       sinon.assert.calledOnceWithExactly(scheduleStub, decodedAction, [
         "AAAAAAAA",
@@ -953,15 +2767,19 @@ describe("Sse", () => {
         target: Type.bitstring("c_unmounted"),
       });
 
-      const evalStub = stubHandshakeResponse();
-      evalStub.withArgs("encoded-action-expression").returns(decodedAction);
+      stubHandshakeResponse();
 
       const scheduleStub = sinon.stub(Hologram, "schedulePushedAction");
 
       await Sse.connect();
 
+      const serializedDecodedAction = serializedValue(decodedAction);
+
       Sse.eventSource.listeners.action({
-        data: JSON.stringify({action: "encoded-action-expression", chunks: []}),
+        data: JSON.stringify({
+          action: serializedDecodedAction,
+          chunks: [],
+        }),
       });
 
       sinon.assert.notCalled(scheduleStub);
@@ -984,17 +2802,18 @@ describe("Sse", () => {
         Type.list([chat, sidebar]),
       ]);
 
-      const evalStub = stubHandshakeResponse();
-      evalStub.withArgs("encoded-broadcast").returns(envelope);
+      stubHandshakeResponse();
 
       const scheduleStub = sinon.stub(Hologram, "schedulePushedAction");
 
       await Sse.connect();
 
+      const serializedEnvelope = serializedValue(envelope);
+
       Sse.eventSource.listeners.broadcast({
         data: JSON.stringify({
           chunks: ["AAAAAAAA", "BBBBBBBB"],
-          data: "encoded-broadcast",
+          data: serializedEnvelope,
         }),
       });
 
@@ -1027,15 +2846,16 @@ describe("Sse", () => {
         Type.list([chat, Type.bitstring("unmounted")]),
       ]);
 
-      const evalStub = stubHandshakeResponse();
-      evalStub.withArgs("encoded-broadcast").returns(envelope);
+      stubHandshakeResponse();
 
       const scheduleStub = sinon.stub(Hologram, "schedulePushedAction");
 
       await Sse.connect();
 
+      const serializedEnvelope = serializedValue(envelope);
+
       Sse.eventSource.listeners.broadcast({
-        data: JSON.stringify({chunks: [], data: "encoded-broadcast"}),
+        data: JSON.stringify({chunks: [], data: serializedEnvelope}),
       });
 
       sinon.assert.calledOnceWithExactly(
@@ -1052,15 +2872,16 @@ describe("Sse", () => {
         Type.list([]),
       ]);
 
-      const evalStub = stubHandshakeResponse();
-      evalStub.withArgs("encoded-broadcast").returns(envelope);
+      stubHandshakeResponse();
 
       const scheduleStub = sinon.stub(Hologram, "schedulePushedAction");
 
       await Sse.connect();
 
+      const serializedEnvelope = serializedValue(envelope);
+
       Sse.eventSource.listeners.broadcast({
-        data: JSON.stringify({chunks: [], data: "encoded-broadcast"}),
+        data: JSON.stringify({chunks: [], data: serializedEnvelope}),
       });
 
       sinon.assert.notCalled(scheduleStub);
@@ -1097,6 +2918,41 @@ describe("Sse", () => {
     });
   });
 
+  describe("database_mismatch event", () => {
+    it("shows the dev database notice over the page, with the page's CSRF token", async () => {
+      stubHandshakeResponse();
+      const mountStub = sinon.stub(DatabaseNotice, "mount");
+      sinon.stub(LiveReload, "hideErrorOverlay");
+
+      const originalCsrfToken = globalThis.Hologram.csrfToken;
+      globalThis.Hologram.csrfToken = "page-token";
+
+      try {
+        await Sse.connect();
+
+        Sse.eventSource.listeners.database_mismatch({data: ""});
+
+        sinon.assert.calledOnceWithExactly(mountStub, document, "page-token");
+      } finally {
+        globalThis.Hologram.csrfToken = originalCsrfToken;
+      }
+    });
+
+    // It comes in place of a compiled event, so a compilation error the code no longer has goes,
+    // rather than covering the notice.
+    it("takes the compilation error overlay down", async () => {
+      stubHandshakeResponse();
+      sinon.stub(DatabaseNotice, "mount");
+      const hideStub = sinon.stub(LiveReload, "hideErrorOverlay");
+
+      await Sse.connect();
+
+      Sse.eventSource.listeners.database_mismatch({data: ""});
+
+      sinon.assert.calledOnceWithExactly(hideStub);
+    });
+  });
+
   describe("css_changed event", () => {
     it("swaps the page's stylesheets with the app's asset paths it carries", async () => {
       stubHandshakeResponse();
@@ -1118,16 +2974,17 @@ describe("Sse", () => {
     it("inserts new entries and leaves non-matching entries intact", async () => {
       const adds = Type.list([receiptA]);
 
-      const evalStub = stubHandshakeResponse();
-      evalStub.withArgs("encoded-adds").returns(adds);
+      stubHandshakeResponse();
 
       await Sse.connect();
 
       SubscriptionReceiptRegistry.entries.set(encodedBindingB, receiptB);
 
-      Sse.eventSource.listeners.add_sub_receipts({data: "encoded-adds"});
+      const serializedAdds = serializedText(adds);
 
-      assert.strictEqual(
+      Sse.eventSource.listeners.add_sub_receipts({data: serializedAdds});
+
+      assert.deepStrictEqual(
         SubscriptionReceiptRegistry.entries.get(encodedBindingA),
         receiptA,
       );
@@ -1143,30 +3000,34 @@ describe("Sse", () => {
       const newReceiptA = receipt(Type.atom("room_a"), "page", "new-token-a");
       const adds = Type.list([newReceiptA]);
 
-      const evalStub = stubHandshakeResponse();
-      evalStub.withArgs("encoded-adds").returns(adds);
+      stubHandshakeResponse();
 
       await Sse.connect();
 
       SubscriptionReceiptRegistry.entries.set(encodedBindingA, oldReceiptA);
 
-      Sse.eventSource.listeners.add_sub_receipts({data: "encoded-adds"});
+      const serializedAdds = serializedText(adds);
 
-      assert.strictEqual(
+      Sse.eventSource.listeners.add_sub_receipts({data: serializedAdds});
+
+      assert.deepStrictEqual(
         SubscriptionReceiptRegistry.entries.get(encodedBindingA),
         newReceiptA,
       );
     });
 
     it("is a no-op when the receipts list is empty", async () => {
-      const evalStub = stubHandshakeResponse();
-      evalStub.withArgs("encoded-adds").returns(Type.list());
+      stubHandshakeResponse();
 
       await Sse.connect();
 
       SubscriptionReceiptRegistry.entries.set(encodedBindingA, receiptA);
 
-      Sse.eventSource.listeners.add_sub_receipts({data: "encoded-adds"});
+      const serializedEmptyList = serializedText(Type.list());
+
+      Sse.eventSource.listeners.add_sub_receipts({
+        data: serializedEmptyList,
+      });
 
       assert.strictEqual(
         SubscriptionReceiptRegistry.entries.get(encodedBindingA),
@@ -1179,29 +3040,35 @@ describe("Sse", () => {
     it("purges the named entries from the receipt registry", async () => {
       const dropBindings = Type.list([bindingA]);
 
-      const evalStub = stubHandshakeResponse();
-      evalStub.withArgs("encoded-drop-keys").returns(dropBindings);
+      stubHandshakeResponse();
 
       await Sse.connect();
 
       SubscriptionReceiptRegistry.entries.set(encodedBindingA, receiptA);
       SubscriptionReceiptRegistry.entries.set(encodedBindingB, receiptB);
 
-      Sse.eventSource.listeners.drop_sub_receipts({data: "encoded-drop-keys"});
+      const serializedDropBindings = serializedText(dropBindings);
+
+      Sse.eventSource.listeners.drop_sub_receipts({
+        data: serializedDropBindings,
+      });
 
       assert.isFalse(SubscriptionReceiptRegistry.entries.has(encodedBindingA));
       assert.isTrue(SubscriptionReceiptRegistry.entries.has(encodedBindingB));
     });
 
     it("is a no-op when the keys list is empty", async () => {
-      const evalStub = stubHandshakeResponse();
-      evalStub.withArgs("encoded-drop-keys").returns(Type.list());
+      stubHandshakeResponse();
 
       await Sse.connect();
 
       SubscriptionReceiptRegistry.entries.set(encodedBindingA, receiptA);
 
-      Sse.eventSource.listeners.drop_sub_receipts({data: "encoded-drop-keys"});
+      const serializedEmptyList = serializedText(Type.list());
+
+      Sse.eventSource.listeners.drop_sub_receipts({
+        data: serializedEmptyList,
+      });
 
       assert.isTrue(SubscriptionReceiptRegistry.entries.has(encodedBindingA));
     });
@@ -1214,19 +3081,20 @@ describe("Sse", () => {
     it("replaces matching entries with refreshed receipts and leaves non-matching entries intact", async () => {
       const refreshed = Type.list([freshReceiptA]);
 
-      const evalStub = stubHandshakeResponse();
-      evalStub.withArgs("encoded-refreshed").returns(refreshed);
+      stubHandshakeResponse();
 
       await Sse.connect();
 
       SubscriptionReceiptRegistry.entries.set(encodedBindingA, staleReceiptA);
       SubscriptionReceiptRegistry.entries.set(encodedBindingB, receiptB);
 
+      const serializedRefreshed = serializedText(refreshed);
+
       Sse.eventSource.listeners.refresh_sub_receipts({
-        data: "encoded-refreshed",
+        data: serializedRefreshed,
       });
 
-      assert.strictEqual(
+      assert.deepStrictEqual(
         SubscriptionReceiptRegistry.entries.get(encodedBindingA),
         freshReceiptA,
       );
@@ -1238,15 +3106,16 @@ describe("Sse", () => {
     });
 
     it("is a no-op when the receipts list is empty", async () => {
-      const evalStub = stubHandshakeResponse();
-      evalStub.withArgs("encoded-refreshed").returns(Type.list());
+      stubHandshakeResponse();
 
       await Sse.connect();
 
       SubscriptionReceiptRegistry.entries.set(encodedBindingA, staleReceiptA);
 
+      const serializedEmptyList = serializedText(Type.list());
+
       Sse.eventSource.listeners.refresh_sub_receipts({
-        data: "encoded-refreshed",
+        data: serializedEmptyList,
       });
 
       assert.strictEqual(
@@ -1257,11 +3126,16 @@ describe("Sse", () => {
   });
 
   describe("reload event", () => {
-    it("hands the parsed pages and the page shown to live reload", async () => {
+    it("hands the parsed pages, the page shown and the requested page to live reload", async () => {
       stubHandshakeResponse();
 
       const pageModule = Type.atom("Elixir.MyApp.Page1");
       sinon.stub(Hologram, "pageModule").returns(pageModule);
+
+      const requestedPageModule = Type.atom("Elixir.MyApp.Page2");
+
+      sinon.stub(Hologram, "requestedPageModule").returns(requestedPageModule);
+
       const handleReloadStub = sinon.stub(LiveReload, "handleReload");
 
       await Sse.connect();
@@ -1272,6 +3146,7 @@ describe("Sse", () => {
         handleReloadStub,
         ["Elixir.MyApp.Page1"],
         pageModule,
+        requestedPageModule,
       );
     });
 

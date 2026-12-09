@@ -1,17 +1,17 @@
 defmodule HologramFeatureTests.Patching.Page21 do
   use Hologram.Page
 
+  alias Hologram.UI.Link
   alias Hologram.UI.Runtime
   alias HologramFeatureTests.Components.CommonLayoutStyles
+  alias HologramFeatureTests.Patching.Page20
+  alias HologramFeatureTests.Patching.Page22
 
   route "/patching/21"
 
   layout HologramFeatureTests.Components.EmptyLayout
 
-  def init(_params, component, _server) do
-    put_state(component, countries: [], country: "PL")
-  end
-
+  # The page a navigation to the keyed lists starts from.
   def template do
     ~HOLO"""
     <!DOCTYPE html>
@@ -23,31 +23,10 @@ defmodule HologramFeatureTests.Patching.Page21 do
         <CommonLayoutStyles />
       </head>
       <body>
-        <p>
-          <select id="select" value={@country}>
-            <option value="">Choose</option>
-            {%for country <- @countries}
-              <option value={country}>{country}</option>
-            {/for}
-          </select>
-        </p>
-
-        <p>
-          <button $click="load_countries">Load Countries</button>
-          <button $click="load_other_countries_and_pick">Load Other Countries And Pick</button>
-        </p>
-
-        <div id="result">{length(@countries)}</div>
+        <Link to={Page20}>Keyed list link</Link>
+        <Link to={Page22}>Explicitly keyed lists link</Link>
       </body>
     </html>
     """
-  end
-
-  def action(:load_countries, _params, component) do
-    put_state(component, :countries, ["DE", "PL"])
-  end
-
-  def action(:load_other_countries_and_pick, _params, component) do
-    put_state(component, countries: ["FR", "IT", "NL"], country: "IT")
   end
 end

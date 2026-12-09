@@ -1,17 +1,139 @@
 defmodule Hologram.CompilerTest do
   use Hologram.Test.BasicCase, async: false
+  use Hologram.DB
+
   import Hologram.Compiler
 
-  alias Hologram.Commons.CryptographicUtils
-  alias Hologram.Commons.FileUtils
+  alias Hologram.Auth.RoleGrant
   alias Hologram.Commons.PLT
   alias Hologram.Commons.SystemUtils
   alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.Encoder
+  alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.IR
+  alias Hologram.DB.Mapper
+  alias Hologram.Entity.Derived
+  alias Hologram.Entity.Model
+  alias Hologram.Entity.ServerOnly
+  alias Hologram.Policy
+  alias Hologram.Query
+  alias Hologram.Query.Placeholder
   alias Hologram.Reflection
+  alias Hologram.Runtime.Serializer
+  alias Hologram.Sync.Frame
+
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity1, as: ImplEntity1
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity10, as: ImplEntity10
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity11, as: ImplEntity11
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity12, as: ImplEntity12
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity13, as: ImplEntity13
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity14, as: ImplEntity14
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity15, as: ImplEntity15
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity2, as: ImplEntity2
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity3, as: ImplEntity3
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity4, as: ImplEntity4
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity5, as: ImplEntity5
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity6, as: ImplEntity6
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity8, as: ImplEntity8
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity9, as: ImplEntity9
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Page1, as: ImplPage1
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Page2, as: ImplPage2
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Page3, as: ImplPage3
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Page4, as: ImplPage4
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Page5, as: ImplPage5
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Page7, as: ImplPage7
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Page8, as: ImplPage8
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Page9, as: ImplPage9
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Protocol, as: ImplProtocol
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Struct1, as: ImplStruct1
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Struct2, as: ImplStruct2
+  alias Hologram.Test.Fixtures.Compiler.Module50, as: StructLiterals
+  alias Hologram.Test.Fixtures.Compiler.QueryChains.Module1, as: QueryChainsModule1
+  alias Hologram.Test.Fixtures.Component.Module37, as: OtherContextComponent
+  alias Hologram.Test.Fixtures.Entity.Derived.Module2, as: DerivedModule2
+  alias Hologram.Test.Fixtures.Entity.Module1, as: Entity1
+  alias Hologram.Test.Fixtures.Entity.Module10, as: Entity10
+  alias Hologram.Test.Fixtures.Entity.Module12, as: Entity12
+  alias Hologram.Test.Fixtures.Entity.Module13, as: Entity13
+  alias Hologram.Test.Fixtures.Entity.Module14, as: UserEntity
+  alias Hologram.Test.Fixtures.Entity.Module15, as: Entity15
+  alias Hologram.Test.Fixtures.Entity.Module16, as: Entity16
+  alias Hologram.Test.Fixtures.Entity.Module17, as: Entity17
+  alias Hologram.Test.Fixtures.Entity.Module19, as: Entity19
+  alias Hologram.Test.Fixtures.Entity.Module2, as: Entity2
+  alias Hologram.Test.Fixtures.Entity.Module26, as: Entity26
+  alias Hologram.Test.Fixtures.Entity.Module29, as: Entity29
+  alias Hologram.Test.Fixtures.Entity.Module3, as: Entity3
+  alias Hologram.Test.Fixtures.Entity.Module32, as: Entity32
+  alias Hologram.Test.Fixtures.Entity.Module33, as: Entity33
+  alias Hologram.Test.Fixtures.Entity.Module34, as: Entity34
+  alias Hologram.Test.Fixtures.Entity.Module35, as: Entity35
+  alias Hologram.Test.Fixtures.Entity.Module37, as: Entity37
+  alias Hologram.Test.Fixtures.Entity.Module38, as: Entity38
+  alias Hologram.Test.Fixtures.Entity.Module39, as: Entity39
+  alias Hologram.Test.Fixtures.Entity.Module4, as: Entity4
+  alias Hologram.Test.Fixtures.Entity.Module40, as: Entity40
+  alias Hologram.Test.Fixtures.Entity.Module41, as: Entity41
+  alias Hologram.Test.Fixtures.Entity.Module42, as: Entity42
+  alias Hologram.Test.Fixtures.Entity.Module43, as: Entity43
+  alias Hologram.Test.Fixtures.Entity.Module44, as: Entity44
+  alias Hologram.Test.Fixtures.Entity.Module45, as: Entity45
+  alias Hologram.Test.Fixtures.Entity.Module46, as: Entity46
+  alias Hologram.Test.Fixtures.Entity.Module47, as: Entity47
+  alias Hologram.Test.Fixtures.Entity.Module48, as: Entity48
+  alias Hologram.Test.Fixtures.Entity.Module50, as: Entity50
+  alias Hologram.Test.Fixtures.Entity.Module51, as: Entity51
+  alias Hologram.Test.Fixtures.Entity.Module52, as: Entity52
+  alias Hologram.Test.Fixtures.Entity.Module53, as: Entity53
+  alias Hologram.Test.Fixtures.Entity.Module62, as: Entity62
+  alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
+  alias Hologram.Test.Fixtures.Job.Module5, as: JobModule5
+  alias Hologram.Test.Fixtures.Page.Module10, as: PageModule10
+  alias Hologram.Test.Fixtures.Page.Module11, as: PageModule11
+  alias Hologram.Test.Fixtures.Page.Module13, as: PageModule13
+  alias Hologram.Test.Fixtures.Page.Module18, as: PageModule18
+  alias Hologram.Test.Fixtures.Page.Module19, as: PageModule19
+  alias Hologram.Test.Fixtures.Page.Module21, as: PageModule21
+  alias Hologram.Test.Fixtures.Page.Module24, as: PageModule24
+  alias Hologram.Test.Fixtures.Page.Module25, as: PageModule25
+  alias Hologram.Test.Fixtures.Page.Module7, as: PageModule7
+  alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyEntity
+  alias Hologram.Test.Fixtures.Policy.Module12, as: PathPolicyEntity
+  alias Hologram.Test.Fixtures.Policy.Module17, as: ProjectPolicyEntity
+  alias Hologram.Test.Fixtures.Policy.Module18, as: MemberPolicyEntity
+  alias Hologram.Test.Fixtures.Policy.Module19, as: LabelPolicyEntity
+  alias Hologram.Test.Fixtures.Policy.Module2, as: ParentPolicyEntity
+  alias Hologram.Test.Fixtures.Policy.Module20, as: TaskPolicyEntity
+  alias Hologram.Test.Fixtures.Policy.Module24, as: ShelfPolicyEntity
+  alias Hologram.Test.Fixtures.Policy.Module36, as: NamedChannel
+  alias Hologram.Test.Fixtures.Policy.Module38, as: LimitedChannel
+  alias Hologram.Test.Fixtures.Policy.Module42, as: OwnerPolicyEntity
+  alias Hologram.Test.Fixtures.Policy.Module43, as: VaultPolicyEntity
+  alias Hologram.Test.Fixtures.Policy.Module44, as: CratePolicyEntity
+  alias Hologram.Test.Fixtures.Policy.Module45, as: ParcelPolicyEntity
+  alias Hologram.Test.Fixtures.Policy.Module5, as: DelegationPolicyEntity
+  alias Hologram.Test.Fixtures.Policy.Module58, as: ChangedProject
+  alias Hologram.Test.Fixtures.Policy.Module59, as: ChangedTask
+  alias Hologram.Test.Fixtures.Policy.Module6, as: DisjunctionPolicyEntity
+  alias Hologram.Test.Fixtures.Policy.Module61, as: ExactOnlyTask
+  alias Hologram.Test.Fixtures.Policy.Module62, as: ExactOnlyProject
+  alias Hologram.Test.Fixtures.Policy.Module63, as: ExactOnlyMember
+  alias Hologram.Test.Fixtures.Policy.Module7, as: AttributeComparisonPolicyEntity
+  alias Hologram.Test.Fixtures.Policy.Module8, as: TwoHopDelegationPolicyEntity
+  alias Hologram.Test.Fixtures.Policy.Readers.Module18, as: ReadersReport
+  alias Hologram.Test.Fixtures.Policy.Readers.Module22, as: ReadersTeam
+  alias Hologram.Test.Fixtures.Policy.Readers.Module23, as: ReadersProject
+  alias Hologram.Test.Fixtures.Policy.Readers.Module24, as: ReadersTask
+  alias Hologram.Test.Fixtures.Policy.Readers.Module25, as: ReadersVault
+  alias Hologram.Test.Fixtures.Policy.Readers.Module26, as: ReadersCrate
+  alias Hologram.Test.Fixtures.Policy.Readers.Module27, as: ReadersShelf
+  alias Hologram.Test.Fixtures.Policy.Readers.Module28, as: ReadersParcel
+  alias Hologram.Test.Fixtures.Role.Module1, as: RoleModule1
+  alias Hologram.Test.Fixtures.Role.Module2, as: RoleModule2
+  alias Hologram.Test.Fixtures.Template.Renderer.Module138, as: SessionUserComponent
+  alias Hologram.Test.Fixtures.Template.Renderer.Module205, as: SessionUserPage
 
   alias Hologram.Test.Fixtures.Compiler.Module1
   alias Hologram.Test.Fixtures.Compiler.Module11
@@ -44,28 +166,91 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Compiler.Module39
   alias Hologram.Test.Fixtures.Compiler.Module4
   alias Hologram.Test.Fixtures.Compiler.Module40
+  alias Hologram.Test.Fixtures.Compiler.Module41
+  alias Hologram.Test.Fixtures.Compiler.Module42
+  alias Hologram.Test.Fixtures.Compiler.Module43
+  alias Hologram.Test.Fixtures.Compiler.Module44
+  alias Hologram.Test.Fixtures.Compiler.Module45
+  alias Hologram.Test.Fixtures.Compiler.Module46
+  alias Hologram.Test.Fixtures.Compiler.Module47
+  alias Hologram.Test.Fixtures.Compiler.Module48
+  alias Hologram.Test.Fixtures.Compiler.Module49
   alias Hologram.Test.Fixtures.Compiler.Module8
   alias Hologram.Test.Fixtures.Compiler.Module9
 
   @root_dir Reflection.root_dir()
-  @assets_dir Path.join(@root_dir, "assets")
-  @js_dir Path.join(@assets_dir, "js")
+  @js_dir Path.join([@root_dir, "assets", "js"])
   @erlang_js_dir Path.join(@js_dir, "erlang")
 
   @fixtures_compiler_dir Path.join(@fixtures_dir, "compiler")
+
+  # The hand-written runtime modules only the data layer reaches, by path under the js dir: the
+  # import closure of data_layer.mjs minus the closure of the modules the runtime entry always
+  # imports. A new data layer module belongs here.
+  @data_layer_js_files [
+    "batch.mjs",
+    "batches.mjs",
+    "calendar.mjs",
+    "clock.mjs",
+    "data_layer.mjs",
+    "deltas.mjs",
+    "drop_digest.mjs",
+    "durability.mjs",
+    "elixir/hologram/auth.mjs",
+    "elixir/hologram/db.mjs",
+    "elixir/hologram/entity.mjs",
+    "elixir/hologram/job.mjs",
+    "elixir/hologram/query/stage.mjs",
+    "local_database.mjs",
+    "model.mjs",
+    "overlay.mjs",
+    "query_check.mjs",
+    "query_kernel.mjs",
+    "query_spelling.mjs",
+    "reload_notice.mjs",
+    "replica.mjs",
+    "sha1.mjs",
+    "sort_key.mjs",
+    "sync_stream.mjs",
+    "tabs.mjs",
+    "writes.mjs"
+  ]
+
+  @empty_sync_constants %{
+    data_model_digest: "my_data_model_digest",
+    entity_types: MapSet.new(),
+    lazy_types: [],
+    page_types: %{},
+    policy_digest: nil,
+    role_modules: [],
+    synced_types: [],
+    user_entity: nil
+  }
+
   @tmp_dir Reflection.tmp_dir()
+
+  # The client's model a build bakes for the given entity types, as the client reads it.
+  defp baked_model(entity_types) do
+    sync_constants = %{
+      @empty_sync_constants
+      | entity_types: MapSet.new(entity_types)
+    }
+
+    [_statement, model] =
+      Regex.run(~r/model: (\{.*\}), policyDigest/, build_sync_constants_js(sync_constants))
+
+    Jason.decode!(model)
+  end
 
   # Bundles an entry file that runs the given JavaScript, in a tmp dir of the given name, with a
   # js dir of its own, and returns the inputs the bundle recorded. Each file written through
   # write_js_input/3 gets an mtime in the past, so that none counts as written during the bundling.
   defp bundle_js_inputs(test_subdir, entry_js) do
-    node_modules_path = Path.join([@root_dir, "assets", "node_modules"])
     test_tmp_dir = Path.join([@tmp_dir, "tests", "compiler", test_subdir])
 
     opts = [
-      esbuild_bin_path: esbuild_bin_path(node_modules_path),
+      esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
       js_dir: Path.join(test_tmp_dir, "hologram_js"),
-      node_modules_path: node_modules_path,
       static_dir: Path.join(test_tmp_dir, "static"),
       tmp_dir: Path.join(test_tmp_dir, "tmp")
     ]
@@ -85,12 +270,10 @@ defmodule Hologram.CompilerTest do
   # static dir. The tmp dir is relative to the working dir, so that an entry file in it takes the
   # same share of the command line esbuild is started with on every machine.
   defp bundling_opts(test_subdir) do
-    node_modules_path = Path.join([@root_dir, "assets", "node_modules"])
     tmp_dir = Path.join(["tmp", "tests", "compiler", test_subdir])
 
     opts = [
-      esbuild_bin_path: esbuild_bin_path(node_modules_path),
-      node_modules_path: node_modules_path,
+      esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
       static_dir: Path.join(tmp_dir, "static"),
       tmp_dir: tmp_dir
     ]
@@ -99,6 +282,95 @@ defmodule Hologram.CompilerTest do
     File.mkdir!(opts[:static_dir])
 
     opts
+  end
+
+  defp decoded_rules(entity_types) do
+    entity_types
+    |> render_rules()
+    |> Jason.decode!()
+  end
+
+  # What the data layer folds its outputs from, for the given pages, derived the way the compile task
+  # derives it: each page's reach on the given graph folded into what the data layer keeps.
+  defp derive_kept_reach(pages, call_graph, module_info_plt, permission_checking_pages) do
+    pages
+    |> list_reach_by_page(call_graph)
+    |> build_kept_page_reach(permission_checking_pages, module_info_plt, PLT.start())
+  end
+
+  # What the data layer keeps of the given pages with the implementations they can dispatch to, as
+  # the compile task derives it: listed on the graph without the manually ported functions, with
+  # the permission checks asked of the unsplit one.
+  defp derive_impl_reach(pages, call_graph, module_info_plt) do
+    split_graph =
+      call_graph
+      |> CallGraph.clone()
+      |> CallGraph.remove_manually_ported_mfas()
+
+    listed_reach =
+      pages
+      |> list_reach_by_page(split_graph)
+      |> put_impl_mfas(split_graph)
+
+    checking_pages =
+      pages
+      |> list_reach_by_page(call_graph)
+      |> pages_checking_permissions()
+      |> Enum.concat(pages_checking_permissions_in_impls(listed_reach, call_graph))
+
+    build_kept_page_reach(listed_reach, checking_pages, module_info_plt, PLT.start())
+  end
+
+  defp derive_sync_constants(pages, call_graph, module_info_plt, permission_checking_pages) do
+    reach_by_page =
+      derive_kept_reach(pages, call_graph, module_info_plt, permission_checking_pages)
+
+    build_sync_constants(reach_by_page, module_info_plt)
+  end
+
+  # What the data layer keeps of one page whose client code names only the given modules and
+  # reaches no component, checking permissions on the client or not.
+  defp mentioning_reach(modules, checks_permissions?, reads_session_user? \\ false, atoms \\ []) do
+    %{
+      PageModule18 => %{
+        atoms: MapSet.new(atoms),
+        checks_permissions?: checks_permissions?,
+        impl_modules: MapSet.new(),
+        modules: MapSet.new(modules),
+        query_chains: [],
+        reads_session_user?: reads_session_user?
+      }
+    }
+  end
+
+  # A copy of the given module info PLT in which no entity type is the user entity type: a data model
+  # with no grant store.
+  defp without_user_entity(module_info_plt) do
+    items =
+      module_info_plt
+      |> PLT.get_all()
+      |> Enum.map(fn {module, info} -> {module, Map.put(info, :user_entity?, false)} end)
+
+    PLT.start(items: items)
+  end
+
+  # A copy of the given module info PLT in which the given entity type is the user entity type and
+  # no other is.
+  defp with_user_entity(module_info_plt, user_entity) do
+    items =
+      module_info_plt
+      |> PLT.get_all()
+      |> Enum.map(fn {module, info} ->
+        {module, Map.put(info, :user_entity?, module == user_entity)}
+      end)
+
+    PLT.start(items: items)
+  end
+
+  # What every page of the test build reaches on the given graph, as the compile task lists it for
+  # the data layer.
+  defp page_reach(call_graph) do
+    list_reach_by_page(Reflection.list_pages(), call_graph)
   end
 
   # Runs the function and returns its result with the number of times esbuild was run.
@@ -163,6 +435,21 @@ defmodule Hologram.CompilerTest do
 
       {entry_name, entry_file_path}
     end)
+  end
+
+  # The clause of the given module's one function of the given name, of one clause.
+  defp function_clause_ir(module_def, name) do
+    [clause] =
+      for %IR.FunctionDefinition{name: ^name, clause: clause} <- module_def.body.expressions,
+          do: clause
+
+    clause
+  end
+
+  defp list_sorted_files(dir) do
+    dir
+    |> File.ls!()
+    |> Enum.sort()
   end
 
   # Reproduces what the compile Phoenix's reloader runs leaves behind: the protocol loaded from its
@@ -230,38 +517,17 @@ defmodule Hologram.CompilerTest do
     Enum.reject(mfas, fn {module, _function, _arity} -> Reflection.js_imports?(module) end)
   end
 
-  # A copy of Hologram's JavaScript sources and package.json, so that a test can edit them.
+  # A copy of Hologram's JavaScript sources, so that a test can edit them.
   defp setup_bundle_inputs_test(test_subdir) do
     on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
 
     test_tmp_dir = Path.join([@tmp_dir, "tests", "compiler", test_subdir])
-    assets_dir = Path.join(test_tmp_dir, "assets")
-    js_dir = Path.join(assets_dir, "js")
+    js_dir = Path.join(test_tmp_dir, "js")
 
     clean_dir(test_tmp_dir)
-    File.mkdir_p!(assets_dir)
     File.cp_r!(@js_dir, js_dir)
-    package_json_path = Path.join(assets_dir, "package.json")
 
-    @assets_dir
-    |> Path.join("package.json")
-    |> File.cp!(package_json_path)
-
-    [opts: [assets_dir: assets_dir, js_dir: js_dir]]
-  end
-
-  defp setup_js_deps_test(test_subdir) do
-    test_tmp_dir = Path.join([@tmp_dir, "tests", "compiler", test_subdir])
-    assets_dir = Path.join(test_tmp_dir, "assets")
-
-    clean_dir(test_tmp_dir)
-    File.mkdir_p!(assets_dir)
-
-    lib_package_json_path = Path.join(@assets_dir, "package.json")
-    fixture_package_json_path = Path.join(assets_dir, "package.json")
-    File.cp!(lib_package_json_path, fixture_package_json_path)
-
-    [assets_dir: assets_dir]
+    [opts: [js_dir: js_dir]]
   end
 
   # A module info PLT holding Module1, Module2, Module3 and Hologram.JS, the module of the manually
@@ -274,6 +540,18 @@ defmodule Hologram.CompilerTest do
     |> PLT.put(Module2, info)
     |> PLT.put(Module3, info)
     |> PLT.put(Hologram.JS, info)
+  end
+
+  # The given term as a sync frame carries it, decoded.
+  defp serialized(term) do
+    term
+    |> Serializer.serialize!()
+    |> Jason.decode!()
+  end
+
+  # An entry without the members whose terms the runtime script and a sync frame spell differently.
+  defp without_terms(entry) do
+    Map.drop(entry, ["constraints", "defaults"])
   end
 
   defp write_js_input(test_tmp_dir, relative_path, content) do
@@ -582,6 +860,54 @@ defmodule Hologram.CompilerTest do
       refute String.contains?(result, js_fragment_3)
     end
 
+    test "hands the runtime the refs its page renders, inside its define", %{ir_plt: ir_plt} do
+      mfas = [{Module22, :my_fun, 0}]
+
+      result =
+        mfas
+        |> build_page_js(ir_plt, PLT.start(), MapSet.new(),
+          js_dir: @js_dir,
+          ref_names: {MyApp.Page, [{:item, 1}, {:"my-search", 0}]}
+        )
+        |> normalize_newlines()
+
+      expected =
+        ~s'ElementRefRegistry.putPageRefNames("Elixir.MyApp.Page", [["item",1],["my-search",0]]);\n  },'
+
+      assert String.contains?(result, expected)
+    end
+
+    test "hands the runtime nothing for a page without refs", %{ir_plt: ir_plt} do
+      mfas = [{Module22, :my_fun, 0}]
+
+      result =
+        build_page_js(mfas, ir_plt, PLT.start(), MapSet.new(),
+          js_dir: @js_dir,
+          ref_names: {MyApp.Page, []}
+        )
+
+      refute String.contains?(result, "putPageRefNames")
+    end
+
+    test "hands the runtime nothing without the ref names", %{ir_plt: ir_plt} do
+      mfas = [{Module22, :my_fun, 0}]
+
+      result = build_page_js(mfas, ir_plt, PLT.start(), MapSet.new(), js_dir: @js_dir)
+
+      refute String.contains?(result, "putPageRefNames")
+    end
+
+    test "takes the element ref registry from the deps it is defined with", %{ir_plt: ir_plt} do
+      mfas = [{Module22, :my_fun, 0}]
+
+      result =
+        mfas
+        |> build_page_js(ir_plt, PLT.start(), MapSet.new(), js_dir: @js_dir)
+        |> normalize_newlines()
+
+      assert String.contains?(result, "  ElementRefRegistry,\n")
+    end
+
     test "leaves its function defs for the runtime to define, under its own digest", %{
       ir_plt: ir_plt
     } do
@@ -848,14 +1174,6 @@ defmodule Hologram.CompilerTest do
       assert build_bundle_inputs(opts).js_sources != bundle_inputs.js_sources
     end
 
-    test "changes when package.json changes", %{opts: opts} do
-      bundle_inputs = build_bundle_inputs(opts)
-      package_json_path = Path.join(opts[:assets_dir], "package.json")
-      File.write!(package_json_path, "\n", [:append])
-
-      assert build_bundle_inputs(opts).package_json_digest != bundle_inputs.package_json_digest
-    end
-
     test "is equal for two calls with nothing changed", %{opts: opts} do
       assert build_bundle_inputs(opts) == build_bundle_inputs(opts)
     end
@@ -904,6 +1222,10 @@ defmodule Hologram.CompilerTest do
 
       Application.put_env(:hologram, :client_stacktraces, false)
       assert build_bundle_inputs(opts).client_stacktraces? == false
+    end
+
+    test "names the version of esbuild", %{opts: opts} do
+      assert build_bundle_inputs(opts).esbuild_version == Esbuild.version()
     end
   end
 
@@ -962,6 +1284,3105 @@ defmodule Hologram.CompilerTest do
     assert %CallGraph{} = call_graph = build_call_graph()
 
     assert CallGraph.has_vertex?(call_graph, {Compiler, :build_call_graph, 1})
+  end
+
+  describe "build_sync_constants/2 page types" do
+    # A checking page's types hold the types its rules read, which read the derived fields'
+    # definitions - put where the compile puts them before it derives the constants.
+    setup %{call_graph: call_graph, ir_plt: ir_plt, module_info_plt: module_info_plt} do
+      Reflection.list_entities()
+      |> resolve_derived_definitions(ir_plt)
+      |> Map.fetch!(:definitions)
+      |> Derived.put_definitions()
+
+      page_types =
+        derive_sync_constants(Reflection.list_pages(), call_graph, module_info_plt, []).page_types
+
+      [page_types: page_types]
+    end
+
+    test "gives a page the type a component's derived query reads", %{page_types: page_types} do
+      assert Entity2 in page_types[PageModule18]
+    end
+
+    test "gives a page the type its own derived query reads", %{page_types: page_types} do
+      assert Entity2 in page_types[PageModule19]
+    end
+
+    test "gives a page reaching no query and naming no type no types", %{page_types: page_types} do
+      assert page_types[PageModule7] == []
+    end
+
+    test "answers for every page it was given", %{page_types: page_types} do
+      answered_pages =
+        page_types
+        |> Map.keys()
+        |> Enum.sort()
+
+      assert answered_pages == Enum.sort(Reflection.list_pages())
+    end
+
+    # What a client evaluates permissions against is grant rows, so a page checking them on the
+    # client fills them first like any other rows it reads.
+    test "gives a permission-checking page the grant type", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      page_types =
+        derive_sync_constants([PageModule7], call_graph, module_info_plt, [PageModule7]).page_types
+
+      assert page_types[PageModule7] == [RoleGrant]
+    end
+
+    test "leaves the grant type out of a page that checks nothing", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      sync_constants =
+        derive_sync_constants([PageModule7, PageModule18], call_graph, module_info_plt, [
+          PageModule7
+        ])
+
+      assert RoleGrant in sync_constants.synced_types
+      refute RoleGrant in sync_constants.page_types[PageModule18]
+    end
+
+    # No user entity type, no grant store: there are no grant rows to hold.
+    test "leaves the grant type out of a checking page when the data model designates no user entity type",
+         %{call_graph: call_graph, module_info_plt: module_info_plt} do
+      plt_without_user_entity = without_user_entity(module_info_plt)
+
+      page_types =
+        derive_sync_constants([PageModule7], call_graph, plt_without_user_entity, [PageModule7]).page_types
+
+      assert page_types[PageModule7] == []
+    end
+
+    # The client answers {Hologram, :user} from its database, so a page reading it reads the
+    # session user's row like any row a query reads.
+    test "gives a page reading the session user from the context the user type", %{
+      page_types: page_types
+    } do
+      assert page_types[SessionUserPage] == [UserEntity]
+    end
+
+    # The browser decides the rules a checking page asks about, from the rows they read.
+    test "gives a checking page the types its rules read, as the build syncs them", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      sync_constants =
+        derive_sync_constants([PageModule21], call_graph, module_info_plt, [PageModule21])
+
+      # The page's query reads the two-hop type, whose rules delegate through the other two, and
+      # the grant type holds the roles they ask about.
+      expected_types = [
+        RoleGrant,
+        PolicyEntity,
+        DelegationPolicyEntity,
+        TwoHopDelegationPolicyEntity
+      ]
+
+      assert sync_constants.page_types[PageModule21] == expected_types
+      assert sync_constants.synced_types == expected_types
+    end
+
+    test "gives a page that checks nothing only the types its own code reads", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      page_types =
+        derive_sync_constants([PageModule21], call_graph, module_info_plt, []).page_types
+
+      assert page_types[PageModule21] == [TwoHopDelegationPolicyEntity]
+    end
+
+    # What the rules read is worked out for the whole build when any page checks, but only a page
+    # that checks fills it first.
+    test "gives a page that checks nothing in a checking build only the types its own code reads",
+         %{call_graph: call_graph, module_info_plt: module_info_plt} do
+      page_types =
+        derive_sync_constants([PageModule21, PageModule7], call_graph, module_info_plt, [
+          PageModule7
+        ]).page_types
+
+      assert page_types[PageModule21] == [TwoHopDelegationPolicyEntity]
+    end
+  end
+
+  # The gate reads the graph the bundles come from, so what syncs the grant rows is what actually
+  # ships - not every mention of the check in the project.
+  # can?/3 and the grant verbs read grant rows in the browser, which is what makes a page a
+  # permission checker - and every one of them is hand-ported, or a page reaching it would have the
+  # verb's server call tree transpiled into its bundle. Two lists in two modules; this ties them.
+  test "every permission MFA is a manually ported one" do
+    assert permission_mfas() -- CallGraph.manually_ported_elixir_mfas() == []
+  end
+
+  describe "operation_asks/3" do
+    # The offending asks are built as IR rather than as file fixtures, because a file fixture
+    # would refuse the build in the compile.hologram Mix task tests, which compile the whole
+    # project. The module's name has to exist as an atom before IR.for_code/2 resolves it, which
+    # spelling it here as a literal guarantees.
+    @asker Hologram.Test.Fixtures.Compiler.OperationAsker
+
+    defp asker_plt(code) do
+      PLT.put(PLT.start(), @asker, IR.for_code(code, %Context{}))
+    end
+
+    defp asker_graph(edges) do
+      graph = CallGraph.start()
+
+      Enum.each(edges, fn {function, arity, target} ->
+        CallGraph.add_edge(graph, {@asker, function, arity}, target)
+      end)
+
+      graph
+    end
+
+    test "reads every ask of every caller, sorted by the calling function" do
+      plt =
+        asker_plt(~S"""
+        defmodule Hologram.Test.Fixtures.Compiler.OperationAsker do
+          def h(user, operation, entity), do: Hologram.Auth.can?(user, operation, entity)
+          def f(user, entity), do: Hologram.Auth.can?(user, :nope, entity)
+          def g(user, entity), do: Hologram.Auth.can?(user, {:grant_role, :editr}, entity)
+        end
+        """)
+
+      graph =
+        asker_graph([
+          {:f, 2, {Hologram.Auth, :can?, 3}},
+          {:g, 2, {Hologram.Auth, :can?, 3}},
+          {:h, 3, {Hologram.Auth, :can?, 3}}
+        ])
+
+      assert operation_asks(graph, plt) == [
+               %{line: 3, mfa: {@asker, :f, 2}, operation: :nope},
+               %{line: 4, mfa: {@asker, :g, 2}, operation: {:grant_role, :editr}},
+               %{line: 2, mfa: {@asker, :h, 3}, operation: {:dynamic}}
+             ]
+    end
+
+    test "no longer reads the options of a job enqueue" do
+      plt =
+        asker_plt(~S"""
+        defmodule Hologram.Test.Fixtures.Compiler.OperationAsker do
+          def f(values), do: Hologram.Job.create(Hologram.Test.Fixtures.Job.Module1, values, authorize: :genrate)
+        end
+        """)
+
+      graph = asker_graph([{:f, 1, {Hologram.Job, :create, 3}}])
+
+      assert operation_asks(graph, plt) == []
+    end
+
+    test "skips a caller absent from the IR PLT" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      assert operation_asks(graph, PLT.start()) == []
+    end
+
+    test "reads a fixture page's template through the project's own graph", %{
+      call_graph: call_graph,
+      ir_plt: ir_plt
+    } do
+      asks = operation_asks(call_graph, ir_plt)
+
+      assert Enum.any?(asks, &match?(%{mfa: {PageModule10, :template, 0}, operation: :read}, &1))
+      assert Enum.any?(asks, &match?(%{mfa: {PageModule11, :command, 3}, operation: :read}, &1))
+    end
+  end
+
+  test "optional_runtime_subsystems/0" do
+    assert optional_runtime_subsystems() == [
+             data_layer: %{
+               class: "DataLayer",
+               file: "data_layer.mjs",
+               handle: "dataLayer",
+               ported_modules: [
+                 Hologram.Auth,
+                 Hologram.DB,
+                 Hologram.Entity,
+                 Hologram.Job,
+                 Hologram.Query.Stage
+               ]
+             }
+           ]
+  end
+
+  describe "pages_checking_permissions/1" do
+    test "names a page whose template checks permissions", %{call_graph: call_graph} do
+      pages = pages_checking_permissions(page_reach(call_graph))
+
+      assert PageModule10 in pages
+    end
+
+    test "passes over a page that checks permissions only in a command handler", %{
+      call_graph: call_graph
+    } do
+      pages = pages_checking_permissions(page_reach(call_graph))
+
+      refute PageModule11 in pages
+    end
+
+    test "passes over a page that checks nothing", %{call_graph: call_graph} do
+      pages = pages_checking_permissions(page_reach(call_graph))
+
+      refute PageModule7 in pages
+    end
+
+    # No fixture page calls the grant verbs in its client code, deliberately: until the verbs are
+    # registered as ported, a page reaching one would have its server call tree transpiled into
+    # its bundle. The edge is added to a clone instead - a page's template is client code - and
+    # can?/3 is taken OUT of that clone first: the verbs call it, so in the real graph a page
+    # reaching a verb reaches can? too and would qualify under the old rule alone. Once the verbs
+    # are ported their subtree is pruned from every build, which is the state this pins.
+    test "names a page whose client code grants a role", %{call_graph: call_graph} do
+      graph = CallGraph.clone(call_graph)
+      CallGraph.remove_vertex(graph, {Hologram.Auth, :can?, 3})
+      CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :grant_role, 3})
+
+      assert PageModule7 in pages_checking_permissions(page_reach(graph))
+    end
+
+    test "names a page whose client code grants a role with options", %{call_graph: call_graph} do
+      graph = CallGraph.clone(call_graph)
+      CallGraph.remove_vertex(graph, {Hologram.Auth, :can?, 3})
+      CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :grant_role, 4})
+
+      assert PageModule7 in pages_checking_permissions(page_reach(graph))
+    end
+
+    test "names a page whose client code revokes a role with options", %{call_graph: call_graph} do
+      graph = CallGraph.clone(call_graph)
+      CallGraph.remove_vertex(graph, {Hologram.Auth, :can?, 3})
+      CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :revoke_role, 4})
+
+      assert PageModule7 in pages_checking_permissions(page_reach(graph))
+    end
+
+    # The two-argument verbs only ever refuse in a browser, so they have no grant rows to sync.
+    test "leaves out a page whose client code only calls the two-argument grant verbs", %{
+      call_graph: call_graph
+    } do
+      graph = CallGraph.clone(call_graph)
+      CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :grant_role, 2})
+      CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :revoke_role, 2})
+
+      refute PageModule7 in pages_checking_permissions(page_reach(graph))
+    end
+
+    # A role check reads grant rows without going through the permission check, so nothing is
+    # taken out of the clone.
+    test "names a page whose client code asks about a global role", %{call_graph: call_graph} do
+      graph = CallGraph.clone(call_graph)
+      CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :has_role?, 2})
+
+      assert PageModule7 in pages_checking_permissions(page_reach(graph))
+    end
+
+    test "names a page whose client code asks about a role on an entity", %{
+      call_graph: call_graph
+    } do
+      graph = CallGraph.clone(call_graph)
+      CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :has_role?, 3})
+
+      assert PageModule7 in pages_checking_permissions(page_reach(graph))
+    end
+
+    test "names a page whose client code revokes a role", %{call_graph: call_graph} do
+      graph = CallGraph.clone(call_graph)
+      CallGraph.remove_vertex(graph, {Hologram.Auth, :can?, 3})
+      CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :revoke_role, 3})
+
+      assert PageModule7 in pages_checking_permissions(page_reach(graph))
+    end
+  end
+
+  describe "permission_checking?/1" do
+    test "is true when a page checks permissions on the client", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      reach_by_page =
+        derive_kept_reach([PageModule18], call_graph, module_info_plt, [PageModule18])
+
+      assert permission_checking?(reach_by_page)
+    end
+
+    test "is false when no page checks permissions on the client", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      reach_by_page =
+        derive_kept_reach([PageModule18], call_graph, module_info_plt, [])
+
+      refute permission_checking?(reach_by_page)
+    end
+  end
+
+  describe "server_only_mfas/0" do
+    # A manually ported function leaves the graph a page's reach is listed on, so a page reaching
+    # one could never be refused.
+    test "lists no manually ported function" do
+      manually_ported_mfas = CallGraph.manually_ported_elixir_mfas()
+
+      assert Enum.filter(server_only_mfas(), &(&1 in manually_ported_mfas)) == []
+    end
+  end
+
+  # No fixture page calls a server-only function in its client code, deliberately: the compile task
+  # tests build this repo's own pages, and such a page would fail every one of them. The edge is
+  # added to a clone instead - a page's template is client code.
+  describe "validate_server_only_mfas!/1" do
+    test "passes a page reading with SQL in a command handler", %{call_graph: call_graph} do
+      assert validate_server_only_mfas!(page_reach(call_graph)) == :ok
+    end
+
+    test "raises for a page whose client code reads with SQL", %{call_graph: call_graph} do
+      graph = CallGraph.clone(call_graph)
+      CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.DB, :sql, 3})
+
+      expected_msg =
+        "page Hologram.Test.Fixtures.Page.Module7 reaches Hologram.DB.sql/3 in its client code - " <>
+          "the SQL surface runs only on the server, so the browser could not answer it. Call it " <>
+          "from a command or a job instead, and send the client what it needs through an action."
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        validate_server_only_mfas!(page_reach(graph))
+      end
+    end
+
+    test "raises for a page whose client code asks for a table name", %{call_graph: call_graph} do
+      graph = CallGraph.clone(call_graph)
+      CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.DB, :table_name, 1})
+
+      expected_msg =
+        "page Hologram.Test.Fixtures.Page.Module7 reaches Hologram.DB.table_name/1 in its client " <>
+          "code - the SQL surface runs only on the server, so the browser could not answer it. " <>
+          "Call it from a command or a job instead, and send the client what it needs through an " <>
+          "action."
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        validate_server_only_mfas!(page_reach(graph))
+      end
+    end
+
+    # Module10 sorts before Module7 as a module name, so the refusal names it whichever page the
+    # listing put first.
+    test "names the first page in module order", %{call_graph: call_graph} do
+      graph = CallGraph.clone(call_graph)
+      CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.DB, :sql, 3})
+      CallGraph.add_edge(graph, {PageModule10, :template, 0}, {Hologram.DB, :sql, 3})
+
+      expected_msg =
+        "page Hologram.Test.Fixtures.Page.Module10 reaches Hologram.DB.sql/3 in its client code - " <>
+          "the SQL surface runs only on the server, so the browser could not answer it. Call it " <>
+          "from a command or a job instead, and send the client what it needs through an action."
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        validate_server_only_mfas!(page_reach(graph))
+      end
+    end
+  end
+
+  describe "build_queries_plt/2" do
+    test "holds what the running app reads of the data layer, and dumps beside the other build artifacts" do
+      queries = %{derived: %{}, permission_checking?: false, synced_types: [Entity2]}
+
+      opts = [build_dir: "/my_build_dir"]
+
+      {plt, dump_path} = build_queries_plt(queries, opts)
+
+      assert PLT.get_all(plt) == queries
+      assert dump_path == "/my_build_dir/queries.plt"
+    end
+  end
+
+  describe "build_sync_constants/2" do
+    # A build checking permissions hashes the rules of every entity type, which read the derived
+    # fields' definitions - put where the compile puts them before it derives the constants.
+    setup %{call_graph: call_graph, ir_plt: ir_plt, module_info_plt: module_info_plt} do
+      Reflection.list_entities()
+      |> resolve_derived_definitions(ir_plt)
+      |> Map.fetch!(:definitions)
+      |> Derived.put_definitions()
+
+      sync_constants =
+        derive_sync_constants(Reflection.list_pages(), call_graph, module_info_plt, [])
+
+      [sync_constants: sync_constants]
+    end
+
+    # The client answers {Hologram, :user} from the rows of this type.
+    test "names the user entity type", %{sync_constants: sync_constants} do
+      assert sync_constants.user_entity == UserEntity
+    end
+
+    test "names no user entity type when the data model designates none", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      plt_without_user_entity = without_user_entity(module_info_plt)
+
+      sync_constants =
+        derive_sync_constants(Reflection.list_pages(), call_graph, plt_without_user_entity, [])
+
+      assert sync_constants.user_entity == nil
+    end
+
+    # Nobody may read a type declaring no rule, so no row of it reaches a client, and a model that
+    # nothing reaches it from leaves it out - the client is not told to answer from a type it has no
+    # entry for.
+    test "names no user entity type the client model leaves out", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      plt_with_unreached_user_entity = with_user_entity(module_info_plt, Entity10)
+
+      sync_constants =
+        derive_sync_constants([PageModule7], call_graph, plt_with_unreached_user_entity, [])
+
+      refute MapSet.member?(sync_constants.entity_types, Entity10)
+      assert sync_constants.user_entity == nil
+    end
+
+    test "collects the types the queries the given pages reach read", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      sync_constants = derive_sync_constants([PageModule24], call_graph, module_info_plt, [])
+
+      assert MapSet.member?(sync_constants.entity_types, Entity16)
+    end
+
+    # An included type is one a client holds without any query being rooted in it - reaching it
+    # is what puts its rows in the database, so it is named here like any other.
+    test "collects the types those queries reach only through an include", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      sync_constants = derive_sync_constants([PageModule24], call_graph, module_info_plt, [])
+
+      assert MapSet.member?(sync_constants.entity_types, Entity15)
+    end
+
+    # A client constructs and validates entities as well as reading them, and the type it
+    # constructs is the one it needs the declarations of. PageModule13 holds a Module4 in an
+    # action and no query anywhere reads that type, so mentioning it is the only way it can be
+    # here - and Module4 declares no policy, so the policied set cannot be carrying it either.
+    test "collects a type the given pages mention without querying", %{
+      sync_constants: sync_constants
+    } do
+      assert MapSet.member?(sync_constants.entity_types, Entity4)
+    end
+
+    # A type nothing reads and nothing mentions can never reach a client's database or be built
+    # there, so the build tells it nothing about one - not its attributes, and not that it exists.
+    # That is what keeps an app's other tables out of a file every page load serves.
+    test "leaves out a type no query reads and no page mentions", %{
+      sync_constants: sync_constants
+    } do
+      refute MapSet.member?(sync_constants.entity_types, Entity10)
+    end
+
+    # The grant type reaches the model by being checked rather than by being queried - no browser
+    # code names it - so a client would otherwise hold rows of a type the
+    # model never described. The page queries no grants and checks no permissions, so the user
+    # entity type is the only thing it can come from.
+    test "names the grant type when the data model designates a user entity type", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      sync_constants = derive_sync_constants([PageModule18], call_graph, module_info_plt, [])
+
+      assert MapSet.member?(sync_constants.entity_types, RoleGrant)
+    end
+
+    # No user entity type, no grant store.
+    test "leaves the grant type out when the data model designates no user entity type",
+         %{call_graph: call_graph, module_info_plt: module_info_plt} do
+      plt_without_user_entity = without_user_entity(module_info_plt)
+
+      sync_constants =
+        derive_sync_constants([PageModule18], call_graph, plt_without_user_entity, [PageModule18])
+
+      refute MapSet.member?(sync_constants.entity_types, RoleGrant)
+    end
+
+    # A check's argument is whatever a template passes - a constructed struct as often as a
+    # queried row - so which types get checked is not derivable from the queries, and every
+    # policied type's rules ship. What stays out is exactly the types declaring neither a rule nor
+    # a role, which is what lets the client read an ABSENT entry as the server's own default deny.
+    # Shipped whether or not a page checks, so any tab can hand its rules to a tab built with others.
+    test "names every policied type, whether or not a page checks permissions", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      sync_constants = derive_sync_constants([PageModule18], call_graph, module_info_plt, [])
+
+      assert MapSet.member?(sync_constants.entity_types, PolicyEntity)
+      refute MapSet.member?(sync_constants.entity_types, Entity4)
+    end
+
+    # Labels declare nothing, but a project's rule reads its labels, and a client answering the rule
+    # holds the labels it reads.
+    test "names the type of a set a rule reads", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      sync_constants = derive_sync_constants([PageModule18], call_graph, module_info_plt, [])
+
+      assert MapSet.member?(sync_constants.entity_types, LabelPolicyEntity)
+    end
+
+    # Shelves declare nothing, but a task's rule reads a shelf's cards, and a client follows the
+    # rule's source through the shelf.
+    test "names a type a rule's set is read through", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      sync_constants = derive_sync_constants([PageModule18], call_graph, module_info_plt, [])
+
+      assert MapSet.member?(sync_constants.entity_types, ShelfPolicyEntity)
+    end
+
+    # A role check validates and expands the role from the type's own declarations, so a type
+    # declaring roles ships even when it declares no rule.
+    test "names a type declaring roles and no rule", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      sync_constants = derive_sync_constants([PageModule18], call_graph, module_info_plt, [])
+
+      assert MapSet.member?(sync_constants.entity_types, Entity12)
+    end
+
+    # A type a rule reads through a relationship declares nothing a check asks about, and the client
+    # still needs its model to follow the relationship.
+    test "names a type a rule reaches through a relationship", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      sync_constants = derive_sync_constants([PageModule18], call_graph, module_info_plt, [])
+
+      assert MapSet.member?(sync_constants.entity_types, Entity1)
+    end
+
+    # A tab hands a tab of another build the entries a server would, which include every type the
+    # derived fields and inverses of its types lead to - Module48 declares no rule and nothing
+    # reaches it but Module49's inverse.
+    test "names a type an inverse of a policied type leads to", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      sync_constants = derive_sync_constants([PageModule18], call_graph, module_info_plt, [])
+
+      assert MapSet.member?(sync_constants.entity_types, Entity48)
+    end
+
+    test "names the global roles", %{sync_constants: sync_constants} do
+      assert sync_constants.role_modules == [RoleModule1, RoleModule2]
+    end
+
+    test "records no data model digest when the module info PLT records no entity type" do
+      assert build_sync_constants(%{}, PLT.start()) == %{
+               data_model_digest: nil,
+               entity_types: MapSet.new(),
+               lazy_types: [],
+               page_types: %{},
+               policy_digest: nil,
+               role_modules: [],
+               synced_types: [],
+               user_entity: nil
+             }
+    end
+
+    # Whatever the pages reach: the digest is of the project's whole data model, the one the running
+    # app answers a client's greeting by.
+    test "records the digest of the data model the module info PLT records", %{
+      sync_constants: sync_constants
+    } do
+      expected =
+        Reflection.list_entities()
+        |> Model.from_modules(Reflection.list_roles())
+        |> Model.digest()
+
+      assert sync_constants.data_model_digest == expected
+    end
+
+    # Whatever the pages reach, like the data model digest: the running app compares it with the
+    # rules of every entity type it enforces.
+    test "records the digest of every entity type's rules", %{sync_constants: sync_constants} do
+      assert sync_constants.policy_digest == Policy.digest(Reflection.list_entities())
+    end
+
+    # No page's client code mentions Entity1, so only the queries can put it here.
+    test "syncs the types the queries the given pages reach read", %{
+      sync_constants: sync_constants
+    } do
+      assert Entity1 in sync_constants.synced_types
+    end
+
+    # Client-side actions read and write the types they name, which no query has to read.
+    test "syncs a type the given pages mention without querying", %{
+      sync_constants: sync_constants
+    } do
+      assert Entity4 in sync_constants.synced_types
+    end
+
+    # A lazy type stays among the synced types, so a query reading one is not refused.
+    test "syncs lazily a synced type declared lazy, and keeps it among the synced types", %{
+      module_info_plt: module_info_plt
+    } do
+      sync_constants =
+        [Entity2, Entity62]
+        |> mentioning_reach(false)
+        |> build_sync_constants(module_info_plt)
+
+      assert sync_constants.synced_types == [Entity2, Entity62]
+      assert sync_constants.lazy_types == [Entity62]
+    end
+
+    test "syncs lazily no type declared lazy that no page reaches", %{
+      module_info_plt: module_info_plt
+    } do
+      sync_constants =
+        [Entity2]
+        |> mentioning_reach(false)
+        |> build_sync_constants(module_info_plt)
+
+      assert sync_constants.lazy_types == []
+    end
+
+    test "leaves out of the synced types a type no query reads and no page mentions", %{
+      sync_constants: sync_constants
+    } do
+      refute Entity10 in sync_constants.synced_types
+    end
+
+    # From the page's real code: the include's name is an atom in the derived field's function. The
+    # page's own types hold them too, which a session fills first.
+    test "syncs the type a page's query includes, read from the page's code", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      sync_constants = derive_sync_constants([PageModule24], call_graph, module_info_plt, [])
+
+      for entity_type <- [Entity15, Entity16] do
+        assert entity_type in sync_constants.synced_types
+        assert entity_type in sync_constants.page_types[PageModule24]
+      end
+    end
+
+    test "syncs a type a page reaches only through a relationship its code names", %{
+      module_info_plt: module_info_plt
+    } do
+      named = mentioning_reach([Entity16], false, false, [:secrets])
+      unnamed = mentioning_reach([Entity16], false)
+
+      assert Entity15 in build_sync_constants(named, module_info_plt).synced_types
+      refute Entity15 in build_sync_constants(unnamed, module_info_plt).synced_types
+    end
+
+    test "follows the names a page's code spells from type to type", %{
+      module_info_plt: module_info_plt
+    } do
+      reach_by_page = mentioning_reach([Entity37], false, false, [:messages, :author])
+
+      assert build_sync_constants(reach_by_page, module_info_plt).synced_types == [
+               Entity1,
+               Entity37,
+               Entity38
+             ]
+    end
+
+    test "syncs the types a derived field a page's code names is computed from", %{
+      module_info_plt: module_info_plt
+    } do
+      reach_by_page = mentioning_reach([Entity37], false, false, [:member_count])
+
+      assert build_sync_constants(reach_by_page, module_info_plt).synced_types == [
+               Entity2,
+               Entity37
+             ]
+    end
+
+    test "follows the names from the user type of a page reading the session user", %{
+      module_info_plt: module_info_plt
+    } do
+      plt_with_holder_user_entity = with_user_entity(module_info_plt, Entity16)
+
+      named = mentioning_reach([], false, true, [:secrets])
+      unnamed = mentioning_reach([], false, true)
+
+      assert Entity15 in build_sync_constants(named, plt_with_holder_user_entity).synced_types
+      refute Entity15 in build_sync_constants(unnamed, plt_with_holder_user_entity).synced_types
+    end
+
+    # A name means something only on the types the page that spells it reaches.
+    test "follows a page's names from that page's types only", %{
+      module_info_plt: module_info_plt
+    } do
+      reach_by_page =
+        Map.merge(
+          %{PageModule19 => mentioning_reach([Entity16], false)[PageModule18]},
+          mentioning_reach([Entity2], false, false, [:secrets])
+        )
+
+      refute Entity15 in build_sync_constants(reach_by_page, module_info_plt).synced_types
+    end
+
+    # Like an audit log: a type with rules ships them to every client, but no browser code reads
+    # its rows, so no browser gets any.
+    test "leaves out of the synced types a policied type nothing reads", %{
+      module_info_plt: module_info_plt
+    } do
+      sync_constants =
+        build_sync_constants(mentioning_reach([Entity4], false), module_info_plt)
+
+      assert MapSet.member?(sync_constants.entity_types, PolicyEntity)
+      refute PolicyEntity in sync_constants.synced_types
+    end
+
+    # With no page checking permissions the browser decides no rule, so the rows the rules read are
+    # no use to it.
+    test "syncs none of the types the rules read when no page checks permissions", %{
+      module_info_plt: module_info_plt
+    } do
+      reach_by_page = mentioning_reach([PathPolicyEntity], false)
+
+      assert build_sync_constants(reach_by_page, module_info_plt).synced_types == [
+               PathPolicyEntity
+             ]
+    end
+
+    # A checking browser answers every rule of the types it holds over the rows it holds. The
+    # path's rules read Entity17 through `link`, DelegationPolicyEntity through `parent`,
+    # PolicyEntity through `parent.parent` and ParentPolicyEntity through the `publish` rule
+    # PolicyEntity delegates to its own parent. A checking browser holds grant rows too.
+    test "syncs the types every rule reads and the grant type when a page checks permissions", %{
+      module_info_plt: module_info_plt
+    } do
+      reach_by_page = mentioning_reach([PathPolicyEntity], true)
+
+      assert build_sync_constants(reach_by_page, module_info_plt).synced_types == [
+               RoleGrant,
+               Entity17,
+               PolicyEntity,
+               PathPolicyEntity,
+               ParentPolicyEntity,
+               DelegationPolicyEntity
+             ]
+    end
+
+    # Client code checks only rows of the types it queries or mentions, so a project the task's
+    # update rule reads is synced, while the members only the project's own rules read are not.
+    test "syncs the types the rules read one step out", %{module_info_plt: module_info_plt} do
+      reach_by_page = mentioning_reach([TaskPolicyEntity], true)
+
+      synced_types = build_sync_constants(reach_by_page, module_info_plt).synced_types
+
+      assert ProjectPolicyEntity in synced_types
+      refute MemberPolicyEntity in synced_types
+    end
+
+    # The parcel's read rule reads `shelf.vault.owner`, and no rule lets anyone read a vault. No
+    # browser holds a vault row, so neither it nor the owner past it is synced: the server's
+    # verdict answers the rule. The crate before the vault is.
+    test "syncs no type of a rule's chain from the first one nobody may read", %{
+      module_info_plt: module_info_plt
+    } do
+      sync_constants =
+        build_sync_constants(mentioning_reach([ParcelPolicyEntity], true), module_info_plt)
+
+      assert CratePolicyEntity in sync_constants.synced_types
+      refute VaultPolicyEntity in sync_constants.synced_types
+      refute OwnerPolicyEntity in sync_constants.synced_types
+    end
+
+    # The cut drops only what the chain alone would add: a type the page reaches itself is synced,
+    # readable or not.
+    test "syncs a type past a rule's cut chain that the page reaches itself", %{
+      module_info_plt: module_info_plt
+    } do
+      reach_by_page =
+        mentioning_reach([ParcelPolicyEntity, VaultPolicyEntity, OwnerPolicyEntity], true)
+
+      synced_types = build_sync_constants(reach_by_page, module_info_plt).synced_types
+
+      assert VaultPolicyEntity in synced_types
+      assert OwnerPolicyEntity in synced_types
+    end
+
+    # Entity51's read rule delegates to Entity50, which declares no rule, so no one may read an
+    # Entity50 row and the client's model leaves the type out - a row of it could not be read back.
+    test "syncs only types of the client's model", %{module_info_plt: module_info_plt} do
+      sync_constants =
+        build_sync_constants(mentioning_reach([Entity51], true), module_info_plt)
+
+      refute MapSet.member?(sync_constants.entity_types, Entity50)
+      assert sync_constants.synced_types == [RoleGrant, Entity51]
+    end
+
+    # The page names no user type, and answers the session user from the browser's database - so
+    # the user's row has to be there, and kept current.
+    test "syncs the user type when a page reads the session user from the context", %{
+      module_info_plt: module_info_plt
+    } do
+      reach_by_page = mentioning_reach([Entity4], false, true)
+
+      assert build_sync_constants(reach_by_page, module_info_plt).synced_types == [
+               UserEntity,
+               Entity4
+             ]
+    end
+
+    # A user type declaring no rule is one nobody may read, so it syncs no row - but the page reads
+    # it, so it is held and named like a type a page mentions.
+    test "syncs a user type declaring no rule when a page reads the session user", %{
+      module_info_plt: module_info_plt
+    } do
+      reach_by_page = mentioning_reach([Entity4], false, true)
+      plt_with_unreached_user_entity = with_user_entity(module_info_plt, Entity10)
+
+      sync_constants = build_sync_constants(reach_by_page, plt_with_unreached_user_entity)
+
+      assert MapSet.member?(sync_constants.entity_types, Entity10)
+      assert Entity10 in sync_constants.synced_types
+      assert sync_constants.user_entity == Entity10
+    end
+
+    # A checking browser answers the user type's rules over the rows they read, as for any type it
+    # holds.
+    test "syncs the types the user type's rules read when a page checking permissions reads the session user",
+         %{module_info_plt: module_info_plt} do
+      reach_by_page = mentioning_reach([Entity4], true, true)
+      plt_with_path_user_entity = with_user_entity(module_info_plt, PathPolicyEntity)
+
+      synced_types =
+        build_sync_constants(reach_by_page, plt_with_path_user_entity).synced_types
+
+      for synced_type <- [
+            RoleGrant,
+            Entity17,
+            PolicyEntity,
+            PathPolicyEntity,
+            ParentPolicyEntity,
+            DelegationPolicyEntity
+          ] do
+        assert synced_type in synced_types
+      end
+    end
+
+    test "leaves the user type out of the synced types when no page reads the session user", %{
+      module_info_plt: module_info_plt
+    } do
+      reach_by_page = mentioning_reach([Entity4], false)
+
+      refute UserEntity in build_sync_constants(reach_by_page, module_info_plt).synced_types
+    end
+
+    test "syncs no user type for a page reading the session user when the data model designates none",
+         %{module_info_plt: module_info_plt} do
+      reach_by_page = mentioning_reach([Entity4], false, true)
+      plt_without_user_entity = without_user_entity(module_info_plt)
+
+      assert build_sync_constants(reach_by_page, plt_without_user_entity).synced_types == [
+               Entity4
+             ]
+    end
+
+    # No user entity type, no grant store, but a page checking permissions still reads the rules'
+    # rows.
+    test "syncs the types the rules read, without the grant type, when the data model designates no user entity type",
+         %{module_info_plt: module_info_plt} do
+      reach_by_page = mentioning_reach([PathPolicyEntity], true)
+      plt_without_user_entity = without_user_entity(module_info_plt)
+
+      assert build_sync_constants(reach_by_page, plt_without_user_entity).synced_types == [
+               Entity17,
+               PolicyEntity,
+               PathPolicyEntity,
+               ParentPolicyEntity,
+               DelegationPolicyEntity
+             ]
+    end
+  end
+
+  describe "put_impl_mfas/2" do
+    test "adds what a page reaches through the implementations it can dispatch to", %{
+      call_graph: call_graph
+    } do
+      split_graph =
+        call_graph
+        |> CallGraph.clone()
+        |> CallGraph.remove_manually_ported_mfas()
+
+      [{ImplPage1, reach}] =
+        [ImplPage1]
+        |> list_reach_by_page(split_graph)
+        |> put_impl_mfas(split_graph)
+
+      assert {Module.safe_concat(ImplProtocol, ImplStruct1), :run, 1} in reach.impl_mfas
+    end
+
+    test "reads no graph for no page" do
+      assert put_impl_mfas([], nil) == []
+    end
+  end
+
+  describe "pages_checking_permissions_in_impls/2" do
+    setup %{call_graph: call_graph} do
+      split_graph =
+        call_graph
+        |> CallGraph.clone()
+        |> CallGraph.remove_manually_ported_mfas()
+
+      listed_reach =
+        [ImplPage1, ImplPage2]
+        |> list_reach_by_page(split_graph)
+        |> put_impl_mfas(split_graph)
+
+      [listed_reach: listed_reach]
+    end
+
+    test "names a page whose only permission check is in an implementation", %{
+      call_graph: call_graph,
+      listed_reach: listed_reach
+    } do
+      assert pages_checking_permissions_in_impls(listed_reach, call_graph) == [ImplPage2]
+    end
+
+    test "the page's own code doesn't reach that check", %{call_graph: call_graph} do
+      pages =
+        [ImplPage2]
+        |> list_reach_by_page(call_graph)
+        |> pages_checking_permissions()
+
+      assert pages == []
+    end
+  end
+
+  describe "the data layer's reach through protocol implementations" do
+    test "syncs a type only an implementation the page dispatches to names", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      reach_by_page = derive_impl_reach([ImplPage1], call_graph, module_info_plt)
+      constants = build_sync_constants(reach_by_page, module_info_plt)
+
+      assert ImplEntity3 in constants.synced_types
+      assert ImplEntity3 in constants.page_types[ImplPage1]
+    end
+
+    test "follows a relationship name only an implementation spells", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      reach_by_page = derive_impl_reach([ImplPage1], call_graph, module_info_plt)
+      constants = build_sync_constants(reach_by_page, module_info_plt)
+
+      assert ImplEntity4 in constants.page_types[ImplPage1]
+    end
+
+    test "an implementation doesn't name the type it's written for", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      reach_by_page = derive_impl_reach([ImplPage3], call_graph, module_info_plt)
+      constants = build_sync_constants(reach_by_page, module_info_plt)
+
+      refute ImplEntity1 in constants.synced_types
+    end
+
+    test "a query written in one piece in an implementation names its own type", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      reach_by_page = derive_impl_reach([ImplPage4], call_graph, module_info_plt)
+      constants = build_sync_constants(reach_by_page, module_info_plt)
+
+      assert ImplEntity2 in constants.synced_types
+    end
+
+    test "a protocol an implementation calls doesn't name the types implementing it", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      reach_by_page = derive_impl_reach([ImplPage5], call_graph, module_info_plt)
+      constants = build_sync_constants(reach_by_page, module_info_plt)
+
+      refute ImplEntity5 in constants.synced_types
+    end
+
+    test "reads nothing from the generated dispatch functions", %{
+      module_info_plt: module_info_plt
+    } do
+      impl = Module.safe_concat(ImplProtocol, ImplStruct1)
+
+      reach = %{
+        mfas: [{ImplProtocol, :impl_for!, 1}],
+        types: [],
+        impl_mfas: [{impl, :__impl__, 1}]
+      }
+
+      reach_by_page =
+        build_kept_page_reach([{ImplPage1, reach}], [], module_info_plt, PLT.start())
+
+      assert reach_by_page[ImplPage1].atoms == MapSet.new()
+    end
+
+    test "counts a component only an implementation reaches for reading the session user", %{
+      module_info_plt: module_info_plt
+    } do
+      reach = %{mfas: [], types: [], impl_mfas: [{SessionUserComponent, :template, 0}]}
+
+      reach_by_page =
+        build_kept_page_reach([{ImplPage1, reach}], [], module_info_plt, PLT.start())
+
+      assert reach_by_page[ImplPage1].reads_session_user?
+    end
+
+    test "keeps the modules an implementation reaches apart from the ones the page names", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      reach_by_page = derive_impl_reach([ImplPage3], call_graph, module_info_plt)
+      impl = Module.safe_concat(ImplProtocol, ImplEntity1)
+
+      assert impl in reach_by_page[ImplPage3].impl_modules
+      refute ImplEntity1 in reach_by_page[ImplPage3].modules
+    end
+
+    test "makes a page whose only permission check is in an implementation a checking one", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      reach_by_page = derive_impl_reach([ImplPage2], call_graph, module_info_plt)
+
+      assert reach_by_page[ImplPage2].checks_permissions?
+    end
+
+    test "keeps the query an implementation writes", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      reach_by_page = derive_impl_reach([ImplPage1], call_graph, module_info_plt)
+      impl = Module.safe_concat(ImplProtocol, ImplStruct1)
+
+      assert [%{line: 14, mfa: {^impl, :run, 1}, root: ImplEntity3}] =
+               reach_by_page[ImplPage1].query_chains
+    end
+
+    test "passes a valid query an implementation writes", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      reach_by_page = derive_impl_reach([ImplPage1, ImplPage4], call_graph, module_info_plt)
+
+      assert validate_query_chains!(reach_by_page, module_info_plt) == :ok
+    end
+
+    test "a refused query in an implementation fails the check", %{
+      module_info_plt: module_info_plt
+    } do
+      reach = %{mfas: [], types: [], impl_mfas: [{QueryChainsModule1, :unknown_attribute, 0}]}
+
+      reach_by_page =
+        build_kept_page_reach([{ImplPage1, reach}], [], module_info_plt, PLT.start())
+
+      assert_raise Hologram.CompileError, ~r/nonexistent/, fn ->
+        validate_query_chains!(reach_by_page, module_info_plt)
+      end
+    end
+  end
+
+  describe "read_impl_mfas/3" do
+    test "reads nothing for no MFAs" do
+      assert read_impl_mfas(%{}, nil, nil) == %{}
+    end
+
+    test "leaves an implementation's own type out of what it names", %{
+      call_graph: call_graph,
+      ir_plt: ir_plt
+    } do
+      impl = Module.safe_concat(ImplProtocol, ImplEntity1)
+
+      result = read_impl_mfas(%{key: [{impl, :run, 1}]}, call_graph, ir_plt)
+
+      refute ImplEntity1 in result.key.names
+      assert :label in result.key.atoms
+    end
+
+    test "names the root of a query written in one piece, its own type included", %{
+      call_graph: call_graph,
+      ir_plt: ir_plt
+    } do
+      impl = Module.safe_concat(ImplProtocol, ImplEntity2)
+
+      result = read_impl_mfas(%{key: [{impl, :run, 1}]}, call_graph, ir_plt)
+
+      assert ImplEntity2 in result.key.names
+      assert [%{root: ImplEntity2}] = result.key.query_chains
+    end
+
+    test "tells code that checks permissions", %{call_graph: call_graph, ir_plt: ir_plt} do
+      impl = Module.safe_concat(ImplProtocol, ImplStruct2)
+
+      result = read_impl_mfas(%{key: [{impl, :run, 1}]}, call_graph, ir_plt)
+
+      assert result.key.checks_permissions?
+    end
+
+    test "tells code that doesn't check permissions", %{call_graph: call_graph, ir_plt: ir_plt} do
+      impl = Module.safe_concat(ImplProtocol, ImplEntity1)
+
+      result = read_impl_mfas(%{key: [{impl, :run, 1}]}, call_graph, ir_plt)
+
+      refute result.key.checks_permissions?
+    end
+
+    test "tells code reaching a component that reads the session user", %{
+      call_graph: call_graph,
+      ir_plt: ir_plt
+    } do
+      result = read_impl_mfas(%{key: [{SessionUserComponent, :template, 0}]}, call_graph, ir_plt)
+
+      assert result.key.reads_session_user?
+    end
+  end
+
+  describe "fold_held_impls/5" do
+    setup %{call_graph: call_graph} do
+      split_graph =
+        call_graph
+        |> CallGraph.clone()
+        |> CallGraph.remove_manually_ported_mfas()
+
+      [split_graph: split_graph]
+    end
+
+    test "syncs what the implementation of a type reached only by a relationship name names", %{
+      call_graph: call_graph,
+      ir_plt: ir_plt,
+      module_info_plt: module_info_plt,
+      split_graph: split_graph
+    } do
+      base_reach = derive_impl_reach([ImplPage7], call_graph, module_info_plt)
+      refute ImplEntity8 in build_sync_constants(base_reach, module_info_plt).synced_types
+
+      {reach, _walks} = fold_held_impls(base_reach, %{}, split_graph, call_graph, ir_plt)
+      constants = build_sync_constants(reach, module_info_plt)
+
+      assert ImplEntity8 in constants.synced_types
+      assert ImplEntity8 in constants.page_types[ImplPage7]
+    end
+
+    test "syncs what an app's implementation for the struct of a held row's field names", %{
+      call_graph: call_graph,
+      ir_plt: ir_plt,
+      module_info_plt: module_info_plt,
+      split_graph: split_graph
+    } do
+      base_reach = derive_impl_reach([ImplPage9], call_graph, module_info_plt)
+
+      {reach, walks} = fold_held_impls(base_reach, %{}, split_graph, call_graph, ir_plt)
+
+      # This app's fixtures name Date in code every page gets, so the page's own walk enters the
+      # implementation too. The walk's types are what an app without that relies on.
+      for {types, _walk} <- walks[ImplPage9] do
+        assert Date in types
+      end
+
+      assert ImplEntity15 in build_sync_constants(reach, module_info_plt).synced_types
+    end
+
+    test "reads nothing of an implementation Hologram ships for its own type", %{
+      call_graph: call_graph,
+      ir_plt: ir_plt
+    } do
+      mfa = {Inspect.Hologram.Entity.Metadata, :inspect, 2}
+
+      assert %{key: read} = read_impl_mfas(%{key: [mfa]}, call_graph, ir_plt)
+
+      assert read.atoms == MapSet.new()
+      assert read.names == MapSet.new()
+    end
+
+    test "follows implementations until nothing new is named", %{
+      call_graph: call_graph,
+      ir_plt: ir_plt,
+      module_info_plt: module_info_plt,
+      split_graph: split_graph
+    } do
+      base_reach = derive_impl_reach([ImplPage7], call_graph, module_info_plt)
+
+      {reach, _walks} = fold_held_impls(base_reach, %{}, split_graph, call_graph, ir_plt)
+
+      assert ImplEntity11 in build_sync_constants(reach, module_info_plt).synced_types
+    end
+
+    test "an implementation doesn't sync the type it's written for", %{
+      call_graph: call_graph,
+      ir_plt: ir_plt,
+      module_info_plt: module_info_plt,
+      split_graph: split_graph
+    } do
+      base_reach = derive_impl_reach([ImplPage3], call_graph, module_info_plt)
+
+      {reach, _walks} = fold_held_impls(base_reach, %{}, split_graph, call_graph, ir_plt)
+
+      refute ImplEntity1 in build_sync_constants(reach, module_info_plt).synced_types
+    end
+
+    test "doesn't count a function of a protocol no code calls", %{
+      call_graph: call_graph,
+      ir_plt: ir_plt,
+      module_info_plt: module_info_plt,
+      split_graph: split_graph
+    } do
+      base_reach = derive_impl_reach([ImplPage7], call_graph, module_info_plt)
+
+      {reach, _walks} = fold_held_impls(base_reach, %{}, split_graph, call_graph, ir_plt)
+
+      refute ImplEntity9 in build_sync_constants(reach, module_info_plt).synced_types
+    end
+
+    test "doesn't count a protocol only the implementation of a type the page doesn't hold calls",
+         %{
+           call_graph: call_graph,
+           ir_plt: ir_plt,
+           module_info_plt: module_info_plt,
+           split_graph: split_graph
+         } do
+      base_reach = derive_impl_reach([ImplPage7], call_graph, module_info_plt)
+
+      {reach, _walks} = fold_held_impls(base_reach, %{}, split_graph, call_graph, ir_plt)
+
+      refute ImplEntity10 in build_sync_constants(reach, module_info_plt).synced_types
+    end
+
+    test "counts a protocol only a plain struct's implementation calls on a held type", %{
+      call_graph: call_graph,
+      ir_plt: ir_plt,
+      module_info_plt: module_info_plt,
+      split_graph: split_graph
+    } do
+      base_reach = derive_impl_reach([ImplPage8], call_graph, module_info_plt)
+
+      {reach, _walks} = fold_held_impls(base_reach, %{}, split_graph, call_graph, ir_plt)
+
+      assert ImplEntity10 in build_sync_constants(reach, module_info_plt).synced_types
+    end
+
+    test "keeps the queries the implementations write", %{
+      call_graph: call_graph,
+      ir_plt: ir_plt,
+      module_info_plt: module_info_plt,
+      split_graph: split_graph
+    } do
+      base_reach = derive_impl_reach([ImplPage7], call_graph, module_info_plt)
+
+      {reach, _walks} = fold_held_impls(base_reach, %{}, split_graph, call_graph, ir_plt)
+
+      roots = MapSet.new(reach[ImplPage7].query_chains, & &1.root)
+
+      assert ImplEntity8 in roots
+      assert ImplEntity11 in roots
+    end
+
+    test "leaves the given reach without what it folded", %{
+      call_graph: call_graph,
+      ir_plt: ir_plt,
+      module_info_plt: module_info_plt,
+      split_graph: split_graph
+    } do
+      base_reach = derive_impl_reach([ImplPage7], call_graph, module_info_plt)
+
+      {reach, _walks} = fold_held_impls(base_reach, %{}, split_graph, call_graph, ir_plt)
+
+      refute ImplEntity8 in base_reach[ImplPage7].modules
+      assert ImplEntity8 in reach[ImplPage7].modules
+    end
+
+    test "holds no type only the rules of a checking page read", %{
+      call_graph: call_graph,
+      ir_plt: ir_plt,
+      module_info_plt: module_info_plt,
+      split_graph: split_graph
+    } do
+      reach_by_page = mentioning_reach([PathPolicyEntity], true)
+
+      assert Entity17 in build_sync_constants(reach_by_page, module_info_plt).page_types[
+               PageModule18
+             ]
+
+      {_reach, walks} = fold_held_impls(reach_by_page, %{}, split_graph, call_graph, ir_plt)
+
+      refute walks[PageModule18]
+             |> Map.keys()
+             |> Enum.any?(&MapSet.member?(&1, Entity17))
+    end
+
+    test "holds no type no session may read", %{
+      call_graph: call_graph,
+      ir_plt: ir_plt,
+      module_info_plt: module_info_plt,
+      split_graph: split_graph
+    } do
+      reach_by_page = mentioning_reach([ImplEntity6], false, false, [:hidden])
+
+      assert ImplEntity12 in build_sync_constants(reach_by_page, module_info_plt).page_types[
+               PageModule18
+             ]
+
+      {_reach, walks} = fold_held_impls(reach_by_page, %{}, split_graph, call_graph, ir_plt)
+
+      refute walks[PageModule18]
+             |> Map.keys()
+             |> Enum.any?(&MapSet.member?(&1, ImplEntity12))
+    end
+
+    test "puts what a kept walk read on the page without walking it", %{
+      call_graph: call_graph,
+      ir_plt: ir_plt,
+      module_info_plt: module_info_plt,
+      split_graph: split_graph
+    } do
+      base_reach = derive_impl_reach([ImplPage7], call_graph, module_info_plt)
+      {_reach, walks} = fold_held_impls(base_reach, %{}, split_graph, call_graph, ir_plt)
+
+      kept_walks =
+        Map.new(walks, fn {page_module, walks_by_types} ->
+          marked =
+            Map.new(walks_by_types, fn {types, walk} ->
+              read = %{walk.read | checks_permissions?: true}
+
+              {types, %{walk | read: read}}
+            end)
+
+          {page_module, marked}
+        end)
+
+      {reach, returned} = fold_held_impls(base_reach, kept_walks, split_graph, call_graph, ir_plt)
+
+      assert reach[ImplPage7].checks_permissions?
+      assert returned == kept_walks
+    end
+  end
+
+  describe "validate_query_chains!/2" do
+    test "passes every page of the suite", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      reach_by_page =
+        derive_kept_reach(Reflection.list_pages(), call_graph, module_info_plt, [])
+
+      assert validate_query_chains!(reach_by_page, module_info_plt) == :ok
+    end
+
+    test "checks the query a page's derived field writes, kept with the page", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      reach_by_page =
+        derive_kept_reach([PageModule24], call_graph, module_info_plt, [])
+
+      assert [%{mfa: {PageModule24, :__derived_holders__, 0}, root: Entity16}] =
+               reach_by_page[PageModule24].query_chains
+    end
+
+    test "leaves out the queries server code writes", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      reach_by_page =
+        derive_kept_reach([PageModule25], call_graph, module_info_plt, [])
+
+      assert reach_by_page[PageModule25].query_chains == []
+    end
+
+    test "refuses a kept page's query", %{module_info_plt: module_info_plt} do
+      chain = %{
+        bare?: false,
+        db_read: nil,
+        final_sort?: false,
+        line: 1,
+        mfa: {PageModule18, :template, 0},
+        root: Entity1,
+        steps: []
+      }
+
+      reach_by_page =
+        update_in(mentioning_reach([], false)[PageModule18].query_chains, &[chain | &1])
+
+      assert_raise Hologram.CompileError,
+                   ~r/reads Hologram\.Test\.Fixtures\.Entity\.Module1, which declares no allow lines/,
+                   fn ->
+                     validate_query_chains!(reach_by_page, module_info_plt)
+                   end
+    end
+  end
+
+  describe "build_sync_constants_js/1" do
+    test "renders the policy digest the sync constants carry" do
+      sync_constants = %{@empty_sync_constants | policy_digest: "my_policy_digest"}
+
+      assert build_sync_constants_js(sync_constants) ==
+               ~s/globalThis.Hologram.sync = {dataModelDigest: "my_data_model_digest", expandedRoles: {}, lazyTypes: [], model: {}, policyDigest: "my_policy_digest", protocolVersion: #{Frame.protocol_version()}, syncedTypes: [], userEntity: null};/
+    end
+
+    test "renders the data model digest the sync constants carry" do
+      assert build_sync_constants_js(@empty_sync_constants) ==
+               ~s/globalThis.Hologram.sync = {dataModelDigest: "my_data_model_digest", expandedRoles: {}, lazyTypes: [], model: {}, policyDigest: null, protocolVersion: #{Frame.protocol_version()}, syncedTypes: [], userEntity: null};/
+    end
+
+    # Spelled as the model's keys are, which is how a query term names its entity type.
+    test "renders the entity types sync sends rows of" do
+      sync_constants = %{@empty_sync_constants | synced_types: [Entity15, Entity16]}
+
+      assert build_sync_constants_js(sync_constants) =~
+               ~s/syncedTypes: ["Hologram.Test.Fixtures.Entity.Module15","Hologram.Test.Fixtures.Entity.Module16"], /
+    end
+
+    # Spelled as the model's keys are, which is how a query term names its entity type.
+    test "renders the entity types sync sends only the rows queries read" do
+      sync_constants = %{
+        @empty_sync_constants
+        | lazy_types: [Entity16],
+          synced_types: [Entity15, Entity16]
+      }
+
+      assert build_sync_constants_js(sync_constants) =~
+               ~s/lazyTypes: ["Hologram.Test.Fixtures.Entity.Module16"], /
+    end
+
+    # Spelled as the model's keys are, which is how a query term names its entity type.
+    test "renders the user entity type the sync constants carry" do
+      sync_constants = %{@empty_sync_constants | user_entity: UserEntity}
+
+      assert build_sync_constants_js(sync_constants) =~
+               ~s/userEntity: "Hologram.Test.Fixtures.Entity.Module14"};/
+    end
+
+    # A client asked whether a user holds a global role refuses an unknown one by these keys and
+    # looks for every module carrying the one asked about.
+    test "renders the global roles with the modules carrying each" do
+      sync_constants = %{@empty_sync_constants | role_modules: [RoleModule1, RoleModule2]}
+
+      assert build_sync_constants_js(sync_constants) ==
+               ~s/globalThis.Hologram.sync = {dataModelDigest: "my_data_model_digest", expandedRoles: {"Hologram.Test.Fixtures.Role.Module1":["Hologram.Test.Fixtures.Role.Module1","Hologram.Test.Fixtures.Role.Module2"],"Hologram.Test.Fixtures.Role.Module2":["Hologram.Test.Fixtures.Role.Module2"]}, lazyTypes: [], model: {}, policyDigest: null, protocolVersion: #{Frame.protocol_version()}, syncedTypes: [], userEntity: null};/
+    end
+
+    defmodule BigFloatLiteral do
+      use Hologram.Entity
+
+      derived :cap, :float, fn -> 28_097_012_775_158_772_737 end
+    end
+
+    defmodule BigIntegerBoard do
+      use Hologram.Entity
+
+      attribute :n, :integer, in: 0..9_007_199_254_740_993
+
+      relationship :cards, [Hologram.CompilerTest.BigIntegerCard], inverse: board
+
+      derived :cap, :integer, fn -> 9_007_199_254_740_993 end
+
+      derived :many_cards, [Hologram.CompilerTest.BigIntegerCard], fn cards ->
+        take(cards, 9_007_199_254_740_993)
+      end
+
+      derived :over, :boolean, fn n -> query(n > 9_007_199_254_740_993) end
+
+      allow :read, when: n == 9_007_199_254_740_993
+    end
+
+    defmodule BigIntegerCard do
+      use Hologram.Entity
+
+      relationship :board, BigIntegerBoard, optional: true
+
+      allow :read
+    end
+
+    test "marks a big integer literal wherever a rule or a derived field holds one" do
+      put_derived_definitions([BigIntegerBoard])
+
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: MapSet.new([BigIntegerBoard, BigIntegerCard])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"cap":{"definition":{"value":{"$integer":"9007199254740993"}}/
+             )
+
+      assert String.contains?(js, ~s/["n",">",{"$integer":"9007199254740993"}]/)
+      assert String.contains?(js, ~s/"take":{"$integer":"9007199254740993"}/)
+      assert String.contains?(js, ~s/["n","==",{"$integer":"9007199254740993"}]/)
+    end
+
+    test "spells a big integer bound of an in constraint as text" do
+      put_derived_definitions([BigIntegerBoard])
+
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: MapSet.new([BigIntegerBoard, BigIntegerCard])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(js, ~s/"n":{"in":{"first":0,"last":"9007199254740993","step":1}/)
+    end
+
+    # JavaScript and Erlang round this integer to different floats, so the build hands over the
+    # float the server compares with rather than the digits.
+    test "renders an integer a float derived field holds as the server's float" do
+      put_derived_definitions([BigFloatLiteral])
+
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([BigFloatLiteral])}
+
+      float_js = Jason.encode!(28_097_012_775_158_772_737 * 1.0)
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(js, ~s/"cap":{"definition":{"value":#{float_js}},/)
+    end
+
+    # A client computes a derived field itself, from the definition the build resolved - spelled in
+    # the shapes its query kernel reads, values as the wire spells them.
+    test "renders a derived field holding a value with its declared type and its definition" do
+      put_derived_definitions([Entity32, Entity34])
+
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([Entity34])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"active":{"definition":{"condition":[["score",">",0],["score","<",3]]},/ <>
+                 ~s/"kind":"scalar","type":"boolean","values":null}/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"badge":{"definition":{"else":{"value":null},"if":[["score",">=",3]],/ <>
+                 ~s/"then":{"value":"top"}},"kind":"scalar","type":"string","values":null}/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"display_name":{"definition":{"concat":[{"name":"nickname"},{"value":" ("},/ <>
+                 ~s/{"name":["channel","name"]},{"value":")"}]},"kind":"scalar","type":"string","values":null}/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"featured":{"definition":{"condition":[{"or":[[["score","not_in",[0]]],/ <>
+                 ~s/[["nickname","==","lead"]]]}]},"kind":"scalar","type":"boolean","values":null}/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"ranked":{"definition":{"condition":[{"or":[[["score","in",[1,2]]],/ <>
+                 ~s/[[["channel","name"],"in",["general"]],["score",">",-1]]]}]},/ <>
+                 ~s/"kind":"scalar","type":"boolean","values":null}/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"top_score":{"definition":{"value":10},"kind":"scalar","type":"integer","values":null}/
+             )
+    end
+
+    test "renders a derived enum with its labels, its values and the values compared with it spelled as labels" do
+      put_derived_definitions([Entity34, Entity39])
+
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([Entity39])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"tier":{"definition":{"else":{"else":{"value":"bronze"},"if":[["score",">",5]],/ <>
+                 ~s/"then":{"value":"silver"}},"if":[["score",">",10]],"then":{"value":"gold"}},/ <>
+                 ~s/"kind":"scalar","type":"enum","values":["gold","silver","bronze"]}/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"gold":{"definition":{"condition":[["tier","==","gold"]]},/ <>
+                 ~s/"kind":"scalar","type":"boolean","values":null}/
+             )
+    end
+
+    test "renders a derived field's query with the owner and the chain its rows are read from" do
+      put_derived_definitions([Entity37, Entity38])
+
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([Entity37])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"unread_count":{"definition":{"query":{"cardinality":"count",/ <>
+                 ~s/"entity":"Hologram.Test.Fixtures.Entity.Module38",/ <>
+                 ~s/"filter":[["created_at",">",{"attribute":{"name":"last_read_at","outer":1}}]],/ <>
+                 ~s/"include":{},"skip":null,"sort":[],/ <>
+                 ~s/"source":{"chain":["messages"],"owner":"Hologram.Test.Fixtures.Entity.Module37"},/ <>
+                 ~s/"take":null}},"kind":"scalar","type":"integer","values":null}/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"authored_messages":{"definition":{"query":{"cardinality":"set",/ <>
+                 ~s/"entity":"Hologram.Test.Fixtures.Entity.Module38","filter":[],/ <>
+                 ~s/"include":{"author":{"cardinality":"set","entity":"Hologram.Test.Fixtures.Entity.Module1",/ <>
+                 ~s/"filter":[],"include":{},"skip":null,"sort":[],"take":null}},/ <>
+                 ~s/"skip":null,"sort":[["id","asc"]],/ <>
+                 ~s/"source":{"chain":["messages"],"owner":"Hologram.Test.Fixtures.Entity.Module37"},/ <>
+                 ~s/"take":null}},"entity":"Hologram.Test.Fixtures.Entity.Module38","kind":"set"}/
+             )
+    end
+
+    test "renders a derived set's order and bounds" do
+      put_derived_definitions([Entity37, Entity38])
+
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([Entity37])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"recent_messages":{"definition":{"query":{"cardinality":"set",/ <>
+                 ~s/"entity":"Hologram.Test.Fixtures.Entity.Module38","filter":[],"include":{},/ <>
+                 ~s/"skip":null,"sort":[["created_at","desc"],["id","asc"]],/ <>
+                 ~s/"source":{"chain":["messages"],"owner":"Hologram.Test.Fixtures.Entity.Module37"},/ <>
+                 ~s/"take":3}},"entity":"Hologram.Test.Fixtures.Entity.Module38","kind":"set"}/
+             )
+    end
+
+    test "renders a derived set an if chooses and one holding nil" do
+      put_derived_definitions([Entity37, Entity38])
+
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([Entity37])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"nothing":{"definition":{"value":null},/ <>
+                 ~s/"entity":"Hologram.Test.Fixtures.Entity.Module38","kind":"set"}/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"picked":{"definition":{"else":{"query":{"cardinality":"set",/ <>
+                 ~s/"entity":"Hologram.Test.Fixtures.Entity.Module38","filter":[],"include":{},/ <>
+                 ~s/"skip":null,"sort":[["id","asc"]],/ <>
+                 ~s/"source":{"chain":["messages","channel","messages"],/ <>
+                 ~s/"owner":"Hologram.Test.Fixtures.Entity.Module37"},"take":null}},/ <>
+                 ~s/"if":[["name","==","general"]],/ <>
+                 ~s/"then":{"query":{"cardinality":"set","entity":"Hologram.Test.Fixtures.Entity.Module38",/ <>
+                 ~s/"filter":[],"include":{},"skip":null,"sort":[["id","asc"]],/ <>
+                 ~s/"source":{"chain":["messages"],"owner":"Hologram.Test.Fixtures.Entity.Module37"},/ <>
+                 ~s/"take":1}}},"entity":"Hologram.Test.Fixtures.Entity.Module38","kind":"set"}/
+             )
+    end
+
+    test "renders a derived row and a quantifier reaching the owner from inside a query" do
+      put_derived_definitions([Entity32, Entity40])
+
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([Entity32, Entity40])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"first_message":{"definition":{"query":{"cardinality":"one",/ <>
+                 ~s/"entity":"Hologram.Test.Fixtures.Entity.Module33","filter":[],"include":{},/ <>
+                 ~s/"skip":null,"sort":[["position","asc"],["id","asc"]],/ <>
+                 ~s/"source":{"chain":["messages"],"owner":"Hologram.Test.Fixtures.Entity.Module32"},/ <>
+                 ~s/"take":null}},"entity":"Hologram.Test.Fixtures.Entity.Module33","kind":"one"}/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"filter":[{"filter":[["c","==",{"attribute":{"name":"name","outer":2}}]],/ <>
+                 ~s/"quantifier":"any","source":["tags"]}]/
+             )
+    end
+
+    # A build declaring no entity type says null, so no client of it asks to sync.
+    test "renders null when the sync constants carry no data model digest" do
+      sync_constants = %{@empty_sync_constants | data_model_digest: nil}
+
+      assert build_sync_constants_js(sync_constants) == "globalThis.Hologram.sync = null;"
+    end
+
+    # The verdict entry the build bakes for the given operation, reading the given types.
+    defp verdict_entry_js(entity_type, operation, read_types) do
+      reads_js = Enum.map_join(read_types, ",", &~s/"#{inspect(&1)}"/)
+      key = Hologram.Policy.verdict_key(entity_type, operation)
+
+      ~s/{"reads":[#{reads_js}],"verdict":"#{key}"}/
+    end
+
+    defp sync_constants_js_for(entity_type) do
+      build_sync_constants_js(%{@empty_sync_constants | entity_types: MapSet.new([entity_type])})
+    end
+
+    defmodule BakedBoard do
+      use Hologram.Entity
+
+      relationship :cards, [Hologram.CompilerTest.BakedCard], inverse: board
+
+      derived :top_cards, [Hologram.CompilerTest.BakedCard], fn cards ->
+        cards
+        |> sort(rank: :desc)
+        |> take(2)
+      end
+
+      allow :read, when: any(card <- top_cards, card.rank == 1)
+    end
+
+    defmodule BakedCard do
+      use Hologram.Entity
+
+      attribute :rank, :integer
+
+      relationship :board, BakedBoard, optional: true
+
+      allow :read
+    end
+
+    defmodule BakedChangedBoard do
+      use Hologram.Entity
+
+      attribute :title, :string
+
+      relationship :cards, [Hologram.CompilerTest.BakedCard]
+
+      derived :top_cards, [Hologram.CompilerTest.BakedCard], fn cards -> take(cards, 2) end
+
+      allow :read
+      allow :update, when: any(card <- top_cards, card.rank == 1) and new(title) == "x"
+    end
+
+    defmodule BakedProject do
+      use Hologram.Entity
+
+      attribute :name, :string
+      attribute :starts_at, :datetime
+
+      relationship :members, [Hologram.CompilerTest.BakedMember], inverse: project
+
+      allow :read, when: any(member <- members, member.user_id == user_id())
+      allow :update, when: any(member <- members, any(label <- member.labels, label.name == name))
+
+      allow :update,
+        as: :archive,
+        only: [name],
+        when:
+          none(
+            member <- members,
+            member.seat == :full and member.joined_at > ^~U[2026-01-01 00:00:00Z]
+          )
+
+      allow :update,
+        as: :publish,
+        only: [name],
+        when:
+          any(
+            member <- members,
+            starts_at > ^~U[2026-01-01 00:00:00Z] and
+              member.user.created_at > ^~U[2026-01-01 00:00:00Z]
+          )
+
+      allow :update,
+        as: :close,
+        only: [name],
+        when:
+          any(
+            member <- members,
+            any(other <- members, other.joined_at > ^~U[2026-01-01 00:00:00Z])
+          )
+
+      allow :delete, when: name == "draft" or none(members)
+
+      allow :update,
+        as: :share,
+        only: [name],
+        when: any(member <- members, none(label <- member.labels, label.name == "x"))
+    end
+
+    defmodule BakedMember do
+      use Hologram.Entity
+
+      attribute :joined_at, :datetime
+      attribute :seat, :enum, values: [:viewer, :full]
+
+      relationship :labels, [Hologram.CompilerTest.BakedLabel]
+      relationship :project, BakedProject, optional: true
+      relationship :user, Hologram.Test.Fixtures.Entity.Module14, optional: true
+
+      allow :read
+    end
+
+    defmodule BakedLabel do
+      use Hologram.Entity
+
+      attribute :name, :string
+
+      allow :read
+    end
+
+    defmodule BakedReport do
+      use Hologram.Entity
+
+      attribute :reviewed, :boolean, server_only: true
+      attribute :title, :string
+
+      allow :read, when: reviewed == true or title == "x"
+    end
+
+    defmodule BakedReportNote do
+      use Hologram.Entity
+
+      relationship :report, BakedReport, optional: true
+
+      allow :read, when: report.reviewed == true
+    end
+
+    defmodule BakedServerOnlyDefault do
+      use Hologram.Entity
+
+      attribute :label, :string, default: "label-default"
+      attribute :note, :string, optional: true, server_only: true
+      attribute :token, :string, default: "token-default", server_only: true
+
+      allow :read
+    end
+
+    defmodule BakedServerOnlyConstraints do
+      use Hologram.Entity
+
+      attribute :code, :string, server_only: true, unique: true
+      attribute :label, :string, max_length: 10
+      attribute :pin, :string, format: ~r/^[0-9]+$/, min_length: 4, server_only: true
+      attribute :rank, :integer, max: 9, min: 1, optional: true, server_only: true
+      attribute :slug, :string
+      attribute :suffix, :string, server_only: true
+
+      unique [slug, suffix]
+
+      allow :read
+    end
+
+    defmodule BakedDefaultMinLength do
+      use Hologram.Entity
+
+      attribute :code, :string, length: 3
+      attribute :count, :integer
+      attribute :note, :string, min_length: 0
+      attribute :secret, :string, server_only: true
+      attribute :title, :string
+
+      allow :read
+    end
+
+    defmodule BakedSharedProject do
+      use Hologram.Entity
+
+      attribute :name, :string
+      attribute :title, :string
+
+      relationship :labels, [Hologram.CompilerTest.BakedLabel]
+
+      allow :read
+      allow :update, except: [name], when: none(labels)
+    end
+
+    defmodule BakedSecretBoard do
+      use Hologram.Entity
+
+      attribute :code, :string, server_only: true
+
+      relationship :notes, [Hologram.CompilerTest.BakedSecretNote], inverse: board
+
+      allow :read, as: :peek_note, when: any(note <- notes, note.secret == "secret-x")
+
+      allow :read,
+        as: :peek_tag,
+        when: any(note <- notes, any(tag <- note.tags, tag.label == "secret-y"))
+
+      allow :read, as: :peek_code, when: any(note <- notes, code == "secret-w")
+
+      allow :read,
+        as: :peek_title,
+        when: any(note <- notes, note.title == "t" or note.secret == "secret-z")
+
+      allow :read, as: :peek_path, when: any(note <- notes, note.board.code != "secret-v")
+
+      allow :read,
+        as: :peek_name,
+        when: any(note <- notes, any(tag <- note.tags, tag.name == code))
+    end
+
+    defmodule BakedSecretNote do
+      use Hologram.Entity
+
+      attribute :secret, :string, server_only: true
+      attribute :title, :string
+
+      relationship :board, BakedSecretBoard, optional: true
+      relationship :tags, [Hologram.CompilerTest.BakedSecretTag], inverse: note
+
+      allow :read
+    end
+
+    defmodule BakedSecretTag do
+      use Hologram.Entity
+
+      attribute :label, :string, server_only: true
+      attribute :name, :string
+
+      relationship :note, BakedSecretNote, optional: true
+
+      allow :read
+    end
+
+    defmodule BakedHiddenProject do
+      use Hologram.Entity
+
+      attribute :archived, :boolean
+
+      allow :update
+    end
+
+    defmodule BakedHiddenTask do
+      use Hologram.Entity
+
+      relationship :project, BakedHiddenProject, optional: true
+
+      allow :read, when: project.archived == false
+    end
+
+    # Every admitted attribute type in one entry, since a value's type is not recoverable from
+    # the value itself - the client reads a date, an enum and a uuid apart only by what this says.
+    test "injects the attribute types the client reads rows by" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([Entity4])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/model: {"Hologram.Test.Fixtures.Entity.Module4":{"attributes":{"a":"date",/ <>
+                 ~s/"b":"datetime","c":"enum","created_at":"datetime","d":"float","id":"id",/ <>
+                 ~s/"server_created_at":"datetime","server_created_seq":"integer","server_updated_at":"datetime","server_updated_seq":"integer",/ <>
+                 ~s/"updated_at":"datetime"},"constraints":{},"creatorRoles":[],/ <>
+                 ~s/"defaults":{"c":Type.atom("x")},"derived":{},/ <>
+                 ~s/"enumValues":{"c":["x","y"]},"expandedRoles":{},"frameworkFields":[],"inverses":{},/ <>
+                 ~s/"operations":["create","delete","grant_role","read","read_roles",/ <>
+                 ~s/"revoke_role","update"],"policy":{},/ <>
+                 ~s/"relationships":{},"roles":[],"serverOnly":[],"verdicts":{}}}/
+             )
+    end
+
+    # The client refuses an undeclared role with the server's own sentence, from this list.
+    test "names a type's declared roles, sorted" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([PolicyEntity])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(js, ~s/"roles":["editor","maintainer","owner","viewer"],/)
+    end
+
+    # A role check looks for every role carrying the one asked about, from this map - owner
+    # extends editor, so an owner holds editor and not the other way round.
+    test "names the roles carrying each declared role, sorted" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([PolicyEntity])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"expandedRoles":{"editor":["editor","owner"],"maintainer":["maintainer"],/ <>
+                 ~s/"owner":["owner"],"viewer":["viewer"]},/
+             )
+    end
+
+    # The client refuses an operation nothing declares with the server's own sentence, from this
+    # list - the framework's seven and the type's own, whether or not the build checks permissions
+    # (a type declaring nothing renders the seven alone, asserted with the whole entry in "injects
+    # the attribute types the client reads rows by").
+    test "names the operations a type can be asked about, sorted" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([PolicyEntity])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"operations":["archive","create","delete","grant_role","publish","read",/ <>
+                 ~s/"read_roles","revoke_role","update"],/
+             )
+    end
+
+    # A name is a key of the policy, as an operation is, so the client asks it the same way and
+    # refuses a name nothing carries with the same sentence.
+    test "bakes a named line under its name and names it among the operations" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([NamedChannel])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"operations":["archive","create","delete","grant_role","read","read_roles",/ <>
+                 ~s/"revoke_role","update"],/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"policy":{"archive":[{"predicates":[["owner_id","==",{"actor":true}]]/
+             )
+    end
+
+    test "bakes a rule reading the row after the change with its clauses as written" do
+      js = sync_constants_js_for(ChangedTask)
+
+      assert String.contains?(
+               js,
+               ~s/{"new":{"predicates":[["status","==","pending"],/ <>
+                 ~s/[{"name":"status","outer":1},"==","approved"]]},/ <>
+                 ~s/"predicates":[["status","==","pending"]],"to":/
+             )
+    end
+
+    test "bakes a role asked of the row after the change" do
+      js = sync_constants_js_for(ChangedTask)
+
+      assert String.contains?(
+               js,
+               ~s/{"new":{"predicates":[{"hasRole":[["project"],/ <>
+                 ~s/"#{inspect(ChangedProject)}",["member"]]}]},"predicates":[]/
+             )
+    end
+
+    test "bakes both parents' role checks under a move's name" do
+      js = sync_constants_js_for(ChangedTask)
+      role = ~s/["project"],"#{inspect(ChangedProject)}",["member"]/
+
+      assert String.contains?(
+               js,
+               ~s/"move":[{"new":{"predicates":[{"hasRole":[#{role}]}]},"predicates":[],/ <>
+                 ~s/"to":[["rel",#{role}]],"via":null}]/
+             )
+    end
+
+    test "bakes an operation asked of the row the row after the change leads to" do
+      js = sync_constants_js_for(ChangedTask)
+
+      assert String.contains?(
+               js,
+               ~s/{"new":{"predicates":[{"can":["read",["project"]]}]},"predicates":[]/
+             )
+    end
+
+    test "bakes the names update lines carry" do
+      js = sync_constants_js_for(ChangedTask)
+
+      assert String.contains?(js, ~s/"updateNames":["approve","move"]/)
+    end
+
+    test "bakes no update names for a type with none" do
+      js = sync_constants_js_for(ChangedProject)
+
+      refute String.contains?(js, ~s/"updateNames"/)
+    end
+
+    # A field key is spelled the way a per-role key is, so the client asks a field the way it asks a
+    # role.
+    test "bakes a field-limited line under each field it covers" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([LimitedChannel])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(js, ~s/"update:tags":[{"predicates":[["archived","==",false]]/)
+      assert String.contains?(js, ~s/"update:topic":[{"predicates":[["archived","==",false]]/)
+    end
+
+    # The client writes a creator's grants itself as it creates the row, so the build names which
+    # roles those are - a type declaring none renders an empty list, asserted with the whole entry
+    # in "injects the attribute types the client reads rows by".
+    test "names the roles a creator takes, sorted" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([PolicyEntity])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(js, ~s/"creatorRoles":["maintainer","owner"],/)
+    end
+
+    # The client judges a written value by these, so the name a violation is reported under is the
+    # name the build writes - min_length, not the camelCase of its neighbours.
+    test "injects the declared constraints under the option names a violation names" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([Entity10])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(js, ~s/"bio":{"max_length":10,"min_length":1,"optional":true},/)
+      assert String.contains?(js, ~s/"country_code":{"length":2,"optional":true},/)
+      assert String.contains?(js, ~s/"username":{"max_length":8,"min_length":3,"optional":true}/)
+    end
+
+    # A bound is the literal the declaration wrote, and rating declares both spellings of the same
+    # number on one attribute - a float attribute takes `min: 0` beside `max: 5.0`, which the wire
+    # would spell alike and the term encoder keeps apart.
+    test "injects a numeric bound as the encoded term its literal builds" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([Entity10])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"count":{"max":Type.integer(10n),"min":Type.integer(1n)},/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"rating":{"max":Type.float(5.0),"min":Type.integer(0n),"optional":true},/
+             )
+    end
+
+    test "injects a temporal bound as the encoded struct its literal builds" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([Entity10])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"released_on":{"max":Type.map([[Type.atom("__struct__"), Type.atom("Elixir.Date")], / <>
+                 ~s/[Type.atom("calendar"), Type.atom("Elixir.Calendar.ISO")], / <>
+                 ~s/[Type.atom("day"), Type.integer(31n)], [Type.atom("month"), Type.integer(12n)], / <>
+                 ~s/[Type.atom("year"), Type.integer(2030n)]]),"optional":true}/
+             )
+    end
+
+    # A compiled pattern exists only inside the runtime that compiled it, so what travels is what
+    # compiles into one - the source and the options it was written with.
+    test "injects a declared format as its source and its options" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([Entity10])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"handle":{"format":{"opts":Type.list([]),"source":"^[a-z_]+$"},"min_length":3,"optional":true},/
+             )
+    end
+
+    # Not every compile option is a NAME: ~r/@/s reads back as [:dotall, {:newline, :anycrlf}],
+    # and a tuple has none to write - which is why the options travel as the term they are.
+    test "injects a declared format's options as the term the declaration held" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([Entity10])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"email":{"format":{"opts":Type.list([Type.atom("dotall"), / <>
+                 ~s/Type.tuple([Type.atom("newline"), Type.atom("anycrlf")])]),"source":"@"},/ <>
+                 ~s/"min_length":1,"optional":true},/
+             )
+    end
+
+    # The step travels with the ends: 0..100//5 admits 5 and refuses 7, so a client told only
+    # where the range starts and stops would answer differently from the server.
+    test "injects a declared range as its ends and its step" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([Entity10])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"percent":{"in":{"first":0,"last":100,"step":5},"optional":true},/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"priority":{"in":{"first":1,"last":5,"step":1},"optional":true},/
+             )
+    end
+
+    test "injects the uniqueness a declaration asks for" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([Entity19])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"constraints":{"code":{"max_bytes":2692,"min_length":1,"optional":true,"unique":true},/ <>
+                 ~s/"slug":{"max_bytes":2692,"min_length":1,"unique":true}}/
+             )
+    end
+
+    # The bound is no declaration option: the server works it out from the keys the type
+    # declares, so a key's string carries it whether or not it declares anything else.
+    test "injects the byte bound a key puts on its strings" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([Entity52])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"constraints":{"position":{"optional":true},"slug":{"max_bytes":2665,"min_length":1}}/
+             )
+    end
+
+    # A key's bound on the string beside a server-only one stays the bound the server judges it by.
+    test "leaves out the constraints of a server-only attribute" do
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: MapSet.new([BakedServerOnlyConstraints])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"constraints":{"label":{"max_length":10,"min_length":1},"slug":{"max_bytes":1335,"min_length":1}}/
+             )
+    end
+
+    # A text attribute declaring no length rule is judged by the validator's min_length of 1, so the
+    # client is handed that bound as if it were declared. An attribute holding no option at all, a
+    # server-only one included, is left out.
+    test "injects the min_length a text attribute is judged by when it declares none" do
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: MapSet.new([BakedDefaultMinLength])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"constraints":{"code":{"length":3},"note":{"min_length":0},"title":{"min_length":1}}/
+             )
+    end
+
+    # A default is the literal the declaration wrote, so it travels as the term that literal
+    # becomes in transpiled code rather than as the way the wire spells the same value - a struct
+    # built on the client holds what was declared, and `default: 5` and `default: 5.0` are two
+    # different things to hold.
+    test "injects the declared defaults as encoded terms" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([Entity4])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(js, ~s/"defaults":{"c":Type.atom("x")}/)
+    end
+
+    test "leaves out the default of a server-only attribute" do
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: MapSet.new([BakedServerOnlyDefault])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(js, ~s/"defaults":{"label":Type.bitstring("label-default")}/)
+      refute String.contains?(js, "token-default")
+    end
+
+    # A construction naming two of them reports the FIRST, so the order is the refusal's rather
+    # than sorted - a client reporting the other would answer a question the server never got.
+    test "injects the framework-owned attribute names of a job type, in the order they are refused" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([JobModule1])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"frameworkFields":["actor","actor_id","actor_kind","attempt","ended_at","error","node","scheduled_at","started_at","status"]/
+             )
+    end
+
+    test "names the operations a job type can be asked about, the job ones among them" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([JobModule1])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"operations":["cancel","create","delete","grant_role","read","read_roles",/ <>
+                 ~s/"revoke_role","update"],/
+             )
+    end
+
+    test "injects a job type's actor relationship to the user entity type, and its inverse there" do
+      put_derived_definitions([JobModule5, UserEntity])
+
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: MapSet.new([JobModule5, UserEntity])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"relationships":{"actor":{"optional":true,"toMany":false,"type":"Hologram.Test.Fixtures.Entity.Module14"}}/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"inverses":{"jobs":{"forward":"actor","reference":true,"sort":[],"toMany":true,"type":"Hologram.Test.Fixtures.Job.Module5"}}/
+             )
+    end
+
+    test "injects the relationships with their target types, cardinality and optionality" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([Entity3])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"relationships":{"a":{"optional":false,"sort":[],"toMany":true,"type":"Hologram.Test.Fixtures.Entity.Module2"},/ <>
+                 ~s/"b":{"optional":true,"toMany":false,"type":"Hologram.Test.Fixtures.Entity.Module2"},/ <>
+                 ~s/"c":{"optional":false,"toMany":false,"type":"Hologram.Test.Fixtures.Entity.Module1"}}/
+             )
+    end
+
+    test "injects a to-many's declared order" do
+      defmodule SortedToManyFixture do
+        use Hologram.Entity
+
+        alias Hologram.Test.Fixtures.Entity.Module28
+
+        relationship :messages, [Module28], sort: [position: :desc, body: :asc]
+      end
+
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([SortedToManyFixture])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"relationships":{"messages":{"optional":false,"sort":[["position","desc"],["body","asc"]],"toMany":true,"type":"Hologram.Test.Fixtures.Entity.Module28"}}/
+             )
+    end
+
+    test "injects the inverses with what they reverse, their cardinality and their order" do
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: MapSet.new([Entity26, Entity29])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"inverses":{"messages":{"forward":"channel","reference":true,"sort":[["position","asc"]],"toMany":true,"type":"Hologram.Test.Fixtures.Entity.Module28"},/ <>
+                 ~s/"topic":{"forward":"channel","reference":true,"sort":[],"toMany":false,"type":"Hologram.Test.Fixtures.Entity.Module27"}}/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"inverses":{"messages":{"forward":"labels","reference":false,"sort":[],"toMany":true,"type":"Hologram.Test.Fixtures.Entity.Module28"}}/
+             )
+    end
+
+    # The NAME travels while the value never does: a client that knows the attribute exists and
+    # is not for it can say so, where one that never heard of it would answer nil.
+    test "injects the names of the attributes a client may not have" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([Entity15])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(js, ~s/"serverOnly":["secret_note","token"]/)
+    end
+
+    # A bundle carries the model of the types its own queries reach and no others: a type a
+    # client can never hold is one it is told nothing about, its attribute names included.
+    test "injects nothing about a type the client can never hold" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([Entity4])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      refute String.contains?(js, "Hologram.Test.Fixtures.Entity.Module15")
+      refute String.contains?(js, "secret_note")
+    end
+
+    # The rules a client checks permissions by, spelled the way the rows it checks them against
+    # are spelled - a predicate value travels as the wire spells it.
+    test "injects the rules a client checks permissions by" do
+      entity_types = MapSet.new([PolicyEntity, RoleGrant])
+
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: entity_types
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      # A predicate rule, a grant reference on the entity itself, one on its whole type and one on
+      # a related row, and a delegating rule - one of each kind the evaluator has to read.
+      assert String.contains?(
+               js,
+               ~s/"read":[{"predicates":[["public","==",true]],"to":null,"via":null}/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"to":[["own",["viewer"]],["type","Hologram.Test.Fixtures.Policy.Module2",["admin"]]]/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"delete":[{"predicates":[],"to":[["rel",["parent"],"Hologram.Test.Fixtures.Policy.Module2",["admin"]]],"via":null}]/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"publish":[{"predicates":[],"to":null,"via":["publish",["parent"]]}]/
+             )
+    end
+
+    # A member and its trailing comma, never a member plus whichever key follows it.
+    test "bakes a grant lifecycle rule under its per-role key beside the bare one" do
+      entity_types = MapSet.new([PolicyEntity, RoleGrant])
+
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: entity_types
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      owner_rule = ~s/{"predicates":[],"to":[["own",["owner"]]],"via":null}/
+
+      assert String.contains?(js, ~s/"grant_role":[#{owner_rule},#{owner_rule}],/)
+      assert String.contains?(js, ~s/"grant_role:editor":[#{owner_rule}],/)
+      assert String.contains?(js, ~s/"grant_role:owner":[#{owner_rule}],/)
+    end
+
+    # The acting user is named rather than carried: the client binds its own id when it evaluates
+    # the rule.
+    test "names the acting user in a rule that references them" do
+      entity_types = MapSet.new([PolicyEntity, RoleGrant])
+
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: entity_types
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"archive":[{"predicates":[["author_id","==",{"actor":true}]]/
+             )
+    end
+
+    # A disjunction rides beside the triples as an object holding its alternatives, which is how
+    # the evaluator tells it from a triple.
+    test "bakes a condition holding a disjunction as an or clause" do
+      entity_types = MapSet.new([DisjunctionPolicyEntity, RoleGrant])
+
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: entity_types
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"read":[{"predicates":[{"or":[[["author_id","==",{"actor":true}]],[["shared","==",true]]]}],"to":null,"via":null}]/
+             )
+    end
+
+    test "bakes logged_in() as a clause of its own" do
+      entity_types = MapSet.new([Hologram.Test.Fixtures.Policy.Module69, RoleGrant])
+
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: entity_types
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"read":[{"predicates":[{"or":[[["public","==",true]],[{"loggedIn":true}]]}],"to":null,"via":null}]/
+             )
+    end
+
+    test "bakes quantified conditions in the shape the query kernel's filters take" do
+      put_derived_definitions([UserEntity])
+
+      entity_types =
+        MapSet.new([
+          BakedProject,
+          BakedMember,
+          BakedLabel,
+          Hologram.Test.Fixtures.Entity.Module14,
+          RoleGrant
+        ])
+
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: entity_types
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"read":[{"predicates":[{"filter":[["user_id","==",{"actor":true}]],"quantifier":"any","source":["members"]}],"to":null,"via":null}]/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"update":[{"predicates":[{"filter":[{"filter":[["name","==",{"attribute":{"name":"name","outer":2}}]],"quantifier":"any","source":["labels"]}],"quantifier":"any","source":["members"]}],"to":null,"via":null}]/
+             )
+    end
+
+    # A deciding quantifier renders as any other, since the rows a client holds of its set decide
+    # what one row can, and the server's verdict answers its operation whole: the key the verdict is
+    # sent under and the types whose unanswered writes make it stale. The read rule's any reads no
+    # none or all, and the whole-row update rule none either, and every member and label is read by
+    # everyone, so neither operation has a verdict. The publish line reads a member's user, which a
+    # reader may not hold, so it has one too.
+    test "bakes a deciding quantifier as it is and its operation's verdict key and reads" do
+      put_derived_definitions([UserEntity])
+
+      entity_types =
+        MapSet.new([
+          BakedProject,
+          BakedMember,
+          BakedLabel,
+          Hologram.Test.Fixtures.Entity.Module14,
+          RoleGrant
+        ])
+
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: entity_types
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"delete":[{"predicates":[{"or":[[["name","==","draft"]],[{"filter":[],"quantifier":"none","source":["members"]}]]}],"to":null,"via":null}]/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"share":[{"predicates":[{"filter":[{"filter":[["name","==","x"]],"quantifier":"none","source":["labels"]}],"quantifier":"any","source":["members"]}],"to":null,"via":null}]/
+             )
+
+      member_types = [BakedMember, BakedProject]
+      label_types = [BakedLabel, BakedMember, BakedProject]
+      user_types = [BakedMember, BakedProject, Hologram.Test.Fixtures.Entity.Module14]
+
+      field_types = [
+        BakedLabel,
+        BakedMember,
+        BakedProject,
+        Hologram.Test.Fixtures.Entity.Module14
+      ]
+
+      verdicts_js =
+        ~s/"verdicts":{"archive":#{verdict_entry_js(BakedProject, :archive, member_types)},/ <>
+          ~s/"delete":#{verdict_entry_js(BakedProject, :delete, member_types)},/ <>
+          ~s/"publish":#{verdict_entry_js(BakedProject, :publish, user_types)},/ <>
+          ~s/"share":#{verdict_entry_js(BakedProject, :share, label_types)},/ <>
+          ~s/"update:name":#{verdict_entry_js(BakedProject, {:update, :name}, field_types)}}/
+
+      assert String.contains?(js, verdicts_js)
+
+      assert String.contains?(
+               js,
+               ~s/"serverOnly":[],"verdicts":{}},"Hologram.CompilerTest.BakedProject"/
+             )
+    end
+
+    # Every field but the name is covered by the one line, so each field's entry names one verdict,
+    # which a row carries once.
+    test "bakes the fields of an update the same lines cover as entries naming one verdict" do
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: MapSet.new([BakedSharedProject, BakedLabel, RoleGrant])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      entry_js =
+        verdict_entry_js(BakedSharedProject, {:update, :title}, [BakedLabel, BakedSharedProject])
+
+      assert String.contains?(
+               js,
+               ~s/"verdicts":{"update:labels":#{entry_js},"update:title":#{entry_js}}/
+             )
+
+      refute String.contains?(js, ~s/"update:name":/)
+    end
+
+    # Only a workshop's owner and members read it, its benches and its tools' permits, so each of
+    # the tool's operations reading one has a verdict, a create line only under its name.
+    test "bakes the verdicts of operations reading related rows a reader may not hold" do
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types:
+            MapSet.new([
+              Hologram.Test.Fixtures.Policy.Module46,
+              Hologram.Test.Fixtures.Policy.Module47,
+              Hologram.Test.Fixtures.Policy.Module48,
+              Hologram.Test.Fixtures.Policy.Module49,
+              RoleGrant
+            ])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      tool = Hologram.Test.Fixtures.Policy.Module49
+      workshop_types = [Hologram.Test.Fixtures.Policy.Module46]
+      delegation_types = [RoleGrant, Hologram.Test.Fixtures.Policy.Module46]
+
+      permit_types = [
+        Hologram.Test.Fixtures.Policy.Module46,
+        Hologram.Test.Fixtures.Policy.Module48,
+        tool
+      ]
+
+      bench_types = [
+        RoleGrant,
+        Hologram.Test.Fixtures.Policy.Module46,
+        Hologram.Test.Fixtures.Policy.Module47
+      ]
+
+      verdicts_js =
+        ~s/"verdicts":{"delete":#{verdict_entry_js(tool, :delete, delegation_types)},/ <>
+          ~s/"draft":#{verdict_entry_js(tool, :draft, workshop_types)},/ <>
+          ~s/"read":#{verdict_entry_js(tool, :read, workshop_types)},/ <>
+          ~s/"update":#{verdict_entry_js(tool, :update, workshop_types)},/ <>
+          ~s/"update:bench":#{verdict_entry_js(tool, {:update, :bench}, permit_types)},/ <>
+          ~s/"update:label":#{verdict_entry_js(tool, {:update, :label}, bench_types)}}/
+
+      assert String.contains?(js, verdicts_js)
+    end
+
+    # A bounded set computed over the rows a client holds can hold rows the server's doesn't, so an
+    # any over one leaves its operation to the verdict, which reads the rows the set is taken from.
+    # What its condition compares stays off the bundle, since no client reads it.
+    test "bakes the verdict key and the types read of an operation with an any over a derived set" do
+      put_derived_definitions([BakedBoard])
+
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: MapSet.new([BakedBoard, BakedCard, RoleGrant])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"read":[{"predicates":[{"server":true}],"to":null,"via":null}]/
+             )
+
+      read_js = verdict_entry_js(BakedBoard, :read, [BakedBoard, BakedCard])
+
+      assert String.contains?(js, ~s/"verdicts":{"read":#{read_js}}/)
+    end
+
+    # A rule reading the row after the change bakes its clauses as written under "new", where an any
+    # over a derived set is the marker too.
+    test "bakes an any over a derived set in a rule reading the row after the change as a marker" do
+      put_derived_definitions([BakedChangedBoard])
+
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: MapSet.new([BakedCard, BakedChangedBoard, RoleGrant])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"update":[{"new":{"predicates":[{"server":true},[{"name":"title","outer":1},"==","x"]]},/ <>
+                 ~s/"predicates":[{"server":true}],"to":null,"via":null}]/
+             )
+    end
+
+    # No client holds a server-only value, so a predicate reading one is a marker the client answers
+    # as unknown, its compared value left off the bundle. A stored attribute beside it in an
+    # alternative stays a triple. The read verdict reads no type for the row's own attribute, which
+    # no write of the client's can move, and the types along a path, without the rule's own.
+    test "bakes a predicate on a server-only attribute as a marker" do
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: MapSet.new([BakedReport, BakedReportNote, RoleGrant])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"read":[{"predicates":[{"or":[[{"server":true}],[["title","==","x"]]]}],"to":null,"via":null}]/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"verdicts":{"read":#{verdict_entry_js(BakedReport, :read, [])}}/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"read":[{"predicates":[{"server":true}],"to":null,"via":null}]/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"verdicts":{"read":#{verdict_entry_js(BakedReportNote, :read, [BakedReport])}}/
+             )
+    end
+
+    # A quantifier's condition is read on the rows of its set, so a predicate in it reading a
+    # server-only attribute - of the set's row, of a row a nested quantifier reads, of the row above
+    # or of a row a path leads to - is the marker too, which the client answers as unknown on each
+    # row, its compared value left off the bundle. So is one comparing a stored attribute with a
+    # server-only one, from rows above. A stored attribute beside it in an alternative stays a
+    # triple, which decides on a held row.
+    test "bakes a quantifier's condition on a server-only attribute as a marker" do
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: MapSet.new([BakedSecretBoard, BakedSecretNote, BakedSecretTag, RoleGrant])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      any_notes_js = fn filter_js ->
+        ~s/{"predicates":[{"filter":[#{filter_js}],"quantifier":"any","source":["notes"]}],"to":null,"via":null}/
+      end
+
+      marker_js = ~s/{"server":true}/
+
+      rules_js =
+        Enum.join(
+          [
+            any_notes_js.(marker_js),
+            any_notes_js.(~s/{"filter":[#{marker_js}],"quantifier":"any","source":["tags"]}/),
+            any_notes_js.(marker_js),
+            any_notes_js.(~s/{"or":[[["title","==","t"]],[#{marker_js}]]}/),
+            any_notes_js.(marker_js),
+            any_notes_js.(~s/{"filter":[#{marker_js}],"quantifier":"any","source":["tags"]}/)
+          ],
+          ","
+        )
+
+      assert String.contains?(js, ~s/"read":[#{rules_js}]}/)
+
+      # Everyone may read the notes and tags, so an any over them decides nothing by itself, and
+      # each line's verdict stands only because its condition reads a server-only attribute.
+      notes_types = [BakedSecretBoard, BakedSecretNote]
+      tags_types = [BakedSecretBoard, BakedSecretNote, BakedSecretTag]
+
+      verdicts_js =
+        Enum.map_join(
+          [
+            peek_code: notes_types,
+            peek_name: tags_types,
+            peek_note: notes_types,
+            peek_path: notes_types,
+            peek_tag: tags_types,
+            peek_title: notes_types,
+            read: tags_types
+          ],
+          ",",
+          fn {operation, read_types} ->
+            ~s/"#{operation}":#{verdict_entry_js(BakedSecretBoard, operation, read_types)}/
+          end
+        )
+
+      assert String.contains?(js, ~s/"verdicts":{#{verdicts_js}}/)
+
+      refute String.contains?(js, "secret-")
+    end
+
+    # No client holds a row of a type nobody may read, so a read rule's predicate reading one is its
+    # triple, which the client reads as unknown unless the project reference is empty, and the read
+    # verdict answers the rest.
+    test "bakes a read rule's predicate reading a type nobody may read as its triple" do
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: MapSet.new([BakedHiddenProject, BakedHiddenTask, RoleGrant])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"read":[{"predicates":[[["project","archived"],"==",false]],"to":null,"via":null}]/
+             )
+
+      read_js = verdict_entry_js(BakedHiddenTask, :read, [BakedHiddenProject])
+
+      assert String.contains?(js, ~s/"verdicts":{"read":#{read_js}}/)
+    end
+
+    # Readers.Module24 reads the team's id off its project, a type nobody may read, so the read
+    # rule's reference carries a fifth element the client answers as unknown, and the read verdict
+    # answers the rest. A reference one relationship away reads the team's id off the task itself.
+    test "bakes a read rule's role reference reading a type nobody may read with a marker" do
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: MapSet.new([ReadersProject, ReadersTask, ReadersTeam, RoleGrant])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      team_js = ~s/"Hologram.Test.Fixtures.Policy.Readers.Module22"/
+
+      assert String.contains?(
+               js,
+               ~s/"read":[{"predicates":[],"to":[["rel",["project","team"],#{team_js},["member"],true]],"via":null},{"predicates":[],"to":[["rel",["team"],#{team_js},["member"]]],"via":null}]/
+             )
+
+      read_js = verdict_entry_js(ReadersTask, :read, [RoleGrant, ReadersProject])
+
+      assert String.contains?(js, ~s/"verdicts":{"read":#{read_js}}/)
+
+      assert String.contains?(
+               js,
+               ~s/"update":[{"predicates":[],"to":[["rel",["team"],#{team_js},["member"]]],"via":null}]/
+             )
+    end
+
+    # The parcel's vault and shelf have no read rule, so its read rule's delegations through them
+    # carry a third element the client answers as unknown, and the read verdict answers the rest.
+    # The one to the crate runs through readable types alone.
+    test "bakes a read rule's delegation through a type nobody may read with a marker" do
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types:
+            MapSet.new([ReadersCrate, ReadersParcel, ReadersShelf, ReadersVault, RoleGrant])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(js, ~s/"via":["update",["vault"],true]/)
+      assert String.contains?(js, ~s/"via":["read",["shelf","crate"],true]/)
+      assert String.contains?(js, ~s/"via":["read",["crate"]]}/)
+
+      read_js =
+        verdict_entry_js(ReadersParcel, :read, [
+          RoleGrant,
+          ReadersVault,
+          ReadersCrate,
+          ReadersShelf
+        ])
+
+      assert String.contains?(js, ~s/"verdicts":{"read":#{read_js}}/)
+    end
+
+    # Each time is spelled by the type of the attribute it is compared with, on the row that
+    # attribute is read on: the members' join time, the project's start through an outer name, the
+    # user's creation through a path from a member, and the join time inside a quantifier whose set
+    # is read on the row above. Spelled as an id, a time would lose its microseconds.
+    test "bakes a value inside a quantifier spelled by the type of the row it is read on" do
+      put_derived_definitions([UserEntity])
+
+      entity_types =
+        MapSet.new([
+          BakedProject,
+          BakedMember,
+          BakedLabel,
+          Hologram.Test.Fixtures.Entity.Module14,
+          RoleGrant
+        ])
+
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: entity_types
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"archive":[{"predicates":[{"filter":[["seat","==","full"],["joined_at",">","2026-01-01T00:00:00.000000Z"]],"quantifier":"none","source":["members"]}],"to":null,"via":null}]/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"publish":[{"predicates":[{"filter":[[{"name":"starts_at","outer":1},">","2026-01-01T00:00:00.000000Z"],[["user","created_at"],">","2026-01-01T00:00:00.000000Z"]],"quantifier":"any","source":["members"]}],"to":null,"via":null}]/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"close":[{"predicates":[{"filter":[{"filter":[["joined_at",">","2026-01-01T00:00:00.000000Z"]],"quantifier":"any","source":{"name":["members"],"outer":1}}],"quantifier":"any","source":["members"]}],"to":null,"via":null}]/
+             )
+    end
+
+    # The other attribute is named rather than carried, which is how the evaluator tells it from a
+    # value - the client reads it off the row.
+    test "bakes a condition comparing two attributes as an attribute operand" do
+      entity_types = MapSet.new([AttributeComparisonPolicyEntity, RoleGrant])
+
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: entity_types
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"update":[{"predicates":[["guests","<=",{"attribute":"capacity"}]],"to":null,"via":null}]/
+             )
+    end
+
+    test "bakes a delegation and a grant reference through a path" do
+      entity_types = MapSet.new([PathPolicyEntity, RoleGrant])
+
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: entity_types
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"publish":[{"predicates":[],"to":null,"via":["publish",["parent","parent"]]}]/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"update":[{"predicates":[],"to":[["rel",["parent","parent"],"Hologram.Test.Fixtures.Policy.Module1",["viewer"]]],"via":null}]/
+             )
+    end
+
+    test "bakes a path in a condition" do
+      entity_types = MapSet.new([PathPolicyEntity, RoleGrant])
+
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: entity_types
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"read":[{"predicates":[[["parent","parent","public"],"==",true]],"to":null,"via":null}]/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"archive":[{"predicates":[[["link","priority"],"==","high"]],"to":null,"via":null}]/
+             )
+    end
+
+    # A datetime spelled by its own type carries microseconds, which a value spelled as an id would
+    # not.
+    test "encodes a path's literal with the type of the attribute it ends at" do
+      entity_types = MapSet.new([PathPolicyEntity, RoleGrant])
+
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: entity_types
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"triage":[{"predicates":[[["parent","parent","created_at"],">=","2026-01-01T00:00:00.000000Z"]],"to":null,"via":null}]/
+             )
+    end
+
+    test "bakes a path operand" do
+      entity_types = MapSet.new([PathPolicyEntity, RoleGrant])
+
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: entity_types
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"delete":[{"predicates":[["level","<=",{"attribute":["parent","parent","priority"]}]],"to":null,"via":null}]/
+             )
+    end
+
+    # The grant type has no server-only attributes and its relationships resolve to the app's
+    # designated user entity, so it bakes like any other type once the model names it - by the
+    # user entity type or by a query that reads grant rows, the entry being the same either way.
+    test "injects the grant type's model entry once the model names it" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([RoleGrant])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(js, ~s/model: {"Hologram.Auth.RoleGrant":{"attributes":{/)
+
+      assert String.contains?(
+               js,
+               ~s/"user":{"optional":false,"toMany":false,"type":"Hologram.Test.Fixtures.Entity.Module14"}/
+             )
+    end
+
+    # An attribute declaring no constraint is left out of the map entirely, and a type whose
+    # attributes all declare none carries an empty one - the reader fetches the field without
+    # asking whether it is there.
+    test "injects an empty constraint map for a type declaring no constraint" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([Entity4])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(js, ~s/"constraints":{},/)
+    end
+
+    # A type declaring no default carries an empty map rather than nothing at all - the reader
+    # fetches the field without asking whether it is there.
+    test "injects an empty default map for a type declaring no default" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([Entity15])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(js, ~s/"defaults":{},/)
+    end
+
+    # A type holding no enum attribute carries an empty map rather than nothing at all - the
+    # reader fetches the field without asking whether it is there.
+    test "injects an empty enum-value map for a type with no enum attributes" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([Entity15])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(js, ~s/"enumValues":{},/)
+    end
+
+    # Every type carries the list, empty for anything that is not a job - which is what makes it a
+    # fact about the type rather than a rule the reader has to know jobs by.
+    test "injects an empty framework-attribute list for a type that is not a job" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([Entity15])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(js, ~s/"frameworkFields":[],/)
+    end
   end
 
   test "build_call_graph/2", %{ir_plt: ir_plt} do
@@ -1273,6 +4694,26 @@ defmodule Hologram.CompilerTest do
       refute PLT.get!(ir_plt, protocol) == IR.for_module(protocol, own_beam_path)
     end
 
+    test "hides the server-only defaults of an entity type" do
+      ir_plt = build_ir_plt(modules: [ReadersReport])
+
+      module_def = IR.for_module(ReadersReport)
+
+      assert PLT.get!(ir_plt, ReadersReport) == hide_server_only_defaults(module_def)
+      refute PLT.get!(ir_plt, ReadersReport) == module_def
+    end
+
+    test "hides the server-only defaults in the struct literals of any module" do
+      ir_plt = build_ir_plt(modules: [StructLiterals])
+
+      for name <- [:attribute_struct, :defaults_struct, :nested_attribute_struct] do
+        clause = function_clause_ir(PLT.get!(ir_plt, StructLiterals), name)
+
+        refute inspect(clause, limit: :infinity) =~ ":reviewed"
+        refute inspect(clause, limit: :infinity) =~ ":steward_id"
+      end
+    end
+
     test "fills the given PLT" do
       plt = PLT.start()
 
@@ -1282,6 +4723,293 @@ defmodule Hologram.CompilerTest do
                PLT.get(plt, Module1)
 
       PLT.stop(plt)
+    end
+  end
+
+  describe "build_data_model_js/1" do
+    test "leaves a function behind that runs the statement given the runtime's classes" do
+      expected = """
+      "use strict";
+
+      globalThis.Hologram ??= {};
+
+      globalThis.Hologram.pendingDataModel = (deps) => {
+        const {
+          Bitstring,
+          ERTS,
+          ElementRefRegistry,
+          HologramBoxedError,
+          HologramInterpreterError,
+          Interpreter,
+          MemoryStorage,
+          Type,
+          Utils,
+        } = deps;
+
+        globalThis.Hologram.sync = {model: {}};
+      };
+
+      document.dispatchEvent(new CustomEvent("hologram:dataModelLoaded"));\
+      """
+
+      result = build_data_model_js("globalThis.Hologram.sync = {model: {}};")
+
+      assert normalize_newlines(result) == normalize_newlines(expected)
+    end
+
+    # The runtime calls the function with these deps (see defineDataModel() in hologram.mjs).
+    test "takes from the deps the classes the runtime hands every script" do
+      [_full_match, deps_body] =
+        Regex.run(
+          ~r/static #deps = \{(.*?)\};/s,
+          File.read!(Path.join([@root_dir, "assets", "js", "hologram.mjs"]))
+        )
+
+      runtime_deps = Regex.scan(~r/(\w+):/, deps_body, capture: :all_but_first)
+
+      [_full_match, destructured] =
+        Regex.run(~r/const \{(.*?)\} = deps;/s, build_data_model_js(""))
+
+      assert Regex.scan(~r/(\w+),/, destructured, capture: :all_but_first) == runtime_deps
+    end
+  end
+
+  describe "build_index_needs/3" do
+    @entity2_table "test_fixtures_entity_module2"
+    @entity41_table "test_fixtures_entity_module41"
+
+    defp index_need(table, eq, range \\ nil, order \\ []) do
+      %{
+        table: table,
+        eq: MapSet.new(eq),
+        range: range,
+        range_sorted: false,
+        order: order,
+        nulls_first: MapSet.new(),
+        null_checked: MapSet.new()
+      }
+    end
+
+    defp index_needs(query_shapes) do
+      mapping = Mapper.derive!([Entity2, Entity34, Entity39, Entity40, Entity41], [])
+
+      build_index_needs([], query_shapes, mapping)
+    end
+
+    # A derived field's body is recorded wherever it is written, like any chain the code writes.
+    test "needs what a query the code writes filters on" do
+      query_shape = {Entity2, [filter: [[b: {:==, 1}]]]}
+
+      assert index_need(@entity2_table, ["b"]) in index_needs([query_shape])
+    end
+
+    test "needs what an entity type's read rules ask, whatever the code writes" do
+      assert index_need(@entity41_table, ["public"]) in index_needs([])
+    end
+
+    test "needs what a query the code writes reads, a pinned value standing in" do
+      query_shape =
+        {Entity2,
+         [
+           filter: [[a: {:==, %Placeholder{name: :a}}]],
+           sort: [:b],
+           take: [5]
+         ]}
+
+      assert index_need(@entity2_table, ["a"], nil, ["b"]) in index_needs([query_shape])
+    end
+
+    test "leaves out a query shape the stages refuse" do
+      query_shape = {Entity2, [filter: [[unknown: {:==, 1}]]]}
+
+      assert index_needs([query_shape]) == index_needs([])
+    end
+
+    test "leaves out a query shape on a type the mapping doesn't hold" do
+      query_shape = {Entity1, [take: [1]]}
+
+      assert index_needs([query_shape]) == index_needs([])
+    end
+
+    test "lists each need once" do
+      query_shape = {Entity2, [filter: [[b: {:==, 1}]]]}
+      needs = index_needs([query_shape, query_shape])
+
+      assert needs == Enum.uniq(needs)
+      assert needs == index_needs([query_shape])
+    end
+  end
+
+  describe "build_index_needs_plt/2" do
+    test "holds the needs and dumps beside the other build artifacts" do
+      needs = [
+        %{
+          table: "my_table",
+          eq: MapSet.new(["a"]),
+          range: nil,
+          range_sorted: false,
+          order: [],
+          nulls_first: MapSet.new(),
+          null_checked: MapSet.new()
+        }
+      ]
+
+      {plt, dump_path} = build_index_needs_plt(needs, build_dir: "/my_build_dir")
+
+      assert PLT.get_all(plt) == %{needs: needs}
+      assert dump_path == "/my_build_dir/index_needs.plt"
+    end
+  end
+
+  describe "build_kept_page_reach/4" do
+    setup do
+      info = fn component? ->
+        %{digest: 1, mtime: 1, size: 1, page?: false, component?: component?}
+      end
+
+      module_info_plt =
+        PLT.start()
+        |> PLT.put(Module1, info.(false))
+        |> PLT.put(Module2, info.(true))
+        |> PLT.put(Module3, info.(true))
+        |> PLT.put(SessionUserComponent, info.(true))
+        |> PLT.put(OtherContextComponent, info.(true))
+
+      [module_info_plt: module_info_plt]
+    end
+
+    test "keeps the modules a page reaches, the struct types it names included",
+         %{module_info_plt: module_info_plt} do
+      reach = %{
+        mfas: [{Module1, :fun_1, 0}, {Module3, :fun_2, 1}, {Module2, :fun_3, 0}],
+        types: [Module4]
+      }
+
+      assert build_kept_page_reach([{Module1, reach}], [], module_info_plt, PLT.start()) == %{
+               Module1 => %{
+                 atoms: MapSet.new(),
+                 checks_permissions?: false,
+                 modules: MapSet.new([Module1, Module2, Module3, Module4]),
+                 query_chains: [],
+                 reads_session_user?: false,
+                 impl_modules: MapSet.new()
+               }
+             }
+    end
+
+    test "marks the pages given as checking permissions", %{module_info_plt: module_info_plt} do
+      reach = %{mfas: [], types: []}
+
+      assert %{
+               Module1 => %{checks_permissions?: true},
+               Module11 => %{checks_permissions?: false}
+             } =
+               build_kept_page_reach(
+                 [{Module1, reach}, {Module11, reach}],
+                 [Module1],
+                 module_info_plt,
+                 PLT.start()
+               )
+    end
+
+    test "marks the pages reaching a component that reads the session user from the context", %{
+      module_info_plt: module_info_plt
+    } do
+      reading_reach = %{mfas: [{SessionUserComponent, :template, 0}], types: []}
+
+      # A component taking another key from the context reads no session user.
+      other_reach = %{
+        mfas: [{Module2, :fun_3, 0}, {OtherContextComponent, :template, 0}],
+        types: []
+      }
+
+      assert %{
+               Module1 => %{reads_session_user?: true},
+               Module11 => %{reads_session_user?: false}
+             } =
+               build_kept_page_reach(
+                 [{Module1, reading_reach}, {Module11, other_reach}],
+                 [],
+                 module_info_plt,
+                 PLT.start()
+               )
+    end
+
+    # What a page's code names of the model, read without walking it: the atom literals of every
+    # function it reaches but Elixir's, Hologram's and an entity type's generated ones, which name
+    # every relationship it declares.
+    test "keeps the atoms the functions a page reaches spell", %{
+      module_info_plt: module_info_plt
+    } do
+      info = %{digest: 1, mtime: 1, size: 1, page?: false, component?: false}
+
+      module_info_plt =
+        module_info_plt
+        |> PLT.put(Module48, info)
+        |> PLT.put(Entity16, Map.put(info, :entity?, true))
+        |> PLT.put(Enum, info)
+        |> PLT.put(Hologram.Commons.StringUtils, info)
+
+      # Enum.map/2 and StringUtils.starts_with_lowercase?/1 spell atoms of their own: :lists and
+      # String among them.
+      reach = %{
+        mfas: [
+          {Module48, :names, 0},
+          {Entity16, :__relationships__, 0},
+          {Enum, :map, 2},
+          {Hologram.Commons.StringUtils, :starts_with_lowercase?, 1}
+        ],
+        types: []
+      }
+
+      assert %{Module1 => %{atoms: atoms}} =
+               build_kept_page_reach([{Module1, reach}], [], module_info_plt, PLT.start())
+
+      assert atoms == MapSet.new([:not_a_relationship, :title])
+    end
+
+    # A component's generated functions hold what the app wrote, its prop defaults among them.
+    test "keeps the atoms a component's generated functions spell", %{
+      module_info_plt: module_info_plt
+    } do
+      info = %{digest: 1, mtime: 1, size: 1, page?: false, component?: true}
+      module_info_plt = PLT.put(module_info_plt, Module49, info)
+
+      reach = %{mfas: [{Module49, :__props__, 0}], types: []}
+
+      assert %{Module1 => %{atoms: atoms}} =
+               build_kept_page_reach([{Module1, reach}], [], module_info_plt, PLT.start())
+
+      assert :secrets in atoms
+    end
+
+    test "answers for every page it was given", %{module_info_plt: module_info_plt} do
+      reach = %{mfas: [], types: []}
+
+      assert build_kept_page_reach(
+               [{Module1, reach}, {Module11, reach}],
+               [],
+               module_info_plt,
+               PLT.start()
+             ) ==
+               %{
+                 Module1 => %{
+                   atoms: MapSet.new(),
+                   checks_permissions?: false,
+                   modules: MapSet.new(),
+                   query_chains: [],
+                   reads_session_user?: false,
+                   impl_modules: MapSet.new()
+                 },
+                 Module11 => %{
+                   atoms: MapSet.new(),
+                   checks_permissions?: false,
+                   modules: MapSet.new(),
+                   query_chains: [],
+                   reads_session_user?: false,
+                   impl_modules: MapSet.new()
+                 }
+               }
     end
   end
 
@@ -1305,6 +5033,17 @@ defmodule Hologram.CompilerTest do
 
       assert PLT.get(ir_plt, Module1) == {:ok, :ir_1}
       assert {:ok, %IR.ModuleDefinition{}} = PLT.get(ir_plt, Module2)
+    end
+
+    test "lists no consolidated beam when the PLT holds every module" do
+      ir_plt = PLT.put(PLT.start(), Module1, :ir_1)
+
+      count =
+        count_calls({Reflection, :list_consolidated_beams, 0}, fn ->
+          build_missing_ir!(ir_plt, [Module1])
+        end)
+
+      assert count == 0
     end
 
     test "returns the PLT" do
@@ -1591,14 +5330,28 @@ defmodule Hologram.CompilerTest do
          } do
       {without_plt, checks_without_plt} =
         count_module_self_checks(fn ->
-          build_runtime_js(runtime_mfas, ir_plt, encode_plt, MapSet.new(), [], js_dir: @js_dir)
+          build_runtime_js(
+            runtime_mfas,
+            ir_plt,
+            encode_plt,
+            MapSet.new(),
+            [],
+            js_dir: @js_dir,
+            subsystems: [:data_layer]
+          )
         end)
 
       {with_plt, checks_with_plt} =
         count_module_self_checks(fn ->
-          build_runtime_js(runtime_mfas, ir_plt, encode_plt, MapSet.new(), [],
+          build_runtime_js(
+            runtime_mfas,
+            ir_plt,
+            encode_plt,
+            MapSet.new(),
+            [],
             js_dir: @js_dir,
-            module_info_plt: module_info_plt
+            module_info_plt: module_info_plt,
+            subsystems: [:data_layer]
           )
         end)
 
@@ -1612,7 +5365,16 @@ defmodule Hologram.CompilerTest do
       ir_plt: ir_plt,
       runtime_mfas: runtime_mfas
     } do
-      js = build_runtime_js(runtime_mfas, ir_plt, encode_plt, MapSet.new(), [], js_dir: @js_dir)
+      js =
+        build_runtime_js(
+          runtime_mfas,
+          ir_plt,
+          encode_plt,
+          MapSet.new(),
+          [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
 
       assert String.contains?(
                js,
@@ -1659,7 +5421,16 @@ defmodule Hologram.CompilerTest do
       ir_plt: ir_plt,
       runtime_mfas: runtime_mfas
     } do
-      js_1 = build_runtime_js(runtime_mfas, ir_plt, encode_plt, MapSet.new(), [], js_dir: @js_dir)
+      js_1 =
+        build_runtime_js(
+          runtime_mfas,
+          ir_plt,
+          encode_plt,
+          MapSet.new(),
+          [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
 
       assert {:ok, into_js} = PLT.get(encode_plt, {Enum, :into, 2})
 
@@ -1668,7 +5439,16 @@ defmodule Hologram.CompilerTest do
                ~s/Interpreter.defineElixirFunction("Enum", "into", 2, "public"/
              )
 
-      js_2 = build_runtime_js(runtime_mfas, ir_plt, encode_plt, MapSet.new(), [], js_dir: @js_dir)
+      js_2 =
+        build_runtime_js(
+          runtime_mfas,
+          ir_plt,
+          encode_plt,
+          MapSet.new(),
+          [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
 
       assert js_2 == js_1
     end
@@ -1678,7 +5458,16 @@ defmodule Hologram.CompilerTest do
       ir_plt: ir_plt,
       runtime_mfas: runtime_mfas
     } do
-      js_1 = build_runtime_js(runtime_mfas, ir_plt, encode_plt, MapSet.new(), [], js_dir: @js_dir)
+      js_1 =
+        build_runtime_js(
+          runtime_mfas,
+          ir_plt,
+          encode_plt,
+          MapSet.new(),
+          [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
 
       # A clone, so the PLT shared by the whole test module keeps its Enum entry.
       ir_plt_without_enum =
@@ -1687,8 +5476,14 @@ defmodule Hologram.CompilerTest do
         |> PLT.delete(Enum)
 
       js_2 =
-        build_runtime_js(runtime_mfas, ir_plt_without_enum, encode_plt, MapSet.new(), [],
-          js_dir: @js_dir
+        build_runtime_js(
+          runtime_mfas,
+          ir_plt_without_enum,
+          encode_plt,
+          MapSet.new(),
+          [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
         )
 
       assert js_2 == js_1
@@ -1708,11 +5503,20 @@ defmodule Hologram.CompilerTest do
           encode_plt,
           MapSet.new(),
           [],
-          js_dir: @js_dir
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
         )
 
       expected_js =
-        build_runtime_js(runtime_mfas, ir_plt, PLT.start(), MapSet.new(), [], js_dir: @js_dir)
+        build_runtime_js(
+          runtime_mfas,
+          ir_plt,
+          PLT.start(),
+          MapSet.new(),
+          [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
 
       assert js == expected_js
       assert PLT.get(encode_plt, undefined_mfa) == {:ok, nil}
@@ -1725,7 +5529,11 @@ defmodule Hologram.CompilerTest do
     } do
       mfas = [{Enum, :hologram_undefined_fun, 9} | runtime_mfas]
 
-      js_1 = build_runtime_js(mfas, ir_plt, encode_plt, MapSet.new(), [], js_dir: @js_dir)
+      js_1 =
+        build_runtime_js(mfas, ir_plt, encode_plt, MapSet.new(), [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
 
       # A clone, so the PLT shared by the whole test module keeps its Enum entry.
       ir_plt_without_enum =
@@ -1734,7 +5542,15 @@ defmodule Hologram.CompilerTest do
         |> PLT.delete(Enum)
 
       js_2 =
-        build_runtime_js(mfas, ir_plt_without_enum, encode_plt, MapSet.new(), [], js_dir: @js_dir)
+        build_runtime_js(
+          mfas,
+          ir_plt_without_enum,
+          encode_plt,
+          MapSet.new(),
+          [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
 
       assert js_2 == js_1
     end
@@ -1744,7 +5560,16 @@ defmodule Hologram.CompilerTest do
       ir_plt: ir_plt,
       runtime_mfas: runtime_mfas
     } do
-      js = build_runtime_js(runtime_mfas, ir_plt, encode_plt, MapSet.new(), [], js_dir: @js_dir)
+      js =
+        build_runtime_js(
+          runtime_mfas,
+          ir_plt,
+          encode_plt,
+          MapSet.new(),
+          [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
 
       assert String.contains?(
                js,
@@ -1759,7 +5584,16 @@ defmodule Hologram.CompilerTest do
       ir_plt: ir_plt,
       runtime_mfas: runtime_mfas
     } do
-      js = build_runtime_js(runtime_mfas, ir_plt, encode_plt, MapSet.new(), [], js_dir: @js_dir)
+      js =
+        build_runtime_js(
+          runtime_mfas,
+          ir_plt,
+          encode_plt,
+          MapSet.new(),
+          [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
 
       {into_pos, _length} = :binary.match(js, ~s/defineElixirFunction("Enum", "into", 2/)
 
@@ -1776,7 +5610,10 @@ defmodule Hologram.CompilerTest do
     } do
       result =
         runtime_mfas
-        |> build_runtime_js(ir_plt, encode_plt, MapSet.new(), [], js_dir: @js_dir)
+        |> build_runtime_js(ir_plt, encode_plt, MapSet.new(), [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
         |> normalize_newlines()
 
       assert String.contains?(result, "\n\nHologram.run();\n\n")
@@ -1788,7 +5625,16 @@ defmodule Hologram.CompilerTest do
       ir_plt: ir_plt,
       runtime_mfas: runtime_mfas
     } do
-      js = build_runtime_js(runtime_mfas, ir_plt, encode_plt, MapSet.new(), [], js_dir: @js_dir)
+      js =
+        build_runtime_js(
+          runtime_mfas,
+          ir_plt,
+          encode_plt,
+          MapSet.new(),
+          [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
 
       assert String.contains?(
                js,
@@ -1796,6 +5642,56 @@ defmodule Hologram.CompilerTest do
              )
 
       # A default argument makes the ported arity differ from the raised one.
+      assert String.contains?(
+               js,
+               ~s/Interpreter.defineFunctionClauseHeads("Task", "await", 2, "public"/
+             )
+    end
+
+    test "renders the clause heads of a subsystem's manually ported functions when it ships", %{
+      encode_plt: encode_plt,
+      ir_plt: ir_plt,
+      runtime_mfas: runtime_mfas
+    } do
+      js =
+        build_runtime_js(
+          runtime_mfas,
+          ir_plt,
+          encode_plt,
+          MapSet.new(),
+          [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
+
+      for module_name <-
+            ~w(Hologram.Auth Hologram.DB Hologram.Entity Hologram.Job Hologram.Query.Stage) do
+        assert String.contains?(js, ~s/Interpreter.defineFunctionClauseHeads("#{module_name}", /)
+      end
+    end
+
+    test "leaves out the clause heads of a subsystem's manually ported functions when it doesn't ship",
+         %{
+           encode_plt: encode_plt,
+           ir_plt: ir_plt,
+           runtime_mfas: runtime_mfas
+         } do
+      js =
+        build_runtime_js(
+          runtime_mfas,
+          ir_plt,
+          encode_plt,
+          MapSet.new(),
+          [],
+          js_dir: @js_dir,
+          subsystems: []
+        )
+
+      for module_name <-
+            ~w(Hologram.Auth Hologram.DB Hologram.Entity Hologram.Job Hologram.Query.Stage) do
+        refute String.contains?(js, ~s/Interpreter.defineFunctionClauseHeads("#{module_name}", /)
+      end
+
       assert String.contains?(
                js,
                ~s/Interpreter.defineFunctionClauseHeads("Task", "await", 2, "public"/
@@ -1810,7 +5706,16 @@ defmodule Hologram.CompilerTest do
       Application.put_env(:hologram, :client_error_overlay, true)
       Application.put_env(:hologram, :client_stacktraces, true)
 
-      js = build_runtime_js(runtime_mfas, ir_plt, encode_plt, MapSet.new(), [], js_dir: @js_dir)
+      js =
+        build_runtime_js(
+          runtime_mfas,
+          ir_plt,
+          encode_plt,
+          MapSet.new(),
+          [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
 
       assert String.contains?(
                js,
@@ -1826,7 +5731,16 @@ defmodule Hologram.CompilerTest do
       Application.put_env(:hologram, :client_error_overlay, false)
       Application.put_env(:hologram, :client_stacktraces, false)
 
-      js = build_runtime_js(runtime_mfas, ir_plt, encode_plt, MapSet.new(), [], js_dir: @js_dir)
+      js =
+        build_runtime_js(
+          runtime_mfas,
+          ir_plt,
+          encode_plt,
+          MapSet.new(),
+          [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
 
       assert String.contains?(
                js,
@@ -1841,7 +5755,16 @@ defmodule Hologram.CompilerTest do
     } do
       Application.put_env(:hologram, :client_stacktraces, true)
 
-      js = build_runtime_js(runtime_mfas, ir_plt, encode_plt, MapSet.new(), [], js_dir: @js_dir)
+      js =
+        build_runtime_js(
+          runtime_mfas,
+          ir_plt,
+          encode_plt,
+          MapSet.new(),
+          [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
 
       assert String.contains?(
                js,
@@ -1859,8 +5782,14 @@ defmodule Hologram.CompilerTest do
       app_versions = [hologram: "0.1.0", my_app: "9.8.7"]
 
       js =
-        build_runtime_js(runtime_mfas, ir_plt, encode_plt, MapSet.new(), app_versions,
-          js_dir: @js_dir
+        build_runtime_js(
+          runtime_mfas,
+          ir_plt,
+          encode_plt,
+          MapSet.new(),
+          app_versions,
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
         )
 
       assert String.contains?(
@@ -1879,11 +5808,41 @@ defmodule Hologram.CompilerTest do
       app_versions = [{:"my-app", "9.8.7"}]
 
       js =
-        build_runtime_js(runtime_mfas, ir_plt, encode_plt, MapSet.new(), app_versions,
-          js_dir: @js_dir
+        build_runtime_js(
+          runtime_mfas,
+          ir_plt,
+          encode_plt,
+          MapSet.new(),
+          app_versions,
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
         )
 
       assert String.contains?(js, ~s/ERTS.appVersions = {"my-app": "9.8.7"};/)
+    end
+
+    # The data model goes into the data model bundle (see build_data_model_js/1), so that a data
+    # model edit leaves the runtime bundle as it is.
+    test "sets no data layer constants for a build with the data layer" do
+      js =
+        build_runtime_js([], PLT.start(), PLT.start(), MapSet.new(), [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
+
+      refute String.contains?(js, "globalThis.Hologram.sync")
+    end
+
+    # So the runtime waits for no data model bundle (see defineDataModel() in hologram.mjs).
+    test "sets the data layer constants to null for a build without the data layer" do
+      js =
+        build_runtime_js([], PLT.start(), PLT.start(), MapSet.new(), [],
+          js_dir: @js_dir,
+          subsystems: []
+        )
+
+      assert normalize_newlines(js) =~
+               ~r/globalThis\.Hologram\.config = [^\n]*;\n\nglobalThis\.Hologram\.sync = null;\n\nERTS\.appVersions/
     end
 
     test "injects no application versions when client stacktraces are disabled", %{
@@ -1896,8 +5855,14 @@ defmodule Hologram.CompilerTest do
       app_versions = [hologram: "0.1.0", my_app: "9.8.7"]
 
       js =
-        build_runtime_js(runtime_mfas, ir_plt, encode_plt, MapSet.new(), app_versions,
-          js_dir: @js_dir
+        build_runtime_js(
+          runtime_mfas,
+          ir_plt,
+          encode_plt,
+          MapSet.new(),
+          app_versions,
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
         )
 
       assert String.contains?(js, "ERTS.appVersions = {};")
@@ -1911,7 +5876,16 @@ defmodule Hologram.CompilerTest do
       Application.put_env(:hologram, :client_error_overlay, false)
       Application.put_env(:hologram, :client_stacktraces, true)
 
-      js = build_runtime_js(runtime_mfas, ir_plt, encode_plt, MapSet.new(), [], js_dir: @js_dir)
+      js =
+        build_runtime_js(
+          runtime_mfas,
+          ir_plt,
+          encode_plt,
+          MapSet.new(),
+          [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
 
       assert String.contains?(
                js,
@@ -1936,7 +5910,16 @@ defmodule Hologram.CompilerTest do
 
       System.put_env("HOLOGRAM_ENV", "prod")
 
-      js = build_runtime_js(runtime_mfas, ir_plt, encode_plt, MapSet.new(), [], js_dir: @js_dir)
+      js =
+        build_runtime_js(
+          runtime_mfas,
+          ir_plt,
+          encode_plt,
+          MapSet.new(),
+          [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
 
       assert js =~ ~r/globalThis\.Hologram\.config = \{errorOverlay: \w+, liveReload: false, /
     end
@@ -1944,7 +5927,11 @@ defmodule Hologram.CompilerTest do
     test "no JS imports", %{encode_plt: encode_plt, ir_plt: ir_plt, runtime_mfas: runtime_mfas} do
       mfas = reject_js_import_mfas(runtime_mfas)
 
-      js = build_runtime_js(mfas, ir_plt, encode_plt, MapSet.new(), [], js_dir: @js_dir)
+      js =
+        build_runtime_js(mfas, ir_plt, encode_plt, MapSet.new(), [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
 
       refute String.contains?(js, "import {")
       refute String.contains?(js, "registerJsBindings")
@@ -1958,7 +5945,11 @@ defmodule Hologram.CompilerTest do
       mfas =
         reject_js_import_mfas(runtime_mfas) ++ [{Module18, :my_fun, 0}, {Module22, :my_fun, 0}]
 
-      js = build_runtime_js(mfas, ir_plt, encode_plt, MapSet.new(), [], js_dir: @js_dir)
+      js =
+        build_runtime_js(mfas, ir_plt, encode_plt, MapSet.new(), [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
 
       js_fixture_1_path = Path.join([@fixtures_dir, "compiler", "js_fixture_1.mjs"])
       js_fixture_2_path = Path.join([@fixtures_dir, "compiler", "js_fixture_2.mjs"])
@@ -1974,16 +5965,88 @@ defmodule Hologram.CompilerTest do
                ~s'Interpreter.registerJsBindings({"Hologram.Test.Fixtures.Compiler.Module18": {"alias_1a": $1}, "Hologram.Test.Fixtures.Compiler.Module22": {"alias_2": $2}});'
              )
     end
+
+    test "imports the optional subsystems the build ships and hands each to the runtime" do
+      js =
+        []
+        |> build_runtime_js(PLT.start(), PLT.start(), MapSet.new(), [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
+        |> normalize_newlines()
+
+      expected_imports =
+        normalize_newlines("""
+        "use strict";
+
+        import Bitstring from "#{@js_dir}/bitstring.mjs";
+        import DataLayer from "#{@js_dir}/data_layer.mjs";
+        import ERTS from "#{@js_dir}/erts.mjs";
+        import Hologram from "#{@js_dir}/hologram.mjs";
+        import HologramBoxedError from "#{@js_dir}/errors/boxed_error.mjs";
+        import HologramInterpreterError from "#{@js_dir}/errors/interpreter_error.mjs";
+        import Interpreter from "#{@js_dir}/interpreter.mjs";
+        import MemoryStorage from "#{@js_dir}/memory_storage.mjs";
+        import PerformanceTimer from "#{@js_dir}/performance_timer.mjs";
+        import Type from "#{@js_dir}/type.mjs";
+        import Utils from "#{@js_dir}/utils.mjs";
+
+        const startTime = PerformanceTimer.start();
+        """)
+
+      assert String.starts_with?(js, expected_imports)
+
+      assert String.contains?(js, "\n\nHologram.dataLayer = DataLayer;\n\nHologram.run();\n\n")
+    end
+
+    test "imports no optional subsystem the build does not ship" do
+      js =
+        []
+        |> build_runtime_js(PLT.start(), PLT.start(), MapSet.new(), [],
+          js_dir: @js_dir,
+          subsystems: []
+        )
+        |> normalize_newlines()
+
+      expected_imports =
+        normalize_newlines("""
+        "use strict";
+
+        import Bitstring from "#{@js_dir}/bitstring.mjs";
+        import ERTS from "#{@js_dir}/erts.mjs";
+        import Hologram from "#{@js_dir}/hologram.mjs";
+        import HologramBoxedError from "#{@js_dir}/errors/boxed_error.mjs";
+        import HologramInterpreterError from "#{@js_dir}/errors/interpreter_error.mjs";
+        import Interpreter from "#{@js_dir}/interpreter.mjs";
+        import MemoryStorage from "#{@js_dir}/memory_storage.mjs";
+        import PerformanceTimer from "#{@js_dir}/performance_timer.mjs";
+        import Type from "#{@js_dir}/type.mjs";
+        import Utils from "#{@js_dir}/utils.mjs";
+
+        const startTime = PerformanceTimer.start();
+        """)
+
+      assert String.starts_with?(js, expected_imports)
+
+      refute String.contains?(js, "Hologram.dataLayer")
+    end
+
+    test "raises on an optional subsystem it does not know" do
+      assert_error ArgumentError, "unknown optional runtime subsystem: :unknown", fn ->
+        build_runtime_js([], PLT.start(), PLT.start(), MapSet.new(), [],
+          js_dir: @js_dir,
+          subsystems: [:unknown]
+        )
+      end
+    end
   end
 
   describe "bundle/2" do
     test "bundles each entry file" do
-      node_modules_path = Path.join([@root_dir, "assets", "node_modules"])
       tmp_dir = Path.join([Reflection.tmp_dir(), "tests", "compiler", "bundle_2"])
 
       opts = [
-        esbuild_bin_path: esbuild_bin_path(node_modules_path),
-        node_modules_path: node_modules_path,
+        esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
         static_dir: Path.join(tmp_dir, "static"),
         tmp_dir: tmp_dir
       ]
@@ -2070,6 +6133,47 @@ defmodule Hologram.CompilerTest do
       assert File.read!(static_source_map_path_2) == expected_source_map_js_2
     end
 
+    # The bundler follows imports, so a runtime entry that imports no data layer leaves every data
+    # layer file out, unless a module the entry always imports reaches one. The source map lists
+    # every file bundled in.
+    test "bundles none of the data layer's files into a runtime entry without it", %{
+      ir_plt: ir_plt,
+      runtime_mfas: runtime_mfas
+    } do
+      opts = bundling_opts("bundle_2_runtime_without_data_layer")
+
+      entry_file_path =
+        create_runtime_entry_file(
+          runtime_mfas,
+          ir_plt,
+          PLT.start(),
+          MapSet.new(),
+          [],
+          js_dir: @js_dir,
+          subsystems: [],
+          tmp_dir: opts[:tmp_dir]
+        )
+
+      assert [%{static_source_map_path: source_map_path}] =
+               bundle([{nil, entry_file_path, "runtime"}], opts)
+
+      source_map_dir = Path.dirname(source_map_path)
+
+      js_files =
+        source_map_path
+        |> File.read!()
+        |> Jason.decode!()
+        |> Map.fetch!("sources")
+        |> Enum.map(&Path.expand(&1, source_map_dir))
+        |> Enum.map(&Path.relative_to(&1, @js_dir))
+
+      # The runtime's own file is there, so neither an empty source map nor paths resolved against
+      # the wrong dir can pass.
+      assert "hologram.mjs" in js_files
+
+      assert Enum.filter(js_files, &(&1 in @data_layer_js_files)) == []
+    end
+
     test "bundles the chunks among the other entries, and returns the bundles in the given order" do
       opts = bundling_opts("bundle_2_chunks_among_others")
       [{chunk_name_1, chunk_path_1}, {chunk_name_2, chunk_path_2}] = create_chunk_entries(2, opts)
@@ -2101,8 +6205,8 @@ defmodule Hologram.CompilerTest do
     end
 
     # With these paths each entry file takes 76 of the command line's 8191 characters, and what the
-    # command line holds besides the entry files 311 and the path esbuild is installed at. So 100
-    # entry files fit for a path of up to 280 characters, and 150 never do.
+    # command line holds besides the entry files 300 and the path esbuild is installed at. So 100
+    # entry files fit for a path of up to 291 characters, and 150 never do.
     test "bundles the chunks that fit the bound of the command line in one esbuild process" do
       opts = bundling_opts("bundle_2_one_chunk_group")
 
@@ -2144,14 +6248,11 @@ defmodule Hologram.CompilerTest do
 
   describe "bundle/4" do
     test "valid entry file" do
-      node_modules_path = Path.join([@root_dir, "assets", "node_modules"])
-
       tmp_dir =
         Path.join([Reflection.tmp_dir(), "tests", "compiler", "bundle_4_valid_entry_file"])
 
       opts = [
-        esbuild_bin_path: esbuild_bin_path(node_modules_path),
-        node_modules_path: node_modules_path,
+        esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
         static_dir: Path.join(tmp_dir, "static"),
         tmp_dir: tmp_dir
       ]
@@ -2205,14 +6306,11 @@ defmodule Hologram.CompilerTest do
     end
 
     test "no entry name" do
-      node_modules_path = Path.join([@root_dir, "assets", "node_modules"])
-
       tmp_dir =
         Path.join([Reflection.tmp_dir(), "tests", "compiler", "bundle_4_no_entry_name"])
 
       opts = [
-        esbuild_bin_path: esbuild_bin_path(node_modules_path),
-        node_modules_path: node_modules_path,
+        esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
         static_dir: Path.join(tmp_dir, "static"),
         tmp_dir: tmp_dir
       ]
@@ -2234,14 +6332,11 @@ defmodule Hologram.CompilerTest do
     end
 
     test "string entry name" do
-      node_modules_path = Path.join([@root_dir, "assets", "node_modules"])
-
       tmp_dir =
         Path.join([Reflection.tmp_dir(), "tests", "compiler", "bundle_4_string_entry_name"])
 
       opts = [
-        esbuild_bin_path: esbuild_bin_path(node_modules_path),
-        node_modules_path: node_modules_path,
+        esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
         static_dir: Path.join(tmp_dir, "static"),
         tmp_dir: tmp_dir
       ]
@@ -2266,14 +6361,11 @@ defmodule Hologram.CompilerTest do
     end
 
     test "string entry names keep the bundles of one bundle name apart" do
-      node_modules_path = Path.join([@root_dir, "assets", "node_modules"])
-
       tmp_dir =
         Path.join([Reflection.tmp_dir(), "tests", "compiler", "bundle_4_string_entry_names"])
 
       opts = [
-        esbuild_bin_path: esbuild_bin_path(node_modules_path),
-        node_modules_path: node_modules_path,
+        esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
         static_dir: Path.join(tmp_dir, "static"),
         tmp_dir: tmp_dir
       ]
@@ -2307,14 +6399,11 @@ defmodule Hologram.CompilerTest do
     end
 
     test "the same entry file bundles to the same digest" do
-      node_modules_path = Path.join([@root_dir, "assets", "node_modules"])
-
       tmp_dir =
         Path.join([Reflection.tmp_dir(), "tests", "compiler", "bundle_4_same_digest"])
 
       opts = [
-        esbuild_bin_path: esbuild_bin_path(node_modules_path),
-        node_modules_path: node_modules_path,
+        esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
         static_dir: Path.join(tmp_dir, "static"),
         tmp_dir: tmp_dir
       ]
@@ -2330,14 +6419,11 @@ defmodule Hologram.CompilerTest do
     end
 
     test "a bundle left in the output dir by an earlier run is not picked up" do
-      node_modules_path = Path.join([@root_dir, "assets", "node_modules"])
-
       tmp_dir =
         Path.join([Reflection.tmp_dir(), "tests", "compiler", "bundle_4_stale_output"])
 
       opts = [
-        esbuild_bin_path: esbuild_bin_path(node_modules_path),
-        node_modules_path: node_modules_path,
+        esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
         static_dir: Path.join(tmp_dir, "static"),
         tmp_dir: tmp_dir
       ]
@@ -2360,14 +6446,11 @@ defmodule Hologram.CompilerTest do
     end
 
     test "invalid entry file" do
-      node_modules_path = Path.join([@root_dir, "assets", "node_modules"])
-
       tmp_dir =
         Path.join([Reflection.tmp_dir(), "tests", "compiler", "bundle_4_invalid_entry_file"])
 
       opts = [
-        esbuild_bin_path: esbuild_bin_path(node_modules_path),
-        node_modules_path: node_modules_path,
+        esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
         static_dir: Path.join(tmp_dir, "static"),
         tmp_dir: tmp_dir
       ]
@@ -2388,14 +6471,11 @@ defmodule Hologram.CompilerTest do
     end
 
     test "raises when the generated bundle exceeds the specified :max_bundle_size (and does not copy the bundle to the static dir in such case) " do
-      node_modules_path = Path.join([@root_dir, "assets", "node_modules"])
-
       tmp_dir =
         Path.join([Reflection.tmp_dir(), "tests", "compiler", "bundle_4_exceeds_max_size"])
 
       opts = [
-        esbuild_bin_path: esbuild_bin_path(node_modules_path),
-        node_modules_path: node_modules_path,
+        esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
         static_dir: Path.join(tmp_dir, "static"),
         tmp_dir: tmp_dir
       ]
@@ -2422,14 +6502,11 @@ defmodule Hologram.CompilerTest do
     end
 
     test "does not apply :max_bundle_size to a chunk" do
-      node_modules_path = Path.join([@root_dir, "assets", "node_modules"])
-
       tmp_dir =
         Path.join([Reflection.tmp_dir(), "tests", "compiler", "bundle_4_chunk_max_size"])
 
       opts = [
-        esbuild_bin_path: esbuild_bin_path(node_modules_path),
-        node_modules_path: node_modules_path,
+        esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
         static_dir: Path.join(tmp_dir, "static"),
         tmp_dir: tmp_dir
       ]
@@ -2664,12 +6741,9 @@ defmodule Hologram.CompilerTest do
       test_tmp_dir = Path.join([@tmp_dir, "tests", "compiler", "bundle_chunks_2_inputs"])
       clean_dir(test_tmp_dir)
 
-      node_modules_path = Path.join([@root_dir, "assets", "node_modules"])
-
       opts = [
-        esbuild_bin_path: esbuild_bin_path(node_modules_path),
+        esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
         js_dir: Path.join(test_tmp_dir, "hologram_js"),
-        node_modules_path: node_modules_path,
         static_dir: Path.join(test_tmp_dir, "static"),
         tmp_dir: Path.join(test_tmp_dir, "tmp")
       ]
@@ -2750,6 +6824,351 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "check_template_refs/2" do
+    test "returns each page's refs with its layout's, by name and number of parts, sorted" do
+      summaries = %{
+        MyApp.Card => {:ref, :card, 0},
+        MyApp.Layout => {:seq, [{:ref, :menu, 0}, {:ref, :item, 1}]},
+        MyApp.Page => {:seq, [{:component, MyApp.Card}, {:loop, {:ref, :item, 1}}]}
+      }
+
+      assert check_template_refs(summaries, %{MyApp.Page => MyApp.Layout}) == %{
+               MyApp.Page => [{:card, 0}, {:item, 1}, {:menu, 0}]
+             }
+    end
+
+    test "a page without refs" do
+      summaries = %{MyApp.Layout => {:seq, []}, MyApp.Page => {:seq, []}}
+
+      assert check_template_refs(summaries, %{MyApp.Page => MyApp.Layout}) == %{MyApp.Page => []}
+    end
+
+    test "raises for an atom ref twice in one template" do
+      summaries = %{MyApp.Card => {:seq, [{:ref, :title, 0}, {:ref, :title, 0}]}}
+
+      assert_error Hologram.CompileError,
+                   "the ref :title would name two elements in a render of MyApp.Card, " <>
+                     "both in the template of MyApp.Card - " <>
+                     "an atom ref names one element, so give each element a ref of its own, like {:title, item.id} for the items of a loop",
+                   fn -> check_template_refs(summaries, %{}) end
+    end
+
+    test "raises for a component with an atom ref rendered twice" do
+      summaries = %{
+        MyApp.Card => {:ref, :title, 0},
+        MyApp.Feed => {:seq, [{:component, MyApp.Card}, {:component, MyApp.Card}]}
+      }
+
+      assert_error Hologram.CompileError,
+                   "the ref :title would name two elements in a render of MyApp.Feed, " <>
+                     "both in the template of MyApp.Card (rendered from MyApp.Feed) - " <>
+                     "an atom ref names one element, so give each element a ref of its own, like {:title, item.id} for the items of a loop",
+                   fn -> check_template_refs(summaries, %{}) end
+    end
+
+    test "names every template a ref is rendered through" do
+      summaries = %{
+        MyApp.Card => {:ref, :title, 0},
+        MyApp.Feed => {:seq, [{:component, MyApp.List}, {:ref, :title, 0}]},
+        MyApp.List => {:component, MyApp.Card}
+      }
+
+      assert_error Hologram.CompileError,
+                   "the ref :title would name two elements in a render of MyApp.Feed, " <>
+                     "one in the template of MyApp.Card (rendered from MyApp.Feed > MyApp.List) " <>
+                     "and one in the template of MyApp.Feed - " <>
+                     "an atom ref names one element, so give each element a ref of its own, like {:title, item.id} for the items of a loop",
+                   fn -> check_template_refs(summaries, %{}) end
+    end
+
+    test "raises for an atom ref inside a for block" do
+      summaries = %{MyApp.Feed => {:loop, {:ref, :post, 0}}}
+
+      assert_error Hologram.CompileError,
+                   "the ref :post, in the template of MyApp.Feed, would name an element " <>
+                     "for each item of a {%for} in the template of MyApp.Feed - " <>
+                     "an atom ref names one element, so give each element a ref of its own, like {:post, item.id} for the items of a loop",
+                   fn -> check_template_refs(summaries, %{}) end
+    end
+
+    test "raises for a component with an atom ref rendered inside a for block" do
+      summaries = %{
+        MyApp.Card => {:ref, :title, 0},
+        MyApp.Feed => {:loop, {:component, MyApp.Card}}
+      }
+
+      assert_error Hologram.CompileError,
+                   "the ref :title, in the template of MyApp.Card (rendered from MyApp.Feed), " <>
+                     "would name an element for each item of a {%for} in the template of MyApp.Feed - " <>
+                     "an atom ref names one element, so give each element a ref of its own, like {:title, item.id} for the items of a loop",
+                   fn -> check_template_refs(summaries, %{}) end
+    end
+
+    test "raises for an atom ref of a component that renders itself" do
+      summaries = %{
+        MyApp.Tree => {:seq, [{:ref, :toggle, 0}, {:alt, [{:component, MyApp.Tree}]}]}
+      }
+
+      assert_error Hologram.CompileError,
+                   "the ref :toggle, in the template of MyApp.Tree, would name an element " <>
+                     "for each level of MyApp.Tree, which renders itself - " <>
+                     "an atom ref names one element, so give each element a ref of its own, like {:toggle, item.id} for the items of a loop",
+                   fn -> check_template_refs(summaries, %{}) end
+    end
+
+    test "raises for an atom ref of components that render each other, naming the one that declares it" do
+      for {renderer, declarer, expected_place} <- [
+            {MyApp.Branch, MyApp.Leaf,
+             "in the template of MyApp.Leaf (rendered from MyApp.Branch), would name an element " <>
+               "for each level of MyApp.Leaf, which renders itself through MyApp.Branch"},
+            {MyApp.Leaf, MyApp.Branch,
+             "in the template of MyApp.Branch, would name an element " <>
+               "for each level of MyApp.Branch, which renders itself through MyApp.Leaf"}
+          ] do
+        summaries = %{
+          renderer => {:alt, [{:component, declarer}]},
+          declarer => {:seq, [{:ref, :node, 0}, {:alt, [{:component, renderer}]}]}
+        }
+
+        assert_error Hologram.CompileError,
+                     "the ref :node, #{expected_place} - " <>
+                       "an atom ref names one element, so give each element a ref of its own, like {:node, item.id} for the items of a loop",
+                     fn -> check_template_refs(summaries, %{}) end
+      end
+    end
+
+    test "names every template of a cycle a ref is rendered through" do
+      summaries = %{
+        MyApp.A => {:alt, [{:component, MyApp.B}]},
+        MyApp.B => {:alt, [{:component, MyApp.C}]},
+        MyApp.C => {:seq, [{:ref, :x, 0}, {:alt, [{:component, MyApp.A}]}]}
+      }
+
+      assert_error Hologram.CompileError,
+                   "the ref :x, in the template of MyApp.C (rendered from MyApp.A > MyApp.B), " <>
+                     "would name an element for each level of MyApp.C, which renders itself through MyApp.A > MyApp.B - " <>
+                     "an atom ref names one element, so give each element a ref of its own, like {:x, item.id} for the items of a loop",
+                   fn -> check_template_refs(summaries, %{}) end
+    end
+
+    # A list's end marker renders only where the list stops, never next to the usage that recurses.
+    test "an atom ref in a branch the recursive usage isn't in passes" do
+      summaries = %{MyApp.Node => {:alt, [{:ref, :last, 0}, {:component, MyApp.Node}]}}
+
+      assert check_template_refs(summaries, %{}) == %{}
+    end
+
+    # Each template of a cycle is evaluated once, so a cycle where every template renders every
+    # other one takes one pass rather than one per path through it.
+    test "templates that all render one another" do
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      modules = for index <- 1..30, do: :"Elixir.MyApp.Node#{index}"
+
+      summaries =
+        Map.new(modules, fn module ->
+          usages = for other <- modules, other != module, do: {:alt, [{:component, other}]}
+          {module, {:seq, [{:ref, :node, 1} | usages]}}
+        end)
+
+      assert check_template_refs(summaries, %{}) == %{}
+    end
+
+    test "tuple refs inside a for block and a recursion pass" do
+      summaries = %{
+        MyApp.Feed => {:loop, {:ref, :post, 1}},
+        MyApp.Tree => {:seq, [{:ref, :node, 1}, {:alt, [{:component, MyApp.Tree}]}]}
+      }
+
+      assert check_template_refs(summaries, %{}) == %{}
+    end
+
+    test "raises for an atom ref in a page and in its layout" do
+      summaries = %{MyApp.Layout => {:ref, :search, 0}, MyApp.Page => {:ref, :search, 0}}
+
+      assert_error Hologram.CompileError,
+                   "the ref :search would name two elements in the page MyApp.Page with its layout MyApp.Layout, " <>
+                     "one in the template of MyApp.Layout and one in the template of MyApp.Page - " <>
+                     "an atom ref names one element, so give each element a ref of its own, like {:search, item.id} for the items of a loop",
+                   fn -> check_template_refs(summaries, %{MyApp.Page => MyApp.Layout}) end
+    end
+
+    test "raises for an atom ref inside a for block in a branch that doesn't count" do
+      summaries = %{
+        MyApp.Card => {:alt, [{:loop, {:component, MyApp.Zeta}}, {:ref, :title, 0}]},
+        MyApp.Zeta => {:ref, :title, 0}
+      }
+
+      assert_error Hologram.CompileError,
+                   "the ref :title, in the template of MyApp.Zeta (rendered from MyApp.Card), " <>
+                     "would name an element for each item of a {%for} in the template of MyApp.Card - " <>
+                     "an atom ref names one element, so give each element a ref of its own, like {:title, item.id} for the items of a loop",
+                   fn -> check_template_refs(summaries, %{}) end
+    end
+
+    test "the same atom ref in the branches of an if block passes" do
+      summaries = %{MyApp.Card => {:alt, [{:ref, :toggle, 0}, {:ref, :toggle, 0}]}}
+
+      assert check_template_refs(summaries, %{}) == %{}
+    end
+
+    test "raises for an atom ref in one branch of an if block and next to it" do
+      summaries = %{
+        MyApp.Card => {:seq, [{:alt, [{:ref, :toggle, 0}, {:seq, []}]}, {:ref, :toggle, 0}]}
+      }
+
+      assert_error Hologram.CompileError,
+                   "the ref :toggle would name two elements in a render of MyApp.Card, " <>
+                     "both in the template of MyApp.Card - " <>
+                     "an atom ref names one element, so give each element a ref of its own, like {:toggle, item.id} for the items of a loop",
+                   fn -> check_template_refs(summaries, %{}) end
+    end
+
+    test "raises for an atom ref twice in one branch of an if block, with no hint" do
+      summaries = %{
+        MyApp.Card => {:alt, [{:seq, [{:ref, :toggle, 0}, {:ref, :toggle, 0}]}]}
+      }
+
+      assert_error Hologram.CompileError,
+                   "the ref :toggle would name two elements in a render of MyApp.Card, " <>
+                     "both in the template of MyApp.Card - " <>
+                     "an atom ref names one element, so give each element a ref of its own, like {:toggle, item.id} for the items of a loop",
+                   fn -> check_template_refs(summaries, %{}) end
+    end
+
+    test "raises for an atom ref in two separate if blocks, with a hint" do
+      summaries = %{
+        MyApp.Card => {:seq, [{:alt, [{:ref, :toggle, 0}]}, {:alt, [{:ref, :toggle, 0}]}]}
+      }
+
+      assert_error Hologram.CompileError,
+                   "the ref :toggle would name two elements in a render of MyApp.Card, " <>
+                     "both in the template of MyApp.Card - " <>
+                     "an atom ref names one element, so give each element a ref of its own, like {:toggle, item.id} for the items of a loop" <>
+                     " - two {%if} blocks can both render, so elements that take turns go in the branches of one {%if} and {%else}",
+                   fn -> check_template_refs(summaries, %{}) end
+    end
+
+    test "raises for an atom ref in two separate if blocks inside an if block, with a hint" do
+      summaries = %{
+        MyApp.Card =>
+          {:alt, [{:seq, [{:alt, [{:ref, :toggle, 0}]}, {:alt, [{:ref, :toggle, 0}]}]}]}
+      }
+
+      assert_error Hologram.CompileError,
+                   "the ref :toggle would name two elements in a render of MyApp.Card, " <>
+                     "both in the template of MyApp.Card - " <>
+                     "an atom ref names one element, so give each element a ref of its own, like {:toggle, item.id} for the items of a loop" <>
+                     " - two {%if} blocks can both render, so elements that take turns go in the branches of one {%if} and {%else}",
+                   fn -> check_template_refs(summaries, %{}) end
+    end
+
+    test "raises for a component with an atom ref in its own if block, rendered in two separate if blocks, with a hint" do
+      summaries = %{
+        MyApp.Alpha => {:alt, [{:ref, :title, 0}]},
+        MyApp.Card =>
+          {:seq, [{:alt, [{:component, MyApp.Alpha}]}, {:alt, [{:component, MyApp.Alpha}]}]}
+      }
+
+      assert_error Hologram.CompileError,
+                   "the ref :title would name two elements in a render of MyApp.Card, " <>
+                     "both in the template of MyApp.Alpha (rendered from MyApp.Card) - " <>
+                     "an atom ref names one element, so give each element a ref of its own, like {:title, item.id} for the items of a loop" <>
+                     " - two {%if} blocks can both render, so elements that take turns go in the branches of one {%if} and {%else}",
+                   fn -> check_template_refs(summaries, %{}) end
+    end
+
+    test "a tie between branches names the same templates whichever branch comes first" do
+      for branches <- [
+            [{:component, MyApp.Alpha}, {:component, MyApp.Beta}],
+            [{:component, MyApp.Beta}, {:component, MyApp.Alpha}]
+          ] do
+        summaries = %{
+          MyApp.Alpha => {:ref, :title, 0},
+          MyApp.Beta => {:ref, :title, 0},
+          MyApp.Card => {:seq, [{:alt, branches}, {:ref, :title, 0}]}
+        }
+
+        assert_error Hologram.CompileError,
+                     "the ref :title would name two elements in a render of MyApp.Card, " <>
+                       "one in the template of MyApp.Alpha (rendered from MyApp.Card) " <>
+                       "and one in the template of MyApp.Card - " <>
+                       "an atom ref names one element, so give each element a ref of its own, like {:title, item.id} for the items of a loop",
+                     fn -> check_template_refs(summaries, %{}) end
+      end
+    end
+
+    test "raises for a ref name with different numbers of parts" do
+      summaries = %{
+        MyApp.Card => {:ref, :item, 2},
+        MyApp.Feed => {:seq, [{:ref, :item, 1}, {:component, MyApp.Card}]}
+      }
+
+      assert_error Hologram.CompileError,
+                   "the ref :item takes 1 part after its name in the template of MyApp.Feed, " <>
+                     "and 2 parts in the template of MyApp.Card (rendered from MyApp.Feed), " <>
+                     "both in a render of MyApp.Feed - " <>
+                     "a ref name takes the same number of parts everywhere it can render",
+                   fn -> check_template_refs(summaries, %{}) end
+    end
+
+    test "raises for a ref name with and without parts in the branches of an if block" do
+      summaries = %{MyApp.Card => {:alt, [{:ref, :item, 0}, {:ref, :item, 1}]}}
+
+      assert_error Hologram.CompileError,
+                   "the ref :item takes no parts after its name in the template of MyApp.Card, " <>
+                     "and 1 part in the template of MyApp.Card, " <>
+                     "both in a render of MyApp.Card - " <>
+                     "a ref name takes the same number of parts everywhere it can render",
+                   fn -> check_template_refs(summaries, %{}) end
+    end
+
+    test "a ref name with different numbers of parts on two pages passes" do
+      summaries = %{
+        MyApp.Layout => {:seq, []},
+        MyApp.PageA => {:ref, :item, 1},
+        MyApp.PageB => {:ref, :item, 2}
+      }
+
+      layouts = %{MyApp.PageA => MyApp.Layout, MyApp.PageB => MyApp.Layout}
+
+      assert check_template_refs(summaries, layouts) == %{
+               MyApp.PageA => [{:item, 1}],
+               MyApp.PageB => [{:item, 2}]
+             }
+    end
+
+    test "raises for the mistake of the first template in module order" do
+      summaries = %{
+        MyApp.Alpha => {:loop, {:ref, :post, 0}},
+        MyApp.Beta => {:seq, [{:ref, :title, 0}, {:ref, :title, 0}]}
+      }
+
+      assert_error Hologram.CompileError,
+                   "the ref :post, in the template of MyApp.Alpha, would name an element " <>
+                     "for each item of a {%for} in the template of MyApp.Alpha - " <>
+                     "an atom ref names one element, so give each element a ref of its own, like {:post, item.id} for the items of a loop",
+                   fn -> check_template_refs(summaries, %{}) end
+    end
+
+    test "raises for different numbers of parts before an atom ref rendered twice" do
+      summaries = %{
+        MyApp.Card => {:seq, [{:ref, :item, 0}, {:ref, :item, 0}, {:ref, :item, 1}]}
+      }
+
+      assert_error Hologram.CompileError,
+                   "the ref :item takes no parts after its name in the template of MyApp.Card, " <>
+                     "and 1 part in the template of MyApp.Card, both in a render of MyApp.Card - " <>
+                     "a ref name takes the same number of parts everywhere it can render",
+                   fn -> check_template_refs(summaries, %{}) end
+    end
+
+    test "a component the summaries don't hold adds nothing" do
+      summaries = %{MyApp.Feed => {:seq, [{:component, MyApp.Unknown}, {:ref, :post, 0}]}}
+
+      assert check_template_refs(summaries, %{}) == %{}
+    end
+  end
+
   describe "chunk_signature_digest/1" do
     test "is the first 8 hex digits of the MD5 of the sorted type names" do
       assert chunk_signature_digest(MapSet.new([Date])) == "59b80f19"
@@ -2804,7 +7223,16 @@ defmodule Hologram.CompilerTest do
       ir_plt: ir_plt,
       runtime_mfas: runtime_mfas
     } do
-      js = build_runtime_js(runtime_mfas, ir_plt, PLT.start(), MapSet.new(), [], js_dir: @js_dir)
+      js =
+        build_runtime_js(
+          runtime_mfas,
+          ir_plt,
+          PLT.start(),
+          MapSet.new(),
+          [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
 
       assert String.contains?(js, "globalThis.Hologram.config = #{client_config()};")
     end
@@ -3087,19 +7515,73 @@ defmodule Hologram.CompilerTest do
   test "create_runtime_entry_file/6", %{ir_plt: ir_plt, runtime_mfas: runtime_mfas} do
     opts = [
       js_dir: @js_dir,
+      subsystems: [:data_layer],
       tmp_dir: Path.join([@tmp_dir, "tests", "compiler", "create_runtime_entry_file_6"])
     ]
 
     clean_dir(opts[:tmp_dir])
 
     entry_file_path =
-      create_runtime_entry_file(runtime_mfas, ir_plt, PLT.start(), MapSet.new(), [], opts)
+      create_runtime_entry_file(
+        runtime_mfas,
+        ir_plt,
+        PLT.start(),
+        MapSet.new(),
+        [],
+        opts
+      )
 
     assert entry_file_path == Path.join(opts[:tmp_dir], "runtime.entry.js")
 
     assert entry_file_path
            |> File.read!()
            |> String.contains?("Interpreter.defineElixirFunction")
+  end
+
+  describe "data_model_bundle/3" do
+    @static_dir "/my_static_dir"
+    @statement "globalThis.Hologram.sync = {model: {}};"
+
+    test "none for a build without the data layer" do
+      assert data_model_bundle(@statement, [], @static_dir) == nil
+    end
+
+    test "the bundle built from the statement, at a path in the static dir named by its hash" do
+      assert %{js: js, static_bundle_path: bundle_path} =
+               data_model_bundle(@statement, [:data_layer], @static_dir)
+
+      assert js == build_data_model_js(@statement)
+      assert bundle_path =~ ~r"^/my_static_dir/data-model-[A-Z2-7]{8}\.js$"
+    end
+
+    test "the same path for the same statement, and another one for another statement" do
+      bundle = data_model_bundle(@statement, [:data_layer], @static_dir)
+
+      other_bundle =
+        data_model_bundle("globalThis.Hologram.sync = {};", [:data_layer], @static_dir)
+
+      assert data_model_bundle(@statement, [:data_layer], @static_dir) == bundle
+      assert other_bundle.static_bundle_path != bundle.static_bundle_path
+    end
+
+    test "raises when the bundle exceeds the specified :max_bundle_size" do
+      Application.put_env(:hologram, :max_bundle_size, 10)
+      on_exit(fn -> Application.delete_env(:hologram, :max_bundle_size) end)
+
+      exception =
+        assert_raise RuntimeError, fn ->
+          data_model_bundle(@statement, [:data_layer], @static_dir)
+        end
+
+      assert exception.message =~ "Generated JavaScript bundle 'data-model'"
+    end
+
+    test "does not raise for a bundle within the specified :max_bundle_size" do
+      Application.put_env(:hologram, :max_bundle_size, 1_000_000)
+      on_exit(fn -> Application.delete_env(:hologram, :max_bundle_size) end)
+
+      assert %{} = data_model_bundle(@statement, [:data_layer], @static_dir)
+    end
   end
 
   describe "delete_module_encodings/2" do
@@ -3396,53 +7878,6 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "esbuild_bin_path/1" do
-    setup do
-      node_modules_path =
-        Path.join([@tmp_dir, "tests", "compiler", "esbuild_bin_path_1", "node_modules"])
-
-      clean_dir(node_modules_path)
-
-      [node_modules_path: node_modules_path]
-    end
-
-    test "the binary of the one installed Windows platform package", %{
-      node_modules_path: node_modules_path
-    } do
-      binary_path = Path.join([node_modules_path, "@esbuild", "win32-x64", "esbuild.exe"])
-      FileUtils.write_p!(binary_path, "")
-
-      assert esbuild_bin_path(node_modules_path) == binary_path
-    end
-
-    test "the launcher when no Windows platform package is installed", %{
-      node_modules_path: node_modules_path
-    } do
-      other_binary_path =
-        Path.join([node_modules_path, "@esbuild", "darwin-arm64", "bin", "esbuild"])
-
-      FileUtils.write_p!(other_binary_path, "")
-
-      launcher_path = Path.join([node_modules_path, ".bin", "esbuild"])
-
-      assert esbuild_bin_path(node_modules_path) == launcher_path
-    end
-
-    test "the launcher when several Windows platform packages are installed", %{
-      node_modules_path: node_modules_path
-    } do
-      ia32_binary_path = Path.join([node_modules_path, "@esbuild", "win32-ia32", "esbuild.exe"])
-      FileUtils.write_p!(ia32_binary_path, "")
-
-      x64_binary_path = Path.join([node_modules_path, "@esbuild", "win32-x64", "esbuild.exe"])
-      FileUtils.write_p!(x64_binary_path, "")
-
-      launcher_path = Path.join([node_modules_path, ".bin", "esbuild"])
-
-      assert esbuild_bin_path(node_modules_path) == launcher_path
-    end
-  end
-
   describe "fingerprint_js_inputs/2" do
     setup do
       test_tmp_dir = Path.join([@tmp_dir, "tests", "compiler", "fingerprint_js_inputs_2"])
@@ -3736,6 +8171,131 @@ defmodule Hologram.CompilerTest do
     test "returns an empty map for no chunks" do
       assert fold_small_chunks(%{}, %{}) == %{}
     end
+
+    test "folds nothing into a chunk holding a held type" do
+      mfas_by_signature = %{
+        MapSet.new([Time]) => [{String.Chars.Time, :to_string, 1}],
+        MapSet.new([Date, Time]) => [{Calendar.ISO, :zero_pad, 2}]
+      }
+
+      size_by_signature = %{MapSet.new([Time]) => 300, MapSet.new([Date, Time]) => 4_000}
+
+      assert fold_small_chunks(mfas_by_signature, size_by_signature, MapSet.new([Date])) ==
+               mfas_by_signature
+    end
+
+    test "folds a small chunk into its next superset when the smallest holds a held type" do
+      mfas_by_signature = %{
+        MapSet.new([Time]) => [{String.Chars.Time, :to_string, 1}],
+        MapSet.new([Date, Time]) => [{Calendar.ISO, :zero_pad, 2}],
+        MapSet.new([DateTime, Time, Version]) => [{Calendar.ISO, :time_to_string, 4}]
+      }
+
+      size_by_signature = %{
+        MapSet.new([Time]) => 300,
+        MapSet.new([Date, Time]) => 4_000,
+        MapSet.new([DateTime, Time, Version]) => 4_000
+      }
+
+      assert fold_small_chunks(mfas_by_signature, size_by_signature, MapSet.new([Date])) == %{
+               MapSet.new([Date, Time]) => [{Calendar.ISO, :zero_pad, 2}],
+               MapSet.new([DateTime, Time, Version]) => [
+                 {Calendar.ISO, :time_to_string, 4},
+                 {String.Chars.Time, :to_string, 1}
+               ]
+             }
+    end
+  end
+
+  describe "list_impl_types/1" do
+    test "lists a type with an entry other than its own struct functions" do
+      entries_by_type = %{
+        Date => [
+          {Date, :__struct__, 0},
+          {Date, :__struct__, 1},
+          {String.Chars.Date, :to_string, 1}
+        ]
+      }
+
+      assert list_impl_types(entries_by_type) == MapSet.new([Date])
+    end
+
+    test "leaves out a type with only its struct functions" do
+      entries_by_type = %{Date => [{Date, :__struct__, 0}, {Date, :__struct__, 1}]}
+
+      assert list_impl_types(entries_by_type) == MapSet.new()
+    end
+  end
+
+  describe "list_row_types/1" do
+    test "holds the given entity types, their system attributes' struct and what every row holds" do
+      assert list_row_types([ImplEntity15]) ==
+               MapSet.new([
+                 DateTime,
+                 Hologram.Entity.Metadata,
+                 Hologram.Entity.NotIncluded,
+                 Hologram.Entity.ServerOnly,
+                 ImplEntity15
+               ])
+    end
+
+    test "holds the struct of an attribute's type" do
+      assert Date in list_row_types([ImplEntity13])
+    end
+
+    test "leaves out the struct of a server-only attribute's type" do
+      refute Time in list_row_types([ImplEntity13])
+    end
+
+    test "holds the struct of a derived field's type" do
+      assert Time in list_row_types([ImplEntity14])
+    end
+
+    test "holds nothing for no entity types" do
+      assert list_row_types([]) == MapSet.new()
+    end
+  end
+
+  describe "merge_held_chunks/2" do
+    test "merges every chunk holding a held type, under the union of their signatures" do
+      mfas_by_signature = %{
+        MapSet.new([Date]) => [{String.Chars.Date, :to_string, 1}],
+        MapSet.new([Date, Time]) => [{Calendar.ISO, :zero_pad, 2}],
+        MapSet.new([DateTime]) => [{String.Chars.DateTime, :to_string, 1}]
+      }
+
+      assert merge_held_chunks(mfas_by_signature, MapSet.new([Date, DateTime])) == %{
+               MapSet.new([Date, DateTime, Time]) => [
+                 {Calendar.ISO, :zero_pad, 2},
+                 {String.Chars.Date, :to_string, 1},
+                 {String.Chars.DateTime, :to_string, 1}
+               ]
+             }
+    end
+
+    test "leaves a chunk holding no held type alone" do
+      mfas_by_signature = %{
+        MapSet.new([Date]) => [{String.Chars.Date, :to_string, 1}],
+        MapSet.new([Version]) => [{Version, :__struct__, 0}]
+      }
+
+      assert merge_held_chunks(mfas_by_signature, MapSet.new([Date])) == mfas_by_signature
+    end
+
+    test "returns the chunks as they are with no held types" do
+      mfas_by_signature = %{
+        MapSet.new([Date]) => [{String.Chars.Date, :to_string, 1}],
+        MapSet.new([Date, Time]) => [{Calendar.ISO, :zero_pad, 2}]
+      }
+
+      assert merge_held_chunks(mfas_by_signature, MapSet.new()) == mfas_by_signature
+    end
+
+    test "returns the chunks as they are when none holds a held type" do
+      mfas_by_signature = %{MapSet.new([Date]) => [{String.Chars.Date, :to_string, 1}]}
+
+      assert merge_held_chunks(mfas_by_signature, MapSet.new([Time])) == mfas_by_signature
+    end
   end
 
   describe "get_erlang_function_js/4" do
@@ -3926,109 +8486,961 @@ defmodule Hologram.CompilerTest do
              "/my_static_dir/runtime-AAAAAAAA.js.gz"
   end
 
-  describe "install_js_deps/1" do
-    setup do
-      setup_js_deps_test("install_js_deps_1")
+  describe "hide_server_only_defaults/1" do
+    # The fields of the struct literal in the given struct function, as IR by field name. __struct__/1
+    # reduces the given pairs over the literal.
+    defp struct_fields_ir(module_def, arity) do
+      fun_def =
+        Enum.find(
+          module_def.body.expressions,
+          &match?(%IR.FunctionDefinition{name: :__struct__, arity: ^arity}, &1)
+        )
+
+      %IR.MapType{data: data} = find_struct_literal(fun_def.clause.body, module_def.module)
+
+      Map.new(data, fn {%IR.AtomType{value: name}, value} -> {name, value} end)
     end
 
-    @tag timeout: 300_000
-    test "installs deps in node_modules dir and creates package-lock.json file", %{
-      assets_dir: assets_dir
-    } do
-      install_js_deps(assets_dir)
-
-      node_modules_dir = Path.join(assets_dir, "node_modules")
-      assert File.exists?(node_modules_dir)
-
-      package_lock_json_path = Path.join(assets_dir, "package-lock.json")
-      assert File.exists?(package_lock_json_path)
+    defp find_struct_literal(%IR.MapType{data: data} = map_type, module) do
+      if {%IR.AtomType{value: :__struct__}, module} in data, do: map_type
     end
 
-    @tag timeout: 300_000
-    test "creates a file containing the digest of package.json in the node_modules dir", %{
-      assets_dir: assets_dir
-    } do
-      install_js_deps(assets_dir)
-
-      expected_digest =
-        assets_dir
-        |> Path.join("package.json")
-        |> File.read!()
-        |> CryptographicUtils.digest(:sha256, :binary)
-
-      package_json_digest_path =
-        Path.join([assets_dir, "node_modules", ".package_json_digest.bin"])
-
-      assert File.read!(package_json_digest_path) == expected_digest
+    defp find_struct_literal(%IR.Block{expressions: expressions}, module) do
+      Enum.find_value(expressions, &find_struct_literal(&1, module))
     end
 
-    @tag timeout: 300_000
-    test "installs the deps an existing package-lock.json file names", %{assets_dir: assets_dir} do
-      lib_package_lock_json_path = Path.join(@assets_dir, "package-lock.json")
-      package_lock_json_path = Path.join(assets_dir, "package-lock.json")
-      File.cp!(lib_package_lock_json_path, package_lock_json_path)
-
-      install_js_deps(assets_dir)
-
-      esbuild_package_json_path =
-        Path.join([assets_dir, "node_modules", "esbuild", "package.json"])
-
-      assert File.exists?(esbuild_package_json_path)
+    defp find_struct_literal(%IR.RemoteFunctionCall{args: args}, module) do
+      Enum.find_value(args, &find_struct_literal(&1, module))
     end
 
-    test "leaves an existing package-lock.json file as it was", %{assets_dir: assets_dir} do
-      package_json_path = Path.join(assets_dir, "package.json")
-      File.write!(package_json_path, ~s({"name":"fixture","version":"1.0.0"}))
+    defp find_struct_literal(_ir, _module), do: nil
 
-      # A plain npm install rewrites it, since its root version doesn't match package.json.
-      package_lock_json =
-        ~s({"name":"fixture","version":"0.9.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"fixture","version":"0.9.0"}}})
+    test "puts the placeholder in each server-only attribute of an entity type's struct" do
+      module_def = IR.for_module(ReadersReport)
+      result = hide_server_only_defaults(module_def)
 
-      package_lock_json_path = Path.join(assets_dir, "package-lock.json")
-      File.write!(package_lock_json_path, package_lock_json)
+      for arity <- [0, 1] do
+        fields = struct_fields_ir(module_def, arity)
+        assert fields.reviewed == %IR.AtomType{value: false}
 
-      install_js_deps(assets_dir)
+        expected =
+          Enum.reduce([:reviewed, :steward_id], fields, fn name, acc ->
+            %{acc | name => IR.for_term!(%ServerOnly{__meta__: %{field: name}})}
+          end)
 
-      assert File.read!(package_lock_json_path) == package_lock_json
+        assert struct_fields_ir(result, arity) == expected
+      end
     end
 
-    test "removes the record of the last install when npm install command fails", %{
-      assets_dir: assets_dir
-    } do
-      link_lib_js_deps(assets_dir)
+    test "keeps the default of an attribute that isn't server-only" do
+      module_def = IR.for_module(Entity2)
 
-      package_json_digest_path =
-        Path.join([assets_dir, "node_modules", ".package_json_digest.bin"])
+      assert hide_server_only_defaults(module_def) == module_def
+    end
 
-      assets_dir
-      |> Path.join("package.json")
-      |> File.rm!()
-
-      assert_raise RuntimeError, "npm install command failed", fn ->
-        install_js_deps(assets_dir)
+    test "keeps the other functions of an entity type" do
+      other_functions = fn module_def ->
+        Enum.reject(
+          module_def.body.expressions,
+          &match?(%IR.FunctionDefinition{name: :__struct__}, &1)
+        )
       end
 
-      refute File.exists?(package_json_digest_path)
+      module_def = IR.for_module(ReadersReport)
+      result = hide_server_only_defaults(module_def)
+
+      assert other_functions.(result) == other_functions.(module_def)
     end
 
-    test "raises RuntimeError if npm install command fails", %{assets_dir: assets_dir} do
-      fixture_package_json_path = Path.join(assets_dir, "package.json")
-      File.rm!(fixture_package_json_path)
+    test "keeps the IR of a struct module that isn't an entity type" do
+      module_def = IR.for_module(ServerOnly)
 
-      assert_raise RuntimeError, "npm install command failed", fn ->
-        install_js_deps(assets_dir)
+      assert hide_server_only_defaults(module_def) == module_def
+    end
+
+    test "keeps the IR of the grant type, without reading the data model" do
+      module_def = IR.for_module(RoleGrant)
+
+      on_exit(&Model.release/0)
+
+      # A read of the data model under a hold refuses.
+      Model.hold()
+
+      assert hide_server_only_defaults(module_def) == module_def
+    end
+
+    # Compiles an entity type that derives Inspect with the given options, see compile_with_inspect/2.
+    defp derive_inspect(module, derive_opts) do
+      code = """
+      defmodule #{inspect(module)} do
+        @derive {Inspect, #{inspect(derive_opts)}}
+        use Hologram.Entity
+
+        attribute :expires_on, :date, default: ~D[2031-02-03], server_only: true
+        attribute :label, :string, default: "label-default"
+        attribute :note, :string, optional: true, server_only: true
+        attribute :token, :string, default: "token-default", server_only: true
+      end
+      """
+
+      compile_with_inspect(module, code)
+    end
+
+    # Returns the given module the code defines, its Inspect implementation and the implementation's
+    # beam. The compiler warns that an implementation of the already consolidated Inspect has no effect.
+    defp compile_with_inspect(module, code) do
+      beams = compile_modules(code)
+      impl = Module.safe_concat(Inspect, module)
+
+      {module, impl, beams[impl]}
+    end
+
+    # Returns the beams of the modules the given code defines, by module. Code compiled inside the test
+    # run carries no debug info unless asked for.
+    defp compile_modules(code) do
+      debug_info? = Code.get_compiler_option(:debug_info)
+      Code.put_compiler_option(:debug_info, true)
+
+      {beams, _diagnostics} =
+        try do
+          Code.with_diagnostics(fn -> Code.compile_string(code) end)
+        after
+          Code.put_compiler_option(:debug_info, debug_info?)
+        end
+
+      on_exit(fn ->
+        for {beam_module, _beam} <- beams do
+          :code.purge(beam_module)
+          :code.delete(beam_module)
+        end
+      end)
+
+      Map.new(beams)
+    end
+
+    # The defaults the given derived Inspect implementation compares the fields with, as IR by field
+    # name. They are the literal map the one case of that kind matches on.
+    defp inspect_defaults_ir(module_def) do
+      [%IR.MapType{data: data}] = literal_map_conditions(module_def.body.expressions)
+
+      Map.new(data, fn {%IR.AtomType{value: name}, value} -> {name, value} end)
+    end
+
+    defp literal_map_conditions(%IR.Case{condition: %IR.MapType{} = condition, clauses: clauses}) do
+      [condition | literal_map_conditions(clauses)]
+    end
+
+    defp literal_map_conditions(list) when is_list(list) do
+      Enum.flat_map(list, &literal_map_conditions/1)
+    end
+
+    defp literal_map_conditions(map) when is_map(map) do
+      map
+      |> Map.values()
+      |> literal_map_conditions()
+    end
+
+    defp literal_map_conditions(tuple) when is_tuple(tuple) do
+      tuple
+      |> Tuple.to_list()
+      |> literal_map_conditions()
+    end
+
+    defp literal_map_conditions(_ir), do: []
+
+    # The given module's IR with the defaults taken out of its derived Inspect implementation.
+    defp without_inspect_defaults(%IR.Case{condition: %IR.MapType{}} = ir_case) do
+      %{ir_case | condition: nil}
+    end
+
+    defp without_inspect_defaults(list) when is_list(list) do
+      Enum.map(list, &without_inspect_defaults/1)
+    end
+
+    defp without_inspect_defaults(map) when is_map(map) do
+      :maps.map(fn _key, value -> without_inspect_defaults(value) end, map)
+    end
+
+    defp without_inspect_defaults(tuple) when is_tuple(tuple) do
+      tuple
+      |> Tuple.to_list()
+      |> without_inspect_defaults()
+      |> List.to_tuple()
+    end
+
+    defp without_inspect_defaults(ir), do: ir
+
+    test "puts the placeholder in the listed optional fields of a derived Inspect" do
+      optional = [:expires_on, :label, :note, :token]
+      {_module, impl, beam} = derive_inspect(__MODULE__.InspectOptionalList, optional: optional)
+
+      module_def = IR.for_module(impl, beam)
+      result = hide_server_only_defaults(module_def)
+
+      assert inspect_defaults_ir(module_def).token == IR.for_term!("token-default")
+
+      assert inspect_defaults_ir(result) == %{
+               expires_on: IR.for_term!(%ServerOnly{__meta__: %{field: :expires_on}}),
+               label: IR.for_term!("label-default"),
+               note: IR.for_term!(%ServerOnly{__meta__: %{field: :note}}),
+               token: IR.for_term!(%ServerOnly{__meta__: %{field: :token}})
+             }
+
+      # Besides the defaults nothing changes, the patterns of the case included.
+      assert without_inspect_defaults(result) == without_inspect_defaults(module_def)
+
+      refute inspect(result, limit: :infinity, printable_limit: :infinity) =~ "token-default"
+    end
+
+    test "puts the placeholder in a derived Inspect with all fields optional" do
+      {_module, impl, beam} = derive_inspect(__MODULE__.InspectOptionalAll, optional: :all)
+
+      module_def = IR.for_module(impl, beam)
+      result = hide_server_only_defaults(module_def)
+
+      expected =
+        Enum.reduce([:expires_on, :note, :token], inspect_defaults_ir(module_def), fn name, acc ->
+          %{acc | name => IR.for_term!(%ServerOnly{__meta__: %{field: name}})}
+        end)
+
+      assert expected.label == IR.for_term!("label-default")
+      assert inspect_defaults_ir(result) == expected
+
+      refute inspect(result, limit: :infinity, printable_limit: :infinity) =~ "token-default"
+    end
+
+    test "puts the placeholder in a derived Inspect whatever the type of the default" do
+      module = __MODULE__.InspectTypes
+
+      code = """
+      defmodule #{inspect(module)} do
+        @derive {Inspect, optional: [:a, :b, :c, :d, :e, :f, :g]}
+        use Hologram.Entity
+
+        attribute :a, :boolean, default: true, server_only: true
+        attribute :b, :date, default: ~D[2031-02-03], server_only: true
+        attribute :c, :datetime, default: ~U[2031-02-03 04:05:06.000000Z], server_only: true
+        attribute :d, :enum, default: :x, server_only: true, values: [:x, :y]
+        attribute :e, :float, default: -1.5, server_only: true
+        attribute :f, :integer, default: -7, server_only: true
+        attribute :g, :time, default: ~T[04:05:06.000000], server_only: true
+      end
+      """
+
+      {_module, impl, beam} = compile_with_inspect(module, code)
+
+      result =
+        impl
+        |> IR.for_module(beam)
+        |> hide_server_only_defaults()
+
+      expected =
+        Map.new([:a, :b, :c, :d, :e, :f, :g], fn name ->
+          {name, IR.for_term!(%ServerOnly{__meta__: %{field: name}})}
+        end)
+
+      assert inspect_defaults_ir(result) == expected
+    end
+
+    test "keeps a derived Inspect without optional fields" do
+      {_module_1, impl_1, beam_1} = derive_inspect(__MODULE__.InspectOnly, only: [:label, :token])
+      {_module_2, impl_2, beam_2} = derive_inspect(__MODULE__.InspectExcept, except: [:token])
+
+      for {impl, beam} <- [{impl_1, beam_1}, {impl_2, beam_2}] do
+        module_def = IR.for_module(impl, beam)
+
+        assert hide_server_only_defaults(module_def) == module_def
+      end
+    end
+
+    test "keeps the derived Inspect of a struct that isn't an entity type" do
+      module = __MODULE__.InspectPlainStruct
+
+      code = """
+      defmodule #{inspect(module)} do
+        @derive {Inspect, optional: [:token]}
+        defstruct token: "token-default"
+      end
+      """
+
+      {_module, impl, beam} = compile_with_inspect(module, code)
+      module_def = IR.for_module(impl, beam)
+
+      assert hide_server_only_defaults(module_def) == module_def
+    end
+
+    test "keeps a hand-written Inspect implementation of an entity type" do
+      module = __MODULE__.InspectHandWritten
+
+      code = """
+      defmodule #{inspect(module)} do
+        use Hologram.Entity
+
+        attribute :token, :string, default: "token-default", server_only: true
+
+        defimpl Inspect do
+          def inspect(entity, opts) do
+            labels = %{token: "token-default"}
+            field = opts.custom_options[:field]
+
+            # The shape of a derived lookup, with a value that isn't the default.
+            case %{token: "other"} do
+              %{^field => label} -> label
+              %{} -> ""
+            end
+
+            case %{token: "token-default"} do
+              %{token: "token-default"} -> labels.token
+              %{token: label} -> label <> entity.id
+            end
+          end
+        end
+      end
+      """
+
+      {_module, impl, beam} = compile_with_inspect(module, code)
+      module_def = IR.for_module(impl, beam)
+
+      assert hide_server_only_defaults(module_def) == module_def
+    end
+
+    test "leaves the derived Inspect the server runs with the defaults" do
+      {module, impl, _beam} = derive_inspect(__MODULE__.InspectServer, optional: [:token])
+
+      inspect_entity = fn entity ->
+        {doc, _opts} = impl.inspect(entity, %Inspect.Opts{})
+
+        doc
+        |> Inspect.Algebra.format(:infinity)
+        |> IO.iodata_to_binary()
       end
 
-      node_modules_dir = Path.join(assets_dir, "node_modules")
-      refute File.exists?(node_modules_dir)
+      entity = struct!(module)
 
-      package_lock_json_path = Path.join(assets_dir, "package-lock.json")
-      assert File.exists?(package_lock_json_path)
+      refute inspect_entity.(entity) =~ "token:"
+      assert inspect_entity.(%{entity | token: "other"}) =~ ~s/token: "other"/
+    end
 
-      package_json_digest_path =
-        Path.join([assets_dir, "node_modules", ".package_json_digest.bin"])
+    # The one expression in the body of the given module's function.
+    defp body_ir(module_def, name) do
+      %IR.FunctionClause{body: %IR.Block{expressions: [expression]}} =
+        function_clause_ir(module_def, name)
 
-      refute File.exists?(package_json_digest_path)
+      expression
+    end
+
+    # The fields of the given struct literal's IR, in their order.
+    defp literal_fields_ir(%IR.RemoteFunctionCall{
+           function: :__struct__,
+           args: [%IR.ListType{data: pairs}]
+         }) do
+      Enum.map(pairs, fn %IR.TupleType{data: [%IR.AtomType{value: name}, value]} ->
+        {name, value}
+      end)
+    end
+
+    defp literal_fields_ir(%IR.MapType{data: data}) do
+      Enum.map(data, fn {%IR.AtomType{value: name}, value} -> {name, value} end)
+    end
+
+    # The IR of the struct fixture's functions, before and after hiding.
+    defp struct_literals_ir(name) do
+      module_def = IR.for_module(StructLiterals)
+
+      result =
+        module_def
+        |> hide_server_only_defaults()
+        |> body_ir(name)
+
+      {body_ir(module_def, name), result}
+    end
+
+    test "drops the server-only defaults from a struct literal" do
+      for name <- [:defaults_struct, :set_field_struct] do
+        {before, result} = struct_literals_ir(name)
+        fields = literal_fields_ir(before)
+
+        assert {:reviewed, IR.for_term!(false)} in fields
+        assert {:steward_id, IR.for_term!(nil)} in fields
+
+        assert literal_fields_ir(result) == Keyword.drop(fields, [:reviewed, :steward_id])
+      end
+    end
+
+    test "keeps a server-only attribute that a struct literal sets to another value" do
+      {before, result} = struct_literals_ir(:set_server_only_struct)
+      fields = literal_fields_ir(before)
+
+      assert fields[:reviewed] == IR.for_term!(true)
+      assert literal_fields_ir(result) == Keyword.delete(fields, :steward_id)
+    end
+
+    test "builds a struct that a module attribute holds without the server-only defaults" do
+      {before, result} = struct_literals_ir(:attribute_struct)
+      fields = literal_fields_ir(before)
+
+      assert %IR.MapType{} = before
+      assert fields[:__struct__] == IR.for_term!(ReadersReport)
+      assert fields[:reviewed] == IR.for_term!(false)
+      assert fields[:steward_id] == IR.for_term!(nil)
+
+      assert %IR.RemoteFunctionCall{} = result
+
+      assert literal_fields_ir(result) ==
+               Keyword.drop(fields, [:__struct__, :reviewed, :steward_id])
+    end
+
+    test "drops the server-only defaults from a struct nested in a module attribute" do
+      {before, attribute_struct} = struct_literals_ir(:attribute_struct)
+      refute attribute_struct == before
+
+      expected = %IR.ListType{
+        data: [
+          %IR.TupleType{
+            data: [
+              IR.for_term!(:item),
+              %IR.TupleType{data: [IR.for_term!(1), attribute_struct]}
+            ]
+          }
+        ]
+      }
+
+      assert {_before, ^expected} = struct_literals_ir(:nested_attribute_struct)
+    end
+
+    test "walks nested code, but not its struct updates and patterns of some fields" do
+      {%IR.MatchOperator{} = match_before, match_result, case_before, case_result} =
+        nested_structs_ir()
+
+      # The fun's param stays, the struct its body builds loses the defaults.
+      assert %IR.AnonymousFunctionType{clauses: [fun_before]} = match_before.right
+      assert %IR.AnonymousFunctionType{clauses: [fun_result]} = match_result.right
+      assert fun_result.params == fun_before.params
+
+      assert %IR.Block{expressions: [fun_struct]} = fun_result.body
+      assert sorted_field_names(fun_struct) == visible_fields()
+
+      # The default a pattern spells stays.
+      assert [pattern_before, _id_clause_before] = case_before.clauses
+      assert [pattern_result, id_clause] = case_result.clauses
+      assert pattern_result.match == pattern_before.match
+      assert inspect(pattern_result.match, limit: :infinity) =~ "value: false"
+
+      assert %IR.Block{
+               expressions: [
+                 %IR.TupleType{data: [_report, %IR.AnonymousFunctionCall{args: [arg]}]}
+               ]
+             } = pattern_result.body
+
+      assert sorted_field_names(arg) == visible_fields()
+
+      # So does the one an update sets.
+      assert %IR.Block{
+               expressions: [%IR.MapUpdateOperator{data: update_data, map: updated_struct}]
+             } = id_clause.body
+
+      assert update_data == [{IR.for_term!(:reviewed), IR.for_term!(false)}]
+      assert sorted_field_names(updated_struct) == visible_fields()
+    end
+
+    defp nested_structs_ir do
+      module_def = IR.for_module(StructLiterals)
+
+      [[match_before, case_before], [match_result, case_result]] =
+        for ir <- [module_def, hide_server_only_defaults(module_def)] do
+          function_clause_ir(ir, :nested_structs).body.expressions
+        end
+
+      {match_before, match_result, case_before, case_result}
+    end
+
+    defp sorted_field_names(literal) do
+      literal
+      |> literal_fields_ir()
+      |> Keyword.keys()
+      |> Enum.sort()
+    end
+
+    # The fields a struct literal keeps. It lists the ones the code sets last.
+    defp visible_fields do
+      hidden_names = [:__struct__, :reviewed, :steward_id]
+
+      %ReadersReport{}
+      |> Map.keys()
+      |> Enum.reject(&(&1 in hidden_names))
+      |> Enum.sort()
+    end
+
+    test "drops a server-only default whatever its type" do
+      module = __MODULE__.StructLiteralTypes
+      caller = __MODULE__.StructLiteralTypesCaller
+
+      code = """
+      defmodule #{inspect(module)} do
+        use Hologram.Entity
+
+        attribute :a, :boolean, default: true, server_only: true
+        attribute :b, :date, default: ~D[2031-02-03], server_only: true
+        attribute :c, :datetime, default: ~U[2031-02-03 04:05:06.000000Z], server_only: true
+        attribute :d, :enum, default: :x, server_only: true, values: [:x, :y]
+        attribute :e, :float, default: -1.5, server_only: true
+        attribute :f, :integer, default: -7, server_only: true
+        attribute :g, :time, default: ~T[04:05:06.000000], server_only: true
+        attribute :h, :string, default: "kept"
+      end
+
+      defmodule #{inspect(caller)} do
+        @blank %#{inspect(module)}{}
+
+        def attribute_struct, do: @blank
+
+        def defaults_struct, do: %#{inspect(module)}{}
+      end
+      """
+
+      beam = compile_modules(code)[caller]
+
+      result =
+        caller
+        |> IR.for_module(beam)
+        |> hide_server_only_defaults()
+
+      for name <- [:attribute_struct, :defaults_struct] do
+        fields =
+          result
+          |> body_ir(name)
+          |> literal_fields_ir()
+
+        assert fields[:h] == IR.for_term!("kept")
+        assert Keyword.take(fields, [:a, :b, :c, :d, :e, :f, :g]) == []
+      end
+    end
+
+    test "keeps a negative zero where the default is zero" do
+      module = __MODULE__.StructLiteralZero
+      caller = __MODULE__.StructLiteralZeroCaller
+
+      code = """
+      defmodule #{inspect(module)} do
+        use Hologram.Entity
+
+        attribute :a, :float, default: 0.0, server_only: true
+      end
+
+      defmodule #{inspect(caller)} do
+        def entity, do: %#{inspect(module)}{a: -0.0}
+      end
+      """
+
+      fields =
+        caller
+        |> IR.for_module(compile_modules(code)[caller])
+        |> hide_server_only_defaults()
+        |> body_ir(:entity)
+        |> literal_fields_ir()
+
+      assert fields[:a] === %IR.FloatType{value: -0.0}
+    end
+
+    test "keeps the patterns that spell some of the fields" do
+      module = __MODULE__.StructLiteralWalk
+      type = inspect(ReadersReport)
+
+      code = """
+      defmodule #{inspect(module)} do
+        def bitstring_generator do
+          for <<x <- inspect(%#{type}{})>>, do: x
+        end
+
+        def case_clause(x) do
+          case x do
+            %#{type}{reviewed: false} when x != %#{type}{} -> %#{type}{}
+          end
+        end
+
+        def catch_clause(fun) do
+          fun.()
+        catch
+          :exit, %#{type}{reviewed: false} = x when x != %#{type}{} -> %#{type}{}
+        end
+
+        def with_clause(x) do
+          with %#{type}{reviewed: false} when x != %#{type}{} <- %#{type}{}, do: x
+        end
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+      result = hide_server_only_defaults(module_def)
+
+      assert literal_pattern_flags(module_def, :bitstring_generator) == [:default]
+      assert literal_pattern_flags(result, :bitstring_generator) == [:hidden]
+
+      assert literal_pattern_flags(module_def, :case_clause) == [:default, :default, :pattern]
+      assert literal_pattern_flags(result, :case_clause) == [:hidden, :hidden, :pattern]
+
+      assert literal_pattern_flags(module_def, :catch_clause) == [:default, :default, :pattern]
+      assert literal_pattern_flags(result, :catch_clause) == [:hidden, :hidden, :pattern]
+
+      assert literal_pattern_flags(module_def, :with_clause) == [:default, :default, :pattern]
+      assert literal_pattern_flags(result, :with_clause) == [:hidden, :hidden, :pattern]
+    end
+
+    # Of each ReadersReport literal in the given function, sorted: whether it holds the default of the
+    # server-only attribute, or is a pattern that spells it.
+    defp literal_pattern_flags(module_def, name) do
+      module_def
+      |> function_clause_ir(name)
+      |> literal_flags()
+      |> Enum.sort()
+    end
+
+    defp literal_flags(%IR.RemoteFunctionCall{function: :__struct__} = call) do
+      fields = literal_fields_ir(call)
+
+      if Keyword.has_key?(fields, :reviewed), do: [:default], else: [:hidden]
+    end
+
+    defp literal_flags(%IR.MapType{data: data}) do
+      pair = {IR.for_term!(:reviewed), IR.for_term!(false)}
+
+      if pair in data, do: [:pattern], else: literal_flags(data)
+    end
+
+    defp literal_flags(list) when is_list(list), do: Enum.flat_map(list, &literal_flags/1)
+
+    defp literal_flags(map) when is_map(map) do
+      map
+      |> Map.values()
+      |> literal_flags()
+    end
+
+    defp literal_flags(tuple) when is_tuple(tuple) do
+      tuple
+      |> Tuple.to_list()
+      |> literal_flags()
+    end
+
+    defp literal_flags(_ir), do: []
+
+    test "drops the server-only defaults from a guard and from its source" do
+      module = __MODULE__.StructLiteralGuard
+      type = __MODULE__.StructLiteralGuardType
+
+      code = """
+      defmodule #{inspect(type)} do
+        use Hologram.Entity
+
+        attribute :token, :string, default: "token-default", server_only: true
+      end
+
+      defmodule #{inspect(module)} do
+        @blank %#{inspect(type)}{}
+
+        def attribute_guard(x) when x == @blank, do: x
+
+        def literal_guard(x) when x == %#{inspect(type)}{}, do: x
+
+        def other_guard(x) when is_map(x), do: x
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+      result = hide_server_only_defaults(module_def)
+
+      for name <- [:attribute_guard, :literal_guard] do
+        before = function_clause_ir(module_def, name)
+        clause = function_clause_ir(result, name)
+
+        assert inspect(before.guards, limit: :infinity) =~ "token-default"
+
+        assert inspect(before.blame, limit: :infinity, printable_limit: :infinity) =~
+                 "token-default"
+
+        refute inspect(clause.guards, limit: :infinity) =~ "token-default"
+        assert clause.blame == nil
+      end
+
+      assert function_clause_ir(result, :other_guard) ==
+               function_clause_ir(module_def, :other_guard)
+    end
+
+    test "puts the placeholder in a map literal that isn't the whole struct" do
+      module = __MODULE__.StructLiteralPartial
+
+      code = """
+      defmodule #{inspect(module)} do
+        @dropped Map.delete(%#{inspect(ReadersReport)}{}, :__meta__)
+        @extra Map.put(%#{inspect(ReadersReport)}{}, :extra, 1)
+        @set Map.put(%#{inspect(ReadersReport)}{reviewed: true}, :extra, 1)
+
+        def dropped, do: @dropped
+
+        def extra, do: @extra
+
+        def partial, do: %{__struct__: #{inspect(ReadersReport)}, reviewed: false}
+
+        def set, do: @set
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+      result = hide_server_only_defaults(module_def)
+
+      for name <- [:dropped, :extra, :partial] do
+        fields =
+          module_def
+          |> body_ir(name)
+          |> literal_fields_ir()
+
+        assert %IR.MapType{} = literal = body_ir(result, name)
+        assert literal_fields_ir(literal) == put_sentinels(fields)
+      end
+
+      fields =
+        result
+        |> body_ir(:set)
+        |> literal_fields_ir()
+
+      assert fields[:reviewed] == IR.for_term!(true)
+      assert fields[:steward_id] == sentinel_ir(:steward_id)
+    end
+
+    test "keeps a server-only attribute that a struct literal has to give" do
+      module = __MODULE__.StructLiteralEnforced
+      caller = __MODULE__.StructLiteralEnforcedCaller
+
+      code = """
+      defmodule #{inspect(module)} do
+        use Hologram.Entity
+
+        @enforce_keys [:a, :b]
+
+        attribute :a, :string, default: "token-default", server_only: true
+        attribute :b, :string
+        attribute :c, :string, default: "token-default", server_only: true
+      end
+
+      defmodule #{inspect(caller)} do
+        @blank %#{inspect(module)}{a: "token-default", b: "x"}
+
+        def attribute_struct, do: @blank
+
+        def literal, do: %#{inspect(module)}{a: "token-default", b: "x"}
+
+        def set, do: %#{inspect(module)}{a: "y", b: "x"}
+      end
+      """
+
+      result =
+        caller
+        |> IR.for_module(compile_modules(code)[caller])
+        |> hide_server_only_defaults()
+
+      for {name, value} <- [
+            attribute_struct: sentinel_ir(:a),
+            literal: sentinel_ir(:a),
+            set: IR.for_term!("y")
+          ] do
+        assert %IR.RemoteFunctionCall{} = literal = body_ir(result, name)
+
+        fields = literal_fields_ir(literal)
+
+        assert fields[:a] == value
+        assert fields[:b] == IR.for_term!("x")
+        refute Keyword.has_key?(fields, :c)
+      end
+    end
+
+    test "puts the placeholder in the patterns of a whole struct" do
+      module = __MODULE__.StructPatterns
+
+      code = """
+      defmodule #{inspect(module)} do
+        @blank %#{inspect(ReadersReport)}{}
+
+        def case_clause(x) do
+          case x do
+            @blank -> 1
+          end
+        end
+
+        def catch_clause(fun) do
+          fun.()
+        catch
+          :exit, @blank -> 1
+        end
+
+        def comprehension(xs), do: for(@blank <- xs, do: 1)
+
+        def fun, do: fn @blank -> 1 end
+
+        def match(x), do: {1, @blank} = x
+
+        def param(@blank), do: 1
+
+        def param_match(%{id: _id} = @blank), do: 1
+
+        def with_clause(x) do
+          with @blank <- x, do: 1
+        end
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+      result = hide_server_only_defaults(module_def)
+
+      for name <- [
+            :case_clause,
+            :catch_clause,
+            :comprehension,
+            :fun,
+            :match,
+            :param,
+            :param_match,
+            :with_clause
+          ] do
+        before =
+          module_def
+          |> function_clause_ir(name)
+          |> struct_maps_ir()
+
+        maps =
+          result
+          |> function_clause_ir(name)
+          |> struct_maps_ir()
+
+        assert [%IR.MapType{} = map_before] = before
+        assert [%IR.MapType{} = map] = maps
+
+        fields = literal_fields_ir(map_before)
+
+        assert fields[:reviewed] == IR.for_term!(false)
+        assert literal_fields_ir(map) == put_sentinels(fields)
+      end
+    end
+
+    test "drops the source of a clause whose pattern held a server-only default" do
+      module = __MODULE__.StructPatternBlame
+
+      code = """
+      defmodule #{inspect(module)} do
+        @blank %#{inspect(ReadersReport)}{}
+
+        def partial_param(%#{inspect(ReadersReport)}{reviewed: false}), do: 1
+
+        def whole_param(@blank), do: 1
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+      result = hide_server_only_defaults(module_def)
+
+      assert function_clause_ir(module_def, :whole_param).blame
+      assert function_clause_ir(result, :whole_param).blame == nil
+
+      assert function_clause_ir(result, :partial_param) ==
+               function_clause_ir(module_def, :partial_param)
+    end
+
+    defp put_sentinels(fields) do
+      Enum.map(fields, fn
+        {name, _value} when name in [:reviewed, :steward_id] -> {name, sentinel_ir(name)}
+        field -> field
+      end)
+    end
+
+    defp sentinel_ir(name), do: IR.for_term!(%ServerOnly{__meta__: %{field: name}})
+
+    # The map literals and patterns of ReadersReport structs in the given IR.
+    defp struct_maps_ir(%IR.MapType{data: data} = map_type) do
+      if {IR.for_term!(:__struct__), IR.for_term!(ReadersReport)} in data,
+        do: [map_type],
+        else: struct_maps_ir(data)
+    end
+
+    defp struct_maps_ir(list) when is_list(list), do: Enum.flat_map(list, &struct_maps_ir/1)
+
+    defp struct_maps_ir(map) when is_map(map) do
+      map
+      |> Map.values()
+      |> struct_maps_ir()
+    end
+
+    defp struct_maps_ir(tuple) when is_tuple(tuple) do
+      tuple
+      |> Tuple.to_list()
+      |> struct_maps_ir()
+    end
+
+    defp struct_maps_ir(_ir), do: []
+
+    test "keeps the struct literals of other types" do
+      module = __MODULE__.OtherStructLiterals
+
+      code = """
+      defmodule #{inspect(module)} do
+        @entity %#{inspect(Entity2)}{}
+        @version %Version{major: 1, minor: 0, patch: 0}
+
+        def attribute_structs, do: [@entity, @version]
+
+        def entity, do: %#{inspect(Entity2)}{c: "x"}
+
+        def version, do: %Version{major: 1, minor: 0, patch: 0}
+      end
+      """
+
+      beam = compile_modules(code)[module]
+      module_def = IR.for_module(module, beam)
+
+      assert hide_server_only_defaults(module_def) == module_def
+    end
+
+    test "keeps the hidden values of an entity type in the given PLT" do
+      plt = PLT.start()
+
+      module_def = IR.for_module(StructLiterals)
+
+      assert hide_server_only_defaults(module_def, plt) == hide_server_only_defaults(module_def)
+
+      assert PLT.get!(plt, ReadersReport) == %{
+               reviewed:
+                 {IR.for_term!(false), IR.for_term!(%ServerOnly{__meta__: %{field: :reviewed}})},
+               steward_id:
+                 {IR.for_term!(nil), IR.for_term!(%ServerOnly{__meta__: %{field: :steward_id}})}
+             }
+    end
+
+    test "reads the hidden values of an entity type from the given PLT" do
+      plt = PLT.start(items: [{ReadersReport, %{}}])
+
+      module_def = IR.for_module(StructLiterals)
+
+      assert hide_server_only_defaults(module_def, plt) == module_def
+    end
+
+    test "encodes to JavaScript with no server-only default" do
+      fun_defs =
+        ReadersReport
+        |> IR.for_module()
+        |> hide_server_only_defaults()
+        |> Map.fetch!(:body)
+        |> Map.fetch!(:expressions)
+        |> Enum.filter(&match?(%IR.FunctionDefinition{name: :__struct__}, &1))
+
+      assert length(fun_defs) == 2
+
+      for fun_def <- fun_defs do
+        js = Encoder.encode_ir(fun_def.clause, %Context{module: ReadersReport})
+
+        refute String.contains?(js, ~s/Type.atom("false")/)
+        assert String.contains?(js, ~s/Type.atom("Elixir.Hologram.Entity.ServerOnly")/)
+      end
+    end
+
+    test "leaves the struct the server builds with its default" do
+      assert %ReadersReport{reviewed: false, steward_id: nil} = %ReadersReport{}
     end
   end
 
@@ -4111,6 +9523,119 @@ defmodule Hologram.CompilerTest do
 
       assert usages == []
     end
+  end
+
+  describe "list_template_refs/1" do
+    test "a ref in text form, in braces, as a tuple in its own braces and on a dynamic tag, and none for a ref an expression names" do
+      refs =
+        Module41
+        |> IR.for_module()
+        |> list_template_refs()
+
+      assert refs ==
+               {:seq,
+                [
+                  {:ref, :search, 0},
+                  {:ref, :message, 1},
+                  {:ref, :comment, 1},
+                  {:ref, :label, 0}
+                ]}
+    end
+
+    test "none for a ref whose literal part can't be in an identifier" do
+      refs =
+        Module47
+        |> IR.for_module()
+        |> list_template_refs()
+
+      assert refs == {:seq, []}
+    end
+
+    test "the branches of an if block are alternatives" do
+      refs =
+        Module42
+        |> IR.for_module()
+        |> list_template_refs()
+
+      assert refs ==
+               {:seq,
+                [
+                  {:alt, [{:ref, :toggle, 0}, {:ref, :toggle, 0}]},
+                  {:alt, [{:ref, :hint, 0}]}
+                ]}
+    end
+
+    test "the clauses of a cond are alternatives" do
+      refs =
+        Module46
+        |> IR.for_module()
+        |> list_template_refs()
+
+      assert refs == {:alt, [{:ref, :wide, 0}, {:ref, :tall, 0}, {:ref, :narrow, 0}]}
+    end
+
+    test "the body of a for block repeats" do
+      refs =
+        Module43
+        |> IR.for_module()
+        |> list_template_refs()
+
+      assert refs == {:loop, {:ref, :item, 1}}
+    end
+
+    test "a component is followed by the slot content the template gives it" do
+      refs =
+        Module44
+        |> IR.for_module()
+        |> list_template_refs()
+
+      assert refs == {:seq, [{:component, Module45}, {:ref, :inside, 0}]}
+    end
+
+    test "a component's template declares the refs of its own elements" do
+      refs =
+        Module45
+        |> IR.for_module()
+        |> list_template_refs()
+
+      assert refs == {:ref, :box, 0}
+    end
+
+    test "a template without refs or components" do
+      refs =
+        Module27
+        |> IR.for_module()
+        |> list_template_refs()
+
+      assert refs == {:seq, []}
+    end
+
+    test "a module without a template" do
+      refs =
+        Module1
+        |> IR.for_module()
+        |> list_template_refs()
+
+      assert refs == {:seq, []}
+    end
+  end
+
+  test "list_template_refs_by_module/2" do
+    ir_plt =
+      PLT.start(
+        items: [
+          {Module43, IR.for_module(Module43)},
+          {Module45, IR.for_module(Module45)}
+        ]
+      )
+
+    assert list_template_refs_by_module([Module43, Module45, Module27], ir_plt) == %{
+             Module27 => {:seq, []},
+             Module43 => {:loop, {:ref, :item, 1}},
+             Module45 => {:ref, :box, 0}
+           }
+
+    PLT.stop(ir_plt)
   end
 
   test "list_components/1" do
@@ -4467,6 +9992,70 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "list_query_shapes/1" do
+    test "returns the shapes each module recorded, leaving out a module recording none" do
+      shape_1 = {Entity2, [take: [1]]}
+      shape_2 = {Entity1, [take: [2]]}
+
+      module_info_plt =
+        PLT.start()
+        |> PLT.put(Module1, %{digest: 1, query_shapes: [shape_1, shape_2]})
+        |> PLT.put(Module2, %{digest: 2, query_shapes: [shape_1]})
+        |> PLT.put(Module3, %{digest: 3, query_shapes: []})
+        |> PLT.put(Module4, %{digest: 4})
+
+      assert list_query_shapes(module_info_plt) == %{
+               Module1 => [shape_1, shape_2],
+               Module2 => [shape_1]
+             }
+    end
+  end
+
+  describe "list_query_shapes/2" do
+    test "returns the shapes the given modules recorded, leaving out a module recording none or one the PLT doesn't hold" do
+      shape_1 = {Entity2, [take: [1]]}
+      shape_2 = {Entity1, [take: [2]]}
+
+      module_info_plt =
+        PLT.start()
+        |> PLT.put(Module1, %{digest: 1, query_shapes: [shape_1]})
+        |> PLT.put(Module2, %{digest: 2, query_shapes: [shape_2]})
+        |> PLT.put(Module3, %{digest: 3, query_shapes: []})
+        |> PLT.put(Module4, %{digest: 4})
+
+      modules = [Module1, Module3, Module4, Module5]
+
+      assert list_query_shapes(module_info_plt, modules) == %{Module1 => [shape_1]}
+    end
+  end
+
+  describe "list_reach_by_page/2" do
+    test "lists the MFAs each page reaches and the struct types it names", %{
+      call_graph: call_graph
+    } do
+      [{PageModule13, reach}] = list_reach_by_page([PageModule13], call_graph)
+
+      assert {PageModule13, :action, 3} in reach.mfas
+      refute {Entity4, :__struct__, 0} in reach.mfas
+      assert Entity4 in reach.types
+    end
+
+    test "lists every given page", %{call_graph: call_graph} do
+      pages = Reflection.list_pages()
+
+      listed_pages =
+        pages
+        |> list_reach_by_page(call_graph)
+        |> Enum.map(fn {page, _reach} -> page end)
+
+      assert listed_pages == pages
+    end
+
+    test "reads no graph for no page" do
+      assert list_reach_by_page([], nil) == []
+    end
+  end
+
   describe "list_page_links/2" do
     test "a page links to the pages whose modules it reaches" do
       modules_by_page = [{Module1, MapSet.new([Module1, Module2, Module3])}]
@@ -4610,77 +10199,6 @@ defmodule Hologram.CompilerTest do
                diff,
                context.template_modules
              ) == []
-    end
-  end
-
-  describe "maybe_install_js_deps/1" do
-    setup do
-      [assets_dir: assets_dir] = setup_js_deps_test("maybe_install_js_deps_1")
-
-      # The record an install leaves, without one: the deps are the lib's.
-      link_lib_js_deps(assets_dir)
-
-      package_json_digest_path =
-        Path.join([assets_dir, "node_modules", ".package_json_digest.bin"])
-
-      [assets_dir: assets_dir, package_json_digest_path: package_json_digest_path]
-    end
-
-    @tag timeout: 300_000
-    test "the record of the last install doesn't exist", %{
-      assets_dir: assets_dir,
-      package_json_digest_path: package_json_digest_path
-    } do
-      File.rm!(package_json_digest_path)
-
-      assert maybe_install_js_deps(assets_dir) == :ok
-      assert File.exists?(package_json_digest_path)
-    end
-
-    @tag timeout: 300_000
-    test "node_modules dir doesn't exist", %{
-      assets_dir: assets_dir,
-      package_json_digest_path: package_json_digest_path
-    } do
-      assets_dir
-      |> Path.join("node_modules")
-      |> File.rm_rf!()
-
-      assert maybe_install_js_deps(assets_dir) == :ok
-      assert File.exists?(package_json_digest_path)
-    end
-
-    @tag timeout: 300_000
-    test "package-lock.json file doesn't exist", %{assets_dir: assets_dir} do
-      package_lock_json_path = Path.join(assets_dir, "package-lock.json")
-      File.rm!(package_lock_json_path)
-
-      assert maybe_install_js_deps(assets_dir) == :ok
-      assert File.exists?(package_lock_json_path)
-    end
-
-    @tag timeout: 300_000
-    test "package.json file changed", %{
-      assets_dir: assets_dir,
-      package_json_digest_path: package_json_digest_path
-    } do
-      package_json_digest = File.read!(package_json_digest_path)
-
-      package_json_path = Path.join(assets_dir, "package.json")
-      File.write!(package_json_path, "{}")
-
-      assert maybe_install_js_deps(assets_dir) == :ok
-      assert File.read!(package_json_digest_path) != package_json_digest
-    end
-
-    test "install is not needed", %{
-      assets_dir: assets_dir,
-      package_json_digest_path: package_json_digest_path
-    } do
-      package_json_digest_mtime = File.stat!(package_json_digest_path).mtime
-
-      assert maybe_install_js_deps(assets_dir) == nil
-      assert File.stat!(package_json_digest_path).mtime == package_json_digest_mtime
     end
   end
 
@@ -5281,7 +10799,8 @@ defmodule Hologram.CompilerTest do
       # moved.
       beam_path = :code.which(Hologram.Reflection)
       beam_info = Reflection.beam_info(beam_path)
-      plt = PLT.put(PLT.start(), Hologram.Reflection, %{beam_info | digest: 1, mtime: 0})
+      old_info = %{beam_info | digest: 1, mtime: 0}
+      plt = PLT.put(PLT.start(), Hologram.Reflection, old_info)
 
       result =
         patch_module_info_plt!(
@@ -5292,7 +10811,10 @@ defmodule Hologram.CompilerTest do
           MapSet.new()
         )
 
-      assert result == {%{empty_diff | edited_modules: [Hologram.Reflection]}, true}
+      assert result ==
+               {%{empty_diff | edited_modules: [Hologram.Reflection]}, true,
+                %{Hologram.Reflection => old_info}}
+
       assert PLT.get!(plt, Hologram.Reflection) == beam_info
     end
 
@@ -5315,7 +10837,7 @@ defmodule Hologram.CompilerTest do
           MapSet.new()
         )
 
-      assert result == {empty_diff, false}
+      assert result == {empty_diff, false, %{}}
       assert PLT.get!(plt, Hologram.Reflection) == old_info
     end
 
@@ -5324,8 +10846,8 @@ defmodule Hologram.CompilerTest do
     } do
       beam_path = :code.which(Hologram.Reflection)
 
-      plt =
-        PLT.put(PLT.start(), Hologram.Reflection, %{Reflection.beam_info(beam_path) | digest: 1})
+      old_info = %{Reflection.beam_info(beam_path) | digest: 1}
+      plt = PLT.put(PLT.start(), Hologram.Reflection, old_info)
 
       result =
         patch_module_info_plt!(
@@ -5336,7 +10858,10 @@ defmodule Hologram.CompilerTest do
           MapSet.new([Hologram.Reflection])
         )
 
-      assert result == {%{empty_diff | edited_modules: [Hologram.Reflection]}, true}
+      assert result ==
+               {%{empty_diff | edited_modules: [Hologram.Reflection]}, true,
+                %{Hologram.Reflection => old_info}}
+
       assert PLT.get!(plt, Hologram.Reflection) == Reflection.beam_info(beam_path)
     end
 
@@ -5355,14 +10880,14 @@ defmodule Hologram.CompilerTest do
           MapSet.new([Hologram.Reflection])
         )
 
-      assert result == {empty_diff, false}
+      assert result == {empty_diff, false, %{}}
     end
 
     test "reports a change but no edit when only the mtime moved", %{empty_diff: empty_diff} do
       beam_path = :code.which(Hologram.Reflection)
 
-      plt =
-        PLT.put(PLT.start(), Hologram.Reflection, %{Reflection.beam_info(beam_path) | mtime: 0})
+      old_info = %{Reflection.beam_info(beam_path) | mtime: 0}
+      plt = PLT.put(PLT.start(), Hologram.Reflection, old_info)
 
       result =
         patch_module_info_plt!(
@@ -5373,7 +10898,7 @@ defmodule Hologram.CompilerTest do
           MapSet.new([Hologram.Reflection])
         )
 
-      assert result == {empty_diff, true}
+      assert result == {empty_diff, true, %{Hologram.Reflection => old_info}}
       assert PLT.get!(plt, Hologram.Reflection) == Reflection.beam_info(beam_path)
     end
 
@@ -5390,16 +10915,23 @@ defmodule Hologram.CompilerTest do
           MapSet.new()
         )
 
-      assert result == {%{empty_diff | added_modules: [Hologram.Reflection]}, true}
+      assert result ==
+               {%{empty_diff | added_modules: [Hologram.Reflection]}, true,
+                %{Hologram.Reflection => nil}}
+
       assert PLT.get!(plt, Hologram.Reflection) == Reflection.beam_info(beam_path)
     end
 
     test "removes an editable module whose beam is gone", %{empty_diff: empty_diff} do
-      plt = PLT.put(PLT.start(), :removed_module, %{digest: "removed"})
+      old_info = %{digest: "removed"}
+      plt = PLT.put(PLT.start(), :removed_module, old_info)
 
       result = patch_module_info_plt!(plt, nil, MapSet.new([:removed_module]), [], MapSet.new())
 
-      assert result == {%{empty_diff | removed_modules: [:removed_module]}, true}
+      assert result ==
+               {%{empty_diff | removed_modules: [:removed_module]}, true,
+                %{removed_module: old_info}}
+
       assert PLT.get(plt, :removed_module) == :error
     end
 
@@ -5410,13 +10942,16 @@ defmodule Hologram.CompilerTest do
       # yet the VM loads it from another beam.
       beam_path = :code.which(Hologram.Reflection)
 
-      plt =
-        PLT.put(PLT.start(), Hologram.Reflection, %{Reflection.beam_info(beam_path) | digest: 1})
+      old_info = %{Reflection.beam_info(beam_path) | digest: 1}
+      plt = PLT.put(PLT.start(), Hologram.Reflection, old_info)
 
       result =
         patch_module_info_plt!(plt, nil, MapSet.new([Hologram.Reflection]), [], MapSet.new())
 
-      assert result == {%{empty_diff | edited_modules: [Hologram.Reflection]}, true}
+      assert result ==
+               {%{empty_diff | edited_modules: [Hologram.Reflection]}, true,
+                %{Hologram.Reflection => old_info}}
+
       assert PLT.get!(plt, Hologram.Reflection) == Reflection.beam_info(beam_path)
     end
 
@@ -5434,11 +10969,12 @@ defmodule Hologram.CompilerTest do
       # A module compiled in memory: the VM names an empty path for it.
       assert :code.which(module) == []
 
-      plt = PLT.put(PLT.start(), module, %{digest: 1})
+      old_info = %{digest: 1}
+      plt = PLT.put(PLT.start(), module, old_info)
 
       result = patch_module_info_plt!(plt, nil, MapSet.new([module]), [], MapSet.new())
 
-      assert result == {%{empty_diff | removed_modules: [module]}, true}
+      assert result == {%{empty_diff | removed_modules: [module]}, true, %{module => old_info}}
       assert PLT.get(plt, module) == :error
     end
 
@@ -5452,6 +10988,10 @@ defmodule Hologram.CompilerTest do
 
       # The faked digest would show as an edit if the beam were read.
       kept_reflection_info = %{Reflection.beam_info(reflection_path) | digest: 1}
+      old_compiler_info = %{Reflection.beam_info(compiler_path) | digest: 1}
+      old_enumerable_info = %{Reflection.beam_info(enumerable_path) | digest: 1, mtime: 0}
+      old_removed_info = %{digest: "removed"}
+      old_tracer_info = %{Reflection.beam_info(tracer_path) | digest: 1, mtime: 0}
 
       plt =
         PLT.put(PLT.start(), [
@@ -5461,13 +11001,13 @@ defmodule Hologram.CompilerTest do
           {Hologram.Reflection, kept_reflection_info},
           # Editable, not reported, mtime moved, as when another OS process compiled it: read
           # again.
-          {Hologram.Compiler.Tracer, %{Reflection.beam_info(tracer_path) | digest: 1, mtime: 0}},
+          {Hologram.Compiler.Tracer, old_tracer_info},
           # Reported: read again.
-          {Hologram.Compiler, %{Reflection.beam_info(compiler_path) | digest: 1}},
+          {Hologram.Compiler, old_compiler_info},
           # A protocol not reported, mtime moved: read again.
-          {Enumerable, %{Reflection.beam_info(enumerable_path) | digest: 1, mtime: 0}},
+          {Enumerable, old_enumerable_info},
           # Editable, no beam: removed.
-          {:removed_module, %{digest: "removed"}}
+          {:removed_module, old_removed_info}
         ])
 
       editable_modules =
@@ -5497,7 +11037,7 @@ defmodule Hologram.CompilerTest do
         |> Enum.max()
         |> Kernel.+(2)
 
-      {diff, changed?} =
+      {diff, changed?, previous_infos} =
         patch_module_info_plt!(plt, dumped_at, editable_modules, editable_beams, compiled_modules)
 
       assert PLT.get_all(plt) == %{
@@ -5516,6 +11056,14 @@ defmodule Hologram.CompilerTest do
              }
 
       assert changed?
+
+      assert previous_infos == %{
+               Hologram.Compiler => old_compiler_info,
+               Hologram.Compiler.Tracer => old_tracer_info,
+               Enumerable => old_enumerable_info,
+               Hologram.Commons.PLT => nil,
+               removed_module: old_removed_info
+             }
     end
   end
 
@@ -5630,6 +11178,335 @@ defmodule Hologram.CompilerTest do
 
     test "returns no module when every module is kept", %{ir_plt: ir_plt} do
       assert prune_ir_plt(ir_plt, [Module1, Module2, Module3]) == []
+    end
+  end
+
+  describe "remove_data_model_bundles/2" do
+    setup do
+      static_dir = Path.join([@tmp_dir, "tests", "compiler", "remove_data_model_bundles_2"])
+      clean_dir(static_dir)
+
+      for file_name <- [
+            "data-model-AAAAAAAA.js",
+            "data-model-AAAAAAAA.js.gz",
+            "data-model-BBBBBBBB.js",
+            "data-model-BBBBBBBB.js.gz",
+            "runtime-CCCCCCCC.js",
+            "page-MyPage-DDDDDDDD.js"
+          ] do
+        static_dir
+        |> Path.join(file_name)
+        |> File.write!("content")
+      end
+
+      [static_dir: static_dir]
+    end
+
+    test "removes every data model bundle and leaves the other bundles", %{static_dir: static_dir} do
+      assert remove_data_model_bundles(static_dir) == true
+
+      assert list_sorted_files(static_dir) == ["page-MyPage-DDDDDDDD.js", "runtime-CCCCCCCC.js"]
+    end
+
+    test "keeps the bundle at the given path with its gzip copy", %{static_dir: static_dir} do
+      kept_bundle_path = Path.join(static_dir, "data-model-BBBBBBBB.js")
+      assert remove_data_model_bundles(static_dir, kept_bundle_path) == true
+
+      assert list_sorted_files(static_dir) == [
+               "data-model-BBBBBBBB.js",
+               "data-model-BBBBBBBB.js.gz",
+               "page-MyPage-DDDDDDDD.js",
+               "runtime-CCCCCCCC.js"
+             ]
+    end
+
+    test "removes nothing, and says so, when the only data model bundle is the kept one", %{
+      static_dir: static_dir
+    } do
+      remove_data_model_bundles(static_dir, Path.join(static_dir, "data-model-BBBBBBBB.js"))
+
+      refute remove_data_model_bundles(
+               static_dir,
+               Path.join(static_dir, "data-model-BBBBBBBB.js")
+             )
+    end
+
+    test "finds the bundles in a static dir whose path holds glob characters" do
+      static_dir = Path.join([@tmp_dir, "tests", "compiler", "remove_data_model_bundles_2[x]{y}"])
+      clean_dir(static_dir)
+
+      static_dir
+      |> Path.join("data-model-AAAAAAAA.js")
+      |> File.write!("content")
+
+      assert remove_data_model_bundles(static_dir) == true
+      assert File.ls!(static_dir) == []
+    end
+  end
+
+  describe "render_rules/1" do
+    # A server sends these to a client built with other rules, so they keep the values a rule
+    # compares a server-only attribute with off the wire as the bundle does.
+    test "leaves off the values a rule compares a server-only attribute with" do
+      rules_json =
+        render_rules([
+          Hologram.CompilerTest.BakedSecretBoard,
+          Hologram.CompilerTest.BakedSecretNote,
+          Hologram.CompilerTest.BakedSecretTag
+        ])
+
+      assert String.contains?(rules_json, ~s/{"server":true}/)
+      refute String.contains?(rules_json, "secret-")
+    end
+
+    # A client swaps these in for the rules its bundle was built with, so an entry reads the way the
+    # bundle spells it.
+    test "renders the entry of a type declaring rules the way a build bakes it" do
+      put_derived_definitions([Entity42])
+
+      label = "Hologram.Test.Fixtures.Entity.Module42"
+
+      assert without_terms(decoded_rules([Entity42])[label]) ==
+               without_terms(baked_model([Entity42])[label])
+    end
+
+    # The browser walks a set's chain through these types' entries to judge one change, though
+    # neither declares a rule or a role and the rule's planned form reads neither.
+    test "includes the types only a condition on the row after a change reads" do
+      rules = decoded_rules([ExactOnlyTask, ExactOnlyProject, ExactOnlyMember])
+
+      assert Map.has_key?(rules, inspect(ExactOnlyProject))
+      assert Map.has_key?(rules, inspect(ExactOnlyMember))
+    end
+
+    # The runtime script spells them as JavaScript, and a sync frame carries JSON.
+    test "serializes the terms among the defaults" do
+      entry = decoded_rules([Entity13])["Hologram.Test.Fixtures.Entity.Module13"]
+
+      assert entry["defaults"] == %{"public" => serialized(false)}
+    end
+
+    test "leaves out the default of a server-only attribute" do
+      entity_type = Hologram.CompilerTest.BakedServerOnlyDefault
+      entry = decoded_rules([entity_type])[inspect(entity_type)]
+
+      assert entry["defaults"] == %{"label" => serialized("label-default")}
+    end
+
+    test "serializes the terms among the constraints" do
+      entry = decoded_rules([Entity47])["Hologram.Test.Fixtures.Entity.Module47"]
+
+      assert entry["constraints"] == %{
+               "count" => %{"min" => serialized(1)},
+               "email" => %{
+                 "format" => %{
+                   "opts" => serialized([:dotall, {:newline, :anycrlf}]),
+                   "source" => "@"
+                 },
+                 "min_length" => 1,
+                 "optional" => true
+               }
+             }
+    end
+
+    # The bound a key puts on its strings is the server's to work out, so a frame carries it
+    # like the runtime script does.
+    test "carries the byte bound a key puts on its strings" do
+      entry = decoded_rules([Entity53])["Hologram.Test.Fixtures.Entity.Module53"]
+
+      assert entry["constraints"] == %{
+               "a" => %{"max_bytes" => 1335, "min_length" => 1, "optional" => true},
+               "b" => %{"max_bytes" => 1335, "min_length" => 1, "optional" => true},
+               "c" => %{"max_bytes" => 2657, "min_length" => 1, "optional" => true},
+               "d" => %{"max_bytes" => 886, "min_length" => 1, "optional" => true},
+               "e" => %{"max_bytes" => 886, "min_length" => 1, "optional" => true},
+               "f" => %{"max_bytes" => 886, "min_length" => 1, "optional" => true},
+               "flag" => %{"optional" => true},
+               "held_at" => %{"optional" => true},
+               "kind" => %{"optional" => true},
+               "slug" => %{
+                 "max_bytes" => 2673,
+                 "min_length" => 1,
+                 "optional" => true,
+                 "unique" => true
+               },
+               "title" => %{"min_length" => 1, "optional" => true}
+             }
+    end
+
+    test "leaves out the constraints of a server-only attribute" do
+      entity_type = Hologram.CompilerTest.BakedServerOnlyConstraints
+      entry = decoded_rules([entity_type])[inspect(entity_type)]
+
+      assert entry["constraints"] == %{
+               "label" => %{"max_length" => 10, "min_length" => 1},
+               "slug" => %{"max_bytes" => 1335, "min_length" => 1}
+             }
+    end
+
+    # A client boxing a row of a type the bundle never held reads the type's entry.
+    test "renders a type an inverse of a rendered type leads to" do
+      rules = decoded_rules([Entity44, Entity46])
+
+      assert Map.keys(rules) == [
+               "Hologram.Test.Fixtures.Entity.Module44",
+               "Hologram.Test.Fixtures.Entity.Module46"
+             ]
+    end
+
+    # Rules a deploy added can read a type the client's bundle never held, and the client needs its
+    # entry to box a row of it and follow a path to it.
+    test "renders a type declaring no rule or role that a rule reads through a relationship" do
+      label = "Hologram.Test.Fixtures.Entity.Module44"
+
+      assert without_terms(decoded_rules([Entity44, Entity45])[label]) ==
+               without_terms(baked_model([Entity44, Entity45])[label])
+    end
+
+    # A type declaring no rule and no role is one the client reads as the server's default deny, by
+    # finding no entry for it.
+    test "leaves out a type declaring no rule and no role that no rule reads" do
+      assert decoded_rules([Entity4]) == %{}
+    end
+
+    # The grant store's rules are the framework's, baked into every build whose model has one.
+    test "renders the grant store's entry when the model holds it" do
+      label = "Hologram.Auth.RoleGrant"
+      rules = decoded_rules([RoleGrant])
+
+      assert Map.keys(rules) == [label]
+      assert without_terms(rules[label]) == without_terms(baked_model([RoleGrant])[label])
+    end
+
+    # A model with no user entity type has no grant store, and a client of it holds no grant rows.
+    test "leaves the grant store out of a model without one" do
+      assert decoded_rules([]) == %{}
+    end
+  end
+
+  describe "resolve_derived_definitions/2" do
+    test "resolves definitions natively and by walking the query builders they call" do
+      assert resolve_derived_definitions([Entity35, Entity33], PLT.start()) == %{
+               definitions: %{
+                 {Entity33, :channel_name} => {:name, [:channel, :name]},
+                 {Entity33, :later_count} =>
+                   {:query,
+                    %Query{
+                      cardinality: :count,
+                      entity: Entity33,
+                      filter: [{:position, :>, {:attribute, {:outer, 1, :position}}}],
+                      source: {Entity33, [:channel, :messages]}
+                    }},
+                 {Entity33, :tier} => {:value, :low},
+                 {Entity35, :channel_name} => {:name, [:channel, :name]},
+                 {Entity35, :latest} =>
+                   {:query,
+                    %Query{
+                      entity: Entity33,
+                      sort: [position: :desc, id: :asc],
+                      source: {Entity35, [:channel, :messages]},
+                      take: 1
+                    }},
+                 {Entity35, :recent} =>
+                   {:query,
+                    %Query{
+                      entity: Entity33,
+                      sort: [position: :desc, id: :asc],
+                      source: {Entity35, [:channel, :messages]},
+                      take: 2
+                    }}
+               },
+               read_modules: [DerivedModule2]
+             }
+    end
+
+    test "resolves definitions calling query builders of the entity type's own" do
+      assert resolve_derived_definitions([Entity43], PLT.start()) == %{
+               definitions: %{
+                 {Entity43, :piped_recent} =>
+                   {:query,
+                    %Query{
+                      entity: Entity33,
+                      sort: [position: :asc, id: :asc],
+                      source: {Entity43, [:channel, :messages]},
+                      take: 1
+                    }},
+                 {Entity43, :recent} =>
+                   {:query,
+                    %Query{
+                      entity: Entity33,
+                      sort: [position: :asc, id: :asc],
+                      source: {Entity43, [:channel, :messages]},
+                      take: 2
+                    }},
+                 {Entity43, :unread} =>
+                   {:query,
+                    %Query{
+                      entity: Entity33,
+                      filter: [{:created_at, :>, {:attribute, {:outer, 1, :last_read_at}}}],
+                      sort: [position: :asc, id: :asc],
+                      source: {Entity43, [:channel, :messages]}
+                    }}
+               },
+               read_modules: [Entity43]
+             }
+    end
+
+    test "resolves nothing for entity types declaring no derived field" do
+      assert resolve_derived_definitions([Entity1, Entity2], PLT.start()) == %{
+               definitions: %{},
+               read_modules: []
+             }
+    end
+  end
+
+  describe "restore_module_infos/2" do
+    test "deletes an entry the update added" do
+      plt = PLT.start()
+      editable_beams = [{Hologram.Reflection, :code.which(Hologram.Reflection)}]
+
+      {_diff, _changed?, previous_infos} =
+        patch_module_info_plt!(plt, nil, MapSet.new(), editable_beams, MapSet.new())
+
+      assert PLT.get_all(plt) != %{}
+
+      assert restore_module_infos(plt, previous_infos) == plt
+      assert PLT.get_all(plt) == %{}
+    end
+
+    test "puts back an entry the update removed" do
+      old_infos = %{removed_module: %{digest: "removed"}}
+      plt = PLT.start(items: Map.to_list(old_infos))
+
+      {_diff, _changed?, previous_infos} =
+        patch_module_info_plt!(plt, nil, MapSet.new([:removed_module]), [], MapSet.new())
+
+      assert PLT.get_all(plt) != old_infos
+
+      restore_module_infos(plt, previous_infos)
+
+      assert PLT.get_all(plt) == old_infos
+    end
+
+    test "puts back an entry the update replaced" do
+      beam_path = :code.which(Hologram.Reflection)
+      old_infos = %{Hologram.Reflection => %{Reflection.beam_info(beam_path) | digest: 1}}
+      plt = PLT.start(items: Map.to_list(old_infos))
+
+      {_diff, _changed?, previous_infos} =
+        patch_module_info_plt!(
+          plt,
+          nil,
+          MapSet.new([Hologram.Reflection]),
+          [{Hologram.Reflection, beam_path}],
+          MapSet.new([Hologram.Reflection])
+        )
+
+      assert PLT.get_all(plt) != old_infos
+
+      restore_module_infos(plt, previous_infos)
+
+      assert PLT.get_all(plt) == old_infos
     end
   end
 
@@ -5850,6 +11727,319 @@ defmodule Hologram.CompilerTest do
 
     refute String.contains?(js, "Elixir.String.Chars.Integer")
     refute String.contains?(js, "Elixir.String.Chars.List")
+  end
+
+  describe "validate_operations!/3" do
+    # Entity13's lines carry the names :publish, :triage and :unlink, with roles :editor and
+    # :owner; PolicyEntity's carry :archive and :publish, with :editor, :maintainer, :owner and
+    # :viewer - so the build's vocabulary is the framework's seven plus four, and its roles four.
+    @declaring_model [Entity13, PolicyEntity]
+
+    defp single_ask_plt(operation) do
+      asker_plt("""
+      defmodule Hologram.Test.Fixtures.Compiler.OperationAsker do
+        def f(user, entity), do: Hologram.Auth.can?(user, #{operation}, entity)
+      end
+      """)
+    end
+
+    test "doesn't raise for a framework operation on a model declaring nothing" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      assert validate_operations!([Entity1], graph, single_ask_plt(":read")) == :ok
+    end
+
+    # An app with no entity type at all - the umbrella test app's shape - still has the
+    # framework's own asks in its call graph, Diff.deltas/4 asking :read among them.
+    test "doesn't raise for a framework operation when the build has no entity type" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      assert validate_operations!([], graph, single_ask_plt(":read")) == :ok
+    end
+
+    test "doesn't raise for an operation some entity type declares" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      assert validate_operations!(@declaring_model, graph, single_ask_plt(":triage")) == :ok
+    end
+
+    test "doesn't raise for a role tuple naming a role some entity type declares" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      assert validate_operations!(
+               @declaring_model,
+               graph,
+               single_ask_plt("{:grant_role, :viewer}")
+             ) ==
+               :ok
+    end
+
+    test "doesn't raise for a computed operation" do
+      plt =
+        asker_plt(~S"""
+        defmodule Hologram.Test.Fixtures.Compiler.OperationAsker do
+          def f(user, operation, entity), do: Hologram.Auth.can?(user, operation, entity)
+        end
+        """)
+
+      graph = asker_graph([{:f, 3, {Hologram.Auth, :can?, 3}}])
+
+      assert validate_operations!([Entity1], graph, plt) == :ok
+    end
+
+    test "doesn't raise for an update tuple naming a field some entity type's update sets" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      assert validate_operations!(@declaring_model, graph, single_ask_plt("{:update, :title}")) ==
+               :ok
+    end
+
+    test "doesn't raise for an update list naming fields some entity types' updates set" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      assert validate_operations!(
+               @declaring_model,
+               graph,
+               single_ask_plt("{:update, [:title, :author]}")
+             ) ==
+               :ok
+    end
+
+    test "doesn't raise for an update list holding a computed field" do
+      plt =
+        asker_plt(~S"""
+        defmodule Hologram.Test.Fixtures.Compiler.OperationAsker do
+          def f(user, field, entity), do: Hologram.Auth.can?(user, {:update, [:title, field]}, entity)
+        end
+        """)
+
+      graph = asker_graph([{:f, 3, {Hologram.Auth, :can?, 3}}])
+
+      assert validate_operations!(@declaring_model, graph, plt) == :ok
+    end
+
+    test "doesn't raise for an update list holding a literal that is not an atom" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      assert validate_operations!(
+               @declaring_model,
+               graph,
+               single_ask_plt(~s({:update, [:title, "x"]}))
+             ) ==
+               :ok
+    end
+
+    test "doesn't raise for a grant lifecycle tuple naming a list of roles" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      assert validate_operations!(
+               @declaring_model,
+               graph,
+               single_ask_plt("{:grant_role, [:editr]}")
+             ) ==
+               :ok
+    end
+
+    test "raises on an update tuple naming a field no entity type's update sets" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      expected_msg =
+        "unknown field :titel in {:update, :titel} in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - no entity type has a field an update sets by that name"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_operations!(@declaring_model, graph, single_ask_plt("{:update, :titel}"))
+      end
+    end
+
+    test "raises on an update tuple naming nil as its field" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      expected_msg =
+        "unknown field nil in {:update, nil} in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - no entity type has a field an update sets by that name"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_operations!(@declaring_model, graph, single_ask_plt("{:update, nil}"))
+      end
+    end
+
+    test "raises on an update list naming nil among its fields" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      expected_msg =
+        "unknown field nil in {:update, [:title, nil, :titel]} in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - no entity type has a field an update sets by that name"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_operations!(
+          @declaring_model,
+          graph,
+          single_ask_plt("{:update, [:title, nil, :titel]}")
+        )
+      end
+    end
+
+    test "raises on an update list naming a field no entity type's update sets" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      expected_msg =
+        "unknown field :parent_id in {:update, [:title, :parent_id]} in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - no entity type has a field an update sets by that name"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_operations!(
+          @declaring_model,
+          graph,
+          single_ask_plt("{:update, [:title, :parent_id]}")
+        )
+      end
+    end
+
+    test "raises on an update list naming no field" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      expected_msg =
+        "unknown operation {:update, []} in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - {:update, fields} names at least one field"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_operations!(@declaring_model, graph, single_ask_plt("{:update, []}"))
+      end
+    end
+
+    test "doesn't raise for a literal :dynamic an allow line carries as its name" do
+      defmodule DynamicNameFixture do
+        use Hologram.Entity
+
+        allow :delete, as: :dynamic
+      end
+
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      assert validate_operations!([DynamicNameFixture], graph, single_ask_plt(":dynamic")) == :ok
+    end
+
+    test "raises on a literal :dynamic no allow line carries" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      expected_msg =
+        "unknown operation :dynamic in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - it is neither a framework operation nor a name an allow line carries; the names this build's allow lines carry are :archive, :publish, :triage and :unlink"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_operations!(@declaring_model, graph, single_ask_plt(":dynamic"))
+      end
+    end
+
+    test "raises on an atom that is neither a framework operation nor a name" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      expected_msg =
+        "unknown operation :publsh in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - it is neither a framework operation nor a name an allow line carries; the names this build's allow lines carry are :archive, :publish, :triage and :unlink"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_operations!(@declaring_model, graph, single_ask_plt(":publsh"))
+      end
+    end
+
+    test "raises on an operation when no allow line in the model carries a name" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      expected_msg =
+        "unknown operation :publsh in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - it is neither a framework operation nor a name an allow line carries; no allow line in this build carries a name"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_operations!([Entity1], graph, single_ask_plt(":publsh"))
+      end
+    end
+
+    test "raises on an operation when the allow lines in the model carry one name" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      expected_msg =
+        "unknown operation :publsh in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - it is neither a framework operation nor a name an allow line carries; the name this build's allow lines carry is :archive"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_operations!(
+          [Hologram.Test.Fixtures.Policy.Module4],
+          graph,
+          single_ask_plt(":publsh")
+        )
+      end
+    end
+
+    test "doesn't raise for a job operation when the model has a job type" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      assert validate_operations!([Entity1, JobModule1], graph, single_ask_plt(":cancel")) == :ok
+    end
+
+    test "raises on a job operation when the model has no job type" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      expected_msg =
+        "unknown operation :cancel in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - it is neither a framework operation nor a name an allow line carries; no allow line in this build carries a name"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_operations!([Entity1], graph, single_ask_plt(":cancel"))
+      end
+    end
+
+    test "leaves a job operation out of the names when only job types bring it" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      expected_msg =
+        "unknown operation :publsh in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - it is neither a framework operation nor a name an allow line carries; no allow line in this build carries a name"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_operations!([JobModule1], graph, single_ask_plt(":publsh"))
+      end
+    end
+
+    test "lists a job operation among the names when a line of another type carries it" do
+      defmodule CancelNameFixture do
+        use Hologram.Entity
+
+        allow :update, as: :cancel
+      end
+
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      expected_msg =
+        "unknown operation :publsh in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - it is neither a framework operation nor a name an allow line carries; the name this build's allow lines carry is :cancel"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_operations!([CancelNameFixture, JobModule1], graph, single_ask_plt(":publsh"))
+      end
+    end
+
+    test "raises on a tuple whose name is not a grant lifecycle operation" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      expected_msg =
+        "unknown operation {:publish, :editor} in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - the operation tuples are {:grant_role, role}, {:revoke_role, role}, {:update, field} and {:update, fields}"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_operations!(@declaring_model, graph, single_ask_plt("{:publish, :editor}"))
+      end
+    end
+
+    test "raises on a role tuple naming a role no entity type declares" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      expected_msg =
+        "unknown role :editr in {:grant_role, :editr} in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - declared roles are: :editor, :maintainer, :owner, :viewer"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_operations!(@declaring_model, graph, single_ask_plt("{:grant_role, :editr}"))
+      end
+    end
+
+    test "raises on a role tuple when no entity type declares a role" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      expected_msg =
+        "unknown role :editor in {:revoke_role, :editor} in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - no entity type declares a role"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_operations!([Entity1], graph, single_ask_plt("{:revoke_role, :editor}"))
+      end
+    end
   end
 
   describe "validate_prop_usages/2" do
@@ -6085,6 +12275,17 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "validate_page_modules/2" do
+    # An error page's module info PLT entry. Nothing is asked from the page, so it needs no module.
+    defp error_page_entry(module, statuses) do
+      info = %{
+        route: nil,
+        error_statuses: statuses,
+        layout_module: Hologram.Test.Fixtures.LayoutFixture
+      }
+
+      {module, info}
+    end
+
     # The module info PLT entries of the given pages: the fixture PLT's for file fixtures, and the
     # given ones for pages defined in a test, which are compiled without debug info.
     defp page_module_info_plt(module_info_plt, file_pages, inline_entries) do
@@ -6119,7 +12320,7 @@ defmodule Hologram.CompilerTest do
       plt =
         page_module_info_plt(module_info_plt, [Module11], [
           {InlinePageModuleFixture1,
-           %{route: nil, layout_module: Hologram.Test.Fixtures.LayoutFixture}}
+           %{route: nil, error_statuses: nil, layout_module: Hologram.Test.Fixtures.LayoutFixture}}
         ])
 
       expected_msg =
@@ -6148,7 +12349,11 @@ defmodule Hologram.CompilerTest do
       plt =
         page_module_info_plt(module_info_plt, [Module11], [
           {InlinePageModuleFixture2,
-           %{route: "/hologram-compilertest-inline-page-module-fixture-2", layout_module: nil}}
+           %{
+             route: "/hologram-compilertest-inline-page-module-fixture-2",
+             error_statuses: nil,
+             layout_module: nil
+           }}
         ])
 
       expected_msg =
@@ -6164,7 +12369,12 @@ defmodule Hologram.CompilerTest do
     } do
       plt =
         page_module_info_plt(module_info_plt, [Module11], [
-          {Module9, %{route: :admin, layout_module: Hologram.Test.Fixtures.LayoutFixture}}
+          {Module9,
+           %{
+             route: :admin,
+             error_statuses: nil,
+             layout_module: Hologram.Test.Fixtures.LayoutFixture
+           }}
         ])
 
       expected_msg =
@@ -6197,7 +12407,7 @@ defmodule Hologram.CompilerTest do
       plt =
         page_module_info_plt(module_info_plt, [], [
           {InlinePageModuleFixture3,
-           %{route: nil, layout_module: Hologram.Test.Fixtures.LayoutFixture}}
+           %{route: nil, error_statuses: nil, layout_module: Hologram.Test.Fixtures.LayoutFixture}}
         ])
 
       assert validate_page_modules([InlinePageModuleFixture3], plt) == :ok
@@ -6223,7 +12433,7 @@ defmodule Hologram.CompilerTest do
       plt =
         page_module_info_plt(module_info_plt, [], [
           {InlinePageModuleFixture4,
-           %{route: nil, layout_module: Hologram.Test.Fixtures.LayoutFixture}}
+           %{route: nil, error_statuses: nil, layout_module: Hologram.Test.Fixtures.LayoutFixture}}
         ])
 
       expected_msg =
@@ -6232,6 +12442,179 @@ defmodule Hologram.CompilerTest do
       assert_raise Hologram.CompileError, expected_msg, fn ->
         validate_page_modules([InlinePageModuleFixture4], plt)
       end
+    end
+
+    test "accepts an error page without a route" do
+      plt =
+        PLT.start(items: [error_page_entry(Hologram.Test.Fixtures.Compiler.ErrorPage1, [404])])
+
+      assert validate_page_modules([Hologram.Test.Fixtures.Compiler.ErrorPage1], plt) == :ok
+    end
+
+    test "accepts error pages that name different statuses, :any among them" do
+      entries = [
+        error_page_entry(Hologram.Test.Fixtures.Compiler.ErrorPage1, [401, 404]),
+        error_page_entry(Hologram.Test.Fixtures.Compiler.ErrorPage2, [403]),
+        error_page_entry(Hologram.Test.Fixtures.Compiler.ErrorPage3, :any)
+      ]
+
+      plt = PLT.start(items: entries)
+      page_modules = Enum.map(entries, fn {module, _info} -> module end)
+
+      assert validate_page_modules(page_modules, plt) == :ok
+    end
+
+    test "raises error if an error page doesn't have a layout specified" do
+      # Inline fixture used, because file fixture would raise error in compile.hologram Mix task tests.
+      defmodule InlinePageModuleFixture5 do
+        use Hologram.ErrorPage
+
+        status 404
+
+        @impl Page
+        def template do
+          ~HOLO""
+        end
+      end
+
+      plt =
+        PLT.start(
+          items: [
+            {InlinePageModuleFixture5, %{route: nil, error_statuses: [404], layout_module: nil}}
+          ]
+        )
+
+      expected_msg =
+        "page 'Hologram.CompilerTest.InlinePageModuleFixture5' doesn't have a layout module specified (use the layout/1 macro to fix it)"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_page_modules([InlinePageModuleFixture5], plt)
+      end
+    end
+
+    test "raises error if two error pages name the same status, the same one in any order" do
+      entries = [
+        error_page_entry(Hologram.Test.Fixtures.Compiler.ErrorPage1, [403, 404, 410]),
+        error_page_entry(Hologram.Test.Fixtures.Compiler.ErrorPage2, [404, 410])
+      ]
+
+      plt = PLT.start(items: entries)
+      page_modules = Enum.map(entries, fn {module, _info} -> module end)
+
+      expected_msg =
+        "error pages 'Hologram.Test.Fixtures.Compiler.ErrorPage1' and 'Hologram.Test.Fixtures.Compiler.ErrorPage2' name the same status: 404 (leave it in only one of them to fix it)"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_page_modules(page_modules, plt)
+      end
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        page_modules
+        |> Enum.reverse()
+        |> validate_page_modules(plt)
+      end
+    end
+
+    test "asks the page for statuses its entry does not hold" do
+      # Inline fixture used, because file fixture would raise error in compile.hologram Mix task tests.
+      defmodule InlinePageModuleFixture6 do
+        use Hologram.ErrorPage
+
+        status 404
+
+        layout Hologram.Test.Fixtures.LayoutFixture
+
+        @impl Page
+        def template do
+          ~HOLO""
+        end
+      end
+
+      error_page = Hologram.Test.Fixtures.Compiler.ErrorPage1
+
+      plt =
+        PLT.start(
+          items: [
+            error_page_entry(InlinePageModuleFixture6, nil),
+            error_page_entry(error_page, [404])
+          ]
+        )
+
+      assert validate_page_modules([InlinePageModuleFixture6], plt) == :ok
+
+      expected_msg =
+        "error pages 'Hologram.CompilerTest.InlinePageModuleFixture6' and 'Hologram.Test.Fixtures.Compiler.ErrorPage1' name the same status: 404 (leave it in only one of them to fix it)"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_page_modules([InlinePageModuleFixture6, error_page], plt)
+      end
+    end
+
+    test "raises error if two error pages name :any" do
+      entries = [
+        error_page_entry(Hologram.Test.Fixtures.Compiler.ErrorPage1, :any),
+        error_page_entry(Hologram.Test.Fixtures.Compiler.ErrorPage2, :any)
+      ]
+
+      plt = PLT.start(items: entries)
+      page_modules = Enum.map(entries, fn {module, _info} -> module end)
+
+      expected_msg =
+        "error pages 'Hologram.Test.Fixtures.Compiler.ErrorPage1' and 'Hologram.Test.Fixtures.Compiler.ErrorPage2' name the same status: :any (leave it in only one of them to fix it)"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_page_modules(page_modules, plt)
+      end
+    end
+  end
+
+  describe "write_data_model_bundle!/1" do
+    setup do
+      static_dir = Path.join([@tmp_dir, "tests", "compiler", "write_data_model_bundle_1"])
+      clean_dir(static_dir)
+
+      bundle = data_model_bundle("globalThis.Hologram.sync = {};", [:data_layer], static_dir)
+
+      [bundle: bundle, static_dir: static_dir]
+    end
+
+    test "writes the bundle and its gzip copy", %{bundle: bundle} do
+      assert write_data_model_bundle!(bundle) == true
+
+      assert File.read!(bundle.static_bundle_path) == bundle.js
+
+      gzip_copy =
+        bundle.static_bundle_path
+        |> gzip_path()
+        |> File.read!()
+
+      assert :zlib.gunzip(gzip_copy) == bundle.js
+    end
+
+    test "writes nothing when the bundle and its gzip copy are on disk", %{bundle: bundle} do
+      write_data_model_bundle!(bundle)
+      File.write!(bundle.static_bundle_path, "kept")
+
+      assert write_data_model_bundle!(bundle) == false
+      assert File.read!(bundle.static_bundle_path) == "kept"
+    end
+
+    test "writes the bundle again when its gzip copy is gone", %{bundle: bundle} do
+      write_data_model_bundle!(bundle)
+      gzip_path = gzip_path(bundle.static_bundle_path)
+      File.rm!(gzip_path)
+
+      assert write_data_model_bundle!(bundle) == true
+      assert File.exists?(gzip_path)
+    end
+
+    # The asset path registry names the old bundle until the compile tells it to reload.
+    test "leaves the data model bundles it replaces", %{bundle: bundle, static_dir: static_dir} do
+      old_bundle_path = Path.join(static_dir, "data-model-AAAAAAAA.js")
+      File.write!(old_bundle_path, "old")
+
+      assert write_data_model_bundle!(bundle) == true
+      assert File.read!(old_bundle_path) == "old"
     end
   end
 end

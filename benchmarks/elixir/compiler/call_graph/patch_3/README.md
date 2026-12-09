@@ -63,110 +63,110 @@ Run Time
 
   <tr>
     <td style="white-space: nowrap">no module changes</td>
-    <td style="white-space: nowrap; text-align: right">22751.01</td>
-    <td style="white-space: nowrap; text-align: right">0.0440 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;11.70%</td>
-    <td style="white-space: nowrap; text-align: right">0.0424 ms</td>
+    <td style="white-space: nowrap; text-align: right">17733.43</td>
     <td style="white-space: nowrap; text-align: right">0.0564 ms</td>
-  </tr>
-
-  <tr>
-    <td style="white-space: nowrap">1 module removed </td>
-    <td style="white-space: nowrap; text-align: right">132.79</td>
-    <td style="white-space: nowrap; text-align: right">7.53 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;59.80%</td>
-    <td style="white-space: nowrap; text-align: right">5.07 ms</td>
-    <td style="white-space: nowrap; text-align: right">19.63 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;21.76%</td>
+    <td style="white-space: nowrap; text-align: right">0.0513 ms</td>
+    <td style="white-space: nowrap; text-align: right">0.0919 ms</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">1 module added </td>
-    <td style="white-space: nowrap; text-align: right">115.04</td>
-    <td style="white-space: nowrap; text-align: right">8.69 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;9.10%</td>
-    <td style="white-space: nowrap; text-align: right">8.48 ms</td>
-    <td style="white-space: nowrap; text-align: right">10.84 ms</td>
+    <td style="white-space: nowrap; text-align: right">10980.55</td>
+    <td style="white-space: nowrap; text-align: right">0.0911 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;12.24%</td>
+    <td style="white-space: nowrap; text-align: right">0.0884 ms</td>
+    <td style="white-space: nowrap; text-align: right">0.119 ms</td>
+  </tr>
+
+  <tr>
+    <td style="white-space: nowrap">1 module removed </td>
+    <td style="white-space: nowrap; text-align: right">91.52</td>
+    <td style="white-space: nowrap; text-align: right">10.93 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;96.67%</td>
+    <td style="white-space: nowrap; text-align: right">4.12 ms</td>
+    <td style="white-space: nowrap; text-align: right">27.26 ms</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">1 module edited </td>
-    <td style="white-space: nowrap; text-align: right">57.83</td>
-    <td style="white-space: nowrap; text-align: right">17.29 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;28.62%</td>
-    <td style="white-space: nowrap; text-align: right">14.55 ms</td>
-    <td style="white-space: nowrap; text-align: right">29.34 ms</td>
+    <td style="white-space: nowrap; text-align: right">82.97</td>
+    <td style="white-space: nowrap; text-align: right">12.05 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;76.76%</td>
+    <td style="white-space: nowrap; text-align: right">6.90 ms</td>
+    <td style="white-space: nowrap; text-align: right">29.56 ms</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">1 added, 1 removed, 1 edited</td>
-    <td style="white-space: nowrap; text-align: right">47.67</td>
-    <td style="white-space: nowrap; text-align: right">20.98 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;22.31%</td>
-    <td style="white-space: nowrap; text-align: right">19.18 ms</td>
-    <td style="white-space: nowrap; text-align: right">33.60 ms</td>
+    <td style="white-space: nowrap; text-align: right">78.18</td>
+    <td style="white-space: nowrap; text-align: right">12.79 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;65.49%</td>
+    <td style="white-space: nowrap; text-align: right">9.01 ms</td>
+    <td style="white-space: nowrap; text-align: right">33.07 ms</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">3 added, 3 removed, 3 edited</td>
-    <td style="white-space: nowrap; text-align: right">31.92</td>
-    <td style="white-space: nowrap; text-align: right">31.33 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;16.46%</td>
-    <td style="white-space: nowrap; text-align: right">33.33 ms</td>
-    <td style="white-space: nowrap; text-align: right">39.20 ms</td>
+    <td style="white-space: nowrap; text-align: right">44.10</td>
+    <td style="white-space: nowrap; text-align: right">22.67 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;43.10%</td>
+    <td style="white-space: nowrap; text-align: right">17.50 ms</td>
+    <td style="white-space: nowrap; text-align: right">41.41 ms</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">10 added, 10 removed, 10 edited</td>
-    <td style="white-space: nowrap; text-align: right">11.57</td>
-    <td style="white-space: nowrap; text-align: right">86.46 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;7.03%</td>
-    <td style="white-space: nowrap; text-align: right">85.39 ms</td>
-    <td style="white-space: nowrap; text-align: right">98.43 ms</td>
+    <td style="white-space: nowrap; text-align: right">18.58</td>
+    <td style="white-space: nowrap; text-align: right">53.83 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;17.12%</td>
+    <td style="white-space: nowrap; text-align: right">50.19 ms</td>
+    <td style="white-space: nowrap; text-align: right">71.67 ms</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">1% added, 1% removed, 1% edited</td>
-    <td style="white-space: nowrap; text-align: right">9.98</td>
-    <td style="white-space: nowrap; text-align: right">100.21 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;7.06%</td>
-    <td style="white-space: nowrap; text-align: right">97.71 ms</td>
-    <td style="white-space: nowrap; text-align: right">112.14 ms</td>
+    <td style="white-space: nowrap; text-align: right">9.25</td>
+    <td style="white-space: nowrap; text-align: right">108.09 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;9.95%</td>
+    <td style="white-space: nowrap; text-align: right">101.86 ms</td>
+    <td style="white-space: nowrap; text-align: right">126.58 ms</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">100% modules added</td>
-    <td style="white-space: nowrap; text-align: right">3.63</td>
-    <td style="white-space: nowrap; text-align: right">275.69 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;9.13%</td>
-    <td style="white-space: nowrap; text-align: right">272.34 ms</td>
-    <td style="white-space: nowrap; text-align: right">329.95 ms</td>
+    <td style="white-space: nowrap; text-align: right">5.31</td>
+    <td style="white-space: nowrap; text-align: right">188.48 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;5.70%</td>
+    <td style="white-space: nowrap; text-align: right">187.78 ms</td>
+    <td style="white-space: nowrap; text-align: right">218.36 ms</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">100% modules removed</td>
-    <td style="white-space: nowrap; text-align: right">0.76</td>
-    <td style="white-space: nowrap; text-align: right">1307.56 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;0.46%</td>
-    <td style="white-space: nowrap; text-align: right">1305.27 ms</td>
-    <td style="white-space: nowrap; text-align: right">1319.59 ms</td>
+    <td style="white-space: nowrap; text-align: right">0.52</td>
+    <td style="white-space: nowrap; text-align: right">1917.03 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;1.44%</td>
+    <td style="white-space: nowrap; text-align: right">1912.47 ms</td>
+    <td style="white-space: nowrap; text-align: right">1957.76 ms</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">33% added, 33% removed, 34% edited</td>
-    <td style="white-space: nowrap; text-align: right">0.68</td>
-    <td style="white-space: nowrap; text-align: right">1472.22 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;0.43%</td>
-    <td style="white-space: nowrap; text-align: right">1472.37 ms</td>
-    <td style="white-space: nowrap; text-align: right">1482.58 ms</td>
+    <td style="white-space: nowrap; text-align: right">0.51</td>
+    <td style="white-space: nowrap; text-align: right">1954.29 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;0.73%</td>
+    <td style="white-space: nowrap; text-align: right">1958.86 ms</td>
+    <td style="white-space: nowrap; text-align: right">1970.03 ms</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">100% modules edited</td>
-    <td style="white-space: nowrap; text-align: right">0.20</td>
-    <td style="white-space: nowrap; text-align: right">4939.73 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;0.14%</td>
-    <td style="white-space: nowrap; text-align: right">4939.73 ms</td>
-    <td style="white-space: nowrap; text-align: right">4944.58 ms</td>
+    <td style="white-space: nowrap; text-align: right">0.147</td>
+    <td style="white-space: nowrap; text-align: right">6779.83 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;0.65%</td>
+    <td style="white-space: nowrap; text-align: right">6779.83 ms</td>
+    <td style="white-space: nowrap; text-align: right">6811.00 ms</td>
   </tr>
 
 </table>
@@ -181,74 +181,74 @@ Run Time Comparison
     <th style="text-align: right">Slower</th>
   <tr>
     <td style="white-space: nowrap">no module changes</td>
-    <td style="white-space: nowrap;text-align: right">22751.01</td>
+    <td style="white-space: nowrap;text-align: right">17733.43</td>
     <td>&nbsp;</td>
   </tr>
 
   <tr>
-    <td style="white-space: nowrap">1 module removed </td>
-    <td style="white-space: nowrap; text-align: right">132.79</td>
-    <td style="white-space: nowrap; text-align: right">171.33x</td>
+    <td style="white-space: nowrap">1 module added </td>
+    <td style="white-space: nowrap; text-align: right">10980.55</td>
+    <td style="white-space: nowrap; text-align: right">1.61x</td>
   </tr>
 
   <tr>
-    <td style="white-space: nowrap">1 module added </td>
-    <td style="white-space: nowrap; text-align: right">115.04</td>
-    <td style="white-space: nowrap; text-align: right">197.77x</td>
+    <td style="white-space: nowrap">1 module removed </td>
+    <td style="white-space: nowrap; text-align: right">91.52</td>
+    <td style="white-space: nowrap; text-align: right">193.76x</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">1 module edited </td>
-    <td style="white-space: nowrap; text-align: right">57.83</td>
-    <td style="white-space: nowrap; text-align: right">393.4x</td>
+    <td style="white-space: nowrap; text-align: right">82.97</td>
+    <td style="white-space: nowrap; text-align: right">213.73x</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">1 added, 1 removed, 1 edited</td>
-    <td style="white-space: nowrap; text-align: right">47.67</td>
-    <td style="white-space: nowrap; text-align: right">477.24x</td>
+    <td style="white-space: nowrap; text-align: right">78.18</td>
+    <td style="white-space: nowrap; text-align: right">226.82x</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">3 added, 3 removed, 3 edited</td>
-    <td style="white-space: nowrap; text-align: right">31.92</td>
-    <td style="white-space: nowrap; text-align: right">712.83x</td>
+    <td style="white-space: nowrap; text-align: right">44.10</td>
+    <td style="white-space: nowrap; text-align: right">402.1x</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">10 added, 10 removed, 10 edited</td>
-    <td style="white-space: nowrap; text-align: right">11.57</td>
-    <td style="white-space: nowrap; text-align: right">1967.0x</td>
+    <td style="white-space: nowrap; text-align: right">18.58</td>
+    <td style="white-space: nowrap; text-align: right">954.58x</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">1% added, 1% removed, 1% edited</td>
-    <td style="white-space: nowrap; text-align: right">9.98</td>
-    <td style="white-space: nowrap; text-align: right">2279.91x</td>
+    <td style="white-space: nowrap; text-align: right">9.25</td>
+    <td style="white-space: nowrap; text-align: right">1916.86x</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">100% modules added</td>
-    <td style="white-space: nowrap; text-align: right">3.63</td>
-    <td style="white-space: nowrap; text-align: right">6272.27x</td>
+    <td style="white-space: nowrap; text-align: right">5.31</td>
+    <td style="white-space: nowrap; text-align: right">3342.33x</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">100% modules removed</td>
-    <td style="white-space: nowrap; text-align: right">0.76</td>
-    <td style="white-space: nowrap; text-align: right">29748.28x</td>
+    <td style="white-space: nowrap; text-align: right">0.52</td>
+    <td style="white-space: nowrap; text-align: right">33995.56x</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">33% added, 33% removed, 34% edited</td>
-    <td style="white-space: nowrap; text-align: right">0.68</td>
-    <td style="white-space: nowrap; text-align: right">33494.4x</td>
+    <td style="white-space: nowrap; text-align: right">0.51</td>
+    <td style="white-space: nowrap; text-align: right">34656.31x</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">100% modules edited</td>
-    <td style="white-space: nowrap; text-align: right">0.20</td>
-    <td style="white-space: nowrap; text-align: right">112383.91x</td>
+    <td style="white-space: nowrap; text-align: right">0.147</td>
+    <td style="white-space: nowrap; text-align: right">120229.58x</td>
   </tr>
 
 </table>

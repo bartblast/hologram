@@ -4,7 +4,6 @@ defmodule Hologram.Test.Helpers do
   import Hologram.Commons.TestUtils, only: [wrap_term: 1]
   import Hologram.Template, only: [sigil_HOLO: 2]
 
-  alias Hologram.Commons.CryptographicUtils
   alias Hologram.Commons.ETS
   alias Hologram.Commons.FileUtils
   alias Hologram.Commons.ProcessUtils
@@ -14,12 +13,25 @@ defmodule Hologram.Test.Helpers do
   alias Hologram.Compiler.Encoder
   alias Hologram.Compiler.IR
   alias Hologram.Component
+  alias Hologram.DatabaseError
+  alias Hologram.DB.Codec
+  alias Hologram.DB.Config
+  alias Hologram.DB.Connection
+  alias Hologram.DB.Mapper
+  alias Hologram.DB.Oplog
+  alias Hologram.DB.Protocol
+  alias Hologram.Entity
+  alias Hologram.Entity.Derived
+  alias Hologram.Query
+  alias Hologram.Query.Stage
   alias Hologram.Realtime
-  alias Hologram.Reflection
   alias Hologram.Server
+  alias Hologram.Sync.Catchup
   alias Hologram.Template.Parser
   alias Hologram.Template.Renderer
   alias Hologram.Template.Renderer.Env
+  alias Hologram.Test.Fixtures.Entity.Module53
+  alias Hologram.Test.Fixtures.Entity.Module54
 
   # See Hologram.Compiler.IR: `%Context{}` defaults read as concrete MapSets and won't unify
   # with the opaque `MapSet.t()` in the specs these helpers delegate to / pass into.
@@ -30,6 +42,18 @@ defmodule Hologram.Test.Helpers do
   defdelegate ir(code, context \\ %Context{}), to: IR, as: :for_code
   defdelegate normalize_newlines(string), to: StringUtils
   defdelegate parsed_tags(markup), to: Parser, as: :parse_markup
+
+  @doc """
+  Asserts that the given function raises the Hologram.DatabaseError of a refused checkout when it runs
+  on a pool that turns every checkout away (see run_on_refusing_pool/1).
+  """
+  @spec assert_checkout_refused((-> any)) :: true
+  def assert_checkout_refused(fun) do
+    error = assert_raise DatabaseError, fn -> run_on_refusing_pool(fun) end
+
+    assert error.code == nil
+    assert error.message =~ "connection not available"
+  end
 
   @doc """
   Asserts that the given module function call raises the given error (with the given error message).
@@ -95,6 +119,81 @@ defmodule Hologram.Test.Helpers do
   end
 
   @doc """
+  Returns what the given function logs at info level and above. The test config logs warnings
+  and up, so the level is raised while the function runs. It sets the VM-wide Logger level, so
+  call it only from async: false modules.
+  """
+  @spec capture_info_log((-> any)) :: String.t()
+  def capture_info_log(fun) do
+    level = Logger.level()
+    Logger.configure(level: :info)
+
+    try do
+      ExUnit.CaptureLog.capture_log([level: :info], fun)
+    after
+      Logger.configure(level: level)
+    end
+  end
+
+  @doc """
+  Evaluates the given module source code, which must raise Hologram.CompileError while its module
+  body runs, and returns the error message with the line of the code the error points at.
+  """
+  @spec compile_error_at(String.t()) :: {String.t(), pos_integer}
+  def compile_error_at(code) do
+    file = "compile_error_at.ex"
+
+    try do
+      Code.eval_string(code, [], file: file)
+    rescue
+      error in Hologram.CompileError ->
+        line =
+          Enum.find_value(__STACKTRACE__, fn {_module, function, _arity, location} ->
+            if function == :__MODULE__ and location[:file] == String.to_charlist(file) do
+              location[:line]
+            end
+          end)
+
+        if line == nil do
+          reraise ExUnit.AssertionError,
+                  [message: "Hologram.CompileError wasn't raised while the module body ran"],
+                  __STACKTRACE__
+        end
+
+        {error.message, line}
+    else
+      _result -> raise ExUnit.AssertionError, message: "expected Hologram.CompileError"
+    end
+  end
+
+  @doc """
+  Compiles a migration module with the given version and body in memory, as though its file
+  were app/migrations/<version>.ex, and returns the module. The module name is unique, so
+  tests can compile the same version concurrently. A module compiled in memory is listed by
+  `Hologram.Reflection.list_migrations/0` only once an application spec names it. The version
+  "draft" compiles the migration draft, app/migrations/draft.ex, with a module ending in Draft.
+  """
+  @spec compile_migration(String.t(), String.t()) :: module
+  def compile_migration(version, body) do
+    last_segment = if version == "draft", do: "Draft", else: "V#{version}"
+
+    # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+    module = Module.concat(random_module(), last_segment)
+
+    code = """
+    defmodule #{inspect(module)} do
+      use Hologram.Migration
+
+    #{body}
+    end
+    """
+
+    [{^module, _bytecode}] = Code.compile_string(code, "app/migrations/#{version}.ex")
+
+    module
+  end
+
+  @doc """
   Returns how many times the given function is called, in any process, while the given function runs.
   """
   @spec count_calls(mfa, (-> any)) :: non_neg_integer
@@ -121,6 +220,23 @@ defmodule Hologram.Test.Helpers do
   end
 
   @doc """
+  Returns the oplog entries of the row with the given ID, oldest first, as {op, authority, actor ID}.
+  """
+  @spec entity_oplog_authorities(String.t()) :: list({String.t(), String.t(), String.t() | nil})
+  def entity_oplog_authorities(entity_id) do
+    statement =
+      ~s|SELECT "op", "authority", "actor_id" FROM "hologram_system"."oplog" | <>
+        ~s|WHERE "entity_id" = $1 ORDER BY "seq"|
+
+    {:ok, %Postgrex.Result{rows: rows}} =
+      Connection.query(statement, [Codec.encode(entity_id, :id)])
+
+    Enum.map(rows, fn [op, authority, actor_id] ->
+      {op, authority, Codec.decode(actor_id, :id)}
+    end)
+  end
+
+  @doc """
   Determines whether the given ETS table exists.
   """
   @spec ets_table_exists?(ETS.tid()) :: boolean
@@ -141,6 +257,102 @@ defmodule Hologram.Test.Helpers do
   end
 
   @doc """
+  Returns the given entity, or each of the given entities, with its sequence numbers cleared - a
+  row read back holds them, and the struct its write answered with doesn't.
+  """
+  @spec unnumbered(struct | list(struct) | nil) :: struct | list(struct) | nil
+  def unnumbered(nil), do: nil
+
+  def unnumbered(entities) when is_list(entities), do: Enum.map(entities, &unnumbered/1)
+
+  def unnumbered(entity), do: %{entity | server_created_seq: nil, server_updated_seq: nil}
+
+  @doc """
+  Writes a global role grant row directly, for tests needing a grant the public surface does not create.
+  """
+  @spec insert_global_grant(String.t(), atom) :: :ok
+  def insert_global_grant(user_id, role) do
+    insert_sql =
+      ~s|INSERT INTO "hologram_data"."hologram_role_grant" | <>
+        ~s|("id", "user_id", "role", "created_at", "server_created_at", "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions") | <>
+        ~s|VALUES ($1, $2, $3::"hologram_data"."hologram_role_grant_role_$enum", $4, $4, 0, $4, 0, $4, '{}')|
+
+    params = [
+      Codec.encode(Entity.generate_id(), :id),
+      Codec.encode(user_id, :id),
+      Codec.encode(role, :enum),
+      DateTime.utc_now()
+    ]
+
+    {:ok, _result} = Connection.query(insert_sql, params)
+
+    :ok
+  end
+
+  @doc """
+  Writes the given number of copies of the given stored entity, each with an id of its own, directly
+  and at once, for tests needing more rows than it takes to write one by one.
+  """
+  @spec insert_copies(struct, pos_integer) :: :ok
+  def insert_copies(%entity_type{id: id}, count) do
+    table = ~s|"hologram_data"."#{Mapper.table_name(entity_type)}"|
+
+    insert_sql =
+      ~s|INSERT INTO #{table} | <>
+        ~s|SELECT (jsonb_populate_record(original, jsonb_build_object('id', gen_random_uuid()))).* | <>
+        ~s|FROM #{table} AS original, generate_series(1, #{count}) WHERE original."id" = $1|
+
+    {:ok, %Postgrex.Result{num_rows: ^count}} =
+      Connection.query(insert_sql, [Codec.encode(id, :id)])
+
+    :ok
+  end
+
+  @doc """
+  Writes an oplog row directly, for tests needing an entry no write of theirs leaves, and returns
+  the entry (see `Hologram.DB.Oplog.place/1`).
+
+  The values are keyed by column, and a column given none, or nil, takes its default: the one below,
+  or else the table's. The entity type can be a module or the label the log holds, and the entity ID
+  is given as an entity holds it, as is the replica ID, as text. The data model ID is 0 by default,
+  which no recorded model has, and both times are now.
+  """
+  @spec insert_oplog_row(%{optional(atom) => term}) :: Oplog.log_entry()
+  def insert_oplog_row(values \\ %{}) do
+    now = DateTime.utc_now()
+
+    defaults = %{
+      authority: "framework",
+      data_model_id: 0,
+      entity_id: Entity.generate_id(),
+      entity_type: "Hologram.Test.Fixtures.Entity.Module2",
+      op: "delete",
+      server_written_at: now,
+      written_at: now
+    }
+
+    overrides = Map.reject(values, fn {_column, value} -> value == nil end)
+
+    {columns, params} =
+      defaults
+      |> Map.merge(overrides)
+      |> Enum.map(fn {column, value} -> {column, encode_oplog_value(column, value)} end)
+      |> Enum.unzip()
+
+    column_list = Enum.map_join(columns, ", ", &~s|"#{&1}"|)
+    placeholders = Enum.map_join(1..length(columns), ", ", &"$#{&1}")
+
+    insert_sql =
+      ~s|INSERT INTO "hologram_system"."oplog" (#{column_list}) VALUES (#{placeholders}) | <>
+        ~s|RETURNING "seq", "transaction_id", "server_written_at"|
+
+    {:ok, %Postgrex.Result{rows: [[seq, transaction_id, server_written_at]]}} =
+      Connection.query(insert_sql, params)
+
+    %{seq: seq, server_written_at: server_written_at, transaction_id: transaction_id}
+  end
+
+  @doc """
   Encodes Elixir source code to JavaScript source code.
 
   ## Examples
@@ -156,35 +368,39 @@ defmodule Hologram.Test.Helpers do
   end
 
   @doc """
-  Gives the given assets dir the lib's installed JavaScript deps, so that a compile skips
-  `npm install`: copies `package.json` and `package-lock.json` from the lib's assets dir and writes
-  the digest file `Hologram.Compiler.maybe_install_js_deps/1` checks into the assets dir's
-  `node_modules` dir, which holds nothing else. Returns the lib's `node_modules` path, to be given as
-  the `:node_modules_path` opt.
+  Returns a new entity of the Module53 or Module54 key fixture, with every field that sets one of
+  its keys apart filled with a value of its own unless the given values name it. Nil counts as a
+  value in a key, so two rows leaving those fields out would repeat every key they don't otherwise
+  tell apart - with them filled, two rows repeat only the keys a test means them to.
   """
-  @spec link_lib_js_deps(String.t()) :: String.t()
-  def link_lib_js_deps(assets_dir) do
-    lib_assets_dir = Path.join(Reflection.root_dir(), "assets")
-    node_modules_dir = Path.join(assets_dir, "node_modules")
+  @spec keyed(module, keyword) :: struct
+  def keyed(Module53, values) do
+    unique = "k#{System.unique_integer([:positive])}"
+    held_at = DateTime.add(~U[2026-01-01 00:00:00.000000Z], System.unique_integer([:positive]))
 
-    File.mkdir_p!(node_modules_dir)
+    [a: unique, b: unique, c: unique, d: unique, e: unique, held_at: held_at, slug: unique]
+    |> Keyword.merge(values)
+    |> Module53.new()
+  end
 
-    for file_name <- ["package.json", "package-lock.json"] do
-      lib_file_path = Path.join(lib_assets_dir, file_name)
-      file_path = Path.join(assets_dir, file_name)
-      File.cp!(lib_file_path, file_path)
-    end
+  def keyed(Module54, values) do
+    unique = "k#{System.unique_integer([:positive])}"
 
-    package_json_digest =
-      lib_assets_dir
-      |> Path.join("package.json")
-      |> File.read!()
-      |> CryptographicUtils.digest(:sha256, :binary)
+    [name: unique, s1: unique, s5: unique]
+    |> Keyword.merge(values)
+    |> Module54.new()
+  end
 
-    package_json_digest_path = Path.join(node_modules_dir, ".package_json_digest.bin")
-    File.write!(package_json_digest_path, package_json_digest)
+  @doc """
+  Returns the given query with the given relationship included, its sub-term narrowed by the given
+  function - a sub-term built directly, as an executor may receive one, which an include written in
+  a query never builds.
+  """
+  @spec narrowed_include(module | Query.t(), atom, (Query.t() -> Query.t())) :: Query.t()
+  def narrowed_include(query, name, narrow) do
+    term = Stage.include(query, name)
 
-    Path.join(lib_assets_dir, "node_modules")
+    %{term | include: Map.update!(term.include, name, narrow)}
   end
 
   @doc """
@@ -201,6 +417,96 @@ defmodule Hologram.Test.Helpers do
   @spec process_name_registered?(atom) :: boolean
   def process_name_registered?(name) do
     name in Process.registered()
+  end
+
+  @doc """
+  Sets the given `:hologram` options for the length of the test and puts back what was there.
+
+  Merged into whatever is already configured rather than replacing it, since one key holds the
+  options of a whole area and a test means to change one of them. Restored on the way out to
+  exactly what it was, which includes deleting it when nothing was configured to begin with -
+  `Application.delete_env/2` alone would take a configured value with it.
+  """
+  @spec put_app_env(atom, keyword) :: :ok
+  def put_app_env(key, options) do
+    previous = Application.fetch_env(:hologram, key)
+
+    merged =
+      :hologram
+      |> Application.get_env(key, [])
+      |> Keyword.merge(options)
+
+    Application.put_env(:hologram, key, merged)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hologram, key, value)
+        :error -> Application.delete_env(:hologram, key)
+      end
+    end)
+  end
+
+  @doc """
+  Resolves every derived field of the given entity types and puts the definitions where
+  Hologram.Entity.Derived.definition/2 reads them - what the Hologram compile does for an app's
+  entity types, done for test fixtures, which no Hologram compile resolves.
+  """
+  @spec put_derived_definitions(list(module)) :: :ok
+  def put_derived_definitions(entity_types) do
+    entity_types
+    |> Enum.flat_map(fn entity_type ->
+      Enum.map(entity_type.__derived__(), fn {name, _type, _opts} ->
+        {{entity_type, name}, Derived.resolve(entity_type, name)}
+      end)
+    end)
+    |> Map.new()
+    |> Derived.put_definitions()
+  end
+
+  @doc """
+  Puts the given data into the given oplog effect the way the log reads it back: in `:old_data` when
+  the effect's op takes something away, and in `:new_data` otherwise, beside an update's old
+  references when it has any.
+  """
+  @spec put_effect_data(map, map | nil, map | nil) :: map
+  def put_effect_data(effect, data, old_references \\ nil)
+
+  def put_effect_data(%{op: op} = effect, data, nil) when op in [:delete, :delete_relationship] do
+    Map.merge(effect, %{new_data: nil, old_data: data})
+  end
+
+  def put_effect_data(effect, data, old_references) do
+    Map.merge(effect, %{new_data: data, old_data: old_references})
+  end
+
+  @doc """
+  Puts the given value under the given key of the :hologram application env for the rest of the
+  test, putting back what the key held before, set or not, when the test exits.
+  """
+  @spec put_hologram_config(atom, any) :: :ok
+  def put_hologram_config(key, value) do
+    original_value = Application.fetch_env(:hologram, key)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      case original_value do
+        {:ok, value} -> Application.put_env(:hologram, key, value)
+        :error -> Application.delete_env(:hologram, key)
+      end
+    end)
+
+    Application.put_env(:hologram, key, value)
+  end
+
+  @doc """
+  Sets the given sync limits for the length of the test and goes back to the fixed ones after it.
+
+  The limits are one value for the whole node, so a test that sets them cannot be async.
+  """
+  @spec put_sync_limits(keyword) :: :ok
+  def put_sync_limits(limits) do
+    :ok = Catchup.put_limits(limits)
+
+    ExUnit.Callbacks.on_exit(fn -> Catchup.put_limits([]) end)
   end
 
   @doc """
@@ -242,6 +548,55 @@ defmodule Hologram.Test.Helpers do
   end
 
   @doc """
+  Has every later `pg_notify` on the given channel in the test's sandbox transaction raise
+  "announcement refused". One on another channel does nothing.
+
+  A function of the same name stands in for it, found before PostgreSQL's own. It's in a schema of its
+  own, so that tests running at once don't wait for each other to create it, and it goes with the
+  sandbox transaction.
+  """
+  @spec refuse_announcements(String.t()) :: :ok
+  def refuse_announcements(channel) do
+    schema = "refuse_announcements_#{System.unique_integer([:positive])}"
+
+    Connection.query!("CREATE SCHEMA #{schema}")
+
+    Connection.query!(
+      "CREATE FUNCTION #{schema}.pg_notify(text, text) RETURNS void LANGUAGE plpgsql AS $$ BEGIN IF $1 = '#{channel}' THEN RAISE EXCEPTION 'announcement refused'; END IF; END $$"
+    )
+
+    Connection.query!("SET LOCAL search_path = #{schema}, pg_catalog")
+
+    :ok
+  end
+
+  @doc """
+  Returns the lock modes the calling session holds on the given entity type's table, or on the
+  given table of the data schema.
+
+  A locking read - FOR UPDATE or FOR SHARE - holds RowShareLock on the relation, a plain read only
+  AccessShareLock. Row locks themselves show here only when contended, so inside one session this
+  tells a locking read from a plain one, never one lock mode from another.
+  """
+  @spec relation_lock_modes(module | String.t()) :: list(String.t())
+  def relation_lock_modes(table) when is_binary(table) do
+    statement =
+      "SELECT mode FROM pg_locks WHERE relation = $1::text::regclass AND pid = pg_backend_pid()"
+
+    relation = ~s|"hologram_data"."#{table}"|
+
+    {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, [relation])
+
+    Enum.map(rows, fn [mode] -> mode end)
+  end
+
+  def relation_lock_modes(entity_type) do
+    entity_type
+    |> Mapper.table_name()
+    |> relation_lock_modes()
+  end
+
+  @doc """
   Returns the HTML for the given component.
   """
   @spec render_component(module, %{atom => any}, %{(atom | {any, atom}) => any}) :: String.t()
@@ -277,6 +632,117 @@ defmodule Hologram.Test.Helpers do
   end
 
   @doc """
+  Runs the given function with the calling process's queries routed to a pool that turns every
+  checkout away, and returns what it returns.
+
+  The pool has one connection, held by another process for as long as the function runs, and gives
+  up on a checkout after a millisecond, so each query answers
+  `{:error, %DBConnection.ConnectionError{reason: :queue_timeout}}`, the way an overloaded pool
+  does. The routing leaves the test's sandbox for the function's duration.
+  """
+  @spec run_on_refusing_pool((-> result)) :: result when result: any
+  def run_on_refusing_pool(fun) do
+    opts = Config.connection_opts(pool_size: 1, queue_interval: 1, queue_target: 1)
+    {:ok, pool} = Protocol.start_link(opts)
+
+    # A checkout made before the connection is up waits in the queue, so it could be turned away
+    # for that alone. Once one succeeds, the only reason left is the holder.
+    wait_until(fn -> match?({:ok, _result}, Postgrex.query(pool, "SELECT 1", [])) end)
+
+    test_pid = self()
+
+    holder =
+      spawn_link(fn ->
+        DBConnection.run(pool, fn _connection ->
+          send(test_pid, {:refusing_pool_held, self()})
+
+          receive do
+            :release -> :ok
+          end
+        end)
+      end)
+
+    receive do
+      {:refusing_pool_held, ^holder} -> :ok
+    end
+
+    try do
+      Connection.with_connection(pool, fun)
+    after
+      # Stopped only once the holder has checked its connection back in and gone.
+      ref = Process.monitor(holder)
+      send(holder, :release)
+
+      receive do
+        {:DOWN, ^ref, :process, ^holder, _reason} -> :ok
+      end
+
+      GenServer.stop(pool)
+    end
+  end
+
+  @doc """
+  Gives the job of the given type with the given id the given due time, and returns :ok.
+
+  Written straight to the row, since the due time is the framework's own to set and a test of the
+  queue's order or of a wait needs a time no clock would give it.
+  """
+  @spec set_scheduled_at(module, String.t(), DateTime.t()) :: :ok
+  def set_scheduled_at(job_type, id, scheduled_at) do
+    statement =
+      ~s|UPDATE "hologram_data"."#{Mapper.table_name(job_type)}" | <>
+        ~s|SET "scheduled_at" = $1 WHERE "id" = $2|
+
+    {:ok, _result} =
+      Connection.query(statement, [
+        Codec.encode(scheduled_at, :datetime),
+        Codec.encode(id, :id)
+      ])
+
+    :ok
+  end
+
+  @doc """
+  Gives the row of the given type with the given id the given creation time, and returns :ok.
+
+  The spelling for a test whose subject is an ORDER: two rows created a moment apart carry the same
+  created_at wherever the system clock ticks coarsely - about every 16 ms on Windows - which leaves
+  the order they are read in undefined rather than merely unasserted.
+  """
+  @spec set_created_at(module, String.t(), DateTime.t()) :: :ok
+  def set_created_at(entity_type, id, created_at) do
+    statement =
+      ~s|UPDATE "hologram_data"."#{Mapper.table_name(entity_type)}" | <>
+        ~s|SET "created_at" = $1 WHERE "id" = $2|
+
+    {:ok, _result} =
+      Connection.query(statement, [
+        Codec.encode(created_at, :datetime),
+        Codec.encode(id, :id)
+      ])
+
+    :ok
+  end
+
+  @doc """
+  Writes the given per-column revisions onto a row directly, for a test that needs a revision
+  standing in a row before a write would stamp one.
+
+  The revisions go as a MAP - a JSON string parameter would be encoded as a jsonb string scalar
+  rather than an object, and would read back as the binary it was written from.
+  """
+  @spec set_revisions(module, String.t(), map) :: :ok
+  def set_revisions(entity_type, id, revisions) do
+    statement =
+      ~s|UPDATE "hologram_data"."#{Mapper.table_name(entity_type)}" | <>
+        ~s|SET "$revisions" = $1 WHERE "id" = $2|
+
+    {:ok, _result} = Connection.query(statement, [revisions, Codec.encode(id, :id)])
+
+    :ok
+  end
+
+  @doc """
   Generates a fresh session id, subscribes the calling process to its
   framework-private announce topic, and returns the id so the caller can build
   matching `%Server{session_id: id}` fixtures.
@@ -288,6 +754,22 @@ defmodule Hologram.Test.Helpers do
     Phoenix.PubSub.subscribe(Hologram.PubSub, announce_topic)
 
     id
+  end
+
+  @doc """
+  Returns the field types of the given entity type's t/0, as a map of field name to the type's source form.
+
+  The type is read back from the module's BEAM file, so the entity type must be one compiled to
+  disk - a module defined inside a test function carries no readable type chunk.
+  """
+  @spec struct_field_types(module) :: %{atom => String.t()}
+  def struct_field_types(entity_type) do
+    {:ok, [type: type]} = Code.Typespec.fetch_types(entity_type)
+
+    {:"::", _meta, [_name, {:%, _struct_meta, [_module, {:%{}, _map_meta, fields}]}]} =
+      Code.Typespec.type_to_quoted(type)
+
+    Map.new(fields, fn {name, field_type} -> {name, Macro.to_string(field_type)} end)
   end
 
   @doc """
@@ -367,4 +849,16 @@ defmodule Hologram.Test.Helpers do
         wait_until(fun, timeout_ms - 1)
     end
   end
+
+  defp encode_oplog_value(column, id) when column in [:actor_id, :entity_id] do
+    Codec.encode(id, :id)
+  end
+
+  defp encode_oplog_value(:entity_type, entity_type) when is_atom(entity_type) do
+    Codec.encode_enum_value(entity_type)
+  end
+
+  defp encode_oplog_value(:replica_id, replica_id), do: Codec.encode(replica_id, :uuid)
+
+  defp encode_oplog_value(_column, value), do: value
 end

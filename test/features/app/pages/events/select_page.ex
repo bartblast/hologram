@@ -8,19 +8,21 @@ defmodule HologramFeatureTests.Events.SelectPage do
 
   layout HologramFeatureTests.Components.DefaultLayout
 
+  state :result, :any
+
   def init(_params, component, _server) do
     put_state(component, :result, nil)
   end
 
   def template do
     ~HOLO"""
-    <p>
+    <div>
       <form>
         <input $select="selected_in_text_input" type="text" id="text_input" value="Hologram 1 Hologram" />
         <br /><br >
         <textarea $select="selected_in_textarea" id="textarea">Hologram 2 Hologram</textarea>
       </form>
-    </p>
+    </div>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
     </p>

@@ -7,6 +7,7 @@ defmodule Hologram.Compiler.CacheTest do
   alias Hologram.Compiler.Cache
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.Tracer
+  alias Hologram.Query.Placeholder
   alias Hologram.Reflection
 
   setup do
@@ -19,6 +20,30 @@ defmodule Hologram.Compiler.CacheTest do
       bundle_infos: %{MapSet.new([Date]) => %{digest: "c", js_inputs: js_inputs}},
       mfas_by_signature: %{MapSet.new([Date]) => []},
       modules: MapSet.new()
+    }
+  end
+
+  defp data_layer_state do
+    %{
+      derived: %{definitions: %{}, read_modules: []},
+      pages: %{
+        Module2 => %{
+          atoms: MapSet.new([:==, :a]),
+          checks_permissions?: false,
+          modules: MapSet.new([Module1, Module2]),
+          query_chains: [
+            %{
+              final_sort?: true,
+              line: 4,
+              mfa: {Module2, :template, 0},
+              root: Module1,
+              steps: [{:filter, [[a: {:==, %Placeholder{name: :a}}]], 4}]
+            }
+          ],
+          reads_session_user?: false
+        }
+      },
+      sync_constants_js: "globalThis.Hologram.sync = null;"
     }
   end
 
@@ -42,6 +67,7 @@ defmodule Hologram.Compiler.CacheTest do
       modules: MapSet.new([String.Chars.Date])
     })
 
+    put_data_layer(data_layer_state())
     put_encoding_inputs(%{async_mfas: MapSet.new(), client_stacktraces?: true})
     put_module_metadata(%{Module1 => %{app: :hologram, file: "lib/module_1.ex"}})
 
@@ -67,6 +93,7 @@ defmodule Hologram.Compiler.CacheTest do
     })
 
     put_template_modules(%{Module1 => MapSet.new()})
+    put_template_refs(%{Module1 => {:ref, :search, 0}})
   end
 
   # One put per field the compile state dump holds, each with a value the empty cache does not hold.
@@ -75,6 +102,7 @@ defmodule Hologram.Compiler.CacheTest do
       fn -> put_app_versions(hologram: "1.0.0") end,
       fn -> put_bundle_inputs(%{client_stacktraces?: true}) end,
       fn -> put_chunks(chunks_state_reading(%{})) end,
+      fn -> put_data_layer(data_layer_state()) end,
       fn -> put_encoding_inputs(%{async_mfas: MapSet.new(), client_stacktraces?: true}) end,
       fn -> put_module_metadata(%{Module1 => %{app: :hologram, file: "lib/module_1.ex"}}) end,
       fn -> put_pending_pages([Module1]) end,
@@ -86,7 +114,8 @@ defmodule Hologram.Compiler.CacheTest do
           mfas: []
         })
       end,
-      fn -> put_template_modules(%{Module1 => MapSet.new()}) end
+      fn -> put_template_modules(%{Module1 => MapSet.new()}) end,
+      fn -> put_template_refs(%{Module1 => {:ref, :search, 0}}) end
     ]
   end
 
@@ -178,8 +207,17 @@ defmodule Hologram.Compiler.CacheTest do
       assert get().template_modules == template_modules
     end
 
+    test "keeps the template refs" do
+      template_refs = %{Module1 => {:ref, :search, 0}}
+      put_template_refs(template_refs)
+
+      clear_module_infos()
+
+      assert get().template_refs == template_refs
+    end
+
     test "keeps the bundle inputs" do
-      bundle_inputs = %{client_stacktraces?: true, package_json_digest: "a"}
+      bundle_inputs = %{client_stacktraces?: true, esbuild_version: "1.2.3"}
       put_bundle_inputs(bundle_inputs)
 
       clear_module_infos()
@@ -364,6 +402,7 @@ defmodule Hologram.Compiler.CacheTest do
                     },
                     modules: MapSet.new([String.Chars.Date])
                   },
+                  data_layer: data_layer_state(),
                   encoding_inputs: %{async_mfas: MapSet.new(), client_stacktraces?: true},
                   js_input_paths:
                     MapSet.new([
@@ -392,7 +431,8 @@ defmodule Hologram.Compiler.CacheTest do
                     mfas: [{Module1, :fun_1, 0}],
                     dynamic_calls: %{open: MapSet.new([{:__struct__, 0}])}
                   },
-                  template_modules: %{Module1 => MapSet.new()}
+                  template_modules: %{Module1 => MapSet.new()},
+                  template_refs: %{Module1 => {:ref, :search, 0}}
                 }}
     end
 
@@ -482,11 +522,13 @@ defmodule Hologram.Compiler.CacheTest do
       assert PLT.keys(pages_plt) == []
     end
 
-    test "forgets the pending pages, the runtime, the chunks, the template modules and the encoding inputs" do
+    test "forgets the pending pages, the runtime, the chunks, the data layer, the template modules and refs and the encoding inputs" do
       put_chunks(chunks_state_reading(%{}))
+      put_data_layer(data_layer_state())
       put_encoding_inputs(%{async_mfas: MapSet.new(), client_stacktraces?: true})
       put_pending_pages([Module1])
       put_template_modules(%{Module1 => MapSet.new()})
+      put_template_refs(%{Module1 => {:ref, :search, 0}})
 
       put_runtime(%{
         app_versions: [],
@@ -497,7 +539,14 @@ defmodule Hologram.Compiler.CacheTest do
 
       forget_bundles()
 
-      assert %{chunks: nil, encoding_inputs: nil, runtime: nil, template_modules: nil} = get()
+      assert %{
+               chunks: nil,
+               data_layer: nil,
+               encoding_inputs: nil,
+               runtime: nil,
+               template_modules: nil,
+               template_refs: nil
+             } = get()
 
       assert get().pending_pages == MapSet.new()
     end
@@ -559,6 +608,7 @@ defmodule Hologram.Compiler.CacheTest do
                call_graph: %CallGraph{} = call_graph,
                chunks: nil,
                compile_state_changed?: false,
+               data_layer: nil,
                dumped_at: nil,
                editable_modules: nil,
                encode_plt: %PLT{} = encode_plt,
@@ -570,7 +620,8 @@ defmodule Hologram.Compiler.CacheTest do
                pages_plt: %PLT{} = pages_plt,
                pending_pages: pending_pages,
                runtime: nil,
-               template_modules: nil
+               template_modules: nil,
+               template_refs: nil
              } = get()
 
       assert pending_pages == MapSet.new()
@@ -718,6 +769,7 @@ defmodule Hologram.Compiler.CacheTest do
                app_versions: [hologram: "1.0.0"],
                bundle_inputs: %{client_stacktraces?: true},
                chunks: chunks,
+               data_layer: data_layer,
                encoding_inputs: %{async_mfas: async_mfas, client_stacktraces?: true},
                js_input_paths: js_input_paths,
                module_metadata: %{Module1 => %{app: :hologram, file: "lib/module_1.ex"}},
@@ -733,7 +785,8 @@ defmodule Hologram.Compiler.CacheTest do
                  mfas: [{Module1, :fun_1, 0}],
                  dynamic_calls: %{open: dynamic_calls_open}
                },
-               template_modules: template_modules
+               template_modules: template_modules,
+               template_refs: template_refs
              } = get()
 
       assert async_mfas == MapSet.new()
@@ -749,6 +802,7 @@ defmodule Hologram.Compiler.CacheTest do
                modules: MapSet.new([String.Chars.Date])
              }
 
+      assert data_layer == data_layer_state()
       assert dynamic_calls_open == MapSet.new([{:__struct__, 0}])
 
       assert js_input_paths ==
@@ -761,6 +815,7 @@ defmodule Hologram.Compiler.CacheTest do
       assert js_binding_modules == MapSet.new()
       assert pending_pages == MapSet.new([Module2])
       assert template_modules == %{Module1 => MapSet.new()}
+      assert template_refs == %{Module1 => {:ref, :search, 0}}
 
       assert PLT.get_all(pages_plt) == %{
                Module1 => %{
@@ -822,6 +877,46 @@ defmodule Hologram.Compiler.CacheTest do
       assert pending_pages == MapSet.new([Module2])
     end
 
+    test "a dump written before the data layer state existed loads with no data layer state", %{
+      path: path
+    } do
+      put_full_state()
+      dump_compile_state(path, false)
+
+      {1, compile_state} = read_compile_state_dump(path)
+
+      File.write!(
+        path,
+        SerializationUtils.serialize({1, Map.delete(compile_state, :data_layer)})
+      )
+
+      stop_cache()
+
+      assert load_compile_state(path) == :ok
+      assert %{data_layer: nil, pending_pages: pending_pages} = get()
+      assert pending_pages == MapSet.new([Module2])
+    end
+
+    test "a dump written before the template refs were kept loads with no template refs", %{
+      path: path
+    } do
+      put_full_state()
+      dump_compile_state(path, false)
+
+      {1, compile_state} = read_compile_state_dump(path)
+
+      File.write!(
+        path,
+        SerializationUtils.serialize({1, Map.delete(compile_state, :template_refs)})
+      )
+
+      stop_cache()
+
+      assert load_compile_state(path) == :ok
+      assert %{template_modules: template_modules, template_refs: nil} = get()
+      assert template_modules == %{Module1 => MapSet.new()}
+    end
+
     test "a dump of another version is not loaded", %{path: path} do
       File.write!(
         path,
@@ -840,9 +935,9 @@ defmodule Hologram.Compiler.CacheTest do
   test "put_bundle_inputs/1" do
     bundle_inputs = %{
       client_stacktraces?: true,
+      esbuild_version: "1.2.3",
       hologram_modules: [{Module1, 123}],
-      js_sources: [{"hologram.mjs", 456, 789}],
-      package_json_digest: "a"
+      js_sources: [{"hologram.mjs", 456, 789}]
     }
 
     assert put_bundle_inputs(bundle_inputs) == :ok
@@ -866,6 +961,20 @@ defmodule Hologram.Compiler.CacheTest do
 
       assert put_chunks(nil) == :ok
       assert %{chunks: nil} = get()
+    end
+  end
+
+  describe "put_data_layer/1" do
+    test "keeps the data layer state" do
+      assert put_data_layer(data_layer_state()) == :ok
+      assert get().data_layer == data_layer_state()
+    end
+
+    test "nil forgets the kept data layer state" do
+      put_data_layer(data_layer_state())
+
+      assert put_data_layer(nil) == :ok
+      assert get().data_layer == nil
     end
   end
 
@@ -937,6 +1046,13 @@ defmodule Hologram.Compiler.CacheTest do
 
     assert put_template_modules(template_modules) == :ok
     assert %{template_modules: ^template_modules} = get()
+  end
+
+  test "put_template_refs/1" do
+    template_refs = %{Module1 => {:ref, :search, 0}, Module2 => {:seq, []}}
+
+    assert put_template_refs(template_refs) == :ok
+    assert %{template_refs: ^template_refs} = get()
   end
 
   describe "reset/0" do
@@ -1011,12 +1127,14 @@ defmodule Hologram.Compiler.CacheTest do
       assert get().pending_pages == MapSet.new()
     end
 
-    test "stops the kept page states and MFA lists and forgets the app versions, the module metadata, the runtime, the template modules and the bundle inputs, and marks the compile state as unchanged" do
+    test "stops the kept page states and MFA lists and forgets the app versions, the module metadata, the runtime, the data layer, the template modules and refs and the bundle inputs, and marks the compile state as unchanged" do
       %{page_mfas_plt: old_page_mfas_plt, pages_plt: old_pages_plt} = get()
       put_app_versions(hologram: "1.0.0")
       put_bundle_inputs(%{client_stacktraces?: true})
+      put_data_layer(data_layer_state())
       put_module_metadata(%{Module1 => %{app: :hologram, file: "lib/module_1.ex"}})
       put_template_modules(%{Module1 => MapSet.new()})
+      put_template_refs(%{Module1 => {:ref, :search, 0}})
       put_page(Module1, %{bundle_info: %{digest: "a", js_inputs: %{}}, modules: MapSet.new()}, [])
 
       put_runtime(%{
@@ -1032,11 +1150,13 @@ defmodule Hologram.Compiler.CacheTest do
         app_versions: app_versions,
         bundle_inputs: bundle_inputs,
         compile_state_changed?: compile_state_changed?,
+        data_layer: data_layer,
         module_metadata: module_metadata,
         page_mfas_plt: new_page_mfas_plt,
         pages_plt: new_pages_plt,
         runtime: runtime,
-        template_modules: template_modules
+        template_modules: template_modules,
+        template_refs: template_refs
       } = get()
 
       refute Process.alive?(old_pages_plt.pid)
@@ -1048,9 +1168,11 @@ defmodule Hologram.Compiler.CacheTest do
       assert app_versions == nil
       assert bundle_inputs == nil
       refute compile_state_changed?
+      assert data_layer == nil
       assert module_metadata == nil
       assert runtime == nil
       assert template_modules == nil
+      assert template_refs == nil
     end
   end
 

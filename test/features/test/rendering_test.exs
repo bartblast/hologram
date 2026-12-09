@@ -1,15 +1,18 @@
 defmodule HologramFeatureTests.RenderingTest do
   use HologramFeatureTests.TestCase, async: true
 
+  alias HologramFeatureTests.Components.Rendering.NestingComponent
   alias HologramFeatureTests.Components.Rendering.PropValidationComponent
   alias HologramFeatureTests.Components.Rendering.UndefinedVarComponent
   alias HologramFeatureTests.Rendering.DefaultInitPage
+  alias HologramFeatureTests.Rendering.NestingPage
   alias HologramFeatureTests.Rendering.Page1
   alias HologramFeatureTests.Rendering.Page2
   alias HologramFeatureTests.Rendering.Page3
   alias HologramFeatureTests.Rendering.Page4
   alias HologramFeatureTests.Rendering.PropsOnStructPage
   alias HologramFeatureTests.Rendering.PropValidationPage
+  alias HologramFeatureTests.Rendering.StateDefaultsPage
   alias HologramFeatureTests.Rendering.UndefinedVarPage
 
   feature "root element without attributes", %{session: session} do
@@ -97,6 +100,34 @@ defmodule HologramFeatureTests.RenderingTest do
     end
   end
 
+  describe "declared state defaults" do
+    feature "seed a page's state on the server", %{session: session} do
+      session
+      |> visit(StateDefaultsPage)
+      |> assert_text(css("#page_greeting"), "page default")
+    end
+
+    feature "seed a layout's state on the server", %{session: session} do
+      session
+      |> visit(StateDefaultsPage)
+      |> assert_text(css("#layout_greeting"), "layout default")
+    end
+
+    feature "seed the state of a component initialized on the server", %{session: session} do
+      session
+      |> visit(StateDefaultsPage)
+      |> assert_text(css("#component_1"), "server component default")
+    end
+
+    # Component 2 isn't in the tree when the page loads, so the client renderer seeds its state.
+    feature "seed the state of a component initialized on the client", %{session: session} do
+      session
+      |> visit(StateDefaultsPage)
+      |> click(button("Show component 2"))
+      |> assert_text(css("#component_2"), "client component default")
+    end
+  end
+
   describe "prop validation" do
     # The component is reached through a spread, so the compiler can't judge the usage and the
     # client renderer is what enforces the contract.
@@ -140,6 +171,20 @@ defmodule HologramFeatureTests.RenderingTest do
     assert_client_error session, Hologram.MisuseError, expected_msg, fn ->
       session
       |> visit(UndefinedVarPage)
+      |> click(button("Show"))
+    end
+  end
+
+  feature "raises when a component renders an element the browser would move out of its parent",
+          %{session: session} do
+    expected_msg =
+      ~s/<div> rendered by #{inspect(NestingComponent)} can't be inside the <p> / <>
+        ~s/rendered by #{inspect(NestingPage)}, since the browser's HTML parser / <>
+        "closes the <p> before it"
+
+    assert_client_error session, Hologram.MisuseError, expected_msg, fn ->
+      session
+      |> visit(NestingPage)
       |> click(button("Show"))
     end
   end

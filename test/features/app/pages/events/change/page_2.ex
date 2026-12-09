@@ -8,13 +8,15 @@ defmodule HologramFeatureTests.Events.Change.Page2 do
 
   layout HologramFeatureTests.Components.DefaultLayout
 
+  state :result, :any
+
   def init(_params, component, _server) do
     put_state(component, :result, nil)
   end
 
   def template do
     ~HOLO"""
-    <p>
+    <div>
       <form $change="handle_form_change">
         <input type="text" name="empty_text" />
         <br /><br />
@@ -50,7 +52,7 @@ defmodule HologramFeatureTests.Events.Change.Page2 do
           <option value="option_3" selected>Option 3</option>
         </select>
       </form>
-    </p>
+    </div>
 
     <p>
       <button>Blur</button>

@@ -4,59 +4,171 @@ defmodule HologramFeatureTests.Helpers do
   import Hologram.Test.FeatureHelpers, only: [visit: 2, visit: 3]
 
   alias Hologram.Assets.PageDigestRegistry
+  alias Hologram.Auth.RoleGrant
+  alias Hologram.DB
+  alias Hologram.DB.Codec
+  alias Hologram.DB.Connection
+  alias Hologram.DB.Mapper
   alias Hologram.Realtime
   alias Hologram.Realtime.SSE
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Reflection
   alias Hologram.Router.Helpers, as: RouterHelpers
+  alias Hologram.Sync.ReadEdge
+  alias Hologram.Sync.Session
+  alias HologramFeatureTests.Entities.Account
+  alias HologramFeatureTests.Entities.Badge
+  alias HologramFeatureTests.Entities.Bench
+  alias HologramFeatureTests.Entities.Binder
+  alias HologramFeatureTests.Entities.Booking
+  alias HologramFeatureTests.Entities.Bookmark
+  alias HologramFeatureTests.Entities.Bottle
+  alias HologramFeatureTests.Entities.Bulletin
+  alias HologramFeatureTests.Entities.Cabin
+  alias HologramFeatureTests.Entities.Channel
+  alias HologramFeatureTests.Entities.Crate
+  alias HologramFeatureTests.Entities.Decal
+  alias HologramFeatureTests.Entities.Docket
+  alias HologramFeatureTests.Entities.Document
+  alias HologramFeatureTests.Entities.Errand
+  alias HologramFeatureTests.Entities.Event
+  alias HologramFeatureTests.Entities.Folder
+  alias HologramFeatureTests.Entities.GuestEntry
+  alias HologramFeatureTests.Entities.Inspection
+  alias HologramFeatureTests.Entities.Item
+  alias HologramFeatureTests.Entities.Jar
+  alias HologramFeatureTests.Entities.Journal
+  alias HologramFeatureTests.Entities.Label
+  alias HologramFeatureTests.Entities.Leg
+  alias HologramFeatureTests.Entities.Lid
+  alias HologramFeatureTests.Entities.Locker
+  alias HologramFeatureTests.Entities.Membership
+  alias HologramFeatureTests.Entities.Memo
+  alias HologramFeatureTests.Entities.Message
+  alias HologramFeatureTests.Entities.Milestone
+  alias HologramFeatureTests.Entities.Note
+  alias HologramFeatureTests.Entities.Notice
+  alias HologramFeatureTests.Entities.Pantry
+  alias HologramFeatureTests.Entities.Parcel
+  alias HologramFeatureTests.Entities.Permit
+  alias HologramFeatureTests.Entities.Placard
+  alias HologramFeatureTests.Entities.Post
+  alias HologramFeatureTests.Entities.Product
+  alias HologramFeatureTests.Entities.Project
+  alias HologramFeatureTests.Entities.ProjectMember
+  alias HologramFeatureTests.Entities.Reaction
+  alias HologramFeatureTests.Entities.Report
+  alias HologramFeatureTests.Entities.ReportNote
+  alias HologramFeatureTests.Entities.Review
+  alias HologramFeatureTests.Entities.Shelf
+  alias HologramFeatureTests.Entities.Ship
+  alias HologramFeatureTests.Entities.Shoe
+  alias HologramFeatureTests.Entities.Shop
+  alias HologramFeatureTests.Entities.Slip
+  alias HologramFeatureTests.Entities.Squad
+  alias HologramFeatureTests.Entities.Sticker
+  alias HologramFeatureTests.Entities.Stop
+  alias HologramFeatureTests.Entities.Ticket
+  alias HologramFeatureTests.Entities.Todo
+  alias HologramFeatureTests.Entities.Tool
+  alias HologramFeatureTests.Entities.Topic
+  alias HologramFeatureTests.Entities.Trip
+  alias HologramFeatureTests.Entities.User
+  alias HologramFeatureTests.Entities.Vault
+  alias HologramFeatureTests.Entities.Voucher
+  alias HologramFeatureTests.Entities.Waybill
+  alias HologramFeatureTests.Entities.WikiPage
+  alias HologramFeatureTests.Entities.Workshop
+  alias HologramFeatureTests.Jobs.FlakyRun
+  alias HologramFeatureTests.Jobs.HoldRun
+  alias HologramFeatureTests.Jobs.KillRun
+  alias HologramFeatureTests.Jobs.OpenRun
+  alias HologramFeatureTests.Jobs.RestockItem
+  alias HologramFeatureTests.Jobs.SlowRun
+  alias HologramFeatureTests.Jobs.UpdateMemo
   alias HologramFeatureTestsWeb.Endpoint
   alias HologramFeatureTestsWeb.Plugs.SlowPageBundle
+  alias HologramFeatureTestsWeb.Plugs.SlowRuntime
   alias Wallaby.Browser
   alias Wallaby.Element
+  alias Wallaby.HTTPClient
   alias Wallaby.Query
   alias Wallaby.Query.ErrorMessage
   alias Wallaby.StaleReferenceError
 
   @max_wait_time Application.compile_env(:wallaby, :max_wait_time, 3_000)
 
+  @mounted_page_script "return globalThis.Hologram?.mountedPage ?? null;"
+
+  @place_script "return globalThis.Hologram.durability.cursor();"
+
+  # What a GenServer records about the function that started it, which is how a sync session is
+  # told apart from every other process the node is running.
+  @sync_session_initial_call {Session, :init, 1}
+
   def assert_client_error(session, expected_module, expected_msg, fun) do
-    fun.()
-    wait_for_js_error(session)
+    # The page keeps the last Hologram error it raised, so one an earlier step raised would answer
+    # for a plain JavaScript error fun raises - it's cleared first. A JavaScript error already
+    # logged fails the test here, before fun runs, rather than counting as fun's.
+    Browser.execute_script(session, "delete globalThis.Hologram?.['lastBoxedError'];")
 
-    flunk("Expected exception #{inspect(expected_module)} but nothing was raised")
-  rescue
-    Wallaby.JSError ->
-      script = "return globalThis.Hologram?.['lastBoxedError'];"
+    try do
+      fun.()
+      wait_for_js_error(session)
 
-      Browser.execute_script(session, script, [], fn result ->
-        assert result["module"] == inspect(expected_module),
-               "Expected exception #{inspect(expected_module)} but got #{result["module"]} (#{result["message"]})"
+      # An error the browser raises comes out of fun or the wait as Wallaby.JSError, and the wait
+      # otherwise only times out - so getting here means nothing was raised.
+      flunk(
+        "Expected #{inspect(expected_module)} to be raised in the browser, but nothing was raised"
+      )
+    rescue
+      Wallaby.JSError ->
+        script = "return globalThis.Hologram?.['lastBoxedError'];"
 
-        message = fn expected_display, actual_msg ->
-          """
-          Wrong message for #{inspect(expected_module)}
-          expected:
-            "#{expected_display}"
-          actual:
-            "#{actual_msg}"\
-          """
-        end
+        Browser.execute_script(session, script, [], fn result ->
+          assert result,
+                 "Expected exception #{inspect(expected_module)} but the page holds no Elixir exception for the JavaScript error it raised"
 
-        # A regex is matched rather than compared, and shows as its source - it has no
-        # string form to interpolate.
-        if is_regex(expected_msg) do
-          assert result["message"] =~ expected_msg,
-                 message.(Regex.source(expected_msg), result["message"])
-        else
-          assert result["message"] == expected_msg,
-                 message.(expected_msg, result["message"])
-        end
-      end)
+          assert result["module"] == inspect(expected_module),
+                 "Expected exception #{inspect(expected_module)} but got #{result["module"]} (#{result["message"]})"
+
+          message = fn expected_display, actual_msg ->
+            """
+            Wrong message for #{inspect(expected_module)}
+            expected:
+              "#{expected_display}"
+            actual:
+              "#{actual_msg}"\
+            """
+          end
+
+          # A regex is matched rather than compared, and shows as its source - it has no
+          # string form to interpolate.
+          if is_regex(expected_msg) do
+            assert result["message"] =~ expected_msg,
+                   message.(Regex.source(expected_msg), result["message"])
+          else
+            assert result["message"] == expected_msg,
+                   message.(expected_msg, result["message"])
+          end
+        end)
+    end
   end
 
   def assert_count(session, css_selector, count) do
     Browser.find(session, Query.css(css_selector, count: count))
     session
+  end
+
+  @doc """
+  Asserts that the `session` shows `error_page` in place of `requested_page`: blocks until the
+  current path is the requested page's and the Hologram client runtime has mounted the error page.
+  """
+  @spec assert_error_page(Wallaby.Session.t(), module, module, keyword) :: Wallaby.Session.t()
+  def assert_error_page(session, error_page, requested_page, params \\ []) do
+    path = RouterHelpers.page_path(requested_page, params)
+
+    wait_for_mounted_page(session, error_page, path)
   end
 
   def assert_inline_script(session, css_selector, expected_value) do
@@ -101,6 +213,25 @@ defmodule HologramFeatureTests.Helpers do
     end
   end
 
+  @doc """
+  Asserts that the calling process's database is one nothing was written to: no todo, no user, an
+  empty log and no batch recorded.
+  """
+  @spec assert_nothing_written() :: :ok
+  def assert_nothing_written do
+    assert DB.read(Todo) == [], "Expected no todo in the database"
+    assert DB.read(User) == [], "Expected no user in the database"
+
+    for table <- ["oplog", "write_batch"] do
+      {:ok, %Postgrex.Result{rows: [[count]]}} =
+        Connection.query(~s|SELECT count(*) FROM "hologram_system"."#{table}"|, [])
+
+      assert count == 0, "Expected no row in the #{table} table, but it has #{count}"
+    end
+
+    :ok
+  end
+
   def assert_public_comment(session, comment) do
     script = "return document.documentElement.outerHTML;"
 
@@ -114,6 +245,22 @@ defmodule HologramFeatureTests.Helpers do
     end
 
     Browser.execute_script(session, script, [], callback)
+  end
+
+  @doc """
+  Asserts the browser holds no place to resume its stream from, and returns the `session` - what a
+  client told to start over holds until the marker ending its refill hands it a new one.
+  """
+  def assert_no_place(session) do
+    assert_script_result(session, @place_script, nil)
+  end
+
+  @doc """
+  Asserts the browser still holds the page load a marker was set on - a reload would take the
+  marker with it, so a passing assertion after one would say nothing.
+  """
+  def assert_same_page_load(session) do
+    assert_script_result(session, "return globalThis.__thisPageLoad;", "held")
   end
 
   def assert_scroll_position(session, x, y) do
@@ -170,6 +317,709 @@ defmodule HologramFeatureTests.Helpers do
     |> assert_text(regex)
 
     parent
+  end
+
+  @doc """
+  Blocks until this browser has written everything it holds to durable storage, then returns the
+  `session`.
+
+  What a test can act on afterwards: the rows a frame delivered, the place they are dated at and
+  the clock are all committed, so a page load made after this reads them back rather than racing a
+  transaction that has not finished. Without it a test that reloads immediately can find an empty
+  database and conclude, wrongly, that nothing was kept.
+
+  Only frames that have arrived are covered. The place a first fill is dated at comes with the
+  marker ending the fill, after its rows, so a test that reloads to read a first fill back waits
+  for `await_local_fill/1` first: rows stored with no place are dropped by the next page load.
+
+  Answers `nil` rather than zero for a page whose runtime has not attached its window yet, which is
+  what keeps the wait waiting instead of passing before the browser could have written anything.
+  Raises if writes are still in flight after `@max_wait_time`.
+  """
+  @spec await_durable_writes(Wallaby.Session.t(), integer | nil) :: Wallaby.Session.t()
+  def await_durable_writes(session, start_time \\ nil) do
+    start_time = start_time || current_time()
+
+    script = "return globalThis.Hologram.durability?.pendingWrites() ?? null;"
+
+    case script_result(session, script) do
+      0 ->
+        session
+
+      pending ->
+        if timed_out?(start_time) do
+          raise Wallaby.ExpectationNotMetError,
+                "Timed out waiting for the browser's durable writes, #{inspect(pending)} in flight"
+        end
+
+        :timer.sleep(50)
+        await_durable_writes(session, start_time)
+    end
+  end
+
+  @doc """
+  Blocks until the gate `hold_sync_frames/2` armed holds a frame the given JavaScript condition on
+  `event` picks, then returns the `session`.
+  """
+  @spec await_held(Wallaby.Session.t(), String.t(), non_neg_integer) :: Wallaby.Session.t()
+  def await_held(session, condition, attempts_left \\ 100)
+
+  def await_held(_session, condition, 0) do
+    raise Wallaby.ExpectationNotMetError, "Timed out waiting for a held frame: #{condition}"
+  end
+
+  def await_held(session, condition, attempts_left) do
+    script = """
+    return globalThis.__hologramSyncGate?.parked.some(([_listener, event]) => #{condition});
+    """
+
+    if script_result(session, script) do
+      session
+    else
+      Process.sleep(50)
+      await_held(session, condition, attempts_left - 1)
+    end
+  end
+
+  @doc """
+  Blocks until the gate `hold_sync_frames/2` armed holds the marker saying the client holds
+  everything, then returns the `session`.
+  """
+  @spec await_held_all_marker(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def await_held_all_marker(session) do
+    await_held(session, ~s|event.type === "synced" && JSON.parse(event.data).scope === "all"|)
+  end
+
+  @doc """
+  Blocks until a sync request waits for `release_sync_requests/1`, then returns the `session`. The
+  page asked for what it needs by then, and can't have an answer.
+  """
+  @spec await_held_sync_request(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def await_held_sync_request(session) do
+    await_script(session, "return globalThis.__hologramSyncHold.held.length > 0;")
+  end
+
+  @doc """
+  Blocks until the tab the session shows leads its group of tabs, then returns the `session`.
+
+  A tab takes the lead when the browser grants it the lock the tab before it was holding, which
+  happens whenever that tab goes, so this is polled rather than read.
+  """
+  @spec await_leader(Wallaby.Session.t(), non_neg_integer) :: Wallaby.Session.t()
+  def await_leader(session, attempts_left \\ 100)
+
+  def await_leader(session, 0) do
+    raise Wallaby.ExpectationNotMetError,
+          "Timed out waiting for the tab to take the lead, it reads #{inspect(leader?(session))}"
+  end
+
+  def await_leader(session, attempts_left) do
+    if leader?(session) do
+      session
+    else
+      Process.sleep(50)
+      await_leader(session, attempts_left - 1)
+    end
+  end
+
+  @doc """
+  Blocks until `count` tabs of this browser hold a tab group's leader lock (`:held`) or wait for
+  it (`:pending`), then returns the `session`. Read from any tab of the browser, the one the
+  session is looking at included, since locks are scoped to the origin.
+
+  What a test can see of a tab it must not look at yet - see `open_tab_behind/2`: the tab has
+  joined its group, leading it or following. Raises if the count is not reached in time.
+  """
+  @spec await_leader_locks(Wallaby.Session.t(), :held | :pending, non_neg_integer, integer | nil) ::
+          Wallaby.Session.t()
+  def await_leader_locks(session, kind, count, start_time \\ nil) do
+    start_time = start_time || current_time()
+
+    script = """
+    return navigator.locks.query().then((locks) =>
+      locks.#{kind}.filter((lock) => lock.name.endsWith(".leader")).length
+    );
+    """
+
+    case script_result(session, script) do
+      ^count ->
+        session
+
+      found ->
+        if timed_out?(start_time) do
+          raise Wallaby.ExpectationNotMetError,
+                "Timed out waiting for #{count} #{kind} leader locks, there are #{found}"
+        end
+
+        :timer.sleep(50)
+        await_leader_locks(session, kind, count, start_time)
+    end
+  end
+
+  @doc """
+  Polls until the given instance has a live stream, and returns the stream's pid.
+
+  The registry drops a stream's entry only once it handles the stream's :DOWN, so the entry can
+  name a stream that already ended, or be gone until the browser reconnects. Raises if no live
+  stream shows up in time.
+  """
+  @spec await_live_sse_pid(String.t(), integer | nil) :: pid
+  def await_live_sse_pid(instance_id, start_time \\ nil) do
+    start_time = start_time || current_time()
+
+    sse_pid =
+      case :ets.lookup(SubscriptionRegistry.ets_table_name(), instance_id) do
+        [{^instance_id, entry}] -> entry.sse_pid
+        [] -> nil
+      end
+
+    cond do
+      sse_pid && Process.alive?(sse_pid) ->
+        sse_pid
+
+      timed_out?(start_time) ->
+        raise Wallaby.ExpectationNotMetError,
+              "Timed out waiting for a live connection for instance #{inspect(instance_id)}"
+
+      true ->
+        :timer.sleep(100)
+        await_live_sse_pid(instance_id, start_time)
+    end
+  end
+
+  @doc """
+  Blocks until this browser's local database holds a whole fill, then returns the `session`.
+
+  The place the client greets a stream with is held once a fill has declared the local database
+  complete, so polling for it is how a test waits for a whole fill to have landed. Raises if no
+  place is held after `@max_wait_time` rather than returning: an action it gates would otherwise
+  read only the rows the render carried.
+  """
+  @spec await_local_fill(Wallaby.Session.t(), integer | nil) :: Wallaby.Session.t()
+  def await_local_fill(session, start_time \\ nil) do
+    start_time = start_time || current_time()
+
+    cond do
+      script_result(session, @place_script) ->
+        session
+
+      timed_out?(start_time) ->
+        raise Wallaby.ExpectationNotMetError,
+              "Timed out waiting for the local database to fill, the client holds no place"
+
+      true ->
+        :timer.sleep(50)
+        await_local_fill(session, start_time)
+    end
+  end
+
+  @doc """
+  Blocks until this browser holds a place at or past the operations log's newest change, then
+  returns the `session`.
+
+  For a test about to change the store behind the log's back with a raw statement. The server tells
+  a browser of a logged change by reading the row as it stands then, so a logged change it tells
+  after the raw statement carries that statement's effect. Once the browser holds a place at or past
+  the log's newest change, no logged change is left to tell it of, and so nothing shows it the
+  unlogged one.
+
+  Call `await_log_settled/0` before the browser connects or reloads: a live frame claims the place
+  its round was read from, below its own changes, so a browser that got the newest change live can
+  stay below it while the log is quiet.
+
+  Raises `ArgumentError` on an empty log. Raises `Wallaby.ExpectationNotMetError` if the browser
+  holds no such place after `@max_wait_time`.
+  """
+  @spec await_local_place_past_log(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def await_local_place_past_log(session) do
+    case newest_log_seq() do
+      nil ->
+        raise ArgumentError,
+              "the operations log is empty, call await_local_place_past_log/1 after the " <>
+                "test's writes"
+
+      newest_seq ->
+        do_await_local_place_past_log(session, newest_seq, current_time())
+    end
+  end
+
+  @doc """
+  Clicks the button with the given text until the element with the given id shows the given text,
+  then returns the `session`.
+
+  For a page that reads the browser's own database when a button is clicked and shows what it
+  found: it shows what the database held at the last click, and a change reaches the browser on its
+  own time, so the read is asked again until it answers as expected.
+  """
+  @spec await_local_read(Wallaby.Session.t(), String.t(), String.t(), String.t(), non_neg_integer) ::
+          Wallaby.Session.t()
+  def await_local_read(session, button_text, element_id, expected, attempts_left \\ 100)
+
+  def await_local_read(session, _button_text, element_id, expected, 0) do
+    raise Wallaby.ExpectationNotMetError,
+          "Timed out waiting for ##{element_id} to read #{inspect(expected)}, it reads " <>
+            inspect(element_text(session, element_id))
+  end
+
+  def await_local_read(session, button_text, element_id, expected, attempts_left) do
+    clicked = Browser.click(session, Query.button(button_text))
+
+    Process.sleep(50)
+
+    if element_text(clicked, element_id) == expected do
+      clicked
+    else
+      await_local_read(clicked, button_text, element_id, expected, attempts_left - 1)
+    end
+  end
+
+  @doc """
+  Blocks until the server has read the operations log through its newest change, which it can only
+  once every Hologram save holding a lower serial has ended.
+
+  For a test that leans on what the server tells a browser or a client about the rows the test
+  wrote before it connected: called after those writes and before the first visit or connect.
+
+  The server's read edge stays below a Hologram save that holds a serial until that save ends, so a
+  save left open on the app's database, like one a test holds, holds the edge back. Such a test
+  then fails in one of two ways.
+
+  The place a session starts from is the dispatcher's read edge when it starts, so it can be below
+  the test's changes. Below the log's oldest change it reads as one from before the log, and a
+  returning client is sent everything again instead of being caught up (#1763). Above it, the
+  changes after the place are replayed from the rows as they stand, so a row the test took away
+  since is told as gone.
+
+  A change the server hasn't read yet goes out live with whatever the test writes next: a row's
+  create read together with its update is sent as the whole row, not as a patch.
+
+  Raises `ArgumentError` on an empty log, where every returning client is sent everything again
+  whatever its place. Raises `Wallaby.ExpectationNotMetError` if the log isn't read that far after
+  `@max_wait_time`.
+  """
+  @spec await_log_settled() :: :ok
+  def await_log_settled do
+    case newest_log_seq() do
+      nil ->
+        raise ArgumentError,
+              "the operations log is empty, call await_log_settled/0 after the test's writes"
+
+      newest_seq ->
+        do_await_log_settled(newest_seq, current_time())
+    end
+  end
+
+  @doc """
+  Blocks until this tab has let go of its local store, then returns the `session`.
+  """
+  @spec await_memory_mode(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def await_memory_mode(session) do
+    await_script(session, "return globalThis.Hologram.durability.mode() === 'memory';")
+  end
+
+  @doc """
+  Polls until the server runs one sync session for `replica_id` and it has `count` lazy queries open,
+  and returns its pid. A session given as `previous` isn't the one to wait for.
+
+  A query is open once the server read it and sent its answer.
+  """
+  @spec await_open_queries(String.t(), non_neg_integer, pid | nil, integer | nil) :: pid
+  def await_open_queries(replica_id, count, previous \\ nil, start_time \\ nil) do
+    start_time = start_time || current_time()
+    sessions = sync_sessions(replica_id)
+
+    with [pid] when pid != previous <- sessions,
+         ^count <- open_query_count(pid) do
+      pid
+    else
+      found ->
+        if timed_out?(start_time) do
+          raise Wallaby.ExpectationNotMetError,
+                "Timed out waiting for #{count} open queries of replica #{replica_id}, " <>
+                  "found #{inspect(found)}"
+        end
+
+        :timer.sleep(50)
+        await_open_queries(replica_id, count, previous, start_time)
+    end
+  end
+
+  @doc """
+  Blocks until the given page has mounted in this browser - the client's first render of it done -
+  then returns the `session`.
+
+  The server's HTML is on screen before that render, so an assertion on what a page shows can pass
+  on the HTML alone. Polling for the mount is how a test asserts what the browser itself rendered,
+  without waiting for anything the stream brings.
+  """
+  @spec await_page_mount(Wallaby.Session.t(), module, non_neg_integer) :: Wallaby.Session.t()
+  def await_page_mount(session, page_module, attempts_left \\ 100)
+
+  def await_page_mount(session, page_module, 0) do
+    raise Wallaby.ExpectationNotMetError,
+          "Timed out waiting for #{inspect(page_module)} to mount, the client has mounted " <>
+            inspect(script_result(session, @mounted_page_script))
+  end
+
+  def await_page_mount(session, page_module, attempts_left) do
+    if script_result(session, @mounted_page_script) == inspect(page_module) do
+      session
+    else
+      Process.sleep(50)
+      await_page_mount(session, page_module, attempts_left - 1)
+    end
+  end
+
+  @doc """
+  Blocks until the given JavaScript returns true, then returns the `session`. For a value a page
+  sets at a time the test can't wait for in any other way.
+  """
+  @spec await_script(Wallaby.Session.t(), String.t(), integer | nil) :: Wallaby.Session.t()
+  def await_script(session, script, start_time \\ nil) do
+    start_time = start_time || current_time()
+
+    cond do
+      script_result(session, script) == true ->
+        session
+
+      timed_out?(start_time) ->
+        raise Wallaby.ExpectationNotMetError, "Timed out waiting for #{script} to answer true"
+
+      true ->
+        Process.sleep(50)
+        await_script(session, script, start_time)
+    end
+  end
+
+  @doc """
+  Waits until the given script returns the expected result, and raises when it still returns
+  another one once Wallaby's retry time runs out.
+  """
+  def await_script_result(session, script, expected_result) do
+    result =
+      Browser.retry(fn ->
+        actual_result = script_result(session, script)
+
+        if actual_result == expected_result do
+          {:ok, actual_result}
+        else
+          {:error, actual_result}
+        end
+      end)
+
+    case result do
+      {:ok, _actual_result} ->
+        session
+
+      {:error, actual_result} ->
+        raise Wallaby.ExpectationNotMetError,
+              "Expected script result to be #{inspect(expected_result)}, but got #{inspect(actual_result)}"
+    end
+  end
+
+  @doc """
+  Blocks until the client's write queue holds at least one refused batch, and returns the
+  refusals as the queue's own window reads them.
+
+  The deterministic point at which a rollback has happened - asserting "the row appeared and then
+  vanished" would race the round trip in whichever direction the machine happened to be faster.
+  Raises if nothing is refused within `@max_wait_time`.
+  """
+  @spec await_rejected_writes(Wallaby.Session.t(), integer | nil) :: list
+  def await_rejected_writes(session, start_time \\ nil) do
+    start_time = start_time || current_time()
+
+    case script_result(session, "return globalThis.Hologram.writes.rejected();") do
+      [] ->
+        if timed_out?(start_time) do
+          raise Wallaby.ExpectationNotMetError,
+                "Timed out waiting for the client to refuse a write batch"
+        end
+
+        :timer.sleep(50)
+        await_rejected_writes(session, start_time)
+
+      rejected ->
+        rejected
+    end
+  end
+
+  @doc """
+  Blocks until the server is running exactly `count` sync sessions for `replica_id`, and returns
+  the count.
+
+  Scoped to one replica because the number is what this browser costs the server: one session for
+  however many tabs it has open, where every tab used to bring its own. Unscoped it would be a
+  claim about every browser the suite has ever connected, and a session outlives its stream by a
+  moment - so it is polled rather than read once.
+  """
+  @spec await_sync_sessions(String.t(), non_neg_integer, integer | nil) :: non_neg_integer
+  def await_sync_sessions(replica_id, count, start_time \\ nil) do
+    start_time = start_time || current_time()
+    running = sync_session_count(replica_id)
+
+    cond do
+      running == count ->
+        running
+
+      timed_out?(start_time) ->
+        raise Wallaby.ExpectationNotMetError,
+              "Timed out waiting for #{count} sync sessions for replica #{replica_id}, " <>
+                "the server runs #{running}"
+
+      true ->
+        :timer.sleep(50)
+        await_sync_sessions(replica_id, count, start_time)
+    end
+  end
+
+  @doc """
+  Polls the SERVER until it holds the given number of todos, and returns them sorted by title.
+
+  The row arriving is the confirmation that a batch landed - nothing app-facing exposes a per-row
+  durability to assert on instead. Answers whatever the server holds after the last attempt, so a
+  caller matching on the result gets a real assertion failure rather than a timeout.
+  """
+  @spec await_server_todos(non_neg_integer) :: [Todo.t()]
+  def await_server_todos(expected_count) do
+    Enum.reduce_while(1..100, [], fn _attempt, _acc ->
+      todos = Enum.sort_by(DB.read(Todo), & &1.title)
+
+      if length(todos) == expected_count do
+        {:halt, todos}
+      else
+        Process.sleep(50)
+        {:cont, todos}
+      end
+    end)
+  end
+
+  @doc """
+  Polls the server until the one todo holds the given number of votes, and returns it.
+
+  While a batch's answer is held, nothing on the client says whether the server has applied it.
+  Knowing that it has is the starting point for making a later write whose arrival proves the
+  earlier one's frame has already been applied.
+  """
+  @spec await_server_votes(integer) :: struct | nil
+  def await_server_votes(expected_votes) do
+    Enum.reduce_while(1..100, nil, fn _attempt, _acc ->
+      case DB.read(Todo) do
+        [%Todo{votes: ^expected_votes} = todo] ->
+          {:halt, todo}
+
+        _not_yet ->
+          Process.sleep(50)
+          {:cont, nil}
+      end
+    end)
+  end
+
+  @doc """
+  Blocks until a read of the whole local store, by any tab, is waiting behind what
+  `block_store/1` holds, then returns the `session`. Run in the tab the block was armed in.
+
+  A read of the whole store spans `queue` as well, which the block leaves free, so a read-write
+  transaction on `queue` alone starts at once - until such a read is created, and then it waits
+  behind it. So this asks for one again and again until one stays waiting. Nothing else may write
+  the queue meanwhile: a batch being filed would look the same.
+
+  What it buys a test: knowing a starting tab has got as far as reading the store, which nothing
+  in a tab that has not finished booting says.
+  """
+  @spec await_store_read_waiting(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def await_store_read_waiting(session) do
+    script = """
+    const gate = globalThis.__hologramStoreBlock;
+
+    gate.readWaiting = false;
+
+    const probe = () => {
+      const transaction = gate.db.transaction(["queue"], "readwrite");
+
+      let done = false;
+
+      transaction.oncomplete = () => {
+        done = true;
+      };
+
+      transaction.objectStore("queue").get(0);
+
+      // A transaction nothing waits behind completes within a millisecond or two.
+      setTimeout(() => {
+        if (done) {
+          probe();
+        } else {
+          gate.readWaiting = true;
+        }
+      }, 100);
+    };
+
+    probe();
+    """
+
+    Browser.execute_script(session, script)
+
+    await_script(session, "return globalThis.__hologramStoreBlock.readWaiting === true;")
+  end
+
+  @doc """
+  Blocks until the rows of the given entity type in this browser's stored database are exactly the
+  given ones, then returns the `session`. A row a page render carried is stored only once the sync
+  session vouched for it.
+
+  Raises if they aren't after `@max_wait_time`.
+  """
+  @spec await_stored_rows(Wallaby.Session.t(), module, [struct], integer | nil) ::
+          Wallaby.Session.t()
+  def await_stored_rows(session, entity_type, rows, start_time \\ nil) do
+    start_time = start_time || current_time()
+
+    expected_ids =
+      rows
+      |> Enum.map(& &1.id)
+      |> Enum.sort()
+
+    stored_ids =
+      session
+      |> await_durable_writes(start_time)
+      |> stored_row_ids(entity_type)
+
+    cond do
+      stored_ids == expected_ids ->
+        session
+
+      timed_out?(start_time) ->
+        raise Wallaby.ExpectationNotMetError,
+              "Timed out waiting for the browser to store the #{inspect(entity_type)} rows " <>
+                "#{inspect(expected_ids)}, it stores #{inspect(stored_ids)}"
+
+      true ->
+        :timer.sleep(50)
+        await_stored_rows(session, entity_type, rows, start_time)
+    end
+  end
+
+  @doc """
+  Blocks until the tab `open_tab_behind/2` last opened from this tab holds the server's HTML of
+  its page, then returns the `session`. Run in the tab it was opened from.
+
+  The server renders a page whole before it sends any of it, so from then on the page's rows are
+  what that render read. The driver isn't pointed at the tab, so it doesn't wait for the tab's
+  runtime, which a test may be holding.
+  """
+  @spec await_tab_behind_rendered(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def await_tab_behind_rendered(session) do
+    await_script(session, """
+    const tab = globalThis.__hologramTabBehind;
+
+    // The tab starts on about:blank, whose pathname is "blank".
+    return tab.location.pathname !== "blank" && tab.document.body !== null;
+    """)
+  end
+
+  @doc """
+  Blocks until `count` tabs of this browser follow the one leading their group with the leading tab
+  watching each of them, then returns the `session`. Read from any tab of the browser, as locks are
+  scoped to the origin.
+
+  A tab that follows holds a presence lock, and the leading tab waits for it and handles the tab's
+  leaving while it holds it. So once a lock is neither held nor waited for, the tab that left has
+  been handled. Raises if the count is not reached in time.
+  """
+  @spec await_watched_tabs(Wallaby.Session.t(), non_neg_integer, integer | nil) ::
+          Wallaby.Session.t()
+  def await_watched_tabs(session, count, start_time \\ nil) do
+    start_time = start_time || current_time()
+
+    script = """
+    return navigator.locks.query().then((locks) =>
+      [locks.held, locks.pending].map(
+        (group) => group.filter((lock) => lock.name.includes(".tab.")).length
+      )
+    );
+    """
+
+    case script_result(session, script) do
+      [^count, ^count] ->
+        session
+
+      [held, pending] ->
+        if timed_out?(start_time) do
+          raise Wallaby.ExpectationNotMetError,
+                "Timed out waiting for #{count} watched tabs, there are #{held} held and #{pending} pending presence locks"
+        end
+
+        :timer.sleep(50)
+        await_watched_tabs(session, count, start_time)
+    end
+  end
+
+  @doc """
+  Holds every read and write of this browser's local store that touches its rows or its place, in
+  every tab, until `unblock_store/1`, then returns the `session`. Armed again while it holds, it
+  holds on as it is.
+
+  Opens a connection of its own to the store from the tab the `session` shows, and keeps a
+  read-write transaction over the `entities` and `meta` object stores alive with a chain of reads.
+  IndexedDB starts a transaction only once the overlapping read-write ones created before it have
+  finished, across tabs, so every such transaction created after this one waits: a starting tab's
+  read of the store, and the writes of the frames the leading tab stores. The `queue` store alone
+  is left free, which is what `await_store_read_waiting/1` looks through. Closing the tab that
+  holds it lets go of it as well.
+
+  What it buys a test: a window, as long as the test wants, between a tab's read of the store being
+  created and that read answering. That window is a few milliseconds in the wild.
+  """
+  @spec block_store(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def block_store(session) do
+    script = """
+    if (globalThis.__hologramStoreBlock?.released === false) {
+      return;
+    }
+
+    const gate = {active: false, released: false};
+
+    globalThis.__hologramStoreBlock = gate;
+
+    indexedDB.databases().then((databases) => {
+      const name = databases
+        .map((database) => database.name)
+        .find((name) => name.startsWith("hologram."));
+
+      const opening = indexedDB.open(name);
+
+      opening.onsuccess = () => {
+        const db = opening.result;
+
+        gate.db = db;
+
+        const meta = db
+          .transaction(["entities", "meta"], "readwrite")
+          .objectStore("meta");
+
+        // A transaction commits once it has no request left, so the next read is asked for in the
+        // callback of the last one, until the test lets go.
+        const read = () => {
+          if (gate.released) {
+            db.close();
+            return;
+          }
+
+          meta.get("cursor").onsuccess = () => {
+            gate.active = true;
+            read();
+          };
+        };
+
+        read();
+      };
+    });
+    """
+
+    Browser.execute_script(session, script)
+
+    await_script(session, "return globalThis.__hologramStoreBlock?.active === true;")
   end
 
   @doc """
@@ -230,6 +1080,63 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Spoils the token of the replica identity this page presents, where the local store keeps it, and
+  returns the `session`.
+
+  What it buys a test: a stored identity the server no longer accepts for the next page load, the
+  way one is after the server's secret key changed.
+  """
+  @spec corrupt_stored_replica_token(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def corrupt_stored_replica_token(session) do
+    script = """
+    const replicaId = globalThis.Hologram.durability.replicaId();
+
+    return indexedDB.databases().then((databases) => new Promise((resolve, reject) => {
+      const name = databases
+        .map((database) => database.name)
+        .find((name) => name.startsWith("hologram."));
+
+      const opening = indexedDB.open(name);
+
+      opening.onerror = () => reject(opening.error);
+
+      opening.onsuccess = () => {
+        const db = opening.result;
+        const transaction = db.transaction("meta", "readwrite");
+
+        let corrupted = 0;
+
+        transaction.objectStore("meta").openCursor().onsuccess = (event) => {
+          const cursor = event.target.result;
+
+          if (cursor === null) {
+            return;
+          }
+
+          if (String(cursor.key).startsWith("replica:") && cursor.value.id === replicaId) {
+            cursor.update({...cursor.value, token: "x" + cursor.value.token});
+            corrupted++;
+          }
+
+          cursor.continue();
+        };
+
+        transaction.onabort = () => reject(transaction.error);
+
+        transaction.oncomplete = () => {
+          db.close();
+          resolve(corrupted);
+        };
+      };
+    }));
+    """
+
+    assert script_result(session, script) == 1, "the store doesn't keep this page's identity"
+
+    session
+  end
+
+  @doc """
   Returns the `instance_id` of the given `session`'s browser.
 
   Read from the browser's own JS context rather than from the registry, so it
@@ -285,10 +1192,48 @@ defmodule HologramFeatureTests.Helpers do
       |> Endpoint.call(Endpoint.init([]))
       |> Map.fetch!(:resp_body)
 
-    [_match, digests_json] =
-      Regex.run(~r/globalThis\.Hologram\.initialChunkDigests = (\[[^\]]*\]);/, document)
+    [_match, boot_data_json] =
+      Regex.run(~r'<script[^>]* id="hologram-boot-data"[^>]*>(.*?)</script>'s, document)
 
-    Jason.decode!(digests_json)
+    boot_data_json
+    |> Jason.decode!()
+    |> Map.fetch!("chunks")
+  end
+
+  @doc """
+  Deletes this browser's session cookie, then returns the `session`.
+
+  What it buys a test: the next request starts a new session, the way one does after the old
+  session expired, while everything the browser stored for its pages stays.
+  """
+  @spec delete_session_cookie(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def delete_session_cookie(session) do
+    # Wallaby can't delete a cookie, and the cookie is HTTP only, so no script of the page can.
+    {:ok, _response} = HTTPClient.request(:delete, session.url <> "/cookie/phoenix_session")
+
+    session
+  end
+
+  @doc """
+  Makes every later delete from the `queue` object store of this tab's local store a no-op that
+  succeeds, until the page goes away, then returns the `session`.
+
+  What it buys a test: a delete lost to a tab that closes before its transaction commits, with the
+  rest of the tab going on as if it had committed. The store's connection is private to the page,
+  so this wraps the browser's own `delete`, answering with a read of the same key instead: a
+  request that succeeds, so the transaction commits and nothing reads as a failed write.
+  """
+  @spec drop_queue_deletes(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def drop_queue_deletes(session) do
+    script = """
+    const original = IDBObjectStore.prototype.delete;
+
+    IDBObjectStore.prototype.delete = function (...args) {
+      return this.name === "queue" ? this.get(...args) : original.apply(this, args);
+    };
+    """
+
+    Browser.execute_script(session, script)
   end
 
   @doc """
@@ -320,6 +1265,60 @@ defmodule HologramFeatureTests.Helpers do
         # Element not found - return immediately (fast path)
         error
     end
+  end
+
+  @doc """
+  Makes every later read of the whole `queue` object store of this tab's local store fail, until
+  the page goes away, then returns the `session`.
+
+  The store's connection is private to the page, so this wraps the browser's own `getAll`, which is
+  what reads the writes waiting to go out. Other tabs read the store as before. The read a frame
+  makes while it's being stored works as before too, since its failure would fail that write.
+  """
+  @spec fail_queue_reads(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def fail_queue_reads(session) do
+    script = """
+    const getAll = IDBObjectStore.prototype.getAll;
+
+    IDBObjectStore.prototype.getAll = function (...args) {
+      if (this.name === "queue" && this.transaction.mode === "readonly") {
+        throw new DOMException("The read failed", "UnknownError");
+      }
+
+      return getAll.apply(this, args);
+    };
+    """
+
+    Browser.execute_script(session, script)
+  end
+
+  @doc """
+  Makes every later write to the `queue` object store of this tab's local store fail, until the
+  page goes away, then returns the `session`.
+
+  The store's connection is private to the page, so this wraps the browser's own `put` and
+  `delete`. A write is aborted once its request has succeeded, which is how a full disk fails a
+  transaction when it commits, after the transaction has read what it needed.
+  """
+  @spec fail_store_writes(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def fail_store_writes(session) do
+    script = """
+    for (const method of ["delete", "put"]) {
+      const original = IDBObjectStore.prototype[method];
+
+      IDBObjectStore.prototype[method] = function (...args) {
+        const request = original.apply(this, args);
+
+        if (this.name === "queue") {
+          request.addEventListener("success", () => this.transaction.abort());
+        }
+
+        return request;
+      };
+    }
+    """
+
+    Browser.execute_script(session, script)
   end
 
   def go_back(session) do
@@ -354,11 +1353,128 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Arms, for every document this tab loads from now on, a gate on the answers to its write
+  requests that skips refusals of the identity, and drops the sync frames of any stream opened for
+  the replica `replica_id`. Returns the `session`. `release_writes/1` opens the gate.
+
+  What it buys a test: a page load that has its identity refused and resends its batch under a new
+  one, with the rows the new identity's stream brings applied before the batch's answer. A frame
+  of the old identity's stream would mark the batch as landed, and whether one gets through before
+  the refusal depends on timing.
+
+  Only a new document's own scripts run before what it loads, so this goes through the browser's
+  DevTools rather than the page.
+  """
+  @spec hold_resent_answers_on_load(Wallaby.Session.t(), String.t()) :: Wallaby.Session.t()
+  def hold_resent_answers_on_load(session, replica_id) do
+    script = """
+    (() => {
+      const realFetch = globalThis.fetch.bind(globalThis);
+      const gate = {};
+
+      gate.gate = new Promise((resolve) => {
+        gate.release = resolve;
+      });
+
+      globalThis.__hologramWriteGate = gate;
+
+      globalThis.fetch = async (url, opts = {}) => {
+        const response = await realFetch(url, opts);
+
+        if (
+          typeof url === "string" &&
+          url.endsWith("/hologram/write") &&
+          response.status !== 403
+        ) {
+          gate.holding = true;
+          await gate.gate;
+        }
+
+        return response;
+      };
+
+      globalThis.EventSource = class extends globalThis.EventSource {
+        addEventListener(type, listener, ...rest) {
+          const isSyncFrame = type === "sync_deltas" || type === "synced";
+
+          if (isSyncFrame && this.url.includes(#{Jason.encode!(replica_id)})) {
+            return;
+          }
+
+          return super.addEventListener(type, listener, ...rest);
+        }
+      };
+    })();
+    """
+
+    {:ok, _response} =
+      HTTPClient.request(:post, session.session_url <> "/goog/cdp/execute", %{
+        cmd: "Page.addScriptToEvaluateOnNewDocument",
+        params: %{source: script}
+      })
+
+    session
+  end
+
+  @doc """
+  Holds every sync request this page sends, until `release_sync_requests/1`, then returns the
+  `session`. The server gets none of them meanwhile, so it answers no query they ask for. A new
+  page load sends its requests as usual.
+  """
+  @spec hold_sync_requests(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def hold_sync_requests(session) do
+    script = """
+    const hold = {held: [], released: false};
+    const originalFetch = globalThis.fetch;
+
+    globalThis.__hologramSyncHold = hold;
+
+    globalThis.fetch = async (...args) => {
+      if (args[0] === "/hologram/sync" && !hold.released) {
+        await new Promise((resolve) => hold.held.push(resolve));
+      }
+
+      return originalFetch(...args);
+    };
+    """
+
+    Browser.execute_script(session, script)
+  end
+
+  @doc """
+  Returns the URL of the app's plain HTTP listener, for a test that fetches from the server
+  without a browser. The listener is up in HTTPS mode too, where `Endpoint.url/0` names the TLS
+  listener: the clients such a test uses don't trust the test cert.
+  """
+  def http_url do
+    {:ok, {_ip, port}} = Endpoint.server_info(:http)
+    url = %{Endpoint.struct_url() | port: port, scheme: "http"}
+
+    URI.to_string(url)
+  end
+
+  @doc """
+  Returns whether the tab the session shows leads its group of tabs.
+  """
+  @spec leader?(Wallaby.Session.t()) :: boolean
+  def leader?(session) do
+    script_result(session, "return globalThis.Hologram.durability.leader();")
+  end
+
+  @doc """
   Marks the document the `session` shows, so that `wait_for_unmarked_document/2` can tell when
   the browser has replaced it with a new one.
   """
   def mark_document(session) do
     Browser.execute_script(session, "globalThis.__hologramMarkedDocument = true;")
+  end
+
+  @doc """
+  Marks the current page load in the browser, so a later check can tell the DOM changed without
+  the page being fetched again.
+  """
+  def mark_this_page_load(session) do
+    Browser.execute_script(session, "globalThis.__thisPageLoad = 'held';")
   end
 
   @doc """
@@ -445,8 +1561,142 @@ defmodule HologramFeatureTests.Helpers do
     end
   end
 
+  @doc """
+  Opens `page_module` in another tab of the same browser WITHOUT pointing the session at it, and
+  returns the tab's handle.
+
+  For a tab whose page load is held on purpose - see `simulate_slow_page_bundle/2`. The page's
+  bundle is an async script, so the browser counts it as part of loading the page, and the driver
+  waits out the hold on its first look at the tab. So the tab is not looked at until the test needs
+  it mounted, and the driver then waits out what is left of the hold. `await_leader_locks/3` says
+  from another tab when it has joined its group.
+  """
+  @spec open_tab_behind(Wallaby.Session.t(), module) :: String.t()
+  def open_tab_behind(session, page_module) do
+    known =
+      session
+      |> Browser.window_handles()
+      |> MapSet.new()
+
+    # Kept, so that `await_tab_behind_rendered/1` can look into the tab without the driver
+    # waiting for it to load.
+    Browser.execute_script(
+      session,
+      "globalThis.__hologramTabBehind = window.open(arguments[0]);",
+      [
+        RouterHelpers.page_path(page_module)
+      ]
+    )
+
+    await_new_tab(session, known)
+  end
+
+  @doc """
+  Opens `page_module` in a second tab of the same browser, points the session at it, and blocks
+  until its document has loaded - but not until the Hologram client runtime has mounted it.
+
+  For a tab whose start is held on purpose - see `block_store/1` - for which `open_tab/3` would
+  time out waiting.
+  """
+  @spec open_tab_unmounted(Wallaby.Session.t(), module) :: Wallaby.Session.t()
+  def open_tab_unmounted(session, page_module) do
+    path = RouterHelpers.page_path(page_module)
+
+    known =
+      session
+      |> Browser.window_handles()
+      |> MapSet.new()
+
+    Browser.execute_script(session, "window.open(arguments[0]);", [path])
+
+    session
+    |> Browser.focus_window(await_new_tab(session, known))
+    |> await_script(
+      # The tab starts on about:blank, whose document is complete too.
+      "return location.pathname === #{Jason.encode!(path)} && document.readyState === 'complete';"
+    )
+  end
+
+  @doc """
+  Answers every send of the next write batch with a 413, as a proxy whose limit is lower than the
+  server's would, then returns the `session`. Batches made after it go to the server as before.
+  """
+  @spec refuse_next_batch_as_too_large(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def refuse_next_batch_as_too_large(session) do
+    script = """
+    const realFetch = globalThis.fetch.bind(globalThis);
+    let refusedBatchId = null;
+
+    globalThis.fetch = async (url, opts = {}) => {
+      if (typeof url !== "string" || !url.endsWith("/hologram/write")) {
+        return realFetch(url, opts);
+      }
+
+      const {batch_id: batchId} = await new Response(opts.body).json();
+      refusedBatchId ??= batchId;
+
+      return batchId === refusedBatchId
+        ? new Response("<html>413 Request Entity Too Large</html>", {status: 413})
+        : realFetch(url, opts);
+    };
+    """
+
+    Browser.execute_script(session, script)
+  end
+
   def reload(session) do
     Browser.execute_script(session, "document.location.reload();")
+  end
+
+  @doc """
+  Records every row the sync frames send this page from here on, for `sent_row_ids/2`, then returns
+  the `session`. A row already held that only changed is not one sent.
+
+  Wraps how an event's data is read, so it works on a stream that is already open. Only the tab
+  leading its group has a stream of its own.
+  """
+  @spec record_sent_rows(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def record_sent_rows(session) do
+    script = """
+    const frames = new Map();
+    const data = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "data");
+
+    globalThis.__sentFrames = frames;
+
+    Object.defineProperty(MessageEvent.prototype, "data", {
+      ...data,
+      get() {
+        const value = data.get.call(this);
+
+        if (this.type === "sync_deltas") {
+          frames.set(this, value);
+        }
+
+        return value;
+      },
+    });
+    """
+
+    Browser.execute_script(session, script)
+  end
+
+  @doc """
+  Sends the sync requests `hold_sync_requests/1` holds, and holds none from here on, then returns
+  the `session`.
+  """
+  @spec release_sync_requests(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def release_sync_requests(session) do
+    script = """
+    const hold = globalThis.__hologramSyncHold;
+
+    hold.released = true;
+
+    for (const send of hold.held.splice(0)) {
+      send();
+    }
+    """
+
+    Browser.execute_script(session, script)
   end
 
   @doc """
@@ -465,6 +1715,80 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Returns how many sync sessions the server is running for `replica_id`.
+
+  A session is a process the stream starts and links to, so counting the live ones is asking what
+  the server is doing for this browser right now. Its replica is read from its own state rather
+  than from anything it publishes - there is no registry of them, and there does not need to be
+  for a test to count.
+  """
+  @spec sync_session_count(String.t()) :: non_neg_integer
+  def sync_session_count(replica_id) do
+    replica_id
+    |> sync_sessions()
+    |> length()
+  end
+
+  @doc """
+  Creates the four bookings the attribute comparison features read, and returns `:ok`.
+
+  Each answers the comparisons differently: alpha checks out after it checks in and has room,
+  bravo checks out before it checks in and is over capacity, charlie stays no night and is at
+  capacity, delta checks out before it checks in and has room to spare.
+  """
+  @spec seed_bookings() :: :ok
+  def seed_bookings do
+    Enum.each(
+      [
+        {"alpha", ~D[2026-03-01], ~D[2026-03-05], 2, 4},
+        {"bravo", ~D[2026-03-10], ~D[2026-03-08], 5, 4},
+        {"charlie", ~D[2026-04-01], ~D[2026-04-01], 4, 4},
+        {"delta", ~D[2026-05-02], ~D[2026-05-01], 1, 2}
+      ],
+      fn {name, check_in, check_out, guests, capacity} ->
+        %{
+          capacity: capacity,
+          check_in: check_in,
+          check_out: check_out,
+          guests: guests,
+          name: name
+        }
+        |> Booking.new()
+        |> DB.create!()
+      end
+    )
+  end
+
+  @doc """
+  Creates three trips and the stops on them, and returns the trips by name.
+
+  Trips alpha and beta are active and trip gamma is archived. Stops a1 and a2 are on alpha, b1 on
+  beta and g1 on gamma, so a filter through a stop's trip answers differently from one on the
+  stops alone.
+  """
+  @spec seed_stops() :: %{String.t() => struct}
+  def seed_stops do
+    trips =
+      Map.new(["alpha", "beta", "gamma"], fn name ->
+        trip =
+          %{archived: name == "gamma", name: name}
+          |> Trip.new()
+          |> DB.create!()
+
+        {name, trip}
+      end)
+
+    Enum.each([{"a1", "alpha"}, {"a2", "alpha"}, {"b1", "beta"}, {"g1", "gamma"}], fn
+      {stop_name, trip_name} ->
+        %{name: stop_name, trip_id: trips[trip_name].id}
+        |> Stop.new()
+        |> DB.create!()
+    end)
+
+    trips
+  end
+
+  @doc """
   Sends keys to the page (the active element), releasing any held modifier keys afterward.
 
   Wallaby's session-level `send_keys/2` posts to the WebDriver `/keys` endpoint, where modifier keys
@@ -475,6 +1799,31 @@ defmodule HologramFeatureTests.Helpers do
   def send_keys(session, keys) do
     # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
     Browser.send_keys(session, List.wrap(keys) ++ [:null])
+  end
+
+  @doc """
+  Returns the sorted ids of the rows of the given entity type sent since `record_sent_rows/1`. A row
+  sent twice is listed twice.
+  """
+  @spec sent_row_ids(Wallaby.Session.t(), module) :: list(String.t())
+  def sent_row_ids(session, entity_type) do
+    script = """
+    return [...globalThis.__sentFrames.values()]
+      .flatMap((frame) => JSON.parse(frame).deltas.put_entity?.["#{inspect(entity_type)}"] ?? [])
+      .map((row) => row.id);
+    """
+
+    session
+    |> script_result(script)
+    |> Enum.sort()
+  end
+
+  @doc """
+  Returns what `watch_shown/2` recorded: the lines shown at first, then after each change.
+  """
+  @spec shown(Wallaby.Session.t()) :: list(list(String.t()))
+  def shown(session) do
+    script_result(session, "return globalThis.__shown;")
   end
 
   @doc """
@@ -518,6 +1867,24 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Arms a delay on every fetch of the runtime this browser makes from now on, then returns the
+  `session` so the helper can be piped.
+
+  A tab reads the local store once its runtime has loaded, which over a local loop is milliseconds
+  after the server rendered its page. This widens the gap to `delay_ms`, so a test can change what
+  the store holds after a page was rendered and before its tab reads the store.
+
+  While it's armed the browser doesn't keep the runtime, which it otherwise keeps for good. So it's
+  armed before the browser first fetches the runtime, with 0 when the first tab isn't to wait, and
+  raised once that tab is up. Sets the cookie on the document the session shows, so the session is
+  on a page of the app, and a tab already on one is left where it is.
+  """
+  @spec simulate_slow_runtime(Wallaby.Session.t(), non_neg_integer) :: Wallaby.Session.t()
+  def simulate_slow_runtime(session, delay_ms) do
+    Browser.set_cookie(session, SlowRuntime.cookie(), to_string(delay_ms))
+  end
+
+  @doc """
   Arms a delay on this browser's next SSE attach, then returns the `session` so
   the helper can be piped.
 
@@ -540,7 +1907,7 @@ defmodule HologramFeatureTests.Helpers do
 
   @doc """
   Simulates a network blip by killing the SSE process attached to the given
-  `instance_id`.
+  `instance_id`, waiting for one when there's none yet.
 
   After this call the client's `EventSource` fires `onerror` and the
   JS-driven reconnect cycle begins: backoff, then POST handshake (the
@@ -552,8 +1919,7 @@ defmodule HologramFeatureTests.Helpers do
   """
   @spec simulate_sse_disconnect(String.t()) :: :ok
   def simulate_sse_disconnect(instance_id) do
-    [{^instance_id, entry}] = :ets.lookup(SubscriptionRegistry.ets_table_name(), instance_id)
-    sse_pid = entry.sse_pid
+    sse_pid = await_live_sse_pid(instance_id)
 
     # Killing the SSE process makes Ranch log an expected `:killed` request-process
     # exit at :error level. That line is emitted asynchronously by the connection
@@ -580,6 +1946,18 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Answers whether the runtime of the tab `open_tab_behind/2` last opened from this tab has started,
+  which it has before it reads the local store. Run in the tab it was opened from.
+  """
+  @spec tab_behind_started?(Wallaby.Session.t()) :: boolean
+  def tab_behind_started?(session) do
+    script_result(
+      session,
+      "return globalThis.__hologramTabBehind.Hologram?.durability !== undefined;"
+    )
+  end
+
+  @doc """
   Reads the text content of the element matching `css_selector` and evaluates it as an Elixir term.
 
   Intended for elements that render a value via `inspect/1`, so the test can compare the recorded
@@ -597,6 +1975,134 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Empties the operations log, so a returning client names a place the log can no longer speak for
+  and is told to start over - the same answer a client away past the log's reach gets.
+  """
+  def truncate_oplog do
+    {:ok, _result} = Connection.query(~s(TRUNCATE "hologram_system"."oplog"), [])
+
+    :ok
+  end
+
+  @doc """
+  Truncates the tables of the given entity types in one statement - PostgreSQL refuses to truncate a
+  table another one references without it.
+  """
+  def truncate_entity_tables(entity_types) do
+    tables =
+      Enum.map_join(entity_types, ", ", fn entity_type ->
+        ~s("hologram_data"."#{Mapper.table_name(entity_type)}")
+      end)
+
+    {:ok, _result} = Connection.query("TRUNCATE #{tables}", [])
+
+    :ok
+  end
+
+  @doc """
+  Truncates every entity table of the app, the join table behind a message's labels among them,
+  in one statement - PostgreSQL refuses to truncate a table another one references without it.
+
+  For a test whose client's pot is app-wide: a row left in ANY synced table by an earlier file
+  would arrive in the client's fill.
+  """
+  def truncate_every_entity_table do
+    tables =
+      [
+        Account,
+        Badge,
+        Bench,
+        Binder,
+        Booking,
+        Bookmark,
+        Bottle,
+        Bulletin,
+        Cabin,
+        Channel,
+        Crate,
+        Decal,
+        Docket,
+        Document,
+        Errand,
+        Event,
+        FlakyRun,
+        Folder,
+        GuestEntry,
+        HoldRun,
+        Inspection,
+        Item,
+        Jar,
+        Journal,
+        KillRun,
+        Label,
+        Leg,
+        Lid,
+        Locker,
+        Membership,
+        Memo,
+        Message,
+        Milestone,
+        Note,
+        Notice,
+        OpenRun,
+        Pantry,
+        Parcel,
+        Permit,
+        Placard,
+        Post,
+        Product,
+        Project,
+        ProjectMember,
+        Reaction,
+        Report,
+        ReportNote,
+        RestockItem,
+        Review,
+        RoleGrant,
+        Shelf,
+        Ship,
+        Shoe,
+        Shop,
+        Slip,
+        SlowRun,
+        Squad,
+        Sticker,
+        Stop,
+        Ticket,
+        Todo,
+        Tool,
+        Topic,
+        Trip,
+        UpdateMemo,
+        User,
+        Vault,
+        Voucher,
+        Waybill,
+        WikiPage,
+        Workshop
+      ]
+      |> Enum.map(&Mapper.table_name/1)
+      |> Enum.concat([
+        DB.join_table_name(Binder, :decals),
+        DB.join_table_name(Docket, :stickers),
+        DB.join_table_name(Message, :labels)
+      ])
+      |> Enum.map_join(", ", &~s("hologram_data"."#{&1}"))
+
+    {:ok, _result} = Connection.query("TRUNCATE #{tables}", [])
+
+    :ok
+  end
+
+  @doc """
+  Lets go of what `block_store/1` holds, from the tab it was armed in, and returns the `session`.
+  """
+  @spec unblock_store(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def unblock_store(session) do
+    Browser.execute_script(session, "globalThis.__hologramStoreBlock.released = true;")
+  end
+
+  @doc """
   Visits `page_module` in `session` as a second tab of `origin`'s Hologram
   session, by copying `origin`'s signed `phoenix_session` cookie into it.
 
@@ -607,15 +2113,27 @@ defmodule HologramFeatureTests.Helpers do
   cookie. Use it to give a connection a same-session sibling.
   """
   def visit_as_sibling(session, origin, page_module, params \\ []) do
+    session
+    |> visit("/external")
+    |> share_session_cookie(origin)
+    |> visit(page_module, params)
+  end
+
+  @doc """
+  Copies `origin`'s signed `phoenix_session` cookie into `session`, which must
+  already be on the domain.
+
+  Wallaby sessions have isolated cookie jars, so a cookie one tab's response sets
+  never reaches its siblings the way it does across a browser's tabs. Use it to
+  carry such a cookie over, for example after a re-auth in one tab.
+  """
+  def share_session_cookie(session, origin) do
     %{"value" => session_cookie} =
       origin
       |> cookies()
       |> Enum.find(&(&1["name"] == "phoenix_session"))
 
-    session
-    |> visit("/external")
-    |> Browser.set_cookie("phoenix_session", session_cookie)
-    |> visit(page_module, params)
+    Browser.set_cookie(session, "phoenix_session", session_cookie)
   end
 
   @doc """
@@ -677,8 +2195,13 @@ defmodule HologramFeatureTests.Helpers do
   def wait_for_no_subscription(session, channel, cid \\ nil, start_time \\ nil) do
     start_time = start_time || current_time()
 
+    # Dropped AND no longer listening - the registry deletes the binding and then tells the
+    # connection to leave the topic, so between the two a broadcast still lands and a refute
+    # gated on the binding alone can see it. Channel-wide waits only: a single-cid drop
+    # legitimately leaves the connection on the topic for the channel's other cids, so there is
+    # no membership fact for that wait to check.
     cond do
-      !has_subscription?(channel, cid) ->
+      !has_subscription?(channel, cid) and (not is_nil(cid) or not sse_listening?(channel)) ->
         session
 
       timed_out?(start_time) ->
@@ -745,8 +2268,13 @@ defmodule HologramFeatureTests.Helpers do
   def wait_for_subscription(session, channel, count \\ 1, cid \\ nil, start_time \\ nil) do
     start_time = start_time || current_time()
 
+    # Registered AND listening, because they happen apart: the registry writes the binding and
+    # then tells the connection to join the channel's PubSub topic, so between the two a
+    # broadcast reaches nobody. The binding is what a test can see - the topic membership is what
+    # delivery needs - and gating on the first alone is how a broadcast fired "after the
+    # subscription" still misses.
     cond do
-      subscription_count(channel, cid) >= count ->
+      subscription_count(channel, cid) >= count and listener_count(channel, cid) >= count ->
         session
 
       timed_out?(start_time) ->
@@ -809,11 +2337,113 @@ defmodule HologramFeatureTests.Helpers do
     end
   end
 
+  @doc """
+  Records what the element the given CSS selector picks shows, now and each time it changes, as the
+  text of its paragraphs, then returns the `session`. A render patches the page in one go, so what
+  is recorded is what each render left.
+  """
+  @spec watch_shown(Wallaby.Session.t(), String.t()) :: Wallaby.Session.t()
+  def watch_shown(session, css_selector) do
+    script = """
+    const selector = arguments[0];
+
+    // A render can replace the element, so it's looked up anew each time.
+    const readShown = () => {
+      const lines = document.querySelector(selector)?.querySelectorAll("p") ?? [];
+
+      return [...lines].map((line) => line.textContent.replace(/\\s+/g, " ").trim());
+    };
+
+    const shown = [readShown()];
+    globalThis.__shown = shown;
+
+    const record = () => {
+      const now = readShown();
+
+      if (JSON.stringify(now) !== JSON.stringify(shown.at(-1))) {
+        shown.push(now);
+      }
+    };
+
+    new MutationObserver(record).observe(document, {
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+    """
+
+    Browser.execute_script(session, script, [css_selector])
+  end
+
+  @doc """
+  Cuts the stream, runs the given function once the browser noticed, waits until the stream is back,
+  then returns the `session`. The handshakes this page sends are held until the function is done, so
+  the stream can't come back before.
+  """
+  @spec while_disconnected(Wallaby.Session.t(), (-> any)) :: Wallaby.Session.t()
+  def while_disconnected(session, fun) do
+    hold_handshakes(session)
+
+    try do
+      session
+      |> current_instance_id()
+      |> simulate_sse_disconnect()
+
+      await_script(session, "return globalThis.Hologram?.['sseConnected?'] === false;")
+
+      fun.()
+    after
+      Browser.execute_script(session, "globalThis.__releaseHandshakes();")
+    end
+
+    await_script(session, "return globalThis.Hologram?.['sseConnected?'];")
+  end
+
+  @doc """
+  What the server kept of one browser's batches - the number and the status of each - scoped to
+  the replica that sent them and ordered by number.
+  """
+  @spec write_batch_rows(String.t()) :: [%{seq: non_neg_integer, status: String.t() | nil}]
+  def write_batch_rows(replica_id) do
+    statement = """
+    SELECT "seq", "status" FROM "hologram_system"."write_batch"
+    WHERE "replica_id" = $1 ORDER BY "seq"
+    """
+
+    {:ok, %Postgrex.Result{rows: rows}} =
+      Connection.query(statement, [Codec.encode(replica_id, :uuid)])
+
+    Enum.map(rows, fn [seq, status] -> %{seq: seq, status: status} end)
+  end
+
   defp apply_at(query, elements) do
     case {Query.at_number(query), length(elements)} do
       {:all, _count} -> {:ok, elements}
       {n, count} when n < count -> {:ok, [Enum.at(elements, n)]}
       {_n, _count} -> {:error, {:not_found, elements}}
+    end
+  end
+
+  # The handle a window.open() produced, which the browser reports when it feels like it - so this
+  # waits for a handle that was not there before rather than assuming the last one is new.
+  defp await_new_tab(session, known, start_time \\ nil) do
+    start_time = start_time || current_time()
+
+    opened =
+      session
+      |> Browser.window_handles()
+      |> Enum.find(&(!MapSet.member?(known, &1)))
+
+    cond do
+      opened ->
+        opened
+
+      timed_out?(start_time) ->
+        raise Wallaby.ExpectationNotMetError, "Timed out waiting for a new tab to open"
+
+      true ->
+        Process.sleep(50)
+        await_new_tab(session, known, start_time)
     end
   end
 
@@ -835,6 +2465,50 @@ defmodule HologramFeatureTests.Helpers do
 
   defp current_time do
     :erlang.monotonic_time(:milli_seconds)
+  end
+
+  # The newest change is read once, by the caller: read again on every round, the wait would chase
+  # whatever is written meanwhile. The edge is nil until the server's first read.
+  # The edge is the place of the last entry the server read up to, which moves past an entry only
+  # once every save holding a lower serial has ended.
+  defp do_await_local_place_past_log(session, newest_seq, start_time) do
+    place = script_result(session, @place_script)
+
+    cond do
+      place_seq(place) >= newest_seq ->
+        session
+
+      timed_out?(start_time) ->
+        raise Wallaby.ExpectationNotMetError,
+              "Timed out waiting for the browser to hold a place at or past operations log " <>
+                "entry #{newest_seq}, it holds #{inspect(place)}"
+
+      true ->
+        :timer.sleep(50)
+        do_await_local_place_past_log(session, newest_seq, start_time)
+    end
+  end
+
+  defp do_await_log_settled(newest_seq, start_time) do
+    read_edge = ReadEdge.get(ReadEdge)
+
+    cond do
+      match?(
+        {{seq, _transaction_id, _server_written_at}, _sync_tokens_digest} when seq >= newest_seq,
+        read_edge
+      ) ->
+        :ok
+
+      timed_out?(start_time) ->
+        raise Wallaby.ExpectationNotMetError,
+              "Timed out waiting for the server to read the operations log through entry " <>
+                "#{newest_seq}, it has read up to #{inspect(read_edge)} - a Hologram save " <>
+                "holding a lower serial is still open, or the server's reads are failing"
+
+      true ->
+        :timer.sleep(50)
+        do_await_log_settled(newest_seq, start_time)
+    end
   end
 
   defp do_execute_query_once(%{driver: driver} = parent, query) do
@@ -879,10 +2553,42 @@ defmodule HologramFeatureTests.Helpers do
     end
   end
 
+  # The pids on the channel's PubSub topic. phoenix_pubsub's subscribe is Registry.register on
+  # the registry named by the pubsub, so membership is readable - an implementation detail,
+  # pinned by the lockfile, and no deeper a peek than reading the SubscriptionRegistry's own
+  # table beside it.
+  defp channel_listeners(channel) do
+    topic = Realtime.channel_topic(channel)
+
+    Hologram.PubSub
+    |> Registry.lookup(topic)
+    |> MapSet.new(fn {pid, _value} -> pid end)
+  end
+
   defp has_subscription?(channel, cid) do
     SubscriptionRegistry.ets_table_name()
     |> :ets.tab2list()
     |> Enum.any?(fn {_instance_id, entry} -> bound?(entry, channel, cid) end)
+  end
+
+  defp hold_handshakes(session) do
+    script = """
+    const originalFetch = globalThis.fetch;
+
+    const released = new Promise((resolve) => {
+      globalThis.__releaseHandshakes = resolve;
+    });
+
+    globalThis.fetch = async (...args) => {
+      if (args[0] === "/hologram/sse/handshake") {
+        await released;
+      }
+
+      return originalFetch(...args);
+    };
+    """
+
+    Browser.execute_script(session, script)
   end
 
   # Whether the connection holds the binding and its SSE process has subscribed to
@@ -894,6 +2600,64 @@ defmodule HologramFeatureTests.Helpers do
       Realtime.channel_topic(channel) in Registry.keys(Hologram.PubSub, entry.sse_pid)
   end
 
+  # How many of the connections holding the binding are actually ON the channel's topic.
+  defp listener_count(channel, cid) do
+    listening = channel_listeners(channel)
+
+    SubscriptionRegistry.ets_table_name()
+    |> :ets.tab2list()
+    |> Enum.count(fn {_instance_id, entry} ->
+      MapSet.member?(listening, entry.sse_pid) and
+        Enum.any?(entry.bindings, fn {{ch, c}, _user_id} ->
+          ch == channel and (is_nil(cid) or c == cid)
+        end)
+    end)
+  end
+
+  # Whether any live connection is still on the channel's topic. Checked against the
+  # connections rather than against binding-holders, because it gates the state where the
+  # BINDINGS are already gone and only the membership lags.
+  defp sse_listening?(channel) do
+    listening = channel_listeners(channel)
+
+    SubscriptionRegistry.ets_table_name()
+    |> :ets.tab2list()
+    |> Enum.any?(fn {_instance_id, entry} -> MapSet.member?(listening, entry.sse_pid) end)
+  end
+
+  # The seq of the operations log's newest entry, or nil when the log is empty.
+  defp newest_log_seq do
+    statement = """
+    SELECT "seq"
+    FROM "#{Mapper.system_schema()}"."oplog"
+    ORDER BY "seq" DESC
+    LIMIT 1
+    """
+
+    case Connection.query(statement, []) do
+      {:ok, %{rows: [[newest_seq]]}} -> newest_seq
+      {:ok, %{rows: []}} -> nil
+    end
+  end
+
+  # The seq of the place a cursor names, its first dot-separated segment, or -1 for no place yet,
+  # as mid-fill.
+  defp place_seq(nil), do: -1
+
+  defp place_seq(cursor) do
+    [seq | _rest] = String.split(cursor, ".")
+    String.to_integer(seq)
+  end
+
+  # How many lazy queries a sync session has open, or nothing for one that dies before it is asked
+  # or is too busy to answer.
+  defp open_query_count(pid) do
+    map_size(:sys.get_state(pid, 100).queries)
+  catch
+    :exit, _reason -> nil
+  end
+
+  # credo:disable-for-lines:9 Credo.Check.Refactor.IoPuts
   defp registry_entry(session) do
     instance_id = current_instance_id(session)
 
@@ -901,6 +2665,44 @@ defmodule HologramFeatureTests.Helpers do
       [{^instance_id, entry}] -> entry
       [] -> nil
     end
+  end
+
+  # The sorted ids of the rows of the given entity type in this browser's stored database.
+  defp stored_row_ids(session, entity_type) do
+    script = """
+    return indexedDB.databases().then((databases) => new Promise((resolve, reject) => {
+      const name = databases
+        .map((database) => database.name)
+        .find((name) => name.startsWith("hologram."));
+
+      const opening = indexedDB.open(name);
+
+      opening.onerror = () => reject(opening.error);
+
+      opening.onsuccess = () => {
+        const db = opening.result;
+
+        const reading = db
+          .transaction("entities")
+          .objectStore("entities")
+          .getAllKeys();
+
+        reading.onerror = () => reject(reading.error);
+
+        reading.onsuccess = () => {
+          db.close();
+
+          const ids = reading.result
+            .filter(([type]) => type === "#{inspect(entity_type)}")
+            .map(([_type, id]) => id);
+
+          resolve(ids.sort());
+        };
+      };
+    }));
+    """
+
+    script_result(session, script)
   end
 
   defp subscription_count(channel, cid) do
@@ -914,6 +2716,23 @@ defmodule HologramFeatureTests.Helpers do
       {:ok, element_text} -> element_text =~ ~r/#{Regex.escape(text)}/
       {:error, _reason} -> false
     end
+  end
+
+  defp sync_sessions(replica_id) do
+    Enum.filter(Process.list(), &(sync_session_replica_id(&1) == replica_id))
+  end
+
+  # The replica a sync session is serving, or nothing for any other process - including a session
+  # whose client presented no identity, and one that dies between being listed and being asked.
+  defp sync_session_replica_id(pid) do
+    with {:dictionary, dictionary} <- Process.info(pid, :dictionary),
+         @sync_session_initial_call <- dictionary[:"$initial_call"] do
+      :sys.get_state(pid, 100).replica_id
+    else
+      _no_session -> nil
+    end
+  catch
+    :exit, _reason -> nil
   end
 
   defp timed_out?(start_time) do
@@ -936,6 +2755,34 @@ defmodule HologramFeatureTests.Helpers do
     if !timed_out?(start_time) do
       :timer.sleep(100)
       wait_for_js_error(session, start_time)
+    end
+  end
+
+  defp element_text(session, element_id) do
+    script_result(
+      session,
+      "return document.getElementById('#{element_id}')?.textContent ?? null;"
+    )
+  end
+
+  defp wait_for_mounted_page(session, page_module, path, start_time \\ nil) do
+    start_time = start_time || current_time()
+
+    current_path = Browser.current_path(session)
+    mounted_page = script_result(session, @mounted_page_script)
+
+    cond do
+      current_path == path and mounted_page == inspect(page_module) ->
+        session
+
+      timed_out?(start_time) ->
+        raise Wallaby.ExpectationNotMetError,
+              "Timed out waiting for #{inspect(page_module)} mounted at #{path}, " <>
+                "mounted #{inspect(mounted_page)} at #{current_path}"
+
+      true ->
+        :timer.sleep(100)
+        wait_for_mounted_page(session, page_module, path, start_time)
     end
   end
 end

@@ -1,0 +1,529 @@
+defmodule Hologram.QueryTest do
+  use Hologram.Test.BasicCase, async: true
+
+  import Hologram.Query
+
+  alias Hologram.Query
+  alias Hologram.Query.Stage
+  alias Hologram.Test.Fixtures.Entity.Module2
+  alias Hologram.Test.Fixtures.Entity.Module24
+  alias Hologram.Test.Fixtures.Entity.Module26
+  alias Hologram.Test.Fixtures.Entity.Module28
+  alias Hologram.Test.Fixtures.Entity.Module3
+  alias Hologram.Test.Fixtures.Entity.Module32
+  alias Hologram.Test.Fixtures.Entity.Module33
+  alias Hologram.Test.Fixtures.Entity.Module5
+
+  # A name the update rule word new() shares: outside a rule a call of it is this module's own.
+  defp new(value), do: value * 2
+
+  describe "filter/2" do
+    test "appends to a query held in a variable" do
+      query = filter(Module2, a: true)
+
+      assert filter(query, b > 1).filter == [{:a, :==, true}, {:b, :>, 1}]
+    end
+
+    test "composes in a pipe" do
+      query =
+        Module2
+        |> filter(a: true)
+        |> filter(b > 1)
+
+      assert query.filter == [{:a, :==, true}, {:b, :>, 1}]
+    end
+
+    test "lowers a comparison" do
+      assert filter(Module2, b >= 3) == %Query{entity: Module2, filter: [{:b, :>=, 3}]}
+    end
+
+    test "lowers a comparison with an attribute" do
+      assert filter(Module24, ends_on < starts_on).filter == [
+               {:ends_on, :<, {:attribute, :starts_on}}
+             ]
+    end
+
+    test "lowers a conjunction" do
+      assert filter(Module2, a == true and b < 10).filter == [{:a, :==, true}, {:b, :<, 10}]
+    end
+
+    test "lowers a membership in a pinned list" do
+      values = [1, 2]
+
+      assert filter(Module2, b in ^values).filter == [{:b, :in, [1, 2]}]
+    end
+
+    test "lowers a negated membership" do
+      assert filter(Module2, c not in ["x"]).filter == [{:c, :not_in, ["x"]}]
+    end
+
+    test "reads a pinned call of new as the calling code's own function" do
+      assert filter(Module2, b == ^new(2)).filter == [{:b, :==, 4}]
+    end
+
+    test "lowers a pinned operand" do
+      min = 3
+
+      assert filter(Module2, b >= ^min).filter == [{:b, :>=, 3}]
+    end
+
+    test "lowers a quantifier" do
+      assert filter(Module26, any(message <- messages, message.body == "hi")) == %Query{
+               entity: Module26,
+               filter: [{:any, {[:messages], [{:body, :==, "hi"}]}}]
+             }
+    end
+
+    test "lowers a quantifier comparing the related row with the queried one" do
+      query = filter(Module28, any(message <- channel.messages, message.position > position))
+
+      assert query.filter == [
+               {:any,
+                {[:channel, :messages], [{:position, :>, {:attribute, {:outer, 1, :position}}}]}}
+             ]
+    end
+
+    test "lowers a range membership into bound triples" do
+      assert filter(Module2, b in 3..5).filter == [{:b, :>=, 3}, {:b, :<=, 5}]
+    end
+
+    test "lowers a search" do
+      query = "ab"
+
+      assert filter(Module2, starts_with(c, ^query)).filter == [{:c, :starts_with, "ab"}]
+
+      assert filter(Module2, contains(c, "ab", mode: :exact)).filter == [
+               {:c, :contains_exact, "ab"}
+             ]
+    end
+
+    test "lowers an equality with nil" do
+      assert filter(Module2, b == nil).filter == [{:b, :==, nil}]
+    end
+
+    test "lowers keyword equality with a pin" do
+      search = "x"
+
+      assert filter(Module2, a: true, c: ^search).filter == [{:a, :==, true}, {:c, :==, "x"}]
+    end
+
+    test "takes a pinned predicates list" do
+      predicates = [b: {:>=, 3}, c: ["x", "y"]]
+
+      assert filter(Module2, ^predicates).filter == [{:b, :>=, 3}, {:c, :in, ["x", "y"]}]
+    end
+
+    test "raises the lowering's compile error" do
+      code = """
+      import Hologram.Query
+      filter(Hologram.Test.Fixtures.Entity.Module2, c: search)
+      """
+
+      assert_error Hologram.CompileError,
+                   "nofile:2: search reads as an attribute of the queried entity, and a keyword predicate value is a literal or a pinned expression - a value from the surrounding code is pinned: ^search, and a comparison with an attribute is written as an expression: c == search",
+                   fn -> Code.eval_string(code) end
+    end
+
+    test "raises on a pinned actor" do
+      actor = {:actor}
+
+      expected_msg =
+        "a filter can't name the acting user - only a policy condition can, got: [c_id: {:==, {:actor}}] - to filter by a user's id, pin a variable holding it: ^user_id"
+
+      assert_error Hologram.MisuseError, expected_msg, fn -> filter(Module3, c_id == ^actor) end
+    end
+
+    test "names the pin a variable's name forgot when the query is built" do
+      search = "x"
+
+      expected_msg =
+        "unknown attribute :search in Hologram.Test.Fixtures.Entity.Module2 - known attributes: :a, :b, :c, :created_at, :id, :server_created_at, :server_created_seq, :server_updated_at, :server_updated_seq, :updated_at - a value from the surrounding code is pinned: ^search"
+
+      assert_error Hologram.MisuseError, expected_msg, fn ->
+        filter(Module2, c == search and c != ^search)
+      end
+    end
+
+    test "names the pin a variable's name forgot inside a quantifier when the query is built" do
+      since = 3
+
+      expected_msg =
+        "unknown attribute :since in Hologram.Test.Fixtures.Entity.Module32 - known attributes: :created_at, :id, :message_count, :name, :server_created_at, :server_created_seq, :server_updated_at, :server_updated_seq, :updated_at - a value from the surrounding code is pinned: ^since"
+
+      assert_error Hologram.MisuseError, expected_msg, fn ->
+        filter(
+          Module32,
+          any(message <- messages, message.position > since and message.position != ^since)
+        )
+      end
+    end
+
+    test "names the left side's forgotten pin beside an attribute a variable is named like" do
+      limit = 1
+      b = 2
+
+      expected_msg =
+        "unknown attribute :limit in Hologram.Test.Fixtures.Entity.Module2 - known attributes: :a, :b, :c, :created_at, :id, :server_created_at, :server_created_seq, :server_updated_at, :server_updated_seq, :updated_at - a value from the surrounding code is pinned, on the right side: b > ^limit"
+
+      assert_error Hologram.MisuseError, expected_msg, fn ->
+        filter(Module2, limit < b and b != ^limit and b != ^b)
+      end
+    end
+
+    test "names the right side's forgotten pin when both sides are variables' names" do
+      since = 1
+      until = 2
+
+      expected_msg =
+        "unknown attribute :until in Hologram.Test.Fixtures.Entity.Module2 - known attributes: :a, :b, :c, :created_at, :id, :server_created_at, :server_created_seq, :server_updated_at, :server_updated_seq, :updated_at - a value from the surrounding code is pinned: ^until"
+
+      assert_error Hologram.MisuseError, expected_msg, fn ->
+        filter(Module2, since < until and b != ^since and b != ^until)
+      end
+    end
+
+    test "names how to read a field only the bound row declares when the query is built" do
+      expected_msg =
+        "unknown attribute :position in Hologram.Test.Fixtures.Entity.Module32 - known attributes: :created_at, :id, :message_count, :name, :server_created_at, :server_created_seq, :server_updated_at, :server_updated_seq, :updated_at - Hologram.Test.Fixtures.Entity.Module33 declares position, read as message.position"
+
+      assert_error Hologram.MisuseError, expected_msg, fn ->
+        filter(Module32, any(message <- messages, position > 1))
+      end
+    end
+
+    test "names how to read a field only the queried row declares when the query is built" do
+      expected_msg =
+        "unknown attribute :name in Hologram.Test.Fixtures.Entity.Module33 - known attributes: :body, :channel_id, :channel_name, :created_at, :id, :later_count, :position, :server_created_at, :server_created_seq, :server_updated_at, :server_updated_seq, :tier, :updated_at - Hologram.Test.Fixtures.Entity.Module32 declares name, read as name"
+
+      assert_error Hologram.MisuseError, expected_msg, fn ->
+        filter(Module32, any(message <- messages, message.name == "general"))
+      end
+    end
+
+    # Inside the quantifier a bare name reads the row it binds under that name.
+    test "names no bare spelling for a field only the queried row declares where a quantifier binds its name" do
+      expected_msg =
+        "unknown attribute :name in Hologram.Test.Fixtures.Entity.Module33 - known attributes: :body, :channel_id, :channel_name, :created_at, :id, :later_count, :position, :server_created_at, :server_created_seq, :server_updated_at, :server_updated_seq, :tier, :updated_at"
+
+      assert_error Hologram.MisuseError, expected_msg, fn ->
+        filter(Module32, any(name <- messages, name.name == "general"))
+      end
+    end
+
+    test "names how to read a membership's field only the bound row declares when the query is built" do
+      expected_msg =
+        "unknown attribute :position in Hologram.Test.Fixtures.Entity.Module32 - known attributes: :created_at, :id, :message_count, :name, :server_created_at, :server_created_seq, :server_updated_at, :server_updated_seq, :updated_at - Hologram.Test.Fixtures.Entity.Module33 declares position, read as message.position"
+
+      assert_error Hologram.MisuseError, expected_msg, fn ->
+        filter(Module32, any(message <- messages, position in [1, 2]))
+      end
+    end
+
+    test "names how to read a search's field only the queried row declares when the query is built" do
+      expected_msg =
+        "unknown attribute :name in Hologram.Test.Fixtures.Entity.Module33 - known attributes: :body, :channel_id, :channel_name, :created_at, :id, :later_count, :position, :server_created_at, :server_created_seq, :server_updated_at, :server_updated_seq, :tier, :updated_at - Hologram.Test.Fixtures.Entity.Module32 declares name, read as name"
+
+      assert_error Hologram.MisuseError, expected_msg, fn ->
+        filter(Module32, any(message <- messages, contains(message.name, "gen")))
+      end
+    end
+
+    test "compares a derived value" do
+      assert filter(Module32, message_count > 3).filter == [{:message_count, :>, 3}]
+    end
+
+    test "quantifies over a derived set" do
+      query = filter(Module32, any(message <- recent_messages, message.body == "hi"))
+
+      assert query.filter == [{:any, {[:recent_messages], [{:body, :==, "hi"}]}}]
+    end
+  end
+
+  describe "include/2" do
+    test "lowers a bare name" do
+      assert include(Module3, a).include == %{a: %Query{entity: Module2}}
+    end
+
+    test "names the pin a variable's name forgot when the query is built" do
+      relationship = :a
+
+      expected_msg =
+        "unknown relationship :relationship in Hologram.Test.Fixtures.Entity.Module3 - known relationships and derived fields: :a, :b, :c - a value from the surrounding code is pinned: ^relationship"
+
+      assert_error Hologram.MisuseError, expected_msg, fn ->
+        include(Module3, [relationship, ^relationship])
+      end
+    end
+
+    test "lowers a list of paths" do
+      query = include(Module5, [a.a, a.b])
+
+      assert query.include == %{
+               a: %Query{
+                 entity: Module3,
+                 include: %{a: %Query{entity: Module2}, b: %Query{entity: Module2}}
+               }
+             }
+    end
+
+    test "lowers a path" do
+      query = include(Module5, a.a)
+
+      assert query.include == %{
+               a: %Query{entity: Module3, include: %{a: %Query{entity: Module2}}}
+             }
+    end
+
+    test "merges two calls through one relationship" do
+      query =
+        Module5
+        |> include(a.a)
+        |> include(a.b)
+
+      assert query.include == %{
+               a: %Query{
+                 entity: Module3,
+                 include: %{a: %Query{entity: Module2}, b: %Query{entity: Module2}}
+               }
+             }
+    end
+
+    test "takes a pinned name" do
+      relationship = :a
+
+      assert include(Module3, ^relationship).include == %{a: %Query{entity: Module2}}
+    end
+
+    test "raises the lowering's compile error" do
+      code = """
+      import Hologram.Query
+      include(Hologram.Test.Fixtures.Entity.Module3, :a)
+      """
+
+      assert_error Hologram.CompileError,
+                   "nofile:2: include names a relationship with a bare name, got: :a - write a",
+                   fn -> Code.eval_string(code) end
+    end
+
+    test "raises on a keyword entry pairing a relationship with a function" do
+      code = """
+      import Hologram.Query
+      include(Hologram.Test.Fixtures.Entity.Module3, a: &open/1)
+      """
+
+      assert_error Hologram.CompileError,
+                   "nofile:2: include takes names and paths, got: [a: &open/1] - a narrowed, ordered or bounded set is a derived field: derived :open_tasks, [Task], fn tasks -> filter(tasks, ...) end",
+                   fn -> Code.eval_string(code) end
+    end
+
+    test "raises on a keyword entry pairing a relationship with a function in a list" do
+      code = """
+      import Hologram.Query
+      include(Hologram.Test.Fixtures.Entity.Module3, [c, a: fn query -> query end])
+      """
+
+      assert_error Hologram.CompileError,
+                   "nofile:2: include takes names and paths, got: [a: fn query -> query end] - a narrowed, ordered or bounded set is a derived field: derived :open_tasks, [Task], fn tasks -> filter(tasks, ...) end",
+                   fn -> Code.eval_string(code) end
+    end
+
+    test "lowers a derived value" do
+      assert include(Module32, message_count).include == %{message_count: nil}
+    end
+
+    test "lowers a path through a derived set" do
+      query = include(Module32, recent_messages.channel)
+
+      assert query.include == %{
+               recent_messages: %Query{
+                 entity: Module33,
+                 include: %{channel: %Query{entity: Module32}}
+               }
+             }
+    end
+  end
+
+  describe "inspect/2" do
+    test "leaves out every field at its default" do
+      assert inspect(%Query{entity: Module2}) ==
+               "%Hologram.Query{entity: Hologram.Test.Fixtures.Entity.Module2}"
+    end
+
+    test "prints the literal that rebuilds the term" do
+      term =
+        Module3
+        |> filter(c_id: "02wLIRxqmq3AUo6vl2OW37")
+        |> narrowed_include(:a, &filter(&1, a: true))
+        |> take(5)
+        |> one()
+
+      printed = inspect(term)
+
+      {rebuilt, []} = Code.eval_string(printed)
+
+      assert rebuilt == term
+    end
+
+    test "shows a counting cardinality before the entity" do
+      assert inspect(count(Module2)) ==
+               "%Hologram.Query{cardinality: :count, entity: Hologram.Test.Fixtures.Entity.Module2}"
+    end
+
+    test "shows an include as its nested struct" do
+      term = narrowed_include(Module3, :a, &filter(&1, a: true))
+
+      assert inspect(term) ==
+               "%Hologram.Query{entity: Hologram.Test.Fixtures.Entity.Module3, include: %{a: %Hologram.Query{entity: Hologram.Test.Fixtures.Entity.Module2, filter: [{:a, :==, true}]}}}"
+    end
+
+    test "shows the filter as its triples" do
+      assert inspect(filter(Module2, a == true and b > 1)) ==
+               "%Hologram.Query{entity: Hologram.Test.Fixtures.Entity.Module2, filter: [{:a, :==, true}, {:b, :>, 1}]}"
+    end
+
+    test "shows the ordering and the view bounds" do
+      term =
+        Module2
+        |> sort(c)
+        |> paginate(page: 3, size: 20)
+
+      assert inspect(term) ==
+               "%Hologram.Query{entity: Hologram.Test.Fixtures.Entity.Module2, skip: 40, sort: [c: :asc], take: 20}"
+    end
+
+    test "shows a derived field's query with its source" do
+      term = Stage.sourced(Module26, [:messages])
+
+      assert inspect(term) ==
+               "%Hologram.Query{entity: Hologram.Test.Fixtures.Entity.Module28, source: {Hologram.Test.Fixtures.Entity.Module26, [:messages]}}"
+    end
+
+    test "shows the trust mark" do
+      assert inspect(trust(Module2)) ==
+               "%Hologram.Query{entity: Hologram.Test.Fixtures.Entity.Module2, trust: true}"
+    end
+  end
+
+  describe "paginate/2" do
+    test "lowers a pinned option" do
+      page = 3
+
+      query = paginate(Module2, page: ^page, size: 20)
+
+      assert {query.skip, query.take} == {40, 20}
+    end
+
+    test "takes pinned options" do
+      opts = [page: 1, size: 10]
+
+      query = paginate(Module2, ^opts)
+
+      assert {query.skip, query.take} == {0, 10}
+    end
+
+    test "raises the lowering's compile error" do
+      code = """
+      import Hologram.Query
+      paginate(Hologram.Test.Fixtures.Entity.Module2, page: page, size: 20)
+      """
+
+      assert_error Hologram.CompileError,
+                   "nofile:2: a paginate option takes an integer or a pinned expression, got: page - a value from the surrounding code is pinned: ^page",
+                   fn -> Code.eval_string(code) end
+    end
+  end
+
+  describe "skip/2" do
+    test "lowers a literal" do
+      assert skip(Module2, 40).skip == 40
+    end
+
+    test "lowers a pinned bound" do
+      start = 40
+
+      assert skip(Module2, ^start).skip == 40
+    end
+
+    test "raises the lowering's compile error" do
+      code = """
+      import Hologram.Query
+      skip(Hologram.Test.Fixtures.Entity.Module2, start)
+      """
+
+      assert_error Hologram.CompileError,
+                   "nofile:2: skip takes an integer or a pinned expression, got: start - a value from the surrounding code is pinned: ^start",
+                   fn -> Code.eval_string(code) end
+    end
+  end
+
+  describe "sort/2" do
+    test "lowers a bare name" do
+      assert sort(Module2, c).sort == [c: :asc]
+    end
+
+    test "lowers a keyword list with a pinned direction" do
+      direction = :desc
+
+      assert sort(Module2, c: ^direction).sort == [c: :desc]
+    end
+
+    test "lowers a list of bare names" do
+      assert sort(Module2, [a, c]).sort == [a: :asc, c: :asc]
+    end
+
+    test "names the pin a variable's name forgot when the query is built" do
+      sort_field = :c
+
+      expected_msg =
+        "unknown attribute :sort_field in Hologram.Test.Fixtures.Entity.Module2 - known attributes: :a, :b, :c, :created_at, :id, :server_created_at, :server_created_seq, :server_updated_at, :server_updated_seq, :updated_at - a value from the surrounding code is pinned: ^sort_field"
+
+      assert_error Hologram.MisuseError, expected_msg, fn ->
+        sort(Module2, [sort_field, {^sort_field, :desc}])
+      end
+    end
+
+    test "takes a pinned spec" do
+      spec = [c: :desc]
+
+      assert sort(Module2, ^spec).sort == [c: :desc]
+    end
+
+    test "raises the lowering's compile error" do
+      code = """
+      import Hologram.Query
+      sort(Hologram.Test.Fixtures.Entity.Module2, :c)
+      """
+
+      assert_error Hologram.CompileError,
+                   "nofile:2: sort names an attribute with a bare name, got: :c - write c",
+                   fn -> Code.eval_string(code) end
+    end
+
+    test "lowers a derived value" do
+      assert sort(Module32, message_count: :desc).sort == [{:message_count, :desc}]
+    end
+  end
+
+  describe "take/2" do
+    test "lowers a literal" do
+      assert take(Module2, 5).take == 5
+    end
+
+    test "lowers a pinned bound" do
+      page_size = 20
+
+      assert take(Module2, ^page_size).take == 20
+    end
+
+    test "raises the lowering's compile error" do
+      code = """
+      import Hologram.Query
+      take(Hologram.Test.Fixtures.Entity.Module2, page_size)
+      """
+
+      assert_error Hologram.CompileError,
+                   "nofile:2: take takes an integer or a pinned expression, got: page_size - a value from the surrounding code is pinned: ^page_size",
+                   fn -> Code.eval_string(code) end
+    end
+  end
+end

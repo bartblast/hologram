@@ -3,16 +3,21 @@ defmodule Hologram.Component do
   alias Hologram.Commons.Types, as: T
   alias Hologram.Compiler.AST
   alias Hologram.Component
+  alias Hologram.Component.Derived
+  alias Hologram.Component.Metadata
+  alias Hologram.Component.ReadyCheck
   alias Hologram.Realtime.Channel
   alias Hologram.Server
   alias Hologram.Server.Broadcast
 
-  defstruct emitted_context: %{},
+  defstruct derived: %{},
+            emitted_context: %{},
             next_action: nil,
             next_command: nil,
             next_page: nil,
             props: %{},
-            state: %{}
+            state: %{},
+            __meta__: %Metadata{}
 
   defmodule Action do
     defstruct delay: 0, name: nil, params: %{}, target: nil
@@ -32,12 +37,14 @@ defmodule Hologram.Component do
   end
 
   @type t :: %__MODULE__{
+          derived: %{atom => any},
           emitted_context: %{atom => any} | %{{module, atom} => any},
           next_action: Action.t() | nil,
           next_command: Command.t() | nil,
           next_page: module | {module, keyword},
           props: %{atom => any},
-          state: %{atom => any}
+          state: %{atom => any},
+          __meta__: Metadata.t()
         }
 
   @doc """
@@ -70,6 +77,8 @@ defmodule Hologram.Component do
 
   @prop_opt_keys [:default, :from_context, :required, :values]
 
+  @state_opt_keys [:default]
+
   @doc false
   @spec __helper_imports__() :: keyword
   def __helper_imports__ do
@@ -101,10 +110,19 @@ defmodule Hologram.Component do
 
         use Hologram.Middleware.Builder
 
-        import Hologram.Component, only: unquote([prop: 2, prop: 3] ++ __helper_imports__())
+        import Hologram.Auth, only: [can?: 3, can?: 4, has_role?: 2, has_role?: 3]
+        import Hologram.Entity, only: [included?: 1, server_only?: 1]
+
+        import Hologram.Component,
+          only:
+            unquote(
+              [derived: 3, prop: 2, prop: 3, ready?: 1, ready?: 2, state: 2, state: 3] ++
+                __helper_imports__()
+            )
+
         import Hologram.Router.Helpers, only: [asset_path: 1, page_path: 1, page_path: 2]
         import Hologram.Server, only: unquote(Hologram.Server.__helper_imports__())
-        import Hologram.Template, only: [sigil_HOLO: 2]
+        import Hologram.Template, only: [sigil_HOLO: 2, trust_html: 1]
 
         alias Hologram.Component
         alias Hologram.Component.Action
@@ -134,7 +152,9 @@ defmodule Hologram.Component do
         defoverridable init: 2, init: 3
       end,
       maybe_register_colocated_template_markup(template_path),
-      register_props_accumulator()
+      Derived.register_accumulator(),
+      register_props_accumulator(),
+      register_state_accumulator()
     ]
   end
 
@@ -150,7 +170,23 @@ defmodule Hologram.Component do
         def __props__, do: Enum.reverse(@__props__)
       end
 
-    [template_clause, props_clause]
+    state_clause = build_state_clause()
+
+    Enum.concat([[template_clause, props_clause, state_clause], Derived.reflection(env)])
+  end
+
+  @doc """
+  Returns the AST of the __state__/0 function.
+  """
+  @spec build_state_clause() :: AST.t()
+  def build_state_clause do
+    quote do
+      @doc """
+      Returns the list of state definitions for the compiled component or page.
+      """
+      @spec __state__() :: list({atom, atom, keyword})
+      def __state__, do: Enum.reverse(@__state__)
+    end
   end
 
   @doc """
@@ -166,8 +202,11 @@ defmodule Hologram.Component do
 
   The subscription is scoped to the component whose handler is running - the
   page in a page handler, the layout in a layout handler, or the component in a
-  component handler. Takes effect after the handler returns successfully; if the
-  handler raises, it is discarded along with the rest of the changes.
+  component handler. Takes effect after the handler returns successfully. If the
+  handler raises, it is discarded along with the rest of the changes. It is also
+  discarded when middleware or a page's `init/3` ends a page request with a
+  status, since the requested page never opens, also when an error page is shown
+  in its place.
 
   Idempotent: removing a channel that is not subscribed is a no-op.
   """
@@ -200,10 +239,15 @@ defmodule Hologram.Component do
     markup = Module.get_attribute(env.module, :__colocated_template_markup__)
 
     if markup do
+      path =
+        env.file
+        |> colocated_template_path()
+        |> Path.relative_to_cwd()
+
       quote do
         @impl unquote(behaviour)
         def template do
-          Hologram.Template.sigil_HOLO(unquote(markup), [])
+          Hologram.Template.__colocated_template__(unquote(markup), unquote(path))
         end
       end
     end
@@ -232,8 +276,108 @@ defmodule Hologram.Component do
     validate_prop_opts!(opts, name, __CALLER__.module)
 
     quote do
-      Module.put_attribute(__MODULE__, :__props__, {unquote(name), unquote(type), unquote(opts)})
+      prop_name = unquote(name)
+
+      Hologram.Component.validate_free_of_state!(prop_name, "a prop", __MODULE__)
+
+      Module.put_attribute(__MODULE__, :__props__, {prop_name, unquote(type), unquote(opts)})
     end
+  end
+
+  @doc """
+  Declares a derived field: a value computed from the component's other fields, read-only, and
+  computed again when what it reads changes. A page declares them too, from its params.
+
+  The definition is a function whose arguments name what it reads - props (params on a page), state
+  entries and other derived fields - and whose body reads only them. The body is any Elixir, and
+  inside a query a bare name is the queried row's and `^name` pins an argument:
+
+      derived :open_tasks, [Task], fn project_id, only_mine ->
+        query = filter(Task, project_id == ^project_id)
+
+        if only_mine, do: filter(query, mine == true), else: query
+      end
+
+      derived :summary, :string, fn open_tasks -> "\#{length(open_tasks)} open" end
+
+  A capture of a zero-arity function stands for the function calling it, `&tags_query/0` for
+  `fn -> tags_query() end`.
+
+  The template reads a derived field like any other value, `{@summary}`, and a handler reads it as
+  `component.derived.summary`.
+  """
+  @spec derived(atom, any, Macro.t()) :: Macro.t()
+  defmacro derived(name, type, definition) do
+    Derived.declaration(name, type, definition, __CALLER__)
+  end
+
+  @doc """
+  In a template, returns whether the given derived field shows the answer to its current query, as
+  `ready?(:products)`, or whether the given prop rests only on such fields. In an action, use
+  `ready?/2`.
+
+  A derived field whose query reads a lazy entity type (`sync_mode: :lazy`) shows its last answer
+  until the browser has the answer to its current query, and an empty one when it has none to
+  show: `[]` for a set of rows, nil for one row or a count. Any other field is always ready, and so
+  is every field while the server renders. A field computed from a field or a prop that isn't ready
+  isn't ready either.
+
+  A prop isn't ready when the expression that sets it in the parent's template reads a field or a
+  prop that isn't ready, directly or as the variable of a `{%for}` over it, so being ready or not
+  goes with a value through any number of components:
+
+      <ProductList products={@products} />
+
+  In ProductList, `ready?(:products)` is the parent's `ready?(:products)`. A layout gets the page's
+  derived fields as props the same way. A value that an action or `init` copied into state or
+  context is always ready.
+
+  The build warns about a field that is always ready, as far as its declared type tells.
+
+      {%if ready?(:products) and @products == []}
+        <p>No results</p>
+      {/if}
+  """
+  @spec ready?(atom) :: Macro.t()
+  defmacro ready?(name) do
+    # A template is a function of its vars, which hold what the renderer says isn't ready.
+    if Macro.Env.has_var?(__CALLER__, {:vars, nil}) do
+      ReadyCheck.record(name, __CALLER__)
+
+      quote do
+        vars
+        |> var!()
+        |> Hologram.Component.ready_in_vars?(unquote(name))
+      end
+    else
+      raise Hologram.CompileError,
+        message:
+          "ready?/1 reads the vars of a template, so it can only be called in a template - " <>
+            "in an action, call ready?(component, #{Macro.to_string(name)})",
+        file: __CALLER__.file,
+        line: __CALLER__.line
+    end
+  end
+
+  @doc """
+  Returns whether the given derived field or prop of the given component struct is ready, as
+  `ready?(component, :products)` in an action. See `ready?/1`.
+  """
+  @spec ready?(Component.t(), atom) :: boolean
+  def ready?(%Component{} = component, name) when is_atom(name) do
+    # The client renderer puts the names of the props and fields that aren't ready here. The server
+    # answers every query in full, so it never puts any.
+    not Map.has_key?(component.__meta__.unready, name)
+  end
+
+  @doc false
+  @spec ready_in_vars?(map, atom) :: boolean
+  def ready_in_vars?(vars, name) when is_map(vars) and is_atom(name) do
+    # The client renderer puts the names ready?/2 reads from the struct under this key in the vars a
+    # template gets, only when there are any.
+    not (vars
+         |> Map.get(:__hologram_unready__, %{})
+         |> Map.has_key?(name))
   end
 
   @doc """
@@ -272,12 +416,16 @@ defmodule Hologram.Component do
   @doc """
   Queues an action broadcast to subscribers of `channel`.
 
-  Sent after the handler returns successfully; if the handler raises, it is
-  discarded along with the rest of the changes. Delivered to every cid that
-  subscribed to the channel via `put_subscription` on each receiving connection.
+  Sent after the handler returns successfully, also when middleware or a page's
+  `init/3` ends the request with a status. If the handler raises, it is discarded
+  along with the rest of the changes. When an error page is shown for that status,
+  it is sent once the error page has rendered, and discarded if the error page
+  raises. Delivered to every cid that subscribed to the channel via
+  `put_subscription` on each receiving connection.
   """
   # Appended to server.broadcasts; the framework flushes the queue after a
-  # successful handler return.
+  # successful handler return, or once middleware or a page's init/3 ended the
+  # request (with an error page shown for it, once that page has rendered).
   @spec put_broadcast(Server.t(), atom | tuple, atom) :: Server.t()
   def put_broadcast(server, channel, action_name) when is_atom(action_name) do
     append_broadcast(server, channel, action_name, %{})
@@ -417,8 +565,11 @@ defmodule Hologram.Component do
   The subscription is scoped to the component whose handler is running - the
   page in a page handler, the layout in a layout handler, or the component in a
   component handler. Once subscribed, the component receives actions broadcast
-  on the channel. Takes effect after the handler returns successfully; if the
-  handler raises, it is discarded along with the rest of the changes.
+  on the channel. Takes effect after the handler returns successfully. If the
+  handler raises, it is discarded along with the rest of the changes. It is also
+  discarded when middleware or a page's `init/3` ends a page request with a
+  status, since the requested page never opens, also when an error page is shown
+  in its place.
 
   Idempotent: subscribing to the same channel twice does not duplicate it.
   """
@@ -456,6 +607,63 @@ defmodule Hologram.Component do
     end
   end
 
+  @doc """
+  Returns the AST of code that registers __state__ module attribute.
+  """
+  @spec register_state_accumulator() :: AST.t()
+  def register_state_accumulator do
+    quote do
+      Module.register_attribute(__MODULE__, :__state__, accumulate: true)
+    end
+  end
+
+  @doc """
+  Accumulates the given state definition in __state__ module attribute.
+  """
+  @spec state(atom, atom, T.opts()) :: Macro.t()
+  defmacro state(name, type, opts \\ []) do
+    # Unlike a prop, a state entry is checked once evaluated, while the module body runs, so options
+    # given as an expression (a module attribute) are checked too. Each part is bound once, so an
+    # expression in it runs once.
+    quote do
+      state_name = unquote(name)
+      state_opts = unquote(opts)
+
+      Hologram.Component.validate_state!(state_name, state_opts, __MODULE__)
+
+      Module.put_attribute(__MODULE__, :__state__, {state_name, unquote(type), state_opts})
+    end
+  end
+
+  @doc """
+  Raises Hologram.CompileError if a state entry declared in the given module has the given name,
+  since it would shadow the holder of that name declared after it (described by holder, like
+  "a prop").
+  """
+  @spec validate_free_of_state!(atom, String.t(), module) :: :ok
+  def validate_free_of_state!(name, holder, module) do
+    declared_as_state? =
+      module
+      |> Module.get_attribute(:__state__, [])
+      |> List.keymember?(name, 0)
+
+    if declared_as_state?, do: raise_state_name_taken!(name, holder, module)
+
+    :ok
+  end
+
+  @doc """
+  Raises Hologram.CompileError if the given state entry can't be declared in the given module,
+  next to the state entries, props or params, and cid declared before it.
+  """
+  @spec validate_state!(any, any, module) :: :ok
+  def validate_state!(name, opts, module) do
+    validate_state_name!(name, module)
+    validate_state_name_free!(name, module)
+    validate_state_opts_shape!(opts, name, module)
+    validate_state_opt_keys!(opts, name, module)
+  end
+
   defp append_broadcast(server, channel, action_name, params, except \\ []) do
     Channel.validate!(channel)
 
@@ -469,9 +677,33 @@ defmodule Hologram.Component do
     %{server | broadcasts: [broadcast | server.broadcasts]}
   end
 
+  defp holder_names(definitions, holder) do
+    Enum.map(definitions, fn {name, _type, _opts} -> {name, holder} end)
+  end
+
   defp normalize_except({_kind, _id} = identity), do: [identity]
 
   defp normalize_except(list) when is_list(list), do: list
+
+  defp raise_state_name_taken!(name, holder, module) do
+    raise Hologram.CompileError,
+      message:
+        ~s/state "#{name}" in #{inspect(module)} has the same name as #{holder}, / <>
+          "which it would shadow - give them different names"
+  end
+
+  # The names declared so far that a state entry can't take, each with how the message describes
+  # what holds it. The cid is a prop every stateful component takes without declaring it, read back
+  # from the merged props and state, and a page's state is merged over its layout's cid.
+  defp taken_state_names(module) do
+    if Module.defines?(module, {:__is_hologram_page__, 0}) do
+      params = Module.get_attribute(module, :__params__)
+      [{:cid, "the layout's cid prop"} | holder_names(params, "a param")]
+    else
+      props = Module.get_attribute(module, :__props__)
+      [{:cid, "the cid prop"} | holder_names(props, "a prop")]
+    end
+  end
 
   defp validate_prop_opt_entry!({key, _value}, name, module) when is_atom(key) do
     if key not in @prop_opt_keys do
@@ -637,5 +869,76 @@ defmodule Hologram.Component do
       _other ->
         :ok
     end
+  end
+
+  # An entry is checked against the ones declared before it, which are already in the attribute.
+  defp validate_state_name!(name, module) do
+    unless is_atom(name) do
+      raise Hologram.CompileError,
+        message: "the name of state #{inspect(name)} in #{inspect(module)} must be an atom"
+    end
+
+    declared_before? =
+      module
+      |> Module.get_attribute(:__state__)
+      |> List.keymember?(name, 0)
+
+    if declared_before? do
+      raise Hologram.CompileError,
+        message: ~s/state "#{name}" is declared more than once in #{inspect(module)}/
+    end
+
+    :ok
+  end
+
+  # The renderers merge state over props (params on a page), so a state entry can't take a name one
+  # of them holds. Each side is checked against what was declared before it - an entry here, props
+  # and params in validate_free_of_state!/3 - so a clash is reported at whichever comes second.
+  defp validate_state_name_free!(name, module) do
+    taken_name =
+      module
+      |> taken_state_names()
+      |> List.keyfind(name, 0)
+
+    case taken_name do
+      {^name, holder} -> raise_state_name_taken!(name, holder, module)
+      nil -> :ok
+    end
+  end
+
+  # A repeated key would be stored with the rest, and only its first value would ever be read.
+  defp validate_state_opt_keys!(opts, name, module) do
+    keys = Keyword.keys(opts)
+
+    Enum.each(keys, fn key ->
+      if key not in @state_opt_keys do
+        raise Hologram.CompileError,
+          message:
+            ~s/invalid option #{inspect(key)} for state "#{name}" in #{inspect(module)}, / <>
+              "expected one of: " <> Enum.map_join(@state_opt_keys, ", ", &inspect/1)
+      end
+    end)
+
+    case keys -- Enum.uniq(keys) do
+      [] ->
+        :ok
+
+      [key | _rest] ->
+        raise Hologram.CompileError,
+          message:
+            ~s/option #{inspect(key)} is given more than once for state "#{name}" / <>
+              "in #{inspect(module)}"
+    end
+  end
+
+  defp validate_state_opts_shape!(opts, name, module) do
+    unless Keyword.keyword?(opts) do
+      raise Hologram.CompileError,
+        message:
+          ~s/the options for state "#{name}" in #{inspect(module)} must be a keyword list, / <>
+            "got: #{inspect(opts)}"
+    end
+
+    :ok
   end
 end

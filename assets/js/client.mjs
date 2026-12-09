@@ -5,17 +5,33 @@ import Bitstring from "./bitstring.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Config from "./config.mjs";
 import Connection from "./connection.mjs";
+import Deserializer from "./deserializer.mjs";
 import Hologram from "./hologram.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import HttpTransport from "./http_transport.mjs";
+import IdentityBroadcast from "./identity_broadcast.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
 import Interpreter from "./interpreter.mjs";
 import Serializer from "./serializer.mjs";
 import Type from "./type.mjs";
+import Utils from "./utils.mjs";
 
 export default class Client {
+  // How long to wait before each question in settleIdentity. They add up to about four seconds,
+  // which a login's response can take to arrive after the stream has announced it.
+  static IDENTITY_ASK_DELAYS_MS = [0, 100, 250, 500, 1000, 2000];
+
+  static #identitySettling = null;
+
+  // The tag the last reply that joined a settlement under way named (see settleIdentity).
+  static #namedWhileSettling = null;
+
+  // The identity is the one the payload names (see DataLayer.commandIdentity).
   // Deps: [:maps.get/2]
-  static buildCommandPayload(command) {
+  static buildCommandPayload(
+    command,
+    identity = Hologram.dataLayer?.commandIdentity(),
+  ) {
     const target = Erlang_Maps["get/2"](Type.atom("target"), command);
 
     if (!ComponentRegistry.isCidRegistered(target)) {
@@ -32,14 +48,29 @@ export default class Client {
       App.subscriptionReceiptRegistry.entries.values(),
     ).map((triple) => triple.data[2]);
 
-    return Type.map([
+    const entries = [
       [Type.atom("instance_id"), Type.bitstring(App.instanceId)],
       [Type.atom("module"), module],
       [Type.atom("name"), Erlang_Maps["get/2"](Type.atom("name"), command)],
       [Type.atom("params"), Erlang_Maps["get/2"](Type.atom("params"), command)],
       [Type.atom("sub_receipts"), Type.list(subReceipts)],
       [Type.atom("target"), target],
-    ]);
+    ];
+
+    // Sent so the reply can name the identity the session is left with, when the tab follows another
+    // one.
+    if (identity) {
+      entries.push(
+        [Type.atom("identity_tag"), Type.bitstring(identity.identityTag)],
+        [
+          Type.atom("data_model_digest"),
+          Type.bitstring(identity.dataModelDigest),
+        ],
+        [Type.atom("protocol_version"), Type.integer(identity.protocolVersion)],
+      );
+    }
+
+    return Type.map(entries);
   }
 
   static buildPageQueryString(params) {
@@ -61,6 +92,12 @@ export default class Client {
       }
 
       const value = param[1];
+
+      // A nil value is left out as if not given, so the server takes the param's default again,
+      // rather than sending the string "nil".
+      if (Type.isNil(value)) {
+        return;
+      }
 
       if (
         value.type !== "atom" &&
@@ -87,15 +124,47 @@ export default class Client {
     return queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
   }
 
+  // The build values are the stream greeting's (see SyncStream.buildGreeting): a server of another
+  // build turns the page down rather than hand this tab rows it would file under its own model. A
+  // build without a data model sends neither, having no rows to file.
   static buildPageRequestPayload() {
     const clientClaimedSubKeys = Array.from(
       App.subscriptionReceiptRegistry.entries.values(),
     ).map((triple) => Type.tuple([triple.data[0], triple.data[1]]));
 
-    return Type.map([
+    const entries = [
       [Type.atom("client_claimed_sub_keys"), Type.list(clientClaimedSubKeys)],
       [Type.atom("instance_id"), Type.bitstring(App.instanceId)],
-    ]);
+    ];
+
+    const sync = globalThis.Hologram.sync;
+
+    if (sync != null) {
+      entries.push(
+        [Type.atom("data_model_digest"), Type.bitstring(sync.dataModelDigest)],
+        [Type.atom("protocol_version"), Type.integer(sync.protocolVersion)],
+      );
+    }
+
+    return Type.map(entries);
+  }
+
+  // Checks the tab's stream against the identity a command's or a save's reply left the client
+  // with, for a stream that missed the change (see DataLayer.catchUpIdentity). Every reply is
+  // checked, not just one that moved the tracker: one turned away because the stream serves the
+  // previous user names the tag the tracker already holds. Not for a page: a page for another user
+  // follows it at mount and then opens a stream that presents the new page's receipts, and a
+  // prefetched one isn't on screen. A tag another tab posted leads here too (see
+  // IdentityBroadcast).
+  //
+  // Takes what observeIdentity answered.
+  static catchUpIdentity({settling}) {
+    if (settling) {
+      // The server's answer can move the identity the client knows.
+      settling.then(() => Hologram.dataLayer?.catchUpIdentity());
+    } else {
+      Hologram.dataLayer?.catchUpIdentity();
+    }
   }
 
   static connect(sendImmediatePing) {
@@ -105,26 +174,62 @@ export default class Client {
 
   // Asks the server for the tag of the identity the browser's session holds now (see
   // Hologram.checkIdentity). Answers null when no answer comes - offline, say - which says nothing
-  // about the identity.
+  // about the identity, and so does a server that doesn't answer in time: navigations and the sync
+  // stream wait on this (see settleIdentity).
   static async fetchIdentityTag() {
+    const controller = new AbortController();
+
+    const deadline = setTimeout(
+      () => controller.abort(),
+      Config.clientFetchTimeoutMs,
+    );
+
     try {
       const response = await fetch("/hologram/identity-tag", {
         cache: "no-store",
+        signal: controller.signal,
       });
 
       return response.headers.get(IdentityTracker.HEADER);
     } catch {
       return null;
+    } finally {
+      clearTimeout(deadline);
     }
+  }
+
+  // Finds out who is signed in, after hearing about an identity that can't be told to be the latest.
+  //
+  // This asks the identity route rather than repeating the request, which could run app code
+  // twice. An answer older than what the client knows can be a cookie that hasn't caught up with a
+  // login yet, so it's asked again after a while. Once the delays run out the answer is believed:
+  // the cookie this browser holds is what the next request will be served under.
+  //
+  // Callers that overlap share one settlement. A reply that names a tag joins it too, but the
+  // lookup under way can have been answered before the change that reply came from, so once it
+  // ends, the server is asked once more unless the tab now holds that tag.
+  static settleIdentity(namedTag = null) {
+    if ($.#identitySettling !== null) {
+      $.#namedWhileSettling = namedTag ?? $.#namedWhileSettling;
+
+      return $.#identitySettling;
+    }
+
+    $.#identitySettling = $.#settle().finally(() => {
+      $.#identitySettling = null;
+    });
+
+    return $.#identitySettling;
   }
 
   // Asks the server to describe a page rather than render it, for a client that renders it itself.
   //
-  // The answer is a page only when it says so: a page's middleware can answer the request instead,
-  // with any status it likes including a plain 200, so the marker header rather than the status is
-  // what tells the two apart. Anything that is not a page goes to onNotPage, for the caller to hand
-  // to the browser - which is also where an opaque redirect lands, redirects being left to the
-  // browser rather than followed here.
+  // The answer is a page only when it says so: a page's middleware or init/3 can answer the request
+  // instead, with any status it likes including a plain 200, so the marker header rather than the
+  // status is what tells the two apart. Anything that is not a page goes to onNotPage, for the
+  // caller to hand to the browser - which is also where an opaque redirect lands, redirects being
+  // left to the browser rather than followed here, and where a server of another build's refusal
+  // lands, the document it loads being that build's.
   static async fetchPage(toParam, onSuccess, onNotPage) {
     let pageModule, queryString;
 
@@ -147,9 +252,9 @@ export default class Client {
         redirect: "manual",
       });
 
-      // Read whatever the answer is: a page's middleware can log the user in or out and answer
-      // with something other than a page.
-      const identityPeriod = IdentityTracker.observeResponse(response);
+      // Read whatever the answer is: a page's middleware or init/3 can log the user in or out and
+      // answer with something other than a page.
+      const {period: identityPeriod} = $.observeIdentity(response);
 
       // Awaited so that whatever the callback goes on to do is part of this promise. A redirect
       // answers by fetching the next page, and without the await a failure there - the hop limit
@@ -161,6 +266,9 @@ export default class Client {
         // prefetched page can wait a while before it is shown, and the identity can change
         // meanwhile.
         payload.identityPeriod = identityPeriod;
+
+        // A redirect doesn't name the page it answers for, and a stale one is asked for again.
+        payload.fetchedPage = toParam;
 
         await onSuccess(payload);
       } else {
@@ -192,6 +300,28 @@ export default class Client {
     return Connection.isConnected();
   }
 
+  // Takes in the identity a response names, and asks the server when that can't be told to be the
+  // latest word on it. Answers with the period and, when the server was asked, the promise of its
+  // answer.
+  static observeIdentity(response) {
+    const heldTag = IdentityTracker.tag;
+    const period = IdentityTracker.observeResponse(response);
+
+    if (period !== IdentityTracker.SUPERSEDED) {
+      const tag = response.headers.get(IdentityTracker.HEADER);
+
+      IdentityBroadcast.confirm(tag, {moved: tag !== heldTag});
+    }
+
+    // Not awaited: what the reply carries doesn't wait for the server's answer.
+    const settling =
+      period === IdentityTracker.SUPERSEDED
+        ? $.settleIdentity(response.headers.get(IdentityTracker.HEADER))
+        : null;
+
+    return {period, settling};
+  }
+
   // The epoch stamps the next action the reply carries: it is the page the command was sent from,
   // so that a reply landing after a navigation is dropped as stale instead of running against the
   // destination. A command the user triggered passes the displayed page's epoch, a command an
@@ -199,21 +329,31 @@ export default class Client {
   // never when the reply arrives. The reply's self echoes are not stamped with it: see below.
   // Deps: [:maps.get/2]
   static async sendCommand(command, epoch = Hologram.registryEpoch) {
+    // Read once, so that the reply is compared with the identity its own payload named.
+    const sentIdentity = Hologram.dataLayer?.commandIdentity() ?? null;
+
     const opts = {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "X-Csrf-Token": globalThis.Hologram.csrfToken,
       },
-      body: Serializer.serialize($.buildCommandPayload(command), "server"),
+      body: Serializer.serialize(
+        $.buildCommandPayload(command, sentIdentity),
+        "server",
+      ),
     };
+
+    // Checked once the reply is taken in, whatever came of it: the new stream's handshake presents
+    // the receipts the reply added.
+    let identity = null;
 
     try {
       const response = await fetch("/hologram/command", opts);
 
       // Read before the status: a command turned away can still have come with another identity
       // than the one the client knew, and this reply is where the client learns of it.
-      IdentityTracker.observeResponse(response);
+      identity = $.observeIdentity(response);
 
       if (!response.ok) {
         $.#failCommand(response.status);
@@ -224,34 +364,57 @@ export default class Client {
       const {
         action,
         chunks = [],
-        selfEchoes: encodedSelfEchoes,
+        identity: replyIdentity,
+        selfEchoes: serializedSelfEchoes,
         status,
-        subReceiptAdds: encodedSubReceiptAdds,
-        subReceiptDrops: encodedSubReceiptDrops,
+        subReceiptAdds: serializedSubReceiptAdds,
+        subReceiptDrops: serializedSubReceiptDrops,
       } = await response.json();
 
       if (status === 0) {
         $.#failCommand(action);
       }
 
-      const subReceiptAdds = Interpreter.evaluateJavaScriptExpression(
-        encodedSubReceiptAdds,
-      );
+      const subReceiptAdds = Deserializer.deserialize(serializedSubReceiptAdds);
 
-      const subReceiptDrops = Interpreter.evaluateJavaScriptExpression(
-        encodedSubReceiptDrops,
+      const subReceiptDrops = Deserializer.deserialize(
+        serializedSubReceiptDrops,
       );
 
       App.subscriptionReceiptRegistry.merge(subReceiptAdds, subReceiptDrops);
 
-      const nextAction = Interpreter.evaluateJavaScriptExpression(action);
+      const nextAction = Deserializer.deserialize(action);
+      const selfEchoes = Deserializer.deserialize(serializedSelfEchoes);
+
+      // A reply that names no identity was made for the one the command was sent under. Null when
+      // the command named none, and then there is nothing to compare.
+      const replyTag =
+        replyIdentity?.identityTag ?? sentIdentity?.identityTag ?? null;
+
+      // Another identity than the latest one the tab knows, say because it changed while the reply
+      // was on its way. What the reply pushes was made for a user the tab doesn't follow, and would
+      // write as the one it holds.
+      if (replyTag !== null && replyTag !== IdentityTracker.tag) {
+        if (!Type.isNil(nextAction) || selfEchoes.data.length > 0) {
+          console.warn(
+            "Hologram: dropped the actions of a command's reply that was made for another identity than the latest one:",
+            Interpreter.inspect(
+              Erlang_Maps["get/2"](Type.atom("name"), command),
+            ),
+          );
+        }
+
+        return;
+      }
+
+      if (replyIdentity) {
+        // So that the tab holds the new user when what the reply pushes is scheduled.
+        Hologram.dataLayer?.followReplyIdentity(replyIdentity);
+      }
 
       if (!Type.isNil(nextAction)) {
         Hologram.schedulePushedAction(nextAction, chunks, epoch);
       }
-
-      const selfEchoes =
-        Interpreter.evaluateJavaScriptExpression(encodedSelfEchoes);
 
       // A self echo is the sender's own copy of a broadcast, so it goes where a broadcast from
       // another tab goes: to the page on screen when it arrives, since the subscription it answers
@@ -272,6 +435,95 @@ export default class Client {
       }
 
       $.#failCommand(error);
+    } finally {
+      if (identity !== null) {
+        $.catchUpIdentity(identity);
+      }
+    }
+  }
+
+  // Asks the sync session with the given token to run the given ops (see LazyQueries), which it
+  // answers over the stream, unless it took one replacing it: `number` is the request's own, and
+  // `replaces` the numbers of the ones it replaces. Answers the status of the reply, or null when
+  // none came.
+  static async sendSyncOps(token, {number, replaces}, ops) {
+    const controller = new AbortController();
+
+    const opts = {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Csrf-Token": globalThis.Hologram.csrfToken,
+      },
+      body: Utils.stringifyWellFormed({
+        instance_id: App.instanceId,
+        number,
+        ops,
+        replaces,
+        token,
+      }),
+      signal: controller.signal,
+    };
+
+    const deadline = setTimeout(
+      () => controller.abort(),
+      Config.writeTimeoutMs,
+    );
+
+    let identity = null;
+
+    try {
+      const response = await fetch("/hologram/sync", opts);
+
+      identity = $.observeIdentity(response);
+
+      return response.status;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(deadline);
+
+      if (identity !== null) {
+        $.catchUpIdentity(identity);
+      }
+    }
+  }
+
+  static whenConnected(timeoutMs) {
+    return Connection.whenConnected(timeoutMs);
+  }
+
+  static async #settle() {
+    await $.#askForIdentity();
+
+    while ($.#namedWhileSettling !== null) {
+      const named = $.#namedWhileSettling;
+
+      $.#namedWhileSettling = null;
+
+      if (IdentityTracker.tag !== named) {
+        await $.#askForIdentity();
+      }
+    }
+  }
+
+  static async #askForIdentity() {
+    let answer = null;
+
+    for (const delayMs of $.IDENTITY_ASK_DELAYS_MS) {
+      if (delayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+
+      answer = await $.fetchIdentityTag();
+
+      if (answer !== null && !IdentityTracker.isOlder(answer)) {
+        break;
+      }
+    }
+
+    if (answer !== null) {
+      IdentityTracker.observe(answer);
     }
   }
 

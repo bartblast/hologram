@@ -7,6 +7,8 @@ defmodule HologramFeatureTests.Rendering.UndefinedVarPage do
 
   layout HologramFeatureTests.Components.DefaultLayout
 
+  state :show?, :boolean
+
   def init(_params, component, _server) do
     put_state(component, show?: false)
   end

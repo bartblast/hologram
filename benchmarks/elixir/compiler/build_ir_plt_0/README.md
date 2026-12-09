@@ -63,11 +63,11 @@ Run Time
 
   <tr>
     <td style="white-space: nowrap">build_ir_plt/0</td>
-    <td style="white-space: nowrap; text-align: right">1.03</td>
-    <td style="white-space: nowrap; text-align: right">968.84 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;4.77%</td>
-    <td style="white-space: nowrap; text-align: right">950.83 ms</td>
-    <td style="white-space: nowrap; text-align: right">1059.61 ms</td>
+    <td style="white-space: nowrap; text-align: right">1.37</td>
+    <td style="white-space: nowrap; text-align: right">728.76 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;1.47%</td>
+    <td style="white-space: nowrap; text-align: right">727.00 ms</td>
+    <td style="white-space: nowrap; text-align: right">754.24 ms</td>
   </tr>
 
 </table>

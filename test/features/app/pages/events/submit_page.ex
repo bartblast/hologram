@@ -8,13 +8,15 @@ defmodule HologramFeatureTests.Events.SubmitPage do
 
   layout HologramFeatureTests.Components.DefaultLayout
 
+  state :result, :any
+
   def init(_params, component, _server) do
     put_state(component, :result, nil)
   end
 
   def template do
     ~HOLO"""
-    <p>
+    <div>
       <form $submit="handle_form_submit">
         <input type="text" name="empty_text" />
         <br /><br />
@@ -53,7 +55,7 @@ defmodule HologramFeatureTests.Events.SubmitPage do
         
         <button type="submit">Submit</button>
       </form>
-    </p>
+    </div>
 
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>

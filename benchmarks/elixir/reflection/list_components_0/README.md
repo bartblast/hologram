@@ -63,11 +63,11 @@ Run Time
 
   <tr>
     <td style="white-space: nowrap">list_components/0</td>
-    <td style="white-space: nowrap; text-align: right">10.19</td>
-    <td style="white-space: nowrap; text-align: right">98.18 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;17.05%</td>
-    <td style="white-space: nowrap; text-align: right">92.83 ms</td>
-    <td style="white-space: nowrap; text-align: right">187.38 ms</td>
+    <td style="white-space: nowrap; text-align: right">10.66</td>
+    <td style="white-space: nowrap; text-align: right">93.78 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;4.30%</td>
+    <td style="white-space: nowrap; text-align: right">92.73 ms</td>
+    <td style="white-space: nowrap; text-align: right">117.24 ms</td>
   </tr>
 
 </table>

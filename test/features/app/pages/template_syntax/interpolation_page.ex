@@ -5,6 +5,10 @@ defmodule HologramFeatureTests.TemplateSyntax.InterpolationPage do
 
   layout HologramFeatureTests.Components.DefaultLayout
 
+  state :big_float, :float
+  state :float, :float
+  state :round_float, :float
+
   # The floats come from state rather than literals, so the template can't fold them into static text.
   def init(_params, component, _server) do
     put_state(component, float: 1.0, round_float: 1000.0, big_float: 1.0e16)

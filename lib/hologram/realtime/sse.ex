@@ -1,17 +1,36 @@
 defmodule Hologram.Realtime.SSE do
   @moduledoc false
 
+  require Logger
+
   alias Hologram.Assets.ChunkRegistry
   alias Hologram.Assets.PathRegistry, as: AssetPathRegistry
-  alias Hologram.Compiler.Encoder
   alias Hologram.Component.Action
+  alias Hologram.DB.Instance
+  alias Hologram.DB.Instance.Store
+  alias Hologram.DB.QueryCache
+  alias Hologram.Entity.Model
   alias Hologram.LiveReload
+  alias Hologram.Policy
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
   alias Hologram.Realtime.Receipt
   alias Hologram.Realtime.SSE.Adapters
   alias Hologram.Realtime.SubscriptionRegistry
+  alias Hologram.Runtime.ReplicaIdentity
+  alias Hologram.Runtime.Serializer
   alias Hologram.Runtime.Session
+  alias Hologram.StaleDataModelError
+  alias Hologram.Sync.Catchup
+  alias Hologram.Sync.Cursor
+  alias Hologram.Sync.Frame
+  alias Hologram.Sync.Handshake, as: SyncHandshake
+  alias Hologram.Sync.Rebuild
+  alias Hologram.Sync.Request, as: SyncRequest
+  alias Hologram.Sync.Rules
+  alias Hologram.Sync.Session, as: SyncSession
+  alias Hologram.Template.Renderer
+  alias Hologram.WriteBatch.Record
 
   # Read only when the host app enables the test seams - see maybe_delay_attach/1.
   @attach_delay_cookie "hologram_sse_attach_delay_ms"
@@ -19,8 +38,16 @@ defmodule Hologram.Realtime.SSE do
   # Read only when the host app enables the test seams - see heartbeat_interval_ms/1.
   @heartbeat_interval_cookie "hologram_sse_heartbeat_interval_ms"
 
+  # Read only when the host app enables the test seams - see maybe_delay_subscribe/1.
+  @subscribe_delay_cookie "hologram_sse_subscribe_delay_ms"
+
   @heartbeat_interval_ms 15_000
   @max_heap_size_words 1_000_000
+
+  # How much the requests a client's sync session has yet to run may come to, as
+  # `Hologram.Sync.Request.size/1` counts them.
+  @max_waiting_sync_size 16_000_000
+
   @receipts_refresh_interval_ms 12 * 60 * 60 * 1000
 
   @doc """
@@ -35,45 +62,46 @@ defmodule Hologram.Realtime.SSE do
   @doc """
   Builds the SSE event-stream chunk for an `action` broadcast: the standard
   `event:`/`id:`/`data:` framing with the given id and, as the data payload, a JSON
-  object holding the encoded `%Action{}` struct under `action` and the digests of the
-  chunks its struct types need under `chunks` (see `Hologram.Assets.ChunkRegistry`),
-  which the client loads before it runs the action.
+  object holding the serialized `%Action{}` struct under `action`, nested as a value
+  the client's reader walks, and the digests of the chunks its struct types need under
+  `chunks` (see `Hologram.Assets.ChunkRegistry`), which the client loads before it runs
+  the action.
   """
   @spec encode_action_envelope(integer, Action.t()) :: String.t()
   def encode_action_envelope(id, %Action{} = action) do
-    {:ok, encoded_action} = Encoder.encode_term(action)
-    data = Jason.encode!(%{action: encoded_action, chunks: ChunkRegistry.lookup_term(action)})
+    serialized_action = serialize_to_fragment(action)
+    data = Jason.encode!(%{action: serialized_action, chunks: ChunkRegistry.lookup_term(action)})
 
     "event: action\nid: #{id}\ndata: #{data}\n\n"
   end
 
   @doc """
   Builds the SSE event-stream chunk for an `add_sub_receipts` event: the
-  standard `event:`/`id:`/`data:` framing with the given id and the encoded
+  standard `event:`/`id:`/`data:` framing with the given id and the serialized
   list of `{channel, cid, token}` triples as the data payload.
   """
   @spec encode_add_sub_receipts_envelope(integer, [{any, String.t(), String.t()}]) ::
           String.t()
   def encode_add_sub_receipts_envelope(id, receipts) do
-    {:ok, data} = Encoder.encode_term(receipts)
+    data = Serializer.serialize!(receipts)
     "event: add_sub_receipts\nid: #{id}\ndata: #{data}\n\n"
   end
 
   @doc """
   Builds the SSE event-stream chunk for a `broadcast` event: the standard
   `event:`/`id:`/`data:` framing with the given id and, as the data payload, a JSON
-  object holding the encoded `{action_name, params, [cid1, cid2, ...]}` tuple under
-  `data` and the digests of the chunks the struct types in the params need under
-  `chunks` (see `Hologram.Assets.ChunkRegistry`), which the client loads before it
-  runs the actions.
+  object holding the serialized `{action_name, params, [cid1, cid2, ...]}` tuple under
+  `data`, nested as a value the client's reader walks, and the digests of the chunks
+  the struct types in the params need under `chunks` (see
+  `Hologram.Assets.ChunkRegistry`), which the client loads before it runs the actions.
 
   The cids list lets the client iterate per-cid dispatch from a single
   bundled chunk rather than receiving one `event: action` per matching cid.
   """
   @spec encode_broadcast_envelope(integer, atom, map, [String.t()]) :: String.t()
   def encode_broadcast_envelope(id, action_name, params, cids) do
-    {:ok, encoded_tuple} = Encoder.encode_term({action_name, params, cids})
-    data = Jason.encode!(%{chunks: ChunkRegistry.lookup_term(params), data: encoded_tuple})
+    serialized_tuple = serialize_to_fragment({action_name, params, cids})
+    data = Jason.encode!(%{chunks: ChunkRegistry.lookup_term(params), data: serialized_tuple})
 
     "event: broadcast\nid: #{id}\ndata: #{data}\n\n"
   end
@@ -111,13 +139,24 @@ defmodule Hologram.Realtime.SSE do
   end
 
   @doc """
+  Builds the SSE event-stream chunk for a `database_mismatch` event: the standard
+  `event:`/`id:`/`data:` framing with the given id and an empty data payload, since the event says
+  only that the code compiled while the dev database isn't in step with it. The empty `data:` line
+  is still sent: the browser drops an event that carries no data field.
+  """
+  @spec encode_database_mismatch_envelope(integer) :: String.t()
+  def encode_database_mismatch_envelope(id) do
+    "event: database_mismatch\nid: #{id}\ndata:\n\n"
+  end
+
+  @doc """
   Builds the SSE event-stream chunk for a `drop_sub_receipts` event: the
-  standard `event:`/`id:`/`data:` framing with the given id and the encoded
+  standard `event:`/`id:`/`data:` framing with the given id and the serialized
   list of `{channel, cid}` keys as the data payload.
   """
   @spec encode_drop_sub_receipts_envelope(integer, [{any, String.t()}]) :: String.t()
   def encode_drop_sub_receipts_envelope(id, keys) do
-    {:ok, data} = Encoder.encode_term(keys)
+    data = Serializer.serialize!(keys)
     "event: drop_sub_receipts\nid: #{id}\ndata: #{data}\n\n"
   end
 
@@ -132,13 +171,13 @@ defmodule Hologram.Realtime.SSE do
 
   @doc """
   Builds the SSE event-stream chunk for a `refresh_sub_receipts` event: the
-  standard `event:`/`id:`/`data:` framing with the given id and the encoded
+  standard `event:`/`id:`/`data:` framing with the given id and the serialized
   list of `{channel, cid, token}` triples as the data payload.
   """
   @spec encode_refresh_sub_receipts_envelope(integer, [{any, String.t(), String.t()}]) ::
           String.t()
   def encode_refresh_sub_receipts_envelope(id, receipts) do
-    {:ok, data} = Encoder.encode_term(receipts)
+    data = Serializer.serialize!(receipts)
     "event: refresh_sub_receipts\nid: #{id}\ndata: #{data}\n\n"
   end
 
@@ -151,6 +190,41 @@ defmodule Hologram.Realtime.SSE do
   @spec encode_reload_envelope(integer, [module] | :all) :: String.t()
   def encode_reload_envelope(id, pages) do
     "event: reload\nid: #{id}\ndata: #{Jason.encode!(pages)}\n\n"
+  end
+
+  # Public so tests can read what a client said without standing up a stream to say it on.
+  #
+  # The rules are the ones the client holds now: those this stream handed it, once it has, rather
+  # than those its bundle greeted with. A change of identity starts syncing again from the same
+  # request, and a client already told the current rules is not told them twice.
+  @doc false
+  @spec greeting(Plug.Conn.t()) :: map
+  def greeting(conn) do
+    conn = Plug.Conn.fetch_query_params(conn)
+
+    case conn.query_params do
+      %{
+        "data_model_digest" => data_model_digest,
+        "page" => page,
+        "protocol_version" => protocol_version
+      } =
+          params ->
+        %{
+          cursor: params["cursor"],
+          data_model_digest: data_model_digest,
+          lazy_types: parse_synced_types(params["lazy_types"]),
+          page: page_module(page),
+          policy_digest: conn.assigns[:hologram_sync_policy_digest] || params["policy_digest"],
+          protocol_version: parse_protocol_version(protocol_version),
+          replica_id: params["replica_id"],
+          replica_token: params["replica_token"],
+          synced_types: parse_synced_types(params["synced_types"])
+        }
+
+      # A client built before any of this existed says nothing about sync, and keeps its stream.
+      _no_greeting ->
+        %{}
+    end
   end
 
   @doc """
@@ -186,10 +260,16 @@ defmodule Hologram.Realtime.SSE do
     end
   end
 
-  # No `connection` header: HTTP/2 forbids connection-specific header fields and treats a
-  # response carrying one as malformed, which WebKit enforces by dropping the stream. The
-  # header buys nothing where it is legal either, since HTTP/1.1 keeps connections alive by
-  # default and the adapter writes the header itself when a version needs it spelled out.
+  # Over HTTP/1.x the connection is closed once the stream ends. A server can keep it alive for
+  # the next request, and Bandit runs that request in the same process, which still holds what the
+  # stream left behind: its PubSub subscriptions, its registry entry and its timers. The client's
+  # next stream would then get each broadcast once per stream the connection ran, and the registry
+  # would close it as superseding itself. Closed, the process ends and takes all of that with it,
+  # as it does when the client goes. A stream ends this way when its sync session is cut.
+  #
+  # No `connection` header over HTTP/2: it forbids connection-specific header fields and treats a
+  # response carrying one as malformed, which WebKit enforces by dropping the stream. Each stream
+  # runs in a process of its own there.
   #
   # Public so tests can exercise the prep step without entering the blocking
   # message-pump loop.
@@ -199,7 +279,16 @@ defmodule Hologram.Realtime.SSE do
     conn
     |> Plug.Conn.put_resp_header("cache-control", "no-cache")
     |> Plug.Conn.put_resp_header("content-type", "text/event-stream")
+    |> close_after_stream()
     |> Plug.Conn.send_chunked(200)
+  end
+
+  defp close_after_stream(conn) do
+    if Plug.Conn.get_http_protocol(conn) in [:"HTTP/1.0", :"HTTP/1.1"] do
+      Plug.Conn.put_resp_header(conn, "connection", "close")
+    else
+      conn
+    end
   end
 
   # Public so tests can step the pump one message at a time without spawning
@@ -207,7 +296,7 @@ defmodule Hologram.Realtime.SSE do
   @doc false
   @spec process_message(Plug.Conn.t(), term | nil, term | nil, keyword) ::
           {:cont, Plug.Conn.t()}
-          | {:cont, Plug.Conn.t(), term | nil, term | nil}
+          | {:cont, Plug.Conn.t(), term | nil, term | nil, pid | {:held, boolean} | nil}
           | {:halt, Plug.Conn.t()}
   # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   def process_message(conn, session_id, user_id, opts \\ []) do
@@ -218,11 +307,86 @@ defmodule Hologram.Realtime.SSE do
       Keyword.get(opts, :receipts_refresh_interval_ms, @receipts_refresh_interval_ms)
 
     adapter = Keyword.get(opts, :adapter, Adapters.Passive)
+    sync_session = Keyword.get(opts, :sync_session)
 
     receive do
       {:add_sub_receipts, receipts} ->
         id = System.unique_integer([:positive, :monotonic])
         chunk_data = encode_add_sub_receipts_envelope(id, receipts)
+
+        case Plug.Conn.chunk(conn, chunk_data) do
+          {:ok, conn} -> {:cont, conn}
+          {:error, _reason} -> {:halt, conn}
+        end
+
+      # A frame or marker of the sync session, encoded by the session (see `Hologram.Sync.Outbox`)
+      # and written as it came. The session is told once it is written, since it sends no more than
+      # a few ahead of what this stream has written.
+      {:sync_frame, ^sync_session, chunk_data} ->
+        case Plug.Conn.chunk(conn, chunk_data) do
+          {:ok, conn} ->
+            send(sync_session, :sync_written)
+            {:cont, conn}
+
+          {:error, _reason} ->
+            {:halt, conn}
+        end
+
+      # One from a session this stream replaced on a change of identity, sent before it stopped,
+      # and possibly after the stream told the client to drop what it holds: written, it would hand
+      # the client rows of who it was.
+      {:sync_frame, _other_session, _chunk_data} ->
+        {:cont, conn}
+
+      {:sync_reload, reason} ->
+        id = System.unique_integer([:positive, :monotonic])
+        chunk_data = Frame.encode_reload_envelope(id, reason)
+
+        case Plug.Conn.chunk(conn, chunk_data) do
+          {:ok, conn} -> {:cont, conn}
+          {:error, _reason} -> {:halt, conn}
+        end
+
+      # What the client asks of its sync session, sent by its own POST (see
+      # `Hologram.Controller.handle_sync_request/1`). One reaching a stream with no session, or
+      # whose session waits for a held data model, is dropped: the client asks again once it hears
+      # of a session.
+      {:sync_request, token, request} when is_pid(sync_session) ->
+        forward_sync_request(conn, sync_session, token, request)
+
+      {:sync_request, _token, _request} ->
+        {:cont, conn}
+
+      # The session ran requests of the given size.
+      {:sync_requests_run, ^sync_session, size} ->
+        {:cont, put_waiting_sync_size(conn, sync_session, -size)}
+
+      # One from a session this stream replaced.
+      {:sync_requests_run, _other_session, _size} ->
+        {:cont, conn}
+
+      {:sync_resync, reason} ->
+        id = System.unique_integer([:positive, :monotonic])
+        chunk_data = Frame.encode_resync_envelope(id, reason)
+
+        case Plug.Conn.chunk(conn, chunk_data) do
+          {:ok, conn} -> {:cont, conn}
+          {:error, _reason} -> {:halt, conn}
+        end
+
+      # A resync for a change of identity, naming the tag of the identity it is for.
+      {:sync_resync, reason, identity_tag} ->
+        id = System.unique_integer([:positive, :monotonic])
+        chunk_data = Frame.encode_resync_envelope(id, reason, identity_tag)
+
+        case Plug.Conn.chunk(conn, chunk_data) do
+          {:ok, conn} -> {:cont, conn}
+          {:error, _reason} -> {:halt, conn}
+        end
+
+      {:sync_rules, policy_digest, rules} ->
+        id = System.unique_integer([:positive, :monotonic])
+        chunk_data = Frame.encode_rules_envelope(id, policy_digest, rules)
 
         case Plug.Conn.chunk(conn, chunk_data) do
           {:ok, conn} -> {:cont, conn}
@@ -284,6 +448,31 @@ defmodule Hologram.Realtime.SSE do
       {:close, _reason} ->
         {:halt, conn}
 
+      # The sync session ended, cut for a client it can no longer speak for. The link takes the
+      # stream down with it, but a server whose connection process traps exits, as Bandit's does,
+      # hands the exit over as a message instead, and the stream would stay open with nothing left
+      # to send on it. Ended, it sends the client through the doors again. A session the stream
+      # replaced on a change of identity is no longer this one, so its exit is passed over.
+      {:EXIT, ^sync_session, _reason} ->
+        {:halt, conn}
+
+      # The sync session found its client's gap can't be caught up, the log having moved since the
+      # start's check, or since a check the pool turned away. The client is told to resync and
+      # filled by a session started in its place, as on a change of identity, with no reconnect.
+      # That session reads how far the replica's batches are applied itself, on sync's pool, rather
+      # than this stream asking the app's again, which may be the one turning reads away. One from a
+      # session this stream already replaced is passed over.
+      {:sync_refill, ^sync_session, reason} ->
+        send(self(), {:sync_resync, reason})
+        stop_sync_session(sync_session)
+
+        {conn, new_sync_session} = start_syncing(conn, user_id, false, false)
+
+        {:cont, conn, session_id, user_id, new_sync_session}
+
+      {:sync_refill, _other_session, _reason} ->
+        {:cont, conn}
+
       # A live reload whose compile failed, Elixir's or Hologram's. Forwarded as it came:
       # the tab shows it until a live reload compiles.
       {:compilation_error, lines} ->
@@ -296,10 +485,28 @@ defmodule Hologram.Realtime.SSE do
         end
 
       # A live reload compiled. Forwarded to every tab: one showing a compilation error
-      # takes it down, whether or not the live reload rebuilt its page.
+      # takes it down, whether or not the live reload rebuilt its page. A stream that connected
+      # while the data model was held asks again now, and starts syncing if the hold is gone (see
+      # start_syncing/3).
       :compiled ->
         id = System.unique_integer([:positive, :monotonic])
         chunk_data = encode_compiled_envelope(id)
+
+        case Plug.Conn.chunk(conn, chunk_data) do
+          {:ok, conn} ->
+            maybe_start_held_sync(conn, session_id, user_id, Keyword.get(opts, :sync_session))
+
+          {:error, _reason} ->
+            {:halt, conn}
+        end
+
+      # A live reload compiled, but the dev database isn't in step with the code. Forwarded to
+      # every tab, which shows the dev database notice over its page, a compilation error it shows
+      # included. A stream held by the data model starts no sync: the database it would read is
+      # behind, and the tab reloads once it is in step.
+      :database_mismatch ->
+        id = System.unique_integer([:positive, :monotonic])
+        chunk_data = encode_database_mismatch_envelope(id)
 
         case Plug.Conn.chunk(conn, chunk_data) do
           {:ok, conn} -> {:cont, conn}
@@ -354,7 +561,7 @@ defmodule Hologram.Realtime.SSE do
             {:halt, conn}
         end
 
-      {:identity_changed, new_session_id, new_user_id} ->
+      {:identity_changed, new_session_id, new_user_id, identity_tag} ->
         maybe_reconcile_identity_subs(:session, session_id, new_session_id)
         maybe_reconcile_session_announce_sub(session_id, new_session_id)
         maybe_reconcile_identity_subs(:user, user_id, new_user_id)
@@ -364,9 +571,19 @@ defmodule Hologram.Realtime.SSE do
         instance_id = conn.query_params["instance_id"]
         SubscriptionRegistry.update_identity(instance_id, new_session_id, new_user_id)
 
-        case maybe_drop_identity_change_bindings(conn, instance_id, user_id, new_user_id) do
-          {:cont, conn} -> {:cont, conn, new_session_id, new_user_id}
-          {:halt, conn} -> {:halt, conn}
+        with {:cont, conn} <-
+               maybe_drop_identity_change_bindings(conn, instance_id, user_id, new_user_id),
+             {:cont, conn} <- tell_identity(conn, new_user_id, identity_tag) do
+          {conn, sync_session} =
+            restart_syncing(
+              conn,
+              Keyword.get(opts, :sync_session),
+              user_id,
+              new_user_id,
+              identity_tag
+            )
+
+          {:cont, conn, new_session_id, new_user_id, sync_session}
         end
 
       :refresh_receipts ->
@@ -423,6 +640,245 @@ defmodule Hologram.Realtime.SSE do
     end
   end
 
+  # Public so tests can start syncing under a hold without standing up a stream to start it on.
+  #
+  # Everything starting a sync session reads of the data model, read before anything is sent: the
+  # rules to hand a client built with others, and whether a returning client can be told what it
+  # missed - or why it is to start over. The session reads the gap for itself, after these are
+  # sent. A hold can begin after the
+  # handshake found none, and every one of these refuses to read under it, so meeting one answers
+  # `:held` rather than raising - and with nothing sent yet, the client is told nothing it would
+  # have to take back when it is started again.
+  #
+  # A compile can also come and go between the handshake and these reads, held and released before
+  # any of them looked. The reads are then of rules other than the ones the handshake compared the
+  # client's with, and a returning client would resume under the old ones. So the rules are asked
+  # for once more after the reads, and other rules answer `:rules_changed`, for the start to be made
+  # again from the handshake. So does another model than the one an old client's lens translates
+  # from.
+  #
+  # `serving` is how the handshake serves the client (see `Hologram.Sync.Handshake.check/1`): an old
+  # client's lens and the types it is sent travel on to its session, and its place names those
+  # types.
+  @doc false
+  @spec read_sync_start(String.t() | nil, term | nil, String.t(), boolean, boolean, map) ::
+          {:ok, map} | :held | :rules_changed
+  def read_sync_start(
+        cursor,
+        _user_id,
+        policy_digest,
+        stale_rules?,
+        resume?,
+        serving \\ %{lens: nil, types: nil}
+      ) do
+    rules = if stale_rules?, do: Rules.rendered()
+
+    # What a cursor names the rules by: keyed, unlike the policy digest the browser holds, so a
+    # cursor lets no one check a guess of the rules (see `Hologram.Policy.cursor_digest/0`). Read
+    # once, so the door a returning client passes and the places its session stamps name the same
+    # rules.
+    cursor_digest = Policy.cursor_digest()
+
+    # A client of another model is sent only the types its bundle names (see
+    # `Hologram.Sync.Handshake.check/1`), and a place names those.
+    synced_types = serving.types || QueryCache.synced_types()
+
+    # The types this build syncs, which a place names beside the rules: a client filled with others
+    # holds no rows of a type added since. Which of them sync lazily: a client filled while one
+    # synced whole holds rows no query of its asks for. Whether its browser checks permissions: a
+    # client filled without the checks holds rows carrying no verdicts. And the model the rows were
+    # read under, which a migration can change at rest. Read once, so the place and the check of an
+    # old client's lens below are of one model.
+    data_model_digest = Model.digest()
+
+    lazy_types = Enum.filter(synced_types, &QueryCache.lazy?/1)
+
+    types_digest =
+      Cursor.types_digest(
+        synced_types,
+        lazy_types,
+        QueryCache.permission_checking?(),
+        data_model_digest
+      )
+
+    resumes = resume? and cursor != nil
+
+    # Read once, so the door and the places name the same number.
+    rebuild_seq = Rebuild.seq()
+
+    {check_refused?, resync_reason} =
+      if resumes,
+        do: check_place(cursor, cursor_digest, types_digest, rebuild_seq),
+        else: {false, nil}
+
+    resumed_cursor = if resumes and resync_reason == nil, do: cursor
+
+    # Only whether the client resumes at all, from where, and whether the pool turned the check away
+    # travels on: the session reads the gap for itself, once its turn comes.
+    start = %{
+      check_refused?: check_refused?,
+      cursor: resumed_cursor,
+      cursor_digest: cursor_digest,
+      lens: serving.lens,
+      rebuild_seq: start_rebuild_seq(resumed_cursor, rebuild_seq),
+      resync_reason: resync_reason,
+      rules: rules,
+      synced_types: serving.types,
+      types_digest: types_digest
+    }
+
+    if rules_unchanged?(policy_digest, cursor_digest) and
+         model_unchanged?(serving, data_model_digest),
+       do: {:ok, start},
+       else: :rules_changed
+  rescue
+    StaleDataModelError -> :held
+  end
+
+  # The number of the last rebuild the places the session hands over name: the node's, or the one
+  # the client resumes with when it's higher. Two nodes of one deploy can hold different numbers, and
+  # naming the lower one would rebuild a browser each time it moves from one node to the other. A
+  # client that's filled again, or whose cursor can't be read and so will be, has done the node's.
+  defp start_rebuild_seq(resumed_cursor, node_seq) do
+    case Cursor.decode(resumed_cursor) do
+      {:ok, _place, _sync_tokens_digest, _policy_digest, _types_digest, rebuild_seq} ->
+        max(rebuild_seq, node_seq)
+
+      :error ->
+        node_seq
+    end
+  end
+
+  # Whether the rules are still the ones the start was read under, both by the digest the client
+  # holds and by the one its cursor names: a change to a value only the server reads moves the
+  # cursor's alone.
+  defp rules_unchanged?(policy_digest, cursor_digest) do
+    Policy.digest() == policy_digest and Policy.cursor_digest() == cursor_digest
+  end
+
+  # An old client's lens translates rows of the model running when it was built, and a live reload
+  # can have changed it since: the start is then made again, as for rules that changed.
+  defp model_unchanged?(%{lens: nil}, _data_model_digest), do: true
+
+  defp model_unchanged?(%{data_model_digest: lens_data_model_digest}, data_model_digest),
+    do: lens_data_model_digest == data_model_digest
+
+  # The options a sync session is started with, for the given user and page, from what the start
+  # read decided (see `read_sync_start/6`) - the rules too, by the cursor digest it read - and what
+  # was read beside the connection's identity: its replica, and how far that replica's batches are
+  # applied, or `:unread` for the session to read that itself. Public so tests can check what the
+  # session is handed without standing up a stream.
+  @doc false
+  @spec sync_session_opts(term | nil, term, map, map) :: keyword
+  def sync_session_opts(user_id, page, start, connection) do
+    # Handed over as a reader rather than read here, because the session decides WHEN the gap is
+    # read - which runs it in the session's process, query and memory alike. Closing over the
+    # cursor alone keeps the rest of `start` out of the session's heap.
+    cursor = start.cursor
+    cursor_digest = start.cursor_digest
+    types_digest = start.types_digest
+
+    # The higher of the cursor's number and the node's (see `read_sync_start/6`), which a cursor is
+    # below only when it's below the node's.
+    rebuild_seq = start.rebuild_seq
+
+    read_gap =
+      cursor && fn -> Catchup.gap(cursor, user_id, cursor_digest, types_digest, rebuild_seq) end
+
+    [
+      actor_user_id: user_id,
+      applied_seq: connection.applied_seq,
+      client: self(),
+      lens: start[:lens],
+      page: page,
+      policy_digest: cursor_digest,
+      read_gap: read_gap,
+      rebuild_seq: rebuild_seq,
+      replica_id: connection.replica_id,
+      synced_types: start[:synced_types],
+      types_digest: types_digest
+    ]
+  end
+
+  # How far the given replica's batches are applied, as the stream hands it to a session started
+  # with the given start (see `read_sync_start/6`), nil for no replica. Read by the stream, beside
+  # the identity it is read for, unless the pool just turned the start's check away or the start
+  # says not to: the session then reads it itself, once its turn comes, and one checkout fewer
+  # queued on the app's pool sends the first heartbeat sooner. Public so tests can reach it without
+  # standing up a stream.
+  @doc false
+  @spec start_applied_seq(map, String.t() | nil) :: non_neg_integer | nil | :unread
+  def start_applied_seq(_start, nil), do: nil
+
+  def start_applied_seq(%{check_refused?: true}, _replica_id), do: :unread
+
+  def start_applied_seq(%{reads_applied_seq?: false}, _replica_id), do: :unread
+
+  def start_applied_seq(_start, replica_id), do: read_applied_seq(replica_id)
+
+  # How far the given replica's batches are applied, nil for no replica, or `:unread` when the pool
+  # turns the read away - the session then reads it itself, once its turn comes (see
+  # `Hologram.Sync.Session`). Public so tests can reach it without standing up a stream.
+  @doc false
+  @spec read_applied_seq(String.t() | nil) :: non_neg_integer | nil | :unread
+  def read_applied_seq(nil), do: nil
+
+  def read_applied_seq(replica_id) do
+    Record.highest_confirmed_seq(replica_id)
+  rescue
+    error in DBConnection.ConnectionError ->
+      warn_start_read_refused("count of applied batches", error)
+
+      :unread
+  end
+
+  # The handshake's answer for the given greeting (see `Hologram.Sync.Handshake.check/1`), or
+  # `:refused` when the pool turns away the migration history an old client's lens is worked out
+  # from. The stream can't start a session without the lens, so it ends, and the browser comes back
+  # after its backoff. A history read once is kept for good while the model runs, so this costs one
+  # read per node. Public so tests can reach it without standing up a stream.
+  @doc false
+  @spec check_handshake(map) ::
+          {:sync, module, String.t() | nil, String.t(), boolean, map}
+          | {:reload, atom}
+          | :held
+          | :no_sync
+          | :refused
+  def check_handshake(greeting) do
+    SyncHandshake.check(greeting)
+  rescue
+    error in DBConnection.ConnectionError ->
+      Logger.warning(
+        "Hologram: the database pool turned away the migration history a sync stream of an " <>
+          "older build needs, so the stream ends and the browser comes back: " <>
+          first_line(error)
+      )
+
+      :refused
+  end
+
+  # Public so tests can check what a greeting's identity is worth without standing up a stream.
+  @doc false
+  @spec verified_replica_id(map, Plug.Conn.t(), term | nil) :: String.t() | nil
+  def verified_replica_id(greeting, conn, user_id) do
+    replica_id = greeting[:replica_id]
+    token = greeting[:replica_token]
+
+    if is_binary(replica_id) and is_binary(token) and
+         ReplicaIdentity.verify(token, replica_id, Session.get_session_id(conn), user_id) == :ok do
+      replica_id
+    end
+  end
+
+  @doc """
+  Returns the name of the cookie carrying the test-only subscribe delay.
+
+  Honored only when the host app sets `:__sse_test_seams_enabled__`, so it has
+  no effect in production. See `maybe_delay_subscribe/1`.
+  """
+  @spec subscribe_delay_cookie() :: String.t()
+  def subscribe_delay_cookie, do: @subscribe_delay_cookie
+
   @doc """
   Opens an SSE stream on the given conn and enters a message-pump loop that
   runs until the connection is closed.
@@ -471,14 +927,20 @@ defmodule Hologram.Realtime.SSE do
         # exist. Anything published in the meantime waits in the mailbox and is applied
         # once the pump starts, by which point the attach has folded in the handshake's
         # own bindings.
-        conn
-        |> maybe_subscribe_to_live_reload()
-        |> subscribe_to_announce_topics()
-        |> maybe_delay_attach()
-        |> attach_validated_subscriptions(validated_bindings)
-        |> prepare()
-        |> watch_client(adapter)
-        |> message_pump(session_id, user_id, message_pump_opts)
+        {conn, sync_session} =
+          conn
+          |> maybe_subscribe_to_live_reload()
+          |> maybe_delay_subscribe()
+          |> subscribe_to_announce_topics()
+          |> maybe_delay_attach()
+          |> attach_validated_subscriptions(validated_bindings)
+          |> prepare()
+          |> watch_client(adapter)
+          |> start_syncing(user_id)
+
+        message_pump(conn, session_id, user_id, [
+          {:sync_session, sync_session} | message_pump_opts
+        ])
 
       :error ->
         reject_4xx(conn, "Handshake redemption failed")
@@ -527,6 +989,30 @@ defmodule Hologram.Realtime.SSE do
       token = Receipt.issue(channel, cid, instance_id, authorizing_user_id)
       {channel, cid, token}
     end)
+  end
+
+  # Caps the SSE process's heap so a slow consumer can't bloat the BEAM by
+  # accumulating broadcasts in its mailbox. Depends on the default `:on_heap`
+  # mailbox - do NOT switch the SSE process to `message_queue_data: :off_heap`
+  # without revisiting this guard, since off-heap message data is not counted
+  # against `:max_heap_size`.
+  #
+  # Sync frames reach the process encoded, as binaries too big for a process heap, and depend on
+  # the opposite: shared binaries not counting against the cap, which is the VM's default
+  # (`+hmaxib false`). Counted, a fill's frames would pass the cap again. The key that pins it,
+  # `include_shared_binaries`, needs OTP 27.
+  #
+  # Public so tests can run a stream's work under the cap a stream runs under.
+  @doc false
+  @spec configure_backpressure_safety_net() :: :ok
+  def configure_backpressure_safety_net do
+    Process.flag(:max_heap_size, %{
+      size: @max_heap_size_words,
+      kill: true,
+      error_logger: true
+    })
+
+    :ok
   end
 
   # Public so tests can exercise the identity-topic diff without entering the
@@ -622,6 +1108,8 @@ defmodule Hologram.Realtime.SSE do
       Phoenix.PubSub.subscribe(Hologram.PubSub, user_topic)
     end
 
+    subscribe_to_lease_end(Instance.current())
+
     conn
   end
 
@@ -637,19 +1125,6 @@ defmodule Hologram.Realtime.SSE do
       Session.get_session_id(conn),
       Session.get_user_id(conn)
     }
-  end
-
-  # Caps the SSE process's heap so a slow consumer can't bloat the BEAM by
-  # accumulating broadcasts in its mailbox. Depends on the default `:on_heap`
-  # mailbox - do NOT switch the SSE process to `message_queue_data: :off_heap`
-  # without revisiting this guard, since off-heap message data is not counted
-  # against `:max_heap_size`.
-  defp configure_backpressure_safety_net do
-    Process.flag(:max_heap_size, %{
-      size: @max_heap_size_words,
-      kill: true,
-      error_logger: true
-    })
   end
 
   defp dispatch_broadcast_to_cids(conn, _action_name, _params, []), do: {:cont, conn}
@@ -702,6 +1177,22 @@ defmodule Hologram.Realtime.SSE do
     end
   end
 
+  # A session runs what its client asks only once the fill or the catch-up ended, and one request
+  # after another, so a client sending faster than that would pile them up in its session for as
+  # long as it liked. A stream whose session has too much to run ends, and the session with it.
+  defp forward_sync_request(conn, session, token, request) do
+    waiting_conn = put_waiting_sync_size(conn, session, SyncRequest.size(request))
+    {_session, waiting_size} = waiting_conn.assigns.hologram_sync_waiting
+
+    if waiting_size > @max_waiting_sync_size do
+      {:halt, conn}
+    else
+      send(session, {:sync_request, token, request})
+
+      {:cont, waiting_conn}
+    end
+  end
+
   defp has_excluded_identity?(instance_id, session_id, user_id, excluded_identities) do
     instance_id
     |> own_identities(session_id, user_id)
@@ -721,6 +1212,26 @@ defmodule Hologram.Realtime.SSE do
       conn = Plug.Conn.fetch_cookies(initial_conn)
 
       with value when is_binary(value) <- conn.cookies[@attach_delay_cookie],
+           {delay_ms, ""} when delay_ms > 0 <- Integer.parse(value) do
+        Process.sleep(delay_ms)
+      end
+
+      conn
+    else
+      initial_conn
+    end
+  end
+
+  # Test-only seam. Holds the stream before it subscribes to the announce topics, so a
+  # test can reproduce a stream whose request carried the previous cookie and that
+  # subscribes only after the server announced a change of user: such a stream runs as
+  # the previous user and never hears of the change. Scoped and gated the same way as
+  # maybe_delay_attach/1.
+  defp maybe_delay_subscribe(initial_conn) do
+    if Application.get_env(:hologram, :__sse_test_seams_enabled__, false) do
+      conn = Plug.Conn.fetch_cookies(initial_conn)
+
+      with value when is_binary(value) <- conn.cookies[@subscribe_delay_cookie],
            {delay_ms, ""} when delay_ms > 0 <- Integer.parse(value) do
         Process.sleep(delay_ms)
       end
@@ -758,6 +1269,33 @@ defmodule Hologram.Realtime.SSE do
     end
   end
 
+  defp maybe_send_resync(nil), do: :ok
+
+  defp maybe_send_resync(reason) do
+    send(self(), {:sync_resync, reason})
+
+    :ok
+  end
+
+  # Remembered on the stream once sent, so the greeting a later start reads names the rules the
+  # client holds now (see greeting/1).
+  defp maybe_send_rules(conn, _policy_digest, nil = _rules), do: conn
+
+  defp maybe_send_rules(conn, policy_digest, rules) do
+    send(self(), {:sync_rules, policy_digest, rules})
+
+    Plug.Conn.assign(conn, :hologram_sync_policy_digest, policy_digest)
+  end
+
+  # The session ids are handed back unchanged: only the sync session moves.
+  defp maybe_start_held_sync(conn, session_id, user_id, {:held, resume?}) do
+    {conn, sync_session} = start_syncing(conn, user_id, resume?)
+
+    {:cont, conn, session_id, user_id, sync_session}
+  end
+
+  defp maybe_start_held_sync(conn, _session_id, _user_id, _sync_session), do: {:cont, conn}
+
   # Live reload runs in dev only, so nothing publishes on the topic elsewhere except a test,
   # which is why test streams listen too: the feature tests reload tabs this way.
   #
@@ -781,12 +1319,67 @@ defmodule Hologram.Realtime.SSE do
       {:cont, conn} ->
         message_pump(conn, session_id, user_id, opts)
 
-      {:cont, conn, new_session_id, new_user_id} ->
+      # A change of identity replaces the sync session as well as naming who the client now is,
+      # so what the next turn is handed has to carry the new one.
+      {:cont, conn, new_session_id, new_user_id, new_sync_session} ->
+        opts = Keyword.put(opts, :sync_session, new_sync_session)
+
         message_pump(conn, new_session_id, new_user_id, opts)
 
       {:halt, conn} ->
         conn
     end
+  end
+
+  # What the client says about its own sync arrives on the stream's own request rather than
+  # through the handshake stash: the page is its claim either way (what it names decides which
+  # types fill first, never what it may see of them), and the stash is a flat tuple gossiped
+  # between nodes, which is not a shape to grow for a claim that needs no protecting.
+  # A client arriving for the first time holds nothing and is simply filled. One coming back is
+  # either told what it missed, or told to let go of what it holds - and is then filled the same
+  # way a first arrival is. Deciding it here rather than in the session puts the answer beside the
+  # reload notice it stands next to, both sent before the session's first frame.
+  #
+  # Asked without reading what the client missed (see `Hologram.Sync.Catchup.check/4`): a wave of
+  # clients coming back after a deploy asks this once each, all at once, before any of them waits
+  # its turn to be caught up. A few indexed statements, so on the app's own pool rather than
+  # queued behind the fills and catch-ups on sync's.
+  #
+  # Answers whether the pool refused the check, and the reason the client resyncs, nil for none.
+  #
+  # That pool can be too busy to take the check, and the stream can't wait long for it: it sends no
+  # heartbeat until it starts pumping. So a check the pool turns away answers no reason, and the
+  # client resumes from its cursor: the session's own gap read, on sync's pool once its turn comes,
+  # answers the same doors, and has the stream fill it again from nothing when it can't be caught up.
+  # A pool that's down exits rather than raises, and stays a crash: it is the supervisor's to
+  # restart, where an overloaded pool is a moment to wait out.
+  defp check_place(cursor, cursor_digest, types_digest, rebuild_seq) do
+    case Catchup.check(cursor, cursor_digest, types_digest, rebuild_seq) do
+      :ok -> {false, nil}
+      {:full_resync, reason} -> {false, reason}
+    end
+  rescue
+    error in DBConnection.ConnectionError ->
+      warn_start_read_refused("catch-up check", error)
+
+      {true, nil}
+  end
+
+  defp warn_start_read_refused(what, error) do
+    Logger.warning(
+      "Hologram: the database pool turned away a sync stream's #{what} as it started, so its " <>
+        "session reads it once its turn comes: " <> first_line(error)
+    )
+  end
+
+  # A pool's refusal explains itself over several lines, and a wave of refused starts logs one
+  # warning each: the first line says what happened.
+  defp first_line(error) do
+    error
+    |> Exception.message()
+    |> String.split("\n", parts: 2)
+    |> hd()
+    |> String.trim()
   end
 
   defp own_identities(instance_id, session_id, user_id) do
@@ -798,11 +1391,68 @@ defmodule Hologram.Realtime.SSE do
     end
   end
 
+  # Kept beside the session it is of: one replaced on a change of identity takes its requests with
+  # it.
+  defp put_waiting_sync_size(conn, session, added_size) do
+    waiting_size =
+      case conn.assigns[:hologram_sync_waiting] do
+        {^session, size} -> size
+        _none_of_this_session -> 0
+      end
+
+    Plug.Conn.assign(conn, :hologram_sync_waiting, {session, waiting_size + added_size})
+  end
+
   # sobelow_skip ["XSS.SendResp"]
   defp reject_4xx(conn, message) do
     conn
     |> Plug.Conn.send_resp(400, message)
     |> Plug.Conn.halt()
+  end
+
+  # In a test run a stream that belongs to no test has no database to sync from, and the handshake can
+  # read it as well. A sandbox's rows are never committed, so nothing of them would be synced.
+  defp check_start(%{data_model_digest: _data_model_digest} = greeting) do
+    cond do
+      Instance.refused?() ->
+        warn_unowned()
+
+        :no_sync
+
+      Instance.sandbox?() ->
+        :no_sync
+
+      true ->
+        check_handshake(greeting)
+    end
+  end
+
+  defp check_start(greeting), do: check_handshake(greeting)
+
+  # A page this build has never compiled stays the string it arrived as, which names no page types
+  # and leaves the client filled in the build's order rather than with an error.
+  defp page_module(page) do
+    String.to_existing_atom("Elixir." <> page)
+  rescue
+    ArgumentError -> page
+  end
+
+  # The entity types a bundle names, or those of them it syncs lazily, as a frame spells them, and
+  # an empty list for a bundle naming none. Nil when the greeting doesn't say: a bundle built before
+  # bundles named them, one whose list is too long to carry, or a value that isn't one string.
+  defp parse_synced_types(nil), do: nil
+
+  defp parse_synced_types(""), do: []
+
+  defp parse_synced_types(labels) when is_binary(labels), do: String.split(labels, ",")
+
+  defp parse_synced_types(_not_a_list), do: nil
+
+  defp parse_protocol_version(protocol_version) do
+    case Integer.parse(protocol_version) do
+      {version, ""} -> version
+      _not_a_version -> protocol_version
+    end
   end
 
   defp schedule_heartbeat(heartbeat_interval_ms) do
@@ -811,6 +1461,188 @@ defmodule Hologram.Realtime.SSE do
 
   defp schedule_receipts_refresh(interval_ms) do
     Process.send_after(self(), :refresh_receipts, interval_ms)
+  end
+
+  # Ahead of anything the session sends: the rules first, so the client answers by the rules the
+  # rows that follow were judged under from the first render they reach, then the instruction to
+  # let go of what it holds, when it has to.
+  defp start_session(conn, greeting, user_id, page, policy_digest, start) do
+    conn = maybe_send_rules(conn, policy_digest, start.rules)
+    :ok = maybe_send_resync(start.resync_reason)
+
+    replica_id = verified_replica_id(greeting, conn, user_id)
+    connection = %{applied_seq: start_applied_seq(start, replica_id), replica_id: replica_id}
+
+    {:ok, session} =
+      user_id
+      |> sync_session_opts(page, start, connection)
+      |> SyncSession.start_link()
+
+    {conn, session}
+  end
+
+  # The session is linked, and it watches the stream as well, so it goes when the connection does -
+  # a link alone takes nothing down over HTTP/2, where the stream's process ends normally (see
+  # `Hologram.Sync.Outbox`). What a client holds is only worth keeping while there is a client to
+  # tell about it. Handed back so the connection can
+  # reach it later: who the client IS can change while the stream stays open, and the session
+  # decides what that client may see.
+  #
+  # `resume?` is false for a client being filled again from nothing, which is what a change of
+  # identity leaves it needing - the place it named belongs to a store it has been told to drop.
+  # `reads_applied_seq?` is false for a session to read how far the replica's batches are applied
+  # itself (see `start_applied_seq/2`).
+  defp start_syncing(conn, user_id, resume? \\ true, reads_applied_seq? \\ true) do
+    greeting = greeting(conn)
+
+    case check_start(greeting) do
+      # The rules the handshake compared the client's with are the ones this session judges rows
+      # by, named for the frame handing them over by the policy digest the handshake read. The door
+      # a returning client passes and the places the session hands over name them by the cursor
+      # digest `read_sync_start/6` reads once: read again for each, a live reload between two reads
+      # could let a client resume under the old rules and be handed places vouching for the new
+      # ones. Both digests are asked for once more after the start reads, as a check that nothing
+      # moved them.
+      {:sync, page, cursor, policy_digest, stale_rules?, serving} ->
+        case read_sync_start(cursor, user_id, policy_digest, stale_rules?, resume?, serving) do
+          {:ok, start} ->
+            start = Map.put(start, :reads_applied_seq?, reads_applied_seq?)
+
+            start_session(conn, greeting, user_id, page, policy_digest, start)
+
+          # A hold began after the handshake looked: the client waits for the compile like one
+          # arriving under it, and nothing was sent it yet that it would have to unlearn.
+          :held ->
+            {conn, {:held, resume?}}
+
+          # The rules changed after the handshake - or the model an old client's lens translates
+          # from - and nothing was sent yet: the start is made again from the handshake, under the
+          # rules and the model the build has now.
+          :rules_changed ->
+            start_syncing(conn, user_id, resume?, reads_applied_seq?)
+        end
+
+      {:reload, reason} ->
+        send(self(), {:sync_reload, reason})
+
+        {conn, nil}
+
+      # The data model is under a hold, so whether this client can be served isn't known yet.
+      # Kept in place of a session, with whether it resumes, and asked again on each live reload
+      # that compiles. Raising here instead would end the stream before it forwards the live reload
+      # outcome it asked for (see maybe_subscribe_to_live_reload/1).
+      :held ->
+        {conn, {:held, resume?}}
+
+      :no_sync ->
+        {conn, nil}
+
+      # Ended quietly, as the pump answers a close.
+      :refused ->
+        send(self(), {:close, :start_refused})
+
+        {conn, nil}
+    end
+  end
+
+  # A client whose identity changed holds rows it was given as someone else, and the session
+  # serving it filters by the actor it was started with. Neither can be corrected in place: the
+  # store is dropped through the door the client already has, and a session is started for who it
+  # is now. Told to drop BEFORE the new one begins filling, since a self-send is ahead of anything
+  # the new session will queue behind it.
+  #
+  # The old session is asked to stop rather than stopped. It may be waiting for this stream to say
+  # it wrote a chunk (see `Hologram.Sync.Outbox`), which a stream waiting for it to stop never
+  # would, and killing it could land in the middle of a read and take its database connection
+  # down. It ends after the read it is in, and what it sends until then is dropped, since it is no
+  # longer this stream's session. Unlinked first, so whatever it ends with is not this stream's
+  # business.
+  #
+  # The resync names the identity's tag, so a client that already followed the change from
+  # `sync_identity` lets it pass (see tell_identity/3).
+  defp restart_syncing(conn, nil, _old_user_id, _new_user_id, _identity_tag), do: {conn, nil}
+
+  # Nothing to stop yet, but the client may hold rows from before the hold as who it was.
+  defp restart_syncing(conn, {:held, _resume?}, old_user_id, new_user_id, identity_tag) do
+    send(self(), {:sync_resync, identity_resync_reason(old_user_id, new_user_id), identity_tag})
+
+    start_syncing(conn, new_user_id, false)
+  end
+
+  defp restart_syncing(conn, session, old_user_id, new_user_id, identity_tag) do
+    send(self(), {:sync_resync, identity_resync_reason(old_user_id, new_user_id), identity_tag})
+    stop_sync_session(session)
+
+    start_syncing(conn, new_user_id, false)
+  end
+
+  # Asked rather than stopped, and unlinked first (see restart_syncing/5).
+  defp stop_sync_session(session) do
+    Process.unlink(session)
+    send(session, :sync_stop)
+
+    :ok
+  end
+
+  # A stream of a database leased to a test ends with the lease, whether or not it syncs. Nothing is
+  # subscribed to anywhere but in a test run.
+  defp subscribe_to_lease_end(%Instance{id: nil}), do: :ok
+
+  # Looked at after the subscribing, as the lease may have ended before it.
+  defp subscribe_to_lease_end(instance) do
+    Phoenix.PubSub.subscribe(Hologram.PubSub, Realtime.streams_topic(instance))
+
+    if Store.ended?(instance.id), do: send(self(), {:close, :lease_ended})
+  end
+
+  # The client drops its rows at once only for `:identity`, since those were somebody else's. A new
+  # session id for the same user leaves the rows that user's, so they stay readable until the
+  # refill ends, as on any other resync.
+  defp identity_resync_reason(user_id, user_id), do: :session
+
+  defp identity_resync_reason(_old_user_id, _new_user_id), do: :identity
+
+  # A term travels as a nested JSON value rather than as a JSON string holding one: the client then
+  # parses the event's data once, and no quote inside the term is escaped on the way.
+  defp serialize_to_fragment(term) do
+    serialized = Serializer.serialize!(term)
+    Jason.Fragment.new(serialized)
+  end
+
+  # Tells the client who its session is now, on every stream whether or not it syncs, so that each
+  # tab hears it from its own stream, whichever tab of its group leads. Written ahead of the resync
+  # restart_syncing/5 sends itself, so a client that follows it can tell that resync is the same
+  # change's.
+  defp tell_identity(conn, user_id, identity_tag) do
+    id = System.unique_integer([:positive, :monotonic])
+
+    {user_rows, sync_tokens_digest} =
+      Renderer.try_session_user_rows(user_id, fn -> of_current_model?(conn) end)
+
+    chunk_data =
+      Frame.encode_identity_envelope(id, user_id, identity_tag, user_rows, sync_tokens_digest)
+
+    case Plug.Conn.chunk(conn, chunk_data) do
+      {:ok, conn} -> {:cont, conn}
+      {:error, _reason} -> {:halt, conn}
+    end
+  end
+
+  # A client that greets with no model reads no rows.
+  defp of_current_model?(conn) do
+    case greeting(conn) do
+      %{data_model_digest: data_model_digest} -> data_model_digest == Model.digest()
+      _no_greeting -> true
+    end
+  end
+
+  defp warn_unowned do
+    Logger.warning(
+      "Hologram: a live stream that belongs to no test doesn't sync, since it has no database to " <>
+        "use. In an async test only the Chrome browsers that `use Wallaby.Feature` starts use the " <>
+        "test's database, with `use Hologram.Test.E2ECase` before it. A test that uses any other " <>
+        "browser or client needs async: false"
+    )
   end
 
   defp watch_client(conn, adapter) do

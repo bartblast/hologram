@@ -6,7 +6,7 @@ import Type from "../../../../../assets/js/type.mjs";
 export function defineModule94Fixture() {
   Interpreter.defineElixirFunction(
     "Hologram.Test.Fixtures.Template.Renderer.Module94",
-    "__layout_module__",
+    "__props__",
     0,
     "public",
     [
@@ -14,49 +14,10 @@ export function defineModule94Fixture() {
         params: (_context) => [],
         guards: [],
         body: (_context) => {
-          return Type.atom("Elixir.Hologram.Test.Fixtures.LayoutFixture");
+          return Type.list([
+            Type.tuple([Type.atom("body"), Type.atom("any"), Type.list()]),
+          ]);
         },
-        line: 6,
-        blame: {params: [], guards: []},
-      },
-    ],
-  );
-
-  Interpreter.defineElixirFunction(
-    "Hologram.Test.Fixtures.Template.Renderer.Module94",
-    "__layout_props__",
-    0,
-    "public",
-    [
-      {
-        params: (_context) => [],
-        guards: [],
-        body: (_context) => {
-          return Type.list([]);
-        },
-        line: 6,
-        blame: {params: [], guards: []},
-      },
-    ],
-  );
-
-  Interpreter.defineElixirFunction(
-    "Hologram.Test.Fixtures.Template.Renderer.Module94",
-    "__params__",
-    0,
-    "public",
-    [
-      {
-        params: (_context) => [],
-        guards: [],
-        body: (_context) => {
-          return (
-            Interpreter.setFrameLine(1),
-            Elixir_Enum["reverse/1"](Type.list([]))
-          );
-        },
-        line: 1,
-        blame: {params: [], guards: []},
       },
     ],
   );
@@ -75,55 +36,41 @@ export function defineModule94Fixture() {
             1,
             [
               {
-                params: (_context) => [Type.variablePattern("vars_0")],
+                params: (_context) => [Type.variablePattern("vars")],
                 guards: [],
                 body: (context) => {
-                  (Interpreter.setFrameLine(15),
-                    Interpreter.matchOperator(
-                      context.vars.vars_0,
-                      Type.matchPlaceholder(),
-                      context,
-                    ));
+                  Interpreter.matchOperator(
+                    context.vars.vars,
+                    Type.matchPlaceholder(),
+                    context,
+                  );
                   Interpreter.updateVarsToMatchedValues(context);
                   return Type.list([
-                    Type.tuple([Type.atom("text"), Type.bitstring("var_b = ")]),
                     Type.tuple([
-                      Type.atom("expression"),
-                      Type.tuple([
-                        (Interpreter.setFrameLine(1),
-                        Interpreter.dotOperator(
-                          context.vars.vars_0,
-                          Type.atom("b"),
-                        )),
-                      ]),
-                    ]),
-                    Type.tuple([
-                      Type.atom("text"),
-                      Type.bitstring(", var_c = "),
-                    ]),
-                    Type.tuple([
-                      Type.atom("expression"),
-                      Type.tuple([
-                        (Interpreter.setFrameLine(1),
-                        Interpreter.dotOperator(
-                          context.vars.vars_0,
-                          Type.atom("c"),
-                        )),
+                      Type.atom("element"),
+                      Type.bitstring("div"),
+                      Type.list(),
+                      Type.list([
+                        Type.tuple([
+                          Type.atom("expression"),
+                          Type.tuple([
+                            Interpreter.dotOperator(
+                              context.vars.vars,
+                              Type.atom("body"),
+                            ),
+                          ]),
+                        ]),
                       ]),
                     ]),
                   ]);
                 },
-                line: 15,
               },
             ],
             context,
-            "-template/0-fun-0-",
           );
           Interpreter.updateVarsToMatchedValues(context);
           return globalThis.Hologram.return;
         },
-        line: 14,
-        blame: {params: [], guards: []},
       },
     ],
   );

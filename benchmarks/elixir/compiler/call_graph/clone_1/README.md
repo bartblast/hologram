@@ -63,11 +63,11 @@ Run Time
 
   <tr>
     <td style="white-space: nowrap">clone/1</td>
-    <td style="white-space: nowrap; text-align: right">37.21</td>
-    <td style="white-space: nowrap; text-align: right">26.87 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;15.21%</td>
-    <td style="white-space: nowrap; text-align: right">24.03 ms</td>
-    <td style="white-space: nowrap; text-align: right">33.87 ms</td>
+    <td style="white-space: nowrap; text-align: right">30.66</td>
+    <td style="white-space: nowrap; text-align: right">32.61 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;13.90%</td>
+    <td style="white-space: nowrap; text-align: right">29.58 ms</td>
+    <td style="white-space: nowrap; text-align: right">40.45 ms</td>
   </tr>
 
 </table>

@@ -63,65 +63,65 @@ Run Time
 
   <tr>
     <td style="white-space: nowrap">10 KB of text</td>
-    <td style="white-space: nowrap; text-align: right">12393.06</td>
-    <td style="white-space: nowrap; text-align: right">0.0807 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;10.55%</td>
-    <td style="white-space: nowrap; text-align: right">0.0748 ms</td>
-    <td style="white-space: nowrap; text-align: right">0.108 ms</td>
+    <td style="white-space: nowrap; text-align: right">12272.69</td>
+    <td style="white-space: nowrap; text-align: right">0.0815 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;11.11%</td>
+    <td style="white-space: nowrap; text-align: right">0.0769 ms</td>
+    <td style="white-space: nowrap; text-align: right">0.109 ms</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">200 KB binary that is not text</td>
-    <td style="white-space: nowrap; text-align: right">2754.18</td>
-    <td style="white-space: nowrap; text-align: right">0.36 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;2.40%</td>
-    <td style="white-space: nowrap; text-align: right">0.36 ms</td>
+    <td style="white-space: nowrap; text-align: right">2656.65</td>
     <td style="white-space: nowrap; text-align: right">0.38 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;8.84%</td>
+    <td style="white-space: nowrap; text-align: right">0.36 ms</td>
+    <td style="white-space: nowrap; text-align: right">0.47 ms</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">80 KB of text</td>
-    <td style="white-space: nowrap; text-align: right">1530.09</td>
-    <td style="white-space: nowrap; text-align: right">0.65 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;3.93%</td>
+    <td style="white-space: nowrap; text-align: right">1524.40</td>
+    <td style="white-space: nowrap; text-align: right">0.66 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;2.12%</td>
     <td style="white-space: nowrap; text-align: right">0.65 ms</td>
     <td style="white-space: nowrap; text-align: right">0.71 ms</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">256 KB of non-ASCII text</td>
-    <td style="white-space: nowrap; text-align: right">680.12</td>
+    <td style="white-space: nowrap; text-align: right">680.95</td>
     <td style="white-space: nowrap; text-align: right">1.47 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;1.98%</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;0.85%</td>
     <td style="white-space: nowrap; text-align: right">1.47 ms</td>
-    <td style="white-space: nowrap; text-align: right">1.54 ms</td>
+    <td style="white-space: nowrap; text-align: right">1.51 ms</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">160 KB of text</td>
-    <td style="white-space: nowrap; text-align: right">623.51</td>
-    <td style="white-space: nowrap; text-align: right">1.60 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;1.37%</td>
-    <td style="white-space: nowrap; text-align: right">1.60 ms</td>
-    <td style="white-space: nowrap; text-align: right">1.67 ms</td>
+    <td style="white-space: nowrap; text-align: right">610.33</td>
+    <td style="white-space: nowrap; text-align: right">1.64 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;28.48%</td>
+    <td style="white-space: nowrap; text-align: right">1.62 ms</td>
+    <td style="white-space: nowrap; text-align: right">1.77 ms</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">320 KB of text</td>
-    <td style="white-space: nowrap; text-align: right">319.21</td>
-    <td style="white-space: nowrap; text-align: right">3.13 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;3.63%</td>
-    <td style="white-space: nowrap; text-align: right">3.11 ms</td>
-    <td style="white-space: nowrap; text-align: right">3.47 ms</td>
+    <td style="white-space: nowrap; text-align: right">323.23</td>
+    <td style="white-space: nowrap; text-align: right">3.09 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;1.00%</td>
+    <td style="white-space: nowrap; text-align: right">3.09 ms</td>
+    <td style="white-space: nowrap; text-align: right">3.18 ms</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">640 KB of text</td>
-    <td style="white-space: nowrap; text-align: right">146.78</td>
-    <td style="white-space: nowrap; text-align: right">6.81 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;2.72%</td>
-    <td style="white-space: nowrap; text-align: right">6.84 ms</td>
-    <td style="white-space: nowrap; text-align: right">7.18 ms</td>
+    <td style="white-space: nowrap; text-align: right">144.64</td>
+    <td style="white-space: nowrap; text-align: right">6.91 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;2.55%</td>
+    <td style="white-space: nowrap; text-align: right">6.93 ms</td>
+    <td style="white-space: nowrap; text-align: right">7.39 ms</td>
   </tr>
 
 </table>
@@ -136,44 +136,44 @@ Run Time Comparison
     <th style="text-align: right">Slower</th>
   <tr>
     <td style="white-space: nowrap">10 KB of text</td>
-    <td style="white-space: nowrap;text-align: right">12393.06</td>
+    <td style="white-space: nowrap;text-align: right">12272.69</td>
     <td>&nbsp;</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">200 KB binary that is not text</td>
-    <td style="white-space: nowrap; text-align: right">2754.18</td>
-    <td style="white-space: nowrap; text-align: right">4.5x</td>
+    <td style="white-space: nowrap; text-align: right">2656.65</td>
+    <td style="white-space: nowrap; text-align: right">4.62x</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">80 KB of text</td>
-    <td style="white-space: nowrap; text-align: right">1530.09</td>
-    <td style="white-space: nowrap; text-align: right">8.1x</td>
+    <td style="white-space: nowrap; text-align: right">1524.40</td>
+    <td style="white-space: nowrap; text-align: right">8.05x</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">256 KB of non-ASCII text</td>
-    <td style="white-space: nowrap; text-align: right">680.12</td>
-    <td style="white-space: nowrap; text-align: right">18.22x</td>
+    <td style="white-space: nowrap; text-align: right">680.95</td>
+    <td style="white-space: nowrap; text-align: right">18.02x</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">160 KB of text</td>
-    <td style="white-space: nowrap; text-align: right">623.51</td>
-    <td style="white-space: nowrap; text-align: right">19.88x</td>
+    <td style="white-space: nowrap; text-align: right">610.33</td>
+    <td style="white-space: nowrap; text-align: right">20.11x</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">320 KB of text</td>
-    <td style="white-space: nowrap; text-align: right">319.21</td>
-    <td style="white-space: nowrap; text-align: right">38.82x</td>
+    <td style="white-space: nowrap; text-align: right">323.23</td>
+    <td style="white-space: nowrap; text-align: right">37.97x</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">640 KB of text</td>
-    <td style="white-space: nowrap; text-align: right">146.78</td>
-    <td style="white-space: nowrap; text-align: right">84.43x</td>
+    <td style="white-space: nowrap; text-align: right">144.64</td>
+    <td style="white-space: nowrap; text-align: right">84.85x</td>
   </tr>
 
 </table>

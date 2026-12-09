@@ -8,15 +8,17 @@ defmodule HologramFeatureTests.Events.MouseMovePage do
 
   layout HologramFeatureTests.Components.DefaultLayout
 
+  state :result, :any
+
   def init(_params, component, _server) do
     put_state(component, :result, nil)
   end
 
   def template do
     ~HOLO"""
-    <p>
+    <div>
       <div $mouse_move="handle_mouse_move" id="my_div" style="width: 200px; height: 200px; background-color: blue;"></div>
-    </p>
+    </div>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
     </p>

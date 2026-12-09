@@ -2,11 +2,15 @@
 
 import {assert} from "../../../assets/node_modules/chai/index.js";
 
+import Batches from "../../../assets/js/batches.mjs";
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import ComponentRegistry from "../../../assets/js/component_registry.mjs";
+import Config from "../../../assets/js/config.mjs";
+import DataLayer from "../../../assets/js/data_layer.mjs";
 import Elixir_Code from "../../../assets/js/elixir/code.mjs";
 import Elixir_Exception from "../../../assets/js/elixir/exception.mjs";
 import Elixir_FunctionClauseError from "../../../assets/js/elixir/function_clause_error.mjs";
+import Elixir_Hologram_Query_Stage from "../../../assets/js/elixir/hologram/query/stage.mjs";
 import Elixir_Kernel from "../../../assets/js/elixir/kernel.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Binary from "../../../assets/js/erlang/binary.mjs";
@@ -29,12 +33,14 @@ import Erlang_Re from "../../../assets/js/erlang/re.mjs";
 import Erlang_Sets from "../../../assets/js/erlang/sets.mjs";
 import Erlang_Unicode from "../../../assets/js/erlang/unicode.mjs";
 import Erlang_Uri_String from "../../../assets/js/erlang/uri_string.mjs";
+import Hologram from "../../../assets/js/hologram.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import RegexParseError from "../../../assets/js/erts/regex/regex_parse_error.mjs";
 import RegexParser from "../../../assets/js/erts/regex/regex_parser.mjs";
 import Renderer from "../../../assets/js/renderer.mjs";
+import ScriptEvaluator from "../../../assets/js/script_evaluator.mjs";
 import Serializer from "../../../assets/js/serializer.mjs";
 import Type from "../../../assets/js/type.mjs";
 import Utils from "../../../assets/js/utils.mjs";
@@ -48,13 +54,46 @@ export * as sinon from "../../../assets/node_modules/sinon/pkg/sinon-esm.js";
 export {h as vnode} from "../../../assets/js/vendor/snabbdom/build/index.js";
 
 export const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 // What a boxed error names itself: the exception module and what it says about
 // itself. Its message carries the whole report a browser prints for an error
 // nobody caught, so the two parts are put back together here.
 export function boxedErrorMessage(error) {
   return `(${error.type}) ${error.text}`;
+}
+
+// Asserts that the call raises when its writes take the running batch one byte over the limit, leaving
+// the batch as it was, and goes through when they take it exactly to the limit.
+export function assertBatchLimit(callable) {
+  const {writes} = Batches.current();
+  const before = [...writes];
+  const maxBatchSize = Config.maxBatchSize;
+
+  callable();
+  const size = Buffer.byteLength(JSON.stringify(writes));
+  const count = writes.length;
+  writes.length = before.length;
+
+  try {
+    Config.maxBatchSize = size - 1;
+
+    assertBoxedError(
+      callable,
+      "Hologram.BatchTooLargeError",
+      `this action's writes are too big to send: ${size} bytes, and the limit is ${size - 1} bytes - make them in smaller actions`,
+    );
+
+    assert.deepStrictEqual(writes, before);
+
+    Config.maxBatchSize = size;
+    callable();
+
+    assert.isAbove(count, before.length);
+    assert.equal(writes.length, count);
+  } finally {
+    Config.maxBatchSize = maxBatchSize;
+  }
 }
 
 export function assertBoxedError(
@@ -153,6 +192,16 @@ function assertCapturedBoxedError(
         `but got:\n${receivedErrorType}: ${receivedErrorMessage}`,
     );
   }
+}
+
+// Asserts that what the callable queued with queueMicrotask raises one error, of the given class
+// and with the given message (see errorsRaisedLater).
+export function assertRaisedLater(callable, errorClass, message) {
+  const errors = errorsRaisedLater(callable);
+
+  assert.equal(errors.length, 1);
+  assert.instanceOf(errors[0], errorClass);
+  assert.equal(errors[0].message, message);
 }
 
 export function assertRegexParseError(source, message, position, opts = {}) {
@@ -287,6 +336,14 @@ export function buildUndefinedFunctionErrorMsg(
 // Keep this message in sync with build_with_clause_error_msg in Hologram.Commons.TestUtils.
 export function buildWithClauseErrorMsg(arg) {
   return "no with clause matching:\n\n    " + Interpreter.inspect(arg) + "\n";
+}
+
+// The real ScriptEvaluator.compile, which defineRuntimeGlobals replaces with compileInTestRealm.
+export const compileInScriptElement = ScriptEvaluator.compile;
+
+// Compiles code into a function the way ScriptEvaluator.compile does, in the tests' own realm.
+export function compileInTestRealm(code) {
+  return new Function("context", "Type", "Interpreter", code);
 }
 
 export function componentRegistryEntryFixture(data = {}) {
@@ -571,11 +628,15 @@ function defineElixirHologramRouterHelpersModule() {
       return page_path_2(arg, Type.keywordList());
     },
 
-    // Deps: [String.Chars.to_string/1, :lists.keyfind/3, :lists.keymember/3]
+    // Deps: [String.Chars.to_string/1, :lists.keyfind/3, :maps.to_list/1]
     "page_path/2": (pageModule, params) => {
       const context = Interpreter.buildContext();
 
-      const requiredParams = Interpreter.callNamedFunction(
+      if (Type.isMap(params)) {
+        params = Erlang_Maps["to_list/1"](params);
+      }
+
+      const declaredParams = Interpreter.callNamedFunction(
         pageModule,
         Type.atom("__params__"),
         Type.list(),
@@ -589,55 +650,138 @@ function defineElixirHologramRouterHelpersModule() {
         context,
       );
 
-      const [remainingParams, path] = requiredParams.data.reduce(
-        (acc, requiredParam) => {
-          const key = requiredParam.data[0];
-          const paramsAcc = acc[0];
-          const pathAcc = acc[1];
+      const routeText = Bitstring.toText(route);
 
-          if (
-            Type.isFalse(
-              Erlang_Lists["keymember/3"](key, Type.integer(1), paramsAcc),
-            )
-          ) {
-            const msg = `page "${Interpreter.inspect(pageModule)}" expects "${key.value}" param`;
-            Interpreter.raiseArgumentError(msg);
+      const routeParamNames = routeText
+        .split("/")
+        .filter((segment) => segment.startsWith(":"))
+        .map((segment) => segment.slice(1));
+
+      const raiseMissingParam = (key, suffix) => {
+        const msg = `page "${Interpreter.inspect(pageModule)}" expects "${key.value}" param${suffix}`;
+        Interpreter.raiseArgumentError(msg);
+      };
+
+      const toText = (term) =>
+        Bitstring.toText(Elixir_String_Chars["to_string/1"](term));
+
+      // Mirrors blank?/1: only nil and "" count as not given.
+      const isBlank = (value) =>
+        Type.isNil(value) || (Type.isBinary(value) && toText(value) === "");
+
+      // Mirrors ensure_param_value_type!/1.
+      const ensureValueType = (value) => {
+        if (
+          !Type.isAtom(value) &&
+          !Type.isFloat(value) &&
+          !Type.isInteger(value) &&
+          !Type.isBinary(value)
+        ) {
+          Interpreter.raiseArgumentError(
+            `invalid param value type (only atom, float, integer and string types are allowed), got: ${Interpreter.inspect(value)}`,
+          );
+        }
+      };
+
+      // Mirrors URI.encode(value, &URI.char_unreserved?/1).
+      const encode = (term) =>
+        encodeURIComponent(toText(term)).replace(
+          /[!'()*]/g,
+          (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+        );
+
+      const isDefault = (value, opts) => {
+        const default_ = Erlang_Lists["keyfind/3"](
+          Type.atom("default"),
+          Type.integer(1),
+          opts,
+        ).data[1];
+
+        return (
+          Interpreter.isEqual(value, default_) ||
+          ((Type.isBinary(default_) ||
+            Type.isNumber(default_) ||
+            Type.isAtom(default_)) &&
+            toText(value) === toText(default_))
+        );
+      };
+
+      let path = routeText;
+      const queryParams = [];
+
+      for (const declaredParam of declaredParams.data) {
+        const key = declaredParam.data[0];
+        const opts = declaredParam.data[2];
+
+        const found = Erlang_Lists["keyfind/3"](key, Type.integer(1), params);
+        const isGiven = !Type.isFalse(found);
+        const value = isGiven ? found.data[1] : Type.nil();
+
+        if (routeParamNames.includes(key.value)) {
+          if (isBlank(value)) {
+            raiseMissingParam(key, "");
           }
 
-          const newParamsAcc = Type.list(
-            paramsAcc.data.filter((param) => param.data[0].value !== key.value),
-          );
+          ensureValueType(value);
 
-          const paramValue = Erlang_Lists["keyfind/3"](
-            key,
+          path = path.replaceAll(`:${key.value}`, encode(value));
+          continue;
+        }
+
+        const hasDefault = !Type.isFalse(
+          Erlang_Lists["keyfind/3"](
+            Type.atom("default"),
             Type.integer(1),
-            paramsAcc,
-          ).data[1];
+            opts,
+          ),
+        );
 
-          const paramValueText = Bitstring.toText(
-            Elixir_String_Chars["to_string/1"](paramValue),
-          );
+        if (!isGiven || isBlank(value)) {
+          if (hasDefault) {
+            continue;
+          }
 
-          const newPathAcc = Type.bitstring(
-            Bitstring.toText(pathAcc).replaceAll(
-              `:${key.value}`,
-              paramValueText,
-            ),
-          );
+          if (!isGiven) {
+            raiseMissingParam(key, "");
+          }
 
-          return [newParamsAcc, newPathAcc];
-        },
-        [params, route],
+          raiseMissingParam(key, Type.isNil(value) ? ", got nil" : ', got ""');
+        }
+
+        ensureValueType(value);
+
+        if (hasDefault && isDefault(value, opts)) {
+          continue;
+        }
+
+        queryParams.push([key, `${encode(key)}=${encode(value)}`]);
+      }
+
+      const declaredNames = declaredParams.data.map(
+        (declaredParam) => declaredParam.data[0].value,
       );
 
-      if (remainingParams.data.length > 0) {
-        const key = remainingParams.data[0].data[0];
+      const extraParam = params.data.find(
+        (param) => !declaredNames.includes(param.data[0].value),
+      );
+
+      if (extraParam) {
+        const key = extraParam.data[0];
 
         const msg = `page "${Interpreter.inspect(pageModule)}" doesn't expect "${key.value}" param`;
         Interpreter.raiseArgumentError(msg);
       }
 
-      return path;
+      if (queryParams.length === 0) {
+        return Type.bitstring(path);
+      }
+
+      const queryString = queryParams
+        .sort(([key1], [key2]) => Interpreter.compareTerms(key1, key2))
+        .map(([_name, pair]) => pair)
+        .join("&");
+
+      return Type.bitstring(`${path}?${queryString}`);
     },
   };
 }
@@ -685,6 +829,12 @@ function defineGlobalModule(moduleJsName, moduleObj) {
 
 export function defineRuntimeGlobals() {
   globalThis.Hologram ??= {};
+
+  // jsdom runs a script element's code in a JavaScript realm of its own, where an object or a
+  // promise the code creates is not an instance of this realm's Object or Promise, so the interop
+  // layer would box it as an opaque native value. A browser has one realm, so the tests compile
+  // code in this one. The real compile is tested on its own, in script_evaluator_test.mjs.
+  ScriptEvaluator.compile = compileInTestRealm;
 
   // In the browser the runtime bundle bootstrap sets the config object before
   // any dispatch can run - mirror that invariant here. Frame tracking defaults
@@ -1117,6 +1267,31 @@ function formatStacktraceEntry(entry) {
   return `${file.join("")}:${line}: ${call}`;
 }
 
+// Calls the callable with queueMicrotask holding what it is given, then runs what it was given,
+// each on its own, and returns the errors they raised, whatever queued them. For code that raises
+// outside the current call, which would otherwise end the test run as an uncaught error.
+export function errorsRaisedLater(callable) {
+  const callbacks = [];
+  const queueMicrotask = globalThis.queueMicrotask;
+
+  globalThis.queueMicrotask = (callback) => callbacks.push(callback);
+
+  try {
+    callable();
+  } finally {
+    globalThis.queueMicrotask = queueMicrotask;
+  }
+
+  return callbacks.flatMap((callback) => {
+    try {
+      callback();
+      return [];
+    } catch (error) {
+      return [error];
+    }
+  });
+}
+
 // Based on deepFreeze() from: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Object/freeze
 export function freeze(obj) {
   const props = Object.getOwnPropertyNames(obj);
@@ -1146,6 +1321,18 @@ export function inspectEx(term) {
 export function inspectJs(term) {
   console.log(Serializer.serialize(term, "client"));
   return term;
+}
+
+// The given query with the given relationship included, its sub-term narrowed by the given function
+// over the plain term - a sub-term built directly, as an executor may receive one, which an include
+// written in a query never builds.
+export function narrowedInclude(query, name, narrow) {
+  const term = Elixir_Hologram_Query_Stage["include/2"](query, Type.atom(name));
+
+  return {
+    ...term,
+    include: {...term.include, [name]: narrow(term.include[name])},
+  };
 }
 
 export function putAction(component, action) {
@@ -1182,6 +1369,16 @@ export function putState(component, state) {
   return Erlang_Maps["put/3"](Type.atom("state"), newState, component);
 }
 
+export function refuteBoxedStrictEqual(left, right) {
+  if (Interpreter.isStrictlyEqual(left, right)) {
+    const inspectLeft = Interpreter.inspect(left);
+    const inspectRight = Interpreter.inspect(right);
+    const failMessage = `expected (boxed) ${inspectLeft} to not strictly equal (boxed) ${inspectRight}`;
+
+    assert.fail(failMessage);
+  }
+}
+
 export function registerWebApis() {
   const {window} = new JSDOM("", {url: "http://localhost"});
 
@@ -1199,6 +1396,11 @@ export function registerWebApis() {
   globalThis.history = window.history;
   globalThis.sessionStorage = window.sessionStorage;
   globalThis.WebSocket = window.WebSocket;
+}
+
+// Hands the data layer to the runtime, as the runtime entry file of an app with a data model does.
+export function setDataLayer() {
+  Hologram.dataLayer = DataLayer;
 }
 
 // Waits for asynchronous operations scheduled with setTimeout(..., 0) to complete.

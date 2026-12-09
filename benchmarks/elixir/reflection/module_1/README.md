@@ -63,38 +63,38 @@ Run Time
 
   <tr>
     <td style="white-space: nowrap">is not atom</td>
-    <td style="white-space: nowrap; text-align: right">107.17 M</td>
-    <td style="white-space: nowrap; text-align: right">0.00933 &micro;s</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;20676.60%</td>
+    <td style="white-space: nowrap; text-align: right">143.77 M</td>
+    <td style="white-space: nowrap; text-align: right">0.00696 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;4875.63%</td>
     <td style="white-space: nowrap; text-align: right">0.00830 &micro;s</td>
-    <td style="white-space: nowrap; text-align: right">0.0167 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">0.00840 &micro;s</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">is Erlang module</td>
-    <td style="white-space: nowrap; text-align: right">3.78 M</td>
-    <td style="white-space: nowrap; text-align: right">0.26 &micro;s</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;2594.29%</td>
+    <td style="white-space: nowrap; text-align: right">4.04 M</td>
+    <td style="white-space: nowrap; text-align: right">0.25 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;2754.98%</td>
     <td style="white-space: nowrap; text-align: right">0.21 &micro;s</td>
-    <td style="white-space: nowrap; text-align: right">0.33 &micro;s</td>
-  </tr>
-
-  <tr>
-    <td style="white-space: nowrap">is Elixir module</td>
-    <td style="white-space: nowrap; text-align: right">0.0514 M</td>
-    <td style="white-space: nowrap; text-align: right">19.46 &micro;s</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;41.84%</td>
-    <td style="white-space: nowrap; text-align: right">16.96 &micro;s</td>
-    <td style="white-space: nowrap; text-align: right">45.83 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">0.38 &micro;s</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">is atom</td>
-    <td style="white-space: nowrap; text-align: right">0.0504 M</td>
-    <td style="white-space: nowrap; text-align: right">19.82 &micro;s</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;72.83%</td>
-    <td style="white-space: nowrap; text-align: right">16.54 &micro;s</td>
-    <td style="white-space: nowrap; text-align: right">45.04 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">0.0636 M</td>
+    <td style="white-space: nowrap; text-align: right">15.71 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;39.24%</td>
+    <td style="white-space: nowrap; text-align: right">15.50 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">20.46 &micro;s</td>
+  </tr>
+
+  <tr>
+    <td style="white-space: nowrap">is Elixir module</td>
+    <td style="white-space: nowrap; text-align: right">0.0562 M</td>
+    <td style="white-space: nowrap; text-align: right">17.79 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;67.65%</td>
+    <td style="white-space: nowrap; text-align: right">15.33 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">34.79 &micro;s</td>
   </tr>
 
 </table>
@@ -109,26 +109,26 @@ Run Time Comparison
     <th style="text-align: right">Slower</th>
   <tr>
     <td style="white-space: nowrap">is not atom</td>
-    <td style="white-space: nowrap;text-align: right">107.17 M</td>
+    <td style="white-space: nowrap;text-align: right">143.77 M</td>
     <td>&nbsp;</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">is Erlang module</td>
-    <td style="white-space: nowrap; text-align: right">3.78 M</td>
-    <td style="white-space: nowrap; text-align: right">28.36x</td>
-  </tr>
-
-  <tr>
-    <td style="white-space: nowrap">is Elixir module</td>
-    <td style="white-space: nowrap; text-align: right">0.0514 M</td>
-    <td style="white-space: nowrap; text-align: right">2085.22x</td>
+    <td style="white-space: nowrap; text-align: right">4.04 M</td>
+    <td style="white-space: nowrap; text-align: right">35.59x</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">is atom</td>
-    <td style="white-space: nowrap; text-align: right">0.0504 M</td>
-    <td style="white-space: nowrap; text-align: right">2124.31x</td>
+    <td style="white-space: nowrap; text-align: right">0.0636 M</td>
+    <td style="white-space: nowrap; text-align: right">2259.18x</td>
+  </tr>
+
+  <tr>
+    <td style="white-space: nowrap">is Elixir module</td>
+    <td style="white-space: nowrap; text-align: right">0.0562 M</td>
+    <td style="white-space: nowrap; text-align: right">2557.52x</td>
   </tr>
 
 </table>

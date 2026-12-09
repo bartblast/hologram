@@ -63,11 +63,11 @@ Run Time
 
   <tr>
     <td style="white-space: nowrap">list_elixir_modules/0</td>
-    <td style="white-space: nowrap; text-align: right">11.27</td>
-    <td style="white-space: nowrap; text-align: right">88.73 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;7.83%</td>
-    <td style="white-space: nowrap; text-align: right">87.34 ms</td>
-    <td style="white-space: nowrap; text-align: right">122.25 ms</td>
+    <td style="white-space: nowrap; text-align: right">10.78</td>
+    <td style="white-space: nowrap; text-align: right">92.78 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;3.06%</td>
+    <td style="white-space: nowrap; text-align: right">92.22 ms</td>
+    <td style="white-space: nowrap; text-align: right">114.01 ms</td>
   </tr>
 
 </table>

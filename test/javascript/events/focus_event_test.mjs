@@ -10,11 +10,23 @@ defineRuntimeGlobals();
 describe("FocusEvent", () => {
   const event = {};
 
-  it("buildOperationParam()", () => {
-    assert.deepStrictEqual(FocusEvent.buildOperationParam(event), Type.map());
+  it("buildEventParam()", () => {
+    assert.deepStrictEqual(FocusEvent.buildEventParam(event), Type.map());
   });
 
-  it("isEventIgnored()", () => {
-    assert.isFalse(FocusEvent.isEventIgnored(event));
+  describe("isEventIgnored()", () => {
+    afterEach(() => {
+      FocusEvent.isRuntimeFocusChange = false;
+    });
+
+    it("a focus change the user made", () => {
+      assert.isFalse(FocusEvent.isEventIgnored(event));
+    });
+
+    it("a focus change the runtime made", () => {
+      FocusEvent.isRuntimeFocusChange = true;
+
+      assert.isTrue(FocusEvent.isEventIgnored(event));
+    });
   });
 });

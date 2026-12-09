@@ -1,0 +1,59 @@
+defmodule HologramFeatureTests.ServerOnlyDefaultsPage do
+  use Hologram.Page
+  use Hologram.DB
+
+  alias HologramFeatureTests.Entities.Voucher
+
+  route "/server-only-defaults"
+
+  layout HologramFeatureTests.Components.DefaultLayout
+
+  state :result, :string
+
+  def init(_params, component, _server) do
+    put_state(component, :result, nil)
+  end
+
+  # No label may be a substring of another - Wallaby matches a button by substring.
+  def template do
+    ~HOLO"""
+    <p>
+      <button $click="build_with_literal"> Build with a literal </button>
+      <button $click="build_with_new"> Build with new </button>
+      <button $click="create_voucher"> Create a voucher </button>
+    </p>
+    <p>
+      Result: <strong id="result"><code>{@result}</code></strong>
+    </p>
+    """
+  end
+
+  # Every action runs in the BROWSER, where a struct never holds the default the type declares for
+  # its code.
+  def action(:build_with_literal, _params, component) do
+    put_state(component, :result, "literal_#{kinds(%Voucher{name: "alpha"})}")
+  end
+
+  def action(:build_with_new, _params, component) do
+    voucher = Entity.new(Voucher, name: "alpha")
+
+    put_state(component, :result, "new_#{kinds(voucher)}")
+  end
+
+  def action(:create_voucher, _params, component) do
+    voucher =
+      Voucher
+      |> Entity.new(name: "alpha")
+      |> DB.create!()
+
+    put_state(component, :result, "created_#{kinds(voucher)}")
+  end
+
+  defp kind(value) do
+    if server_only?(value), do: "server_only", else: value
+  end
+
+  defp kinds(voucher) do
+    "#{kind(voucher.code)}_#{kind(voucher.name)}"
+  end
+end

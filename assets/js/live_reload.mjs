@@ -29,10 +29,14 @@ export default class LiveReload {
 
   // The pages arrive as the server names them ("Elixir.MyApp.HomePage"), which is the
   // value of the boxed page module atom. The tab reloads when its own page is among them,
-  // or when every tab must: the runtime or chunk scripts were rebuilt, or an asset of the
-  // app other than CSS changed.
-  static handleReload(pages, currentPageModule) {
-    if (pages === "all" || pages.includes(currentPageModule.value)) {
+  // or the page an error page was rendered in place of, or when every tab must: the runtime
+  // or chunk scripts were rebuilt, or an asset of the app other than CSS changed.
+  static handleReload(pages, currentPageModule, requestedPageModule = null) {
+    if (
+      pages === "all" ||
+      pages.includes(currentPageModule.value) ||
+      pages.includes(requestedPageModule?.value)
+    ) {
       $.reload();
     }
   }
@@ -90,14 +94,43 @@ export default class LiveReload {
       .forEach((iframe) => iframe.remove());
   }
 
-  // Whether a page snapshot can be restored into the code given by the page digest and the
-  // runtime digest: the snapshot holds component state shaped by the code it was taken
-  // with, and component code lives in the page bundle and, for components the runtime
-  // carries, in the runtime bundle. A snapshot with no stamp, taken before stamping existed
-  // or before any bundle was recorded, is taken on trust, as every snapshot used to be.
-  static snapshotFits(snapshot, pageDigest, runtimeDigest) {
-    if (!globalThis.Hologram.config.liveReload) {
-      return true;
+  // Whether a page snapshot can be restored into the code given by the page digest, the
+  // runtime digest and the data model bundle digest, which only a build with live reload asks: see
+  // snapshotMatches.
+  static snapshotFits(
+    snapshot,
+    pageDigest,
+    runtimeDigest,
+    dataModelBundleDigest = null,
+  ) {
+    return (
+      !globalThis.Hologram.config.liveReload ||
+      $.snapshotMatches(
+        snapshot,
+        pageDigest,
+        runtimeDigest,
+        dataModelBundleDigest,
+      )
+    );
+  }
+
+  // Whether a page snapshot was taken with the code given by the page digest, the runtime
+  // digest and the data model bundle digest: the snapshot holds component state shaped by
+  // the code it was taken with, and component code lives in the page bundle and, for
+  // components the runtime carries, in the runtime bundle. Entity rows in that state are
+  // shaped by the data model, which has a bundle of its own. A snapshot with no page stamp,
+  // taken before stamping existed or before any bundle was recorded, is taken on trust for its
+  // code, as every snapshot used to be, but not for its data model: one that recorded none
+  // reads as having none, so it fits a build without one and is passed over in a build with
+  // one.
+  static snapshotMatches(
+    snapshot,
+    pageDigest,
+    runtimeDigest,
+    dataModelBundleDigest = null,
+  ) {
+    if ((snapshot.dataModelBundleDigest ?? null) !== dataModelBundleDigest) {
+      return false;
     }
 
     if (snapshot.pageDigest === undefined || snapshot.pageDigest === null) {

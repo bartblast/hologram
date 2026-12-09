@@ -18,7 +18,31 @@ import {defineLayoutFixture} from "./support/fixtures/layout_fixture.mjs";
 import {defineModule1Fixture} from "./support/fixtures/renderer/module_1.mjs";
 import {defineModule10Fixture} from "./support/fixtures/renderer/module_10.mjs";
 import {defineModule11Fixture} from "./support/fixtures/renderer/module_11.mjs";
+import {defineModule114Fixture} from "./support/fixtures/renderer/module_114.mjs";
+import {defineModule115Fixture} from "./support/fixtures/renderer/module_115.mjs";
+import {defineModule116Fixture} from "./support/fixtures/renderer/module_116.mjs";
+import {defineModule117Fixture} from "./support/fixtures/renderer/module_117.mjs";
+import {defineModule118Fixture} from "./support/fixtures/renderer/module_118.mjs";
+import {defineModule119Fixture} from "./support/fixtures/renderer/module_119.mjs";
+import {defineModule120Fixture} from "./support/fixtures/renderer/module_120.mjs";
+import {defineModule122Fixture} from "./support/fixtures/renderer/module_122.mjs";
+import {defineModule123Fixture} from "./support/fixtures/renderer/module_123.mjs";
+import {defineModule124Fixture} from "./support/fixtures/renderer/module_124.mjs";
+import {defineModule125Fixture} from "./support/fixtures/renderer/module_125.mjs";
+import {defineModule176Fixture} from "./support/fixtures/renderer/module_176.mjs";
 import {defineModule12Fixture} from "./support/fixtures/renderer/module_12.mjs";
+import {defineModule133Fixture} from "./support/fixtures/renderer/module_133.mjs";
+import {defineModule134Fixture} from "./support/fixtures/renderer/module_134.mjs";
+import {defineModule135Fixture} from "./support/fixtures/renderer/module_135.mjs";
+import {defineModule136Fixture} from "./support/fixtures/renderer/module_136.mjs";
+import {defineModule139Fixture} from "./support/fixtures/renderer/module_139.mjs";
+import {defineModule140Fixture} from "./support/fixtures/renderer/module_140.mjs";
+import {defineModule141Fixture} from "./support/fixtures/renderer/module_141.mjs";
+import {defineModule144Fixture} from "./support/fixtures/renderer/module_144.mjs";
+import {defineModule145Fixture} from "./support/fixtures/renderer/module_145.mjs";
+import {defineModule146Fixture} from "./support/fixtures/renderer/module_146.mjs";
+import {defineModule147Fixture} from "./support/fixtures/renderer/module_147.mjs";
+import {defineModule148Fixture} from "./support/fixtures/renderer/module_148.mjs";
 import {defineModule14Fixture} from "./support/fixtures/renderer/module_14.mjs";
 import {defineModule15Fixture} from "./support/fixtures/renderer/module_15.mjs";
 import {defineModule16Fixture} from "./support/fixtures/renderer/module_16.mjs";
@@ -75,28 +99,37 @@ import {defineModule87Fixture} from "./support/fixtures/renderer/module_87.mjs";
 import {defineModule8Fixture} from "./support/fixtures/renderer/module_8.mjs";
 import {defineModule89Fixture} from "./support/fixtures/renderer/module_89.mjs";
 import {defineModule9Fixture} from "./support/fixtures/renderer/module_9.mjs";
-import {defineModule91Fixture} from "./support/fixtures/renderer/module_91.mjs";
 import {defineModule94Fixture} from "./support/fixtures/renderer/module_94.mjs";
 import {defineModule95Fixture} from "./support/fixtures/renderer/module_95.mjs";
-import {defineModule96Fixture} from "./support/fixtures/renderer/module_96.mjs";
-import {defineModule97Fixture} from "./support/fixtures/renderer/module_97.mjs";
-import {defineModule98Fixture} from "./support/fixtures/renderer/module_98.mjs";
+import {defineModule91Fixture} from "./support/fixtures/renderer/module_91.mjs";
 import {defineClientOnlyModule1Fixture} from "./support/fixtures/renderer/client_only/module_1.mjs";
 import {defineClientOnlyModule2Fixture} from "./support/fixtures/renderer/client_only/module_2.mjs";
 import {defineClientOnlyModule3Fixture} from "./support/fixtures/renderer/client_only/module_3.mjs";
 import {defineClientOnlyModule4Fixture} from "./support/fixtures/renderer/client_only/module_4.mjs";
+import {defineClientOnlyModule5Fixture} from "./support/fixtures/renderer/client_only/module_5.mjs";
+import {defineClientOnlyModule6Fixture} from "./support/fixtures/renderer/client_only/module_6.mjs";
+import {defineClientOnlyModule7Fixture} from "./support/fixtures/renderer/client_only/module_7.mjs";
+import {defineClientOnlyModule8Fixture} from "./support/fixtures/renderer/client_only/module_8.mjs";
+import {defineClientOnlyModule9Fixture} from "./support/fixtures/renderer/client_only/module_9.mjs";
+import {defineClientOnlyModule10Fixture} from "./support/fixtures/renderer/client_only/module_10.mjs";
 
 import ActionQueue from "../../assets/js/action_queue.mjs";
 import Bitstring from "../../assets/js/bitstring.mjs";
 import CallStack from "../../assets/js/erts/call_stack.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
+import DragEvent from "../../assets/js/events/drag_event.mjs";
+import ElementRefRegistry from "../../assets/js/element_ref_registry.mjs";
+import EventListenerRegistry from "../../assets/js/event_listener_registry.mjs";
 import EventListeners from "../../assets/js/event_listeners.mjs";
+import FocusEvent from "../../assets/js/events/focus_event.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
+import NodeTable from "../../assets/js/erts/node_table.mjs";
 import Once from "../../assets/js/once.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
 import Type from "../../assets/js/type.mjs";
+import Vdom, {TRUSTED_HTML_SEL} from "../../assets/js/vdom.mjs";
 
 import {
   attributesModule,
@@ -110,7 +143,31 @@ defineLayoutFixture();
 defineModule1Fixture();
 defineModule10Fixture();
 defineModule11Fixture();
+defineModule114Fixture();
+defineModule115Fixture();
+defineModule116Fixture();
+defineModule117Fixture();
+defineModule118Fixture();
+defineModule119Fixture();
+defineModule120Fixture();
+defineModule122Fixture();
+defineModule123Fixture();
+defineModule124Fixture();
+defineModule125Fixture();
+defineModule176Fixture();
 defineModule12Fixture();
+defineModule133Fixture();
+defineModule134Fixture();
+defineModule135Fixture();
+defineModule136Fixture();
+defineModule139Fixture();
+defineModule140Fixture();
+defineModule141Fixture();
+defineModule144Fixture();
+defineModule145Fixture();
+defineModule146Fixture();
+defineModule147Fixture();
+defineModule148Fixture();
 defineModule14Fixture();
 defineModule15Fixture();
 defineModule16Fixture();
@@ -167,16 +224,19 @@ defineModule87Fixture();
 defineModule89Fixture();
 defineModule8Fixture();
 defineModule91Fixture();
+defineModule9Fixture();
 defineModule94Fixture();
 defineModule95Fixture();
-defineModule96Fixture();
-defineModule97Fixture();
-defineModule98Fixture();
-defineModule9Fixture();
 defineClientOnlyModule1Fixture();
 defineClientOnlyModule2Fixture();
 defineClientOnlyModule3Fixture();
 defineClientOnlyModule4Fixture();
+defineClientOnlyModule5Fixture();
+defineClientOnlyModule6Fixture();
+defineClientOnlyModule7Fixture();
+defineClientOnlyModule8Fixture();
+defineClientOnlyModule9Fixture();
+defineClientOnlyModule10Fixture();
 
 // Records every value written to a real form element, still passing each write on to the element.
 // The recorder is the element's own property, so it counts only writes to this element, not the
@@ -204,6 +264,9 @@ function recordValueWrites(element) {
 describe("Renderer", () => {
   beforeEach(() => {
     ComponentRegistry.clear();
+
+    // Tests render with renderDom directly, which collects refs into bindings only renderPage resets.
+    Renderer.refBindings = new Map();
   });
 
   const cid = Type.bitstring("my_component");
@@ -269,17 +332,10 @@ describe("Renderer", () => {
     });
 
     it("with single child", () => {
-      // <!--<div></div>-->
+      // <!--abc-->
       const node = Type.tuple([
         Type.atom("public_comment"),
-        Type.list([
-          Type.tuple([
-            Type.atom("element"),
-            Type.bitstring("div"),
-            Type.list(),
-            Type.list(),
-          ]),
-        ]),
+        Type.list([Type.tuple([Type.atom("text"), Type.bitstring("abc")])]),
       ]);
 
       const result = Renderer.renderDom(
@@ -290,22 +346,25 @@ describe("Renderer", () => {
         parentTagName,
       );
 
-      const expected = vnode("!", "<div></div>");
+      const expected = vnode("!", "abc");
 
       assert.deepStrictEqual(result, expected);
     });
 
     it("with multiple children", () => {
-      // <!--abc<div></div>-->
+      // <!--a & b{"<c>"} "d" {123}-->
       const node = Type.tuple([
         Type.atom("public_comment"),
         Type.list([
-          Type.tuple([Type.atom("text"), Type.bitstring("abc")]),
+          Type.tuple([Type.atom("text"), Type.bitstring("a & b")]),
           Type.tuple([
-            Type.atom("element"),
-            Type.bitstring("div"),
-            Type.list(),
-            Type.list(),
+            Type.atom("expression"),
+            Type.tuple([Type.bitstring("<c>")]),
+          ]),
+          Type.tuple([Type.atom("text"), Type.bitstring(' "d" ')]),
+          Type.tuple([
+            Type.atom("expression"),
+            Type.tuple([Type.integer(123)]),
           ]),
         ]),
       ]);
@@ -318,9 +377,79 @@ describe("Renderer", () => {
         parentTagName,
       );
 
-      const expected = vnode("!", "abc<div></div>");
+      const expected = vnode("!", "a &amp; b&lt;c&gt; &quot;d&quot; 123");
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    // The client would take the comment for one a trusted HTML range is printed between.
+    it("spelled like the comment a trusted HTML range starts with", () => {
+      // <!--hologram-html-->
+      const node = Type.tuple([
+        Type.atom("public_comment"),
+        Type.list([
+          Type.tuple([Type.atom("text"), Type.bitstring("hologram-html")]),
+        ]),
+      ]);
+
+      const result = Renderer.renderDom(
+        node,
+        context,
+        slots,
+        defaultTarget,
+        parentTagName,
+      );
+
+      assert.deepStrictEqual(result, vnode("!", "hologram&#45;html"));
+    });
+
+    it("spelled like the comment a trusted HTML range ends with", () => {
+      // <!--/hologram-{"html"}-->
+      const node = Type.tuple([
+        Type.atom("public_comment"),
+        Type.list([
+          Type.tuple([Type.atom("text"), Type.bitstring("/hologram-")]),
+          Type.tuple([
+            Type.atom("expression"),
+            Type.tuple([Type.bitstring("html")]),
+          ]),
+        ]),
+      ]);
+
+      const result = Renderer.renderDom(
+        node,
+        context,
+        slots,
+        defaultTarget,
+        parentTagName,
+      );
+
+      assert.deepStrictEqual(result, vnode("!", "/hologram&#45;html"));
+    });
+
+    it("with a value that isn't valid UTF-8", () => {
+      // <!--a{<<0xFF>>}b-->
+      const node = Type.tuple([
+        Type.atom("public_comment"),
+        Type.list([
+          Type.tuple([Type.atom("text"), Type.bitstring("a")]),
+          Type.tuple([
+            Type.atom("expression"),
+            Type.tuple([Bitstring.fromBytes([0xff])]),
+          ]),
+          Type.tuple([Type.atom("text"), Type.bitstring("b")]),
+        ]),
+      ]);
+
+      const result = Renderer.renderDom(
+        node,
+        context,
+        slots,
+        defaultTarget,
+        parentTagName,
+      );
+
+      assert.deepStrictEqual(result, vnode("!", "ab"));
     });
 
     it("numbers a repeated key in one children list", () => {
@@ -375,89 +504,6 @@ describe("Renderer", () => {
           "1a2b3c:1:2",
         ],
       );
-    });
-
-    it("with nested stateful components", () => {
-      const cid3 = Type.bitstring("component_3");
-      const cid7 = Type.bitstring("component_7");
-
-      // <!--<div attr="value"><Module3 /><Module7 /></div>-->
-      const node = Type.tuple([
-        Type.atom("public_comment"),
-        Type.list([
-          Type.tuple([
-            Type.atom("element"),
-            Type.bitstring("div"),
-            Type.list([
-              Type.tuple([
-                Type.bitstring("attr"),
-                Type.keywordList([
-                  [Type.atom("text"), Type.bitstring("value")],
-                ]),
-              ]),
-            ]),
-            Type.list([
-              Type.tuple([
-                Type.atom("component"),
-                Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module3"),
-                Type.list([
-                  Type.tuple([
-                    Type.bitstring("cid"),
-                    Type.keywordList([[Type.atom("text"), cid3]]),
-                  ]),
-                ]),
-                Type.list(),
-              ]),
-              Type.tuple([
-                Type.atom("component"),
-                Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module7"),
-                Type.list([
-                  Type.tuple([
-                    Type.bitstring("cid"),
-                    Type.keywordList([[Type.atom("text"), cid7]]),
-                  ]),
-                ]),
-                Type.list(),
-              ]),
-            ]),
-          ]),
-        ]),
-      ]);
-
-      const entry3 = componentRegistryEntryFixture({
-        module: Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module3"),
-        state: Type.map([
-          [Type.atom("a"), Type.integer(1)],
-          [Type.atom("b"), Type.integer(2)],
-        ]),
-      });
-
-      ComponentRegistry.putEntry(cid3, entry3);
-
-      const entry7 = componentRegistryEntryFixture({
-        module: Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module7"),
-        state: Type.map([
-          [Type.atom("c"), Type.integer(3)],
-          [Type.atom("d"), Type.integer(4)],
-        ]),
-      });
-
-      ComponentRegistry.putEntry(cid7, entry7);
-
-      const result = Renderer.renderDom(
-        node,
-        context,
-        slots,
-        defaultTarget,
-        parentTagName,
-      );
-
-      const expected = vnode(
-        "!",
-        '<div attr="value"><div>state_a = 1, state_b = 2</div><div>state_c = 3, state_d = 4</div></div>',
-      );
-
-      assert.deepStrictEqual(result, expected);
     });
   });
 
@@ -947,7 +993,7 @@ describe("Renderer", () => {
           const stub = sinon
             .stub(Hologram, "handleUiEvent")
             .callsFake(
-              (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+              (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
 
           vdom.data.on.click("dummyEvent");
@@ -963,6 +1009,41 @@ describe("Renderer", () => {
           );
 
           Hologram.handleUiEvent.restore();
+        });
+
+        it("$ref binds no listener", () => {
+          // <button $ref={:save} $click="my_action">Click me</button>
+          const node = Type.tuple([
+            Type.atom("element"),
+            Type.bitstring("button"),
+            Type.list([
+              Type.tuple([
+                Type.bitstring("$ref"),
+                Type.keywordList([
+                  [Type.atom("expression"), Type.tuple([Type.atom("save")])],
+                ]),
+              ]),
+              Type.tuple([
+                Type.bitstring("$click"),
+                Type.list([
+                  Type.tuple([Type.atom("text"), Type.bitstring("my_action")]),
+                ]),
+              ]),
+            ]),
+            Type.list([
+              Type.tuple([Type.atom("text"), Type.bitstring("Click me")]),
+            ]),
+          ]);
+
+          const vdom = Renderer.renderDom(
+            node,
+            context,
+            slots,
+            defaultTarget,
+            parentTagName,
+          );
+
+          assert.deepStrictEqual(Object.keys(vdom.data.on), ["click"]);
         });
 
         it("multiple event listeners", () => {
@@ -1005,7 +1086,7 @@ describe("Renderer", () => {
           const stub = sinon
             .stub(Hologram, "handleUiEvent")
             .callsFake(
-              (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+              (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
 
           vdom.data.on.click("dummyClickEvent");
@@ -1081,7 +1162,7 @@ describe("Renderer", () => {
           const stub = sinon
             .stub(Hologram, "handleUiEvent")
             .callsFake(
-              (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+              (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
 
           vdom.data.on.keydown("dummyEvent");
@@ -1245,6 +1326,42 @@ describe("Renderer", () => {
             );
 
             Hologram.handleUiEvent.restore();
+          });
+
+          // The browser reads a type value in any case.
+          it("keeps $change event for checkbox element whose type value is upper case", () => {
+            const node = Type.tuple([
+              Type.atom("element"),
+              Type.bitstring("input"),
+              Type.list([
+                Type.tuple([
+                  Type.bitstring("type"),
+                  Type.keywordList([
+                    [Type.atom("text"), Type.bitstring("CHECKBOX")],
+                  ]),
+                ]),
+                Type.tuple([
+                  Type.bitstring("$change"),
+                  Type.list([
+                    Type.tuple([
+                      Type.atom("text"),
+                      Type.bitstring("my_action"),
+                    ]),
+                  ]),
+                ]),
+              ]),
+              Type.list(),
+            ]);
+
+            const vdom = Renderer.renderDom(
+              node,
+              context,
+              slots,
+              defaultTarget,
+              parentTagName,
+            );
+
+            assert.deepStrictEqual(Object.keys(vdom.data.on), ["change"]);
           });
 
           it("maps $change event to $input event for textarea element", () => {
@@ -1689,8 +1806,7 @@ describe("Renderer", () => {
             const stub = sinon
               .stub(Hologram, "handleUiEvent")
               .callsFake(
-                (_event, _eventType, _operationSpecVdom, _defaultTarget) =>
-                  null,
+                (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
               );
 
             // A non-matching key is gated out - the handler never dispatches.
@@ -1764,8 +1880,7 @@ describe("Renderer", () => {
             const stub = sinon
               .stub(Hologram, "handleUiEvent")
               .callsFake(
-                (_event, _eventType, _operationSpecVdom, _defaultTarget) =>
-                  null,
+                (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
               );
 
             vdom.data.on.keydown({key: "Enter"});
@@ -2334,7 +2449,7 @@ describe("Renderer", () => {
         });
       });
 
-      describe("default operation target", () => {
+      describe("default dispatch target", () => {
         it("current stateful component", () => {
           const node = Type.tuple([
             Type.atom("component"),
@@ -2366,7 +2481,7 @@ describe("Renderer", () => {
           const stub = sinon
             .stub(Hologram, "handleUiEvent")
             .callsFake(
-              (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+              (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
 
           vdom[0].children[1].data.on.click("dummyEvent");
@@ -2405,7 +2520,7 @@ describe("Renderer", () => {
           const stub = sinon
             .stub(Hologram, "handleUiEvent")
             .callsFake(
-              (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+              (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
 
           vdom[0].children[1].data.on.click("dummyEvent");
@@ -2441,7 +2556,7 @@ describe("Renderer", () => {
           const stub = sinon
             .stub(Hologram, "handleUiEvent")
             .callsFake(
-              (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+              (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
 
           vdom.children[0].children[0].children[1].data.on.click("dummyEvent");
@@ -2477,7 +2592,7 @@ describe("Renderer", () => {
           const stub = sinon
             .stub(Hologram, "handleUiEvent")
             .callsFake(
-              (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+              (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
 
           vdom.children[0].children[0].children[1].data.on.click("dummyEvent");
@@ -2555,7 +2670,7 @@ describe("Renderer", () => {
           const stub = sinon
             .stub(Hologram, "handleUiEvent")
             .callsFake(
-              (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+              (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
 
           vdom[0].children[1].children[1].data.on.click("dummyEvent");
@@ -2794,7 +2909,11 @@ describe("Renderer", () => {
 
           const expected = vnode(
             "script",
-            {attrs: {type: "text/javascript"}, on: {}},
+            {
+              attrs: {type: "text/javascript"},
+              hologramScript: {code: null, src: null},
+              on: {},
+            },
             [],
           );
 
@@ -2822,7 +2941,11 @@ describe("Renderer", () => {
             parentTagName,
           );
 
-          const expected = vnode("script", {attrs: {src: true}, on: {}}, []);
+          const expected = vnode(
+            "script",
+            {attrs: {}, hologramScript: {code: null, src: ""}, on: {}},
+            [],
+          );
 
           assert.deepStrictEqual(result, expected);
         });
@@ -2845,7 +2968,11 @@ describe("Renderer", () => {
             parentTagName,
           );
 
-          const expected = vnode("script", {attrs: {src: true}, on: {}}, []);
+          const expected = vnode(
+            "script",
+            {attrs: {}, hologramScript: {code: null, src: ""}, on: {}},
+            [],
+          );
 
           assert.deepStrictEqual(result, expected);
         });
@@ -2877,7 +3004,8 @@ describe("Renderer", () => {
             "script",
             {
               key: "__hologramScript__:my_src",
-              attrs: {src: "my_src"},
+              attrs: {},
+              hologramScript: {code: null, src: "my_src"},
               on: {},
             },
             [],
@@ -2909,9 +3037,10 @@ describe("Renderer", () => {
             {
               key: "__hologramScript__:const x = 123;",
               attrs: {},
+              hologramScript: {code: "const x = 123;", src: null},
               on: {},
             },
-            ["const x = 123;"],
+            [],
           );
 
           assert.deepStrictEqual(result, expected);
@@ -2933,7 +3062,11 @@ describe("Renderer", () => {
             parentTagName,
           );
 
-          const expected = vnode("script", {attrs: {}, on: {}}, []);
+          const expected = vnode(
+            "script",
+            {attrs: {}, hologramScript: {code: null, src: null}, on: {}},
+            [],
+          );
 
           assert.deepStrictEqual(result, expected);
         });
@@ -3034,8 +3167,8 @@ describe("Renderer", () => {
 
           const result = render(node);
 
-          assert.equal(result.children.length, 1);
-          assert.equal(result.children[0].text, "let x = 123; go();");
+          assert.equal(result.children.length, 0);
+          assert.equal(result.data.hologramScript.code, "let x = 123; go();");
           assert.equal(result.key, "__hologramScript__:let x = 123; go();");
         });
 
@@ -4715,6 +4848,44 @@ describe("Renderer", () => {
           assert.isUndefined(result.data.hologramFormInputValue);
         });
 
+        // The browser reads a type value in any case.
+        it("radio element whose type value is upper case treats value as regular attribute", () => {
+          const node = Type.tuple([
+            Type.atom("element"),
+            Type.bitstring("input"),
+            Type.list([
+              Type.tuple([
+                Type.bitstring("type"),
+                Type.keywordList([
+                  [Type.atom("text"), Type.bitstring("RADIO")],
+                ]),
+              ]),
+              Type.tuple([
+                Type.bitstring("value"),
+                Type.keywordList([
+                  [Type.atom("text"), Type.bitstring("option1")],
+                ]),
+              ]),
+            ]),
+            Type.list(),
+          ]);
+
+          const result = Renderer.renderDom(
+            node,
+            context,
+            slots,
+            defaultTarget,
+            parentTagName,
+          );
+
+          assert.deepStrictEqual(result.data.attrs, {
+            type: "RADIO",
+            value: "option1",
+          });
+
+          assert.isUndefined(result.data.hologramFormInputValue);
+        });
+
         it("radio element with checked attribute sets up hooks", () => {
           const node = Type.tuple([
             Type.atom("element"),
@@ -5283,6 +5454,74 @@ describe("Renderer", () => {
           });
         });
       });
+    });
+  });
+
+  describe("nonce attribute", () => {
+    const elementWithNonce = (tagName, nonceAttrName = "nonce") =>
+      Type.tuple([
+        Type.atom("element"),
+        Type.bitstring(tagName),
+        Type.list([
+          Type.tuple([
+            Type.bitstring(nonceAttrName),
+            Type.keywordList([[Type.atom("text"), Type.bitstring("written")]]),
+          ]),
+          Type.tuple([
+            Type.bitstring("rel"),
+            Type.keywordList([
+              [Type.atom("text"), Type.bitstring("stylesheet")],
+            ]),
+          ]),
+        ]),
+        Type.list(),
+      ]);
+
+    const render = (node) =>
+      Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+
+    it("dropped from a link element", () => {
+      const result = render(elementWithNonce("link"));
+
+      const expected = vnode("link", {attrs: {rel: "stylesheet"}, on: {}}, []);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("dropped from a script element", () => {
+      const result = render(elementWithNonce("script"));
+
+      const expected = vnode(
+        "script",
+        {
+          attrs: {rel: "stylesheet"},
+          hologramScript: {code: null, src: null},
+          on: {},
+        },
+        [],
+      );
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("dropped from a style element", () => {
+      const result = render(elementWithNonce("style"));
+
+      const expected = vnode("style", {attrs: {rel: "stylesheet"}, on: {}}, []);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("kept on another element", () => {
+      const result = render(elementWithNonce("div"));
+
+      const expected = vnode(
+        "div",
+        {attrs: {nonce: "written", rel: "stylesheet"}, on: {}},
+        [],
+      );
+
+      assert.deepStrictEqual(result, expected);
     });
   });
 
@@ -6529,6 +6768,50 @@ describe("Renderer", () => {
         "component vars = %{__hologram_vars__: true}",
       ]);
     });
+
+    it("recorded prop reads change nothing", () => {
+      const node = Type.tuple([
+        Type.atom("component"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module2"),
+        Type.list([
+          Type.tuple([
+            Type.bitstring("a"),
+            Type.keywordList([
+              [Type.atom("expression"), Type.tuple([Type.integer(1)])],
+            ]),
+          ]),
+          Type.tuple([
+            Type.bitstring("b"),
+            Type.keywordList([
+              [Type.atom("expression"), Type.tuple([Type.integer(2)])],
+            ]),
+            Type.list([Type.atom("x")]),
+          ]),
+          Type.tuple([
+            Type.bitstring("c"),
+            Type.keywordList([
+              [Type.atom("expression"), Type.tuple([Type.integer(3)])],
+            ]),
+            Type.atom("all"),
+          ]),
+        ]),
+        Type.list(),
+      ]);
+
+      const result = Renderer.renderDom(
+        node,
+        context,
+        slots,
+        defaultTarget,
+        parentTagName,
+      );
+
+      assert.deepStrictEqual(result, [
+        vnode("div", {attrs: {}, on: {}}, [
+          "prop_a = 1, prop_b = 2, prop_c = 3",
+        ]),
+      ]);
+    });
   });
 
   describe("component prop spread", () => {
@@ -6877,6 +7160,29 @@ describe("Renderer", () => {
         `event bindings can't be set through a spread, got the "$click" key`,
       );
     });
+
+    it("recorded prop reads change nothing", () => {
+      const propsDom = [
+        Type.tuple([
+          Type.atom("spread"),
+          Type.tuple([
+            Type.map([[Type.atom("prop_1"), Type.bitstring("my_value_1")]]),
+          ]),
+          Type.list([Type.atom("x")]),
+        ]),
+        Type.tuple([
+          Type.bitstring("prop_2"),
+          Type.keywordList([
+            [Type.atom("expression"), Type.tuple([Type.integer(2)])],
+          ]),
+          Type.list([Type.atom("x")]),
+        ]),
+      ];
+
+      assert.deepStrictEqual(renderComponent(module16, propsDom), [
+        'component vars = %{__hologram_vars__: true, prop_1: "my_value_1", prop_2: 2}',
+      ]);
+    });
   });
 
   describe("stateless component", () => {
@@ -6984,7 +7290,7 @@ describe("Renderer", () => {
     it("with a missing key read from a var's value", () => {
       const node = Type.tuple([
         Type.atom("component"),
-        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module95"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module123"),
         Type.list([
           Type.tuple([
             Type.bitstring("a"),
@@ -7013,7 +7319,7 @@ describe("Renderer", () => {
     it("with a missing key read from a map the template builds, template without vars", () => {
       const node = Type.tuple([
         Type.atom("component"),
-        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module98"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module176"),
         Type.list(),
         Type.list(),
       ]);
@@ -7035,7 +7341,7 @@ describe("Renderer", () => {
     it("with a missing key read by a helper the template calls, template without vars", () => {
       const node = Type.tuple([
         Type.atom("component"),
-        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module97"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module125"),
         Type.list(),
         Type.list(),
       ]);
@@ -7270,6 +7576,87 @@ describe("Renderer", () => {
       );
     });
 
+    it("with declared state defaults, component hasn't been initialized yet", () => {
+      const module = Type.alias(
+        "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module7",
+      );
+
+      const node = Type.tuple([
+        Type.atom("component"),
+        module,
+        Type.list([
+          Type.tuple([
+            Type.bitstring("cid"),
+            Type.keywordList([[Type.atom("text"), cid]]),
+          ]),
+        ]),
+        Type.list(),
+      ]);
+
+      Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+
+      assert.deepStrictEqual(
+        ComponentRegistry.entries,
+        Type.map([
+          [
+            cid,
+            componentRegistryEntryFixture({
+              module: module,
+              props: Type.map([[Type.atom("cid"), cid]]),
+              state: Type.map([
+                [Type.atom("a"), Type.integer(1)],
+                [Type.atom("b"), Type.bitstring("abc")],
+              ]),
+            }),
+          ],
+        ]),
+      );
+    });
+
+    it("with declared state defaults, which init/2 sees and can override", () => {
+      const module = Type.alias(
+        "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module8",
+      );
+
+      const node = Type.tuple([
+        Type.atom("component"),
+        module,
+        Type.list([
+          Type.tuple([
+            Type.bitstring("cid"),
+            Type.keywordList([[Type.atom("text"), cid]]),
+          ]),
+        ]),
+        Type.list(),
+      ]);
+
+      Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+
+      assert.deepStrictEqual(
+        ComponentRegistry.entries,
+        Type.map([
+          [
+            cid,
+            componentRegistryEntryFixture({
+              module: module,
+              props: Type.map([[Type.atom("cid"), cid]]),
+              state: Type.map([
+                [Type.atom("a"), Type.integer(1)],
+                [Type.atom("b"), Type.bitstring("xyz")],
+                [
+                  Type.atom("c"),
+                  Type.map([
+                    [Type.atom("a"), Type.integer(1)],
+                    [Type.atom("b"), Type.bitstring("abc")],
+                  ]),
+                ],
+              ]),
+            }),
+          ],
+        ]),
+      );
+    });
+
     it("refreshes the props of an already-initialized component on every render", () => {
       // Module2 declares props but no init/2, so it can only be rendered already registered -
       // which is exactly the path that used to leave the props at whatever init put there.
@@ -7387,7 +7774,7 @@ describe("Renderer", () => {
       );
     });
 
-    it("with props and state, give state priority over prop if there are name collisions", () => {
+    it("with props and state", () => {
       const node = Type.tuple([
         Type.atom("component"),
         Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module4"),
@@ -7410,10 +7797,7 @@ describe("Renderer", () => {
 
       const entry = componentRegistryEntryFixture({
         module: Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module4"),
-        state: Type.map([
-          [Type.atom("a"), Type.bitstring("state_a")],
-          [Type.atom("b"), Type.bitstring("state_b")],
-        ]),
+        state: Type.map([[Type.atom("a"), Type.bitstring("state_a")]]),
       });
 
       ComponentRegistry.putEntry(cid, entry);
@@ -7428,7 +7812,7 @@ describe("Renderer", () => {
 
       const expectedVdom = [
         vnode("div", {attrs: {}, on: {}}, [
-          "var_a = state_a, var_b = state_b, var_c = prop_c",
+          "var_a = state_a, var_b = prop_b, var_c = prop_c",
         ]),
       ];
 
@@ -7494,6 +7878,37 @@ describe("Renderer", () => {
       assert.equal(result, expected);
     });
 
+    it("with state that init/2 put without declaring it", () => {
+      const node = Type.tuple([
+        Type.atom("component"),
+        Type.alias(
+          "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module9",
+        ),
+        Type.list([
+          Type.tuple([
+            Type.bitstring("cid"),
+            Type.keywordList([[Type.atom("text"), cid]]),
+          ]),
+        ]),
+        Type.list(),
+      ]);
+
+      assertBoxedError(
+        () =>
+          Renderer.renderDom(
+            node,
+            context,
+            slots,
+            defaultTarget,
+            parentTagName,
+          ),
+        "Hologram.StateError",
+        'state "b" isn\'t declared in "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module9", but init/2 put it - declare it with state/2 or state/3',
+      );
+
+      assert.deepStrictEqual(ComponentRegistry.entries, Type.map());
+    });
+
     it("with unregistered var used", () => {
       const node = Type.tuple([
         Type.atom("component"),
@@ -7540,7 +7955,7 @@ describe("Renderer", () => {
     it("with unregistered var used, state with nil and non-atom keys", () => {
       const node = Type.tuple([
         Type.atom("component"),
-        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module96"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module124"),
         Type.list([
           Type.tuple([
             Type.bitstring("cid"),
@@ -7551,7 +7966,9 @@ describe("Renderer", () => {
       ]);
 
       const entry = componentRegistryEntryFixture({
-        module: Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module96"),
+        module: Type.alias(
+          "Hologram.Test.Fixtures.Template.Renderer.Module124",
+        ),
         state: Type.map([
           [Type.atom("b"), Type.integer(222)],
           [Type.bitstring("c"), Type.integer(333)],
@@ -7571,14 +7988,14 @@ describe("Renderer", () => {
             parentTagName,
           ),
         "Hologram.MisuseError",
-        'undefined var @c in the template of "Hologram.Test.Fixtures.Template.Renderer.Module96", ' +
+        'undefined var @c in the template of "Hologram.Test.Fixtures.Template.Renderer.Module124", ' +
           "available vars: @b, @cid, @nil",
       );
     });
 
     it("with unregistered var used, the error carries the stacktrace of the KeyError it replaces", () => {
       const module = Type.alias(
-        "Hologram.Test.Fixtures.Template.Renderer.Module96",
+        "Hologram.Test.Fixtures.Template.Renderer.Module124",
       );
 
       const node = Type.tuple([
@@ -7843,6 +8260,63 @@ describe("Renderer", () => {
       assert.deepStrictEqual(result, ["abc123456xyz"]);
     });
 
+    // A template that puts its own <slot /> inside a component usage passes the content on, and the
+    // content is still the writer's, however many templates pass it on.
+    it("a prop error in slot content passed on through a nested slot names the template that wrote it", () => {
+      for (const passingModule of ["Module114", "Module115"]) {
+        const node = Type.tuple([
+          Type.atom("component"),
+          Type.alias(
+            `Hologram.Test.Fixtures.Template.Renderer.${passingModule}`,
+          ),
+          Type.list(),
+          Type.list([
+            Type.tuple([
+              Type.atom("component"),
+              Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module89"),
+              Type.list(),
+              Type.list(),
+            ]),
+          ]),
+        ]);
+
+        assertBoxedError(
+          () =>
+            Renderer.renderDom(
+              node,
+              context,
+              slots,
+              defaultTarget,
+              parentTagName,
+              Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module64"),
+              null,
+            ),
+          "Hologram.PropError",
+          'component "Hologram.Test.Fixtures.Template.Renderer.Module89" is missing required prop "aaa", ' +
+            'rendered from "Hologram.Test.Fixtures.Template.Renderer.Module64"',
+        );
+      }
+    });
+
+    it("slot content passed on through a nested slot renders in its place", () => {
+      const node = Type.tuple([
+        Type.atom("component"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module115"),
+        Type.list(),
+        Type.keywordList([[Type.atom("text"), Type.bitstring("123")]]),
+      ]);
+
+      const result = Renderer.renderDom(
+        node,
+        context,
+        slots,
+        defaultTarget,
+        parentTagName,
+      );
+
+      assert.deepStrictEqual(result, ["abc123xyz"]);
+    });
+
     it("nested components with slots, no slot tag in the top component template, not using vars", () => {
       const node = Type.tuple([
         Type.atom("component"),
@@ -7972,8 +8446,6 @@ describe("Renderer", () => {
       const entry34 = componentRegistryEntryFixture({
         module: Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module34"),
         state: Type.map([
-          [Type.atom("cid"), cid34],
-          [Type.atom("a"), Type.bitstring("34a_prop")],
           [Type.atom("b"), Type.bitstring("34b_state")],
           [Type.atom("c"), Type.bitstring("34c_state")],
           [Type.atom("x"), Type.bitstring("34x_state")],
@@ -7986,22 +8458,14 @@ describe("Renderer", () => {
 
       const entry35 = componentRegistryEntryFixture({
         module: Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module35"),
-        state: Type.map([
-          [Type.atom("cid"), cid35],
-          [Type.atom("a"), Type.bitstring("35a_prop")],
-          [Type.atom("z"), Type.bitstring("35z_state")],
-        ]),
+        state: Type.map([[Type.atom("z"), Type.bitstring("35z_state")]]),
       });
 
       ComponentRegistry.putEntry(cid35, entry35);
 
       const entry36 = componentRegistryEntryFixture({
         module: Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module36"),
-        state: Type.map([
-          [Type.atom("cid"), cid36],
-          [Type.atom("a"), Type.bitstring("36a_prop")],
-          [Type.atom("z"), Type.bitstring("36z_state")],
-        ]),
+        state: Type.map([[Type.atom("z"), Type.bitstring("36z_state")]]),
       });
 
       ComponentRegistry.putEntry(cid36, entry36);
@@ -8148,6 +8612,60 @@ describe("Renderer", () => {
       );
     });
 
+    it("named slot, window or document, with children", () => {
+      for (const tagName of ["slot", "window", "document"]) {
+        // <{"slot"}><span>abc</span></{"slot"}>
+        const childrenDom = Type.list([
+          Type.tuple([
+            Type.atom("element"),
+            Type.bitstring("span"),
+            Type.list(),
+            Type.list([Type.tuple([Type.atom("text"), Type.bitstring("abc")])]),
+          ]),
+        ]);
+
+        const result = render(
+          dynamicTag(Type.bitstring(tagName), Type.list(), childrenDom),
+        );
+
+        assert.deepStrictEqual(
+          result,
+          vnode(tagName, {attrs: {}, on: {}}, [
+            vnode("span", {attrs: {}, on: {}}, ["abc"]),
+          ]),
+        );
+      }
+    });
+
+    it("named slot, without children", () => {
+      // <{"slot"}></{"slot"}>
+      const slotsWithContent = Type.keywordList([
+        [
+          Type.atom("default"),
+          Type.list([Type.tuple([Type.atom("text"), Type.bitstring("abc")])]),
+        ],
+      ]);
+
+      const result = Renderer.renderDom(
+        dynamicTag(Type.bitstring("slot")),
+        context,
+        slotsWithContent,
+        defaultTarget,
+        parentTagName,
+      );
+
+      assert.deepStrictEqual(result, ["abc"]);
+    });
+
+    it("named window or document, without children", () => {
+      for (const tagName of ["window", "document"]) {
+        // <{"window"}></{"window"}>
+        const result = render(dynamicTag(Type.bitstring(tagName)));
+
+        assert.deepStrictEqual(result, Type.nil());
+      }
+    });
+
     it("cid attribute is rendered as a plain HTML attribute", () => {
       const attrsDom = Type.list([
         Type.tuple([
@@ -8182,7 +8700,7 @@ describe("Renderer", () => {
       const stub = sinon
         .stub(Hologram, "handleUiEvent")
         .callsFake(
-          (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+          (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
         );
 
       result.data.on.click("dummyEvent");
@@ -8268,28 +8786,94 @@ describe("Renderer", () => {
 
     it("tag name with uppercase chars", () => {
       // <{"DIV"}></{"DIV"}>
-      const result = render(dynamicTag(Type.bitstring("DIV")));
-
-      assert.deepStrictEqual(result, vnode("div", {attrs: {}, on: {}}, []));
-    });
-
-    it("SVG tag name that lost its case", () => {
-      // <{"lineargradient"}></{"lineargradient"}>
-      const result = render(dynamicTag(Type.bitstring("lineargradient")));
-
-      assert.deepStrictEqual(
-        result,
-        vnode("linearGradient", {attrs: {}, on: {}}, []),
+      assertBoxedError(
+        () => render(dynamicTag(Type.bitstring("DIV"))),
+        "Hologram.MisuseError",
+        "<DIV> rendered by a template has to be written <div> in HTML",
       );
     });
 
-    it("SVG tag name that is already spelled the way the parser spells it", () => {
-      // <{"linearGradient"}></{"linearGradient"}>
-      const result = render(dynamicTag(Type.bitstring("linearGradient")));
+    it("tag name with mixed case chars", () => {
+      // <{"dIV"}></{"dIV"}>
+      assertBoxedError(
+        () => render(dynamicTag(Type.bitstring("dIV"))),
+        "Hologram.MisuseError",
+        "<dIV> rendered by a template has to be written <div> in HTML",
+      );
+    });
+
+    it("SVG tag name spelled the way the parser spells it, inside SVG", () => {
+      // <svg><{"linearGradient"}></{"linearGradient"}></svg>
+      const node = Type.tuple([
+        Type.atom("element"),
+        Type.bitstring("svg"),
+        Type.list(),
+        Type.list([dynamicTag(Type.bitstring("linearGradient"))]),
+      ]);
 
       assert.deepStrictEqual(
-        result,
-        vnode("linearGradient", {attrs: {}, on: {}}, []),
+        render(node),
+        vnode("svg", {attrs: {}, on: {}}, [
+          vnode("linearGradient", {attrs: {}, on: {}}, []),
+        ]),
+      );
+    });
+
+    it("feDropShadow tag name, inside SVG", () => {
+      // <svg><{"feDropShadow"}></{"feDropShadow"}></svg>
+      const node = Type.tuple([
+        Type.atom("element"),
+        Type.bitstring("svg"),
+        Type.list(),
+        Type.list([dynamicTag(Type.bitstring("feDropShadow"))]),
+      ]);
+
+      assert.deepStrictEqual(
+        render(node),
+        vnode("svg", {attrs: {}, on: {}}, [
+          vnode("feDropShadow", {attrs: {}, on: {}}, []),
+        ]),
+      );
+    });
+
+    it("SVG tag name that lost its case, inside SVG", () => {
+      // <svg><{"lineargradient"}></{"lineargradient"}></svg>
+      const node = Type.tuple([
+        Type.atom("element"),
+        Type.bitstring("svg"),
+        Type.list(),
+        Type.list([dynamicTag(Type.bitstring("lineargradient"))]),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<lineargradient> rendered by a template has to be written <linearGradient> in SVG",
+      );
+    });
+
+    it("SVG tag name spelled the way the parser spells it in SVG, outside SVG", () => {
+      // <{"linearGradient"}></{"linearGradient"}>
+      assertBoxedError(
+        () => render(dynamicTag(Type.bitstring("linearGradient"))),
+        "Hologram.MisuseError",
+        "<linearGradient> rendered by a template has to be written <lineargradient> in HTML",
+      );
+    });
+
+    it("attribute name with uppercase chars", () => {
+      // <{"div"} tabIndex="1"></{"div"}>
+      const attrsDom = Type.list([
+        Type.tuple([
+          Type.bitstring("tabIndex"),
+          Type.keywordList([[Type.atom("text"), Type.bitstring("1")]]),
+        ]),
+      ]);
+
+      assertBoxedError(
+        () => render(dynamicTag(Type.bitstring("div"), attrsDom)),
+        "Hologram.MisuseError",
+        "the tabIndex attribute on the <div> rendered by a template has to be written tabindex in HTML",
       );
     });
 
@@ -8300,6 +8884,74 @@ describe("Renderer", () => {
       assert.deepStrictEqual(
         result,
         vnode("constructor", {attrs: {}, on: {}}, []),
+      );
+    });
+
+    it("recorded prop reads change nothing", () => {
+      const attrsDom = Type.list([
+        Type.tuple([
+          Type.bitstring("title"),
+          Type.keywordList([
+            [Type.atom("expression"), Type.tuple([Type.integer(123)])],
+          ]),
+          Type.list([Type.atom("x")]),
+        ]),
+        Type.tuple([
+          Type.atom("spread"),
+          Type.tuple([Type.map([[Type.atom("lang"), Type.bitstring("aaa")]])]),
+          Type.atom("all"),
+        ]),
+      ]);
+
+      const result = render(dynamicTag(Type.bitstring("div"), attrsDom));
+
+      assert.deepStrictEqual(
+        result,
+        vnode("div", {attrs: {title: "123", lang: "aaa"}, on: {}}, []),
+      );
+    });
+
+    it("a recorded spread next to an event and a key", () => {
+      const attrsDom = Type.list([
+        Type.tuple([
+          Type.bitstring("$key"),
+          Type.keywordList([[Type.atom("text"), Type.bitstring("abc:0")]]),
+        ]),
+        Type.tuple([
+          Type.bitstring("$click"),
+          Type.keywordList([[Type.atom("text"), Type.bitstring("my_action")]]),
+        ]),
+        Type.tuple([
+          Type.atom("spread"),
+          Type.tuple([Type.map([[Type.atom("title"), Type.bitstring("aaa")]])]),
+          Type.list([Type.atom("x")]),
+        ]),
+      ]);
+
+      const result = render(dynamicTag(Type.bitstring("div"), attrsDom));
+
+      assert.equal(result.key, "abc:0");
+      assert.deepStrictEqual(result.data.attrs, {title: "aaa"});
+      assert.equal(typeof result.data.on.click, "function");
+    });
+
+    it("tag name made of script and another word", () => {
+      // <{"script json"}><!DOCTYPE html>{"abc"}</{"script json"}>
+      const childrenDom = Type.list([
+        Type.tuple([Type.atom("doctype"), Type.bitstring("html")]),
+        Type.tuple([
+          Type.atom("expression"),
+          Type.tuple([Type.bitstring("abc")]),
+        ]),
+      ]);
+
+      const result = render(
+        dynamicTag(Type.bitstring("script json"), Type.list(), childrenDom),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        vnode("script json", {attrs: {}, on: {}}, ["abc"]),
       );
     });
   });
@@ -8494,6 +9146,42 @@ describe("Renderer", () => {
         ]),
       ]);
     });
+
+    it("recorded prop reads change nothing", () => {
+      const propsDom = Type.list([
+        Type.tuple([
+          Type.bitstring("a"),
+          Type.keywordList([
+            [Type.atom("expression"), Type.tuple([Type.integer(1)])],
+          ]),
+        ]),
+        Type.tuple([
+          Type.bitstring("b"),
+          Type.keywordList([
+            [Type.atom("expression"), Type.tuple([Type.integer(2)])],
+          ]),
+          Type.list([Type.atom("x")]),
+        ]),
+        Type.tuple([
+          Type.atom("spread"),
+          Type.tuple([Type.map([[Type.atom("c"), Type.integer(3)]])]),
+          Type.atom("all"),
+        ]),
+      ]);
+
+      const result = render(
+        dynamicTag(
+          Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module2"),
+          propsDom,
+        ),
+      );
+
+      assert.deepStrictEqual(result, [
+        vnode("div", {attrs: {}, on: {}}, [
+          "prop_a = 1, prop_b = 2, prop_c = 3",
+        ]),
+      ]);
+    });
   });
 
   describe("dynamic tag node, slots", () => {
@@ -8634,7 +9322,7 @@ describe("Renderer", () => {
       const stub = sinon
         .stub(Hologram, "handleUiEvent")
         .callsFake(
-          (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+          (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
         );
 
       Renderer.listenerBindings[0].handler("dummyEvent");
@@ -8846,7 +9534,7 @@ describe("Renderer", () => {
       const stub = sinon
         .stub(Hologram, "handleUiEvent")
         .callsFake(
-          (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+          (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
         );
 
       const handler = Renderer.listenerBindings[0].handler;
@@ -8898,7 +9586,7 @@ describe("Renderer", () => {
       const stub = sinon
         .stub(Hologram, "handleUiEvent")
         .callsFake(
-          (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+          (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
         );
 
       const event = {target: {}};
@@ -9012,7 +9700,7 @@ describe("Renderer", () => {
       const stub = sinon
         .stub(Hologram, "handleUiEvent")
         .callsFake(
-          (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+          (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
         );
 
       const event = {target: {}};
@@ -9182,7 +9870,7 @@ describe("Renderer", () => {
       const stub = sinon
         .stub(Hologram, "handleUiEvent")
         .callsFake(
-          (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+          (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
         );
 
       const entry = {
@@ -9291,6 +9979,2198 @@ describe("Renderer", () => {
       assert.equal(Renderer.listenerBindings.length, 1);
       assert.equal(Renderer.listenerBindings[0].key, "bubble:resize");
       assert.equal(Renderer.listenerBindings[0].target, window);
+    });
+  });
+
+  describe("drop target", () => {
+    const actionSpecDom = Type.list([
+      Type.tuple([Type.atom("text"), Type.bitstring("my_action")]),
+    ]);
+
+    // Example: $drop={nil}
+    const disabledSpecDom = Type.list([
+      Type.tuple([Type.atom("expression"), Type.tuple([Type.nil()])]),
+    ]);
+
+    const tag = (tagName, attrsDom) =>
+      Type.tuple([
+        Type.atom("element"),
+        Type.bitstring(tagName),
+        Type.list(attrsDom),
+        Type.list(),
+      ]);
+
+    const render = (node) =>
+      Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+
+    beforeEach(() => {
+      Renderer.dragBindings = [];
+      Renderer.listenerBindings = [];
+    });
+
+    afterEach(() => {
+      EventListenerRegistry.detachAll();
+    });
+
+    it("collects a dragenter and a dragover listener for an element with a $drop binding", () => {
+      // <div $drop="my_action"></div>
+      const vdom = render(
+        tag("div", [Type.tuple([Type.bitstring("$drop"), actionSpecDom])]),
+      );
+
+      assert.deepStrictEqual(
+        Renderer.dragBindings.map(({vnode, eventName}) => [vnode, eventName]),
+        [
+          [vdom, "dragenter"],
+          [vdom, "dragover"],
+        ],
+      );
+
+      assert.deepStrictEqual(Object.keys(vdom.data.on), ["drop"]);
+    });
+
+    it("prevents the default of the drag over a drop target", () => {
+      // <div $drop="my_action"></div>
+      render(
+        tag("div", [Type.tuple([Type.bitstring("$drop"), actionSpecDom])]),
+      );
+
+      const prevented = Renderer.dragBindings.map(({eventName, handler}) => {
+        const event = new Event(eventName, {cancelable: true});
+
+        handler(event);
+
+        return [eventName, event.defaultPrevented];
+      });
+
+      assert.deepStrictEqual(prevented, [
+        ["dragenter", true],
+        ["dragover", true],
+      ]);
+    });
+
+    it("collects nothing for a disabled $drop binding", () => {
+      // <div $drop={nil}></div>
+      render(
+        tag("div", [Type.tuple([Type.bitstring("$drop"), disabledSpecDom])]),
+      );
+
+      assert.deepStrictEqual(Renderer.dragBindings, []);
+    });
+
+    it("collects one pair for an element with two $drop bindings", () => {
+      // <div $drop="my_action" $drop.once="my_action"></div>
+      render(
+        tag("div", [
+          Type.tuple([Type.bitstring("$drop"), actionSpecDom]),
+          Type.tuple([
+            Type.bitstring("$drop"),
+            actionSpecDom,
+            Type.map([[Type.atom("once"), Type.boolean(true)]]),
+          ]),
+        ]),
+      );
+
+      assert.deepStrictEqual(
+        Renderer.dragBindings.map(({eventName}) => eventName),
+        ["dragenter", "dragover"],
+      );
+    });
+
+    it("collects the pair when one of two $drop bindings is enabled", () => {
+      // <div $drop={nil} $drop.once="my_action"></div>
+      render(
+        tag("div", [
+          Type.tuple([Type.bitstring("$drop"), disabledSpecDom]),
+          Type.tuple([
+            Type.bitstring("$drop"),
+            actionSpecDom,
+            Type.map([[Type.atom("once"), Type.boolean(true)]]),
+          ]),
+        ]),
+      );
+
+      assert.deepStrictEqual(
+        Renderer.dragBindings.map(({eventName}) => eventName),
+        ["dragenter", "dragover"],
+      );
+    });
+
+    it("collects nothing for an element without a $drop binding", () => {
+      // <div $drag_over="my_action"></div>
+      render(
+        tag("div", [Type.tuple([Type.bitstring("$drag_over"), actionSpecDom])]),
+      );
+
+      assert.deepStrictEqual(Renderer.dragBindings, []);
+    });
+
+    // The global is read when the test runs: some test files replace the window and the document
+    // when they load.
+    for (const tagName of ["document", "window"]) {
+      it(`collects the pair for a <${tagName}> tag with a $drop binding`, () => {
+        const listenerTarget = globalThis[tagName];
+
+        // <document $drop="my_action" /> or <window $drop="my_action" />
+        render(
+          tag(tagName, [Type.tuple([Type.bitstring("$drop"), actionSpecDom])]),
+        );
+
+        assert.deepStrictEqual(
+          Renderer.dragBindings.map(({target, eventName}) => [
+            target,
+            eventName,
+          ]),
+          [
+            [listenerTarget, "dragenter"],
+            [listenerTarget, "dragover"],
+          ],
+        );
+      });
+    }
+
+    it("keeps the <window> tag's listener slot keys when its $drop binding is disabled", () => {
+      // <window $drop={nil} $key_down="my_action" />
+      render(
+        tag("window", [
+          Type.tuple([Type.bitstring("$drop"), disabledSpecDom]),
+          Type.tuple([Type.bitstring("$key_down"), actionSpecDom]),
+        ]),
+      );
+
+      assert.deepStrictEqual(
+        Renderer.listenerBindings.map(({slotKey}) => slotKey),
+        [0, 1],
+      );
+    });
+
+    it("keeps the <window> tag's listener slot keys when its $drop binding is enabled", () => {
+      // <window $drop="my_action" $key_down="my_action" />
+      render(
+        tag("window", [
+          Type.tuple([Type.bitstring("$drop"), actionSpecDom]),
+          Type.tuple([Type.bitstring("$key_down"), actionSpecDom]),
+        ]),
+      );
+
+      assert.deepStrictEqual(
+        Renderer.listenerBindings.map(({slotKey}) => slotKey),
+        [0, 1],
+      );
+    });
+
+    it("resolves into capture-phase registry bindings on the element", () => {
+      // <div $drop="my_action"></div>
+      const vdom = render(
+        tag("div", [Type.tuple([Type.bitstring("$drop"), actionSpecDom])]),
+      );
+
+      // Snabbdom sets `.elm` during patch; emulate the element here.
+      const element = {};
+      vdom.elm = element;
+
+      const resolved = Renderer.resolveDragBindings();
+
+      assert.deepStrictEqual(
+        resolved.map(({target, key, handler}) => [target, key, handler]),
+        [
+          [element, "capture:dragenter", Renderer.dragBindings[0].handler],
+          [element, "capture:dragover", Renderer.dragBindings[1].handler],
+        ],
+      );
+    });
+
+    it("resolves into capture-phase registry bindings on the window", () => {
+      // <window $drop="my_action" />
+      render(
+        tag("window", [Type.tuple([Type.bitstring("$drop"), actionSpecDom])]),
+      );
+
+      const resolved = Renderer.resolveDragBindings();
+
+      assert.deepStrictEqual(
+        resolved.map(({target, key}) => [target, key]),
+        [
+          [window, "capture:dragenter"],
+          [window, "capture:dragover"],
+        ],
+      );
+    });
+
+    describe("a <window> tag's spent once $drop binding", () => {
+      // <window $drop.once="my_action" />
+      const onceDropNode = tag("window", [
+        Type.tuple([
+          Type.bitstring("$drop"),
+          actionSpecDom,
+          Type.map([[Type.atom("once"), Type.boolean(true)]]),
+        ]),
+      ]);
+
+      afterEach(() => {
+        Once.reset();
+      });
+
+      it("keeps the window a drop target before it fires", () => {
+        render(onceDropNode);
+
+        assert.deepStrictEqual(
+          Renderer.resolveDragBindings().map(({key}) => key),
+          ["capture:dragenter", "capture:dragover"],
+        );
+      });
+
+      it("stops the window being a drop target once it fires", () => {
+        render(onceDropNode);
+
+        Once.markFired(window, 0);
+
+        assert.deepStrictEqual(Renderer.resolveDragBindings(), []);
+      });
+
+      it("keeps the window a drop target while another $drop binding is live", () => {
+        // <window $drop.once="my_action" $drop="my_action" />
+        render(
+          tag("window", [
+            ...onceDropNode.data[2].data,
+            Type.tuple([Type.bitstring("$drop"), actionSpecDom]),
+          ]),
+        );
+
+        Once.markFired(window, 0);
+
+        assert.deepStrictEqual(
+          Renderer.resolveDragBindings().map(({key}) => key),
+          ["capture:dragenter", "capture:dragover"],
+        );
+      });
+    });
+
+    it("makes a drag over the element cancelled once reconciled", () => {
+      // <div $drop="my_action"></div>
+      const vdom = render(
+        tag("div", [Type.tuple([Type.bitstring("$drop"), actionSpecDom])]),
+      );
+
+      const element = document.createElement("div");
+      vdom.elm = element;
+
+      EventListenerRegistry.reconcile(Renderer.resolveDragBindings());
+
+      for (const eventName of ["dragenter", "dragover"]) {
+        const event = new Event(eventName, {bubbles: true, cancelable: true});
+
+        assert.isFalse(element.dispatchEvent(event));
+      }
+    });
+
+    it("leaves a drag over the element alone once its $drop binding is disabled", () => {
+      const element = document.createElement("div");
+
+      // <div $drop="my_action"></div>
+      const enabledVdom = render(
+        tag("div", [Type.tuple([Type.bitstring("$drop"), actionSpecDom])]),
+      );
+
+      enabledVdom.elm = element;
+
+      EventListenerRegistry.reconcile(Renderer.resolveDragBindings());
+
+      Renderer.dragBindings = [];
+
+      // <div $drop={nil}></div>
+      const disabledVdom = render(
+        tag("div", [Type.tuple([Type.bitstring("$drop"), disabledSpecDom])]),
+      );
+
+      disabledVdom.elm = element;
+
+      EventListenerRegistry.reconcile(Renderer.resolveDragBindings());
+
+      const notCancelled = ["dragenter", "dragover"].map((eventName) =>
+        element.dispatchEvent(
+          new Event(eventName, {bubbles: true, cancelable: true}),
+        ),
+      );
+
+      assert.deepStrictEqual(notCancelled, [true, true]);
+    });
+  });
+
+  describe("$data_transfer", () => {
+    const actionSpecDom = Type.list([
+      Type.tuple([Type.atom("text"), Type.bitstring("my_action")]),
+    ]);
+
+    // Example: $drop={nil}
+    const disabledSpecDom = Type.list([
+      Type.tuple([Type.atom("expression"), Type.tuple([Type.nil()])]),
+    ]);
+
+    const dropAttr = Type.tuple([Type.bitstring("$drop"), actionSpecDom]);
+
+    const dataTransferAttr = (value) =>
+      Type.tuple([
+        Type.bitstring("$data_transfer"),
+        Type.list([Type.tuple([Type.atom("expression"), Type.tuple([value])])]),
+      ]);
+
+    const dropEffect = (effect) =>
+      Type.keywordList([[Type.atom("drop_effect"), Type.atom(effect)]]);
+
+    const tag = (tagName, attrsDom, childrenDom = []) =>
+      Type.tuple([
+        Type.atom("element"),
+        Type.bitstring(tagName),
+        Type.list(attrsDom),
+        Type.list(childrenDom),
+      ]);
+
+    const render = (node) =>
+      Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+
+    // Runs the tag's drop-target listener for the given event on a new drag event, and returns the
+    // event.
+    const runDropTargetListener = (eventName) => {
+      const binding = Renderer.dragBindings.find(
+        (dragBinding) => dragBinding.eventName === eventName,
+      );
+
+      const event = dragEvent(eventName);
+
+      binding.handler(event);
+
+      return event;
+    };
+
+    // A drag event carrying a DataTransfer that only tracks its drop effect.
+    const dragEvent = (eventName) => {
+      const event = new Event(eventName, {bubbles: true, cancelable: true});
+
+      Object.defineProperty(event, "dataTransfer", {
+        value: {dropEffect: "none"},
+      });
+
+      return event;
+    };
+
+    beforeEach(() => {
+      Renderer.dragBindings = [];
+      Renderer.listenerBindings = [];
+    });
+
+    afterEach(() => {
+      EventListenerRegistry.detachAll();
+    });
+
+    it("binds nothing", () => {
+      // <div $drop="my_action" $data_transfer={drop_effect: :move}></div>
+      const vdom = render(
+        tag("div", [dropAttr, dataTransferAttr(dropEffect("move"))]),
+      );
+
+      assert.deepStrictEqual(Object.keys(vdom.data.on), ["drop"]);
+    });
+
+    it("renders no attribute", () => {
+      // <div $drop="my_action" $data_transfer={drop_effect: :move}></div>
+      const vdom = render(
+        tag("div", [dropAttr, dataTransferAttr(dropEffect("move"))]),
+      );
+
+      assert.deepStrictEqual(vdom.data.attrs, {});
+    });
+
+    for (const eventName of ["dragenter", "dragover"]) {
+      it(`sets the drop effect on ${eventName}`, () => {
+        // <div $drop="my_action" $data_transfer={drop_effect: :move}></div>
+        render(tag("div", [dropAttr, dataTransferAttr(dropEffect("move"))]));
+
+        const event = runDropTargetListener(eventName);
+
+        assert.isTrue(event.defaultPrevented);
+        assert.equal(event.dataTransfer.dropEffect, "move");
+      });
+    }
+
+    it("takes a map", () => {
+      // <div $drop="my_action" $data_transfer={%{drop_effect: :copy}}></div>
+      render(
+        tag("div", [
+          dropAttr,
+          dataTransferAttr(
+            Type.map([[Type.atom("drop_effect"), Type.atom("copy")]]),
+          ),
+        ]),
+      );
+
+      const event = runDropTargetListener("dragover");
+
+      assert.equal(event.dataTransfer.dropEffect, "copy");
+    });
+
+    it("takes a drop effect on a tag whose $drop binding has modifiers", () => {
+      // <div $drop.once="my_action" $data_transfer={drop_effect: :move}></div>
+      render(
+        tag("div", [
+          Type.tuple([
+            Type.bitstring("$drop"),
+            actionSpecDom,
+            Type.map([[Type.atom("once"), Type.boolean(true)]]),
+          ]),
+          dataTransferAttr(dropEffect("move")),
+        ]),
+      );
+
+      const event = runDropTargetListener("dragover");
+
+      assert.equal(event.dataTransfer.dropEffect, "move");
+    });
+
+    it("leaves the drop effect alone when it declares no drop effect", () => {
+      // <div $drop="my_action" $data_transfer={[]}></div>
+      render(tag("div", [dropAttr, dataTransferAttr(Type.keywordList([]))]));
+
+      const event = runDropTargetListener("dragover");
+
+      assert.isTrue(event.defaultPrevented);
+      assert.equal(event.dataTransfer.dropEffect, "none");
+    });
+
+    it("doesn't throw on a drag event with no DataTransfer", () => {
+      // <div $drop="my_action" $data_transfer={drop_effect: :move}></div>
+      render(tag("div", [dropAttr, dataTransferAttr(dropEffect("move"))]));
+
+      const binding = Renderer.dragBindings.find(
+        (dragBinding) => dragBinding.eventName === "dragover",
+      );
+
+      const event = new Event("dragover", {cancelable: true});
+
+      assert.doesNotThrow(() => binding.handler(event));
+      assert.isTrue(event.defaultPrevented);
+    });
+
+    it("ignores the drop effect of a disabled $drop binding", () => {
+      // <div $drop={nil} $data_transfer={drop_effect: :move}></div>
+      render(
+        tag("div", [
+          Type.tuple([Type.bitstring("$drop"), disabledSpecDom]),
+          dataTransferAttr(dropEffect("move")),
+        ]),
+      );
+
+      assert.deepStrictEqual(Renderer.dragBindings, []);
+    });
+
+    for (const tagName of ["document", "window"]) {
+      it(`sets the drop effect on the ${tagName}`, () => {
+        // <document $drop="my_action" $data_transfer={drop_effect: :link} /> or the same <window>
+        render(tag(tagName, [dropAttr, dataTransferAttr(dropEffect("link"))]));
+
+        const event = runDropTargetListener("dragover");
+
+        assert.equal(event.dataTransfer.dropEffect, "link");
+      });
+    }
+
+    describe("nested drop targets", () => {
+      let inner, outer;
+
+      // Renders the outer and inner drop targets with the given $data_transfer values (null for
+      // none), attaches them to live elements and reconciles their listeners.
+      const renderNested = (outerValue, innerValue) => {
+        const attrs = (value) =>
+          value === null ? [dropAttr] : [dropAttr, dataTransferAttr(value)];
+
+        const outerVdom = render(
+          tag("div", attrs(outerValue), [tag("div", attrs(innerValue))]),
+        );
+
+        outer = document.createElement("div");
+        inner = document.createElement("div");
+        outer.appendChild(inner);
+        document.body.appendChild(outer);
+
+        outerVdom.elm = outer;
+        outerVdom.children[0].elm = inner;
+
+        EventListenerRegistry.reconcile(Renderer.resolveDragBindings());
+      };
+
+      afterEach(() => {
+        outer.remove();
+      });
+
+      it("takes the inner drop target's drop effect", () => {
+        // <div $drop="my_action" $data_transfer={drop_effect: :copy}>
+        //   <div $drop="my_action" $data_transfer={drop_effect: :move}></div>
+        // </div>
+        renderNested(dropEffect("copy"), dropEffect("move"));
+
+        const event = dragEvent("dragover");
+        inner.dispatchEvent(event);
+
+        assert.equal(event.dataTransfer.dropEffect, "move");
+      });
+
+      it("lets the inner drop target refuse the drop the outer one accepts", () => {
+        // <div $drop="my_action" $data_transfer={drop_effect: :copy}>
+        //   <div $drop="my_action" $data_transfer={drop_effect: :none}></div>
+        // </div>
+        renderNested(dropEffect("copy"), dropEffect("none"));
+
+        const event = dragEvent("dragover");
+        inner.dispatchEvent(event);
+
+        assert.equal(event.dataTransfer.dropEffect, "none");
+      });
+
+      it("takes the outer drop target's drop effect when the inner one declares no drop effect", () => {
+        // <div $drop="my_action" $data_transfer={drop_effect: :copy}>
+        //   <div $drop="my_action"></div>
+        // </div>
+        renderNested(dropEffect("copy"), null);
+
+        const event = dragEvent("dragover");
+        inner.dispatchEvent(event);
+
+        assert.equal(event.dataTransfer.dropEffect, "copy");
+      });
+
+      it("takes the element's drop effect over the window's", () => {
+        // <window $drop="my_action" $data_transfer={drop_effect: :link} />
+        // <div $drop="my_action">
+        //   <div $drop="my_action" $data_transfer={drop_effect: :move}></div>
+        // </div>
+        renderNested(null, dropEffect("move"));
+
+        render(tag("window", [dropAttr, dataTransferAttr(dropEffect("link"))]));
+
+        EventListenerRegistry.reconcile(Renderer.resolveDragBindings());
+
+        const event = dragEvent("dragover");
+        inner.dispatchEvent(event);
+
+        assert.equal(event.dataTransfer.dropEffect, "move");
+      });
+
+      it("sets the drop effect before the element's own bindings run", () => {
+        // <div $drop="my_action">
+        //   <div $drop="my_action" $data_transfer={drop_effect: :move}></div>
+        // </div>
+        renderNested(null, dropEffect("move"));
+
+        // Stands for the inner element's $drag_over binding, which Snabbdom attaches in the bubble
+        // phase.
+        let seenDropEffect = null;
+
+        inner.addEventListener("dragover", (event) => {
+          seenDropEffect = event.dataTransfer.dropEffect;
+        });
+
+        inner.dispatchEvent(dragEvent("dragover"));
+
+        assert.equal(seenDropEffect, "move");
+      });
+    });
+
+    describe("invalid values", () => {
+      it("raises for a value that is neither a keyword list nor a map", () => {
+        assertBoxedError(
+          () =>
+            render(tag("div", [dropAttr, dataTransferAttr(Type.atom("move"))])),
+          "Hologram.MisuseError",
+          "the $data_transfer attribute takes a keyword list or a map, got :move",
+        );
+      });
+
+      it("raises for a list that isn't a keyword list", () => {
+        assertBoxedError(
+          () =>
+            render(
+              tag("div", [
+                dropAttr,
+                dataTransferAttr(Type.list([Type.atom("move")])),
+              ]),
+            ),
+          "Hologram.MisuseError",
+          "the $data_transfer attribute takes a keyword list or a map, got [:move]",
+        );
+      });
+
+      it("raises for an improper list", () => {
+        const improperList = Type.improperList([
+          Type.tuple([Type.atom("drop_effect"), Type.atom("move")]),
+          Type.atom("a"),
+        ]);
+
+        assertBoxedError(
+          () => render(tag("div", [dropAttr, dataTransferAttr(improperList)])),
+          "Hologram.MisuseError",
+          "the $data_transfer attribute takes a keyword list or a map, got [{:drop_effect, :move} | :a]",
+        );
+      });
+
+      it("raises for a struct", () => {
+        const struct = Type.struct("MyStruct", [
+          [Type.atom("drop_effect"), Type.atom("move")],
+        ]);
+
+        assertBoxedError(
+          () => render(tag("div", [dropAttr, dataTransferAttr(struct)])),
+          "Hologram.MisuseError",
+          "the $data_transfer attribute takes a keyword list or a map, got %{__struct__: MyStruct, drop_effect: :move}",
+        );
+      });
+
+      it("raises for an unknown key", () => {
+        assertBoxedError(
+          () =>
+            render(
+              tag("div", [
+                dropAttr,
+                dataTransferAttr(
+                  Type.keywordList([[Type.atom("effect"), Type.atom("move")]]),
+                ),
+              ]),
+            ),
+          "Hologram.MisuseError",
+          "the $data_transfer attribute takes the :data, :drop_effect, :effects_allowed and :image keys, got :effect",
+        );
+      });
+
+      it("raises for a map key that isn't an atom", () => {
+        assertBoxedError(
+          () =>
+            render(
+              tag("div", [
+                dropAttr,
+                dataTransferAttr(
+                  Type.map([
+                    [Type.bitstring("drop_effect"), Type.atom("move")],
+                  ]),
+                ),
+              ]),
+            ),
+          "Hologram.MisuseError",
+          'the $data_transfer attribute takes the :data, :drop_effect, :effects_allowed and :image keys, got "drop_effect"',
+        );
+      });
+
+      it("raises for a key given twice", () => {
+        assertBoxedError(
+          () =>
+            render(
+              tag("div", [
+                dropAttr,
+                dataTransferAttr(
+                  Type.keywordList([
+                    [Type.atom("drop_effect"), Type.atom("move")],
+                    [Type.atom("drop_effect"), Type.atom("copy")],
+                  ]),
+                ),
+              ]),
+            ),
+          "Hologram.MisuseError",
+          "the $data_transfer attribute takes each key once, but got the :drop_effect key twice",
+        );
+      });
+
+      it("raises for a key given twice before judging the entries", () => {
+        assertBoxedError(
+          () =>
+            render(
+              tag("div", [
+                dropAttr,
+                dataTransferAttr(
+                  Type.keywordList([
+                    [Type.atom("drop_effect"), Type.atom("all")],
+                    [Type.atom("drop_effect"), Type.atom("move")],
+                  ]),
+                ),
+              ]),
+            ),
+          "Hologram.MisuseError",
+          "the $data_transfer attribute takes each key once, but got the :drop_effect key twice",
+        );
+      });
+
+      it("judges a keyword list's entries in the order written", () => {
+        assertBoxedError(
+          () =>
+            render(
+              tag("div", [
+                dropAttr,
+                dataTransferAttr(
+                  Type.keywordList([
+                    [Type.atom("effect"), Type.atom("move")],
+                    [Type.atom("drop_effect"), Type.atom("all")],
+                  ]),
+                ),
+              ]),
+            ),
+          "Hologram.MisuseError",
+          "the $data_transfer attribute takes the :data, :drop_effect, :effects_allowed and :image keys, got :effect",
+        );
+      });
+
+      it("judges a map's entries in the order of their keys", () => {
+        assertBoxedError(
+          () =>
+            render(
+              tag("div", [
+                dropAttr,
+                dataTransferAttr(
+                  Type.map([
+                    [Type.atom("effect"), Type.atom("move")],
+                    [Type.atom("drop_effect"), Type.atom("all")],
+                  ]),
+                ),
+              ]),
+            ),
+          "Hologram.MisuseError",
+          "the $data_transfer drop_effect takes :none, :copy, :move or :link, got :all",
+        );
+      });
+
+      it("raises for a drop effect outside the drop effects", () => {
+        assertBoxedError(
+          () =>
+            render(tag("div", [dropAttr, dataTransferAttr(dropEffect("all"))])),
+          "Hologram.MisuseError",
+          "the $data_transfer drop_effect takes :none, :copy, :move or :link, got :all",
+        );
+      });
+
+      it("raises for a drop effect that isn't an atom", () => {
+        assertBoxedError(
+          () =>
+            render(
+              tag("div", [
+                dropAttr,
+                dataTransferAttr(
+                  Type.keywordList([
+                    [Type.atom("drop_effect"), Type.bitstring("move")],
+                  ]),
+                ),
+              ]),
+            ),
+          "Hologram.MisuseError",
+          'the $data_transfer drop_effect takes :none, :copy, :move or :link, got "move"',
+        );
+      });
+
+      it("raises for a drop effect on a tag with no $drop binding", () => {
+        assertBoxedError(
+          () => render(tag("div", [dataTransferAttr(dropEffect("move"))])),
+          "Hologram.MisuseError",
+          "the $data_transfer drop_effect goes on a tag with a $drop binding, which makes it a drop target",
+        );
+      });
+
+      it("raises for a drop effect on a <window> tag with no $drop binding", () => {
+        assertBoxedError(
+          () => render(tag("window", [dataTransferAttr(dropEffect("move"))])),
+          "Hologram.MisuseError",
+          "the $data_transfer drop_effect goes on a tag with a $drop binding, which makes it a drop target",
+        );
+      });
+    });
+  });
+
+  describe("drag source", () => {
+    const dataTransferAttr = (value) =>
+      Type.tuple([
+        Type.bitstring("$data_transfer"),
+        Type.list([Type.tuple([Type.atom("expression"), Type.tuple([value])])]),
+      ]);
+
+    const dataEntry = (pairs) => [
+      Type.atom("data"),
+      Type.map(
+        pairs.map(([type, value]) => [
+          Type.bitstring(type),
+          value === null ? Type.nil() : Type.bitstring(value),
+        ]),
+      ),
+    ];
+
+    const effectsEntry = (effects) => [
+      Type.atom("effects_allowed"),
+      Array.isArray(effects)
+        ? Type.list(effects.map((effect) => Type.atom(effect)))
+        : Type.atom(effects),
+    ];
+
+    const tag = (tagName, attrsDom, childrenDom = []) =>
+      Type.tuple([
+        Type.atom("element"),
+        Type.bitstring(tagName),
+        Type.list(attrsDom),
+        Type.list(childrenDom),
+      ]);
+
+    const render = (node) =>
+      Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+
+    // A DataTransfer that keeps its data by type, the way a dragstart's does.
+    const buildStore = () => {
+      const data = new Map();
+
+      return {
+        clearData: sinon.spy((type) => data.delete(type)),
+        data,
+        effectAllowed: "uninitialized",
+        setData: sinon.spy((type, value) => data.set(type, value)),
+        setDragImage: sinon.spy(),
+        get types() {
+          return [...data.keys()];
+        },
+      };
+    };
+
+    const dispatchDragStart = (element, store) => {
+      const event = new Event("dragstart", {bubbles: true, cancelable: true});
+      Object.defineProperty(event, "dataTransfer", {value: store});
+      element.dispatchEvent(event);
+    };
+
+    let outer;
+
+    // Renders an outer element with the given $data_transfer entries (null for none) around an inner
+    // one with its own (null for none) and a child declaring nothing, attaches them to live
+    // elements and reconciles their listeners. Returns the live inner element and child.
+    const renderNested = (outerEntries, innerEntries) => {
+      const attrs = (entries) =>
+        entries === null ? [] : [dataTransferAttr(Type.keywordList(entries))];
+
+      const outerVdom = render(
+        tag("div", attrs(outerEntries), [
+          tag("div", attrs(innerEntries), [tag("span", [])]),
+        ]),
+      );
+
+      outer = document.createElement("div");
+      const inner = document.createElement("div");
+      const child = document.createElement("span");
+
+      inner.appendChild(child);
+      outer.appendChild(inner);
+      document.body.appendChild(outer);
+
+      outerVdom.elm = outer;
+      outerVdom.children[0].elm = inner;
+      outerVdom.children[0].children[0].elm = child;
+
+      EventListenerRegistry.reconcile(Renderer.resolveDragBindings());
+
+      return {child, inner};
+    };
+
+    beforeEach(() => {
+      Renderer.dragBindings = [];
+      Renderer.listenerBindings = [];
+      outer = null;
+    });
+
+    afterEach(() => {
+      EventListenerRegistry.detachAll();
+      outer?.remove();
+    });
+
+    it("collects a capture-phase dragstart listener for an element with data", () => {
+      // <div $data_transfer={data: %{"text/plain" => "Buy milk"}}></div>
+      const vdom = render(
+        tag("div", [
+          dataTransferAttr(
+            Type.keywordList([dataEntry([["text/plain", "Buy milk"]])]),
+          ),
+        ]),
+      );
+
+      vdom.elm = document.createElement("div");
+
+      assert.deepStrictEqual(
+        Renderer.resolveDragBindings().map(({target, key}) => [target, key]),
+        [[vdom.elm, "capture:dragstart"]],
+      );
+    });
+
+    it("collects a capture-phase dragstart listener for an element with allowed effects", () => {
+      // <div $data_transfer={effects_allowed: :move}></div>
+      const vdom = render(
+        tag("div", [
+          dataTransferAttr(Type.keywordList([effectsEntry("move")])),
+        ]),
+      );
+
+      vdom.elm = document.createElement("div");
+
+      assert.deepStrictEqual(
+        Renderer.resolveDragBindings().map(({key}) => key),
+        ["capture:dragstart"],
+      );
+    });
+
+    it("collects a capture-phase dragstart listener for an element with a drag image", () => {
+      // <div $data_transfer={image: %{ref: :task_preview}}></div>
+      const vdom = render(
+        tag("div", [
+          dataTransferAttr(
+            Type.keywordList([
+              [
+                Type.atom("image"),
+                Type.map([[Type.atom("ref"), Type.atom("task_preview")]]),
+              ],
+            ]),
+          ),
+        ]),
+      );
+
+      vdom.elm = document.createElement("div");
+
+      assert.deepStrictEqual(
+        Renderer.resolveDragBindings().map(({key}) => key),
+        ["capture:dragstart"],
+      );
+    });
+
+    it("collects nothing for an element that declares only a drop effect", () => {
+      // <div $drop="my_action" $data_transfer={drop_effect: :move}></div>
+      render(
+        tag("div", [
+          Type.tuple([
+            Type.bitstring("$drop"),
+            Type.list([
+              Type.tuple([Type.atom("text"), Type.bitstring("my_action")]),
+            ]),
+          ]),
+          dataTransferAttr(
+            Type.keywordList([[Type.atom("drop_effect"), Type.atom("move")]]),
+          ),
+        ]),
+      );
+
+      assert.deepStrictEqual(
+        Renderer.dragBindings.map(({eventName}) => eventName),
+        ["dragenter", "dragover"],
+      );
+    });
+
+    it("puts each type's data on the drag and removes a nil type", () => {
+      // <div $data_transfer={data: %{"text/plain" => "Buy milk", "text/uri-list" => nil}}></div>
+      const {inner} = renderNested(null, [
+        dataEntry([
+          ["text/plain", "Buy milk"],
+          ["text/uri-list", null],
+        ]),
+      ]);
+
+      const store = buildStore();
+      store.data.set("text/uri-list", "https://example.com");
+
+      dispatchDragStart(inner, store);
+
+      assert.deepStrictEqual([...store.data], [["text/plain", "Buy milk"]]);
+
+      sinon.assert.calledOnceWithExactly(store.clearData, "text/uri-list");
+    });
+
+    it("leaves the allowed effects alone when it declares none", () => {
+      // <div $data_transfer={data: %{"text/plain" => "Buy milk"}}></div>
+      const {inner} = renderNested(null, [
+        dataEntry([["text/plain", "Buy milk"]]),
+      ]);
+
+      const store = buildStore();
+
+      dispatchDragStart(inner, store);
+
+      assert.equal(store.effectAllowed, "uninitialized");
+    });
+
+    it("leaves the data alone when it declares none", () => {
+      // <div $data_transfer={effects_allowed: :move}></div>
+      const {inner} = renderNested(null, [effectsEntry("move")]);
+
+      const store = buildStore();
+
+      dispatchDragStart(inner, store);
+
+      sinon.assert.notCalled(store.setData);
+      sinon.assert.notCalled(store.clearData);
+    });
+
+    for (const [effects, effectAllowed] of [
+      [[], "none"],
+      ["copy", "copy"],
+      ["link", "link"],
+      ["move", "move"],
+      [["copy", "link"], "copyLink"],
+      [["copy", "move"], "copyMove"],
+      [["link", "move"], "linkMove"],
+      [["copy", "link", "move"], "all"],
+      [["move", "copy", "move"], "copyMove"],
+    ]) {
+      it(`allows ${effectAllowed} for ${JSON.stringify(effects)}`, () => {
+        // <div $data_transfer={effects_allowed: ...}></div>
+        const {inner} = renderNested(null, [effectsEntry(effects)]);
+
+        const store = buildStore();
+
+        dispatchDragStart(inner, store);
+
+        assert.equal(store.effectAllowed, effectAllowed);
+      });
+    }
+
+    it("applies to a drag that starts on a child declaring nothing", () => {
+      // <div $data_transfer={data: %{"text/plain" => "Buy milk"}}><span></span></div>
+      const {child} = renderNested(null, [
+        dataEntry([["text/plain", "Buy milk"]]),
+      ]);
+
+      const store = buildStore();
+
+      dispatchDragStart(child, store);
+
+      assert.deepStrictEqual([...store.data], [["text/plain", "Buy milk"]]);
+    });
+
+    it("applies only the nearest source of nested ones", () => {
+      // <div $data_transfer={data: %{"application/x-task" => "42"}, effects_allowed: :move}>
+      //   <div $data_transfer={data: %{"application/x-tag" => "urgent"}}></div>
+      // </div>
+      const {inner} = renderNested(
+        [dataEntry([["application/x-task", "42"]]), effectsEntry("move")],
+        [dataEntry([["application/x-tag", "urgent"]])],
+      );
+
+      const store = buildStore();
+
+      dispatchDragStart(inner, store);
+
+      assert.deepStrictEqual(
+        [...store.data],
+        [["application/x-tag", "urgent"]],
+      );
+
+      assert.equal(store.effectAllowed, "uninitialized");
+
+      sinon.assert.calledOnceWithExactly(
+        store.setData,
+        "application/x-tag",
+        "urgent",
+      );
+    });
+
+    it("applies the outer source to a drag that starts outside the inner one", () => {
+      // <div $data_transfer={data: %{"application/x-task" => "42"}}>
+      //   <div $data_transfer={data: %{"application/x-tag" => "urgent"}}></div>
+      // </div>
+      renderNested(
+        [dataEntry([["application/x-task", "42"]])],
+        [dataEntry([["application/x-tag", "urgent"]])],
+      );
+
+      const store = buildStore();
+
+      dispatchDragStart(outer, store);
+
+      assert.deepStrictEqual([...store.data], [["application/x-task", "42"]]);
+    });
+
+    it("applies the source before the bindings on the drag's path run", () => {
+      // <div $data_transfer={data: %{"text/plain" => "Buy milk"}}>
+      //   <div $drag_start="my_action"></div>
+      // </div>
+      const {inner} = renderNested(
+        [dataEntry([["text/plain", "Buy milk"]])],
+        null,
+      );
+
+      // Stands for the inner element's $drag_start binding, which Snabbdom attaches in the bubble
+      // phase, and which puts the placeholder on a drag that carries no data.
+      let seenTypes = null;
+
+      inner.addEventListener("dragstart", (event) => {
+        DragEvent.prepareEvent(event);
+        seenTypes = event.dataTransfer.types;
+      });
+
+      dispatchDragStart(inner, buildStore());
+
+      assert.deepStrictEqual(seenTypes, ["text/plain"]);
+    });
+
+    it("applies the source before its own bindings run", () => {
+      // <div $data_transfer={data: %{"text/plain" => "Buy milk"}} $drag_start="my_action"></div>
+      const {inner} = renderNested(null, [
+        dataEntry([["text/plain", "Buy milk"]]),
+      ]);
+
+      // Stands for the source's own $drag_start binding, which Snabbdom attaches in the bubble
+      // phase.
+      let seenTypes = null;
+
+      inner.addEventListener("dragstart", (event) => {
+        DragEvent.prepareEvent(event);
+        seenTypes = event.dataTransfer.types;
+      });
+
+      dispatchDragStart(inner, buildStore());
+
+      assert.deepStrictEqual(seenTypes, ["text/plain"]);
+    });
+
+    it("forgets a source the last render no longer declares", () => {
+      // <div $data_transfer={data: %{"application/x-task" => "42"}}>
+      //   <div $data_transfer={data: %{"application/x-tag" => "urgent"}}></div>
+      // </div>
+      const {child, inner} = renderNested(
+        [dataEntry([["application/x-task", "42"]])],
+        [dataEntry([["application/x-tag", "urgent"]])],
+      );
+
+      Renderer.dragBindings = [];
+
+      // <div $data_transfer={data: %{"application/x-task" => "42"}}><div></div></div>
+      const outerVdom = render(
+        tag(
+          "div",
+          [
+            dataTransferAttr(
+              Type.keywordList([dataEntry([["application/x-task", "42"]])]),
+            ),
+          ],
+          [tag("div", [], [tag("span", [])])],
+        ),
+      );
+
+      outerVdom.elm = outer;
+      outerVdom.children[0].elm = inner;
+      outerVdom.children[0].children[0].elm = child;
+
+      EventListenerRegistry.reconcile(Renderer.resolveDragBindings());
+
+      const store = buildStore();
+
+      dispatchDragStart(inner, store);
+
+      assert.deepStrictEqual([...store.data], [["application/x-task", "42"]]);
+    });
+
+    it("puts the data on the drag in the order of its types", () => {
+      // <div $data_transfer={data: %{"text/uri-list" => "https://example.com", "text/plain" => "Example"}}></div>
+      const {inner} = renderNested(null, [
+        dataEntry([
+          ["text/uri-list", "https://example.com"],
+          ["text/plain", "Example"],
+        ]),
+      ]);
+
+      const store = buildStore();
+
+      dispatchDragStart(inner, store);
+
+      assert.deepStrictEqual(store.types, ["text/plain", "text/uri-list"]);
+    });
+
+    it("applies what the last render declared", () => {
+      const element = document.createElement("div");
+
+      for (const value of ["Buy milk", "Buy bread"]) {
+        Renderer.dragBindings = [];
+
+        // <div $data_transfer={data: %{"text/plain" => value}}></div>
+        const vdom = render(
+          tag("div", [
+            dataTransferAttr(
+              Type.keywordList([dataEntry([["text/plain", value]])]),
+            ),
+          ]),
+        );
+
+        vdom.elm = element;
+
+        EventListenerRegistry.reconcile(Renderer.resolveDragBindings());
+      }
+
+      const store = buildStore();
+
+      dispatchDragStart(element, store);
+
+      assert.deepStrictEqual([...store.data], [["text/plain", "Buy bread"]]);
+    });
+
+    it("doesn't throw on a dragstart with no DataTransfer", () => {
+      // <div $data_transfer={data: %{"text/plain" => "Buy milk"}}></div>
+      const {inner} = renderNested(null, [
+        dataEntry([["text/plain", "Buy milk"]]),
+      ]);
+
+      assert.doesNotThrow(() => dispatchDragStart(inner, null));
+    });
+
+    describe("invalid values", () => {
+      const raises = (entries, message, tagName = "div") =>
+        assertBoxedError(
+          () =>
+            render(tag(tagName, [dataTransferAttr(Type.keywordList(entries))])),
+          "Hologram.MisuseError",
+          message,
+        );
+
+      it("raises for data that isn't a map", () => {
+        raises(
+          [[Type.atom("data"), Type.bitstring("Buy milk")]],
+          'the $data_transfer data takes a map of drag data types to strings or nil, like %{"text/plain" => "Buy milk"}, got "Buy milk"',
+        );
+      });
+
+      it("raises for data whose type isn't a string", () => {
+        raises(
+          [
+            [
+              Type.atom("data"),
+              Type.map([[Type.atom("text"), Type.bitstring("Buy milk")]]),
+            ],
+          ],
+          'the $data_transfer data takes a map of drag data types to strings or nil, like %{"text/plain" => "Buy milk"}, got %{text: "Buy milk"}',
+        );
+      });
+
+      it("raises for data whose value isn't a string or nil", () => {
+        raises(
+          [
+            [
+              Type.atom("data"),
+              Type.map([
+                [Type.bitstring("application/x-task"), Type.integer(42)],
+              ]),
+            ],
+          ],
+          'the $data_transfer data takes a map of drag data types to strings or nil, like %{"text/plain" => "Buy milk"}, got %{"application/x-task" => 42}',
+        );
+      });
+
+      it("raises for data that is a struct", () => {
+        const struct = Type.struct("MyStruct", [
+          [Type.bitstring("text/plain"), Type.bitstring("Buy milk")],
+        ]);
+
+        raises(
+          [[Type.atom("data"), struct]],
+          'the $data_transfer data takes a map of drag data types to strings or nil, like %{"text/plain" => "Buy milk"}, got %{:__struct__ => MyStruct, "text/plain" => "Buy milk"}',
+        );
+      });
+
+      it("raises for data whose type isn't valid UTF-8", () => {
+        raises(
+          [
+            [
+              Type.atom("data"),
+              Type.map([
+                [Bitstring.fromBytes([255]), Type.bitstring("Buy milk")],
+              ]),
+            ],
+          ],
+          'the $data_transfer data takes a map of drag data types to strings or nil, like %{"text/plain" => "Buy milk"}, got %{<<255>> => "Buy milk"}',
+        );
+      });
+
+      it("raises for data whose value isn't valid UTF-8", () => {
+        raises(
+          [
+            [
+              Type.atom("data"),
+              Type.map([
+                [Type.bitstring("text/plain"), Bitstring.fromBytes([255])],
+              ]),
+            ],
+          ],
+          'the $data_transfer data takes a map of drag data types to strings or nil, like %{"text/plain" => "Buy milk"}, got %{"text/plain" => <<255>>}',
+        );
+      });
+
+      it("raises for an allowed effect outside the effects", () => {
+        raises(
+          [effectsEntry("all")],
+          "the $data_transfer effects_allowed takes :copy, :move or :link, or a list of them, got :all",
+        );
+      });
+
+      it("raises for a list of allowed effects holding one outside the effects", () => {
+        raises(
+          [effectsEntry(["move", "none"])],
+          "the $data_transfer effects_allowed takes :copy, :move or :link, or a list of them, got [:move, :none]",
+        );
+      });
+
+      for (const tagName of ["document", "window"]) {
+        it(`raises for data on a <${tagName}> tag before judging it`, () => {
+          raises(
+            [[Type.atom("data"), Type.bitstring("Buy milk")]],
+            `the $data_transfer data goes on the element a drag starts from, so a <${tagName}> tag can't take it`,
+            tagName,
+          );
+        });
+
+        it(`raises for allowed effects on a <${tagName}> tag before judging them`, () => {
+          raises(
+            [effectsEntry("all")],
+            `the $data_transfer effects_allowed goes on the element a drag starts from, so a <${tagName}> tag can't take it`,
+            tagName,
+          );
+        });
+      }
+    });
+
+    describe("drag image", () => {
+      const imageEntry = (pairs) => [Type.atom("image"), Type.map(pairs)];
+
+      const preview = Type.tuple([Type.atom("task_preview"), Type.integer(42)]);
+
+      let consoleErrorStub, previewElement;
+
+      // Drags the inner element of renderNested with the given entries on it, and returns the
+      // drag's DataTransfer.
+      const drag = (outerEntries, innerEntries) => {
+        const {inner} = renderNested(outerEntries, innerEntries);
+        const store = buildStore();
+
+        dispatchDragStart(inner, store);
+
+        return store;
+      };
+
+      beforeEach(() => {
+        previewElement = document.createElement("img");
+
+        ElementRefRegistry.replace(
+          new Map([[Type.encodeMapKey(preview), previewElement]]),
+          Type.alias("MyPage"),
+        );
+
+        consoleErrorStub = sinon.stub(console, "error");
+      });
+
+      afterEach(() => {
+        consoleErrorStub.restore();
+        ElementRefRegistry.clear();
+        ElementRefRegistry.pageRefNames = new Map();
+      });
+
+      it("puts the element rendered under the ref on the drag at its offsets", () => {
+        // <div $data_transfer={image: %{ref: {:task_preview, 42}, x: 16, y: 8}}></div>
+        const store = drag(null, [
+          imageEntry([
+            [Type.atom("ref"), preview],
+            [Type.atom("x"), Type.integer(16)],
+            [Type.atom("y"), Type.integer(8)],
+          ]),
+        ]);
+
+        sinon.assert.calledOnceWithExactly(
+          store.setDragImage,
+          previewElement,
+          16,
+          8,
+        );
+      });
+
+      it("puts the image at no offset by default", () => {
+        // <div $data_transfer={image: %{ref: {:task_preview, 42}}}></div>
+        const store = drag(null, [imageEntry([[Type.atom("ref"), preview]])]);
+
+        sinon.assert.calledOnceWithExactly(
+          store.setDragImage,
+          previewElement,
+          0,
+          0,
+        );
+      });
+
+      it("leaves the browser's image for a nil ref", () => {
+        // <div $data_transfer={image: %{ref: nil}}></div>
+        const store = drag(null, [
+          imageEntry([[Type.atom("ref"), Type.nil()]]),
+        ]);
+
+        sinon.assert.notCalled(store.setDragImage);
+        sinon.assert.notCalled(consoleErrorStub);
+      });
+
+      it("logs and leaves the browser's image for a ref nothing is rendered under", () => {
+        // <div $data_transfer={image: %{ref: :missing}}></div>
+        const store = drag(null, [
+          imageEntry([[Type.atom("ref"), Type.atom("missing")]]),
+        ]);
+
+        sinon.assert.notCalled(store.setDragImage);
+
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          "Hologram: no element is rendered under the drag image's ref :missing, so the browser's default drag image is used",
+        );
+      });
+
+      it("says a template declares the ref nothing renders, without advice for actions", () => {
+        ElementRefRegistry.putPageRefNames("Elixir.MyPage", [["missing", 0]]);
+
+        // <div $data_transfer={image: %{ref: :missing}}></div>
+        drag(null, [imageEntry([[Type.atom("ref"), Type.atom("missing")]])]);
+
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          "Hologram: no element is rendered under the drag image's ref :missing - a template declares the ref, but nothing renders it right now, so the browser's default drag image is used",
+        );
+      });
+
+      for (const builtIn of ["document", "window"]) {
+        it(`logs and leaves the browser's image for the :${builtIn} ref`, () => {
+          // <div $data_transfer={image: %{ref: :document}}></div> or the same with :window
+          const store = drag(null, [
+            imageEntry([[Type.atom("ref"), Type.atom(builtIn)]]),
+          ]);
+
+          sinon.assert.notCalled(store.setDragImage);
+
+          sinon.assert.calledOnceWithExactly(
+            consoleErrorStub,
+            `Hologram: the drag image needs an element, but :${builtIn} names the ${builtIn}, so the browser's default drag image is used`,
+          );
+        });
+      }
+
+      it("leaves the browser's image for an inner source declaring none", () => {
+        // <div $data_transfer={image: %{ref: {:task_preview, 42}}}>
+        //   <div $data_transfer={data: %{"application/x-tag" => "urgent"}}></div>
+        // </div>
+        const store = drag(
+          [imageEntry([[Type.atom("ref"), preview]])],
+          [dataEntry([["application/x-tag", "urgent"]])],
+        );
+
+        sinon.assert.notCalled(store.setDragImage);
+      });
+
+      describe("invalid values", () => {
+        const raises = (image, message) =>
+          assertBoxedError(
+            () =>
+              render(
+                tag("div", [
+                  dataTransferAttr(
+                    Type.keywordList([[Type.atom("image"), image]]),
+                  ),
+                ]),
+              ),
+            "Hologram.MisuseError",
+            message,
+          );
+
+        it("raises for an image that isn't a map", () => {
+          raises(
+            Type.atom("task_preview"),
+            "the $data_transfer image takes a map with a ref and optional integer x and y offsets, like %{ref: :task_preview, x: 16, y: 16}, got :task_preview",
+          );
+        });
+
+        it("raises for an image with no ref", () => {
+          raises(
+            Type.map([[Type.atom("x"), Type.integer(16)]]),
+            "the $data_transfer image takes a map with a ref and optional integer x and y offsets, like %{ref: :task_preview, x: 16, y: 16}, got %{x: 16}",
+          );
+        });
+
+        it("raises for an image with a key it doesn't take", () => {
+          raises(
+            Type.map([
+              [Type.atom("width"), Type.integer(16)],
+              [Type.atom("ref"), Type.atom("task_preview")],
+            ]),
+            "the $data_transfer image takes a map with a ref and optional integer x and y offsets, like %{ref: :task_preview, x: 16, y: 16}, got %{ref: :task_preview, width: 16}",
+          );
+        });
+
+        it("raises for an offset that isn't an integer", () => {
+          raises(
+            Type.map([
+              [Type.atom("x"), Type.float(16.5)],
+              [Type.atom("ref"), Type.atom("task_preview")],
+            ]),
+            "the $data_transfer image takes a map with a ref and optional integer x and y offsets, like %{ref: :task_preview, x: 16, y: 16}, got %{ref: :task_preview, x: 16.5}",
+          );
+        });
+
+        it("raises for a ref that isn't an identifier", () => {
+          raises(
+            Type.map([[Type.atom("ref"), Type.bitstring("task_preview")]]),
+            'the $data_transfer image takes a map with a ref and optional integer x and y offsets, like %{ref: :task_preview, x: 16, y: 16}, got %{ref: "task_preview"}',
+          );
+        });
+
+        it("raises for a native value as the ref", () => {
+          raises(
+            Type.map([
+              [
+                Type.atom("ref"),
+                Type.nativeValueStruct("object", Type.integer(1)),
+              ],
+            ]),
+            "the $data_transfer image takes a map with a ref and optional integer x and y offsets, like %{ref: :task_preview, x: 16, y: 16}, got %{ref: %{__struct__: Hologram.JS.NativeValue, type: :object, value: 1}}",
+          );
+        });
+
+        it("raises for an image that is a struct", () => {
+          raises(
+            Type.struct("MyStruct", [
+              [Type.atom("ref"), Type.atom("task_preview")],
+            ]),
+            "the $data_transfer image takes a map with a ref and optional integer x and y offsets, like %{ref: :task_preview, x: 16, y: 16}, got %{__struct__: MyStruct, ref: :task_preview}",
+          );
+        });
+
+        for (const tagName of ["document", "window"]) {
+          it(`raises for a drag image on a <${tagName}> tag`, () => {
+            assertBoxedError(
+              () =>
+                render(
+                  tag(tagName, [
+                    dataTransferAttr(
+                      Type.keywordList([
+                        imageEntry([[Type.atom("ref"), preview]]),
+                      ]),
+                    ),
+                  ]),
+                ),
+              "Hologram.MisuseError",
+              `the $data_transfer image goes on the element a drag starts from, so a <${tagName}> tag can't take it`,
+            );
+          });
+        }
+      });
+    });
+  });
+
+  describe("focus", () => {
+    const boolAttr = (name) =>
+      Type.tuple([Type.bitstring(name), Type.keywordList()]);
+
+    const exprAttr = (name, value) =>
+      Type.tuple([
+        Type.bitstring(name),
+        Type.keywordList([[Type.atom("expression"), Type.tuple([value])]]),
+      ]);
+
+    const textAttr = (name, text) =>
+      Type.tuple([
+        Type.bitstring(name),
+        Type.keywordList([[Type.atom("text"), Type.bitstring(text)]]),
+      ]);
+
+    const spreadAttr = (entries) =>
+      Type.tuple([
+        Type.atom("spread"),
+        Type.tuple([Type.keywordList(entries)]),
+      ]);
+
+    const render = (attrs, tagName = "input") =>
+      Renderer.renderDom(
+        Type.tuple([
+          Type.atom("element"),
+          Type.bitstring(tagName),
+          Type.list(attrs),
+          Type.list(),
+        ]),
+        context,
+        slots,
+        defaultTarget,
+        parentTagName,
+      );
+
+    // A rendered vnode standing in for the patched one: Snabbdom hands the hooks the vnode with
+    // its live element attached.
+    const patched = (vnode, elm = {}) => Object.assign(vnode, {elm});
+
+    afterEach(() => {
+      Renderer.resetFocusCandidates();
+      Renderer.isPageArrival = false;
+    });
+
+    describe("$focused attribute", () => {
+      it("truthy expression renders autofocus and marks the element focused", () => {
+        const result = render([exprAttr("$focused", Type.bitstring("yes"))]);
+
+        assert.isTrue(result.data.attrs.autofocus);
+        assert.isTrue(result.data.hologramFocused);
+      });
+
+      it("false expression renders no autofocus and marks the element unfocused", () => {
+        const result = render([exprAttr("$focused", Type.boolean(false))]);
+
+        assert.notProperty(result.data.attrs, "autofocus");
+        assert.isFalse(result.data.hologramFocused);
+      });
+
+      it("nil expression renders no autofocus and marks the element unfocused", () => {
+        const result = render([exprAttr("$focused", Type.nil())]);
+
+        assert.notProperty(result.data.attrs, "autofocus");
+        assert.isFalse(result.data.hologramFocused);
+      });
+
+      it("bare $focused is true", () => {
+        const result = render([boolAttr("$focused")]);
+
+        assert.isTrue(result.data.attrs.autofocus);
+        assert.isTrue(result.data.hologramFocused);
+      });
+
+      it("the last $focused wins", () => {
+        const result = render([
+          exprAttr("$focused", Type.boolean(true)),
+          exprAttr("$focused", Type.boolean(false)),
+        ]);
+
+        assert.notProperty(result.data.attrs, "autofocus");
+        assert.isFalse(result.data.hologramFocused);
+      });
+
+      it("a false $focused drops an autofocus from a spread", () => {
+        const result = render([
+          spreadAttr([[Type.atom("autofocus"), Type.boolean(true)]]),
+          exprAttr("$focused", Type.boolean(false)),
+        ]);
+
+        assert.notProperty(result.data.attrs, "autofocus");
+      });
+
+      it("a true $focused overrides a false autofocus from a spread", () => {
+        const result = render([
+          exprAttr("$focused", Type.boolean(true)),
+          spreadAttr([[Type.atom("autofocus"), Type.boolean(false)]]),
+        ]);
+
+        assert.isTrue(result.data.attrs.autofocus);
+      });
+
+      it("binds no event listener", () => {
+        const result = render([exprAttr("$focused", Type.boolean(true))]);
+
+        assert.deepStrictEqual(result.data.on, {});
+      });
+
+      it("a literal autofocus alone doesn't mark the element", () => {
+        const result = render([boolAttr("autofocus")]);
+
+        assert.isTrue(result.data.attrs.autofocus);
+        assert.notProperty(result.data, "hologramFocused");
+        assert.isFunction(result.data.hook.insert);
+      });
+
+      it("an element without autofocus or $focused gets no hooks", () => {
+        const result = render([textAttr("id", "abc")]);
+
+        assert.notProperty(result.data, "hook");
+      });
+    });
+
+    describe("focus hooks", () => {
+      it("insert collects an element rendered with $focused true", () => {
+        const result = patched(
+          render([exprAttr("$focused", Type.boolean(true))]),
+        );
+
+        result.data.hook.insert(result);
+
+        assert.deepStrictEqual(Renderer.focusCandidates, [result.elm]);
+      });
+
+      it("insert collects a literal autofocus", () => {
+        const result = patched(render([boolAttr("autofocus")]));
+
+        result.data.hook.insert(result);
+
+        assert.deepStrictEqual(Renderer.focusCandidates, [result.elm]);
+      });
+
+      it("insert collects an autofocus written with a value", () => {
+        const result = patched(
+          render([exprAttr("autofocus", Type.boolean(true))]),
+        );
+
+        result.data.hook.insert(result);
+
+        assert.deepStrictEqual(Renderer.focusCandidates, [result.elm]);
+      });
+
+      it("insert ignores an element rendered with $focused false", () => {
+        const result = patched(
+          render([exprAttr("$focused", Type.boolean(false))]),
+        );
+
+        result.data.hook.insert(result);
+
+        assert.deepStrictEqual(Renderer.focusCandidates, []);
+      });
+
+      it("update collects a change from false to true", () => {
+        const oldVnode = render([exprAttr("$focused", Type.boolean(false))]);
+        const newVnode = patched(
+          render([exprAttr("$focused", Type.boolean(true))]),
+        );
+
+        newVnode.data.hook.update(oldVnode, newVnode);
+
+        assert.deepStrictEqual(Renderer.focusCandidates, [newVnode.elm]);
+        assert.deepStrictEqual(Renderer.blurCandidates, []);
+      });
+
+      it("update collects an element that starts declaring $focused true", () => {
+        const oldVnode = render([textAttr("id", "abc")]);
+        const newVnode = patched(
+          render([exprAttr("$focused", Type.boolean(true))]),
+        );
+
+        newVnode.data.hook.update(oldVnode, newVnode);
+
+        assert.deepStrictEqual(Renderer.focusCandidates, [newVnode.elm]);
+      });
+
+      it("update ignores true staying true", () => {
+        const oldVnode = render([exprAttr("$focused", Type.boolean(true))]);
+        const newVnode = patched(
+          render([exprAttr("$focused", Type.boolean(true))]),
+        );
+
+        newVnode.data.hook.update(oldVnode, newVnode);
+
+        assert.deepStrictEqual(Renderer.focusCandidates, []);
+        assert.deepStrictEqual(Renderer.blurCandidates, []);
+      });
+
+      it("update ignores a literal autofocus on a re-render", () => {
+        const oldVnode = render([boolAttr("autofocus")]);
+        const newVnode = patched(render([boolAttr("autofocus")]));
+
+        newVnode.data.hook.update(oldVnode, newVnode);
+
+        assert.deepStrictEqual(Renderer.focusCandidates, []);
+      });
+
+      it("update collects a literal autofocus on a page arrival", () => {
+        Renderer.isPageArrival = true;
+
+        const oldVnode = render([boolAttr("autofocus")]);
+        const newVnode = patched(render([boolAttr("autofocus")]));
+
+        newVnode.data.hook.update(oldVnode, newVnode);
+
+        assert.deepStrictEqual(Renderer.focusCandidates, [newVnode.elm]);
+      });
+
+      it("update collects $focused true staying true on a page arrival", () => {
+        Renderer.isPageArrival = true;
+
+        const oldVnode = render([exprAttr("$focused", Type.boolean(true))]);
+        const newVnode = patched(
+          render([exprAttr("$focused", Type.boolean(true))]),
+        );
+
+        newVnode.data.hook.update(oldVnode, newVnode);
+
+        assert.deepStrictEqual(Renderer.focusCandidates, [newVnode.elm]);
+      });
+
+      it("update ignores $focused false on a page arrival", () => {
+        Renderer.isPageArrival = true;
+
+        const oldVnode = render([exprAttr("$focused", Type.boolean(false))]);
+        const newVnode = patched(
+          render([exprAttr("$focused", Type.boolean(false))]),
+        );
+
+        newVnode.data.hook.update(oldVnode, newVnode);
+
+        assert.deepStrictEqual(Renderer.focusCandidates, []);
+      });
+
+      // The interim page a navigation patches in is rendered from the server's tree, which carries
+      // autofocus and no hologramFocused. Focus landed when that page appeared, so the mount's
+      // render must see no change on it.
+      it("update ignores an element kept from the interim page", () => {
+        const oldVnode = render([boolAttr("autofocus")]);
+        const newVnode = patched(
+          render([exprAttr("$focused", Type.boolean(true))]),
+        );
+
+        newVnode.data.hook.update(oldVnode, newVnode);
+
+        assert.deepStrictEqual(Renderer.focusCandidates, []);
+        assert.deepStrictEqual(Renderer.blurCandidates, []);
+      });
+
+      it("update collects a blur when the previous render carried autofocus", () => {
+        const oldVnode = render([boolAttr("autofocus")]);
+        const newVnode = patched(
+          render([exprAttr("$focused", Type.boolean(false))]),
+        );
+
+        newVnode.data.hook.update(oldVnode, newVnode);
+
+        assert.deepStrictEqual(Renderer.blurCandidates, [newVnode.elm]);
+      });
+
+      it("update collects a change from true to false as a blur", () => {
+        const oldVnode = render([exprAttr("$focused", Type.boolean(true))]);
+        const newVnode = patched(
+          render([exprAttr("$focused", Type.boolean(false))]),
+        );
+
+        newVnode.data.hook.update(oldVnode, newVnode);
+
+        assert.deepStrictEqual(Renderer.focusCandidates, []);
+        assert.deepStrictEqual(Renderer.blurCandidates, [newVnode.elm]);
+      });
+
+      it("update collects no blur for an element that never declared focus", () => {
+        const oldVnode = render([textAttr("id", "abc")]);
+        const newVnode = patched(
+          render([exprAttr("$focused", Type.boolean(false))]),
+        );
+
+        newVnode.data.hook.update(oldVnode, newVnode);
+
+        assert.deepStrictEqual(Renderer.blurCandidates, []);
+      });
+
+      it("a controlled input keeps its value hooks next to the focus hooks", () => {
+        const oldVnode = render([
+          textAttr("value", "old"),
+          exprAttr("$focused", Type.boolean(false)),
+        ]);
+
+        const input = document.createElement("input");
+        input.value = "old";
+
+        const newVnode = patched(
+          render([
+            textAttr("value", "new"),
+            exprAttr("$focused", Type.boolean(true)),
+          ]),
+          input,
+        );
+
+        newVnode.data.hook.create(null, newVnode);
+        assert.strictEqual(newVnode.elm.value, "new");
+
+        newVnode.elm.value = "old";
+        newVnode.data.hook.update(oldVnode, newVnode);
+        newVnode.data.hook.postpatch(oldVnode, newVnode);
+
+        assert.strictEqual(newVnode.elm.value, "new");
+        assert.deepStrictEqual(Renderer.focusCandidates, [newVnode.elm]);
+      });
+
+      it("a controlled checkbox keeps its checked hooks next to the focus hooks", () => {
+        const oldVnode = render([
+          textAttr("type", "checkbox"),
+          exprAttr("checked", Type.boolean(false)),
+          exprAttr("$focused", Type.boolean(false)),
+        ]);
+
+        const newVnode = patched(
+          render([
+            textAttr("type", "checkbox"),
+            exprAttr("checked", Type.boolean(true)),
+            exprAttr("$focused", Type.boolean(true)),
+          ]),
+          {checked: false},
+        );
+
+        newVnode.data.hook.create(null, newVnode);
+        assert.isTrue(newVnode.elm.checked);
+
+        newVnode.elm.checked = false;
+        newVnode.data.hook.update(oldVnode, newVnode);
+
+        assert.isTrue(newVnode.elm.checked);
+        assert.deepStrictEqual(Renderer.focusCandidates, [newVnode.elm]);
+      });
+    });
+
+    describe("settleFocus()", () => {
+      let elements;
+
+      beforeEach(() => {
+        elements = ["a", "b", "c"].map((id) => {
+          const element = document.createElement("input");
+          element.id = id;
+          document.body.appendChild(element);
+
+          return element;
+        });
+      });
+
+      afterEach(() => {
+        elements.forEach((element) => element.remove());
+      });
+
+      it("focuses the first candidate in document order", () => {
+        // Neither the first nor the last one collected, so only document order picks it.
+        Renderer.focusCandidates = [elements[1], elements[0], elements[2]];
+
+        Renderer.settleFocus(false);
+
+        assert.strictEqual(document.activeElement, elements[0]);
+      });
+
+      // A div without a tabindex can't take focus, the way a disabled or hidden field can't.
+      it("passes over a candidate that can't take focus", () => {
+        const div = document.createElement("div");
+        document.body.insertBefore(div, elements[0]);
+
+        try {
+          Renderer.focusCandidates = [elements[2], div];
+
+          Renderer.settleFocus(false);
+
+          assert.strictEqual(document.activeElement, elements[2]);
+        } finally {
+          div.remove();
+        }
+      });
+
+      it("keeps focus on a later candidate on a page arrival", () => {
+        const div = document.createElement("div");
+        document.body.insertBefore(div, elements[0]);
+
+        try {
+          elements[0].focus();
+          Renderer.isPageArrival = true;
+          Renderer.focusCandidates = [div, elements[2]];
+
+          Renderer.settleFocus(false);
+
+          assert.strictEqual(document.activeElement, elements[2]);
+        } finally {
+          div.remove();
+        }
+      });
+
+      // A wrapper that passes focus on to a field inside it took focus, however it ended up.
+      it("counts a candidate that passes focus on as having taken it", () => {
+        const wrapper = document.createElement("div");
+        wrapper.tabIndex = -1;
+        wrapper.addEventListener("focus", () => elements[1].focus());
+        document.body.insertBefore(wrapper, elements[0]);
+
+        try {
+          Renderer.isPageArrival = true;
+          Renderer.focusCandidates = [wrapper, elements[2]];
+
+          Renderer.settleFocus(false);
+
+          assert.strictEqual(document.activeElement, elements[1]);
+        } finally {
+          wrapper.remove();
+        }
+      });
+
+      it("blurs on a page arrival when no candidate can take focus", () => {
+        const div = document.createElement("div");
+        document.body.appendChild(div);
+
+        try {
+          elements[0].focus();
+          Renderer.isPageArrival = true;
+          Renderer.focusCandidates = [div];
+
+          Renderer.settleFocus(false);
+
+          assert.strictEqual(document.activeElement, document.body);
+        } finally {
+          div.remove();
+        }
+      });
+
+      it("leaves focus alone on an ordinary render when no candidate can take focus", () => {
+        const div = document.createElement("div");
+        document.body.appendChild(div);
+
+        try {
+          elements[0].focus();
+          Renderer.focusCandidates = [div];
+
+          Renderer.settleFocus(false);
+
+          assert.strictEqual(document.activeElement, elements[0]);
+        } finally {
+          div.remove();
+        }
+      });
+
+      it("skips a candidate that is no longer in the document", () => {
+        elements[0].remove();
+        Renderer.focusCandidates = [elements[0], elements[2]];
+
+        Renderer.settleFocus(false);
+
+        assert.strictEqual(document.activeElement, elements[2]);
+      });
+
+      it("blurs a blur candidate that has focus", () => {
+        elements[0].focus();
+        Renderer.blurCandidates = [elements[0]];
+
+        Renderer.settleFocus(false);
+
+        assert.strictEqual(document.activeElement, document.body);
+      });
+
+      it("leaves focus alone when the blur candidate doesn't have it", () => {
+        elements[1].focus();
+        Renderer.blurCandidates = [elements[0]];
+
+        Renderer.settleFocus(false);
+
+        assert.strictEqual(document.activeElement, elements[1]);
+      });
+
+      it("ends on the focused element when one render blurs one and focuses another", () => {
+        elements[0].focus();
+        Renderer.blurCandidates = [elements[0]];
+        Renderer.focusCandidates = [elements[1]];
+
+        Renderer.settleFocus(false);
+
+        assert.strictEqual(document.activeElement, elements[1]);
+      });
+
+      it("blurs the active element on a page arrival that focuses nothing", () => {
+        elements[0].focus();
+        Renderer.isPageArrival = true;
+
+        Renderer.settleFocus(false);
+
+        assert.strictEqual(document.activeElement, document.body);
+      });
+
+      it("keeps a candidate's focus on a page arrival", () => {
+        elements[0].focus();
+        Renderer.isPageArrival = true;
+        Renderer.focusCandidates = [elements[1]];
+
+        Renderer.settleFocus(false);
+
+        assert.strictEqual(document.activeElement, elements[1]);
+      });
+
+      it("leaves the active element alone on an ordinary render that focuses nothing", () => {
+        elements[0].focus();
+
+        Renderer.settleFocus(false);
+
+        assert.strictEqual(document.activeElement, elements[0]);
+      });
+
+      // The DOM fires focus and blur for a programmatic move exactly as for a user's. The ones a
+      // settle causes, the blur of the element giving focus up included, must read as the
+      // runtime's, so the $focus and $blur bindings they reach stay quiet.
+      it("marks the focus and blur events it causes as the runtime's", () => {
+        const seen = [];
+        const record = (event) =>
+          seen.push([
+            event.type,
+            event.target.id,
+            FocusEvent.isRuntimeFocusChange,
+          ]);
+
+        elements.forEach((element) => {
+          element.addEventListener("focus", record);
+          element.addEventListener("blur", record);
+        });
+
+        elements[0].focus();
+        seen.length = 0;
+
+        Renderer.blurCandidates = [elements[0]];
+        Renderer.focusCandidates = [elements[1]];
+
+        Renderer.settleFocus(false);
+
+        assert.deepStrictEqual(seen, [
+          ["blur", "a", true],
+          ["focus", "b", true],
+        ]);
+
+        assert.isFalse(FocusEvent.isRuntimeFocusChange);
+      });
+
+      it("marks the blur of a page arrival that focuses nothing as the runtime's", () => {
+        let isRuntimeFocusChange = null;
+
+        elements[0].addEventListener("blur", () => {
+          isRuntimeFocusChange = FocusEvent.isRuntimeFocusChange;
+        });
+
+        elements[0].focus();
+        Renderer.isPageArrival = true;
+
+        Renderer.settleFocus(false);
+
+        assert.isTrue(isRuntimeFocusChange);
+        assert.isFalse(FocusEvent.isRuntimeFocusChange);
+      });
+
+      it("restores the runtime mark it found", () => {
+        FocusEvent.isRuntimeFocusChange = true;
+        Renderer.focusCandidates = [elements[1]];
+
+        try {
+          Renderer.settleFocus(false);
+
+          assert.isTrue(FocusEvent.isRuntimeFocusChange);
+        } finally {
+          FocusEvent.isRuntimeFocusChange = false;
+        }
+      });
+
+      it("clears the runtime mark when a move raises", () => {
+        elements[1].focus = () => {
+          throw new Error("focus failed");
+        };
+
+        Renderer.focusCandidates = [elements[1]];
+
+        assert.throws(() => Renderer.settleFocus(false), "focus failed");
+        assert.isFalse(FocusEvent.isRuntimeFocusChange);
+      });
+
+      it("does nothing on the boot render", () => {
+        elements[0].focus();
+        Renderer.blurCandidates = [elements[0]];
+        Renderer.focusCandidates = [elements[1]];
+
+        Renderer.settleFocus(true);
+
+        assert.strictEqual(document.activeElement, elements[0]);
+      });
+
+      it("clears both candidate lists and the page arrival flag", () => {
+        Renderer.focusCandidates = [elements[0]];
+        Renderer.blurCandidates = [elements[1]];
+        Renderer.isPageArrival = true;
+
+        Renderer.settleFocus(true);
+
+        assert.deepStrictEqual(Renderer.focusCandidates, []);
+        assert.deepStrictEqual(Renderer.blurCandidates, []);
+        assert.isFalse(Renderer.isPageArrival);
+      });
     });
   });
 
@@ -9509,9 +12389,33 @@ describe("Renderer", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("a prop error in page content its layout passes on through a nested slot names the page", () => {
+      initComponentRegistryEntry(
+        Type.bitstring("page"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module116"),
+      );
+      initComponentRegistryEntry(
+        Type.bitstring("layout"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module114"),
+      );
+
+      assertBoxedError(
+        () =>
+          Renderer.renderPage(
+            Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module116"),
+            Type.map(),
+          ),
+        "Hologram.PropError",
+        'component "Hologram.Test.Fixtures.Template.Renderer.Module89" is missing required prop "aaa", ' +
+          'rendered from "Hologram.Test.Fixtures.Template.Renderer.Module116"',
+      );
+    });
+
     it("with unregistered var used", () => {
       const pageEntry = componentRegistryEntryFixture({
-        module: Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module94"),
+        module: Type.alias(
+          "Hologram.Test.Fixtures.Template.Renderer.Module122",
+        ),
         state: Type.map([[Type.atom("b"), Type.integer(222)]]),
       });
 
@@ -9525,11 +12429,11 @@ describe("Renderer", () => {
       assertBoxedError(
         () =>
           Renderer.renderPage(
-            Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module94"),
+            Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module122"),
             Type.map(),
           ),
         "Hologram.MisuseError",
-        'undefined var @c in the template of "Hologram.Test.Fixtures.Template.Renderer.Module94", ' +
+        'undefined var @c in the template of "Hologram.Test.Fixtures.Template.Renderer.Module122", ' +
           "available vars: @b",
       );
     });
@@ -9592,11 +12496,10 @@ describe("Renderer", () => {
       assert.deepStrictEqual(result, expected);
     });
 
-    it("aggregate page vars, giving state vars priority over param vars when there are name conflicts", () => {
+    it("aggregate page vars", () => {
       const pageEntry = componentRegistryEntryFixture({
         module: Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module21"),
         state: Type.map([
-          [Type.atom("key_2"), Type.bitstring("state_value_2")],
           [Type.atom("key_3"), Type.bitstring("state_value_3")],
         ]),
       });
@@ -9618,7 +12521,7 @@ describe("Renderer", () => {
 
       const expected = vnode("html", {attrs: {}, on: {}}, [
         vnode("body", {attrs: {}, on: {}}, [
-          'page vars = %{__hologram_vars__: true, key_1: "param_value_1", key_2: "state_value_2", key_3: "state_value_3"}',
+          'page vars = %{__hologram_vars__: true, key_1: "param_value_1", key_2: "param_value_2", key_3: "state_value_3"}',
         ]),
       ]);
 
@@ -9629,7 +12532,6 @@ describe("Renderer", () => {
       const pageEntry = componentRegistryEntryFixture({
         module: Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module21"),
         state: Type.map([
-          [Type.atom("key_2"), Type.bitstring("state_value_2")],
           [Type.atom("key_3"), Type.bitstring("state_value_3")],
         ]),
       });
@@ -9660,7 +12562,7 @@ describe("Renderer", () => {
       );
     });
 
-    it("aggregate layout vars, giving state vars priority over prop vars when there are name conflicts", () => {
+    it("aggregate layout vars", () => {
       initComponentRegistryEntry(
         Type.bitstring("page"),
         Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module24"),
@@ -9669,7 +12571,6 @@ describe("Renderer", () => {
       const layoutEntry = componentRegistryEntryFixture({
         module: Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module23"),
         state: Type.map([
-          [Type.atom("key_2"), Type.bitstring("state_value_2")],
           [Type.atom("key_3"), Type.bitstring("state_value_3")],
         ]),
       });
@@ -9683,7 +12584,7 @@ describe("Renderer", () => {
 
       const expected = vnode("html", {attrs: {}, on: {}}, [
         vnode("body", {attrs: {}, on: {}}, [
-          'layout vars = %{__hologram_vars__: true, cid: "layout", key_1: "prop_value_1", key_2: "state_value_2", key_3: "state_value_3"}',
+          'layout vars = %{__hologram_vars__: true, cid: "layout", key_1: "prop_value_1", key_2: "prop_value_2", key_3: "state_value_3"}',
         ]),
       ]);
 
@@ -9794,8 +12695,13 @@ describe("Renderer", () => {
 
       const expected = vnode(
         "script",
-        {attrs: {}, key: "__hologramScript__:abc < xyz", on: {}},
-        ["abc < xyz"],
+        {
+          attrs: {},
+          hologramScript: {code: "abc < xyz", src: null},
+          key: "__hologramScript__:abc < xyz",
+          on: {},
+        },
+        [],
       );
 
       assert.deepStrictEqual(result, expected);
@@ -9827,13 +12733,15 @@ describe("Renderer", () => {
       assert.deepStrictEqual(result, expected);
     });
 
-    // Note: server-side version escapes
     it("text inside public comments", () => {
-      // <!-- abc < xyz -->
+      // <!-- a & b < c > d "e" 'f' -->
       const node = Type.tuple([
         Type.atom("public_comment"),
         Type.list([
-          Type.tuple([Type.atom("text"), Type.bitstring(" abc < xyz ")]),
+          Type.tuple([
+            Type.atom("text"),
+            Type.bitstring(` a & b < c > d "e" 'f' `),
+          ]),
         ]),
       ]);
 
@@ -9845,7 +12753,10 @@ describe("Renderer", () => {
         parentTagName,
       );
 
-      const expected = vnode("!", " abc < xyz ");
+      const expected = vnode(
+        "!",
+        " a &amp; b &lt; c &gt; d &quot;e&quot; &#39;f&#39; ",
+      );
 
       assert.deepStrictEqual(result, expected);
     });
@@ -9933,8 +12844,13 @@ describe("Renderer", () => {
 
       const expected = vnode(
         "script",
-        {attrs: {}, key: "__hologramScript__:abc \\u{3C} xyz", on: {}},
-        ["abc \\u{3C} xyz"],
+        {
+          attrs: {},
+          hologramScript: {code: "abc \\u{3C} xyz", src: null},
+          key: "__hologramScript__:abc \\u{3C} xyz",
+          on: {},
+        },
+        [],
       );
 
       assert.deepStrictEqual(result, expected);
@@ -9960,7 +12876,7 @@ describe("Renderer", () => {
         slots,
         defaultTarget,
         parentTagName,
-      ).children[0].text;
+      ).data.hologramScript.code;
     };
 
     it("expression inside script elements, backslash char", () => {
@@ -10138,16 +13054,115 @@ describe("Renderer", () => {
       );
     });
 
-    // Note: server-side version escapes
+    describe("expression in a component inside raw text elements", () => {
+      // An element of the given tag name, made by a dynamic tag, holding the given component.
+      const renderInDynamicTag = (
+        tagName,
+        moduleName,
+        propsDom,
+        childrenDom = [],
+      ) => {
+        const componentNode = Type.tuple([
+          Type.atom("component"),
+          Type.alias(`Hologram.Test.Fixtures.Template.Renderer.${moduleName}`),
+          Type.list(propsDom),
+          Type.list(childrenDom),
+        ]);
+
+        const node = Type.tuple([
+          Type.atom("dynamic_tag"),
+          Type.tuple([Type.bitstring(tagName)]),
+          Type.list(),
+          Type.list([componentNode]),
+        ]);
+
+        return Renderer.renderDom(
+          node,
+          context,
+          slots,
+          defaultTarget,
+          parentTagName,
+        );
+      };
+
+      const expressionNode = (text) =>
+        Type.tuple([
+          Type.atom("expression"),
+          Type.tuple([Type.bitstring(text)]),
+        ]);
+
+      // a={%{b: text}}
+      const propA = (text) =>
+        Type.tuple([
+          Type.bitstring("a"),
+          Type.keywordList([
+            [
+              Type.atom("expression"),
+              Type.tuple([Type.map([[Type.atom("b"), Type.bitstring(text)]])]),
+            ],
+          ]),
+        ]);
+
+      it("template of a stateless component inside script elements", () => {
+        // <{"script"}><Module123 a={%{b: "</script>"}} /></{"script"}>
+        const result = renderInDynamicTag("script", "Module123", [
+          propA("</script>"),
+        ]);
+
+        assert.equal(result.data.hologramScript.code, "a_b = \\u{3C}/script>");
+      });
+
+      it("template of a stateful component inside script elements", () => {
+        // <{"script"}><Module123 cid="my_component" a={%{b: "</script>"}} /></{"script"}>
+        const cidProp = Type.tuple([
+          Type.bitstring("cid"),
+          Type.keywordList([[Type.atom("text"), cid]]),
+        ]);
+
+        initComponentRegistryEntry(
+          cid,
+          Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module123"),
+        );
+
+        const result = renderInDynamicTag("script", "Module123", [
+          cidProp,
+          propA("</script>"),
+        ]);
+
+        assert.equal(result.data.hologramScript.code, "a_b = \\u{3C}/script>");
+      });
+
+      it("slot content of a component inside script elements", () => {
+        // <{"script"}><Module8>{"</script>"}</Module8></{"script"}>
+        const result = renderInDynamicTag(
+          "script",
+          "Module8",
+          [],
+          [expressionNode("</script>")],
+        );
+
+        assert.equal(result.data.hologramScript.code, "abc\\u{3C}/script>xyz");
+      });
+
+      it("template of a component inside style elements", () => {
+        // <{"style"}><Module123 a={%{b: "</style>"}} /></{"style"}>
+        const result = renderInDynamicTag("style", "Module123", [
+          propA("</style>"),
+        ]);
+
+        assert.equal(result.children[0].text, "a_b = \\00003C /style>");
+      });
+    });
+
     it("expression inside public comments", () => {
-      // <!-- {"abc < xyz"} -->
+      // <!-- {@text} -->
       const node = Type.tuple([
         Type.atom("public_comment"),
         Type.list([
           Type.tuple([Type.atom("text"), Type.bitstring(" ")]),
           Type.tuple([
             Type.atom("expression"),
-            Type.tuple([Type.bitstring("abc < xyz")]),
+            Type.tuple([Type.bitstring(`a & b < c > d "e" 'f'`)]),
           ]),
           Type.tuple([Type.atom("text"), Type.bitstring(" ")]),
         ]),
@@ -10161,7 +13176,10 @@ describe("Renderer", () => {
         parentTagName,
       );
 
-      const expected = vnode("!", " abc < xyz ");
+      const expected = vnode(
+        "!",
+        " a &amp; b &lt; c &gt; d &quot;e&quot; &#39;f&#39; ",
+      );
 
       assert.deepStrictEqual(result, expected);
     });
@@ -10501,6 +13519,2830 @@ describe("Renderer", () => {
     });
   });
 
+  // IMPORTANT!
+  // Keep client-side Renderer "value completing a sequence" and server-side Renderer "value completing
+  // a sequence" unit tests consistent.
+  describe("value completing a sequence", () => {
+    const textNode = (text) =>
+      Type.tuple([Type.atom("text"), Type.bitstring(text)]);
+
+    const expressionNode = (value) =>
+      Type.tuple([Type.atom("expression"), Type.tuple([value])]);
+
+    // <Module68>{text}</Module68>
+    const slotComponentNode = (text) =>
+      Type.tuple([
+        Type.atom("component"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module68"),
+        Type.list(),
+        Type.list([expressionNode(Type.bitstring(text))]),
+      ]);
+
+    const renderElement = (tagName, childrenDom) =>
+      Renderer.renderDom(
+        Type.tuple([
+          Type.atom("element"),
+          Type.bitstring(tagName),
+          Type.list(),
+          Type.list(childrenDom),
+        ]),
+        Type.map(),
+        Type.keywordList(),
+        Type.bitstring("my_target"),
+        "div",
+      );
+
+    // The code of a script element, which its key has to hold whole.
+    const scriptText = (childrenDom) => {
+      const {hologramScript, key} = renderElement("script", childrenDom).data;
+      assert.equal(key, `__hologramScript__:${hologramScript.code}`);
+
+      return hologramScript.code;
+    };
+
+    // The text of a style element, which has to be its only child.
+    const styleText = (childrenDom) => {
+      const {children} = renderElement("style", childrenDom);
+      assert.equal(children.length, 1);
+
+      return children[0].text;
+    };
+
+    describe("script elements", () => {
+      it("closing script tag, after its less-than char", () => {
+        // <script>"<{"/script>"}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("/script>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\u002Fscript>"');
+      });
+
+      it("closing script tag, after its slash", () => {
+        // <script>"</{"script>"}"</script>
+        const text = scriptText([
+          textNode('"</'),
+          expressionNode(Type.bitstring("script>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"</\\u0073cript>"');
+      });
+
+      it("closing script tag, at its last char", () => {
+        // <script>"</scrip{"t>"}"</script>
+        const text = scriptText([
+          textNode('"</scrip'),
+          expressionNode(Type.bitstring("t>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"</scrip\\u0074>"');
+      });
+
+      it("closing script tag, in uppercase", () => {
+        // <script>"</SC{"RIPT>"}"</script>
+        const text = scriptText([
+          textNode('"</SC'),
+          expressionNode(Type.bitstring("RIPT>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"</SC\\u0052IPT>"');
+      });
+
+      for (const [name, char, escape] of [
+        ["greater-than char", ">", "\\u003E"],
+        ["slash", "/", "\\u002F"],
+        ["space", " ", "\\u0020"],
+        ["tab", "\t", "\\u0009"],
+        ["form feed", "\f", "\\u000C"],
+        ["line feed", "\n", "\\n"],
+        ["carriage return", "\r", "\\r"],
+      ]) {
+        it(`closing script tag, after its name, ${name}`, () => {
+          // <script>"</script{char <> "a"}"</script>
+          const text = scriptText([
+            textNode('"</script'),
+            expressionNode(Type.bitstring(`${char}a`)),
+            textNode('"'),
+          ]);
+
+          assert.equal(text, `"</script${escape}a"`);
+        });
+      }
+
+      it("opening script tag, after its name", () => {
+        // <script>"<!--<script{">"}"</script>
+        const text = scriptText([
+          textNode('"<!--<script'),
+          expressionNode(Type.bitstring(">")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<!--<script\\u003E"');
+      });
+
+      it("opening script tag", () => {
+        // <script>"<{"script>"}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("script>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\u0073cript>"');
+      });
+
+      it("comment start", () => {
+        // <script>"<{"!--"}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("!--")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\u0021--"');
+      });
+
+      it("comment start, at its last char", () => {
+        // <script>"<!-{"-"}"</script>
+        const text = scriptText([
+          textNode('"<!-'),
+          expressionNode(Type.bitstring("-")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<!-\\u002D"');
+      });
+
+      it("split across two values", () => {
+        // <script>"<{"/scr"}{"ipt>"}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("/scr")),
+          expressionNode(Type.bitstring("ipt>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\u002Fscript>"');
+      });
+
+      it("split across a value and the literal text after it", () => {
+        // <script>"<{"/"}script>"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("/")),
+          textNode('script>"'),
+        ]);
+
+        assert.equal(text, '"<\\u002Fscript>"');
+      });
+
+      it("after empty values", () => {
+        // <script>"<{""}{nil}{"/script>"}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("")),
+          expressionNode(Type.nil()),
+          expressionNode(Type.bitstring("/script>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\u002Fscript>"');
+      });
+
+      it("after an empty value and more literal text", () => {
+        // <script>"<{""}/scr{"ipt>"}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("")),
+          textNode("/scr"),
+          expressionNode(Type.bitstring("ipt>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"</scr\\u0069pt>"');
+      });
+
+      it("after an earlier less-than char in the literal text", () => {
+        // <script>"<b><{"/script>"}"</script>
+        const text = scriptText([
+          textNode('"<b><'),
+          expressionNode(Type.bitstring("/script>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<b><\\u002Fscript>"');
+      });
+
+      it("inside an if block", () => {
+        // <script>"<{%if true}{"/script>"}{/if}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          Type.list([expressionNode(Type.bitstring("/script>"))]),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\u002Fscript>"');
+      });
+
+      it("in the slot content of a component", () => {
+        // <script>"<<Module68>{"/script>"}</Module68>"</script>
+        const text = scriptText([
+          textNode('"<'),
+          slotComponentNode("/script>"),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\u002Fscript>"');
+      });
+
+      it("value not going on with the sequence", () => {
+        // <script>"<{"b>"}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("b>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<b>"');
+      });
+
+      it("value going on with a sequence only a style element guards", () => {
+        // <script>"</s{"tyle>"}"</script>
+        const text = scriptText([
+          textNode('"</s'),
+          expressionNode(Type.bitstring("tyle>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"</style>"');
+      });
+
+      it("value after a less-than char followed by other text", () => {
+        // <script>"< {"/script>"}"</script>
+        const text = scriptText([
+          textNode('"< '),
+          expressionNode(Type.bitstring("/script>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"< /script>"');
+      });
+
+      it("value making the tag's name a different one", () => {
+        // <script>"</script{"s>"}"</script>
+        const text = scriptText([
+          textNode('"</script'),
+          expressionNode(Type.bitstring("s>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"</scripts>"');
+      });
+
+      it("value after a whole sequence", () => {
+        // <script>"<!--{"-"}"</script>
+        const text = scriptText([
+          textNode('"<!--'),
+          expressionNode(Type.bitstring("-")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<!---"');
+      });
+
+      it("value with a non-ASCII first char", () => {
+        // <script>"<{"图"}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("图")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<图"');
+      });
+
+      it("value sharing only its first char with the sequence", () => {
+        // <script>"<{"span"}>"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("span")),
+          textNode('>"'),
+        ]);
+
+        assert.equal(text, '"<span>"');
+      });
+
+      it("value sharing only its first chars with the sequence", () => {
+        // <script>"</{"screen"}>"</script>
+        const text = scriptText([
+          textNode('"</'),
+          expressionNode(Type.bitstring("screen")),
+          textNode('>"'),
+        ]);
+
+        assert.equal(text, '"</screen>"');
+      });
+
+      it("value what follows could complete, but does not", () => {
+        // <script>"<{"s"}pan>"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("s")),
+          textNode('pan>"'),
+        ]);
+
+        assert.equal(text, '"<\\u0073pan>"');
+      });
+
+      it("literal text completing the closing script tag after an empty value", () => {
+        // <script>"</{""}script>"</script>
+        const text = scriptText([
+          textNode('"</'),
+          expressionNode(Type.bitstring("")),
+          textNode('script>"'),
+        ]);
+
+        assert.equal(text, '"</\\u0073cript>"');
+      });
+
+      it("literal text completing the closing script tag after its name and an empty value", () => {
+        // <script>"</script{""}>"</script>
+        const text = scriptText([
+          textNode('"</script'),
+          expressionNode(Type.bitstring("")),
+          textNode('>"'),
+        ]);
+
+        assert.equal(text, '"</script\\u003E"');
+      });
+
+      it("literal text completing the opening script tag after an empty value", () => {
+        // <script>"<{""}script>"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("")),
+          textNode('script>"'),
+        ]);
+
+        assert.equal(text, '"<\\u0073cript>"');
+      });
+
+      it("literal text completing the comment start after an empty value", () => {
+        // <script>"<{""}!--"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("")),
+          textNode('!--"'),
+        ]);
+
+        assert.equal(text, '"<\\u0021--"');
+      });
+
+      it("literal text completing the sequence after several empty values", () => {
+        // <script>"<{""}/scr{""}ipt>"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("")),
+          textNode("/scr"),
+          expressionNode(Type.bitstring("")),
+          textNode('ipt>"'),
+        ]);
+
+        assert.equal(text, '"</scr\\u0069pt>"');
+      });
+
+      it("literal text not completing the sequence after an empty value", () => {
+        // <script>"<{""}span>"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("")),
+          textNode('span>"'),
+        ]);
+
+        assert.equal(text, '"<span>"');
+      });
+
+      it("literal text after a value not going on with the sequence", () => {
+        // <script>"</{"my-"}script>"</script>
+        const text = scriptText([
+          textNode('"</'),
+          expressionNode(Type.bitstring("my-")),
+          textNode('script>"'),
+        ]);
+
+        assert.equal(text, '"</my-script>"');
+      });
+
+      it("script tags in the literal text after a comment start, value between them", () => {
+        // <script>"<!--<script>{"-->"}</script>-->"</script>
+        const text = scriptText([
+          textNode('"<!--<script>'),
+          expressionNode(Type.bitstring("-->")),
+          textNode('</script>-->"'),
+        ]);
+
+        assert.equal(text, '"<!--<\\u0073cript>--><\\u002Fscript>-->"');
+      });
+
+      it("script tags in the literal text after a comment start, value in the opening one", () => {
+        // <script>"<!--<script{" defer"}>a</script>-->"</script>
+        const text = scriptText([
+          textNode('"<!--<script'),
+          expressionNode(Type.bitstring(" defer")),
+          textNode('>a</script>-->"'),
+        ]);
+
+        assert.equal(text, '"<!--<script\\u0020defer>a<\\u002Fscript>-->"');
+      });
+
+      it("script tags in the literal text after a comment start, empty value in the opening one", () => {
+        // <script>"<!--<script{""}>a</script>-->"</script>
+        const text = scriptText([
+          textNode('"<!--<script'),
+          expressionNode(Type.bitstring("")),
+          textNode('>a</script>-->"'),
+        ]);
+
+        assert.equal(text, '"<!--<script\\u003Ea<\\u002Fscript>-->"');
+      });
+
+      it("script tags in the literal text after a comment start, value making the opening one's name a different one", () => {
+        // <script>"<!--<script{"s"}>a</script>-->"</script>
+        const text = scriptText([
+          textNode('"<!--<script'),
+          expressionNode(Type.bitstring("s")),
+          textNode('>a</script>-->"'),
+        ]);
+
+        assert.equal(text, '"<!--<scripts>a<\\u002Fscript>-->"');
+      });
+
+      it("script tags in the literal text after a comment start, in uppercase", () => {
+        // <script>"<!--<SCRIPT>{"a"}</SCRIPT>-->"</script>
+        const text = scriptText([
+          textNode('"<!--<SCRIPT>'),
+          expressionNode(Type.bitstring("a")),
+          textNode('</SCRIPT>-->"'),
+        ]);
+
+        assert.equal(text, '"<!--<\\u0053CRIPT>a<\\u002FSCRIPT>-->"');
+      });
+
+      it("script tags in the literal text after a comment start, no value", () => {
+        // <script>"<!--<script>a</script>-->"</script>
+        const text = scriptText([textNode('"<!--<script>a</script>-->"')]);
+
+        assert.equal(text, '"<!--<script>a</script>-->"');
+      });
+
+      it("script tags in the literal text inside a closed comment, value after it", () => {
+        // <script>"<!--<script>a</script>-->"; "{"b"}"</script>
+        const text = scriptText([
+          textNode('"<!--<script>a</script>-->"; "'),
+          expressionNode(Type.bitstring("b")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<!--<script>a</script>-->"; "b"');
+      });
+
+      it("script tags in the literal text inside a closed comment, value before it", () => {
+        // <script>"{"b"}"; "<!--<script>a</script>-->"</script>
+        const text = scriptText([
+          textNode('"'),
+          expressionNode(Type.bitstring("b")),
+          textNode('"; "<!--<script>a</script>-->"'),
+        ]);
+
+        assert.equal(text, '"b"; "<!--<script>a</script>-->"');
+      });
+
+      it("script tags in the literal text inside a comment that closes with the dashes it starts with, value after it", () => {
+        // <script>"<!--><script>"; "{"b"}"</script>
+        const text = scriptText([
+          textNode('"<!--><script>"; "'),
+          expressionNode(Type.bitstring("b")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<!--><script>"; "b"');
+      });
+
+      it("script tags in the literal text inside a closed comment, value in the next one", () => {
+        // <script>"<!--<script>a</script>-->"; "<!--{"b"}-->"</script>
+        const text = scriptText([
+          textNode('"<!--<script>a</script>-->"; "<!--'),
+          expressionNode(Type.bitstring("b")),
+          textNode('-->"'),
+        ]);
+
+        assert.equal(
+          text,
+          '"<!--<\\u0073cript>a<\\u002Fscript>-->"; "<!--b-->"',
+        );
+      });
+
+      it("script tag in the literal text, no comment start", () => {
+        // <script>"<script>{"a"}"</script>
+        const text = scriptText([
+          textNode('"<script>'),
+          expressionNode(Type.bitstring("a")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<script>a"');
+      });
+
+      it("bare number", () => {
+        // <script>a <{123}</script>
+        const text = scriptText([
+          textNode("a <"),
+          expressionNode(Type.integer(123)),
+        ]);
+
+        assert.equal(text, "a <123");
+      });
+    });
+
+    describe("style elements", () => {
+      it("closing style tag, after its less-than char", () => {
+        // <style>"<{"/style>"}"</style>
+        const text = styleText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("/style>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\00002F style>"');
+      });
+
+      it("closing style tag, at its last char", () => {
+        // <style>"</styl{"e>"}"</style>
+        const text = styleText([
+          textNode('"</styl'),
+          expressionNode(Type.bitstring("e>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"</styl\\000065 >"');
+      });
+
+      for (const [name, char, escape] of [
+        ["greater-than char", ">", "\\00003E "],
+        ["slash", "/", "\\00002F "],
+        ["space", " ", "\\000020 "],
+        ["tab", "\t", "\\000009 "],
+        ["form feed", "\f", "\\00000C "],
+        ["line feed", "\n", "\\00000A "],
+        ["carriage return", "\r", "\\00000D "],
+      ]) {
+        it(`closing style tag, after its name, ${name}`, () => {
+          // <style>"</style{char <> "a"}"</style>
+          const text = styleText([
+            textNode('"</style'),
+            expressionNode(Type.bitstring(`${char}a`)),
+            textNode('"'),
+          ]);
+
+          assert.equal(text, `"</style${escape}a"`);
+        });
+      }
+
+      it("closing style tag, in uppercase", () => {
+        // <style>"</{"STYLE>"}"</style>
+        const text = styleText([
+          textNode('"</'),
+          expressionNode(Type.bitstring("STYLE>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"</\\000053 TYLE>"');
+      });
+
+      it("split across two values", () => {
+        // <style>"<{"/st"}{"yle>"}"</style>
+        const text = styleText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("/st")),
+          expressionNode(Type.bitstring("yle>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\00002F style>"');
+      });
+
+      it("after an empty value", () => {
+        // <style>"<{""}{"/style>"}"</style>
+        const text = styleText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("")),
+          expressionNode(Type.bitstring("/style>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\00002F style>"');
+      });
+
+      it("in the slot content of a component", () => {
+        // <style>"<<Module68>{"/style>"}</Module68>"</style>
+        const text = styleText([
+          textNode('"<'),
+          slotComponentNode("/style>"),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\00002F style>"');
+      });
+
+      it("value not going on with the sequence", () => {
+        // <style>"<{"b>"}"</style>
+        const text = styleText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("b>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<b>"');
+      });
+
+      it("script tags in the literal text after a comment start", () => {
+        // <style>"<!--<script>{"a"}</script>"</style>
+        const text = styleText([
+          textNode('"<!--<script>'),
+          expressionNode(Type.bitstring("a")),
+          textNode('</script>"'),
+        ]);
+
+        assert.equal(text, '"<!--<script>a</script>"');
+      });
+
+      it("value going on with a sequence only a script element guards", () => {
+        // <style>"<{"!--"}"</style>
+        const text = styleText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("!--")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<!--"');
+      });
+
+      it("value sharing only its first chars with the sequence", () => {
+        // <style>"</{"strong"}>"</style>
+        const text = styleText([
+          textNode('"</'),
+          expressionNode(Type.bitstring("strong")),
+          textNode('>"'),
+        ]);
+
+        assert.equal(text, '"</strong>"');
+      });
+
+      it("literal text completing the closing style tag after an empty value", () => {
+        // <style>"</{""}style>"</style>
+        const text = styleText([
+          textNode('"</'),
+          expressionNode(Type.bitstring("")),
+          textNode('style>"'),
+        ]);
+
+        assert.equal(text, '"</\\000073 tyle>"');
+      });
+
+      it("literal text completing the closing style tag after its name and an empty value", () => {
+        // <style>"</style{""}>"</style>
+        const text = styleText([
+          textNode('"</style'),
+          expressionNode(Type.bitstring("")),
+          textNode('>"'),
+        ]);
+
+        assert.equal(text, '"</style\\00003E "');
+      });
+
+      it("literal text not completing the sequence after an empty value", () => {
+        // <style>"<{""}span>"</style>
+        const text = styleText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("")),
+          textNode('span>"'),
+        ]);
+
+        assert.equal(text, '"<span>"');
+      });
+
+      it("bare number", () => {
+        // <style>@media (width <{600}px)</style>
+        const text = styleText([
+          textNode("@media (width <"),
+          expressionNode(Type.integer(600)),
+          textNode("px)"),
+        ]);
+
+        assert.equal(text, "@media (width <600px)");
+      });
+    });
+  });
+
+  // IMPORTANT!
+  // Keep client-side Renderer "JSON script elements" and server-side Renderer "JSON script elements"
+  // unit tests consistent.
+  describe("JSON script elements", () => {
+    const context = Type.map();
+    const defaultTarget = Type.bitstring("my_target");
+    const parentTagName = "div";
+    const slots = Type.keywordList();
+
+    const textNode = (text) =>
+      Type.tuple([Type.atom("text"), Type.bitstring(text)]);
+
+    const expressionNode = (value) =>
+      Type.tuple([Type.atom("expression"), Type.tuple([value])]);
+
+    const attribute = (name, valueDom) =>
+      Type.tuple([Type.bitstring(name), Type.list(valueDom)]);
+
+    const jsonTypeAttribute = attribute("type", [textNode("application/json")]);
+
+    const render = (node) =>
+      Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+
+    // The code of a script element, which its key has to hold whole.
+    const scriptText = (attrsDom, childrenDom) => {
+      const result = render(
+        Type.tuple([
+          Type.atom("element"),
+          Type.bitstring("script"),
+          Type.list(attrsDom),
+          Type.list(childrenDom),
+        ]),
+      );
+
+      const code = result.data.hologramScript.code;
+      assert.equal(result.data.key, `__hologramScript__:${code}`);
+
+      return code;
+    };
+
+    const jsonScriptText = (childrenDom) =>
+      scriptText([jsonTypeAttribute], childrenDom);
+
+    // The text a value contributes to a JSON script element between double quotes.
+    const quotedValueText = (value) =>
+      jsonScriptText([
+        textNode('"'),
+        expressionNode(value),
+        textNode('"'),
+      ]).slice(1, -1);
+
+    describe("quoted value", () => {
+      it("backslash char", () => {
+        assert.equal(quotedValueText(Type.bitstring("\\")), "\\\\");
+      });
+
+      it("double quote char", () => {
+        assert.equal(quotedValueText(Type.bitstring('"')), '\\"');
+      });
+
+      it("line feed char", () => {
+        assert.equal(quotedValueText(Type.bitstring("\n")), "\\n");
+      });
+
+      it("carriage return char", () => {
+        assert.equal(quotedValueText(Type.bitstring("\r")), "\\r");
+      });
+
+      it("tab char", () => {
+        assert.equal(quotedValueText(Type.bitstring("\t")), "\\t");
+      });
+
+      it("null char", () => {
+        assert.equal(quotedValueText(Type.bitstring("\0")), "\\u0000");
+      });
+
+      it("other control chars", () => {
+        assert.equal(
+          quotedValueText(Type.bitstring("\b\f\v\x1F")),
+          "\\u0008\\u000C\\u000B\\u001F",
+        );
+      });
+
+      it("less-than char", () => {
+        assert.equal(quotedValueText(Type.bitstring("<")), "\\u003C");
+      });
+
+      it("closing script tag", () => {
+        assert.equal(
+          quotedValueText(Type.bitstring("</script>")),
+          "\\u003C/script>",
+        );
+      });
+
+      it("chars JSON strings can hold travel as themselves", () => {
+        assert.equal(
+          quotedValueText(Type.bitstring("' ` $ & > / \x7F")),
+          "' ` $ & > / \x7F",
+        );
+      });
+
+      it("non-ASCII text travels as itself", () => {
+        assert.equal(quotedValueText(Type.bitstring("全息图")), "全息图");
+      });
+
+      it("nil", () => {
+        assert.equal(quotedValueText(Type.nil()), "");
+      });
+
+      it("integer", () => {
+        assert.equal(quotedValueText(Type.integer(123)), "123");
+      });
+
+      it("reads back as the value", () => {
+        const allAsciiChars = String.fromCharCode(...Array(128).keys());
+
+        // <script type="application/ld+json">\{"a": "{all_ascii_chars}"\}</script>
+        const text = scriptText(
+          [attribute("type", [textNode("application/ld+json")])],
+          [
+            textNode('{"a": "'),
+            expressionNode(Type.bitstring(allAsciiChars)),
+            textNode('"}'),
+          ],
+        );
+
+        assert.deepStrictEqual(JSON.parse(text), {a: allAsciiChars});
+      });
+    });
+
+    describe("bare value", () => {
+      const bareValueText = (value) => jsonScriptText([expressionNode(value)]);
+
+      // The code of <script type="application/json">\{"a": {value}\}</script>
+      const memberText = (value) =>
+        jsonScriptText([
+          textNode('{"a": '),
+          expressionNode(value),
+          textNode("}"),
+        ]);
+
+      it("document", () => {
+        const json =
+          '{"a": "b\'s \\"c\\" \\\\ \\n `$` & >", "d": [1, true, null]}';
+
+        // <script type="application/json">{json}</script>
+        assert.equal(bareValueText(Type.bitstring(json)), json);
+      });
+
+      it("closing script tag", () => {
+        assert.equal(
+          bareValueText(Type.bitstring('{"a": "</script>"}')),
+          '{"a": "\\u003C/script>"}',
+        );
+      });
+
+      it("opening comment delimiter", () => {
+        assert.equal(
+          bareValueText(Type.bitstring('{"a": "<!--"}')),
+          '{"a": "\\u003C!--"}',
+        );
+      });
+
+      it("less-than char after an escaped backslash", () => {
+        const text = bareValueText(Type.bitstring('"a\\\\<"'));
+
+        assert.equal(text, '"a\\\\\\u003C"');
+        assert.equal(JSON.parse(text), "a\\<");
+      });
+
+      it("line feed and tab chars", () => {
+        assert.equal(
+          bareValueText(Type.bitstring('{\n\t"a": 1\n}')),
+          '{\n\t"a": 1\n}',
+        );
+      });
+
+      it("carriage return and line feed chars", () => {
+        assert.equal(
+          bareValueText(Type.bitstring('{\r\n"a": 1\r\n}')),
+          '{\n"a": 1\n}',
+        );
+      });
+
+      it("lone carriage return chars", () => {
+        assert.equal(
+          bareValueText(Type.bitstring('{\r"a": 1\r\r}')),
+          '{\n"a": 1\n\n}',
+        );
+      });
+
+      it("non-ASCII text travels as itself", () => {
+        assert.equal(bareValueText(Type.bitstring('"全息图"')), '"全息图"');
+      });
+
+      it("integer", () => {
+        assert.equal(memberText(Type.integer(123)), '{"a": 123}');
+      });
+
+      it("float", () => {
+        assert.equal(memberText(Type.float(1.23)), '{"a": 1.23}');
+      });
+
+      it("boolean", () => {
+        assert.equal(memberText(Type.boolean(true)), '{"a": true}');
+      });
+
+      it("nil", () => {
+        const text = jsonScriptText([
+          textNode("["),
+          expressionNode(Type.nil()),
+          textNode("]"),
+        ]);
+
+        assert.equal(text, "[]");
+      });
+
+      it("map", () => {
+        // The String.Chars protocol, stubbed in these tests, is what raises for a map.
+        const stub = sinon
+          .stub(globalThis.Elixir_String_Chars, "to_string/1")
+          .callsFake(() => Interpreter.raiseArgumentError("my message"));
+
+        try {
+          assertBoxedError(
+            () => bareValueText(Type.map([[Type.atom("a"), Type.integer(1)]])),
+            "ArgumentError",
+            "my message",
+          );
+        } finally {
+          stub.restore();
+        }
+      });
+
+      it("next to quoted values", () => {
+        // <script type="application/json">["{"a'\"b"}", {~s'{"c": "d\'<"}'}, "{"e'\"f"}"]</script>
+        const text = jsonScriptText([
+          textNode('["'),
+          expressionNode(Type.bitstring("a'\"b")),
+          textNode('", '),
+          expressionNode(Type.bitstring('{"c": "d\'<"}')),
+          textNode(', "'),
+          expressionNode(Type.bitstring("e'\"f")),
+          textNode('"]'),
+        ]);
+
+        assert.equal(text, '["a\'\\"b", {"c": "d\'\\u003C"}, "e\'\\"f"]');
+        assert.deepStrictEqual(JSON.parse(text), [
+          "a'\"b",
+          {c: "d'<"},
+          "e'\"f",
+        ]);
+      });
+
+      it("holding an unpaired double quote, before a quoted value", () => {
+        // Not valid JSON, but it doesn't change how the next value is written.
+        const text = jsonScriptText([
+          expressionNode(Type.bitstring('"')),
+          textNode(', "'),
+          expressionNode(Type.bitstring('a"b')),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '", "a\\"b"');
+      });
+
+      it("reads back as the document", () => {
+        const document = {
+          a: String.fromCharCode(...Array(128).keys()),
+          b: [1, 2.5, true, null, {c: "</script><!--"}],
+        };
+
+        const json = JSON.stringify(document, null, 2);
+
+        // <script type="application/ld+json">{json}</script>
+        const text = scriptText(
+          [attribute("type", [textNode("application/ld+json")])],
+          [expressionNode(Type.bitstring(json))],
+        );
+
+        assert.notInclude(text, "<");
+        assert.deepStrictEqual(JSON.parse(text), document);
+      });
+    });
+
+    describe("position of a value", () => {
+      const componentNode = (moduleName, propsDom, childrenDom = []) =>
+        Type.tuple([
+          Type.atom("component"),
+          Type.alias(`Hologram.Test.Fixtures.Template.Renderer.${moduleName}`),
+          Type.list(propsDom),
+          Type.list(childrenDom),
+        ]);
+
+      // a={%{b: text}}
+      const propA = (text) =>
+        attribute("a", [
+          expressionNode(Type.map([[Type.atom("b"), Type.bitstring(text)]])),
+        ]);
+
+      // The code of <{"script"} type="application/json">"..."</{"script"}>, holding the given node
+      // between the double quotes.
+      const dynamicTagText = (node) =>
+        render(
+          Type.tuple([
+            Type.atom("dynamic_tag"),
+            Type.tuple([Type.bitstring("script")]),
+            Type.list([jsonTypeAttribute]),
+            Type.list([textNode('"'), node, textNode('"')]),
+          ]),
+        ).data.hologramScript.code;
+
+      it("after a value holding a double quote", () => {
+        // <script type="application/json">["{"a\"b"}", "{"c\"d"}"]</script>
+        const text = jsonScriptText([
+          textNode('["'),
+          expressionNode(Type.bitstring('a"b')),
+          textNode('", "'),
+          expressionNode(Type.bitstring('c"d')),
+          textNode('"]'),
+        ]);
+
+        assert.equal(text, '["a\\"b", "c\\"d"]');
+      });
+
+      it("after an escaped double quote in the literal text", () => {
+        // <script type="application/json">"a\"{"b'\"c"}"</script>
+        const text = jsonScriptText([
+          textNode('"a\\"'),
+          expressionNode(Type.bitstring("b'\"c")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"a\\"b\'\\"c"');
+      });
+
+      it("after an escaped backslash and a closing double quote in the literal text", () => {
+        // <script type="application/json">["a\\", "{"b'c"}"]</script>
+        const text = jsonScriptText([
+          textNode('["a\\\\", "'),
+          expressionNode(Type.bitstring("b'c")),
+          textNode('"]'),
+        ]);
+
+        assert.equal(text, '["a\\\\", "b\'c"]');
+      });
+
+      it("after non-ASCII literal text", () => {
+        // <script type="application/json">["全\"息", "图{"a'b"}"]</script>
+        const text = jsonScriptText([
+          textNode('["全\\"息", "图'),
+          expressionNode(Type.bitstring("a'b")),
+          textNode('"]'),
+        ]);
+
+        assert.equal(text, '["全\\"息", "图a\'b"]');
+      });
+
+      it("after a less-than char in the literal text", () => {
+        // <script type="application/json">["<{"/script>"}", "</{"script>"}", "<{"!--"}"]</script>
+        const text = jsonScriptText([
+          textNode('["<'),
+          expressionNode(Type.bitstring("/script>")),
+          textNode('", "</'),
+          expressionNode(Type.bitstring("script>")),
+          textNode('", "<'),
+          expressionNode(Type.bitstring("!--")),
+          textNode('"]'),
+        ]);
+
+        assert.equal(
+          text,
+          '["\\u003C/script>", "\\u003C/script>", "\\u003C!--"]',
+        );
+      });
+
+      it("after an unpaired backslash in the literal text", () => {
+        // The backslash ends the text before a component: "a\<MyComponent />", "{"b'c"}"
+        const text = jsonScriptText([
+          textNode('["a\\'),
+          expressionNode(Type.bitstring('", 1, "')),
+          textNode('", "'),
+          expressionNode(Type.bitstring("b'c")),
+          textNode('"]'),
+        ]);
+
+        assert.equal(text, '["a\\\\\\", 1, \\"", "b\'c"]');
+        assert.deepStrictEqual(JSON.parse(text), ['a\\", 1, "', "b'c"]);
+      });
+
+      it("empty, after an unpaired backslash in the literal text", () => {
+        const text = jsonScriptText([
+          textNode('["a\\'),
+          expressionNode(Type.bitstring("")),
+          textNode('", "'),
+          expressionNode(Type.bitstring("b'c")),
+          textNode('"]'),
+        ]);
+
+        assert.equal(text, '["a\\\\", "b\'c"]');
+      });
+
+      it("after a value that follows an unpaired backslash", () => {
+        const text = jsonScriptText([
+          textNode('"a\\'),
+          expressionNode(Type.bitstring("b")),
+          expressionNode(Type.bitstring('"')),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"a\\\\b\\""');
+      });
+
+      it("after a paired backslash in the literal text", () => {
+        const text = jsonScriptText([
+          textNode('"a\\\\'),
+          expressionNode(Type.bitstring('"')),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"a\\\\\\""');
+      });
+
+      it("no value, less-than char in the literal text", () => {
+        // <script type="application/json">"<b>"</script>
+        assert.equal(jsonScriptText([textNode('"<b>"')]), '"\\u003Cb>"');
+      });
+
+      it("no value, less-than char after a backslash in the literal text", () => {
+        assert.equal(jsonScriptText([textNode('"a\\<b"')]), '"a\\\\\\u003Cb"');
+      });
+
+      it("no value, less-than char after a paired backslash in the literal text", () => {
+        assert.equal(
+          jsonScriptText([textNode('"a\\\\<b"')]),
+          '"a\\\\\\u003Cb"',
+        );
+      });
+
+      it("inside an if block", () => {
+        // <script type="application/json">["{%if true}{"a'b"}", "{/if}{"c'd"}"]</script>
+        const text = jsonScriptText([
+          textNode('["'),
+          Type.list([expressionNode(Type.bitstring("a'b")), textNode('", "')]),
+          expressionNode(Type.bitstring("c'd")),
+          textNode('"]'),
+        ]);
+
+        assert.equal(text, '["a\'b", "c\'d"]');
+      });
+
+      it("inside loop items", () => {
+        const loopItem = (value) =>
+          Type.tuple([
+            Type.atom("loop_item"),
+            Type.tuple([Type.bitstring(value)]),
+            Type.list([
+              textNode(', "'),
+              expressionNode(Type.bitstring(value)),
+              textNode('"'),
+            ]),
+          ]);
+
+        // <script type="application/json">[0{%for x <- ["a'\"", "b'"]}, "{x}"{/for}]</script>
+        const text = jsonScriptText([
+          textNode("[0"),
+          Type.list([loopItem("a'\""), loopItem("b'")]),
+          textNode("]"),
+        ]);
+
+        assert.equal(text, '[0, "a\'\\"", "b\'"]');
+      });
+
+      it("in the template of a component", () => {
+        // <{"script"} type="application/json">"<Module123 a={%{b: "'</script>"}} />"</{"script"}>
+        const node = componentNode("Module123", [propA("'</script>")]);
+
+        assert.equal(dynamicTagText(node), '"a_b = \'\\u003C/script>"');
+      });
+
+      it("in the template of a stateful component", () => {
+        // <{"script"} type="application/json">"<Module123 cid="my_component" a={%{b: "'"}} />"</{"script"}>
+        const cid = Type.bitstring("my_component");
+
+        initComponentRegistryEntry(
+          cid,
+          Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module123"),
+        );
+
+        const node = componentNode("Module123", [
+          attribute("cid", [textNode("my_component")]),
+          propA("'"),
+        ]);
+
+        assert.equal(dynamicTagText(node), '"a_b = \'"');
+      });
+
+      it("in the slot content of a component", () => {
+        // <{"script"} type="application/json">"<Module8>{"'"}</Module8>"</{"script"}>
+        const node = componentNode(
+          "Module8",
+          [],
+          [expressionNode(Type.bitstring("'"))],
+        );
+
+        assert.equal(dynamicTagText(node), '"abc\'xyz"');
+      });
+    });
+
+    describe("type", () => {
+      // Whether a script element with the given attributes is taken for one holding JSON. Its value is
+      // quoted, and a single quote travels as itself only in a JSON string.
+      const isJsonScript = (attrsDom) => {
+        const text = scriptText(attrsDom, [
+          textNode('"'),
+          expressionNode(Type.bitstring("'")),
+          textNode('"'),
+        ]);
+
+        assert.include(['"\'"', '"\\\'"'], text);
+
+        return text === '"\'"';
+      };
+
+      const typeAttribute = (type, name = "type") =>
+        attribute(name, [textNode(type)]);
+
+      for (const [name, type] of [
+        ["application/json", "application/json"],
+        ["application/ld+json", "application/ld+json"],
+        ["importmap", "importmap"],
+        ["speculationrules", "speculationrules"],
+        ["text/json", "text/json"],
+        ["uppercase", "APPLICATION/LD+JSON"],
+        ["with parameters", "application/json ; charset=utf-8; a=b"],
+        [
+          "with surrounding ASCII whitespace",
+          " \t\n\f\rapplication/json\r\f\n\t ",
+        ],
+      ]) {
+        it(name, () => {
+          assert.isTrue(isJsonScript([typeAttribute(type)]));
+        });
+      }
+
+      for (const [name, type] of [
+        ["with surrounding non-ASCII whitespace", "\xA0application/json\xA0"],
+        ["empty", ""],
+        ["text/javascript", "text/javascript"],
+        [
+          "text/javascript, with a parameter ending with +json",
+          "text/javascript;a=b+json",
+        ],
+        ["module", "module"],
+        ["text/plain", "text/plain"],
+        ["text/babel", "text/babel"],
+      ]) {
+        it(name, () => {
+          assert.isFalse(isJsonScript([typeAttribute(type)]));
+        });
+      }
+
+      it("from an expression", () => {
+        const attrDom = attribute("type", [
+          expressionNode(Type.bitstring("application/json")),
+        ]);
+
+        assert.isTrue(isJsonScript([attrDom]));
+      });
+
+      it("from text and an expression", () => {
+        const attrDom = attribute("type", [
+          textNode("application/"),
+          expressionNode(Type.bitstring("json")),
+        ]);
+
+        assert.isTrue(isJsonScript([attrDom]));
+      });
+
+      it("from a spread", () => {
+        const spread = Type.tuple([
+          Type.atom("spread"),
+          Type.tuple([
+            Type.map([[Type.atom("type"), Type.bitstring("application/json")]]),
+          ]),
+        ]);
+
+        assert.isTrue(isJsonScript([spread]));
+      });
+
+      it("two JSON types", () => {
+        assert.isTrue(
+          isJsonScript([
+            typeAttribute("application/json"),
+            typeAttribute("importmap"),
+          ]),
+        );
+      });
+
+      it("JavaScript type before a JSON type", () => {
+        assert.isFalse(
+          isJsonScript([
+            typeAttribute("text/javascript"),
+            typeAttribute("application/json"),
+          ]),
+        );
+      });
+
+      it("JavaScript type after a JSON type", () => {
+        assert.isFalse(
+          isJsonScript([
+            typeAttribute("application/json"),
+            typeAttribute("text/javascript"),
+          ]),
+        );
+      });
+
+      it("nil", () => {
+        assert.isFalse(
+          isJsonScript([attribute("type", [expressionNode(Type.nil())])]),
+        );
+      });
+
+      it("false", () => {
+        assert.isFalse(
+          isJsonScript([
+            attribute("type", [expressionNode(Type.boolean(false))]),
+          ]),
+        );
+      });
+
+      it("nil next to a JSON type", () => {
+        assert.isTrue(
+          isJsonScript([
+            typeAttribute("application/json"),
+            attribute("type", [expressionNode(Type.nil())]),
+          ]),
+        );
+      });
+
+      it("none", () => {
+        assert.isFalse(isJsonScript([]));
+      });
+
+      it("none, with another attribute", () => {
+        assert.isFalse(isJsonScript([typeAttribute("application/json", "id")]));
+      });
+
+      it("valueless", () => {
+        assert.isFalse(isJsonScript([attribute("type", [])]));
+      });
+
+      it("JSON type on an element other than script", () => {
+        // <style type="application/json">"{"'"}"</style>
+        const result = render(
+          Type.tuple([
+            Type.atom("element"),
+            Type.bitstring("style"),
+            Type.list([jsonTypeAttribute]),
+            Type.list([
+              textNode('"'),
+              expressionNode(Type.bitstring("'")),
+              textNode('"'),
+            ]),
+          ]),
+        );
+
+        assert.equal(result.children[0].text, '"\\\'"');
+      });
+    });
+
+    describe("values standing for markup", () => {
+      it("trusted HTML", () => {
+        // <script type="application/json">"{trust_html("x")}"</script>
+        const trustedHtml = Type.struct("Hologram.Template.TrustedHTML", [
+          [Type.atom("html"), Type.bitstring("x")],
+        ]);
+
+        assertBoxedError(
+          () =>
+            jsonScriptText([
+              textNode('"'),
+              expressionNode(trustedHtml),
+              textNode('"'),
+            ]),
+          "ArgumentError",
+          "trusted HTML can't be interpolated inside a <script> element, whose content the browser reads as text",
+        );
+      });
+
+      it("Phoenix.HTML safe tuple", () => {
+        // <script type="application/json">"{Phoenix.HTML.raw("x")}"</script>
+        const safeTuple = Type.tuple([Type.atom("safe"), Type.bitstring("x")]);
+
+        assertBoxedError(
+          () =>
+            jsonScriptText([
+              textNode('"'),
+              expressionNode(safeTuple),
+              textNode('"'),
+            ]),
+          "ArgumentError",
+          "Phoenix.HTML safe tuples aren't supported in Hologram templates, use trust_html/1 instead",
+        );
+      });
+    });
+  });
+
+  // IMPORTANT!
+  // Keep client-side Renderer "HTML nesting" and server-side Renderer "HTML nesting" unit tests
+  // consistent.
+  describe("HTML nesting", () => {
+    const alias = (name) =>
+      Type.alias(`Hologram.Test.Fixtures.Template.Renderer.${name}`);
+
+    const componentNode = (name, propsDom = []) =>
+      Type.tuple([
+        Type.atom("component"),
+        alias(name),
+        Type.list(propsDom),
+        Type.list(),
+      ]);
+
+    const elementWith = (tagName, attrsDom, childrenDom) =>
+      Type.tuple([
+        Type.atom("element"),
+        Type.bitstring(tagName),
+        Type.list(attrsDom),
+        Type.list(childrenDom),
+      ]);
+
+    const expressionNode = (value) =>
+      Type.tuple([Type.atom("expression"), Type.tuple([value])]);
+
+    const textAttribute = (name, value) =>
+      Type.tuple([
+        Type.bitstring(name),
+        Type.keywordList([[Type.atom("text"), Type.bitstring(value)]]),
+      ]);
+
+    const trustedHtml = (html) =>
+      Type.struct("Hologram.Template.TrustedHTML", [
+        [Type.atom("html"), Type.bitstring(html)],
+      ]);
+
+    const render = (node) =>
+      Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+
+    it("an element a component renders into an element another template wrote", () => {
+      // <Module141 />, where Module141 is <p><Module134 /></p> and Module134 is <div>card</div>
+      assertBoxedError(
+        () => render(componentNode("Module141")),
+        "Hologram.MisuseError",
+        "<div> rendered by Hologram.Test.Fixtures.Template.Renderer.Module134 can't be inside the <p> rendered by Hologram.Test.Fixtures.Template.Renderer.Module141, since the browser's HTML parser closes the <p> before it",
+      );
+    });
+
+    it("an HTML comment inside an element the browser reads as text", () => {
+      // <textarea><!-- a --></textarea>
+      const node = elementWith(
+        "textarea",
+        [],
+        [
+          Type.tuple([
+            Type.atom("public_comment"),
+            Type.list([Type.tuple([Type.atom("text"), Type.bitstring(" a ")])]),
+          ]),
+        ],
+      );
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "an HTML comment rendered by a template can't be inside the <textarea> rendered by a template, since the browser's HTML parser reads it as text",
+      );
+    });
+
+    it("an HTML comment inside an element the browser keeps comments in", () => {
+      // <div><!-- a --></div>
+      const node = elementWith(
+        "div",
+        [],
+        [
+          Type.tuple([
+            Type.atom("public_comment"),
+            Type.list([Type.tuple([Type.atom("text"), Type.bitstring(" a ")])]),
+          ]),
+        ],
+      );
+
+      assert.doesNotThrow(() => render(node));
+    });
+
+    it("text a component renders into an element another template wrote", () => {
+      // <Module140 />, where Module140 is <table><Module135 /></table> and Module135 is abc
+      assertBoxedError(
+        () => render(componentNode("Module140")),
+        "Hologram.MisuseError",
+        "text rendered by Hologram.Test.Fixtures.Template.Renderer.Module135 can't be directly inside the <table> rendered by Hologram.Test.Fixtures.Template.Renderer.Module140, since the browser's HTML parser moves the text out of the <table>",
+      );
+    });
+
+    it("slot content placed into an element the component wrote", () => {
+      // <Module139 />, where Module139 is <Module136><div>card</div></Module136> and Module136 is
+      // <p><slot /></p>
+      assertBoxedError(
+        () => render(componentNode("Module139")),
+        "Hologram.MisuseError",
+        "<div> rendered by Hologram.Test.Fixtures.Template.Renderer.Module139 can't be inside the <p> rendered by Hologram.Test.Fixtures.Template.Renderer.Module136, since the browser's HTML parser closes the <p> before it",
+      );
+    });
+
+    it("an element a stateful component renders into an element another template wrote", () => {
+      // <p><Module134 cid="component_134" /></p>
+      const componentCid = Type.bitstring("component_134");
+
+      ComponentRegistry.putEntry(
+        componentCid,
+        componentRegistryEntryFixture({module: alias("Module134")}),
+      );
+
+      const node = element("p", [
+        componentNode("Module134", [textAttribute("cid", "component_134")]),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<div> rendered by Hologram.Test.Fixtures.Template.Renderer.Module134 can't be inside the <p> rendered by a template, since the browser's HTML parser closes the <p> before it",
+      );
+    });
+
+    it("an interpolated value giving text directly inside a table", () => {
+      // <table>{"abc"}</table>
+      const node = element("table", [expressionNode(Type.bitstring("abc"))]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "text rendered by a template can't be directly inside the <table> rendered by a template, since the browser's HTML parser moves the text out of the <table>",
+      );
+    });
+
+    it("an element no ancestor is known for that the browser never closes", () => {
+      // <plaintext></plaintext>
+      assertBoxedError(
+        () => render(element("plaintext")),
+        "Hologram.MisuseError",
+        "<plaintext> rendered by a template can't be used, since the browser's HTML parser never closes it, so the rest of the page turns into text",
+      );
+    });
+
+    it("a valid composition renders", () => {
+      // <div><Module134 /></div>
+      const result = render(element("div", [componentNode("Module134")]));
+
+      assert.deepStrictEqual(
+        result,
+        vnode("div", {attrs: {}, on: {}}, [
+          vnode("div", {attrs: {}, on: {}}, ["card"]),
+        ]),
+      );
+    });
+
+    it("whitespace an interpolated value gives directly inside a table renders", () => {
+      // <table>{" "}</table>
+      const result = render(
+        element("table", [expressionNode(Type.bitstring(" "))]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        vnode("table", {attrs: {}, on: {}}, [" "]),
+      );
+    });
+
+    it("the content of a public comment isn't checked", () => {
+      // <table><!-- abc --></table>
+      const node = element("table", [
+        Type.tuple([
+          Type.atom("public_comment"),
+          Type.list([Type.tuple([Type.atom("text"), Type.bitstring(" abc ")])]),
+        ]),
+      ]);
+
+      assert.deepStrictEqual(
+        render(node),
+        vnode("table", {attrs: {}, on: {}}, [vnode("!", " abc ")]),
+      );
+    });
+
+    it("an attribute whose value isn't valid UTF-8 counts", () => {
+      // <svg><font color={<<255>>}></font></svg>
+      const node = element("svg", [
+        elementWith(
+          "font",
+          [
+            Type.tuple([
+              Type.bitstring("color"),
+              Type.list([expressionNode(Bitstring.fromBytes([255]))]),
+            ]),
+          ],
+          [],
+        ),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<font> rendered by a template can't be inside the <svg> rendered by a template, since the browser's HTML parser ends the <svg> before it",
+      );
+    });
+
+    it("the children of a hologram-fill marker aren't checked", () => {
+      // <p><hologram-fill name="boot_data"><div></div></hologram-fill></p>
+      const node = element("p", [
+        elementWith(
+          "hologram-fill",
+          [textAttribute("name", "boot_data")],
+          [element("div")],
+        ),
+      ]);
+
+      const result = render(node);
+
+      assert.equal(result.children[0].sel, "hologram-fill");
+      assert.equal(result.children[0].children[0].sel, "div");
+    });
+
+    it("an element in trusted HTML placed into an element a template wrote", () => {
+      // <p>{trust_html("<div>a</div>")}</p>
+      const node = element("p", [expressionNode(trustedHtml("<div>a</div>"))]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<div> in trusted HTML rendered by a template can't be inside the <p> rendered by a template, since the browser's HTML parser closes the <p> before it",
+      );
+    });
+
+    it("trusted HTML in a JSON script isn't parsed before the script refuses it", () => {
+      // <div><script type="application/json">{trust_html("<b>a</b>")}</script></div>
+      const node = element("div", [
+        elementWith(
+          "script",
+          [textAttribute("type", "application/json")],
+          [expressionNode(trustedHtml("<b>a</b>"))],
+        ),
+      ]);
+
+      Vdom.trustedHtmlParseCache.clear();
+
+      assertBoxedError(
+        () => render(node),
+        "ArgumentError",
+        "trusted HTML can't be interpolated inside a <script> element, whose content the browser reads as text",
+      );
+
+      assert.equal(Vdom.trustedHtmlParseCache.size, 0);
+    });
+
+    it("trusted HTML a component renders into an element another template wrote", () => {
+      // <p><Module133 body={trust_html("<div>a</div>")} /></p>, where Module133 is {@body}
+      const node = element("p", [
+        componentNode("Module133", [
+          Type.tuple([
+            Type.bitstring("body"),
+            Type.list([expressionNode(trustedHtml("<div>a</div>"))]),
+          ]),
+        ]),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<div> in trusted HTML rendered by Hologram.Test.Fixtures.Template.Renderer.Module133 can't be inside the <p> rendered by a template, since the browser's HTML parser closes the <p> before it",
+      );
+    });
+
+    it("a stray paragraph end tag in trusted HTML placed into a paragraph", () => {
+      // <p>{trust_html("a</p>b")}</p>
+      const node = element("p", [expressionNode(trustedHtml("a</p>b"))]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<p> in trusted HTML rendered by a template can't be inside the <p> rendered by a template, since the browser's HTML parser closes the <p> before it",
+      );
+    });
+
+    it("an element deeper in trusted HTML that closes an element a template wrote", () => {
+      // <p>{trust_html("<b><div>a</div></b>")}</p>
+      const node = element("p", [
+        expressionNode(trustedHtml("<b><div>a</div></b>")),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<div> in trusted HTML rendered by a template can't be inside the <p> rendered by a template, since the browser's HTML parser closes the <p> before it",
+      );
+    });
+
+    it("a form in trusted HTML placed directly into a form", () => {
+      // <form>{trust_html("<form><span>a</span></form>")}</form>
+      const node = element("form", [
+        expressionNode(trustedHtml("<form><span>a</span></form>")),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<form> in trusted HTML rendered by a template can't be inside the <form> rendered by a template, since the browser's HTML parser drops the inner <form> start tag",
+      );
+    });
+
+    it("a form in trusted HTML placed into a table inside a form", () => {
+      // <form><table>{trust_html("<form></form>")}</table></form>
+      const node = element("form", [
+        element("table", [expressionNode(trustedHtml("<form></form>"))]),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<form> in trusted HTML rendered by a template can't be inside the <form> rendered by a template, since the browser's HTML parser drops the inner <form> start tag",
+      );
+    });
+
+    it("a select in trusted HTML placed directly into a select", () => {
+      // <select>{trust_html("<select><option>a</option></select>")}</select>
+      const node = element("select", [
+        expressionNode(trustedHtml("<select><option>a</option></select>")),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<select> in trusted HTML rendered by a template can't be inside the <select> rendered by a template, since the browser's HTML parser ends the <select> at it and drops the inner one",
+      );
+    });
+
+    it("an input in trusted HTML placed directly into a select", () => {
+      // <select>{trust_html("<input>")}</select>
+      const node = element("select", [expressionNode(trustedHtml("<input>"))]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<input> in trusted HTML rendered by a template can't be inside the <select> rendered by a template, since the browser's HTML parser closes the <select> before it",
+      );
+    });
+
+    it("options in trusted HTML placed into a select render", () => {
+      // <select>{trust_html("<option>a</option><option>b</option>")}</select>
+      const result = render(
+        element("select", [
+          expressionNode(trustedHtml("<option>a</option><option>b</option>")),
+        ]),
+      );
+
+      assert.equal(result.children.length, 1);
+    });
+
+    it("a form in trusted HTML placed into a div renders", () => {
+      // <div>{trust_html("<form><span>a</span></form>")}</div>
+      const result = render(
+        element("div", [
+          expressionNode(trustedHtml("<form><span>a</span></form>")),
+        ]),
+      );
+
+      assert.equal(result.children.length, 1);
+    });
+
+    it("table rows in trusted HTML placed directly into a table render", () => {
+      // <table>{trust_html("<tr><td>a</td></tr>")}</table>
+      const html = "<tr><td>a</td></tr>";
+      const result = render(
+        element("table", [expressionNode(trustedHtml(html))]),
+      );
+
+      assert.deepStrictEqual(result.children, [
+        Vdom.trustedHtmlVnode(html, null),
+      ]);
+    });
+
+    it("a hidden input starting trusted HTML rows placed into a tbody renders", () => {
+      // <tbody>{trust_html(~s(<input type="hidden"><tr><td>a</td></tr>))}</tbody>
+      const html = '<input type="hidden"><tr><td>a</td></tr>';
+      const result = render(
+        element("tbody", [expressionNode(trustedHtml(html))]),
+      );
+
+      assert.deepStrictEqual(result.children, [
+        Vdom.trustedHtmlVnode(html, null),
+      ]);
+    });
+
+    it("trusted HTML rows starting with a stray tbody end tag placed into a tbody render", () => {
+      // <tbody>{trust_html("</tbody><tr><td>a</td></tr>")}</tbody>
+      const html = "</tbody><tr><td>a</td></tr>";
+      const result = render(
+        element("tbody", [expressionNode(trustedHtml(html))]),
+      );
+
+      assert.deepStrictEqual(result.children, [
+        Vdom.trustedHtmlVnode(html, null),
+      ]);
+    });
+
+    it("trusted HTML starting with a stray svg end tag placed into an SVG element renders", () => {
+      // <svg>{trust_html("</svg><foreignObject><p>a</p></foreignObject>")}</svg>
+      const html = "</svg><foreignObject><p>a</p></foreignObject>";
+      const result = render(
+        element("svg", [expressionNode(trustedHtml(html))]),
+      );
+
+      assert.deepStrictEqual(result.children[0].data.hologramHtml, {
+        html,
+        module: null,
+      });
+    });
+
+    it("a problem inside trusted HTML itself isn't raised", () => {
+      // <div>{trust_html("<table><form></form></table>")}</div>
+      const html = "<table><form></form></table>";
+      const result = render(
+        element("div", [expressionNode(trustedHtml(html))]),
+      );
+
+      assert.deepStrictEqual(result.children, [
+        Vdom.trustedHtmlVnode(html, null),
+      ]);
+    });
+
+    it("text in trusted HTML placed directly into a table", () => {
+      // <table>{trust_html("abc")}</table>
+      const node = element("table", [expressionNode(trustedHtml("abc"))]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "text in trusted HTML rendered by a template can't be directly inside the <table> rendered by a template, since the browser's HTML parser moves the text out of the <table>",
+      );
+    });
+
+    it("an HTML element in trusted HTML placed into an SVG element", () => {
+      // <svg>{trust_html("<p>a</p>")}</svg>
+      const node = element("svg", [expressionNode(trustedHtml("<p>a</p>"))]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<p> in trusted HTML rendered by a template can't be inside the <svg> rendered by a template, since the browser's HTML parser ends the <svg> before it",
+      );
+    });
+
+    it("an HTML element in trusted HTML that breaks out of the SVG it starts with", () => {
+      // <svg>{trust_html("<g></g><p>a</p>")}</svg>
+      const node = element("svg", [
+        expressionNode(trustedHtml("<g></g><p>a</p>")),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<p> in trusted HTML rendered by a template can't be inside the <svg> rendered by a template, since the browser's HTML parser ends the <svg> before it",
+      );
+    });
+
+    it("inline content in trusted HTML placed into a paragraph renders", () => {
+      // <p>{trust_html("<b>a</b> b")}</p>
+      const result = render(
+        element("p", [expressionNode(trustedHtml("<b>a</b> b"))]),
+      );
+
+      assert.deepStrictEqual(result.children, [
+        Vdom.trustedHtmlVnode("<b>a</b> b", null),
+      ]);
+    });
+
+    it("an element deeper in trusted HTML that a cell keeps renders", () => {
+      // <table>{trust_html("<tbody><tr><td><div>a</div></td></tr></tbody>")}</table>
+      const html = "<tbody><tr><td><div>a</div></td></tr></tbody>";
+      const result = render(
+        element("table", [expressionNode(trustedHtml(html))]),
+      );
+
+      assert.deepStrictEqual(result.children, [
+        Vdom.trustedHtmlVnode(html, null),
+      ]);
+    });
+
+    it("the nodes trusted HTML drops aren't checked", () => {
+      // <table>{trust_html("<script>a</script><!-- b -->")}</table>
+      const html = "<script>a</script><!-- b -->";
+      const result = render(
+        element("table", [expressionNode(trustedHtml(html))]),
+      );
+
+      assert.deepStrictEqual(result.children, [
+        Vdom.trustedHtmlVnode(html, null),
+      ]);
+    });
+
+    it("trusted HTML with no known parent isn't checked", () => {
+      // {trust_html("<tr><td>a</td></tr>")}
+      const result = render(expressionNode(trustedHtml("<tr><td>a</td></tr>")));
+
+      assert.deepStrictEqual(
+        result,
+        Vdom.trustedHtmlVnode("<tr><td>a</td></tr>", null),
+      );
+    });
+
+    it("a hologram-fill marker isn't checked", () => {
+      // <table><hologram-fill name="boot_data" /></table>
+      const node = element("table", [
+        elementWith("hologram-fill", [textAttribute("name", "boot_data")], []),
+      ]);
+
+      const result = render(node);
+
+      assert.equal(result.children[0].sel, "hologram-fill");
+    });
+  });
+
+  // IMPORTANT!
+  // Keep client-side Renderer "name spelling" and server-side Renderer "name spelling" unit tests
+  // consistent.
+  describe("name spelling", () => {
+    const componentNode = (name, childrenDom = []) =>
+      Type.tuple([
+        Type.atom("component"),
+        Type.alias(`Hologram.Test.Fixtures.Template.Renderer.${name}`),
+        Type.list(),
+        Type.list(childrenDom),
+      ]);
+
+    const elementWith = (tagName, attrsDom, childrenDom) =>
+      Type.tuple([
+        Type.atom("element"),
+        Type.bitstring(tagName),
+        Type.list(attrsDom),
+        Type.list(childrenDom),
+      ]);
+
+    const spread = (value) =>
+      Type.tuple([Type.atom("spread"), Type.tuple([value])]);
+
+    const textAttribute = (name, value) =>
+      Type.tuple([
+        Type.bitstring(name),
+        Type.keywordList([[Type.atom("text"), Type.bitstring(value)]]),
+      ]);
+
+    const render = (node) =>
+      Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+
+    it("spread key with uppercase chars", () => {
+      // <div {...%{tabIndex: 1}}></div>
+      const node = elementWith(
+        "div",
+        [spread(Type.map([[Type.atom("tabIndex"), Type.integer(1)]]))],
+        [],
+      );
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "the tabIndex attribute on the <div> rendered by a template has to be written tabindex in HTML",
+      );
+    });
+
+    it("spread key spelled the way the parser spells it in SVG, inside SVG", () => {
+      // <svg {...%{viewBox: "0 0 1 1"}}></svg>
+      const node = elementWith(
+        "svg",
+        [spread(Type.map([[Type.atom("viewBox"), Type.bitstring("0 0 1 1")]]))],
+        [],
+      );
+
+      assert.deepStrictEqual(
+        render(node),
+        vnode("svg", {attrs: {viewBox: "0 0 1 1"}, on: {}}, []),
+      );
+    });
+
+    it("attribute name that lost its case, on a component's top-level element inside SVG", () => {
+      // <div><svg><Module144 /></svg></div>, where Module144 is <path viewbox="0 0 1 1" />
+      const node = elementWith(
+        "div",
+        [],
+        [elementWith("svg", [], [componentNode("Module144")])],
+      );
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "the viewbox attribute on the <path> rendered by Hologram.Test.Fixtures.Template.Renderer.Module144 has to be written viewBox in SVG",
+      );
+    });
+
+    it("attribute name spelled the way the parser spells it, on a component's top-level element inside SVG", () => {
+      // <div><svg><Module145 /></svg></div>, where Module145 is <path viewBox="0 0 1 1" />
+      const node = elementWith(
+        "div",
+        [],
+        [elementWith("svg", [], [componentNode("Module145")])],
+      );
+
+      assert.deepStrictEqual(
+        render(node),
+        vnode("div", {attrs: {}, on: {}}, [
+          vnode("svg", {attrs: {}, on: {}}, [
+            vnode("path", {attrs: {viewBox: "0 0 1 1"}, on: {}}, []),
+          ]),
+        ]),
+      );
+    });
+
+    it("attribute name spelled the way the parser spells it in SVG, on a component's top-level element outside SVG", () => {
+      // <div><Module145 /></div>, where Module145 is <path viewBox="0 0 1 1" />
+      const node = elementWith("div", [], [componentNode("Module145")]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "the viewBox attribute on the <path> rendered by Hologram.Test.Fixtures.Template.Renderer.Module145 has to be written viewbox in HTML",
+      );
+    });
+
+    it("attribute name that lost its case, in slot content placed inside SVG", () => {
+      // <Module146><path viewbox="0 0 1 1" /></Module146>, where Module146 is
+      // <div><svg><slot /></svg></div>
+      const pathNode = elementWith(
+        "path",
+        [textAttribute("viewbox", "0 0 1 1")],
+        [],
+      );
+
+      assertBoxedError(
+        () => render(componentNode("Module146", [pathNode])),
+        "Hologram.MisuseError",
+        "the viewbox attribute on the <path> rendered by a template has to be written viewBox in SVG",
+      );
+    });
+
+    it("attribute name that lost its case, in slot content passed on through a nested slot inside SVG", () => {
+      // <Module147><path viewbox="0 0 1 1" /></Module147>, where Module147 is
+      // <Module148><div><svg><slot /></svg></div></Module148> and Module148 is <slot />
+      const pathNode = elementWith(
+        "path",
+        [textAttribute("viewbox", "0 0 1 1")],
+        [],
+      );
+
+      assertBoxedError(
+        () => render(componentNode("Module147", [pathNode])),
+        "Hologram.MisuseError",
+        "the viewbox attribute on the <path> rendered by a template has to be written viewBox in SVG",
+      );
+    });
+
+    it("attribute name that lost its case, inside a dynamic tag rendered as SVG", () => {
+      // <div><{"svg"}><path viewbox="0 0 1 1" /></{"svg"}></div>
+      const pathNode = elementWith(
+        "path",
+        [textAttribute("viewbox", "0 0 1 1")],
+        [],
+      );
+
+      const node = elementWith(
+        "div",
+        [],
+        [
+          Type.tuple([
+            Type.atom("dynamic_tag"),
+            Type.tuple([Type.bitstring("svg")]),
+            Type.list(),
+            Type.list([pathNode]),
+          ]),
+        ],
+      );
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "the viewbox attribute on the <path> rendered by a template has to be written viewBox in SVG",
+      );
+    });
+
+    it("attribute name that lost its case, inside an annotation-xml", () => {
+      // <div><math><annotation-xml encoding="application/x"><mi definitionurl="a"></mi></annotation-xml></math></div>
+      const miNode = elementWith(
+        "mi",
+        [textAttribute("definitionurl", "a")],
+        [],
+      );
+
+      const annotationXmlNode = elementWith(
+        "annotation-xml",
+        [textAttribute("encoding", "application/x")],
+        [miNode],
+      );
+
+      const node = elementWith(
+        "div",
+        [],
+        [elementWith("math", [], [annotationXmlNode])],
+      );
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "the definitionurl attribute on the <mi> rendered by a template has to be written definitionURL in MathML",
+      );
+    });
+
+    it("attribute name on an element that ends SVG content, in slot content placed inside SVG", () => {
+      // <Module146><font color="red" viewbox="0 0 1 1"></font></Module146>, where Module146 is
+      // <div><svg><slot /></svg></div>
+      const fontNode = elementWith(
+        "font",
+        [textAttribute("color", "red"), textAttribute("viewbox", "0 0 1 1")],
+        [],
+      );
+
+      assertBoxedError(
+        () => render(componentNode("Module146", [fontNode])),
+        "Hologram.MisuseError",
+        "<font> rendered by a template can't be inside the <svg> rendered by Hologram.Test.Fixtures.Template.Renderer.Module146, since the browser's HTML parser ends the <svg> before it",
+      );
+    });
+
+    it("nonce spread key with uppercase chars", () => {
+      // <script {...%{NONCE: "a"}}></script>
+      const node = elementWith(
+        "script",
+        [spread(Type.map([[Type.atom("NONCE"), Type.bitstring("a")]]))],
+        [],
+      );
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "the NONCE attribute on the <script> rendered by a template has to be written nonce in HTML",
+      );
+    });
+
+    it("attribute name that lost its case, inside a dynamic tag named window that holds children", () => {
+      // <div><svg><{"window"}><path viewbox="0 0 1 1" /></{"window"}></svg></div>
+      const pathNode = elementWith(
+        "path",
+        [textAttribute("viewbox", "0 0 1 1")],
+        [],
+      );
+
+      const windowNode = Type.tuple([
+        Type.atom("dynamic_tag"),
+        Type.tuple([Type.bitstring("window")]),
+        Type.list(),
+        Type.list([pathNode]),
+      ]);
+
+      const node = elementWith(
+        "div",
+        [],
+        [elementWith("svg", [], [windowNode])],
+      );
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "the viewbox attribute on the <path> rendered by a template has to be written viewBox in SVG",
+      );
+    });
+
+    it("attribute name spelled the way the parser spells it in MathML, inside MathML", () => {
+      // <math><{"mi"} definitionURL="a"></{"mi"}></math>
+      const node = elementWith(
+        "math",
+        [],
+        [
+          Type.tuple([
+            Type.atom("dynamic_tag"),
+            Type.tuple([Type.bitstring("mi")]),
+            Type.list([textAttribute("definitionURL", "a")]),
+            Type.list(),
+          ]),
+        ],
+      );
+
+      assert.deepStrictEqual(
+        render(node),
+        vnode("math", {attrs: {}, on: {}}, [
+          vnode("mi", {attrs: {definitionURL: "a"}, on: {}}, []),
+        ]),
+      );
+    });
+  });
+
+  // IMPORTANT!
+  // Keep client-side Renderer "elements that can only hold text" and server-side Renderer "elements that
+  // can only hold text" unit tests consistent.
+  describe("elements that can only hold text", () => {
+    const textNode = (text) =>
+      Type.tuple([Type.atom("text"), Type.bitstring(text)]);
+
+    const expressionNode = (value) =>
+      Type.tuple([Type.atom("expression"), Type.tuple([value])]);
+
+    const commentNode = (childrenDom) =>
+      Type.tuple([Type.atom("public_comment"), Type.list(childrenDom)]);
+
+    const componentNode = (moduleName, propsDom, childrenDom) =>
+      Type.tuple([
+        Type.atom("component"),
+        Type.alias(`Hologram.Test.Fixtures.Template.Renderer.${moduleName}`),
+        Type.list(propsDom),
+        Type.list(childrenDom),
+      ]);
+
+    const dynamicTagNode = (tagName, attrsDom, childrenDom) =>
+      Type.tuple([
+        Type.atom("dynamic_tag"),
+        Type.tuple([Type.bitstring(tagName)]),
+        Type.list(attrsDom),
+        Type.list(childrenDom),
+      ]);
+
+    const render = (node) =>
+      Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+
+    // A script, a JSON script and a style, each written as a dynamic tag holding the given children.
+    const textOnlyNodes = (childrenDom) => {
+      const jsonTypeAttribute = Type.tuple([
+        Type.bitstring("type"),
+        Type.list([textNode("application/json")]),
+      ]);
+
+      return [
+        ["script", dynamicTagNode("script", [], childrenDom)],
+        ["script", dynamicTagNode("script", [jsonTypeAttribute], childrenDom)],
+        ["style", dynamicTagNode("style", [], childrenDom)],
+      ];
+    };
+
+    const assertRefused = (childrenDom, found) => {
+      for (const [tagName, node] of textOnlyNodes(childrenDom)) {
+        assertBoxedError(
+          () => render(node),
+          "Hologram.MisuseError",
+          `a <${tagName}> element can only hold text, but it has ${found} inside`,
+        );
+      }
+    };
+
+    it("element", () => {
+      // <{"script"}>"a<b>{"c"}</b>"</{"script"}>
+      const elementNode = element("b", [expressionNode(Type.bitstring("c"))]);
+
+      assertRefused(
+        [textNode('"a'), elementNode, textNode('"')],
+        "a <b> element",
+      );
+    });
+
+    it("script element", () => {
+      // <{"script"}><{"script"}>{"a"}</{"script"}></{"script"}>
+      const scriptNode = dynamicTagNode(
+        "script",
+        [],
+        [expressionNode(Type.bitstring("a"))],
+      );
+
+      assertRefused([scriptNode], "a <script> element");
+    });
+
+    it("style element", () => {
+      // <{"script"}><{"style"}>{"a"}</{"style"}></{"script"}>
+      const styleNode = dynamicTagNode(
+        "style",
+        [],
+        [expressionNode(Type.bitstring("a"))],
+      );
+
+      assertRefused([styleNode], "a <style> element");
+    });
+
+    it("public comment", () => {
+      // <{"script"}>{"a"}<!--b {"c"}--></{"script"}>
+      assertRefused(
+        [
+          expressionNode(Type.bitstring("a")),
+          commentNode([textNode("b "), expressionNode(Type.bitstring("c"))]),
+        ],
+        "an HTML comment",
+      );
+    });
+
+    it("doctype", () => {
+      // <{"script"}><!DOCTYPE html></{"script"}>
+      assertRefused(
+        [Type.tuple([Type.atom("doctype"), Type.bitstring("html")])],
+        "a doctype",
+      );
+    });
+
+    it("element in the template of a component", () => {
+      // <{"script"}><Module94 body="a" /></{"script"}>
+      const bodyProp = Type.tuple([
+        Type.bitstring("body"),
+        Type.list([textNode("a")]),
+      ]);
+
+      assertRefused(
+        [componentNode("Module94", [bodyProp], [])],
+        "a <div> element",
+      );
+    });
+
+    it("element in the slot content of a component", () => {
+      // <{"script"}><Module8><b></b></Module8></{"script"}>
+      assertRefused(
+        [componentNode("Module8", [], [element("b", [])])],
+        "a <b> element",
+      );
+    });
+
+    it("names the first one", () => {
+      // <{"script"}><!--a--><b></b></{"script"}>
+      assertRefused(
+        [commentNode([textNode("a")]), element("b", [])],
+        "an HTML comment",
+      );
+    });
+
+    it("trusted HTML is refused first", () => {
+      // <{"script"}><b></b>{trust_html("<i>a</i>")}</{"script"}>
+      const trustedHtml = Type.struct("Hologram.Template.TrustedHTML", [
+        [Type.atom("html"), Type.bitstring("<i>a</i>")],
+      ]);
+
+      const childrenDom = [element("b", []), expressionNode(trustedHtml)];
+
+      for (const [tagName, node] of textOnlyNodes(childrenDom)) {
+        assertBoxedError(
+          () => render(node),
+          "ArgumentError",
+          `trusted HTML can't be interpolated inside a <${tagName}> element, whose content the browser reads as text`,
+        );
+      }
+    });
+
+    it("component rendering only text", () => {
+      // <{"script"}><Module8>{"1"}</Module8></{"script"}>
+      const [script, jsonScript, style] = textOnlyNodes([
+        componentNode("Module8", [], [expressionNode(Type.bitstring("1"))]),
+      ]).map(([_tagName, node]) => render(node));
+
+      assert.equal(script.data.hologramScript.code, "abc1xyz");
+      assert.equal(jsonScript.data.hologramScript.code, "abc1xyz");
+      assert.equal(style.children.length, 1);
+      assert.equal(style.children[0].text, "abc1xyz");
+    });
+
+    it("tag rendering no node", () => {
+      // <{"script"}>a<window />b</{"script"}>
+      const result = render(
+        dynamicTagNode(
+          "script",
+          [],
+          [textNode("a"), element("window", []), textNode("b")],
+        ),
+      );
+
+      assert.equal(result.data.hologramScript.code, "ab");
+    });
+  });
+
+  describe("trusted HTML", () => {
+    const trustedHtml = (html) =>
+      Type.struct("Hologram.Template.TrustedHTML", [
+        [Type.atom("html"), Type.bitstring(html)],
+      ]);
+
+    const expression = (value) =>
+      Type.tuple([Type.atom("expression"), Type.tuple([value])]);
+
+    const attribute = (name, valueDom) =>
+      Type.tuple([Type.bitstring(name), Type.list(valueDom)]);
+
+    const elementWith = (tagName, attrsDom, childrenDom) =>
+      Type.tuple([
+        Type.atom("element"),
+        Type.bitstring(tagName),
+        Type.list(attrsDom),
+        Type.list(childrenDom),
+      ]);
+
+    const render = (node, parentModule = null) =>
+      Renderer.renderDom(
+        node,
+        context,
+        slots,
+        defaultTarget,
+        parentTagName,
+        parentModule,
+      );
+
+    const attributeMessage =
+      "trusted HTML can't be interpolated in an attribute value or in a prop value made of several parts, only as an element's content";
+
+    const commentMessage =
+      "trusted HTML can't be interpolated inside an HTML comment, only as an element's content";
+
+    it("renders to a range holding the string it was given", () => {
+      // {trust_html("<b>bold")}
+      const result = render(expression(trustedHtml("<b>bold")));
+
+      assert.deepStrictEqual(result, Vdom.trustedHtmlVnode("<b>bold", null));
+    });
+
+    it("remembers the module whose template rendered it", () => {
+      // {trust_html("<b>bold</b>")}
+      const result = render(
+        expression(trustedHtml("<b>bold</b>")),
+        Type.alias("MyModule"),
+      );
+
+      assert.equal(result.data.hologramHtml.module, "MyModule");
+    });
+
+    it("renders a trusted HTML node of an evaluated tree to a range", () => {
+      const node = Type.tuple([
+        Type.atom("trusted_html"),
+        Type.bitstring("<b>bold"),
+      ]);
+
+      assert.deepStrictEqual(
+        render(node),
+        Vdom.trustedHtmlVnode("<b>bold", null),
+      );
+    });
+
+    it("sits among its siblings without merging the text around it", () => {
+      // <p>a{trust_html("<b>b</b>")}c</p>
+      const node = element("p", [
+        Type.tuple([Type.atom("text"), Type.bitstring("a")]),
+        expression(trustedHtml("<b>b</b>")),
+        Type.tuple([Type.atom("text"), Type.bitstring("c")]),
+      ]);
+
+      const result = render(node);
+
+      assert.equal(result.children.length, 3);
+      assert.equal(result.children[0].text, "a");
+      assert.equal(result.children[1].sel, TRUSTED_HTML_SEL);
+      assert.equal(result.children[2].text, "c");
+    });
+
+    it("can't be interpolated inside an element whose content is text", () => {
+      for (const tagName of [
+        "iframe",
+        "noembed",
+        "noframes",
+        "noscript",
+        "script",
+        "style",
+        "textarea",
+        "title",
+        "xmp",
+      ]) {
+        assertBoxedError(
+          () => render(element(tagName, [expression(trustedHtml("<b>b</b>"))])),
+          "ArgumentError",
+          `trusted HTML can't be interpolated inside a <${tagName}> element, whose content the browser reads as text`,
+        );
+      }
+    });
+
+    // A <plaintext> is refused as soon as it's rendered, except below a <noscript>, whose content
+    // isn't checked.
+    it("can't be interpolated inside a plaintext element", () => {
+      // <noscript><plaintext>{trust_html("<b>b</b>")}</plaintext></noscript>
+      const node = element("noscript", [
+        element("plaintext", [expression(trustedHtml("<b>b</b>"))]),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "ArgumentError",
+        "trusted HTML can't be interpolated inside a <plaintext> element, whose content the browser reads as text",
+      );
+    });
+
+    it("can't be interpolated inside an element nested in an element whose content is text", () => {
+      // <noscript><div>{trust_html("<b>b</b>")}</div></noscript>
+      const node = element("noscript", [
+        element("div", [expression(trustedHtml("<b>b</b>"))]),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "ArgumentError",
+        "trusted HTML can't be interpolated inside a <noscript> element, whose content the browser reads as text",
+      );
+    });
+
+    it("can't be interpolated inside a dynamic tag whose content is text", () => {
+      // <{"title"}>{trust_html("<b>b</b>")}</{"title"}>
+      const node = Type.tuple([
+        Type.atom("dynamic_tag"),
+        Type.tuple([Type.bitstring("title")]),
+        Type.list(),
+        Type.list([expression(trustedHtml("<b>b</b>"))]),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "ArgumentError",
+        "trusted HTML can't be interpolated inside a <title> element, whose content the browser reads as text",
+      );
+    });
+
+    it("can't be interpolated in an attribute value", () => {
+      // <div class={trust_html("<b>b</b>")}></div>
+      const node = elementWith(
+        "div",
+        [attribute("class", [expression(trustedHtml("<b>b</b>"))])],
+        [],
+      );
+
+      assertBoxedError(() => render(node), "ArgumentError", attributeMessage);
+    });
+
+    it("can't be interpolated in an attribute value made of several parts", () => {
+      // <div class="a {trust_html("<b>b</b>")}"></div>
+      const node = elementWith(
+        "div",
+        [
+          attribute("class", [
+            Type.tuple([Type.atom("text"), Type.bitstring("a ")]),
+            expression(trustedHtml("<b>b</b>")),
+          ]),
+        ],
+        [],
+      );
+
+      assertBoxedError(() => render(node), "ArgumentError", attributeMessage);
+    });
+
+    it("can't be interpolated in an attribute spread", () => {
+      // <div {...%{title: trust_html("<b>b</b>")}}></div>
+      const node = elementWith(
+        "div",
+        [
+          Type.tuple([
+            Type.atom("spread"),
+            Type.tuple([
+              Type.map([[Type.atom("title"), trustedHtml("<b>b</b>")]]),
+            ]),
+          ]),
+        ],
+        [],
+      );
+
+      assertBoxedError(() => render(node), "ArgumentError", attributeMessage);
+    });
+
+    it("can't be interpolated inside an HTML comment", () => {
+      // <!--{trust_html("<b>b</b>")}-->
+      const node = Type.tuple([
+        Type.atom("public_comment"),
+        Type.list([expression(trustedHtml("<b>b</b>"))]),
+      ]);
+
+      assertBoxedError(() => render(node), "ArgumentError", commentMessage);
+    });
+
+    it("can't be interpolated inside an element inside an HTML comment", () => {
+      // <!--<div>{trust_html("<b>b</b>")}</div>-->
+      const node = Type.tuple([
+        Type.atom("public_comment"),
+        Type.list([element("div", [expression(trustedHtml("<b>b</b>"))])]),
+      ]);
+
+      assertBoxedError(() => render(node), "ArgumentError", commentMessage);
+    });
+
+    const component = (alias, propsDom, childrenDom = []) =>
+      Type.tuple([
+        Type.atom("component"),
+        Type.alias(`Hologram.Test.Fixtures.Template.Renderer.${alias}`),
+        Type.list(propsDom),
+        Type.list(childrenDom),
+      ]);
+
+    const prop = (name, valueDom) =>
+      Type.tuple([Type.bitstring(name), Type.list(valueDom)]);
+
+    it("is passed to a component as a prop", () => {
+      // <Module94 body={trust_html("<b>bold</b>")} />
+      const node = component("Module94", [
+        prop("body", [expression(trustedHtml("<b>bold</b>"))]),
+      ]);
+
+      const [div] = render(node);
+
+      assert.equal(div.children[0].sel, TRUSTED_HTML_SEL);
+      assert.equal(div.children[0].data.hologramHtml.html, "<b>bold</b>");
+    });
+
+    it("can't reach an element whose content is text through a component", () => {
+      // <textarea><Module133 body={trust_html("<b>b</b>")} /></textarea>
+      const node = element("textarea", [
+        component("Module133", [
+          prop("body", [expression(trustedHtml("<b>b</b>"))]),
+        ]),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "ArgumentError",
+        "trusted HTML can't be interpolated inside a <textarea> element, whose content the browser reads as text",
+      );
+    });
+
+    it("can't reach an element whose content is text through a slot", () => {
+      // <Module95>{trust_html("<b>b</b>")}</Module95>
+      const node = component(
+        "Module95",
+        [],
+        [expression(trustedHtml("<b>b</b>"))],
+      );
+
+      assertBoxedError(
+        () => render(node),
+        "ArgumentError",
+        "trusted HTML can't be interpolated inside a <textarea> element, whose content the browser reads as text",
+      );
+    });
+
+    it("can't be interpolated in a prop value made of several parts", () => {
+      // <Module94 body="a {trust_html("<b>b</b>")}" />
+      const node = component("Module94", [
+        prop("body", [
+          Type.tuple([Type.atom("text"), Type.bitstring("a ")]),
+          expression(trustedHtml("<b>b</b>")),
+        ]),
+      ]);
+
+      assertBoxedError(() => render(node), "ArgumentError", attributeMessage);
+    });
+
+    it("can't be interpolated in a checked attribute", () => {
+      // <input type="checkbox" checked={trust_html("<b>b</b>")} />
+      const node = elementWith(
+        "input",
+        [
+          Type.tuple([
+            Type.bitstring("type"),
+            Type.keywordList([[Type.atom("text"), Type.bitstring("checkbox")]]),
+          ]),
+          attribute("checked", [expression(trustedHtml("<b>b</b>"))]),
+        ],
+        [],
+      );
+
+      assertBoxedError(() => render(node), "ArgumentError", attributeMessage);
+    });
+
+    it("can't reach an HTML comment through a component", () => {
+      // <!--<Module94 body={trust_html("<b>b</b>")} />-->
+      const node = Type.tuple([
+        Type.atom("public_comment"),
+        Type.list([
+          component("Module94", [
+            prop("body", [expression(trustedHtml("<b>b</b>"))]),
+          ]),
+        ]),
+      ]);
+
+      assertBoxedError(() => render(node), "ArgumentError", commentMessage);
+    });
+  });
+
+  describe("Phoenix.HTML safe tuple", () => {
+    const expression = (value) =>
+      Type.tuple([Type.atom("expression"), Type.tuple([value])]);
+
+    const elementWith = (tagName, attrsDom, childrenDom) =>
+      Type.tuple([
+        Type.atom("element"),
+        Type.bitstring(tagName),
+        Type.list(attrsDom),
+        Type.list(childrenDom),
+      ]);
+
+    const attribute = (name, valueDom) =>
+      Type.tuple([Type.bitstring(name), Type.list(valueDom)]);
+
+    const render = (node) =>
+      Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+
+    const safeTupleMessage =
+      "Phoenix.HTML safe tuples aren't supported in Hologram templates, use trust_html/1 instead";
+
+    it("can't be interpolated as an element's content", () => {
+      // <div>{Phoenix.HTML.raw("<b>b</b>")}</div>
+      const safeTuple = Type.tuple([
+        Type.atom("safe"),
+        Type.bitstring("<b>b</b>"),
+      ]);
+
+      assertBoxedError(
+        () => render(element("div", [expression(safeTuple)])),
+        "ArgumentError",
+        safeTupleMessage,
+      );
+    });
+
+    it("can't be interpolated inside a script element", () => {
+      // <script>{Phoenix.HTML.raw("x")}</script>
+      const safeTuple = Type.tuple([Type.atom("safe"), Type.bitstring("x")]);
+
+      assertBoxedError(
+        () => render(element("script", [expression(safeTuple)])),
+        "ArgumentError",
+        safeTupleMessage,
+      );
+    });
+
+    it("can't be interpolated in an attribute value", () => {
+      // <div class={Phoenix.HTML.raw("x")}></div>
+      const safeTuple = Type.tuple([Type.atom("safe"), Type.bitstring("x")]);
+
+      const node = elementWith(
+        "div",
+        [attribute("class", [expression(safeTuple)])],
+        [],
+      );
+
+      assertBoxedError(() => render(node), "ArgumentError", safeTupleMessage);
+    });
+
+    it("can't be interpolated in a prop value made of several parts", () => {
+      // <Module94 body="a {Phoenix.HTML.raw("x")}" />
+      const safeTuple = Type.tuple([Type.atom("safe"), Type.bitstring("x")]);
+
+      const node = Type.tuple([
+        Type.atom("component"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module94"),
+        Type.list([
+          Type.tuple([
+            Type.bitstring("body"),
+            Type.list([
+              Type.tuple([Type.atom("text"), Type.bitstring("a ")]),
+              expression(safeTuple),
+            ]),
+          ]),
+        ]),
+        Type.list(),
+      ]);
+
+      assertBoxedError(() => render(node), "ArgumentError", safeTupleMessage);
+    });
+
+    it("can't be interpolated in a checked attribute", () => {
+      // <input type="checkbox" checked={Phoenix.HTML.raw("x")} />
+      const safeTuple = Type.tuple([Type.atom("safe"), Type.bitstring("x")]);
+
+      const node = Type.tuple([
+        Type.atom("element"),
+        Type.bitstring("input"),
+        Type.list([
+          Type.tuple([
+            Type.bitstring("type"),
+            Type.keywordList([[Type.atom("text"), Type.bitstring("checkbox")]]),
+          ]),
+          Type.tuple([
+            Type.bitstring("checked"),
+            Type.list([expression(safeTuple)]),
+          ]),
+        ]),
+        Type.list(),
+      ]);
+
+      assertBoxedError(() => render(node), "ArgumentError", safeTupleMessage);
+    });
+  });
+
   describe("decodeTree()", () => {
     const text = (str) => Type.tuple([Type.atom("text"), Type.bitstring(str)]);
 
@@ -10515,7 +16357,7 @@ describe("Renderer", () => {
 
     const element = (tagName, attributes = [], children = []) =>
       Type.tuple([
-        Type.atom("element"),
+        Type.atom("tree_element"),
         Type.bitstring(tagName),
         Type.list(attributes),
         Type.list(children),
@@ -10618,6 +16460,15 @@ describe("Renderer", () => {
       );
     });
 
+    it("trusted HTML node", () => {
+      assert.deepStrictEqual(
+        Renderer.decodeTree([["h", "<b>bold"]]),
+        Type.list([
+          Type.tuple([Type.atom("trusted_html"), Type.bitstring("<b>bold")]),
+        ]),
+      );
+    });
+
     it("public comment node, with multiple children", () => {
       const result = Renderer.decodeTree([["c", ["abc", ["div", [], []]]]]);
 
@@ -10709,6 +16560,1660 @@ describe("Renderer", () => {
     });
   });
 
+  describe("loop item keys", () => {
+    const loopItem = (item, nodes) =>
+      Type.tuple([
+        Type.atom("loop_item"),
+        item === null ? Type.nil() : Type.tuple([item]),
+        Type.list(nodes),
+      ]);
+
+    const itemWithId = (id) => Type.map([[Type.atom("id"), id]]);
+
+    const render = (node) =>
+      Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+
+    const keysOf = (vnodes) => vnodes.map((node) => node.key);
+
+    it("an item with an integer id adds it to the key of its element", () => {
+      const node = loopItem(itemWithId(Type.integer(1)), [
+        keyedElement("li", 0),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0#i1"]);
+    });
+
+    it("an item with a string id", () => {
+      const node = loopItem(itemWithId(Type.bitstring("abc")), [
+        keyedElement("li", 0),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0#sabc"]);
+    });
+
+    it("an item with an atom id", () => {
+      const node = loopItem(itemWithId(Type.atom("abc")), [
+        keyedElement("li", 0),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0#aabc"]);
+    });
+
+    it("an item with an identifier id", () => {
+      const node = loopItem(
+        itemWithId(Type.tuple([Type.atom("post"), Type.integer(7)])),
+        [keyedElement("li", 0)],
+      );
+
+      assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0#tapost,i7"]);
+    });
+
+    it("an integer id and a string id with the same text give different keys", () => {
+      const integerNode = loopItem(itemWithId(Type.integer(1)), [
+        keyedElement("li", 0),
+      ]);
+
+      const stringNode = loopItem(itemWithId(Type.bitstring("1")), [
+        keyedElement("li", 0),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(integerNode)), ["1a2b3c:0#i1"]);
+      assert.deepStrictEqual(keysOf(render(stringNode)), ["1a2b3c:0#s1"]);
+    });
+
+    it("a struct's id comes behind its module", () => {
+      const item = Type.map([
+        [Type.atom("__struct__"), Type.alias("MyApp.Comment")],
+        [Type.atom("id"), Type.integer(1)],
+      ]);
+
+      const node = loopItem(item, [keyedElement("li", 0)]);
+
+      assert.deepStrictEqual(keysOf(render(node)), [
+        "1a2b3c:0#mElixir.MyApp.Comment#i1",
+      ]);
+    });
+
+    it("the characters keys are delimited by are escaped", () => {
+      const node = loopItem(itemWithId(Type.bitstring("a#b:c,d\\e")), [
+        keyedElement("li", 0),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), [
+        "1a2b3c:0#sa\\#b\\:c\\,d\\\\e",
+      ]);
+    });
+
+    it("an atom id is escaped", () => {
+      const node = loopItem(itemWithId(Type.atom("a#b:c,d")), [
+        keyedElement("li", 0),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0#aa\\#b\\:c\\,d"]);
+    });
+
+    it("a struct's module is escaped", () => {
+      const item = Type.map([
+        [Type.atom("__struct__"), Type.atom("Elixir.A#B")],
+        [Type.atom("id"), Type.integer(1)],
+      ]);
+
+      const node = loopItem(item, [keyedElement("li", 0)]);
+
+      assert.deepStrictEqual(keysOf(render(node)), [
+        "1a2b3c:0#mElixir.A\\#B#i1",
+      ]);
+    });
+
+    it("an item whose id can't be a key keeps the plain key", () => {
+      const items = [
+        itemWithId(Type.nil()),
+        itemWithId(Type.boolean(true)),
+        itemWithId(Type.boolean(false)),
+        itemWithId(Type.float(1.5)),
+        itemWithId(Bitstring.fromBytes([255])),
+        itemWithId(Type.list([Type.integer(1)])),
+        itemWithId(Type.tuple([Type.atom("post"), Type.nil()])),
+        itemWithId(Type.tuple([Type.integer(1), Type.integer(2)])),
+        Type.map([[Type.atom("name"), Type.bitstring("no id")]]),
+        Type.integer(5),
+        Type.keywordList([[Type.atom("id"), Type.integer(1)]]),
+      ];
+
+      for (const item of items) {
+        const node = loopItem(item, [keyedElement("li", 0)]);
+
+        assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0"]);
+      }
+    });
+
+    it("an item without a source keeps the plain key", () => {
+      const node = loopItem(null, [keyedElement("li", 0)]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0"]);
+    });
+
+    it("an element's children keep their plain keys", () => {
+      const node = loopItem(itemWithId(Type.integer(1)), [
+        keyedElement("li", 0, [keyedElement("span", 1)]),
+      ]);
+
+      const [li] = render(node);
+
+      assert.equal(li.key, "1a2b3c:0#i1");
+      assert.equal(li.children[0].key, "1a2b3c:1");
+    });
+
+    it("a loop directly in an item's body adds the inner item's part, then the outer one's", () => {
+      const node = loopItem(itemWithId(Type.integer(1)), [
+        loopItem(itemWithId(Type.integer(7)), [keyedElement("li", 0)]),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0#i7#i1"]);
+    });
+
+    it("an outer item's part still follows an inner item that has no key", () => {
+      const node = loopItem(itemWithId(Type.integer(1)), [
+        loopItem(null, [keyedElement("li", 0)]),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0#i1"]);
+    });
+
+    it("a loop inside an element of an item's body starts without the outer item's part", () => {
+      const node = loopItem(itemWithId(Type.integer(1)), [
+        keyedElement("ul", 0, [
+          loopItem(itemWithId(Type.integer(7)), [keyedElement("li", 1)]),
+        ]),
+      ]);
+
+      const [ul] = render(node);
+
+      assert.equal(ul.key, "1a2b3c:0#i1");
+      assert.equal(ul.children[0].key, "1a2b3c:1#i7");
+    });
+
+    it("the nodes a component's slot renders take the item's key", () => {
+      const component = Type.tuple([
+        Type.atom("component"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module68"),
+        Type.list(),
+        Type.list([keyedElement("li", 0)]),
+      ]);
+
+      const node = loopItem(itemWithId(Type.integer(1)), [component]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0#i1"]);
+    });
+
+    it("a slot inside a loop item of forwarded slot content is expanded", () => {
+      const slotElement = Type.tuple([
+        Type.atom("element"),
+        Type.bitstring("slot"),
+        Type.list(),
+        Type.list(),
+      ]);
+
+      const component = Type.tuple([
+        Type.atom("component"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module68"),
+        Type.list(),
+        Type.list([loopItem(itemWithId(Type.integer(1)), [slotElement])]),
+      ]);
+
+      const outerSlots = Type.keywordList([
+        [Type.atom("default"), Type.list([keyedElement("li", 0)])],
+      ]);
+
+      const result = Renderer.renderDom(
+        component,
+        context,
+        outerSlots,
+        defaultTarget,
+        parentTagName,
+      );
+
+      assert.deepStrictEqual(keysOf(result), ["1a2b3c:0#i1"]);
+    });
+
+    it("a negative integer id", () => {
+      const node = loopItem(itemWithId(Type.integer(-5)), [
+        keyedElement("li", 0),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0#i-5"]);
+    });
+
+    it("a big integer id", () => {
+      const node = loopItem(itemWithId(Type.integer(2n ** 64n)), [
+        keyedElement("li", 0),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), [
+        "1a2b3c:0#i18446744073709551616",
+      ]);
+    });
+
+    it("a non-ASCII string id", () => {
+      const node = loopItem(itemWithId(Type.bitstring("zażółć😀")), [
+        keyedElement("li", 0),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0#szażółć😀"]);
+    });
+
+    it("a non-ASCII atom id", () => {
+      const node = loopItem(itemWithId(Type.atom("zażółć")), [
+        keyedElement("li", 0),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0#azażółć"]);
+    });
+
+    it("an atom id and a string id with the same text give different keys", () => {
+      const atomNode = loopItem(itemWithId(Type.atom("abc")), [
+        keyedElement("li", 0),
+      ]);
+
+      const stringNode = loopItem(itemWithId(Type.bitstring("abc")), [
+        keyedElement("li", 0),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(atomNode)), ["1a2b3c:0#aabc"]);
+      assert.deepStrictEqual(keysOf(render(stringNode)), ["1a2b3c:0#sabc"]);
+    });
+
+    it("two struct types with the same id give different keys", () => {
+      const struct = (module) =>
+        Type.map([
+          [Type.atom("__struct__"), Type.alias(module)],
+          [Type.atom("id"), Type.integer(1)],
+        ]);
+
+      const commentNode = loopItem(struct("MyApp.Comment"), [
+        keyedElement("li", 0),
+      ]);
+
+      const likeNode = loopItem(struct("MyApp.Like"), [keyedElement("li", 0)]);
+
+      assert.deepStrictEqual(keysOf(render(commentNode)), [
+        "1a2b3c:0#mElixir.MyApp.Comment#i1",
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(likeNode)), [
+        "1a2b3c:0#mElixir.MyApp.Like#i1",
+      ]);
+    });
+
+    it("a non-binary bitstring id keeps the plain key", () => {
+      const node = loopItem(itemWithId(Type.bitstring([1, 0, 1])), [
+        keyedElement("li", 0),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0"]);
+    });
+
+    it("the nodes a stateless component renders take the item's key", () => {
+      const component = Type.tuple([
+        Type.atom("component"),
+        Type.alias(
+          "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module5",
+        ),
+        Type.list(),
+        Type.list(),
+      ]);
+
+      const node = loopItem(itemWithId(Type.integer(1)), [component]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["4d5e6f:0#i1"]);
+    });
+
+    it("a dynamic tag resolving to an element takes the item's key", () => {
+      const dynamicTag = Type.tuple([
+        Type.atom("dynamic_tag"),
+        Type.tuple([Type.bitstring("li")]),
+        Type.list([
+          Type.tuple([
+            Type.bitstring("$key"),
+            Type.keywordList([[Type.atom("text"), Type.bitstring("1a2b3c:0")]]),
+          ]),
+        ]),
+        Type.list(),
+      ]);
+
+      const node = loopItem(itemWithId(Type.integer(1)), [dynamicTag]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0#i1"]);
+    });
+
+    it("the nodes a dynamic tag resolving to a component renders take the item's key", () => {
+      const dynamicTag = Type.tuple([
+        Type.atom("dynamic_tag"),
+        Type.tuple([
+          Type.alias(
+            "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module5",
+          ),
+        ]),
+        Type.list(),
+        Type.list(),
+      ]);
+
+      const node = loopItem(itemWithId(Type.integer(1)), [dynamicTag]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["4d5e6f:0#i1"]);
+    });
+
+    it("the nodes of a page node take the item's key", () => {
+      const page = Type.tuple([
+        Type.atom("page"),
+        Type.list([keyedElement("li", 0)]),
+      ]);
+
+      const node = loopItem(itemWithId(Type.integer(1)), [page]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0#i1"]);
+    });
+
+    it("items with ids keep their own keys among an element's children", () => {
+      const node = keyedElement("ul", 9, [
+        Type.list([
+          loopItem(itemWithId(Type.integer(1)), [keyedElement("li", 0)]),
+          loopItem(itemWithId(Type.integer(2)), [keyedElement("li", 0)]),
+        ]),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node).children), [
+        "1a2b3c:0#i1",
+        "1a2b3c:0#i2",
+      ]);
+    });
+
+    it("items without keys fall back to their position among an element's children", () => {
+      const node = keyedElement("ul", 9, [
+        Type.list([
+          loopItem(null, [keyedElement("li", 0)]),
+          loopItem(null, [keyedElement("li", 0)]),
+        ]),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node).children), [
+        "1a2b3c:0",
+        "1a2b3c:0:1",
+      ]);
+    });
+  });
+
+  describe("explicit keys", () => {
+    const module5 = Type.alias(
+      "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module5",
+    );
+
+    const loopItem = (item, nodes) =>
+      Type.tuple([
+        Type.atom("loop_item"),
+        item === null ? Type.nil() : Type.tuple([item]),
+        Type.list(nodes),
+      ]);
+
+    const itemWithId = (id) => Type.map([[Type.atom("id"), id]]);
+
+    const textPart = (text) => [Type.atom("text"), Type.bitstring(text)];
+
+    const expressionPart = (value) => [
+      Type.atom("expression"),
+      Type.tuple([value]),
+    ];
+
+    const multiValueExpressionPart = (...values) => [
+      Type.atom("expression"),
+      Type.tuple(values),
+    ];
+
+    const keyAttr = (...parts) =>
+      Type.tuple([Type.bitstring("$key"), Type.keywordList(parts)]);
+
+    const cidAttr = (value) =>
+      Type.tuple([Type.bitstring("cid"), Type.keywordList([textPart(value)])]);
+
+    const elementWithAttrs = (tagName, attrs) =>
+      Type.tuple([
+        Type.atom("element"),
+        Type.bitstring(tagName),
+        Type.list(attrs),
+        Type.list(),
+      ]);
+
+    const explicitlyKeyed = (tagName, slotKey, value) =>
+      elementWithAttrs(tagName, [
+        keyAttr(textPart(slotKey), expressionPart(value)),
+      ]);
+
+    const explicitlyKeyedByValues = (tagName, slotKey, ...values) =>
+      elementWithAttrs(tagName, [
+        keyAttr(textPart(slotKey), multiValueExpressionPart(...values)),
+      ]);
+
+    const component = (module, props) =>
+      Type.tuple([
+        Type.atom("component"),
+        module,
+        Type.list(props),
+        Type.list(),
+      ]);
+
+    const render = (node) =>
+      Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+
+    const keysOf = (vnodes) => vnodes.map((node) => node.key);
+
+    it("an element's $key takes the place of the item's own part", () => {
+      const node = loopItem(itemWithId(Type.integer(1)), [
+        explicitlyKeyed("li", "1a2b3c:0", Type.bitstring("abc")),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0#sabc"]);
+    });
+
+    it("an integer $key", () => {
+      const node = loopItem(itemWithId(Type.integer(1)), [
+        explicitlyKeyed("li", "1a2b3c:0", Type.integer(5)),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0#i5"]);
+    });
+
+    it("an atom $key", () => {
+      const node = loopItem(itemWithId(Type.integer(1)), [
+        explicitlyKeyed("li", "1a2b3c:0", Type.atom("abc")),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0#aabc"]);
+    });
+
+    it("an identifier $key", () => {
+      const node = loopItem(itemWithId(Type.integer(1)), [
+        explicitlyKeyedByValues(
+          "li",
+          "1a2b3c:0",
+          Type.atom("post"),
+          Type.integer(7),
+        ),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0#tapost,i7"]);
+    });
+
+    it("an identifier $key in the one-value form gives the same key", () => {
+      const node = loopItem(itemWithId(Type.integer(1)), [
+        explicitlyKeyed(
+          "li",
+          "1a2b3c:0",
+          Type.tuple([Type.atom("post"), Type.integer(7)]),
+        ),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0#tapost,i7"]);
+    });
+
+    it("an identifier $key with several values", () => {
+      const node = loopItem(itemWithId(Type.integer(1)), [
+        explicitlyKeyedByValues(
+          "li",
+          "1a2b3c:0",
+          Type.atom("cell"),
+          Type.integer(1),
+          Type.bitstring("b"),
+        ),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0#tacell,i1,sb"]);
+    });
+
+    it("a string in an identifier $key is escaped", () => {
+      const node = loopItem(itemWithId(Type.integer(1)), [
+        explicitlyKeyedByValues(
+          "li",
+          "1a2b3c:0",
+          Type.atom("a"),
+          Type.bitstring("x,y"),
+        ),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0#taa,sx\\,y"]);
+    });
+
+    it("a string $key is escaped", () => {
+      const node = loopItem(itemWithId(Type.integer(1)), [
+        explicitlyKeyed("li", "1a2b3c:0", Type.bitstring("x,y")),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0#sx\\,y"]);
+    });
+
+    it("a map $key", () => {
+      const node = loopItem(itemWithId(Type.integer(1)), [
+        explicitlyKeyed(
+          "li",
+          "1a2b3c:0",
+          Type.map([
+            [Type.atom("id"), Type.integer(7)],
+            [Type.atom("name"), Type.bitstring("a")],
+          ]),
+        ),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0#i7"]);
+    });
+
+    it("a struct $key", () => {
+      const item = Type.map([
+        [Type.atom("__struct__"), Type.alias("MyApp.Comment")],
+        [Type.atom("id"), Type.integer(7)],
+      ]);
+
+      const node = loopItem(itemWithId(Type.integer(1)), [
+        explicitlyKeyed("li", "1a2b3c:0", item),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), [
+        "1a2b3c:0#mElixir.MyApp.Comment#i7",
+      ]);
+    });
+
+    it("an enclosing item's part follows a struct $key", () => {
+      const item = Type.map([
+        [Type.atom("__struct__"), Type.alias("MyApp.Comment")],
+        [Type.atom("id"), Type.integer(7)],
+      ]);
+
+      const node = loopItem(itemWithId(Type.integer(1)), [
+        loopItem(Type.tuple([item, Type.integer(0)]), [
+          explicitlyKeyed("li", "1a2b3c:0", item),
+        ]),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), [
+        "1a2b3c:0#mElixir.MyApp.Comment#i7#i1",
+      ]);
+    });
+
+    it("a sibling without $key keeps the item's own part", () => {
+      const node = loopItem(itemWithId(Type.integer(1)), [
+        explicitlyKeyed("dt", "1a2b3c:0", Type.bitstring("abc")),
+        keyedElement("dd", 1),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), [
+        "1a2b3c:0#sabc",
+        "1a2b3c:1#i1",
+      ]);
+    });
+
+    it("an enclosing item's part follows the $key", () => {
+      const node = loopItem(itemWithId(Type.integer(1)), [
+        loopItem(itemWithId(Type.integer(7)), [
+          explicitlyKeyed("li", "1a2b3c:0", Type.bitstring("abc")),
+        ]),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0#sabc#i1"]);
+    });
+
+    it("a $key outside a loop item", () => {
+      const result = render(
+        explicitlyKeyed("li", "1a2b3c:0", Type.bitstring("abc")),
+      );
+
+      assert.equal(result.key, "1a2b3c:0#sabc");
+    });
+
+    it("a dynamic tag resolving to an element takes its $key", () => {
+      const dynamicTag = Type.tuple([
+        Type.atom("dynamic_tag"),
+        Type.tuple([Type.bitstring("li")]),
+        Type.list([
+          keyAttr(textPart("1a2b3c:0"), expressionPart(Type.bitstring("abc"))),
+        ]),
+        Type.list(),
+      ]);
+
+      const node = loopItem(itemWithId(Type.integer(1)), [dynamicTag]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["1a2b3c:0#sabc"]);
+    });
+
+    it("a stateless component's $key keys every top-level node it renders", () => {
+      const module6 = Type.alias(
+        "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module6",
+      );
+
+      const node = loopItem(itemWithId(Type.integer(1)), [
+        component(module6, [keyAttr(expressionPart(Type.bitstring("abc")))]),
+      ]);
+
+      const [div, p] = render(node);
+
+      assert.equal(div.key, "7a8b9c:0#sabc");
+      assert.equal(div.children[0].key, "7a8b9c:1");
+      assert.equal(p.key, "7a8b9c:2#sabc");
+    });
+
+    it("a component's identifier $key", () => {
+      const node = component(module5, [
+        keyAttr(multiValueExpressionPart(Type.atom("post"), Type.integer(7))),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["4d5e6f:0#tapost,i7"]);
+    });
+
+    it("a component's struct $key", () => {
+      const item = Type.map([
+        [Type.atom("__struct__"), Type.alias("MyApp.Comment")],
+        [Type.atom("id"), Type.integer(7)],
+      ]);
+
+      const node = component(module5, [keyAttr(expressionPart(item))]);
+
+      assert.deepStrictEqual(keysOf(render(node)), [
+        "4d5e6f:0#mElixir.MyApp.Comment#i7",
+      ]);
+    });
+
+    it("a component's $key under an outer item", () => {
+      const node = loopItem(itemWithId(Type.integer(1)), [
+        loopItem(itemWithId(Type.integer(7)), [
+          component(module5, [keyAttr(expressionPart(Type.bitstring("abc")))]),
+        ]),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["4d5e6f:0#sabc#i1"]);
+    });
+
+    it("a component's $key doesn't reach the component's siblings", () => {
+      const node = loopItem(itemWithId(Type.integer(1)), [
+        component(module5, [keyAttr(expressionPart(Type.bitstring("abc")))]),
+        keyedElement("li", 0),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), [
+        "4d5e6f:0#sabc",
+        "1a2b3c:0#i1",
+      ]);
+    });
+
+    it("a stateless component's $key outside a loop item", () => {
+      const node = component(module5, [
+        keyAttr(expressionPart(Type.bitstring("abc"))),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["4d5e6f:0#sabc"]);
+    });
+
+    it("a dynamic tag resolving to a component takes the $key behind the tag's place", () => {
+      const dynamicTag = Type.tuple([
+        Type.atom("dynamic_tag"),
+        Type.tuple([module5]),
+        Type.list([
+          keyAttr(textPart("1a2b3c:0"), expressionPart(Type.bitstring("abc"))),
+        ]),
+        Type.list(),
+      ]);
+
+      const node = loopItem(itemWithId(Type.integer(1)), [dynamicTag]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["4d5e6f:0#sabc"]);
+    });
+
+    it("a stateful component in a loop item is keyed by its cid", () => {
+      initComponentRegistryEntry(Type.bitstring("my_component"), module5);
+
+      const node = loopItem(itemWithId(Type.integer(1)), [
+        component(module5, [cidAttr("my_component")]),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["4d5e6f:0#smy_component"]);
+    });
+
+    it("a stateful component's cid doesn't reach the component's siblings", () => {
+      initComponentRegistryEntry(Type.bitstring("my_component"), module5);
+
+      const node = loopItem(itemWithId(Type.integer(1)), [
+        component(module5, [cidAttr("my_component")]),
+        keyedElement("li", 0),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), [
+        "4d5e6f:0#smy_component",
+        "1a2b3c:0#i1",
+      ]);
+    });
+
+    it("a stateful component with an integer cid", () => {
+      initComponentRegistryEntry(Type.integer(5), module5);
+
+      const cid = Type.tuple([
+        Type.bitstring("cid"),
+        Type.keywordList([expressionPart(Type.integer(5))]),
+      ]);
+
+      const node = loopItem(itemWithId(Type.integer(1)), [
+        component(module5, [cid]),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["4d5e6f:0#i5"]);
+    });
+
+    it("a stateful component with an identifier cid", () => {
+      const cidValue = Type.tuple([Type.atom("post"), Type.integer(7)]);
+
+      initComponentRegistryEntry(cidValue, module5);
+
+      const cid = Type.tuple([
+        Type.bitstring("cid"),
+        Type.keywordList([
+          multiValueExpressionPart(Type.atom("post"), Type.integer(7)),
+        ]),
+      ]);
+
+      const node = loopItem(itemWithId(Type.integer(1)), [
+        component(module5, [cid]),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["4d5e6f:0#tapost,i7"]);
+    });
+
+    it("a stateful component outside a loop item keeps the plain key", () => {
+      initComponentRegistryEntry(Type.bitstring("my_component"), module5);
+
+      const node = component(module5, [cidAttr("my_component")]);
+
+      assert.deepStrictEqual(keysOf(render(node)), ["4d5e6f:0"]);
+    });
+
+    it("a stateful component's cid takes the place of the item's own part under an outer item", () => {
+      initComponentRegistryEntry(Type.bitstring("my_component"), module5);
+
+      const node = loopItem(itemWithId(Type.integer(1)), [
+        loopItem(itemWithId(Type.integer(7)), [
+          component(module5, [cidAttr("my_component")]),
+        ]),
+      ]);
+
+      assert.deepStrictEqual(keysOf(render(node)), [
+        "4d5e6f:0#smy_component#i1",
+      ]);
+    });
+
+    it("a stateful component with $key raises", () => {
+      const node = component(module5, [
+        cidAttr("my_component"),
+        keyAttr(expressionPart(Type.bitstring("abc"))),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "ArgumentError",
+        "a stateful component is keyed by its cid, so it can't take $key",
+      );
+    });
+
+    it("a component with $key whose cid comes from a spread raises", () => {
+      const spread = Type.tuple([
+        Type.atom("spread"),
+        Type.tuple([
+          Type.map([[Type.atom("cid"), Type.bitstring("my_component")]]),
+        ]),
+      ]);
+
+      const node = component(module5, [
+        spread,
+        keyAttr(expressionPart(Type.bitstring("abc"))),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "ArgumentError",
+        "a stateful component is keyed by its cid, so it can't take $key",
+      );
+    });
+
+    it("a $key that can't be a key raises", () => {
+      const cases = [
+        [Type.float(1.5), "1.5"],
+        [Type.map(), "%{} - the map has no :id that can be a key"],
+        [
+          Type.map([[Type.atom("name"), Type.bitstring("a")]]),
+          '%{name: "a"} - the map has no :id that can be a key',
+        ],
+        [
+          itemWithId(Type.nil()),
+          "%{id: nil} - the map has no :id that can be a key",
+        ],
+        [
+          itemWithId(Type.float(1.5)),
+          "%{id: 1.5} - the map has no :id that can be a key",
+        ],
+        // The id comes first, the order the server inspects this struct in.
+        [
+          Type.map([
+            [Type.atom("id"), Type.nil()],
+            [Type.atom("__struct__"), Type.alias("MyApp.Comment")],
+          ]),
+          "%{id: nil, __struct__: MyApp.Comment} - the map has no :id that can be a key",
+        ],
+        [Type.list([Type.integer(1)]), "[1]"],
+        [Type.nil(), "nil - nil, true and false can't be in an identifier"],
+        [
+          Type.boolean(true),
+          "true - nil, true and false can't be in an identifier",
+        ],
+        [
+          Type.boolean(false),
+          "false - nil, true and false can't be in an identifier",
+        ],
+        [Bitstring.fromBytes([255]), "<<255>> - strings must be valid UTF-8"],
+        [
+          Type.tuple([Type.atom("post"), Type.nil()]),
+          "{:post, nil} - nil, true and false can't be in an identifier",
+        ],
+        [
+          Type.tuple([Type.bitstring("post"), Type.integer(1)]),
+          '{"post", 1} - an identifier tuple starts with an atom',
+        ],
+        [
+          Type.tuple([Type.atom("post")]),
+          "{:post} - an identifier tuple holds an atom and at least one more value",
+        ],
+        [
+          Type.tuple([Type.atom("post"), Type.float(1.5)]),
+          "{:post, 1.5} - an identifier tuple holds only integers, strings and atoms after its atom",
+        ],
+        [
+          Type.tuple([Type.atom("post"), Bitstring.fromBytes([255])]),
+          "{:post, <<255>>} - strings must be valid UTF-8",
+        ],
+      ];
+
+      for (const [value, text] of cases) {
+        assertBoxedError(
+          () => render(explicitlyKeyed("li", "1a2b3c:0", value)),
+          "ArgumentError",
+          `$key takes an integer, a string, an identifier, like :search or {:message, 42}, or a map or struct with an :id that can be a key, got: ${text}`,
+        );
+      }
+    });
+
+    it("a $key that can't be a key raises on an element keyed by what it loads", () => {
+      const node = elementWithAttrs("link", [
+        Type.tuple([
+          Type.bitstring("href"),
+          Type.keywordList([textPart("/a.css")]),
+        ]),
+        keyAttr(textPart("1a2b3c:0"), expressionPart(Type.float(1.5))),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "ArgumentError",
+        "$key takes an integer, a string, an identifier, like :search or {:message, 42}, or a map or struct with an :id that can be a key, got: 1.5",
+      );
+    });
+
+    it("a $key that can't be a key raises before the element's children render", () => {
+      const trustedHtml = Type.struct("Hologram.Template.TrustedHTML", [
+        [Type.atom("html"), Type.bitstring("<b>bold</b>")],
+      ]);
+
+      const node = Type.tuple([
+        Type.atom("element"),
+        Type.bitstring("textarea"),
+        Type.list([
+          keyAttr(textPart("1a2b3c:0"), expressionPart(Type.float(1.5))),
+        ]),
+        Type.list([
+          Type.tuple([Type.atom("expression"), Type.tuple([trustedHtml])]),
+        ]),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "ArgumentError",
+        "$key takes an integer, a string, an identifier, like :search or {:message, 42}, or a map or struct with an :id that can be a key, got: 1.5",
+      );
+    });
+
+    it("a $key that can't be a key raises in the multi-value form", () => {
+      const node = explicitlyKeyedByValues(
+        "li",
+        "1a2b3c:0",
+        Type.atom("post"),
+        Type.nil(),
+      );
+
+      assertBoxedError(
+        () => render(node),
+        "ArgumentError",
+        "$key takes an integer, a string, an identifier, like :search or {:message, 42}, or a map or struct with an :id that can be a key, got: {:post, nil} - nil, true and false can't be in an identifier",
+      );
+    });
+
+    it("a component's $key that can't be a key raises", () => {
+      const node = component(module5, [
+        keyAttr(expressionPart(Type.float(1.5))),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "ArgumentError",
+        "$key takes an integer, a string, an identifier, like :search or {:message, 42}, or a map or struct with an :id that can be a key, got: 1.5",
+      );
+    });
+  });
+
+  describe("duplicate key warning", () => {
+    let warnStub;
+
+    beforeEach(() => {
+      warnStub = sinon.stub(console, "warn");
+    });
+
+    afterEach(() => {
+      warnStub.restore();
+    });
+
+    const module5 = Type.alias(
+      "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module5",
+    );
+
+    const loopItem = (item, nodes) =>
+      Type.tuple([
+        Type.atom("loop_item"),
+        item === null ? Type.nil() : Type.tuple([item]),
+        Type.list(nodes),
+      ]);
+
+    const itemWithId = (id) => Type.map([[Type.atom("id"), Type.integer(id)]]);
+
+    const component = (props) =>
+      Type.tuple([
+        Type.atom("component"),
+        module5,
+        Type.list(props),
+        Type.list(),
+      ]);
+
+    const keyProp = (value) =>
+      Type.tuple([
+        Type.bitstring("$key"),
+        Type.keywordList([
+          [Type.atom("expression"), Type.tuple([Type.bitstring(value)])],
+        ]),
+      ]);
+
+    const renderList = (nodes) =>
+      Renderer.renderDom(
+        keyedElement("ul", 9, [Type.list(nodes)]),
+        context,
+        slots,
+        defaultTarget,
+        parentTagName,
+      );
+
+    it("two items with the same id are logged", () => {
+      renderList([
+        loopItem(itemWithId(901), [keyedElement("li", 0)]),
+        loopItem(itemWithId(901), [keyedElement("li", 0)]),
+      ]);
+
+      sinon.assert.calledOnceWithExactly(
+        warnStub,
+        'Hologram: sibling elements share the key "1a2b3c:0#i901", so they\'re matched by position. Give each loop item a unique :id or $key.',
+      );
+    });
+
+    it("two components with the same $key in one item are logged", () => {
+      renderList([
+        loopItem(itemWithId(902), [
+          component([keyProp("renderer_warn")]),
+          component([keyProp("renderer_warn")]),
+        ]),
+      ]);
+
+      sinon.assert.calledOnce(warnStub);
+    });
+
+    it("one item placing the same component twice isn't logged", () => {
+      renderList([loopItem(itemWithId(903), [component([]), component([])])]);
+
+      sinon.assert.notCalled(warnStub);
+    });
+
+    it("items without keys aren't logged", () => {
+      renderList([
+        loopItem(null, [keyedElement("li", 0)]),
+        loopItem(null, [keyedElement("li", 0)]),
+      ]);
+
+      sinon.assert.notCalled(warnStub);
+    });
+
+    it("items without keys under a keyed item aren't logged", () => {
+      renderList([
+        loopItem(itemWithId(904), [
+          Type.list([
+            loopItem(null, [keyedElement("li", 0)]),
+            loopItem(null, [keyedElement("li", 0)]),
+          ]),
+        ]),
+      ]);
+
+      sinon.assert.notCalled(warnStub);
+    });
+
+    it("the same loop rendered twice into one list isn't logged", () => {
+      const loop = () =>
+        Type.list([
+          loopItem(itemWithId(906), [keyedElement("li", 0)]),
+          loopItem(itemWithId(907), [keyedElement("li", 0)]),
+        ]);
+
+      const result = Renderer.renderDom(
+        keyedElement("ul", 9, [loop(), loop()]),
+        context,
+        slots,
+        defaultTarget,
+        parentTagName,
+      );
+
+      assert.deepStrictEqual(
+        result.children.map((child) => child.key),
+        [
+          "1a2b3c:0#i906",
+          "1a2b3c:0#i907",
+          "1a2b3c:0#i906:1",
+          "1a2b3c:0#i907:1",
+        ],
+      );
+
+      sinon.assert.notCalled(warnStub);
+    });
+
+    // Each place the content is passed on to renders it as a list of its own, so a loop in it is
+    // the same loop rendered twice, as with two slots in the template that was given the content.
+    it("the same loop passed on through two slots of a nested usage isn't logged", () => {
+      const node = Type.tuple([
+        Type.atom("component"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module117"),
+        Type.list(),
+        Type.list([
+          loopItem(itemWithId(908), [keyedElement("li", 0)]),
+          loopItem(itemWithId(909), [keyedElement("li", 0)]),
+        ]),
+      ]);
+
+      const result = Renderer.renderDom(
+        keyedElement("ul", 9, [node]),
+        context,
+        slots,
+        defaultTarget,
+        parentTagName,
+      );
+
+      assert.deepStrictEqual(
+        result.children
+          .map((child) => child.key)
+          .filter((key) => key !== undefined),
+        [
+          "1a2b3c:0#i908",
+          "1a2b3c:0#i909",
+          "1a2b3c:0#i908:1",
+          "1a2b3c:0#i909:1",
+        ],
+      );
+
+      sinon.assert.notCalled(warnStub);
+    });
+
+    it("two items whose elements carry the same $key are logged", () => {
+      const explicitlyKeyedLi = () =>
+        Type.tuple([
+          Type.atom("element"),
+          Type.bitstring("li"),
+          Type.list([
+            Type.tuple([
+              Type.bitstring("$key"),
+              Type.keywordList([
+                [Type.atom("text"), Type.bitstring("1a2b3c:0")],
+                [
+                  Type.atom("expression"),
+                  Type.tuple([Type.bitstring("renderer_dup")]),
+                ],
+              ]),
+            ]),
+          ]),
+          Type.list(),
+        ]);
+
+      renderList([
+        loopItem(itemWithId(908), [explicitlyKeyedLi()]),
+        loopItem(itemWithId(909), [explicitlyKeyedLi()]),
+      ]);
+
+      sinon.assert.calledOnceWithExactly(
+        warnStub,
+        'Hologram: sibling elements share the key "1a2b3c:0#srenderer_dup", so they\'re matched by position. Give each loop item a unique :id or $key.',
+      );
+    });
+
+    it("two items without a source whose elements carry the same $key are logged", () => {
+      const explicitlyKeyedLi = () =>
+        Type.tuple([
+          Type.atom("element"),
+          Type.bitstring("li"),
+          Type.list([
+            Type.tuple([
+              Type.bitstring("$key"),
+              Type.keywordList([
+                [Type.atom("text"), Type.bitstring("1a2b3c:0")],
+                [
+                  Type.atom("expression"),
+                  Type.tuple([Type.bitstring("renderer_dup_no_source")]),
+                ],
+              ]),
+            ]),
+          ]),
+          Type.list(),
+        ]);
+
+      renderList([
+        loopItem(null, [explicitlyKeyedLi()]),
+        loopItem(null, [explicitlyKeyedLi()]),
+      ]);
+
+      sinon.assert.calledOnce(warnStub);
+    });
+
+    it("stateful components with their own cids aren't logged", () => {
+      initComponentRegistryEntry(Type.bitstring("renderer_c1"), module5);
+      initComponentRegistryEntry(Type.bitstring("renderer_c2"), module5);
+
+      const cidProp = (cid) =>
+        Type.tuple([
+          Type.bitstring("cid"),
+          Type.keywordList([[Type.atom("text"), Type.bitstring(cid)]]),
+        ]);
+
+      renderList([
+        loopItem(itemWithId(910), [component([cidProp("renderer_c1")])]),
+        loopItem(itemWithId(910), [component([cidProp("renderer_c2")])]),
+      ]);
+
+      sinon.assert.notCalled(warnStub);
+    });
+
+    it("repeated keys in a server tree aren't logged", () => {
+      const li = Type.tuple([
+        Type.atom("element"),
+        Type.bitstring("li"),
+        Type.list([
+          Type.tuple([
+            Type.bitstring("$key"),
+            Type.keywordList([
+              [Type.atom("text"), Type.bitstring("1a2b3c:0#i905")],
+            ]),
+          ]),
+        ]),
+        Type.list(),
+      ]);
+
+      Renderer.renderTree(Type.list([li, li]));
+
+      sinon.assert.notCalled(warnStub);
+    });
+  });
+
+  describe("refs", () => {
+    const module64 = Type.alias(
+      "Hologram.Test.Fixtures.Template.Renderer.Module64",
+    );
+    const module118 = Type.alias(
+      "Hologram.Test.Fixtures.Template.Renderer.Module118",
+    );
+    const module119 = Type.alias(
+      "Hologram.Test.Fixtures.Template.Renderer.Module119",
+    );
+
+    // <div $ref={ref}></div>
+    const refElement = (ref, children = []) =>
+      Type.tuple([
+        Type.atom("element"),
+        Type.bitstring("div"),
+        Type.list([
+          Type.tuple([
+            Type.bitstring("$ref"),
+            Type.keywordList([[Type.atom("expression"), Type.tuple([ref])]]),
+          ]),
+        ]),
+        Type.list(children),
+      ]);
+
+    // <Module ref={ref}>children</Module>
+    const refComponent = (module, ref, children = []) =>
+      Type.tuple([
+        Type.atom("component"),
+        module,
+        Type.list([
+          Type.tuple([
+            Type.bitstring("ref"),
+            Type.keywordList([[Type.atom("expression"), Type.tuple([ref])]]),
+          ]),
+        ]),
+        Type.list(children),
+      ]);
+
+    const render = (dom, parentModule = null) =>
+      Renderer.renderDom(
+        dom,
+        context,
+        slots,
+        defaultTarget,
+        parentTagName,
+        parentModule,
+        null,
+      );
+
+    const duplicateMessage = (refText, writers, example) =>
+      `two elements are rendered under the ref ${refText}${writers} - ` +
+      `a ref names one element, so give each element a ref of its own, like ${example} for the items of a loop`;
+
+    it("an element's ref renders no attribute and binds the element's vnode", () => {
+      const search = Type.atom("search");
+      const vdom = render(refElement(search));
+
+      assert.deepStrictEqual(vdom.data.attrs, {});
+
+      assert.deepStrictEqual(
+        Renderer.refBindings,
+        new Map([
+          [Type.encodeMapKey(search), {ref: search, module: null, vnode: vdom}],
+        ]),
+      );
+    });
+
+    it("a ref of several parts names the same ref as the tuple it makes", () => {
+      // <div $ref={:message, 42}></div>
+      const severalParts = Type.tuple([
+        Type.atom("element"),
+        Type.bitstring("div"),
+        Type.list([
+          Type.tuple([
+            Type.bitstring("$ref"),
+            Type.keywordList([
+              [
+                Type.atom("expression"),
+                Type.tuple([Type.atom("message"), Type.integer(42)]),
+              ],
+            ]),
+          ]),
+        ]),
+        Type.list(),
+      ]);
+
+      const ref = Type.tuple([Type.atom("message"), Type.integer(42)]);
+
+      assertBoxedError(
+        () => render(Type.list([severalParts, refElement(ref)])),
+        "Hologram.MisuseError",
+        duplicateMessage("{:message, 42}", "", "{:message, 42, item.id}"),
+      );
+    });
+
+    it("raises for a value that isn't an identifier", () => {
+      assertBoxedError(
+        () => render(refElement(Type.bitstring("search"))),
+        "Hologram.MisuseError",
+        '$ref takes an identifier, like :search or {:message, 42}, got: "search"',
+      );
+    });
+
+    it("raises for a value that isn't an identifier, with the reason", () => {
+      assertBoxedError(
+        () =>
+          render(refElement(Type.tuple([Type.atom("message"), Type.nil()]))),
+        "Hologram.MisuseError",
+        "$ref takes an identifier, like :search or {:message, 42}, got: {:message, nil} - nil, true and false can't be in an identifier",
+      );
+    });
+
+    it("raises for an Elixir reference, with a hint", () => {
+      const ref = Type.reference(NodeTable.CLIENT_NODE, 0, [3, 2, 1]);
+
+      assertBoxedError(
+        () => render(refElement(ref)),
+        "Hologram.MisuseError",
+        "$ref takes an identifier, like :search or {:message, 42}, got: #Reference<0.1.2.3> - an element ref is an identifier, not an Elixir reference",
+      );
+    });
+
+    it("raises for a built-in ref", () => {
+      for (const name of ["window", "document"]) {
+        assertBoxedError(
+          () => render(refElement(Type.atom(name))),
+          "Hologram.MisuseError",
+          `:${name} is a built-in ref, so a template can't name an element with it - JS.element(:${name}) returns the ${name}`,
+        );
+      }
+    });
+
+    it("raises for a ref on the component a dynamic tag renders", () => {
+      const node = Type.tuple([
+        Type.atom("dynamic_tag"),
+        Type.tuple([
+          Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module1"),
+        ]),
+        Type.list([
+          Type.tuple([
+            Type.bitstring("$ref"),
+            Type.keywordList([
+              [Type.atom("expression"), Type.tuple([Type.atom("search")])],
+            ]),
+          ]),
+        ]),
+        Type.list(),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "$ref can't go on the Hologram.Test.Fixtures.Template.Renderer.Module1 component a dynamic tag renders - " +
+          "a component renders no element of its own, so put $ref on an element in its template " +
+          "and pass the ref as a prop, like input_ref={:search}",
+      );
+    });
+
+    it("a ref on the element a dynamic tag renders", () => {
+      const node = Type.tuple([
+        Type.atom("dynamic_tag"),
+        Type.tuple([Type.bitstring("div")]),
+        Type.list([
+          Type.tuple([
+            Type.bitstring("$ref"),
+            Type.keywordList([
+              [Type.atom("expression"), Type.tuple([Type.atom("search")])],
+            ]),
+          ]),
+        ]),
+        Type.list(),
+      ]);
+
+      const vdom = render(node);
+
+      assert.strictEqual(
+        Renderer.refBindings.get(Type.encodeMapKey(Type.atom("search"))).vnode,
+        vdom,
+      );
+    });
+
+    it("a ref on a slot, window or document tag a dynamic tag renders with children", () => {
+      for (const tagName of ["slot", "window", "document"]) {
+        const node = Type.tuple([
+          Type.atom("dynamic_tag"),
+          Type.tuple([Type.bitstring(tagName)]),
+          Type.list([
+            Type.tuple([
+              Type.bitstring("$ref"),
+              Type.keywordList([
+                [Type.atom("expression"), Type.tuple([Type.atom("root")])],
+              ]),
+            ]),
+          ]),
+          Type.list([Type.tuple([Type.atom("text"), Type.bitstring("abc")])]),
+        ]);
+
+        const vdom = render(node);
+
+        assert.strictEqual(vdom.sel, tagName);
+
+        assert.strictEqual(
+          Renderer.refBindings.get(Type.encodeMapKey(Type.atom("root"))).vnode,
+          vdom,
+        );
+
+        Renderer.refBindings.clear();
+      }
+    });
+
+    it("a ref on a slot, window or document tag a dynamic tag renders with children that render nothing, in content passed through a slot", () => {
+      for (const tagName of ["slot", "window", "document"]) {
+        // <Module148><{"window"} $ref={:root}>{%if false}abc{/if}</{"window"}></Module148>
+        const node = Type.tuple([
+          Type.atom("component"),
+          Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module148"),
+          Type.list(),
+          Type.list([
+            Type.tuple([
+              Type.atom("dynamic_tag"),
+              Type.tuple([Type.bitstring(tagName)]),
+              Type.list([
+                Type.tuple([
+                  Type.bitstring("$ref"),
+                  Type.keywordList([
+                    [Type.atom("expression"), Type.tuple([Type.atom("root")])],
+                  ]),
+                ]),
+              ]),
+              Type.list([Type.nil()]),
+            ]),
+          ]),
+        ]);
+
+        const [vdom] = render(node);
+
+        assert.strictEqual(vdom.sel, tagName);
+
+        Renderer.refBindings.clear();
+      }
+    });
+
+    it("raises for a ref on a tag a dynamic tag renders that the build keeps refs off", () => {
+      const messages = {
+        window:
+          "$ref can't go on a <window> tag, which renders no element - JS.element(:window) returns the window",
+        document:
+          "$ref can't go on a <document> tag, which renders no element - JS.element(:document) returns the document",
+        slot: "$ref can't go on a <slot> tag, which renders no element of its own - put it on an element in the slot content",
+        html: "$ref can't go on the <html> tag - JS.element(:document) returns the document, whose documentElement is the <html> element",
+      };
+
+      for (const [tagName, message] of Object.entries(messages)) {
+        const node = Type.tuple([
+          Type.atom("dynamic_tag"),
+          Type.tuple([Type.bitstring(tagName)]),
+          Type.list([
+            Type.tuple([
+              Type.bitstring("$ref"),
+              Type.keywordList([
+                [Type.atom("expression"), Type.tuple([Type.atom("root")])],
+              ]),
+            ]),
+          ]),
+          Type.list(),
+        ]);
+
+        assertBoxedError(() => render(node), "Hologram.MisuseError", message);
+      }
+    });
+
+    it("raises for two elements of one template under one ref", () => {
+      const search = Type.atom("search");
+
+      assertBoxedError(
+        () =>
+          render(Type.list([refElement(search), refElement(search)]), module64),
+        "Hologram.MisuseError",
+        duplicateMessage(
+          ":search",
+          ', both from "Hologram.Test.Fixtures.Template.Renderer.Module64"',
+          "{:search, item.id}",
+        ),
+      );
+    });
+
+    it("raises for elements of two components under one ref", () => {
+      const search = Type.atom("search");
+
+      assertBoxedError(
+        () =>
+          render(
+            Type.list([
+              refComponent(module118, search),
+              refComponent(module119, search),
+            ]),
+          ),
+        "Hologram.MisuseError",
+        duplicateMessage(
+          ":search",
+          ', one from "Hologram.Test.Fixtures.Template.Renderer.Module118" and one from "Hologram.Test.Fixtures.Template.Renderer.Module119"',
+          "{:search, item.id}",
+        ),
+      );
+    });
+
+    it("names slot content after the template that supplied it", () => {
+      const search = Type.atom("search");
+
+      assertBoxedError(
+        () =>
+          render(
+            refComponent(module118, search, [refElement(search)]),
+            module64,
+          ),
+        "Hologram.MisuseError",
+        duplicateMessage(
+          ":search",
+          ', one from "Hologram.Test.Fixtures.Template.Renderer.Module118" and one from "Hologram.Test.Fixtures.Template.Renderer.Module64"',
+          "{:search, item.id}",
+        ),
+      );
+    });
+
+    it("names an element before the elements inside it", () => {
+      const search = Type.atom("search");
+
+      assertBoxedError(
+        () =>
+          render(
+            refElement(search, [refComponent(module119, search)]),
+            module64,
+          ),
+        "Hologram.MisuseError",
+        duplicateMessage(
+          ":search",
+          ', one from "Hologram.Test.Fixtures.Template.Renderer.Module64" and one from "Hologram.Test.Fixtures.Template.Renderer.Module119"',
+          "{:search, item.id}",
+        ),
+      );
+    });
+
+    it("elements under refs that differ in their keys", () => {
+      const item = (id) => Type.tuple([Type.atom("item"), Type.integer(id)]);
+
+      render(
+        Type.list([
+          refElement(item(1)),
+          refElement(item(2)),
+          refElement(Type.atom("item")),
+        ]),
+      );
+
+      assert.deepStrictEqual(Array.from(Renderer.refBindings.keys()), [
+        Type.encodeMapKey(item(1)),
+        Type.encodeMapKey(item(2)),
+        Type.encodeMapKey(Type.atom("item")),
+      ]);
+    });
+
+    it("the items of a loop render under refs of their own", () => {
+      const loopItem = (id) =>
+        Type.tuple([
+          Type.atom("loop_item"),
+          Type.tuple([Type.integer(id)]),
+          Type.list([
+            refElement(Type.tuple([Type.atom("item"), Type.integer(id)])),
+          ]),
+        ]);
+
+      render(
+        Type.tuple([
+          Type.atom("element"),
+          Type.bitstring("ul"),
+          Type.list(),
+          Type.list([Type.list([loopItem(1), loopItem(2)])]),
+        ]),
+      );
+
+      assert.deepStrictEqual(Array.from(Renderer.refBindings.keys()), [
+        Type.encodeMapKey(Type.tuple([Type.atom("item"), Type.integer(1)])),
+        Type.encodeMapKey(Type.tuple([Type.atom("item"), Type.integer(2)])),
+      ]);
+    });
+
+    it("raises for an element of the page and one of its layout under one ref", () => {
+      initComponentRegistryEntry(
+        Type.bitstring("page"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module120"),
+      );
+
+      initComponentRegistryEntry(Type.bitstring("layout"), module118);
+
+      assertBoxedError(
+        () =>
+          Renderer.renderPage(
+            Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module120"),
+            Type.map(),
+          ),
+        "Hologram.MisuseError",
+        duplicateMessage(
+          ":shared",
+          ', one from "Hologram.Test.Fixtures.Template.Renderer.Module118" and one from "Hologram.Test.Fixtures.Template.Renderer.Module120"',
+          "{:shared, item.id}",
+        ),
+      );
+    });
+
+    it("each page render claims its refs afresh", () => {
+      render(refElement(Type.atom("search")));
+
+      initComponentRegistryEntry(
+        Type.bitstring("page"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module14"),
+      );
+
+      initComponentRegistryEntry(
+        Type.bitstring("layout"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module15"),
+      );
+
+      Renderer.renderPage(
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module14"),
+        Type.map(),
+      );
+
+      assert.strictEqual(Renderer.refBindings.size, 0);
+    });
+
+    it("resolves each ref to the element its vnode was patched into", () => {
+      const vdom = render(refElement(Type.atom("search")));
+      const element = document.createElement("div");
+      vdom.elm = element;
+
+      assert.deepStrictEqual(
+        Renderer.resolveRefBindings(),
+        new Map([[Type.encodeMapKey(Type.atom("search")), element]]),
+      );
+    });
+  });
+
   describe("renderTree()", () => {
     const text = (str) => Type.tuple([Type.atom("text"), Type.bitstring(str)]);
 
@@ -10720,7 +18225,7 @@ describe("Renderer", () => {
 
     const treeElement = (tagName, attributes = [], childrenTree = []) =>
       Type.tuple([
-        Type.atom("element"),
+        Type.atom("tree_element"),
         Type.bitstring(tagName),
         Type.list(attributes),
         Type.list(childrenTree),
@@ -10729,6 +18234,98 @@ describe("Renderer", () => {
     // A page tree is the document's children, so a single node is wrapped in the list one
     // always is.
     const tree = (...nodes) => Type.list(nodes);
+
+    it("slot element a dynamic tag rendered as an element, with its children", () => {
+      // <{"slot"}><span>abc</span></{"slot"}>
+      const result = Renderer.renderTree(
+        Renderer.decodeTree([["slot", [], [["span", [], ["abc"]]]]]),
+      );
+
+      assert.deepStrictEqual(
+        result.children[0].children[0],
+        vnode("slot", {attrs: {}, on: {}}, [
+          vnode("span", {attrs: {}, on: {}}, ["abc"]),
+        ]),
+      );
+    });
+
+    it("window element a dynamic tag rendered as an element, with its children", () => {
+      // <{"window"}><span>abc</span></{"window"}>
+      const result = Renderer.renderTree(
+        Renderer.decodeTree([["window", [], [["span", [], ["abc"]]]]]),
+      );
+
+      assert.deepStrictEqual(
+        result.children[0].children[0],
+        vnode("window", {attrs: {}, on: {}}, [
+          vnode("span", {attrs: {}, on: {}}, ["abc"]),
+        ]),
+      );
+    });
+
+    it("document element a dynamic tag rendered as an element, with its children", () => {
+      // <{"document"}><span>abc</span></{"document"}>
+      const result = Renderer.renderTree(
+        Renderer.decodeTree([["document", [], [["span", [], ["abc"]]]]]),
+      );
+
+      assert.deepStrictEqual(
+        result.children[0].children[0],
+        vnode("document", {attrs: {}, on: {}}, [
+          vnode("span", {attrs: {}, on: {}}, ["abc"]),
+        ]),
+      );
+    });
+
+    it("doesn't check nesting the server already checked", () => {
+      // <p><div></div></p>
+      const result = Renderer.renderTree(
+        tree(treeElement("p", [], [treeElement("div")])),
+      );
+
+      const p = result.children[0].children[0];
+
+      assert.equal(p.sel, "p");
+      assert.equal(p.children[0].sel, "div");
+    });
+
+    it("keys the server composed for loop items read back unchanged", () => {
+      const result = Renderer.renderTree(
+        tree(
+          treeElement(
+            "ul",
+            [],
+            [
+              treeElement("li", [attribute("$key", "1a2b3c:0#i7#i1")]),
+              treeElement("li", [attribute("$key", "1a2b3c:0#i8#i1")]),
+            ],
+          ),
+        ),
+      );
+
+      const ul = result.children[0].children[0];
+
+      assert.deepStrictEqual(
+        ul.children.map((li) => li.key),
+        ["1a2b3c:0#i7#i1", "1a2b3c:0#i8#i1"],
+      );
+    });
+
+    it("a decoded trusted HTML node renders to a range", () => {
+      const result = Renderer.renderTree(
+        Renderer.decodeTree([["div", [], [["h", "<b>bold"]]]]),
+      );
+
+      const expected = vnode("html", {attrs: {}, on: {}}, [
+        vnode("body", {attrs: {}, on: {}}, [
+          vnode("div", {attrs: {}, on: {}}, [
+            Vdom.trustedHtmlVnode("<b>bold", null),
+          ]),
+        ]),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
 
     it("wraps a tree naming no html element in the elements a document must have", () => {
       const result = Renderer.renderTree(tree(treeElement("div")));
@@ -11063,6 +18660,108 @@ describe("Renderer", () => {
       const result = toText(term);
 
       assert.equal(result, dummyStringCharsProtocolResult);
+    });
+  });
+
+  describe("validateDeclaredState()", () => {
+    const componentProxy = Interpreter.moduleProxy(
+      Type.alias("Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module9"),
+    );
+
+    const pageProxy = Interpreter.moduleProxy(
+      Type.alias(
+        "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module10",
+      ),
+    );
+
+    it("declared keys", () => {
+      const state = Type.map([[Type.atom("a"), Type.integer(1)]]);
+
+      assert.isUndefined(
+        Renderer.validateDeclaredState(state, componentProxy, "action :x"),
+      );
+    });
+
+    it("undeclared keys, the smallest one is named", () => {
+      const state = Type.map([
+        [Type.atom("a"), Type.integer(1)],
+        [Type.atom("c"), Type.integer(3)],
+        [Type.atom("b"), Type.integer(2)],
+      ]);
+
+      assertBoxedError(
+        () =>
+          Renderer.validateDeclaredState(state, componentProxy, "action :x"),
+        "Hologram.StateError",
+        'state "b" isn\'t declared in "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module9", but action :x put it - declare it with state/2 or state/3',
+      );
+    });
+
+    it("undeclared key named like a prop", () => {
+      const state = Type.map([[Type.atom("label"), Type.bitstring("abc")]]);
+
+      assertBoxedError(
+        () =>
+          Renderer.validateDeclaredState(state, componentProxy, "action :x"),
+        "Hologram.StateError",
+        'state "label" isn\'t declared in "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module9", but action :x put it - "label" is a prop, read it from component.props instead',
+      );
+    });
+
+    it("undeclared key named cid", () => {
+      const state = Type.map([[Type.atom("cid"), Type.bitstring("my_cid")]]);
+
+      assertBoxedError(
+        () =>
+          Renderer.validateDeclaredState(state, componentProxy, "action :x"),
+        "Hologram.StateError",
+        'state "cid" isn\'t declared in "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module9", but action :x put it - "cid" is a prop, read it from component.props instead',
+      );
+    });
+
+    it("undeclared key named like a page param", () => {
+      const state = Type.map([[Type.atom("id"), Type.integer(1)]]);
+
+      assertBoxedError(
+        () => Renderer.validateDeclaredState(state, pageProxy, "action :x"),
+        "Hologram.StateError",
+        'state "id" isn\'t declared in "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module10", but action :x put it - "id" is a param, read it from component.props instead',
+      );
+    });
+
+    it("undeclared cid key of a page", () => {
+      const state = Type.map([[Type.atom("cid"), Type.bitstring("my_cid")]]);
+
+      assertBoxedError(
+        () => Renderer.validateDeclaredState(state, pageProxy, "action :x"),
+        "Hologram.StateError",
+        'state "cid" isn\'t declared in "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module10", but action :x put it - "cid" is the layout\'s cid prop, put the value under another name',
+      );
+    });
+
+    it("undeclared key that isn't an atom", () => {
+      const state = Type.map([[Type.bitstring("b"), Type.integer(2)]]);
+
+      assertBoxedError(
+        () =>
+          Renderer.validateDeclaredState(state, componentProxy, "action :x"),
+        "Hologram.StateError",
+        'state key "b" isn\'t an atom, but action :x put it in "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module9" - state is declared with atom names',
+      );
+    });
+
+    it("undeclared keys of different types, the smallest in term order is named", () => {
+      const state = Type.map([
+        [Type.bitstring("b"), Type.integer(2)],
+        [Type.atom("c"), Type.integer(3)],
+      ]);
+
+      assertBoxedError(
+        () =>
+          Renderer.validateDeclaredState(state, componentProxy, "action :x"),
+        "Hologram.StateError",
+        'state "c" isn\'t declared in "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module9", but action :x put it - declare it with state/2 or state/3',
+      );
     });
   });
 

@@ -17,6 +17,8 @@
 // of the page usable, and an overlay with no way out would make the app
 // impossible to exercise by hand.
 
+import App from "./app.mjs";
+
 const CLASS_PREFIX = "hologram-error-overlay";
 
 const STYLE_ELEMENT_ID = "hologram-error-overlay-style";
@@ -26,9 +28,9 @@ const STYLE_ELEMENT_ID = "hologram-error-overlay-style";
 //
 // IMPORTANT!
 // The tones are named by whoever classifies a report - by the server in
-// Hologram.LiveReload.Diagnostic for a compiler diagnostic, and by
-// uncaught_error_overlay.mjs for an uncaught error. A tone named there with no
-// rule here renders unstyled. Always update them together.
+// Hologram.LiveReload.Diagnostic for a compiler diagnostic and a server
+// exception, and by uncaught_error_overlay.mjs for an uncaught error. A tone
+// named there with no rule here renders unstyled. Always update them together.
 //
 // What was raised reads as plain white text. Where it came from reads in HOLO's
 // lavender-gray below it, and within that, what was running in each frame is
@@ -233,6 +235,10 @@ export default class ErrorOverlay {
     const style = document.createElement("style");
     style.id = STYLE_ELEMENT_ID;
     style.textContent = STYLES;
+
+    if (App.cspNonce !== null) {
+      style.nonce = App.cspNonce;
+    }
 
     document.head.appendChild(style);
   }

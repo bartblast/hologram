@@ -24,7 +24,7 @@ defmodule HologramClusterTests.HTTPClient do
   """
   @spec chunk_times(String.t(), [{String.t(), String.t()}]) :: [integer]
   def chunk_times(url, request_headers \\ []) do
-    {conn, request_ref} = send_request(url, request_headers)
+    {conn, request_ref} = send_request("GET", url, request_headers, nil)
 
     recv_chunk_times(conn, request_ref, [])
   end
@@ -39,7 +39,25 @@ defmodule HologramClusterTests.HTTPClient do
           status: pos_integer
         }
   def get(url, request_headers \\ []) do
-    {conn, request_ref} = send_request(url, request_headers)
+    {conn, request_ref} = send_request("GET", url, request_headers, nil)
+
+    recv_response(conn, request_ref, %{body: [], headers: [], status: nil})
+  end
+
+  @doc """
+  Sends a POST with the given value encoded as a JSON body and returns the response, as `get/2`
+  does.
+
+  No content type is sent unless the given headers have one, the way the Hologram client sends a
+  batch of writes: the host's Plug.Parsers would read a JSON body before Hologram gets to it.
+  """
+  @spec post_json(String.t(), any, [{String.t(), String.t()}]) :: %{
+          body: String.t(),
+          headers: [{String.t(), String.t()}],
+          status: pos_integer
+        }
+  def post_json(url, value, request_headers \\ []) do
+    {conn, request_ref} = send_request("POST", url, request_headers, Jason.encode!(value))
 
     recv_response(conn, request_ref, %{body: [], headers: [], status: nil})
   end
@@ -99,13 +117,13 @@ defmodule HologramClusterTests.HTTPClient do
 
   defp request_path(%URI{path: path, query: query}), do: "#{path || "/"}?#{query}"
 
-  defp send_request(url, request_headers) do
+  defp send_request(method, url, request_headers, body) do
     uri = URI.parse(url)
 
     {:ok, conn} = Mint.HTTP.connect(:http, uri.host, uri.port, mode: :passive)
 
     {:ok, new_conn, request_ref} =
-      Mint.HTTP.request(conn, "GET", request_path(uri), request_headers, nil)
+      Mint.HTTP.request(conn, method, request_path(uri), request_headers, body)
 
     {new_conn, request_ref}
   end

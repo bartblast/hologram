@@ -21,14 +21,16 @@ Benchee.run(
   before_scenario: fn _input ->
     ir_plt = Compiler.build_ir_plt()
     call_graph = Compiler.build_call_graph(ir_plt)
+    module_info_plt = CallGraph.module_info_plt(call_graph)
     async_mfas = CallGraph.list_async_mfas(call_graph)
     runtime_mfas = CallGraph.list_runtime_mfas(call_graph)
     app_versions = Compiler.build_app_versions(call_graph)
 
     opts = [
       js_dir: Path.join([Reflection.root_dir(), "assets", "js"]),
-      module_info_plt: CallGraph.module_info_plt(call_graph),
-      module_metadata: Compiler.build_module_metadata(CallGraph.module_info_plt(call_graph)),
+      module_info_plt: module_info_plt,
+      module_metadata: Compiler.build_module_metadata(module_info_plt),
+      subsystems: [:data_layer],
       tmp_dir:
         Path.join([Reflection.tmp_dir(), "benchmarks", "compiler", "create_runtime_entry_file_6"])
     ]

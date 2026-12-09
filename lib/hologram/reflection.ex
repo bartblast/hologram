@@ -3,6 +3,7 @@ defmodule Hologram.Reflection do
 
   alias Hologram.Commons.PLT
   alias Hologram.Commons.TaskUtils
+  alias Hologram.Query.Shape
 
   @beam_info_keys [
     :digest,
@@ -10,6 +11,11 @@ defmodule Hologram.Reflection do
     :size,
     :page?,
     :component?,
+    :entity?,
+    :policy?,
+    :role?,
+    :lazy_entity?,
+    :user_entity?,
     :protocol?,
     :protocol_implementation?,
     :struct?,
@@ -20,9 +26,11 @@ defmodule Hologram.Reflection do
     :source_path,
     :layout_module,
     :route,
+    :error_statuses,
     :protocol_functions,
     :implementation_for,
-    :implemented_protocol
+    :implemented_protocol,
+    :query_shapes
   ]
 
   # Functions that broadcast action params from arbitrary server code to connected clients.
@@ -40,6 +48,8 @@ defmodule Hologram.Reflection do
     {Hologram.Realtime, :broadcast_action_except, 4}
   ]
 
+  @build_env_file_name "build_env.txt"
+
   @call_graph_dump_file_name "call_graph.bin"
 
   @chunk_registry_plt_dump_file_name "chunk_registry.plt"
@@ -50,13 +60,19 @@ defmodule Hologram.Reflection do
 
   @compiler_lock_file_name "hologram_compiler.lock"
 
-  @ignored_modules [Kernel.SpecialForms]
+  @data_model_inputs_dump_file_name "data_model_inputs.bin"
 
-  @js_deps_install_lock_file_name "hologram_js_deps_install.lock"
+  @ignored_modules [Kernel.SpecialForms]
 
   @module_info_plt_dump_file_name "module_info.plt"
 
   @page_digest_plt_dump_file_name "page_digest.plt"
+
+  @page_types_plt_dump_file_name "page_types.plt"
+
+  @index_needs_plt_dump_file_name "index_needs.plt"
+
+  @queries_plt_dump_file_name "queries.plt"
 
   @doc """
   Determines whether the given term is an alias.
@@ -84,20 +100,23 @@ defmodule Hologram.Reflection do
   Returns what the compiler needs to know about a module, read from its BEAM file in one pass and without
   loading it: a digest of the raw `Dbgi` chunk bytes for change detection, the BEAM file's mtime (posix
   seconds) and size for skipping unchanged files, and whether the module is a Hologram page or component,
-  a protocol, a protocol implementation, a struct, an exception or an Ecto schema, and whether it declares
-  JS imports. Each flag is the export table check that the `Reflection` predicate of the same name
+  an entity type, a policy, a role, the user entity type, a protocol, a protocol implementation, a struct,
+  an exception or an Ecto schema, and whether it declares JS imports. Each flag is the export table check that the `Reflection` predicate of the same name
   performs after loading the module, read from the file instead. The source path is the `:source` of
   the BEAM's compile info, the value `module.module_info(:compile)[:source]` returns once the module is
   loaded, as a string (nil when the compile info has none).
-  A page's layout module and route, a protocol's functions, and the target and protocol of a protocol
-  implementation are read from the debug info, where `__layout_module__/0`, `__route__/0`,
-  `__protocol__(:functions)`, `__impl__(:for)` and `__impl__(:protocol)` return them as literals. They
-  are nil for every other kind of module, and nil when the function is missing or returns something
-  that is not a literal.
+  A page's layout module and route, an error page's statuses, a protocol's functions, and the target
+  and protocol of a protocol implementation are read from the debug info, where `__layout_module__/0`,
+  `__route__/0`, `__error_statuses__/0`, `__protocol__(:functions)`, `__impl__(:for)` and
+  `__impl__(:protocol)` return them as literals. They are nil for every other kind of module, and nil
+  when the function is missing or returns something that is not a literal. An error page has no route.
   `broadcast_caller?` says whether the module calls one of the broadcast functions (see
   `broadcast_mfas/0`), read from the BEAM's import table, which lists every remote function it calls.
+  `query_shapes` holds the shapes of the queries the module writes on an entity type, which the query
+  stages record into a persisted attribute (see `Hologram.Query.Shape`).
   The route is recorded as written: a route built at runtime (with interpolation, say) is nil here, and
-  `Hologram.Compiler.validate_page_modules/2` checks that every page has a route and that it is a string.
+  `Hologram.Compiler.validate_page_modules/2` checks that every page other than an error page has a route
+  and that it is a string.
   Returns nil when the BEAM is not an Elixir module (no `__info__/1` in its export table, as for an Erlang
   source named `Elixir.Something.erl`). Accepts the BEAM file path or the BEAM binary; with a binary, mtime
   and size are nil.
@@ -111,6 +130,11 @@ defmodule Hologram.Reflection do
         size: 1355821,
         page?: true,
         component?: false,
+        entity?: false,
+        policy?: false,
+        role?: false,
+        lazy_entity?: false,
+        user_entity?: false,
         protocol?: false,
         protocol_implementation?: false,
         struct?: false,
@@ -121,14 +145,18 @@ defmodule Hologram.Reflection do
         source_path: "/path/to/lib/my_page.ex",
         layout_module: MyLayout,
         route: "/my-page",
+        error_statuses: nil,
         protocol_functions: nil,
         implementation_for: nil,
-        implemented_protocol: nil
+        implemented_protocol: nil,
+        query_shapes: []
       }
   """
   # WARNING: a change in what this records about a module needs a bump of the call graph's
   # @dump_version (see the warning in Hologram.Compiler.CallGraph), or a kept module info dump keeps
-  # what the previous code recorded for every module whose beam did not change.
+  # what the previous code recorded for every module whose beam did not change. A new key needs no
+  # bump: beam_info_keys/0 makes an entry that lacks it be read again (see
+  # Hologram.Compiler.build_module_info_plt!/3).
   # TODO: Narrow the spec back to charlist, and rename the param back to
   # beam_path, when beam_source/1 goes (see the removal note there) - nothing
   # passes a BEAM binary here once the umbrella fallback is gone.
@@ -139,6 +167,11 @@ defmodule Hologram.Reflection do
             size: non_neg_integer | nil,
             page?: boolean,
             component?: boolean,
+            entity?: boolean,
+            policy?: boolean,
+            role?: boolean,
+            lazy_entity?: boolean,
+            user_entity?: boolean,
             protocol?: boolean,
             protocol_implementation?: boolean,
             struct?: boolean,
@@ -149,9 +182,11 @@ defmodule Hologram.Reflection do
             source_path: String.t() | nil,
             layout_module: module | nil,
             route: term,
+            error_statuses: list(pos_integer) | :any | nil,
             protocol_functions: list({atom, arity}) | nil,
             implementation_for: module | nil,
-            implemented_protocol: module | nil
+            implemented_protocol: module | nil,
+            query_shapes: list(Shape.t())
           }
           | nil
   def beam_info(beam_source) do
@@ -167,8 +202,10 @@ defmodule Hologram.Reflection do
         {:exports, exports},
         {~c"Dbgi", dbgi_chunk},
         {:compile_info, compile_info},
-        {:imports, imports}
-      ]}} = :beam_lib.chunks(beam_source, [:exports, ~c"Dbgi", :compile_info, :imports])
+        {:imports, imports},
+        {:attributes, attributes}
+      ]}} =
+      :beam_lib.chunks(beam_source, [:exports, ~c"Dbgi", :compile_info, :imports, :attributes])
 
     if {:__info__, 1} in exports do
       page? = {:__is_hologram_page__, 0} in exports
@@ -190,6 +227,11 @@ defmodule Hologram.Reflection do
         size: size,
         page?: page?,
         component?: {:__is_hologram_component__, 0} in exports,
+        entity?: {:__is_hologram_entity__, 0} in exports,
+        policy?: {:__is_hologram_policy__, 0} in exports,
+        role?: {:__is_hologram_role__, 0} in exports,
+        lazy_entity?: {:__is_hologram_lazy_entity__, 0} in exports,
+        user_entity?: {:__is_hologram_user_entity__, 0} in exports,
         protocol?: protocol?,
         protocol_implementation?: protocol_implementation?,
         struct?: {:__struct__, 0} in exports and {:__struct__, 1} in exports,
@@ -200,9 +242,11 @@ defmodule Hologram.Reflection do
         source_path: compile_info_source(compile_info),
         layout_module: literal_return(definitions, :__layout_module__, []),
         route: literal_return(definitions, :__route__, []),
+        error_statuses: literal_return(definitions, :__error_statuses__, []),
         protocol_functions: literal_return(definitions, :__protocol__, [:functions]),
         implementation_for: literal_return(definitions, :__impl__, [:for]),
-        implemented_protocol: literal_return(definitions, :__impl__, [:protocol])
+        implemented_protocol: literal_return(definitions, :__impl__, [:protocol]),
+        query_shapes: Keyword.get(attributes, Shape.attribute(), [])
       }
     end
   end
@@ -260,6 +304,14 @@ defmodule Hologram.Reflection do
     :hologram
     |> :code.priv_dir()
     |> to_string()
+  end
+
+  @doc """
+  Returns the name of the file in the build dir that records the Mix env the app was built in.
+  """
+  @spec build_env_file_name() :: String.t()
+  def build_env_file_name do
+    @build_env_file_name
   end
 
   @doc """
@@ -329,12 +381,33 @@ defmodule Hologram.Reflection do
   end
 
   @doc """
+  Returns the data model inputs dump file name.
+  """
+  @spec data_model_inputs_dump_file_name() :: String.t()
+  def data_model_inputs_dump_file_name do
+    @data_model_inputs_dump_file_name
+  end
+
+  @doc """
   Returns true if the given term is an Ecto schema module, or false otherwise.
   """
   @spec ecto_schema?(any) :: boolean
   def ecto_schema?(term) do
     elixir_module?(term) && has_function?(term, :__schema__, 1) &&
       has_function?(term, :__changeset__, 0)
+  end
+
+  @doc """
+  Like ecto_schema?/1, but answered from the given module info PLT when it records the module, so
+  that a module not loaded is not read from its BEAM file. A module the PLT does not record is
+  decided the ecto_schema?/1 way.
+  """
+  @spec ecto_schema?(any, PLT.t()) :: boolean
+  def ecto_schema?(term, module_info_plt) do
+    case module_info_flag(module_info_plt, term, :ecto_schema?) do
+      {:ok, ecto_schema?} -> ecto_schema?
+      :error -> ecto_schema?(term)
+    end
   end
 
   @doc """
@@ -383,6 +456,36 @@ defmodule Hologram.Reflection do
   def elixir_module?(term, ir_plt), do: PLT.member?(ir_plt, term) or elixir_module?(term)
 
   @doc """
+  Returns true if the given term is an entity type module (a module that has a "use Hologram.Entity" directive).
+  Otherwise false is returned.
+
+  ## Examples
+
+      iex> entity?(MyEntity)
+      true
+
+      iex> entity?(Hologram.Reflection)
+      false
+  """
+  @spec entity?(term) :: boolean
+  def entity?(term) do
+    elixir_module?(term) && has_function?(term, :__is_hologram_entity__, 0)
+  end
+
+  @doc """
+  Like entity?/1, but answered from the given module info PLT when it holds the term, without
+  touching the module's code path. A nil PLT, or a term the PLT does not hold, is decided the
+  entity?/1 way.
+  """
+  @spec entity?(term, PLT.t() | nil) :: boolean
+  def entity?(term, module_info_plt) do
+    case module_info_flag(module_info_plt, term, :entity?) do
+      {:ok, entity?} -> entity?
+      :error -> entity?(term)
+    end
+  end
+
+  @doc """
   Returns true if the given term is an existing Erlang module, or false otherwise.
 
   An Erlang module is detected by the absence of the `__info__/1` function that the
@@ -425,6 +528,34 @@ defmodule Hologram.Reflection do
   def erlang_module?(term, ir_plt), do: not PLT.member?(ir_plt, term) and erlang_module?(term)
 
   @doc """
+  Returns true if the given term is an error page module (a module that has a "use Hologram.ErrorPage" directive).
+  Otherwise false is returned.
+
+  ## Examples
+
+      iex> error_page?(MyErrorPage)
+      true
+
+      iex> error_page?(MyPage)
+      false
+  """
+  @spec error_page?(term) :: boolean
+  def error_page?(term) do
+    elixir_module?(term) && has_function?(term, :__error_statuses__, 0)
+  end
+
+  @doc """
+  Returns the path of the dir the compiler installs the esbuild binary in. Each build env has one of
+  its own. It sits beside the build dir and not in it, because `mix release` copies the build dir.
+  """
+  @spec esbuild_dir() :: String.t()
+  def esbuild_dir do
+    build_dir()
+    |> Path.dirname()
+    |> Path.join("esbuild")
+  end
+
+  @doc """
   Returns true if the given term is an exception module, or false otherwise.
   """
   @spec exception?(any) :: boolean
@@ -460,6 +591,16 @@ defmodule Hologram.Reflection do
   end
 
   @doc """
+  Returns the file name of the index needs PLT dump: the access needs of the statements the server
+  runs that the build derived (see `Hologram.Compiler.build_index_needs/5`), which the database
+  converges its indexes to.
+  """
+  @spec index_needs_plt_dump_file_name() :: String.t()
+  def index_needs_plt_dump_file_name do
+    @index_needs_plt_dump_file_name
+  end
+
+  @doc """
   Returns the absolute path of the Hologram dependency directory.
 
   Resolves through `Mix.Project.deps_paths/0`, which yields the correct
@@ -475,12 +616,6 @@ defmodule Hologram.Reflection do
   def hologram_dep_dir do
     fallback_dir = Path.join(Mix.Project.deps_path(), "hologram")
     Map.get(Mix.Project.deps_paths(), :hologram, fallback_dir)
-  end
-
-  @doc "Returns the file name of the lock the compiler holds while it installs Hologram's JS deps."
-  @spec js_deps_install_lock_file_name :: String.t()
-  def js_deps_install_lock_file_name do
-    @js_deps_install_lock_file_name
   end
 
   @doc """
@@ -502,6 +637,38 @@ defmodule Hologram.Reflection do
       {:ok, js_imports?} -> js_imports?
       :error -> js_imports?(module)
     end
+  end
+
+  @doc """
+  Returns true if the given term is a Hologram job type module, or false otherwise.
+
+  ## Examples
+
+      iex> job?(MyJob)
+      true
+
+      iex> job?(MyEntity)
+      false
+  """
+  @spec job?(term) :: boolean
+  def job?(term) do
+    elixir_module?(term) && has_function?(term, :__is_hologram_job__, 0)
+  end
+
+  @doc """
+  Returns true if the given term is an entity type module declared with sync_mode: :lazy, or false otherwise.
+
+  ## Examples
+
+      iex> lazy_entity?(MyProduct)
+      true
+
+      iex> lazy_entity?(MyPost)
+      false
+  """
+  @spec lazy_entity?(term) :: boolean
+  def lazy_entity?(term) do
+    entity?(term) && has_function?(term, :__is_hologram_lazy_entity__, 0)
   end
 
   @doc """
@@ -675,6 +842,48 @@ defmodule Hologram.Reflection do
   end
 
   @doc """
+  Lists the Hologram entity type modules of Hologram and of the loaded OTP applications that depend
+  on it, directly or through other applications, sorted by name: the modules whose beam in an
+  application's ebin directory exports
+  `__is_hologram_entity__/0`. The beams are read once each, concurrently, and no module is loaded. A
+  module an application's spec names that has no beam in any of those directories is asked instead
+  (see `has_function?/3`), so that an entity type compiled in memory is a type of the model it is
+  listed by: a test's, loaded with an application spec alone.
+
+  The framework's role grant store joins the data model only when an entity type is designated
+  as the user entity - without one there is nothing for its grants to point at.
+
+  Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/reflection/list_entities_0/README.md
+  """
+  @spec list_entities() :: list(module)
+  def list_entities do
+    entity_types =
+      apps_reaching_hologram()
+      |> list_modules_exporting_or_declared(:__is_hologram_entity__, 0)
+      |> Enum.sort()
+
+    user_entity_designated? = Enum.any?(entity_types, &user_entity?/1)
+
+    reject_role_grant_without_user_entity(entity_types, user_entity_designated?)
+  end
+
+  @doc """
+  Lists the modules the given module info PLT records as Hologram entity types, sorted by name,
+  without listing any directory, reading any BEAM or asking the code server about any module. The
+  framework's role grant store is listed only when the PLT records a user entity type (see
+  `list_entities/0`).
+  """
+  @spec list_entities(PLT.t()) :: list(module)
+  def list_entities(module_info_plt) do
+    user_entity_designated? = user_entity(module_info_plt) != nil
+
+    module_info_plt
+    |> PLT.keys(%{entity?: true})
+    |> Enum.sort()
+    |> reject_role_grant_without_user_entity(user_entity_designated?)
+  end
+
+  @doc """
   Lists loaded OTP applications.
 
   ## Examples
@@ -733,6 +942,45 @@ defmodule Hologram.Reflection do
   @spec list_protocol_implementations(module, PLT.t()) :: list(module)
   def list_protocol_implementations(protocol, module_info_plt) do
     PLT.keys(module_info_plt, %{implemented_protocol: protocol})
+  end
+
+  @doc """
+  Lists the Hologram migration modules of Hologram and of the loaded OTP applications that depend
+  on it, directly or through other applications, sorted by name: the modules whose beam in an
+  application's ebin directory exports `__hologram_migration__/0`, and the ones an application's
+  spec names with no beam there that export it. The beams and the specs are read as
+  `list_entities/0` reads them.
+  """
+  @spec list_migrations() :: list(module)
+  def list_migrations do
+    apps_reaching_hologram()
+    |> list_modules_exporting_or_declared(:__hologram_migration__, 0)
+    |> Enum.sort()
+  end
+
+  @doc """
+  Lists the Hologram global role modules of Hologram and of the loaded OTP applications that depend
+  on it, directly or through other applications, sorted by name: the modules whose beam in an
+  application's ebin directory exports
+  `__is_hologram_role__/0`, and the ones an application's spec names with no beam there that export
+  it. The beams and the specs are read as `list_entities/0` reads them.
+  """
+  @spec list_roles() :: list(module)
+  def list_roles do
+    apps_reaching_hologram()
+    |> list_modules_exporting_or_declared(:__is_hologram_role__, 0)
+    |> Enum.sort()
+  end
+
+  @doc """
+  Lists the modules the given module info PLT records as Hologram global roles, sorted by name,
+  without listing any directory, reading any BEAM or asking the code server about any module.
+  """
+  @spec list_roles(PLT.t()) :: list(module)
+  def list_roles(module_info_plt) do
+    module_info_plt
+    |> PLT.keys(%{role?: true})
+    |> Enum.sort()
   end
 
   @doc """
@@ -847,6 +1095,50 @@ defmodule Hologram.Reflection do
   end
 
   @doc """
+  Returns the root module name of the project OTP application, spelled the way the application's own modules
+  spell it: the root of `:my_api` is `"MyAPI"` when its modules are `MyAPI.Project` and the like.
+
+  The conventional spelling (`"MyApi"`) is returned when the application has a module under it, or no
+  module under the root in any spelling. Among several other spellings the first one in sorted order is
+  returned.
+  """
+  @spec otp_app_root() :: String.t()
+  def otp_app_root do
+    otp_app = otp_app()
+    Application.ensure_loaded(otp_app)
+
+    conventional_root = conventional_otp_app_root()
+
+    roots =
+      [otp_app]
+      |> list_candidate_modules()
+      |> Enum.map(&Module.split/1)
+      |> Enum.map(&hd/1)
+      |> Enum.filter(&otp_app_root?/1)
+
+    if roots == [] or conventional_root in roots do
+      conventional_root
+    else
+      Enum.min(roots)
+    end
+  end
+
+  @doc """
+  Returns true if the given first segment of a module name is the root module name of the project OTP application.
+  Otherwise false is returned.
+
+  Letter case is ignored, because the app's name doesn't tell how its root module spells acronyms
+  and names like GitHub: the root of `:my_api` can be `MyApi` or `MyAPI`.
+
+  Reads nothing but the app's name, never which modules are loaded, so the answer is the same at
+  compile time, in Mix tasks and in a release.
+  """
+  @spec otp_app_root?(String.t()) :: boolean
+  def otp_app_root?(segment) do
+    String.downcase(segment) == String.downcase(conventional_otp_app_root())
+  end
+
+  @doc """
   Returns the absolute path of the static dir of the project OTP application.
   """
   @spec otp_app_static_dir() :: String.t()
@@ -855,7 +1147,7 @@ defmodule Hologram.Reflection do
   end
 
   @doc """
-  Returns true if the given term is a page module (a module that has a "use Hologram.Page" directive)
+  Returns true if the given term is a page module (a module that has a "use Hologram.Page" or "use Hologram.ErrorPage" directive)
   Otherwise false is returned.
 
   ## Examples
@@ -880,6 +1172,14 @@ defmodule Hologram.Reflection do
   end
 
   @doc """
+  Returns the file name of the dump of the page types PLT.
+  """
+  @spec page_types_plt_dump_file_name() :: String.t()
+  def page_types_plt_dump_file_name do
+    @page_types_plt_dump_file_name
+  end
+
+  @doc """
   Determines the project's Phoenix endpoint module - the module implementing
   the `Phoenix.Endpoint` behaviour that is configured in the project OTP
   application's environment.
@@ -887,6 +1187,36 @@ defmodule Hologram.Reflection do
   @spec phoenix_endpoint :: module | nil
   def phoenix_endpoint do
     phoenix_endpoint_for_app(otp_app())
+  end
+
+  @doc """
+  Returns true if the given term is a policy module (a module that has a "use Hologram.Policy" directive).
+  Otherwise false is returned.
+
+  ## Examples
+
+      iex> policy?(MyApp.Policies.Editable)
+      true
+
+      iex> policy?(Hologram.Reflection)
+      false
+  """
+  @spec policy?(term) :: boolean
+  def policy?(term) do
+    elixir_module?(term) && has_function?(term, :__is_hologram_policy__, 0)
+  end
+
+  @doc """
+  Like policy?/1, but answered from the given module info PLT when it holds the term, without
+  touching the module's code path. A nil PLT, or a term the PLT does not hold, is decided the
+  policy?/1 way.
+  """
+  @spec policy?(term, PLT.t() | nil) :: boolean
+  def policy?(term, module_info_plt) do
+    case module_info_flag(module_info_plt, term, :policy?) do
+      {:ok, policy?} -> policy?
+      :error -> policy?(term)
+    end
   end
 
   @doc """
@@ -941,6 +1271,14 @@ defmodule Hologram.Reflection do
   @spec protocol_implementation?(module) :: boolean
   def protocol_implementation?(module) do
     has_function?(module, :__impl__, 1)
+  end
+
+  @doc """
+  Returns the file name of the dump of the queries PLT.
+  """
+  @spec queries_plt_dump_file_name() :: String.t()
+  def queries_plt_dump_file_name do
+    @queries_plt_dump_file_name
   end
 
   @doc """
@@ -1001,6 +1339,36 @@ defmodule Hologram.Reflection do
   @spec root_dir() :: String.t()
   def root_dir do
     Path.dirname(Mix.Project.deps_path())
+  end
+
+  @doc """
+  Returns true if the given term is a global role module (a module that has a "use Hologram.Role" directive).
+  Otherwise false is returned.
+
+  ## Examples
+
+      iex> role?(MyApp.Roles.Admin)
+      true
+
+      iex> role?(Hologram.Reflection)
+      false
+  """
+  @spec role?(term) :: boolean
+  def role?(term) do
+    elixir_module?(term) && has_function?(term, :__is_hologram_role__, 0)
+  end
+
+  @doc """
+  Like role?/1, but answered from the given module info PLT when it holds the term, without
+  touching the module's code path. A nil PLT, or a term the PLT does not hold, is decided the
+  role?/1 way.
+  """
+  @spec role?(term, PLT.t() | nil) :: boolean
+  def role?(term, module_info_plt) do
+    case module_info_flag(module_info_plt, term, :role?) do
+      {:ok, role?} -> role?
+      :error -> role?(term)
+    end
   end
 
   @doc """
@@ -1067,6 +1435,43 @@ defmodule Hologram.Reflection do
       Enum.any?(Mix.Dep.cached(), & &1.opts[:in_umbrella])
   end
 
+  @doc """
+  Returns the entity type module designated as the project's user entity type, or nil when no entity type is designated.
+  """
+  @spec user_entity() :: module | nil
+  def user_entity do
+    Enum.find(list_entities(), &user_entity?/1)
+  end
+
+  @doc """
+  Returns the entity type module the given module info PLT records as the project's user entity type,
+  or nil when it records none, without reading any BEAM or asking the code server about any module.
+  When the PLT records more than one, the first by name is returned, as `user_entity/0` returns it.
+  """
+  @spec user_entity(PLT.t()) :: module | nil
+  def user_entity(module_info_plt) do
+    module_info_plt
+    |> PLT.keys(%{entity?: true, user_entity?: true})
+    |> Enum.sort()
+    |> List.first()
+  end
+
+  @doc """
+  Returns true if the given term is the entity type module designated as the project's user entity type, or false otherwise.
+
+  ## Examples
+
+      iex> user_entity?(MyUser)
+      true
+
+      iex> user_entity?(MyPost)
+      false
+  """
+  @spec user_entity?(term) :: boolean
+  def user_entity?(term) do
+    entity?(term) && has_function?(term, :__is_hologram_user_entity__, 0)
+  end
+
   defp apps_depending_on_hologram do
     apps =
       for {app, _description, _version} <- Application.loaded_applications(),
@@ -1076,6 +1481,20 @@ defmodule Hologram.Reflection do
       end
 
     Enum.sort(apps)
+  end
+
+  # Hologram and the loaded OTP applications that depend on it, directly or through other
+  # applications, in project_apps/0 order. A module that declares an entity type or a role uses
+  # Hologram, so its application reaches it: the other applications hold none, and their beams need
+  # not be read. Grown from Hologram until a pass over the applications adds none.
+  #
+  # A list rather than a MapSet: the compiler folds a MapSet built from a literal into a plain map,
+  # which Dialyzer refuses where the opaque type is expected, and a project has few applications.
+  defp apps_reaching_hologram do
+    apps = project_apps()
+    deps_by_app = Map.new(apps, &{&1, Application.spec(&1, :applications) || []})
+
+    grow_apps_reaching_hologram(apps, deps_by_app, [:hologram])
   end
 
   defp beam_mtime_and_size(beam_path) when is_list(beam_path) do
@@ -1110,6 +1529,12 @@ defmodule Hologram.Reflection do
     end
   end
 
+  defp conventional_otp_app_root do
+    otp_app()
+    |> Atom.to_string()
+    |> Macro.camelize()
+  end
+
   # The function definitions from an Elixir debug info chunk, each {{name, arity}, kind, meta,
   # clauses} with clauses as {meta, args, guards, body} in expanded quoted form.
   # The chunk is bytes of a compiled BEAM on the code path, the same code the VM loads and runs,
@@ -1129,6 +1554,27 @@ defmodule Hologram.Reflection do
     |> List.to_string()
     |> Path.join(subdir)
     |> Path.expand()
+  end
+
+  # The modules of the beams at the given paths whose export table has the given function, in the
+  # order of the paths, read in concurrent tasks.
+  defp filter_beams_exporting(beam_paths, function, arity) do
+    beam_paths
+    |> TaskUtils.map_concurrently(&module_exporting(&1, function, arity))
+    |> Enum.reject(&is_nil/1)
+  end
+
+  defp grow_apps_reaching_hologram(apps, deps_by_app, reaching) do
+    grown =
+      Enum.filter(apps, fn app ->
+        app in reaching or Enum.any?(deps_by_app[app], &(&1 in reaching))
+      end)
+
+    if grown == reaching do
+      grown
+    else
+      grow_apps_reaching_hologram(apps, deps_by_app, grown)
+    end
   end
 
   defp include_app_elixir_modules(app, modules) do
@@ -1203,8 +1649,31 @@ defmodule Hologram.Reflection do
   defp list_modules_exporting(apps, function, arity) do
     apps
     |> Enum.flat_map(&list_app_elixir_beam_paths/1)
-    |> TaskUtils.map_concurrently(&module_exporting(&1, function, arity))
-    |> Enum.reject(&is_nil/1)
+    |> filter_beams_exporting(function, arity)
+  end
+
+  # The modules list_modules_exporting/3 lists, and the modules the applications' specs name that
+  # have no beam in any of their ebin directories and export the function: a module compiled in
+  # memory, which has no export table on disk to read, so it is asked (see has_function?/3). The
+  # spec names are compared with the beam file names as strings, so no name is turned into an atom.
+  defp list_modules_exporting_or_declared(apps, function, arity) do
+    beam_paths = Enum.flat_map(apps, &list_app_elixir_beam_paths/1)
+    beam_names = MapSet.new(beam_paths, &Path.basename(&1, ".beam"))
+
+    declared_modules =
+      for app <- apps,
+          spec_modules = Application.spec(app, :modules),
+          module <- spec_modules,
+          alias?(module),
+          not MapSet.member?(beam_names, Atom.to_string(module)),
+          has_function?(module, function, arity) do
+        module
+      end
+
+    beam_paths
+    |> filter_beams_exporting(function, arity)
+    |> Kernel.++(declared_modules)
+    |> Enum.uniq()
   end
 
   # The value returned by the clause of the named function that takes exactly the given literal
@@ -1317,5 +1786,18 @@ defmodule Hologram.Reflection do
   defp project_apps do
     Application.ensure_loaded(otp_app())
     list_loaded_otp_apps() -- [:hex]
+  end
+
+  # RoleGrant declares itself an entity type, so a listing always finds it - what is in question
+  # is whether it STAYS. It does only when the project designates a user entity, without which
+  # there is nothing for its grants to point at.
+  #
+  # The listing says whether one is designated, from the entity types it already holds or from the
+  # module info PLT it reads, never through user_entity/0 - that function lists entity types
+  # itself, which would recurse.
+  defp reject_role_grant_without_user_entity(entity_types, true), do: entity_types
+
+  defp reject_role_grant_without_user_entity(entity_types, false) do
+    List.delete(entity_types, Hologram.Auth.RoleGrant)
   end
 end

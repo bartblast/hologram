@@ -11,6 +11,9 @@ defmodule HologramFeatureTests.CallGraph.ServerExceptionsPage do
 
   layout HologramFeatureTests.Components.DefaultLayout
 
+  state :error, :any
+  state :shown, :boolean
+
   def init(_params, component, _server) do
     put_state(component, error: %ExceptionMessageFixture{code: "from init"}, shown: false)
   end

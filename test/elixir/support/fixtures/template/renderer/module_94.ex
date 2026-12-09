@@ -1,19 +1,12 @@
 defmodule Hologram.Test.Fixtures.Template.Renderer.Module94 do
-  use Hologram.Page
+  use Hologram.Component
 
-  route "/hologram-test-fixtures-template-renderer-module94"
+  prop :body, :any
 
-  layout Hologram.Test.Fixtures.LayoutFixture
-
-  @impl Page
-  def init(_params, component, _server) do
-    put_state(component, :b, 222)
-  end
-
-  @impl Page
+  @impl Component
   def template do
     ~HOLO"""
-    var_b = {@b}, var_c = {@c}
+    <div>{@body}</div>
     """
   end
 end

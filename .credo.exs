@@ -5,21 +5,33 @@
       files: %{
         # You can give explicit globs or simply directories.
         # In the latter case `**/*.{ex,exs}` will be used.
-        included: ["*.{ex,exs}", "benchmarks/", "config/", "lib/", "priv/", "test/"],
+        included: [
+          "*.{ex,exs}",
+          "benchmarks/",
+          "config/",
+          "lib/",
+          "priv/",
+          "scripts/credo/",
+          "test/"
+        ],
         excluded: [
           ~r"/_build/",
           ~r"/deps/",
           ~r"/node_modules/",
+          "benchmarks/sync/",
           "test/cluster/",
           "test/cowboy/",
           "test/ecosystem/",
           "test/features/",
+          "test/minimal/",
+          "test/sync/",
           "test/elixir/support/fixtures/compiler/normalizer/module_7.ex",
           "test/elixir/support/fixtures/compiler/normalizer/module_8.ex",
           "test/elixir/support/fixtures/umbrella/",
           "test/umbrella/"
         ]
       },
+      requires: ["scripts/credo/"],
       strict: true,
       checks: %{
         enabled: [
@@ -103,7 +115,8 @@
           {Credo.Check.Warning.IoInspect, []},
           {Credo.Check.Warning.LazyLogging, []},
           {Credo.Check.Warning.MapGetUnsafePass, []},
-          {Credo.Check.Warning.MissedMetadataKeyInLoggerConfig, []},
+          # crash_reason is Logger's own key, which crash trackers read and log lines don't print.
+          {Credo.Check.Warning.MissedMetadataKeyInLoggerConfig, [metadata_keys: [:crash_reason]]},
           {Credo.Check.Warning.MixEnv, []},
           {Credo.Check.Warning.OperationOnSameValues, []},
           {Credo.Check.Warning.OperationWithConstantResult, []},
@@ -119,7 +132,8 @@
           {Credo.Check.Warning.UnusedRegexOperation, []},
           {Credo.Check.Warning.UnusedStringOperation, []},
           {Credo.Check.Warning.UnusedTupleOperation, []},
-          {Credo.Check.Warning.WrongTestFileExtension, []}
+          {Credo.Check.Warning.WrongTestFileExtension, []},
+          {Hologram.Credo.PinnedBinaryFormat, files: %{included: ["lib/"]}}
         ],
         disabled: [
           {Credo.Check.Design.TagTODO, []},

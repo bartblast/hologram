@@ -1,25 +1,16 @@
-# credo:disable-for-this-file Credo.Check.Readability.Specs
 defmodule Hologram.Test.Fixtures.Controller.Module45 do
   use Hologram.Page
 
-  alias Hologram.Test.Fixtures.LayoutFixture
+  route "/hologram-test-fixtures-controller-module45/:text"
 
-  route "/hologram-test-fixtures-controller-module45"
+  param :text, :string
 
-  layout LayoutFixture
-
-  @impl Page
-  def init(_params, component, server) do
-    server =
-      server
-      |> put_user_id(7)
-      |> put_response_header("cache-control", "private, max-age=60")
-
-    {component, server}
-  end
+  layout Hologram.Test.Fixtures.LayoutWithRuntime
 
   @impl Page
   def template do
-    ~HOLO"Module45"
+    ~HOLO"""
+    <input value={@text} /><p>{@text}</p>
+    """
   end
 end

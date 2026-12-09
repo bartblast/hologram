@@ -17,6 +17,10 @@ defmodule HologramFeatureTests.PatchingTest do
   alias HologramFeatureTests.Patching.Page2
   alias HologramFeatureTests.Patching.Page20
   alias HologramFeatureTests.Patching.Page21
+  alias HologramFeatureTests.Patching.Page22
+  alias HologramFeatureTests.Patching.Page23
+  alias HologramFeatureTests.Patching.Page24
+  alias HologramFeatureTests.Patching.Page25
   alias HologramFeatureTests.Patching.Page3
   alias HologramFeatureTests.Patching.Page4
   alias HologramFeatureTests.Patching.Page5
@@ -25,6 +29,8 @@ defmodule HologramFeatureTests.PatchingTest do
   alias HologramFeatureTests.Patching.Page8
   alias HologramFeatureTests.Patching.Page9
 
+  @page20_rows ["row_1", "row_2", "row_3"]
+
   setup do
     current_max_wait_time = Application.fetch_env!(:wallaby, :max_wait_time)
     Application.put_env(:wallaby, :max_wait_time, 3_000)
@@ -32,6 +38,76 @@ defmodule HologramFeatureTests.PatchingTest do
     on_exit(fn ->
       Application.put_env(:wallaby, :max_wait_time, current_max_wait_time)
     end)
+  end
+
+  # Reverses the page's lists, then removes the first row, checking after each that the rows of the
+  # given kind of list kept their nodes, their order and their typed values. A typed value on the
+  # first and last rows is what a node reused for another item would carry to the wrong row.
+  defp assert_rows_follow_their_items(session, page, kind) do
+    rows = Enum.map(["alpha", "bravo", "charlie"], &"#{kind}_row_#{&1}")
+
+    session
+    |> visit(page)
+    |> assert_text(css("#result"), "alpha, bravo, charlie")
+    |> fill_in(css("##{kind}_input_alpha"), with: "typed alpha")
+    |> fill_in(css("##{kind}_input_charlie"), with: "typed charlie")
+    |> mark_nodes(rows)
+    |> click(css("#reverse"))
+    |> assert_text(css("#result"), ~r/^charlie, bravo, alpha$/)
+    |> assert_script_result(row_ids_script("#{kind}_rows"), Enum.reverse(rows))
+    |> assert_input_value("##{kind}_input_alpha", "typed alpha")
+    |> assert_input_value("##{kind}_input_charlie", "typed charlie")
+    |> assert_script_result(kept_nodes_script(rows), rows)
+    |> click(css("#remove_first"))
+    |> assert_text(css("#result"), ~r/^bravo, alpha$/)
+    |> assert_script_result(row_ids_script("#{kind}_rows"), [
+      "#{kind}_row_bravo",
+      "#{kind}_row_alpha"
+    ])
+    |> assert_input_value("##{kind}_input_alpha", "typed alpha")
+    |> assert_script_result(
+      kept_nodes_script(["#{kind}_row_alpha", "#{kind}_row_bravo"]),
+      ["#{kind}_row_alpha", "#{kind}_row_bravo"]
+    )
+  end
+
+  # Clicked from a script rather than by the driver, so the button never takes focus itself: any
+  # focus change that follows is then the page's doing, which is the thing under test.
+  defp click_by_script(session, id) do
+    execute_script(session, ~s|document.getElementById("#{id}").click();|)
+  end
+
+  defp focus_by_script(session, id) do
+    execute_script(session, ~s|document.getElementById("#{id}").focus();|)
+  end
+
+  # The given elements whose node is still the one mark_nodes/2 tagged.
+  defp kept_nodes_script(ids) do
+    """
+    return #{inspect(ids)}.filter((id) => document.getElementById(id).__probe === id);
+    """
+  end
+
+  # Each element's node is tagged with a property the diff never reads, so it lives exactly as long
+  # as the DOM node does.
+  defp mark_nodes(session, ids) do
+    execute_script(session, """
+    #{inspect(ids)}.forEach((id) => {
+      document.getElementById(id).__probe = id;
+    });
+    """)
+  end
+
+  # The ids of a list's rows, in document order.
+  defp row_ids_script(list_id) do
+    ~s|return [...document.querySelectorAll("##{list_id} > li")].map((li) => li.id);|
+  end
+
+  # The given rows whose node is still the one its script stamped when it was inserted.
+  defp stamped_rows_script(ids) do
+    """
+    return #{inspect(ids)}.filter((id) => document.getElementById(id).__stamped === true);
+    """
   end
 
   describe "root element attributes patching" do
@@ -1113,6 +1189,188 @@ defmodule HologramFeatureTests.PatchingTest do
     end
   end
 
+  describe "keyed lists" do
+    feature "rows keep their nodes, typed values and focus when the first row is removed", %{
+      session: session
+    } do
+      session
+      |> visit(Page20)
+      |> assert_text(css("#result"), "Alpha, Bravo, Charlie")
+      |> fill_in(css("#input_1"), with: "typed 1")
+      |> fill_in(css("#input_2"), with: "typed 2")
+      |> fill_in(css("#input_3"), with: "typed 3")
+      |> mark_nodes(@page20_rows)
+      |> focus_by_script("input_2")
+      |> click_by_script("remove_first")
+      |> assert_text(css("#result"), ~r/^Bravo, Charlie$/)
+      |> assert_script_result(row_ids_script("rows"), ["row_2", "row_3"])
+      |> assert_input_value("#input_2", "typed 2")
+      |> assert_input_value("#input_3", "typed 3")
+      |> assert_script_result(kept_nodes_script(["row_2", "row_3"]), ["row_2", "row_3"])
+      |> assert_script_result(~s|return document.activeElement.id;|, "input_2")
+    end
+
+    feature "rows keep their nodes and typed values when the list is reversed", %{
+      session: session
+    } do
+      session
+      |> visit(Page20)
+      |> assert_text(css("#result"), "Alpha, Bravo, Charlie")
+      |> fill_in(css("#input_1"), with: "typed 1")
+      |> fill_in(css("#input_3"), with: "typed 3")
+      |> mark_nodes(@page20_rows)
+      |> click(css("#reverse"))
+      |> assert_text(css("#result"), ~r/^Charlie, Bravo, Alpha$/)
+      |> assert_script_result(row_ids_script("rows"), ["row_3", "row_2", "row_1"])
+      |> assert_input_value("#input_1", "typed 1")
+      |> assert_input_value("#input_3", "typed 3")
+      |> assert_script_result(kept_nodes_script(@page20_rows), @page20_rows)
+    end
+
+    feature "rows keep their nodes, typed values and focus when a row is inserted in the middle",
+            %{session: session} do
+      session
+      |> visit(Page20)
+      |> assert_text(css("#result"), "Alpha, Bravo, Charlie")
+      |> fill_in(css("#input_2"), with: "typed 2")
+      |> mark_nodes(@page20_rows)
+      |> focus_by_script("input_2")
+      |> click_by_script("insert_in_middle")
+      |> assert_text(css("#result"), ~r/^Alpha, Delta, Bravo, Charlie$/)
+      |> assert_script_result(row_ids_script("rows"), ["row_1", "row_4", "row_2", "row_3"])
+      |> assert_input_value("#input_2", "typed 2")
+      |> assert_input_value("#input_4", "")
+      |> assert_script_result(kept_nodes_script(@page20_rows), @page20_rows)
+      |> assert_script_result(~s|return document.activeElement.id;|, "input_2")
+    end
+
+    feature "a spent once binding stays with its item when the item before it is removed", %{
+      session: session
+    } do
+      # Matched by position, Bravo's row would take over the spent node and its claim would never
+      # dispatch.
+      session
+      |> visit(Page20)
+      |> click(css("#claim_1"))
+      |> assert_text(css("#claims"), ~r/^Alpha$/)
+      |> click(css("#remove_first"))
+      |> assert_text(css("#result"), ~r/^Bravo, Charlie$/)
+      |> click(css("#claim_2"))
+      |> assert_text(css("#claims"), ~r/^Alpha, Bravo$/)
+    end
+
+    feature "a spent once binding stays with its item across a reorder", %{session: session} do
+      # Alpha's binding is spent wherever its row went, and Charlie's row, now first, is still
+      # armed. Matched by position instead, Charlie would inherit the spent node and Alpha a fresh
+      # one.
+      session
+      |> visit(Page20)
+      |> mark_nodes(@page20_rows)
+      |> click(css("#claim_1"))
+      |> assert_text(css("#claims"), ~r/^Alpha$/)
+      |> click(css("#reverse"))
+      |> assert_text(css("#result"), ~r/^Charlie, Bravo, Alpha$/)
+      |> assert_script_result(kept_nodes_script(@page20_rows), @page20_rows)
+      |> click(css("#claim_1"))
+      |> click(css("#claim_3"))
+      |> assert_text(css("#claims"), ~r/^Alpha, Charlie$/)
+    end
+
+    feature "a navigation to the page keeps the rows its first patch put on screen", %{
+      session: session
+    } do
+      # The navigation's first patch builds the rows from the tree the server sent, and the render
+      # that follows keys them itself: keys that disagree with the server's rebuild every row,
+      # which runs its script again. The flag set before the click survives only a navigation the
+      # client made, so it proves the rows came from the tree rather than from a page load.
+      session = visit(session, Page21)
+
+      script_result(session, "window.__fromPage21 = true;")
+
+      session
+      |> click(link("Keyed list link"))
+      |> assert_page(Page20)
+      |> assert_script_result("return window.__fromPage21 === true;", true)
+      |> assert_script_result("return window.__rowRuns;", 3)
+      |> click(css("#reverse"))
+      |> assert_text(css("#result"), ~r/^Charlie, Bravo, Alpha$/)
+      |> assert_script_result("return window.__rowRuns;", 3)
+      |> assert_script_result(stamped_rows_script(@page20_rows), @page20_rows)
+    end
+
+    feature "the first render keeps the rows the server sent", %{session: session} do
+      # On a page load the first patch takes its keys from the client's own render, so this guards
+      # that loop items are adopted at boot, not that the server's keys agree - the navigation
+      # feature above guards that.
+      session
+      |> visit(Page20)
+      |> click(css("#reverse"))
+      |> assert_text(css("#result"), ~r/^Charlie, Bravo, Alpha$/)
+      |> assert_script_result("return window.__rowRuns;", 3)
+      |> assert_script_result(stamped_rows_script(@page20_rows), @page20_rows)
+    end
+  end
+
+  describe "explicitly keyed lists" do
+    feature "rows keyed by a $key on their element keep their nodes and typed values", %{
+      session: session
+    } do
+      assert_rows_follow_their_items(session, Page22, "element")
+    end
+
+    feature "rows keyed by a $key on a stateless component keep their nodes and typed values", %{
+      session: session
+    } do
+      assert_rows_follow_their_items(session, Page22, "component")
+    end
+
+    feature "stateful component rows keyed by their cid keep their nodes and typed values", %{
+      session: session
+    } do
+      assert_rows_follow_their_items(session, Page22, "stateful")
+    end
+
+    feature "rows keyed by an identifier $key keep their nodes and typed values", %{
+      session: session
+    } do
+      assert_rows_follow_their_items(session, Page23, "identifier")
+    end
+
+    feature "rows keyed by a record $key keep their nodes and typed values", %{
+      session: session
+    } do
+      assert_rows_follow_their_items(session, Page23, "record")
+    end
+
+    feature "a navigation to the page keeps the rows its first patch put on screen", %{
+      session: session
+    } do
+      # The navigation's first patch builds the rows from the tree the server sent, and the render
+      # that follows keys them itself: a list whose keys disagree with the server's rebuilds its
+      # rows, which runs their scripts again. The flag set before the click survives only a
+      # navigation the client made, so it proves the rows came from the tree rather than from a
+      # page load.
+      rows =
+        for kind <- ["element", "component", "stateful"],
+            name <- ["alpha", "bravo", "charlie"],
+            do: "#{kind}_row_#{name}"
+
+      session = visit(session, Page21)
+
+      script_result(session, "window.__fromPage21 = true;")
+
+      session
+      |> click(link("Explicitly keyed lists link"))
+      |> assert_page(Page22)
+      |> assert_script_result("return window.__fromPage21 === true;", true)
+      |> assert_script_result("return window.__rowRuns;", 9)
+      |> click(css("#reverse"))
+      |> assert_text(css("#result"), ~r/^charlie, bravo, alpha$/)
+      |> assert_script_result("return window.__rowRuns;", 9)
+      |> assert_script_result(stamped_rows_script(rows), rows)
+    end
+  end
+
   describe "adopting the server-rendered page" do
     feature "the first render keeps the nodes the server sent", %{session: session} do
       server_nodes = """
@@ -1323,7 +1581,7 @@ defmodule HologramFeatureTests.PatchingTest do
   describe "form element values the browser reformats" do
     feature "a re-render leaves a color the browser lowercased alone", %{session: session} do
       session
-      |> visit(Page20)
+      |> visit(Page24)
       |> click(button("Rerender"))
       |> click(button("Rerender"))
       |> assert_text(css("#result"), "2")
@@ -1338,7 +1596,7 @@ defmodule HologramFeatureTests.PatchingTest do
       writes = "return window.__valueWrites.range_input;"
 
       session
-      |> visit(Page20)
+      |> visit(Page24)
       # The first render's write, as for the color input above.
       |> assert_script_result(writes, 1)
       |> click(button("Rerender"))
@@ -1359,7 +1617,7 @@ defmodule HologramFeatureTests.PatchingTest do
 
       session =
         session
-        |> visit(Page20)
+        |> visit(Page24)
         |> assert_script_result("return window.__valueWrites.color_input;", 1)
 
       script_result(session, pick)
@@ -1373,7 +1631,7 @@ defmodule HologramFeatureTests.PatchingTest do
   describe "a select whose matching option is added later" do
     feature "shows its value once the option is added", %{session: session} do
       session
-      |> visit(Page21)
+      |> visit(Page25)
       |> click(button("Load Countries"))
       |> assert_text(css("#result"), "2")
       |> assert_input_value("#select", "PL")
@@ -1381,7 +1639,7 @@ defmodule HologramFeatureTests.PatchingTest do
 
     feature "shows a new value whose option is added in the same render", %{session: session} do
       session
-      |> visit(Page21)
+      |> visit(Page25)
       |> click(button("Load Other Countries And Pick"))
       |> assert_text(css("#result"), "3")
       |> assert_input_value("#select", "IT")

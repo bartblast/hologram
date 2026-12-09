@@ -14,19 +14,33 @@ defmodule Hologram.LiveReloadTest do
   alias Hologram.Assets.ManifestCache, as: AssetManifestCache
   alias Hologram.Assets.PathRegistry, as: AssetPathRegistry
   alias Hologram.Commons.ETS
+  alias Hologram.Entity.Model
   alias Hologram.LiveReload
+  alias Hologram.Migrator.Dev
+  alias Hologram.Policy
   alias Hologram.Realtime.SubscriptionRegistry
+  alias Hologram.Test.Fixtures.Entity.Module1, as: Entity1
 
   use_module_stub :asset_manifest_cache
   use_module_stub :asset_path_registry
   use_module_stub :chunk_registry
   use_module_stub :page_digest_registry
   use_module_stub :page_module_resolver
+  use_module_stub :query_cache
+  use_module_stub :sync_page_types
 
   @asset_debounce_delay LiveReload.asset_debounce_delay()
   @debounce_delay LiveReload.debounce_delay()
   @static_dir "/app/priv/static"
   @file_path Path.join([@fixtures_dir, "live_reload", "module_1.ex"])
+
+  @cursor_digest "0123456789abcdef0123456789abcdef"
+  @moved_cursor_digest "fedcba9876543210fedcba9876543210"
+
+  # Scheduling slack on top of the debounce delay. The timer cannot fire early,
+  # but a loaded runner can deliver late - costs nothing on a healthy run, since
+  # assert_receive returns as soon as the message arrives.
+  @timer_slack 1_000
 
   defp asset_event(file_path, state, events \\ [:modified]) do
     LiveReload.handle_info({:file_event, self(), {file_path, events}}, state)
@@ -54,6 +68,9 @@ defmodule Hologram.LiveReloadTest do
   setup do
     wait_for_process_cleanup(Hologram.PubSub)
     start_supervised!({Phoenix.PubSub, name: Hologram.PubSub})
+
+    # A source file event puts the data model under a hold, which is node-wide.
+    on_exit(&Model.release/0)
 
     :ok
   end
@@ -87,6 +104,14 @@ defmodule Hologram.LiveReloadTest do
 
       assert {:noreply, new_state} = result
       assert is_reference(new_state.timer_ref)
+    end
+
+    test "puts the data model under a hold for .ex file changes", %{state: state} do
+      Model.release()
+
+      LiveReload.handle_info({:file_event, self(), {@file_path, [:modified]}}, state)
+
+      assert Model.held?() == true
     end
 
     test "starts debounce timer for .holo file changes", %{state: state} do
@@ -128,6 +153,26 @@ defmodule Hologram.LiveReloadTest do
       end
     end
 
+    test "leaves the data model alone for an asset change", %{state: state} do
+      Model.release()
+
+      LiveReload.handle_info(
+        {:file_event, self(), {"#{@static_dir}/assets/app.css", [:modified]}},
+        state
+      )
+
+      assert Model.held?() == false
+    end
+
+    test "leaves the data model alone for irrelevant file types", %{state: state} do
+      Model.release()
+      css_file = Path.join([@fixtures_dir, "live_reload", "file.css"])
+
+      LiveReload.handle_info({:file_event, self(), {css_file, [:modified]}}, state)
+
+      assert Model.held?() == false
+    end
+
     test "cancels existing timer and starts new one", %{state: state} do
       timer_ref = Process.send_after(self(), :dummy, 5_000)
       state_with_timer = %{state | timer_ref: timer_ref}
@@ -146,7 +191,7 @@ defmodule Hologram.LiveReloadTest do
       LiveReload.handle_info({:file_event, self(), {@file_path, [:modified]}}, state)
 
       # For .ex files, the target file is the same as the original file
-      assert_receive {:debounced_reload, @file_path}, @debounce_delay + 100
+      assert_receive {:debounced_reload, @file_path}, @debounce_delay + @timer_slack
     end
 
     test "debounce timer sends debounced_reload message with .ex target for .holo files", %{
@@ -158,7 +203,7 @@ defmodule Hologram.LiveReloadTest do
       LiveReload.handle_info({:file_event, self(), {holo_file, [:modified]}}, state)
 
       # For .holo files, the target file should be the corresponding .ex file
-      assert_receive {:debounced_reload, ^ex_file}, @debounce_delay + 100
+      assert_receive {:debounced_reload, ^ex_file}, @debounce_delay + @timer_slack
     end
 
     test "multiple file events are debounced", %{state: state_0} do
@@ -178,7 +223,7 @@ defmodule Hologram.LiveReloadTest do
       assert is_reference(timer_ref_2)
 
       # Should receive only one debounced message
-      assert_receive {:debounced_reload, @file_path}, @debounce_delay + 100
+      assert_receive {:debounced_reload, @file_path}, @debounce_delay + @timer_slack
       refute_receive {:debounced_reload, @file_path}, 100
     end
   end
@@ -372,7 +417,8 @@ defmodule Hologram.LiveReloadTest do
 
       assert changed_static_paths == MapSet.new()
       assert AssetPathRegistry.lookup("assets/new.css") == {:ok, "/assets/new.css"}
-      assert AssetManifestCache.get_manifest_js() =~ ~s("assets/new.css": "/assets/new.css")
+      manifest = Jason.decode!(AssetManifestCache.get_manifest_json())
+      assert manifest["assets/new.css"] == "/assets/new.css"
 
       assert_receive :css_changed
     end
@@ -428,7 +474,7 @@ defmodule Hologram.LiveReloadTest do
         | asset_change: :css,
           asset_timer_ref: make_ref(),
           outcome: :compiled,
-          pass: %{ref: make_ref(), registries_reloaded?: false},
+          pass: %{hold: nil, ref: make_ref(), registries_reloaded?: false},
           timer_ref: make_ref()
       }
 
@@ -776,6 +822,146 @@ defmodule Hologram.LiveReloadTest do
     end
   end
 
+  describe "database_status_changed/0" do
+    test "does nothing when live reload is not running" do
+      wait_for_process_cleanup(LiveReload)
+
+      assert LiveReload.database_status_changed() == :ok
+    end
+  end
+
+  describe "handle_cast/2, :database_status_changed" do
+    setup do
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+
+      Phoenix.PubSub.subscribe(Hologram.PubSub, "hologram_live_reload")
+
+      [state: LiveReload.initial_state(nil)]
+    end
+
+    test "tells the tabs it compiled when the dev database is in step", %{state: state} do
+      :persistent_term.put({Dev, :status}, :in_step)
+
+      assert {:noreply, new_state} = LiveReload.handle_cast(:database_status_changed, state)
+
+      assert new_state == %{state | outcome: :compiled}
+      assert_received :compiled
+    end
+
+    test "tells the tabs of the mismatch when the dev database isn't in step", %{state: state} do
+      :persistent_term.put({Dev, :status}, :mismatch)
+
+      assert {:noreply, new_state} = LiveReload.handle_cast(:database_status_changed, state)
+
+      assert new_state == %{state | outcome: :database_mismatch}
+      assert_received :database_mismatch
+      refute_received :compiled
+    end
+
+    test "leaves a compilation error", %{state: state} do
+      :persistent_term.put({Dev, :status}, :in_step)
+      state = %{state | outcome: {:compilation_error, [[]]}}
+
+      assert LiveReload.handle_cast(:database_status_changed, state) == {:noreply, state}
+      refute_received :compiled
+    end
+
+    test "leaves a compilation error when the dev database isn't in step", %{state: state} do
+      :persistent_term.put({Dev, :status}, :mismatch)
+      state = %{state | outcome: {:compilation_error, [[]]}}
+
+      assert LiveReload.handle_cast(:database_status_changed, state) == {:noreply, state}
+      refute_received :database_mismatch
+    end
+
+    test "tells nothing while a pass runs", %{state: state} do
+      :persistent_term.put({Dev, :status}, :in_step)
+      state = %{state | pass: %{ref: make_ref()}}
+
+      assert LiveReload.handle_cast(:database_status_changed, state) == {:noreply, state}
+      refute_received :compiled
+    end
+
+    test "tells nothing while a pass is coming", %{state: state} do
+      :persistent_term.put({Dev, :status}, :in_step)
+      state = %{state | timer_ref: make_ref()}
+
+      assert LiveReload.handle_cast(:database_status_changed, state) == {:noreply, state}
+      refute_received :compiled
+    end
+  end
+
+  describe "handle_cast/2, :replay_outcome" do
+    setup do
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+
+      [state: LiveReload.initial_state(nil)]
+    end
+
+    test "sends the outcome the last pass reported", %{state: state} do
+      state = %{state | outcome: :compiled}
+
+      assert LiveReload.handle_cast({:replay_outcome, self()}, state) == {:noreply, state}
+      assert_received :compiled
+    end
+
+    # As after a restart of the dev server that found the dev database behind at boot.
+    test "sends the mismatch before any pass reported when the dev database isn't in step", %{
+      state: state
+    } do
+      :persistent_term.put({Dev, :status}, :mismatch)
+
+      assert LiveReload.handle_cast({:replay_outcome, self()}, state) == {:noreply, state}
+      assert_received :database_mismatch
+    end
+
+    test "sends a compilation error it holds when the dev database isn't in step", %{
+      state: state
+    } do
+      :persistent_term.put({Dev, :status}, :mismatch)
+      state = %{state | outcome: {:compilation_error, [[]]}}
+
+      assert LiveReload.handle_cast({:replay_outcome, self()}, state) == {:noreply, state}
+      assert_received {:compilation_error, [[]]}
+      refute_received :database_mismatch
+    end
+
+    test "sends nothing before any pass reported when the dev database is in step", %{
+      state: state
+    } do
+      :persistent_term.put({Dev, :status}, :in_step)
+
+      assert LiveReload.handle_cast({:replay_outcome, self()}, state) == {:noreply, state}
+      refute_received _message
+    end
+
+    test "sends nothing while a pass runs", %{state: state} do
+      :persistent_term.put({Dev, :status}, :mismatch)
+      state = %{state | pass: %{ref: make_ref()}}
+
+      assert LiveReload.handle_cast({:replay_outcome, self()}, state) == {:noreply, state}
+      refute_received _message
+    end
+
+    test "sends nothing while a pass is coming", %{state: state} do
+      :persistent_term.put({Dev, :status}, :mismatch)
+      state = %{state | timer_ref: make_ref()}
+
+      assert LiveReload.handle_cast({:replay_outcome, self()}, state) == {:noreply, state}
+      refute_received _message
+    end
+
+    # The last pass's outcome can be stale by the time the coming pass reports, as a mismatch the
+    # database was brought in step from since.
+    test "sends no outcome the last pass reported while a pass is coming", %{state: state} do
+      :persistent_term.put({Dev, :status}, :in_step)
+      state = %{state | outcome: :database_mismatch, timer_ref: make_ref()}
+
+      assert LiveReload.handle_cast({:replay_outcome, self()}, state) == {:noreply, state}
+      refute_received _message
+    end
+  end
+
   describe "replay_outcome/1" do
     test "does nothing when live reload is not running" do
       wait_for_process_cleanup(LiveReload)
@@ -895,11 +1081,62 @@ defmodule Hologram.LiveReloadTest do
     end
   end
 
+  describe "await_model/0" do
+    test "returns at once when live reload is not running" do
+      wait_for_process_cleanup(LiveReload)
+      Model.hold()
+
+      assert LiveReload.await_model() == :ok
+    end
+  end
+
   describe "await_page/1" do
     test "returns at once when live reload is not running" do
       wait_for_process_cleanup(LiveReload)
 
       assert LiveReload.await_page(Page1) == :ok
+    end
+  end
+
+  describe "handle_call/3, :await_model" do
+    setup do
+      [from: {self(), make_ref()}, state: LiveReload.initial_state(nil)]
+    end
+
+    test "answers at once when the data model is under no hold", %{from: from, state: state} do
+      Model.release()
+
+      assert LiveReload.handle_call(:await_model, from, state) == {:reply, :ok, state}
+    end
+
+    # The model stays held until a save starts a pass, so waiting longer changes nothing.
+    test "answers at once when the data model is held and no pass is coming or running", %{
+      from: from,
+      state: state
+    } do
+      Model.hold()
+
+      assert LiveReload.handle_call(:await_model, from, state) == {:reply, :ok, state}
+    end
+
+    test "keeps the request while a pass runs", %{from: from, state: state} do
+      Model.hold()
+
+      state = %{
+        state
+        | pass: %{hold: Model.current_hold(), ref: make_ref(), registries_reloaded?: false}
+      }
+
+      assert LiveReload.handle_call(:await_model, from, state) ==
+               {:noreply, %{state | model_waiters: [from]}}
+    end
+
+    test "keeps the request while a save waits for its pass", %{from: from, state: state} do
+      Model.hold()
+      state = %{state | timer_ref: make_ref()}
+
+      assert LiveReload.handle_call(:await_model, from, state) ==
+               {:noreply, %{state | model_waiters: [from]}}
     end
   end
 
@@ -912,6 +1149,19 @@ defmodule Hologram.LiveReloadTest do
       setup_chunk_registry(ChunkRegistryStub)
       setup_page_digest_registry(PageDigestRegistryStub)
       setup_page_module_resolver(PageModuleResolverStub)
+      setup_query_cache(QueryCacheStub, false)
+      setup_sync_page_types(SyncPageTypesStub)
+
+      # A model with an entity type, and its cursor digest stood in, since the suite's model is only
+      # hashed with the derived fields a compile resolves. A pass compares the digest once it
+      # releases the model.
+      on_exit(fn ->
+        Model.reset_caches()
+        Policy.reset_model_facts_cache()
+      end)
+
+      Model.put_facts([Entity1], [], nil)
+      :persistent_term.put({Policy, :cursor_digest}, @cursor_digest)
 
       wait_for_process_cleanup(SubscriptionRegistry)
       start_supervised!(SubscriptionRegistry)
@@ -940,6 +1190,260 @@ defmodule Hologram.LiveReloadTest do
       assert Enum.sort(option_keys) == [:bundles_built, :next_batch]
 
       wait_until(fn -> :sys.get_state(pid).pass == nil end)
+    end
+
+    test "the first batch releases the data model from the hold the pass started under", %{
+      pid: pid
+    } do
+      test_pid = self()
+
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, opts ->
+        bundles_built = Keyword.fetch!(opts, :bundles_built)
+
+        bundles_built.([Page1])
+        send(test_pid, {:hold_after_first_batch, Model.current_hold()})
+
+        :ok
+      end)
+
+      Model.hold()
+      send(pid, {:debounced_reload, @file_path})
+
+      assert_receive {:hold_after_first_batch, nil}
+    end
+
+    # A save during the pass holds the model for code this pass may not have compiled.
+    test "the first batch leaves a hold put during the pass", %{pid: pid} do
+      test_pid = self()
+
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, opts ->
+        bundles_built = Keyword.fetch!(opts, :bundles_built)
+
+        Model.hold()
+        hold = Model.current_hold()
+
+        bundles_built.([Page1])
+        send(test_pid, {:hold_after_first_batch, hold, Model.current_hold()})
+
+        :ok
+      end)
+
+      Model.hold()
+      send(pid, {:debounced_reload, @file_path})
+
+      assert_receive {:hold_after_first_batch, hold, hold}
+      assert_receive :compiled
+      assert Model.current_hold() == hold
+    end
+
+    test "a pass that compiled having built nothing releases the data model from its hold", %{
+      pid: pid
+    } do
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts -> :ok end)
+
+      Model.hold()
+      send(pid, {:debounced_reload, @file_path})
+
+      assert_receive :compiled
+      assert Model.current_hold() == nil
+    end
+
+    test "a pass that a compile refused leaves the data model under its hold", %{pid: pid} do
+      lines = [[%{tone: :banner, text: "** (Hologram.CompileError) boom"}]]
+
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts -> {:error, lines} end)
+
+      Model.hold()
+      hold = Model.current_hold()
+      send(pid, {:debounced_reload, @file_path})
+
+      assert_receive {:compilation_error, ^lines}
+      assert Model.current_hold() == hold
+    end
+
+    test "a pass started under no hold leaves a hold put during it", %{pid: pid} do
+      Model.release()
+      test_pid = self()
+
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts ->
+        Model.hold()
+        send(test_pid, {:hold, Model.current_hold()})
+
+        :ok
+      end)
+
+      send(pid, {:debounced_reload, @file_path})
+
+      assert_receive {:hold, hold}
+      assert_receive :compiled
+      assert Model.current_hold() == hold
+    end
+
+    test "a request waiting on the data model is answered when the first batch releases it", %{
+      pid: pid
+    } do
+      test_pid = self()
+
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, opts ->
+        bundles_built = Keyword.fetch!(opts, :bundles_built)
+
+        send(test_pid, {:pass_started, self()})
+
+        receive do
+          :continue -> :ok
+        end
+
+        bundles_built.([Page1])
+        send(test_pid, :first_batch_built)
+
+        receive do
+          :continue -> :ok
+        end
+
+        :ok
+      end)
+
+      Model.hold()
+      send(pid, {:debounced_reload, @file_path})
+      assert_receive {:pass_started, task_pid}
+
+      request = Task.async(&LiveReload.await_model/0)
+      wait_until(fn -> :sys.get_state(pid).model_waiters != [] end)
+
+      send(task_pid, :continue)
+      assert_receive :first_batch_built
+
+      assert Task.await(request) == :ok
+      assert Model.current_hold() == nil
+
+      send(task_pid, :continue)
+      assert_receive :compiled
+    end
+
+    test "a request waiting on the data model is answered when the pass ends held, with none to follow",
+         %{pid: pid} do
+      test_pid = self()
+      lines = [[%{tone: :banner, text: "** (Hologram.CompileError) boom"}]]
+
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts ->
+        send(test_pid, {:pass_started, self()})
+
+        receive do
+          :continue -> :ok
+        end
+
+        {:error, lines}
+      end)
+
+      Model.hold()
+      hold = Model.current_hold()
+      send(pid, {:debounced_reload, @file_path})
+      assert_receive {:pass_started, task_pid}
+
+      request = Task.async(&LiveReload.await_model/0)
+      wait_until(fn -> :sys.get_state(pid).model_waiters != [] end)
+
+      send(task_pid, :continue)
+
+      assert Task.await(request) == :ok
+      assert Model.current_hold() == hold
+    end
+
+    test "a request waiting on the data model waits through a pass a save superseded", %{
+      pid: pid
+    } do
+      test_pid = self()
+      lines = [[%{tone: :banner, text: "** (Hologram.CompileError) boom"}]]
+
+      expect(LiveReloadMock, :reload, 2, fn
+        "first.ex", _endpoint, _opts ->
+          send(test_pid, {:first_started, self()})
+
+          receive do
+            :continue -> :ok
+          end
+
+          {:error, lines}
+
+        "second.ex", _endpoint, opts ->
+          bundles_built = Keyword.fetch!(opts, :bundles_built)
+
+          send(test_pid, {:second_started, self()})
+
+          receive do
+            :continue -> :ok
+          end
+
+          bundles_built.([Page1])
+          :ok
+      end)
+
+      Model.hold()
+      send(pid, {:debounced_reload, "first.ex"})
+      assert_receive {:first_started, first_task_pid}
+
+      request = Task.async(&LiveReload.await_model/0)
+      wait_until(fn -> :sys.get_state(pid).model_waiters != [] end)
+
+      # A save holds the model again, for the pass it starts.
+      Model.hold()
+      send(pid, {:debounced_reload, "second.ex"})
+      send(first_task_pid, :continue)
+      assert_receive {:second_started, second_task_pid}
+
+      request_pid = request.pid
+      assert [{^request_pid, _tag}] = :sys.get_state(pid).model_waiters
+
+      send(second_task_pid, :continue)
+
+      assert Task.await(request) == :ok
+      assert Model.current_hold() == nil
+    end
+
+    test "a request waiting on the data model waits through a pass that ends before a save's pass",
+         %{pid: pid} do
+      test_pid = self()
+      lines = [[%{tone: :banner, text: "** (Hologram.CompileError) boom"}]]
+
+      expect(LiveReloadMock, :reload, 2, fn
+        "first.ex", _endpoint, _opts ->
+          send(test_pid, {:first_started, self()})
+
+          receive do
+            :continue -> :ok
+          end
+
+          {:error, lines}
+
+        "second.ex", _endpoint, opts ->
+          bundles_built = Keyword.fetch!(opts, :bundles_built)
+          bundles_built.([Page1])
+
+          :ok
+      end)
+
+      Model.hold()
+      send(pid, {:debounced_reload, "first.ex"})
+      assert_receive {:first_started, first_task_pid}
+
+      request = Task.async(&LiveReload.await_model/0)
+      wait_until(fn -> :sys.get_state(pid).model_waiters != [] end)
+
+      # A save whose debounce timer is still running when the pass ends.
+      Model.hold()
+      :sys.replace_state(pid, &%{&1 | timer_ref: make_ref()})
+
+      send(first_task_pid, :continue)
+      assert_receive {:compilation_error, ^lines}
+      wait_until(fn -> :sys.get_state(pid).pass == nil end)
+
+      request_pid = request.pid
+      assert [{^request_pid, _tag}] = :sys.get_state(pid).model_waiters
+
+      send(pid, {:debounced_reload, "second.ex"})
+
+      assert Task.await(request) == :ok
+      assert Model.current_hold() == nil
     end
 
     test "a pass that compiled reports it", %{pid: pid} do
@@ -995,6 +1499,41 @@ defmodule Hologram.LiveReloadTest do
       refute_received {:compilation_error, _lines}
     end
 
+    # The pass stores the dev database's status as it reloads the database.
+    test "a pass that compiled while the dev database isn't in step reports the mismatch", %{
+      pid: pid
+    } do
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts ->
+        :persistent_term.put({Dev, :status}, :mismatch)
+        :ok
+      end)
+
+      send(pid, {:debounced_reload, @file_path})
+
+      assert_receive :database_mismatch
+      refute_received :compiled
+    end
+
+    test "a stream attaching after a pass reported the mismatch is sent the mismatch", %{
+      pid: pid
+    } do
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts ->
+        :persistent_term.put({Dev, :status}, :out_of_step)
+        :ok
+      end)
+
+      send(pid, {:debounced_reload, @file_path})
+      assert_receive :database_mismatch
+
+      LiveReload.replay_outcome(self())
+
+      assert_receive :database_mismatch
+    end
+
     test "a stream attaching before any pass reported is sent nothing", %{pid: pid} do
       LiveReload.replay_outcome(self())
 
@@ -1003,6 +1542,109 @@ defmodule Hologram.LiveReloadTest do
 
       refute_received :compiled
       refute_received {:compilation_error, _lines}
+    end
+
+    test "a pass that crashes after storing a mismatch broadcasts the mismatch", %{pid: pid} do
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts ->
+        :persistent_term.put({Dev, :status}, :mismatch)
+        raise "boom"
+      end)
+
+      capture_log(fn ->
+        send(pid, {:debounced_reload, @file_path})
+        wait_until(fn -> :sys.get_state(pid).pass == nil end)
+      end)
+
+      assert_received :database_mismatch
+      refute_received :compiled
+    end
+
+    test "a superseded pass that crashes after storing a mismatch broadcasts nothing", %{
+      pid: pid
+    } do
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+
+      test_pid = self()
+
+      expect(LiveReloadMock, :reload, 2, fn
+        "first.ex", _endpoint, _opts ->
+          :persistent_term.put({Dev, :status}, :mismatch)
+          send(test_pid, {:first_started, self()})
+
+          receive do
+            :continue -> raise "boom"
+          end
+
+        "second.ex", _endpoint, _opts ->
+          :persistent_term.put({Dev, :status}, :in_step)
+          :ok
+      end)
+
+      capture_log(fn ->
+        send(pid, {:debounced_reload, "first.ex"})
+        assert_receive {:first_started, task_pid}
+
+        send(pid, {:debounced_reload, "second.ex"})
+        :sys.get_state(pid)
+        send(task_pid, :continue)
+
+        assert_receive :compiled
+      end)
+
+      refute_received :database_mismatch
+    end
+
+    # The pass the save's debounce holds back reports on the database it reloads.
+    test "a pass that crashes after storing a mismatch while a save's debounce runs broadcasts nothing",
+         %{pid: pid} do
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+
+      test_pid = self()
+
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts ->
+        :persistent_term.put({Dev, :status}, :mismatch)
+        send(test_pid, {:started, self()})
+
+        receive do
+          :continue -> raise "boom"
+        end
+      end)
+
+      capture_log(fn ->
+        send(pid, {:debounced_reload, @file_path})
+        assert_receive {:started, task_pid}
+
+        # As a save during the pass leaves it: a debounce timer running, no pass superseding yet.
+        :sys.replace_state(pid, &%{&1 | timer_ref: make_ref()})
+        send(task_pid, :continue)
+
+        wait_until(fn -> :sys.get_state(pid).pass == nil end)
+      end)
+
+      refute_received :database_mismatch
+    end
+
+    # A crashed pass forgot the outcome before it.
+    test "a stream attaching after a pass crashed is sent the mismatch", %{pid: pid} do
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts ->
+        :persistent_term.put({Dev, :status}, :mismatch)
+        raise "boom"
+      end)
+
+      capture_log(fn ->
+        send(pid, {:debounced_reload, @file_path})
+        wait_until(fn -> :sys.get_state(pid).pass == nil end)
+      end)
+
+      assert_received :database_mismatch
+
+      LiveReload.replay_outcome(self())
+
+      assert_receive :database_mismatch
     end
 
     test "a stream attaching while a pass runs is sent nothing", %{pid: pid} do
@@ -1116,6 +1758,98 @@ defmodule Hologram.LiveReloadTest do
       send(pid, {:debounced_reload, @file_path})
 
       assert_receive {:reload, :all}
+    end
+
+    test "reloads every tab when the data model bundle was rewritten alone", %{pid: pid} do
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, opts ->
+        bundles_built = Keyword.fetch!(opts, :bundles_built)
+        bundles_built.([:data_model])
+        :ok
+      end)
+
+      send(pid, {:debounced_reload, @file_path})
+
+      assert_receive {:reload, :all}
+    end
+
+    test "a pass that built no bundle reloads every tab when the cursor digest moved", %{pid: pid} do
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts ->
+        :persistent_term.put({Policy, :cursor_digest}, @moved_cursor_digest)
+        :ok
+      end)
+
+      send(pid, {:file_event, self(), {@file_path, [:modified]}})
+
+      assert_receive {:reload, :all}, @debounce_delay + @timer_slack
+      assert_receive :compiled
+      assert :sys.get_state(pid).cursor_digest == @moved_cursor_digest
+    end
+
+    test "reads the cursor digest as it starts", %{pid: pid} do
+      assert :sys.get_state(pid).cursor_digest == @cursor_digest
+    end
+
+    # A request through Phoenix's code reloader can compile the saved rules before the save's event
+    # arrives.
+    test "a pass reloads every tab when the cursor digest moved before the save's event", %{
+      pid: pid
+    } do
+      :sys.get_state(pid)
+      :persistent_term.put({Policy, :cursor_digest}, @moved_cursor_digest)
+
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts -> :ok end)
+
+      send(pid, {:file_event, self(), {@file_path, [:modified]}})
+
+      assert_receive {:reload, :all}, @debounce_delay + @timer_slack
+      assert_receive :compiled
+      assert :sys.get_state(pid).cursor_digest == @moved_cursor_digest
+    end
+
+    test "a pass that built no bundle reloads nothing when the cursor digest stayed", %{pid: pid} do
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts -> :ok end)
+
+      send(pid, {:file_event, self(), {@file_path, [:modified]}})
+
+      assert_receive :compiled, @debounce_delay + @timer_slack
+      refute_received {:reload, _pages}
+      assert :sys.get_state(pid).cursor_digest == @cursor_digest
+    end
+
+    test "the first batch reloads every tab when the cursor digest moved, later batches their pages",
+         %{pid: pid} do
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, opts ->
+        bundles_built = Keyword.fetch!(opts, :bundles_built)
+
+        :persistent_term.put({Policy, :cursor_digest}, @moved_cursor_digest)
+        bundles_built.([Page1])
+        bundles_built.([Page2])
+
+        :ok
+      end)
+
+      send(pid, {:file_event, self(), {@file_path, [:modified]}})
+
+      assert_receive {:reload, :all}, @debounce_delay + @timer_slack
+      assert_receive {:reload, [Page2]}
+      assert_receive :compiled
+      refute_received {:reload, _pages}
+    end
+
+    test "a pass reloads nothing when the cursor digest can't be read", %{pid: pid} do
+      # A model the digest can't be computed over: the module is no entity type.
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts ->
+        Model.put_facts([String], [], nil)
+        :persistent_term.erase({Policy, :cursor_digest})
+        :ok
+      end)
+
+      :sys.replace_state(pid, &%{&1 | cursor_digest: @cursor_digest})
+      send(pid, {:debounced_reload, @file_path})
+
+      assert_receive :compiled
+      refute_received {:reload, _pages}
+      assert :sys.get_state(pid).cursor_digest == @cursor_digest
     end
 
     test "reloads the chunk registry with every batch", %{pid: pid} do

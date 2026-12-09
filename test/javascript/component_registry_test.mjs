@@ -82,6 +82,8 @@ const entry3 = Type.map([
 
 describe("ComponentRegistry", () => {
   beforeEach(() => {
+    ComponentRegistry.clear();
+
     ComponentRegistry.entries = Type.map([
       [cid1, entry1],
       [cid2, entry2],
@@ -100,6 +102,69 @@ describe("ComponentRegistry", () => {
     ComponentRegistry.clear();
 
     assert.deepStrictEqual(ComponentRegistry.entries, Type.map());
+  });
+
+  it("clear() drops the current derived fields marks", () => {
+    initComponentRegistryEntry(cid4);
+    ComponentRegistry.putComponentDerived(cid4, Type.map());
+    ComponentRegistry.clear();
+
+    assert.isFalse(ComponentRegistry.isDerivedCurrent(cid4));
+  });
+
+  describe("clearComponentDerived()", () => {
+    beforeEach(() => {
+      initComponentRegistryEntry(cid4);
+
+      ComponentRegistry.putComponentDerived(
+        cid4,
+        Type.map([[Type.atom("double"), Type.integer(2)]]),
+      );
+
+      ComponentRegistry.clearComponentDerived(cid4);
+    });
+
+    it("leaves the struct with no derived fields", () => {
+      assert.deepStrictEqual(
+        Erlang_Maps["get/2"](
+          Type.atom("derived"),
+          ComponentRegistry.getComponentStruct(cid4),
+        ),
+        Type.map(),
+      );
+    });
+
+    it("leaves the derived fields not current", () => {
+      assert.isFalse(ComponentRegistry.isDerivedCurrent(cid4));
+    });
+
+    it("keeps the names of the props that aren't ready, and drops those of the fields", () => {
+      const propNames = Type.map([[Type.atom("items"), Type.boolean(true)]]);
+
+      ComponentRegistry.putComponentProps(
+        cid4,
+        Type.map([[Type.atom("items"), Type.list()]]),
+        propNames,
+      );
+
+      ComponentRegistry.putComponentDerived(
+        cid4,
+        Type.map([[Type.atom("double"), Type.integer(2)]]),
+        Type.map([
+          [Type.atom("items"), Type.boolean(true)],
+          [Type.atom("double"), Type.boolean(true)],
+        ]),
+      );
+
+      ComponentRegistry.clearComponentDerived(cid4);
+
+      assert.deepStrictEqual(
+        ComponentRegistry.getUnready(
+          ComponentRegistry.getComponentStruct(cid4),
+        ),
+        propNames,
+      );
+    });
   });
 
   describe("clearNextAction()", () => {
@@ -190,6 +255,31 @@ describe("ComponentRegistry", () => {
     });
   });
 
+  describe("getUnready()", () => {
+    it("gets the map of the names that aren't ready", () => {
+      const unready = Type.map([[Type.atom("a"), Type.boolean(true)]]);
+
+      const componentStruct = Type.componentStruct({
+        meta: Type.componentMetadataStruct({unready}),
+      });
+
+      assert.deepStrictEqual(
+        ComponentRegistry.getUnready(componentStruct),
+        unready,
+      );
+    });
+
+    it("gets an empty map for a struct saved by a build that had no metadata struct", () => {
+      const componentStruct = Type.componentStruct();
+      delete componentStruct.data["atom(__meta__)"];
+
+      assert.deepStrictEqual(
+        ComponentRegistry.getUnready(componentStruct),
+        Type.map(),
+      );
+    });
+  });
+
   describe("isCidRegistered()", () => {
     it("is registered", () => {
       assert.isTrue(ComponentRegistry.isCidRegistered(cid2));
@@ -200,9 +290,99 @@ describe("ComponentRegistry", () => {
     });
   });
 
+  describe("isDerivedCurrent()", () => {
+    // A fresh entry rather than a module-level one: putComponentStruct writes in place.
+    beforeEach(() => {
+      initComponentRegistryEntry(cid4);
+    });
+
+    it("is not current for an entry nothing computed the fields of", () => {
+      assert.isFalse(ComponentRegistry.isDerivedCurrent(cid4));
+    });
+
+    it("is current once derived fields were put", () => {
+      ComponentRegistry.putComponentDerived(cid4, Type.map());
+
+      assert.isTrue(ComponentRegistry.isDerivedCurrent(cid4));
+    });
+
+    it("is not current once a struct was put after the derived fields", () => {
+      ComponentRegistry.putComponentDerived(cid4, Type.map());
+      ComponentRegistry.putComponentStruct(cid4, Type.componentStruct());
+
+      assert.isFalse(ComponentRegistry.isDerivedCurrent(cid4));
+    });
+
+    it("leaves other cids alone", () => {
+      ComponentRegistry.putComponentDerived(cid4, Type.map());
+
+      assert.isFalse(ComponentRegistry.isDerivedCurrent(cid1));
+    });
+  });
+
+  describe("isForPreviousUser()", () => {
+    beforeEach(() => {
+      initComponentRegistryEntry(cid4);
+    });
+
+    it("is false until the tab moves to another user", () => {
+      assert.isFalse(ComponentRegistry.isForPreviousUser(cid4));
+    });
+
+    it("is true for every entry once the tab moved to another user", () => {
+      initComponentRegistryEntry(cid1);
+
+      ComponentRegistry.markForPreviousUser();
+
+      assert.isTrue(ComponentRegistry.isForPreviousUser(cid1));
+      assert.isTrue(ComponentRegistry.isForPreviousUser(cid4));
+    });
+
+    it("is false for an entry put after the move", () => {
+      const newCid = Type.bitstring("my_component_5");
+
+      ComponentRegistry.markForPreviousUser();
+      initComponentRegistryEntry(newCid);
+
+      assert.isFalse(ComponentRegistry.isForPreviousUser(newCid));
+    });
+
+    it("is false once the entry is unmarked, leaving the others alone", () => {
+      initComponentRegistryEntry(cid1);
+
+      ComponentRegistry.markForPreviousUser();
+      ComponentRegistry.unmarkForPreviousUser(cid4);
+
+      assert.isFalse(ComponentRegistry.isForPreviousUser(cid4));
+      assert.isTrue(ComponentRegistry.isForPreviousUser(cid1));
+    });
+
+    it("is false once the registry is cleared", () => {
+      ComponentRegistry.markForPreviousUser();
+      ComponentRegistry.clear();
+
+      assert.isFalse(ComponentRegistry.isForPreviousUser(cid4));
+    });
+
+    it("is false once the registry is populated", () => {
+      ComponentRegistry.markForPreviousUser();
+      ComponentRegistry.populate(ComponentRegistry.entries);
+
+      assert.isFalse(ComponentRegistry.isForPreviousUser(cid4));
+    });
+  });
+
   it("populate()", () => {
     ComponentRegistry.populate("dummyentries");
     assert.equal(ComponentRegistry.entries, "dummyentries");
+  });
+
+  it("populate() drops the current derived fields marks", () => {
+    initComponentRegistryEntry(cid4);
+    ComponentRegistry.putComponentDerived(cid4, Type.map());
+    ComponentRegistry.populate(ComponentRegistry.entries);
+
+    assert.isFalse(ComponentRegistry.isDerivedCurrent(cid4));
   });
 
   it("putEntry()", () => {
@@ -216,6 +396,219 @@ describe("ComponentRegistry", () => {
         [cid3, entry3],
       ]),
     );
+  });
+
+  describe("putComponentDerived()", () => {
+    const newDerived = Type.map([[Type.atom("double"), Type.integer(2)]]);
+
+    it("overwrites the derived fields, leaving the struct's other fields alone", () => {
+      ComponentRegistry.entries = Type.map([
+        [
+          cid3,
+          Type.map([
+            [Type.atom("module"), module3],
+            [
+              Type.atom("struct"),
+              Type.componentStruct({
+                emittedContext: emittedContext3,
+                state: state3,
+              }),
+            ],
+          ]),
+        ],
+      ]);
+
+      ComponentRegistry.putComponentDerived(cid3, newDerived);
+
+      assert.deepStrictEqual(
+        ComponentRegistry.entries,
+        Type.map([
+          [
+            cid3,
+            Type.map([
+              [Type.atom("module"), module3],
+              [
+                Type.atom("struct"),
+                Type.componentStruct({
+                  derived: newDerived,
+                  emittedContext: emittedContext3,
+                  state: state3,
+                }),
+              ],
+            ]),
+          ],
+        ]),
+      );
+    });
+
+    it("puts the map of the fields that aren't ready, and drops it once all are ready", () => {
+      const unready = Type.map([[Type.atom("double"), Type.boolean(true)]]);
+
+      ComponentRegistry.entries = Type.map([
+        [
+          cid3,
+          Type.map([
+            [Type.atom("module"), module3],
+            [Type.atom("struct"), Type.componentStruct({state: state3})],
+          ]),
+        ],
+      ]);
+
+      ComponentRegistry.putComponentDerived(cid3, newDerived, unready);
+
+      assert.deepStrictEqual(
+        ComponentRegistry.getUnready(
+          ComponentRegistry.getComponentStruct(cid3),
+        ),
+        unready,
+      );
+
+      ComponentRegistry.putComponentDerived(cid3, newDerived);
+
+      assert.deepStrictEqual(
+        ComponentRegistry.getUnready(
+          ComponentRegistry.getComponentStruct(cid3),
+        ),
+        Type.map(),
+      );
+    });
+
+    it("leaves the fields of another component sharing the metadata struct ready", () => {
+      const meta = Type.componentMetadataStruct();
+      const struct1 = Type.componentStruct({meta, state: state3});
+      const struct2 = Type.componentStruct({meta, state: state3});
+
+      const entries = [
+        [cid3, struct1],
+        [cid4, struct2],
+      ].map(([cid, struct]) => [
+        cid,
+        Type.map([
+          [Type.atom("module"), module3],
+          [Type.atom("struct"), struct],
+        ]),
+      ]);
+
+      ComponentRegistry.entries = Type.map(entries);
+
+      ComponentRegistry.putComponentDerived(
+        cid3,
+        newDerived,
+        Type.map([[Type.atom("double"), Type.boolean(true)]]),
+      );
+
+      assert.deepStrictEqual(
+        ComponentRegistry.getUnready(
+          ComponentRegistry.getComponentStruct(cid4),
+        ),
+        Type.map(),
+      );
+
+      assert.deepStrictEqual(meta, Type.componentMetadataStruct());
+    });
+
+    it("puts the derived fields and the names that aren't ready in a copy of the struct together", () => {
+      const unready = Type.map([[Type.atom("double"), Type.boolean(true)]]);
+      const componentStruct = Type.componentStruct({state: state3});
+
+      const copy = Erlang_Maps["put/3"](
+        Type.atom("state"),
+        Type.map(),
+        componentStruct,
+      );
+
+      ComponentRegistry.entries = Type.map([
+        [
+          cid3,
+          Type.map([
+            [Type.atom("module"), module3],
+            [Type.atom("struct"), componentStruct],
+          ]),
+        ],
+      ]);
+
+      ComponentRegistry.putComponentDerived(cid3, newDerived, unready);
+
+      assert.deepStrictEqual(
+        copy,
+        Type.componentStruct({
+          derived: newDerived,
+          meta: Type.componentMetadataStruct({unready}),
+        }),
+      );
+    });
+
+    it("puts the metadata struct in a struct saved by a build that had none", () => {
+      const unready = Type.map([[Type.atom("double"), Type.boolean(true)]]);
+      const componentStruct = Type.componentStruct({state: state3});
+      delete componentStruct.data["atom(__meta__)"];
+
+      ComponentRegistry.entries = Type.map([
+        [
+          cid3,
+          Type.map([
+            [Type.atom("module"), module3],
+            [Type.atom("struct"), componentStruct],
+          ]),
+        ],
+      ]);
+
+      ComponentRegistry.putComponentDerived(cid3, newDerived, unready);
+
+      assert.deepStrictEqual(
+        ComponentRegistry.getComponentStruct(cid3),
+        Type.componentStruct({
+          derived: newDerived,
+          meta: Type.componentMetadataStruct({unready}),
+          state: state3,
+        }),
+      );
+    });
+  });
+
+  describe("putComponentEmittedContext()", () => {
+    const newEmittedContext = Type.map([
+      [Type.atom("context_b"), Type.integer(2)],
+    ]);
+
+    // Built fresh in each test rather than reused from the module-level fixtures: the write is
+    // in-place, so a shared struct would carry it into the tests that run after.
+    function buildEntry(module, emittedContext, state) {
+      return Type.map([
+        [Type.atom("module"), module],
+        [
+          Type.atom("struct"),
+          Type.componentStruct({emittedContext: emittedContext, state: state}),
+        ],
+      ]);
+    }
+
+    it("overwrites the emitted context, leaving the struct's other fields alone", () => {
+      ComponentRegistry.entries = Type.map([
+        [cid3, buildEntry(module3, emittedContext3, state3)],
+      ]);
+
+      ComponentRegistry.putComponentEmittedContext(cid3, newEmittedContext);
+
+      assert.deepStrictEqual(
+        ComponentRegistry.getEntry(cid3),
+        buildEntry(module3, newEmittedContext, state3),
+      );
+    });
+
+    it("leaves the other components alone", () => {
+      ComponentRegistry.entries = Type.map([
+        [cid3, buildEntry(module3, emittedContext3, state3)],
+        [cid4, buildEntry(module1, emittedContext1, state1)],
+      ]);
+
+      ComponentRegistry.putComponentEmittedContext(cid3, newEmittedContext);
+
+      assert.deepStrictEqual(
+        ComponentRegistry.getEntry(cid4),
+        buildEntry(module1, emittedContext1, state1),
+      );
+    });
   });
 
   describe("putComponentProps()", () => {
@@ -266,6 +659,89 @@ describe("ComponentRegistry", () => {
       );
     });
 
+    it("puts the map of the props that aren't ready in place of the earlier one", () => {
+      const unready = Type.map([[Type.atom("prop_b"), Type.boolean(true)]]);
+
+      ComponentRegistry.entries = Type.map([
+        [cid3, buildEntry(module3, emittedContext3, state3)],
+      ]);
+
+      ComponentRegistry.putComponentProps(cid3, newProps, unready);
+
+      assert.deepStrictEqual(
+        ComponentRegistry.getUnready(
+          ComponentRegistry.getComponentStruct(cid3),
+        ),
+        unready,
+      );
+
+      ComponentRegistry.putComponentProps(cid3, newProps);
+
+      assert.deepStrictEqual(
+        ComponentRegistry.getUnready(
+          ComponentRegistry.getComponentStruct(cid3),
+        ),
+        Type.map(),
+      );
+    });
+
+    it("puts the metadata struct in a struct saved by a build that had none", () => {
+      const entry = buildEntry(module3, emittedContext3, state3);
+      delete entry.data["atom(struct)"][1].data["atom(__meta__)"];
+
+      ComponentRegistry.entries = Type.map([[cid3, entry]]);
+      ComponentRegistry.putComponentProps(cid3, newProps);
+
+      assert.deepStrictEqual(
+        ComponentRegistry.getComponentStruct(cid3),
+        Type.componentStruct({
+          emittedContext: emittedContext3,
+          props: newProps,
+          state: state3,
+        }),
+      );
+    });
+
+    it("keeps the names of derived fields that aren't ready, not those of earlier props", () => {
+      ComponentRegistry.entries = Type.map([
+        [cid3, buildEntry(module3, emittedContext3, state3)],
+      ]);
+
+      ComponentRegistry.putComponentDerived(
+        cid3,
+        Type.map(),
+        Type.map([
+          [Type.atom("prop_a"), Type.boolean(true)],
+          [Type.atom("field_a"), Type.boolean(true)],
+        ]),
+      );
+
+      ComponentRegistry.putComponentProps(
+        cid3,
+        newProps,
+        Type.map([[Type.atom("prop_b"), Type.boolean(true)]]),
+      );
+
+      assert.deepStrictEqual(
+        ComponentRegistry.getUnready(
+          ComponentRegistry.getComponentStruct(cid3),
+        ),
+        Type.map([
+          [Type.atom("field_a"), Type.boolean(true)],
+          [Type.atom("prop_b"), Type.boolean(true)],
+        ]),
+      );
+
+      ComponentRegistry.putComponentProps(cid3, newProps);
+
+      assert.deepStrictEqual(
+        ComponentRegistry.getUnready(
+          ComponentRegistry.getComponentStruct(cid3),
+        ),
+        Type.map([[Type.atom("field_a"), Type.boolean(true)]]),
+      );
+    });
+
     it("leaves the other components alone", () => {
       ComponentRegistry.entries = Type.map([
         [cid3, buildEntry(module3, emittedContext3, state3)],
@@ -279,6 +755,14 @@ describe("ComponentRegistry", () => {
         buildEntry(module1, emittedContext1, state1),
       );
     });
+  });
+
+  it("resetCurrentDerived()", () => {
+    initComponentRegistryEntry(cid4);
+    ComponentRegistry.putComponentDerived(cid4, Type.map());
+    ComponentRegistry.resetCurrentDerived();
+
+    assert.isFalse(ComponentRegistry.isDerivedCurrent(cid4));
   });
 
   it("putComponentStruct()", () => {

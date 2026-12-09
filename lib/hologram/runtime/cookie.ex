@@ -4,6 +4,7 @@ defmodule Hologram.Runtime.Cookie do
   # TODO: consider moving to Hologram.Server (Server-struct concept) when splitting up Hologram.Runtime
 
   alias Hologram.Commons.StringUtils
+  alias Hologram.Runtime.ClientTerm
 
   defstruct value: nil,
             domain: nil,
@@ -30,7 +31,9 @@ defmodule Hologram.Runtime.Cookie do
 
   If the input string starts with the Hologram-specific "%H" prefix, it removes
   the prefix, Base64-decodes the remaining string, and safely converts it back to the
-  original Elixir term using binary_to_term/2 with the :safe option.
+  original Elixir term using binary_to_term/2 with the :safe option. The browser can forge the
+  value, so the term then goes through ClientTerm.sanitize_deep/1: an entity in it carries no
+  trust claim or stamp, and a query, a file, trusted HTML or a function raises.
 
   If the input string does not have the "%H" prefix, it returns the string unchanged,
   treating it as a plain cookie value.
@@ -54,6 +57,7 @@ defmodule Hologram.Runtime.Cookie do
     encoded
     |> Base.decode64!(padding: false)
     |> :erlang.binary_to_term([:safe])
+    |> ClientTerm.sanitize_deep()
   end
 
   def decode(plain_string), do: plain_string
@@ -61,7 +65,7 @@ defmodule Hologram.Runtime.Cookie do
   @doc """
   Encodes a term into a Base64-encoded string with a Hologram-specific prefix.
 
-  The term is first converted to binary using Erlang's term_to_binary/1, then
+  The term is first converted to binary using Erlang's term_to_binary/2, then
   Base64-encoded without padding, and finally prefixed with "%H" to identify
   it as a Hologram-encoded cookie value. The "%H" prefix is invalid in URL
   encoding, ensuring clear distinction from other cookie formats.
@@ -77,7 +81,7 @@ defmodule Hologram.Runtime.Cookie do
   @spec encode(term()) :: String.t()
   def encode(value) do
     value
-    |> :erlang.term_to_binary()
+    |> :erlang.term_to_binary(minor_version: 2)
     |> Base.encode64(padding: false)
     |> StringUtils.prepend("%H")
   end

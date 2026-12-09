@@ -1,21 +1,32 @@
 defmodule Hologram.Realtime.SSETest do
   use Hologram.Test.BasicCase, async: false
 
+  import ExUnit.CaptureLog
   import Hologram.Realtime.SSE
   import Hologram.Test.Stubs
   import Mox
 
-  alias Hologram.Compiler.Encoder
   alias Hologram.Component.Action
+  alias Hologram.DB.Instance
+  alias Hologram.DB.Instance.Store
+  alias Hologram.Entity.Model
   alias Hologram.LiveReload
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
   alias Hologram.Realtime.Receipt
   alias Hologram.Realtime.SubscriptionRegistry
+  alias Hologram.Runtime.ReplicaIdentity
+  alias Hologram.Runtime.Serializer
+  alias Hologram.Sync.FinalSeq
+  alias Hologram.Sync.Frame
+  alias Hologram.Sync.Request
+  alias Hologram.Test.Fixtures.Entity.Module15
   alias Hologram.Test.Fixtures.Realtime.SSE.Module1
 
   use_module_stub :asset_path_registry
   use_module_stub :chunk_registry
+
+  @server_only_token ~s'["atoken",{"t":"m","d":[["a__struct__","aElixir.Hologram.Entity.ServerOnly"],["a__meta__",{"t":"m","d":[["afield","atoken"]]}]]}]'
 
   setup :set_mox_global
 
@@ -50,7 +61,17 @@ defmodule Hologram.Realtime.SSETest do
     |> Plug.Test.init_test_session(session)
   end
 
-  defp conn_with_instance_id(session \\ %{}) do
+  # Runs the function in a process of the given instance.
+  defp in_instance(instance, fun) do
+    fn ->
+      Instance.put_current(instance)
+      fun.()
+    end
+    |> Task.async()
+    |> Task.await()
+  end
+
+  defp conn_with_instance_id(session \\ %{}, extra_query \\ "") do
     instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
 
     session_id =
@@ -69,8 +90,13 @@ defmodule Hologram.Realtime.SSETest do
     session = Map.put(session, :hologram_session_id, session_id)
 
     :get
-    |> Plug.Test.conn("/?instance_id=#{instance_id}&handshake_id=#{handshake_id}")
+    |> Plug.Test.conn("/?instance_id=#{instance_id}&handshake_id=#{handshake_id}" <> extra_query)
     |> Plug.Test.init_test_session(session)
+  end
+
+  # What a client built with this build's protocol and another model greets a stream with.
+  defp greeting_query do
+    "data_model_digest=a3f9c2&page=MyApp.BoardPage&protocol_version=#{Frame.protocol_version()}"
   end
 
   defp build_session(opts) do
@@ -94,18 +120,32 @@ defmodule Hologram.Realtime.SSETest do
     end
   end
 
-  # Pulls the signed token out of an encoded add_sub_receipts chunk, which carries it as
-  # the third element of each {channel, cid, token} tuple.
+  # Pulls the signed token out of a serialized add_sub_receipts chunk, which carries it as
+  # the third element of each {channel, cid, token} tuple, a string marked with "s".
   defp extract_receipt_token(resp_body) do
-    [_full_match, token] = Regex.run(~r/Type\.bitstring\("(SFMyNTY\.[^"]+)"\)/, resp_body)
+    [_full_match, token] = Regex.run(~r/"s(SFMyNTY\.[^"]+)"/, resp_body)
 
     token
   end
 
-  defp live_reload_subscriber?(pid) do
+  defp live_reload_subscriber?(pid), do: subscriber?("hologram_live_reload", pid)
+
+  defp subscriber?(topic, pid) do
     Hologram.PubSub
-    |> Registry.lookup("hologram_live_reload")
+    |> Registry.lookup(topic)
     |> Enum.any?(fn {subscriber_pid, _value} -> subscriber_pid == pid end)
+  end
+
+  # A stream whose client greeted it with this build's protocol and another model.
+  defp prepared_greeting_conn do
+    conn =
+      :get
+      |> Plug.Test.conn("/?" <> greeting_query())
+      |> Plug.Conn.fetch_query_params()
+      |> prepare()
+
+    flush_plug_conn_sent()
+    conn
   end
 
   defp prepared_test_conn do
@@ -149,6 +189,32 @@ defmodule Hologram.Realtime.SSETest do
     System.put_env("HOLOGRAM_ENV", env)
   end
 
+  # Stands in for a sync session as far as a stream sees one: it is linked, as the session a stream
+  # starts is, and stops when asked.
+  defp sync_session_stub do
+    spawn_link(fn ->
+      receive do
+        :sync_stop -> :ok
+      end
+    end)
+  end
+
+  # A sync session that tells the test it was asked to stop, then waits for `:go` before it does,
+  # so the test can look at the stream's links while it is still alive.
+  defp held_sync_session_stub do
+    test_pid = self()
+
+    spawn_link(fn ->
+      receive do
+        :sync_stop -> send(test_pid, {:sync_stop_received, self()})
+      end
+
+      receive do
+        :go -> :ok
+      end
+    end)
+  end
+
   defp stream_with_identities(stash_identity, claimed_identity) do
     handshake_id = "test-handshake-#{:erlang.unique_integer([:positive])}"
 
@@ -177,42 +243,62 @@ defmodule Hologram.Realtime.SSETest do
   describe "encode_action_envelope/2" do
     test "names the chunks the struct types in the action need" do
       action = %Action{name: :my_action, params: %{date: ~D[2026-10-05]}, target: "c1"}
-      {:ok, encoded} = Encoder.encode_term(action)
+      serialized = Serializer.serialize!(action)
+      expected = Jason.decode!(serialized)
 
       assert 42
              |> encode_action_envelope(action)
              |> decode_envelope() ==
                {"action", 42,
                 %{
-                  "action" => encoded,
+                  "action" => expected,
                   "chunks" => ["BBBBBBBB", "CCCCCCCC"]
                 }}
     end
 
-    test "wraps an encoded action in the SSE event envelope" do
+    test "wraps a serialized action in the SSE event envelope" do
       action = %Action{name: :my_action, target: "c1"}
-      {:ok, encoded} = Encoder.encode_term(action)
+      serialized = Serializer.serialize!(action)
+      expected = Jason.decode!(serialized)
 
       assert 42
              |> encode_action_envelope(action)
-             |> decode_envelope() == {"action", 42, %{"action" => encoded, "chunks" => []}}
+             |> decode_envelope() == {"action", 42, %{"action" => expected, "chunks" => []}}
+    end
+
+    test "replaces server-only attribute values in the action params with the sentinel" do
+      row = %Module15{
+        id: "test-id-sse-1",
+        label: "Report",
+        secret_note: "note_secret_v1",
+        token: "tok_K3xR"
+      }
+
+      action = %Action{name: :my_action, params: %{row: row}, target: "c1"}
+
+      envelope = encode_action_envelope(42, action)
+
+      assert String.contains?(envelope, @server_only_token)
+      refute String.contains?(envelope, "note_secret_v1")
+      refute String.contains?(envelope, "tok_K3xR")
     end
   end
 
   describe "encode_add_sub_receipts_envelope/2" do
     test "wraps the receipts list in an add_sub_receipts SSE event envelope" do
       receipts = [{:notifications, "c1", "token-a"}]
-      {:ok, encoded} = Encoder.encode_term(receipts)
+      serialized = Serializer.serialize!(receipts)
 
       assert encode_add_sub_receipts_envelope(42, receipts) ==
-               "event: add_sub_receipts\nid: 42\ndata: #{encoded}\n\n"
+               "event: add_sub_receipts\nid: 42\ndata: #{serialized}\n\n"
     end
   end
 
   describe "encode_broadcast_envelope/4" do
     test "names the chunks the struct types in the params need" do
       params = %{time: ~T[12:34:56]}
-      {:ok, encoded} = Encoder.encode_term({:append, params, ["chat"]})
+      serialized = Serializer.serialize!({:append, params, ["chat"]})
+      expected = Jason.decode!(serialized)
 
       assert 42
              |> encode_broadcast_envelope(:append, params, ["chat"])
@@ -220,33 +306,51 @@ defmodule Hologram.Realtime.SSETest do
                {"broadcast", 42,
                 %{
                   "chunks" => ["AAAAAAAA", "CCCCCCCC"],
-                  "data" => encoded
+                  "data" => expected
                 }}
     end
 
     test "wraps a single-cid payload in a broadcast SSE event envelope" do
-      {:ok, encoded} = Encoder.encode_term({:append, %{text: "hi"}, ["chat"]})
+      serialized = Serializer.serialize!({:append, %{text: "hi"}, ["chat"]})
+      expected = Jason.decode!(serialized)
 
       assert 42
              |> encode_broadcast_envelope(:append, %{text: "hi"}, ["chat"])
-             |> decode_envelope() == {"broadcast", 42, %{"chunks" => [], "data" => encoded}}
+             |> decode_envelope() == {"broadcast", 42, %{"chunks" => [], "data" => expected}}
     end
 
     test "wraps a multi-cid payload in a broadcast SSE event envelope" do
       cids = ["chat", "sidebar", "minimap"]
-      {:ok, encoded} = Encoder.encode_term({:append, %{text: "hi"}, cids})
+      serialized = Serializer.serialize!({:append, %{text: "hi"}, cids})
+      expected = Jason.decode!(serialized)
 
       assert 42
              |> encode_broadcast_envelope(:append, %{text: "hi"}, cids)
-             |> decode_envelope() == {"broadcast", 42, %{"chunks" => [], "data" => encoded}}
+             |> decode_envelope() == {"broadcast", 42, %{"chunks" => [], "data" => expected}}
     end
 
     test "handles empty params" do
-      {:ok, encoded} = Encoder.encode_term({:ping, %{}, ["page"]})
+      serialized = Serializer.serialize!({:ping, %{}, ["page"]})
+      expected = Jason.decode!(serialized)
 
       assert 1
              |> encode_broadcast_envelope(:ping, %{}, ["page"])
-             |> decode_envelope() == {"broadcast", 1, %{"chunks" => [], "data" => encoded}}
+             |> decode_envelope() == {"broadcast", 1, %{"chunks" => [], "data" => expected}}
+    end
+
+    test "replaces server-only attribute values in the broadcast params with the sentinel" do
+      row = %Module15{
+        id: "test-id-sse-2",
+        label: "Report",
+        secret_note: "note_secret_v2",
+        token: "tok_M6zY"
+      }
+
+      envelope = encode_broadcast_envelope(42, :append, %{row: row}, ["chat"])
+
+      assert String.contains?(envelope, @server_only_token)
+      refute String.contains?(envelope, "note_secret_v2")
+      refute String.contains?(envelope, "tok_M6zY")
     end
   end
 
@@ -274,13 +378,20 @@ defmodule Hologram.Realtime.SSETest do
     end
   end
 
+  describe "encode_database_mismatch_envelope/1" do
+    test "wraps the id in a database_mismatch SSE event envelope with no data" do
+      assert encode_database_mismatch_envelope(42) ==
+               "event: database_mismatch\nid: 42\ndata:\n\n"
+    end
+  end
+
   describe "encode_drop_sub_receipts_envelope/2" do
     test "wraps the keys list in a drop_sub_receipts SSE event envelope" do
       keys = [{:notifications, "c1"}]
-      {:ok, encoded} = Encoder.encode_term(keys)
+      serialized = Serializer.serialize!(keys)
 
       assert encode_drop_sub_receipts_envelope(42, keys) ==
-               "event: drop_sub_receipts\nid: 42\ndata: #{encoded}\n\n"
+               "event: drop_sub_receipts\nid: 42\ndata: #{serialized}\n\n"
     end
   end
 
@@ -293,10 +404,217 @@ defmodule Hologram.Realtime.SSETest do
   describe "encode_refresh_sub_receipts_envelope/2" do
     test "wraps the receipts list in a refresh_sub_receipts SSE event envelope" do
       receipts = [{:notifications, "c1", "token-a"}]
-      {:ok, encoded} = Encoder.encode_term(receipts)
+      serialized = Serializer.serialize!(receipts)
 
       assert encode_refresh_sub_receipts_envelope(42, receipts) ==
-               "event: refresh_sub_receipts\nid: 42\ndata: #{encoded}\n\n"
+               "event: refresh_sub_receipts\nid: 42\ndata: #{serialized}\n\n"
+    end
+  end
+
+  describe "greeting/1" do
+    defp sync_query_string(extra \\ "") do
+      "/?data_model_digest=a3f9c2&page=MyApp.BoardPage&protocol_version=1" <> extra
+    end
+
+    test "reads what a client said about sync" do
+      conn = Plug.Test.conn(:get, sync_query_string())
+
+      assert greeting(conn) == %{
+               cursor: nil,
+               data_model_digest: "a3f9c2",
+               lazy_types: nil,
+               page: MyApp.BoardPage,
+               policy_digest: nil,
+               protocol_version: 1,
+               replica_id: nil,
+               replica_token: nil,
+               synced_types: nil
+             }
+    end
+
+    test "reads the entity types a bundle names" do
+      conn = Plug.Test.conn(:get, sync_query_string("&synced_types=MyApp.Card,MyApp.List"))
+
+      assert greeting(conn).synced_types == ["MyApp.Card", "MyApp.List"]
+    end
+
+    test "reads entity types sent as anything but one string as not said" do
+      conn = Plug.Test.conn(:get, sync_query_string("&synced_types[]=MyApp.Card"))
+
+      assert greeting(conn).synced_types == nil
+    end
+
+    test "reads an empty list of entity types as a bundle reading rows of no type" do
+      conn = Plug.Test.conn(:get, sync_query_string("&synced_types="))
+
+      assert greeting(conn).synced_types == []
+    end
+
+    test "reads the entity types a bundle syncs lazily" do
+      conn = Plug.Test.conn(:get, sync_query_string("&lazy_types=MyApp.Card,MyApp.List"))
+
+      assert greeting(conn).lazy_types == ["MyApp.Card", "MyApp.List"]
+    end
+
+    test "reads lazy types sent as anything but one string as not said" do
+      conn = Plug.Test.conn(:get, sync_query_string("&lazy_types[]=MyApp.Card"))
+
+      assert greeting(conn).lazy_types == nil
+    end
+
+    test "reads an empty list of lazy types as a bundle syncing no type lazily" do
+      conn = Plug.Test.conn(:get, sync_query_string("&lazy_types="))
+
+      assert greeting(conn).lazy_types == []
+    end
+
+    test "reads the rules a bundle checking permissions was built with" do
+      conn = Plug.Test.conn(:get, sync_query_string("&policy_digest=0123456789abcdef"))
+
+      assert greeting(conn).policy_digest == "0123456789abcdef"
+    end
+
+    # A change of identity starts syncing again from the same request, and a client this stream
+    # already handed the current rules is not handed them twice.
+    test "reads the rules this stream handed the client over the ones its bundle greeted with" do
+      conn =
+        :get
+        |> Plug.Test.conn(sync_query_string("&policy_digest=0123456789abcdef"))
+        |> Plug.Conn.assign(:hologram_sync_policy_digest, "fedcba9876543210")
+
+      assert greeting(conn).policy_digest == "fedcba9876543210"
+    end
+
+    test "reads the replica a client presents" do
+      conn =
+        Plug.Test.conn(
+          :get,
+          sync_query_string("&replica_id=r1&replica_token=SFMyNTY.stated")
+        )
+
+      assert greeting(conn).replica_id == "r1"
+      assert greeting(conn).replica_token == "SFMyNTY.stated"
+    end
+
+    test "reads the place a returning client names" do
+      conn = Plug.Test.conn(:get, sync_query_string("&cursor=g8uxAAAAZQ"))
+
+      assert greeting(conn).cursor == "g8uxAAAAZQ"
+    end
+
+    test "reads nothing from a client that said nothing about sync" do
+      conn = Plug.Test.conn(:get, "/?instance_id=whatever")
+
+      assert greeting(conn) == %{}
+    end
+  end
+
+  # What a stream is willing to say about a client's own writes rests on this: a frame naming how
+  # far a replica's batches are applied is only safe to send to a session that is really that
+  # replica's, and the statement is checked the same way a batch's is.
+  describe "verified_replica_id/3" do
+    @replica_id "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f"
+
+    defp greeting_with(replica_id, token) do
+      %{replica_id: replica_id, replica_token: token}
+    end
+
+    test "answers the replica a genuine statement vouches for" do
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+      token = ReplicaIdentity.issue(@replica_id, session_id, nil)
+
+      conn = conn_with_identities(instance_id: "i1", session_id: session_id)
+
+      assert verified_replica_id(greeting_with(@replica_id, token), conn, nil) == @replica_id
+    end
+
+    # The statement names a session, and a stream opened by another one is not the replica's own -
+    # so the frames it gets say nothing about anybody's writes.
+    test "answers nothing for a statement minted for another session" do
+      token = ReplicaIdentity.issue(@replica_id, "some-other-session", nil)
+
+      conn = conn_with_identities(instance_id: "i1", session_id: "this-session")
+
+      assert verified_replica_id(greeting_with(@replica_id, token), conn, nil) == nil
+    end
+
+    test "answers nothing for a statement that is not genuine" do
+      conn = conn_with_identities(instance_id: "i1", session_id: "this-session")
+
+      assert verified_replica_id(greeting_with(@replica_id, "SFMyNTY.forged"), conn, nil) == nil
+    end
+
+    # A client built before any of this, or one whose page minted no identity. It syncs like any
+    # other - what it loses is only the ability to be told about its own batches.
+    test "answers nothing for a client presenting no replica" do
+      conn = conn_with_identities(instance_id: "i1", session_id: "this-session")
+
+      assert verified_replica_id(greeting_with(nil, nil), conn, nil) == nil
+    end
+  end
+
+  describe "sync_session_opts/4" do
+    @cursor_digest "0123456789abcdef0123456789abcdef"
+    @types_digest "00112233445566778899aabbccddeeff"
+
+    defp sync_start(cursor) do
+      %{
+        cursor: cursor,
+        cursor_digest: @cursor_digest,
+        rebuild_seq: 4,
+        rules: nil,
+        types_digest: @types_digest
+      }
+    end
+
+    defp connection do
+      %{applied_seq: 3, replica_id: nil}
+    end
+
+    # What the places the session hands over are stamped with: the rules by the cursor digest.
+    test "hands the session the cursor and types digests the start read decided" do
+      opts = sync_session_opts(nil, MyApp.Page, sync_start(nil), connection())
+
+      assert opts[:types_digest] == @types_digest
+      assert opts[:policy_digest] == @cursor_digest
+    end
+
+    test "hands the session the rebuild the start read decided" do
+      opts = sync_session_opts(nil, MyApp.Page, sync_start(nil), connection())
+
+      assert opts[:rebuild_seq] == 4
+    end
+
+    test "hands no gap reader to a client arriving with nothing" do
+      opts = sync_session_opts(nil, MyApp.Page, sync_start(nil), connection())
+
+      assert opts[:read_gap] == nil
+    end
+
+    test "hands the session what was read beside the connection's identity" do
+      opts = sync_session_opts(nil, MyApp.Page, sync_start(nil), connection())
+
+      assert opts[:applied_seq] == 3
+      assert opts[:replica_id] == nil
+    end
+
+    test "hands the session how an old client is served" do
+      start =
+        nil
+        |> sync_start()
+        |> Map.merge(%{lens: :a_lens, synced_types: [MyApp.Card]})
+
+      opts = sync_session_opts(nil, MyApp.Page, start, connection())
+
+      assert opts[:lens] == :a_lens
+      assert opts[:synced_types] == [MyApp.Card]
+    end
+
+    test "hands a client of this model no lens and the build's types" do
+      opts = sync_session_opts(nil, MyApp.Page, sync_start(nil), connection())
+
+      assert opts[:lens] == nil
+      assert opts[:synced_types] == nil
     end
   end
 
@@ -370,8 +688,19 @@ defmodule Hologram.Realtime.SSETest do
 
       assert result.resp_headers == [
                {"cache-control", "no-cache"},
-               {"content-type", "text/event-stream"}
+               {"content-type", "text/event-stream"},
+               {"connection", "close"}
              ]
+    end
+
+    # HTTP/2 forbids connection-specific header fields, and WebKit drops a stream carrying one.
+    test "sends no connection header over HTTP/2" do
+      %{adapter: {adapter, payload}} = conn = Plug.Test.conn(:get, "/")
+      conn = %{conn | adapter: {adapter, %{payload | http_protocol: :"HTTP/2"}}}
+
+      result = prepare(conn)
+
+      refute List.keymember?(result.resp_headers, "connection", 0)
     end
 
     test "opens a chunked response with status 200" do
@@ -393,6 +722,213 @@ defmodule Hologram.Realtime.SSETest do
 
       assert updated_conn.resp_body =~ "event: add_sub_receipts\nid: "
       assert updated_conn.resp_body =~ "\ndata: "
+    end
+  end
+
+  describe "process_message/4 on {:sync_frame, ...}" do
+    test "writes a chunk from the stream's sync session as it came" do
+      conn = prepared_test_conn()
+      session = spawn(fn -> :ok end)
+
+      send(self(), {:sync_frame, session, "event: synced\nid: 1\ndata: {}\n\n"})
+
+      assert {:cont, updated_conn} = process_message(conn, nil, nil, sync_session: session)
+      assert updated_conn.resp_body == "event: synced\nid: 1\ndata: {}\n\n"
+    end
+
+    # This process stands in for the session, so the answer arrives here.
+    test "tells the session it wrote the chunk" do
+      conn = prepared_test_conn()
+
+      send(self(), {:sync_frame, self(), "event: synced\nid: 1\ndata: {}\n\n"})
+
+      process_message(conn, nil, nil, sync_session: self())
+
+      assert_received :sync_written
+    end
+
+    test "tells a session it replaced nothing of a chunk it dropped" do
+      conn = prepared_test_conn()
+      session = spawn(fn -> :ok end)
+
+      send(self(), {:sync_frame, self(), "event: synced\nid: 1\ndata: {}\n\n"})
+
+      process_message(conn, nil, nil, sync_session: session)
+
+      refute_received :sync_written
+    end
+
+    # A session the stream replaced on a change of identity may still have frames on their way,
+    # some sent after the stream told the client to drop what it holds.
+    test "drops a chunk from a session other than the stream's" do
+      conn = prepared_test_conn()
+      session = spawn(fn -> :ok end)
+      replaced = spawn(fn -> :ok end)
+
+      send(self(), {:sync_frame, replaced, "event: synced\nid: 1\ndata: {}\n\n"})
+
+      assert {:cont, updated_conn} = process_message(conn, nil, nil, sync_session: session)
+      assert updated_conn.resp_body == ""
+    end
+
+    test "drops a chunk while the stream has no sync session" do
+      conn = prepared_test_conn()
+      replaced = spawn(fn -> :ok end)
+
+      send(self(), {:sync_frame, replaced, "event: synced\nid: 1\ndata: {}\n\n"})
+
+      assert {:cont, updated_conn} = process_message(conn, nil, nil, sync_session: nil)
+      assert updated_conn.resp_body == ""
+    end
+
+    test "drops a chunk while the stream waits for a held data model" do
+      conn = prepared_test_conn()
+      replaced = spawn(fn -> :ok end)
+
+      send(self(), {:sync_frame, replaced, "event: synced\nid: 1\ndata: {}\n\n"})
+
+      assert {:cont, updated_conn} = process_message(conn, nil, nil, sync_session: {:held, true})
+      assert updated_conn.resp_body == ""
+    end
+  end
+
+  describe "process_message/4 on {:sync_reload, ...}" do
+    test "pushes a sync_reload SSE event naming what disagreed" do
+      conn = prepared_test_conn()
+      send(self(), {:sync_reload, :data_model_digest})
+
+      {:cont, updated_conn} = process_message(conn, nil, nil)
+
+      assert updated_conn.resp_body =~ "event: sync_reload\nid: "
+      assert updated_conn.resp_body =~ ~s["reason":"data_model_digest"]
+    end
+  end
+
+  describe "process_message/4 on {:sync_request, token, request}" do
+    # This process stands in for the session, so what is forwarded arrives here, where the next
+    # message is read from too. Each test takes it out before that.
+    defp ask(conn, request) do
+      send(self(), {:sync_request, "my_token", request})
+
+      process_message(conn, nil, nil, sync_session: self())
+    end
+
+    defp run(conn, session, request) do
+      send(self(), {:sync_requests_run, session, Request.size(request)})
+
+      process_message(conn, nil, nil, sync_session: self())
+    end
+
+    defp big_request, do: String.duplicate("a", 6_000_000)
+
+    test "hands the request to the stream's sync session, writing nothing" do
+      assert {:cont, conn} = ask(prepared_test_conn(), "my_request")
+
+      assert conn.resp_body == ""
+      assert_received {:sync_request, "my_token", "my_request"}
+    end
+
+    test "drops it while the stream has no sync session" do
+      conn = prepared_test_conn()
+      send(self(), {:sync_request, "my_token", "my_request"})
+
+      assert {:cont, ^conn} = process_message(conn, nil, nil, sync_session: nil)
+      refute_received {:sync_request, _token, _request}
+    end
+
+    test "drops it while the stream waits for a held data model" do
+      conn = prepared_test_conn()
+      send(self(), {:sync_request, "my_token", "my_request"})
+
+      assert {:cont, ^conn} = process_message(conn, nil, nil, sync_session: {:held, true})
+      refute_received {:sync_request, _token, _request}
+    end
+
+    test "ends the stream when its session has too much to run" do
+      {:cont, conn_1} = ask(prepared_test_conn(), big_request())
+      assert_received {:sync_request, _token, _request}
+
+      {:cont, conn_2} = ask(conn_1, big_request())
+      assert_received {:sync_request, _token, _request}
+
+      assert {:halt, ^conn_2} = ask(conn_2, big_request())
+      refute_received {:sync_request, _token, _request}
+    end
+
+    test "takes more once the session ran what it had" do
+      {:cont, conn_1} = ask(prepared_test_conn(), big_request())
+      assert_received {:sync_request, _token, _request}
+
+      {:cont, conn_2} = ask(conn_1, big_request())
+      assert_received {:sync_request, _token, _request}
+
+      {:cont, conn_3} = run(conn_2, self(), big_request())
+
+      assert {:cont, _conn} = ask(conn_3, big_request())
+      assert_received {:sync_request, _token, _request}
+    end
+
+    test "takes no account of what a session it replaced ran" do
+      replaced = spawn(fn -> :ok end)
+
+      {:cont, conn_1} = ask(prepared_test_conn(), big_request())
+      assert_received {:sync_request, _token, _request}
+
+      {:cont, conn_2} = ask(conn_1, big_request())
+      assert_received {:sync_request, _token, _request}
+
+      {:cont, conn_3} = run(conn_2, replaced, big_request())
+
+      assert {:halt, ^conn_3} = ask(conn_3, big_request())
+    end
+
+    test "counts from nothing for a session that replaced another" do
+      replaced = sync_session_stub()
+      conn = prepared_test_conn()
+
+      send(self(), {:sync_request, "my_token", big_request()})
+      {:cont, conn_1} = process_message(conn, nil, nil, sync_session: replaced)
+
+      {:cont, conn_2} = ask(conn_1, big_request())
+      assert_received {:sync_request, _token, _request}
+
+      assert {:cont, _conn} = ask(conn_2, big_request())
+    end
+  end
+
+  describe "process_message/4 on {:sync_resync, reason}" do
+    test "pushes a sync_resync SSE event" do
+      conn = prepared_test_conn()
+      send(self(), {:sync_resync, :retention})
+
+      {:cont, updated_conn} = process_message(conn, nil, nil)
+
+      assert updated_conn.resp_body =~ "event: sync_resync\nid: "
+      assert updated_conn.resp_body =~ ~s["reason":"retention"]
+    end
+  end
+
+  describe "process_message/4 on {:sync_resync, reason, identity_tag}" do
+    test "pushes a sync_resync SSE event naming the identity's tag" do
+      conn = prepared_test_conn()
+      send(self(), {:sync_resync, :identity, "1.tag"})
+
+      {:cont, updated_conn} = process_message(conn, nil, nil)
+
+      assert updated_conn.resp_body =~ "event: sync_resync\nid: "
+      assert updated_conn.resp_body =~ ~s["identity_tag":"1.tag"]
+    end
+  end
+
+  describe "process_message/4 on {:sync_rules, policy_digest, rules}" do
+    test "pushes a sync_rules SSE event" do
+      conn = prepared_test_conn()
+      send(self(), {:sync_rules, "0123456789abcdef", ~s({"policies":{}})})
+
+      {:cont, updated_conn} = process_message(conn, nil, nil)
+
+      assert updated_conn.resp_body =~ "event: sync_rules\nid: "
+      assert updated_conn.resp_body =~ ~s("rules":{"policies":{}})
     end
   end
 
@@ -646,9 +1182,10 @@ defmodule Hologram.Realtime.SSETest do
       # Only one event chunk total (the bundled one), not one per cid.
       assert length(String.split(updated_conn.resp_body, "event: broadcast\n", trim: true)) == 1
 
-      {:ok, encoded} = Encoder.encode_term({:my_action, %{}, ["chat", "sidebar"]})
+      serialized = Serializer.serialize!({:my_action, %{}, ["chat", "sidebar"]})
+      expected = Jason.decode!(serialized)
 
-      assert {"broadcast", _id, %{"chunks" => [], "data" => ^encoded}} =
+      assert {"broadcast", _id, %{"chunks" => [], "data" => ^expected}} =
                decode_envelope(updated_conn.resp_body)
     end
 
@@ -816,6 +1353,64 @@ defmodule Hologram.Realtime.SSETest do
     end
   end
 
+  describe "process_message/4 on {:EXIT, ...}" do
+    # A cut session's client can only be caught up by coming back, which it does once the stream
+    # ends - left open, it would wait on a stream nothing writes to again.
+    test "halts when the sync session ended" do
+      conn = prepared_test_conn()
+      session = spawn(fn -> :ok end)
+      send(self(), {:EXIT, session, {:shutdown, :client_stalled}})
+
+      assert {:halt, ^conn} = process_message(conn, nil, nil, sync_session: session)
+    end
+
+    test "continues when a session the stream replaced ended" do
+      conn = prepared_test_conn()
+      replaced_session = spawn(fn -> :ok end)
+      session = spawn(fn -> :ok end)
+      send(self(), {:EXIT, replaced_session, :normal})
+
+      assert {:cont, ^conn} = process_message(conn, nil, nil, sync_session: session)
+    end
+  end
+
+  describe "process_message/4 on {:sync_refill, ...}" do
+    # Started as a stream connecting now would be: this greeting names another model, so starting
+    # it tells the client to reload, which is how the test sees it started without a database.
+    test "tells the client to resync and starts a session in place of the one that asked" do
+      conn = prepared_greeting_conn()
+      old_session = held_sync_session_stub()
+      ref = Process.monitor(old_session)
+
+      send(self(), {:sync_refill, old_session, :gap_too_large})
+
+      assert {:cont, _conn, "session-1", 7, nil} =
+               process_message(conn, "session-1", 7, sync_session: old_session)
+
+      assert_received {:sync_resync, :gap_too_large}
+      assert_received {:sync_reload, :data_model_digest}
+      assert_receive {:sync_stop_received, ^old_session}
+      {:links, links} = Process.info(self(), :links)
+      refute old_session in links
+
+      send(old_session, :go)
+      assert_receive {:DOWN, ^ref, :process, ^old_session, :normal}
+    end
+
+    test "passes over one from a session the stream replaced" do
+      conn = prepared_greeting_conn()
+      replaced_session = spawn(fn -> :ok end)
+      session = sync_session_stub()
+
+      send(self(), {:sync_refill, replaced_session, :gap_too_large})
+
+      assert {:cont, ^conn} = process_message(conn, "session-1", 7, sync_session: session)
+
+      refute_received {:sync_resync, _reason}
+      refute_received {:sync_reload, _reason}
+    end
+  end
+
   describe "process_message/4 on {:compilation_error, ...}" do
     test "pushes a compilation_error SSE event" do
       conn = prepared_test_conn()
@@ -837,6 +1432,100 @@ defmodule Hologram.Realtime.SSETest do
 
       assert updated_conn.resp_body =~ ~r/\Aevent: compiled\nid: \d+\ndata:\n\n\z/
     end
+
+    # Started as a stream connecting now would be: this greeting names another model, so starting
+    # it tells the client to reload, which is how the test sees it started without a database.
+    test "starts syncing a stream that connected while the data model was held" do
+      conn = prepared_greeting_conn()
+      send(self(), :compiled)
+
+      assert {:cont, _conn, "session-1", 7, nil} =
+               process_message(conn, "session-1", 7, sync_session: {:held, true})
+
+      assert_received {:sync_reload, :data_model_digest}
+    end
+
+    test "keeps a stream waiting while the data model is still held" do
+      on_exit(&Model.release/0)
+
+      conn = prepared_greeting_conn()
+      Model.hold()
+      send(self(), :compiled)
+
+      assert {:cont, _conn, "session-1", 7, {:held, false}} =
+               process_message(conn, "session-1", 7, sync_session: {:held, false})
+
+      refute_received {:sync_reload, _reason}
+    end
+
+    test "starts no syncing in a stream that belongs to no test, with one warning" do
+      start_supervised!(Store)
+      Store.refuse_unowned()
+
+      conn = prepared_greeting_conn()
+      send(self(), :compiled)
+
+      {result, log} =
+        with_log(fn -> process_message(conn, "session-1", 7, sync_session: {:held, true}) end)
+
+      assert {:cont, _conn, "session-1", 7, nil} = result
+
+      expected_msg =
+        "Hologram: a live stream that belongs to no test doesn't sync, since it has no database to use. In an async test only the Chrome browsers that `use Wallaby.Feature` starts use the test's database, with `use Hologram.Test.E2ECase` before it. A test that uses any other browser or client needs async: false"
+
+      assert [_before, _after] = String.split(log, expected_msg)
+
+      refute_received {:sync_reload, _reason}
+    end
+
+    test "starts syncing a stream of a test while those of no test are refused" do
+      start_supervised!(Store)
+      Store.refuse_unowned()
+
+      instance = Instance.new("my_db")
+      Instance.put_current(instance)
+
+      conn = prepared_greeting_conn()
+      send(self(), :compiled)
+
+      assert {:cont, _conn, "session-1", 7, nil} =
+               process_message(conn, "session-1", 7, sync_session: {:held, true})
+
+      assert_received {:sync_reload, :data_model_digest}
+    end
+
+    test "starts no syncing in a stream of a sandbox, with no warning" do
+      start_supervised!(Store)
+      Store.refuse_unowned()
+
+      sandbox = Instance.new_sandbox("my_db", :my_pool, self())
+      Instance.put_current(sandbox)
+
+      conn = prepared_greeting_conn()
+      send(self(), :compiled)
+
+      {result, log} =
+        with_log(fn -> process_message(conn, "session-1", 7, sync_session: {:held, true}) end)
+
+      assert {:cont, _conn, "session-1", 7, nil} = result
+      refute log =~ "doesn't sync"
+
+      refute_received {:sync_reload, _reason}
+    end
+
+    test "warns of nothing in a stream of no test that doesn't greet" do
+      start_supervised!(Store)
+      Store.refuse_unowned()
+
+      conn = Plug.Conn.fetch_query_params(prepared_test_conn())
+      send(self(), :compiled)
+
+      {result, log} =
+        with_log(fn -> process_message(conn, "session-1", 7, sync_session: {:held, true}) end)
+
+      assert {:cont, _conn, "session-1", 7, nil} = result
+      refute log =~ "a live stream that belongs to no test"
+    end
   end
 
   describe "process_message/4 on :css_changed" do
@@ -857,6 +1546,27 @@ defmodule Hologram.Realtime.SSETest do
       assert [_chunk, data] = Regex.run(envelope_regex, updated_conn.resp_body)
 
       assert JSON.decode!(data) == app_asset_paths
+    end
+  end
+
+  describe "process_message/4 on :database_mismatch" do
+    test "pushes a database_mismatch SSE event" do
+      conn = prepared_test_conn()
+      send(self(), :database_mismatch)
+
+      {:cont, updated_conn} = process_message(conn, nil, nil)
+
+      assert updated_conn.resp_body =~ ~r/\Aevent: database_mismatch\nid: \d+\ndata:\n\n\z/
+    end
+
+    test "starts no syncing in a stream that connected while the data model was held" do
+      conn = prepared_greeting_conn()
+      send(self(), :database_mismatch)
+
+      assert {:cont, _conn} =
+               process_message(conn, "session-1", 7, sync_session: {:held, true})
+
+      refute_received {:sync_reload, _reason}
     end
   end
 
@@ -997,17 +1707,235 @@ defmodule Hologram.Realtime.SSETest do
   end
 
   describe "process_message/4 on {:identity_changed, ...}" do
+    # Every tab hears it from its own stream, whichever tab of its group leads.
+    test "tells the client who its session is now, though it isn't syncing" do
+      conn = Plug.Conn.fetch_query_params(prepared_test_conn())
+      send(self(), {:identity_changed, "session-1", 8, "1.tag"})
+
+      {:cont, updated_conn, _session_id, _user_id, nil} = process_message(conn, "session-1", 7)
+
+      assert "event: sync_identity\nid: " <> rest = updated_conn.resp_body
+      [_match, data] = Regex.run(~r/\A\d+\ndata: (.*)\n\n\z/, rest)
+
+      assert Jason.decode!(data) == %{
+               "actor_entity_id" => nil,
+               "actor_key" => "i8",
+               "identity_tag" => "1.tag",
+               "protocol_version" => 1,
+               "sync_tokens_digest" => nil
+             }
+    end
+
+    # The client follows the change from it, and then knows the resync for its tag.
+    test "tells the client ahead of the resync" do
+      conn = Plug.Conn.fetch_query_params(prepared_test_conn())
+      send(self(), {:identity_changed, "session-1", 8, "1.tag"})
+
+      {:cont, followed_conn, _session_id, _user_id, _sync_session} =
+        process_message(conn, "session-1", 7, sync_session: sync_session_stub())
+
+      {:cont, resynced_conn} = process_message(followed_conn, "session-1", 8)
+
+      assert Regex.scan(~r/^event: (\w+)$/m, resynced_conn.resp_body, capture: :all_but_first) ==
+               [["sync_identity"], ["sync_resync"]]
+    end
+
+    # A raise would end the stream, and the tab would never hear of the change. This suite stands
+    # up no query cache, so the read of a user's row raises.
+    test "tells the client without the user's row or a digest of the sync tokens when reading it fails" do
+      user_id = "3rrX7lDxWDEFgiyP0LHGP9"
+      conn = Plug.Conn.fetch_query_params(prepared_test_conn())
+      send(self(), {:identity_changed, "session-1", user_id, "1.tag"})
+
+      log =
+        capture_log(fn ->
+          assert {:cont, updated_conn, _session_id, _user_id, nil} =
+                   FinalSeq.with_pinned(4_216, "0123456789abcdef0123456789abcdef", fn ->
+                     process_message(conn, "session-1", 7)
+                   end)
+
+          send(self(), {:updated_conn, updated_conn})
+        end)
+
+      assert_received {:updated_conn, updated_conn}
+
+      assert "event: sync_identity\nid: " <> rest = updated_conn.resp_body
+      [_match, data] = Regex.run(~r/\A\d+\ndata: (.*)\n\n\z/, rest)
+
+      assert %{"actor_entity_id" => ^user_id, "identity_tag" => "1.tag"} =
+               payload = Jason.decode!(data)
+
+      assert Map.fetch!(payload, "sync_tokens_digest") == nil
+      refute Map.has_key?(payload, "user_row")
+
+      assert log =~ "reading the session user's row failed"
+    end
+
+    # The stream's fill after the hold brings the row, for a type the tab syncs.
+    test "tells the client without the user's row while the data model is held" do
+      on_exit(&Model.release/0)
+
+      user_id = "3rrX7lDxWDEFgiyP0LHGP9"
+      conn = Plug.Conn.fetch_query_params(prepared_test_conn())
+      Model.hold()
+      send(self(), {:identity_changed, "session-1", user_id, "1.tag"})
+
+      log =
+        capture_log(fn ->
+          assert {:cont, updated_conn, _session_id, _user_id, nil} =
+                   process_message(conn, "session-1", 7)
+
+          send(self(), {:updated_conn, updated_conn})
+        end)
+
+      assert_received {:updated_conn, updated_conn}
+
+      assert "event: sync_identity\nid: " <> rest = updated_conn.resp_body
+      [_match, data] = Regex.run(~r/\A\d+\ndata: (.*)\n\n\z/, rest)
+
+      payload = Jason.decode!(data)
+
+      refute Map.has_key?(payload, "user_row")
+      assert log == ""
+    end
+
     test "carries the new identity in the return tuple" do
       conn = Plug.Conn.fetch_query_params(prepared_test_conn())
-      send(self(), {:identity_changed, "new-session-id", 7})
+      send(self(), {:identity_changed, "new-session-id", 7, "1.tag"})
 
-      assert {:cont, ^conn, "new-session-id", 7} =
+      assert {:cont, _conn, "new-session-id", 7, _sync_session} =
                process_message(conn, "old-session-id", nil)
+    end
+
+    # Who the client is decides what its session lets through, and that is fixed when the session
+    # starts. A stream that stays open across a login, a logout or a switch would otherwise go on
+    # filtering rows as whoever was there before, and the client would go on holding them.
+    test "sends the client through the resync door when its identity changes" do
+      conn = Plug.Conn.fetch_query_params(prepared_test_conn())
+      old_session = sync_session_stub()
+
+      send(self(), {:identity_changed, "session-1", 8, "1.tag"})
+
+      {:cont, _conn, _session_id, _user_id, _sync_session} =
+        process_message(conn, "session-1", 7, sync_session: old_session)
+
+      assert_received {:sync_resync, :identity, "1.tag"}
+    end
+
+    # The rows are still this user's, so the client keeps them readable through the refill.
+    test "refills in place when only the session id changes" do
+      conn = Plug.Conn.fetch_query_params(prepared_test_conn())
+      old_session = sync_session_stub()
+
+      send(self(), {:identity_changed, "session-2", 7, "1.tag"})
+
+      {:cont, _conn, "session-2", 7, _sync_session} =
+        process_message(conn, "session-1", 7, sync_session: old_session)
+
+      assert_received {:sync_resync, :session, "1.tag"}
+      refute_received {:sync_resync, :identity, _tag}
+    end
+
+    test "refills in place when a visitor gets a new session id" do
+      conn = Plug.Conn.fetch_query_params(prepared_test_conn())
+      old_session = sync_session_stub()
+
+      send(self(), {:identity_changed, "session-2", nil, "1.tag"})
+
+      {:cont, _conn, "session-2", nil, _sync_session} =
+        process_message(conn, "session-1", nil, sync_session: old_session)
+
+      assert_received {:sync_resync, :session, "1.tag"}
+      refute_received {:sync_resync, :identity, _tag}
+    end
+
+    test "refills in place a stream waiting for a held data model when only the session id changes" do
+      on_exit(&Model.release/0)
+
+      conn = prepared_greeting_conn()
+      Model.hold()
+      send(self(), {:identity_changed, "session-2", 7, "1.tag"})
+
+      assert {:cont, _conn, "session-2", 7, {:held, false}} =
+               process_message(conn, "session-1", 7, sync_session: {:held, true})
+
+      assert_received {:sync_resync, :session, "1.tag"}
+      refute_received {:sync_resync, :identity, _tag}
+    end
+
+    test "stops the session that was serving the identity it replaced" do
+      conn = Plug.Conn.fetch_query_params(prepared_test_conn())
+      old_session = held_sync_session_stub()
+      ref = Process.monitor(old_session)
+
+      send(self(), {:identity_changed, "session-1", 8, "1.tag"})
+
+      process_message(conn, "session-1", 7, sync_session: old_session)
+
+      # Unlinked while it is still alive: whatever it ends with is not this stream's business.
+      assert_receive {:sync_stop_received, ^old_session}
+      {:links, links} = Process.info(self(), :links)
+      refute old_session in links
+
+      send(old_session, :go)
+      assert_receive {:DOWN, ^ref, :process, ^old_session, :normal}
+    end
+
+    # A session waiting for this stream to say it wrote a chunk never answers a stop it is waited
+    # on for, so the stream asks and goes on.
+    @tag timeout: 5_000
+    test "goes on without waiting for the session it replaced to stop" do
+      conn = Plug.Conn.fetch_query_params(prepared_test_conn())
+
+      old_session =
+        spawn_link(fn ->
+          receive do
+            :never -> :ok
+          end
+        end)
+
+      on_exit(fn -> Process.exit(old_session, :kill) end)
+
+      send(self(), {:identity_changed, "session-1", 8, "1.tag"})
+
+      assert {:cont, _conn, _session_id, _user_id, _sync_session} =
+               process_message(conn, "session-1", 7, sync_session: old_session)
+
+      # Unlinked as well: whatever it ends with is no longer this stream's to go down with.
+      {:links, links} = Process.info(self(), :links)
+      refute old_session in links
+    end
+
+    # The client may hold rows from before the hold, as who it was, and the session that starts
+    # once the hold is released fills it afresh rather than resuming.
+    test "sends a stream waiting for a held data model through the resync door" do
+      on_exit(&Model.release/0)
+
+      conn = prepared_greeting_conn()
+      Model.hold()
+      send(self(), {:identity_changed, "session-1", 8, "1.tag"})
+
+      assert {:cont, _conn, "session-1", 8, {:held, false}} =
+               process_message(conn, "session-1", 7, sync_session: {:held, true})
+
+      assert_received {:sync_resync, :identity, "1.tag"}
+    end
+
+    # A stream carrying no sync at all - a client built before any of it, or one whose build has
+    # no data model - has nothing to rescope, and must not be disturbed for it.
+    test "leaves a connection that is not syncing alone" do
+      conn = Plug.Conn.fetch_query_params(prepared_test_conn())
+      send(self(), {:identity_changed, "session-1", 8, "1.tag"})
+
+      assert {:cont, _conn, _session_id, _user_id, nil} =
+               process_message(conn, "session-1", 7)
+
+      refute_received {:sync_resync, _reason, _tag}
     end
 
     test "subscribes to the user identity topic on login (nil -> 7)" do
       conn = prepared_test_conn()
-      send(self(), {:identity_changed, "session-1", 7})
+      send(self(), {:identity_changed, "session-1", 7, "1.tag"})
 
       process_message(conn, "session-1", nil)
 
@@ -1022,7 +1950,7 @@ defmodule Hologram.Realtime.SSETest do
       user_topic = Realtime.identity_topic(:user, 7)
       Phoenix.PubSub.subscribe(Hologram.PubSub, user_topic)
 
-      send(self(), {:identity_changed, "session-1", nil})
+      send(self(), {:identity_changed, "session-1", nil, "1.tag"})
 
       process_message(conn, "session-1", 7)
 
@@ -1038,7 +1966,7 @@ defmodule Hologram.Realtime.SSETest do
 
       Phoenix.PubSub.subscribe(Hologram.PubSub, old_topic)
 
-      send(self(), {:identity_changed, "session-1", 8})
+      send(self(), {:identity_changed, "session-1", 8, "1.tag"})
 
       process_message(conn, "session-1", 7)
 
@@ -1056,7 +1984,7 @@ defmodule Hologram.Realtime.SSETest do
 
       Phoenix.PubSub.subscribe(Hologram.PubSub, old_topic)
 
-      send(self(), {:identity_changed, "session-new", 7})
+      send(self(), {:identity_changed, "session-new", 7, "1.tag"})
 
       process_message(conn, "session-old", 7)
 
@@ -1073,7 +2001,7 @@ defmodule Hologram.Realtime.SSETest do
       SubscriptionRegistry.attach_connection(instance_id, "old-session", 7, self(), [])
 
       conn = prepared_test_conn_with_identities(instance_id: instance_id)
-      send(self(), {:identity_changed, "new-session", 8})
+      send(self(), {:identity_changed, "new-session", 8, "1.tag"})
 
       process_message(conn, "old-session", 7)
 
@@ -1092,9 +2020,10 @@ defmodule Hologram.Realtime.SSETest do
       )
 
       conn = prepared_test_conn_with_identities(instance_id: instance_id)
-      send(self(), {:identity_changed, "session-1", 8})
+      send(self(), {:identity_changed, "session-1", 8, "1.tag"})
 
-      {:cont, updated_conn, _session, _user} = process_message(conn, "session-1", 7)
+      {:cont, updated_conn, _session, _user, _sync_session} =
+        process_message(conn, "session-1", 7)
 
       assert updated_conn.resp_body =~ "event: drop_sub_receipts\nid: "
       assert SubscriptionRegistry.bindings_of(instance_id) == %{}
@@ -1112,9 +2041,10 @@ defmodule Hologram.Realtime.SSETest do
       )
 
       conn = prepared_test_conn_with_identities(instance_id: instance_id)
-      send(self(), {:identity_changed, "session-new", 7})
+      send(self(), {:identity_changed, "session-new", 7, "1.tag"})
 
-      {:cont, updated_conn, _session, _user} = process_message(conn, "session-old", 7)
+      {:cont, updated_conn, _session, _user, _sync_session} =
+        process_message(conn, "session-old", 7)
 
       refute updated_conn.resp_body =~ "event: drop_sub_receipts"
       assert SubscriptionRegistry.bindings_of(instance_id) == %{{:notifications, "c1"} => 7}
@@ -1135,7 +2065,7 @@ defmodule Hologram.Realtime.SSETest do
       Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
 
       conn = prepared_test_conn_with_identities(instance_id: instance_id)
-      send(self(), {:identity_changed, "session-1", 8})
+      send(self(), {:identity_changed, "session-1", 8, "1.tag"})
 
       process_message(conn, "session-1", 7)
 
@@ -1551,6 +2481,70 @@ defmodule Hologram.Realtime.SSETest do
     end
   end
 
+  describe "streams of several instances" do
+    setup do
+      start_supervised!(Store)
+
+      own = Instance.new("my_db_1")
+      Instance.put_current(own)
+
+      [own: own, other: Instance.new("my_db_2")]
+    end
+
+    test "a stream hears its own instance on a channel and an announce topic", %{own: own} do
+      [
+        instance_id: "test-instance-id",
+        session_id: "test-session-id",
+        user_id: 7
+      ]
+      |> conn_with_identities()
+      |> attach_validated_subscriptions([{{:notifications, "c1"}, nil}])
+      |> subscribe_to_announce_topics()
+
+      in_instance(own, fn ->
+        Realtime.broadcast_action(:notifications, :ping)
+        Realtime.subscribe({:user, 7}, :notifications, "c2")
+      end)
+
+      assert_receive {:broadcast_action, :notifications, :ping, %{}, []}
+      assert_receive {:add_subscription, :notifications, "c2"}
+    end
+
+    test "a stream doesn't hear another instance on the same channel and user", %{other: other} do
+      [
+        instance_id: "test-instance-id",
+        session_id: "test-session-id",
+        user_id: 7
+      ]
+      |> conn_with_identities()
+      |> attach_validated_subscriptions([{{:notifications, "c1"}, nil}])
+      |> subscribe_to_announce_topics()
+
+      maybe_reconcile_identity_subs(:user, nil, 7)
+
+      in_instance(other, fn ->
+        Realtime.broadcast_action(:notifications, :ping)
+        Realtime.broadcast_action({:user, 7}, :ping)
+        Realtime.subscribe({:user, 7}, :notifications, "c2")
+      end)
+
+      refute_receive {:broadcast_action, _channel, :ping, _params, _excluded}
+      refute_receive {:add_subscription, _channel, _cid}
+    end
+
+    test "a stream unsubscribes from its own instance's channel" do
+      conn = prepared_test_conn()
+      Phoenix.PubSub.subscribe(Hologram.PubSub, Realtime.channel_topic(:notifications))
+
+      send(self(), {:unsub, :notifications})
+      process_message(conn, "session-1", nil)
+
+      Realtime.broadcast_action(:notifications, :ping)
+
+      refute_receive {:broadcast_action, _channel, :ping, _params, _excluded}
+    end
+  end
+
   describe "stream/2" do
     test "returns 4xx when no handshake matches within the wait budget" do
       conn =
@@ -1680,6 +2674,58 @@ defmodule Hologram.Realtime.SSETest do
       end)
     end
 
+    test "holds the announce subscriptions back for the subscribe delay" do
+      Application.put_env(:hologram, :__sse_test_seams_enabled__, true)
+      on_exit(fn -> Application.delete_env(:hologram, :__sse_test_seams_enabled__) end)
+
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+      handshake_id = "test-handshake-#{:erlang.unique_integer([:positive])}"
+      expires_at = System.system_time(:millisecond) + Handshake.stash_ttl_ms()
+
+      Handshake.insert(handshake_id, [], {instance_id, session_id, nil}, expires_at)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/?instance_id=#{instance_id}&handshake_id=#{handshake_id}")
+        |> Plug.Test.init_test_session(%{hologram_session_id: session_id})
+        # Long enough for the assertion below to land inside the delay.
+        |> Plug.Test.put_req_cookie(subscribe_delay_cookie(), "1000")
+
+      pid = spawn(fn -> stream(conn, server_wait_ms: 200) end)
+      on_exit(fn -> Process.exit(pid, :kill) end)
+
+      # The live reload subscription is made just before the delay, so it marks the
+      # stream as past the handshake and inside the window.
+      wait_until(fn -> live_reload_subscriber?(pid) end)
+
+      topic = Realtime.session_announce_topic(session_id)
+      refute subscriber?(topic, pid)
+
+      wait_until(fn -> subscriber?(topic, pid) end, 3_000)
+    end
+
+    test "ignores the subscribe delay when the test seams are off" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+      handshake_id = "test-handshake-#{:erlang.unique_integer([:positive])}"
+      expires_at = System.system_time(:millisecond) + Handshake.stash_ttl_ms()
+
+      Handshake.insert(handshake_id, [], {instance_id, session_id, nil}, expires_at)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/?instance_id=#{instance_id}&handshake_id=#{handshake_id}")
+        |> Plug.Test.init_test_session(%{hologram_session_id: session_id})
+        |> Plug.Test.put_req_cookie(subscribe_delay_cookie(), "60000")
+
+      pid = spawn(fn -> stream(conn, server_wait_ms: 200) end)
+      on_exit(fn -> Process.exit(pid, :kill) end)
+
+      topic = Realtime.session_announce_topic(session_id)
+      wait_until(fn -> subscriber?(topic, pid) end)
+    end
+
     test "redeems a handshake whose gossip arrives within the wait budget" do
       instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
       session_id = "test-session-#{:erlang.unique_integer([:positive])}"
@@ -1704,6 +2750,22 @@ defmodule Hologram.Realtime.SSETest do
       Process.sleep(50)
 
       assert Process.alive?(pid)
+
+      Process.exit(pid, :kill)
+    end
+
+    # It forwards the outcome of the last live reload then, which is how a tab connecting after a
+    # failed compile shows the error.
+    test "keeps the stream of a client greeting it while the data model is held" do
+      on_exit(&Model.release/0)
+
+      conn = conn_with_instance_id(%{}, "&" <> greeting_query())
+      Model.hold()
+
+      pid = spawn(fn -> stream(conn) end)
+      ref = Process.monitor(pid)
+
+      refute_receive {:DOWN, ^ref, :process, ^pid, _reason}, 100
 
       Process.exit(pid, :kill)
     end
@@ -1895,6 +2957,23 @@ defmodule Hologram.Realtime.SSETest do
       refute_receive :hi_instance
       refute_receive :hi_session
       refute_receive :hi_user
+    end
+
+    test "has the connection told when the lease of its database ends" do
+      start_supervised!(Store)
+      own = Instance.new("my_db_1")
+      other = Instance.new("my_db_2")
+      Instance.put_current(own)
+
+      %{hologram_session_id: "test-session-#{:erlang.unique_integer([:positive])}"}
+      |> conn_with_instance_id()
+      |> subscribe_to_announce_topics()
+
+      Phoenix.PubSub.broadcast(Hologram.PubSub, Realtime.streams_topic(own), :hi_own)
+      Phoenix.PubSub.broadcast(Hologram.PubSub, Realtime.streams_topic(other), :hi_other)
+
+      assert_receive :hi_own
+      refute_receive :hi_other
     end
   end
 end

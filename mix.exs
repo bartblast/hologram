@@ -2,7 +2,7 @@
 defmodule Hologram.MixProject do
   use Mix.Project
 
-  @version "0.12.11"
+  @version "0.13.0"
 
   # Copied from Hologram.Commons.SystemUtils
   @windows_exec_suffixes [".bat", ".cmd", ".exe"]
@@ -62,26 +62,30 @@ defmodule Hologram.MixProject do
 
   def deps do
     [
+      {:bandit, "~> 1.5", only: :test},
       {:beam_file, "0.6.4"},
       {:benchee, "~> 1.0", only: :dev, runtime: false},
       {:benchee_markdown, "~> 0.3", only: :dev, runtime: false},
       {:credo, "~> 1.0", only: [:dev, :test], runtime: false},
-      {:decimal, "~> 3.0", only: [:dev, :test], runtime: false, override: true},
+      {:decimal, "~> 3.0", override: true},
       {:dialyxir, "~> 1.0", only: [:dev, :test], runtime: false},
       {:doctor, "~> 0.21", only: [:dev, :test], runtime: false},
       {:ecto, "~> 3.0", only: :test, runtime: false},
+      {:ecto_sql, "~> 3.0", only: :test, runtime: false},
       {:ex_check, "~> 0.15", only: [:dev, :test], runtime: false},
       {:ex_doc, ">= 0.0.0", only: :dev, runtime: false},
       {:file_system, "~> 1.0"},
       {:gproc, "~> 1.0"},
       {:html_entities, "~> 0.5"},
       {:interceptor, "~> 0.5"},
-      {:jason, "~> 1.0"},
+      {:jason, "~> 1.3"},
+      {:lazy_html, "~> 0.1.14"},
       {:mix_audit, "~> 2.0", only: [:dev, :test], runtime: false},
       {:mox, "~> 1.0", only: :test},
       {:phoenix, "~> 1.7"},
       {:phoenix_pubsub, "~> 2.0"},
       {:plug_crypto, "~> 2.0"},
+      {:postgrex, "~> 0.22"},
       {:recode, "~> 0.7", only: :dev, runtime: false},
       {:sobelow, "~> 0.12", only: [:dev, :test], runtime: false},
       {:telemetry, "~> 1.0"},
@@ -102,7 +106,6 @@ defmodule Hologram.MixProject do
       # (see Hologram.Reflection.bundles_dir/0), so every env would share them again.
       files: [
         "assets/js",
-        "assets/package.json",
         "config",
         "lib",
         ".formatter.exs",
@@ -129,6 +132,10 @@ defmodule Hologram.MixProject do
     ]
   end
 
+  # Ecto is a test-only dep, and the test env compiles a real repo (Hologram.Test.EctoRepo).
+  def plt_add_apps(:test), do: [:ecto, :ecto_sql | plt_add_apps(:dev)]
+  def plt_add_apps(_env), do: [:ex_unit, :iex, :inets, :mix, :public_key, :ssl, :wallaby]
+
   def project do
     [
       aliases: aliases(),
@@ -137,7 +144,7 @@ defmodule Hologram.MixProject do
       description:
         "Full stack isomorphic Elixir web framework that can be used on top of Phoenix.",
       dialyzer: [
-        plt_add_apps: [:ex_unit, :iex, :mix, :wallaby],
+        plt_add_apps: plt_add_apps(Mix.env()),
         # Never in "priv": Mix links the build priv dir to the project's priv dir when it has one,
         # and only the CI job that holds the PLTs would have it, so the build caches of the CI jobs
         # would differ.
@@ -153,7 +160,9 @@ defmodule Hologram.MixProject do
             Hologram.Component.Action,
             Hologram.Component.Command,
             Hologram.Page,
-            Hologram.Server
+            Hologram.Server,
+            Hologram.Template,
+            Hologram.Template.TrustedHTML
           ],
           Plug: [Hologram.Router, Hologram.Router.Helpers],
           UI: [Hologram.UI.Link, Hologram.UI.Runtime],

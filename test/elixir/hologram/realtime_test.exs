@@ -4,6 +4,8 @@ defmodule Hologram.RealtimeTest do
   import Hologram.Realtime
 
   alias Hologram.Component.Action
+  alias Hologram.DB.Instance
+  alias Hologram.DB.Instance.Store
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Realtime.Tombstone
   alias Hologram.Server
@@ -20,6 +22,16 @@ defmodule Hologram.RealtimeTest do
     start_supervised!(Tombstone)
 
     :ok
+  end
+
+  # Runs the function in a process of the given instance.
+  defp in_instance(instance, fun) do
+    fn ->
+      Instance.put_current(instance)
+      fun.()
+    end
+    |> Task.async()
+    |> Task.await()
   end
 
   describe "broadcast_action/2,3" do
@@ -42,6 +54,18 @@ defmodule Hologram.RealtimeTest do
     end
 
     test "broadcasts to the session channel topic" do
+      session_id = subscribe_to_identity_channel(:session)
+      channel = {:session, session_id}
+
+      broadcast_action(channel, :append_message, text: "hi")
+
+      assert_receive {:broadcast_action, ^channel, :append_message, %{text: "hi"}, []}
+    end
+
+    # The test process has no instance.
+    test "broadcasts in a process that is refused the data layer" do
+      start_supervised!(Store)
+      Store.refuse_unowned()
       session_id = subscribe_to_identity_channel(:session)
       channel = {:session, session_id}
 
@@ -74,6 +98,50 @@ defmodule Hologram.RealtimeTest do
         |> wrap_term()
         |> broadcast_action(:ping)
       end
+    end
+  end
+
+  describe "broadcast_action/2,3, in several instances" do
+    setup do
+      start_supervised!(Store)
+
+      own = Instance.new("my_db_1")
+      Instance.put_current(own)
+
+      [own: own, other: Instance.new("my_db_2")]
+    end
+
+    test "reaches a subscriber of the same instance", %{own: own} do
+      user_id = subscribe_to_identity_channel(:user)
+      channel = {:user, user_id}
+
+      in_instance(own, fn -> broadcast_action(channel, :ping) end)
+
+      assert_receive {:broadcast_action, ^channel, :ping, %{}, []}
+    end
+
+    test "doesn't reach another instance's subscriber on the same app channel", %{other: other} do
+      Phoenix.PubSub.subscribe(Hologram.PubSub, channel_topic({:room, 42}))
+
+      in_instance(other, fn -> broadcast_action({:room, 42}, :ping) end)
+
+      refute_receive {:broadcast_action, _channel, :ping, _params, _excluded}
+    end
+
+    test "doesn't reach another instance's subscriber with the same user id", %{other: other} do
+      Phoenix.PubSub.subscribe(Hologram.PubSub, identity_topic(:user, 7))
+
+      in_instance(other, fn -> broadcast_action({:user, 7}, :ping) end)
+
+      refute_receive {:broadcast_action, _channel, :ping, _params, _excluded}
+    end
+
+    test "doesn't reach another instance's subscriber from the default instance" do
+      Phoenix.PubSub.subscribe(Hologram.PubSub, identity_topic(:user, 7))
+
+      in_instance(Instance.default(), fn -> broadcast_action({:user, 7}, :ping) end)
+
+      refute_receive {:broadcast_action, _channel, :ping, _params, _excluded}
     end
   end
 
@@ -118,6 +186,17 @@ defmodule Hologram.RealtimeTest do
     test "encodes an identity-shaped tuple consistently with identity_topic/2" do
       assert channel_topic({:instance, "abc"}) == identity_topic(:instance, "abc")
       assert channel_topic({:session, "s1"}) == identity_topic(:session, "s1")
+      assert channel_topic({:user, 7}) == identity_topic(:user, 7)
+    end
+
+    test "starts with the instance's id for an instance that isn't the default one" do
+      start_supervised!(Store)
+
+      instance = Instance.new("my_db")
+      Instance.put_current(instance)
+
+      assert channel_topic(:notifications) == "#{instance.id}:hologram:channel:notifications"
+      assert channel_topic({:room, 42}) == "#{instance.id}:hologram:channel:room:42"
       assert channel_topic({:user, 7}) == identity_topic(:user, 7)
     end
   end
@@ -253,6 +332,94 @@ defmodule Hologram.RealtimeTest do
 
       assert_receive {:broadcast_action, {:room, 42}, :append_message, %{text: "hi"},
                       [{:instance, "test-instance"}]}
+    end
+  end
+
+  describe "flush_terminal_broadcasts/1" do
+    test "is a no-op for an empty broadcasts list and returns the server unchanged" do
+      server = %Server{broadcasts: []}
+
+      assert flush_terminal_broadcasts(server) == server
+    end
+
+    test "fires queued broadcasts and clears the list" do
+      instance_id = subscribe_to_identity_channel(:instance)
+      channel = {:instance, instance_id}
+
+      server = %Server{
+        instance_id: "other-instance",
+        broadcasts: [
+          %Broadcast{
+            channel: channel,
+            action_name: :append_message,
+            params: %{text: "hi"}
+          }
+        ]
+      }
+
+      result = flush_terminal_broadcasts(server)
+
+      assert_receive {:broadcast_action, ^channel, :append_message, %{text: "hi"}, []}
+
+      assert result == %{server | broadcasts: []}
+    end
+
+    test "delivers multiple broadcasts in call order (reverse of the LIFO list)" do
+      instance_id = subscribe_to_identity_channel(:instance)
+      channel = {:instance, instance_id}
+
+      server = %Server{
+        instance_id: instance_id,
+        broadcasts: [
+          %Broadcast{channel: channel, action_name: :second, params: %{}},
+          %Broadcast{channel: channel, action_name: :first, params: %{}}
+        ]
+      }
+
+      flush_terminal_broadcasts(server)
+
+      assert_receive {:broadcast_action, ^channel, action_name_1, _params, []}
+      assert_receive {:broadcast_action, ^channel, action_name_2, _params, []}
+
+      assert [action_name_1, action_name_2] == [:first, :second]
+    end
+
+    test "does not exclude the originator's instance" do
+      instance_id = subscribe_to_identity_channel(:instance)
+      channel = {:instance, instance_id}
+
+      server = %Server{
+        instance_id: instance_id,
+        broadcasts: [
+          %Broadcast{channel: channel, action_name: :ping, params: %{}}
+        ]
+      }
+
+      flush_terminal_broadcasts(server)
+
+      assert_receive {:broadcast_action, ^channel, :ping, _params, []}
+    end
+
+    test "keeps dev-supplied except identities, the originator's instance included" do
+      instance_id = subscribe_to_identity_channel(:instance)
+      channel = {:instance, instance_id}
+
+      server = %Server{
+        instance_id: instance_id,
+        broadcasts: [
+          %Broadcast{
+            channel: channel,
+            action_name: :ping,
+            params: %{},
+            except: [{:session, "some-session-id"}, {:instance, instance_id}]
+          }
+        ]
+      }
+
+      flush_terminal_broadcasts(server)
+
+      assert_receive {:broadcast_action, ^channel, :ping, _params,
+                      [{:session, "some-session-id"}, {:instance, ^instance_id}]}
     end
   end
 
@@ -414,11 +581,36 @@ defmodule Hologram.RealtimeTest do
     end
   end
 
-  test "instance_announce_topic/1" do
-    assert instance_announce_topic("abc-uuid") == "hologram:announce:instance:abc-uuid"
+  describe "identity_topic/2" do
+    test "encodes the kind and the id" do
+      assert identity_topic(:user, 7) == "hologram:channel:user:7"
+    end
+
+    test "starts with the instance's id for an instance that isn't the default one" do
+      start_supervised!(Store)
+
+      instance = Instance.new("my_db")
+      Instance.put_current(instance)
+
+      assert identity_topic(:user, 7) == "#{instance.id}:hologram:channel:user:7"
+    end
   end
 
-  describe "maybe_announce_identity_change/2" do
+  describe "instance_announce_topic/1" do
+    test "encodes the instance id" do
+      assert instance_announce_topic("abc-uuid") == "hologram:announce:instance:abc-uuid"
+    end
+
+    test "is the same in every database instance" do
+      start_supervised!(Store)
+      own = Instance.new("my_db")
+      Instance.put_current(own)
+
+      assert instance_announce_topic("abc-uuid") == "hologram:announce:instance:abc-uuid"
+    end
+  end
+
+  describe "maybe_announce_identity_change/3" do
     test "broadcasts on the pre session's announce topic when session_id changes" do
       pre_session_id = setup_session_announce_subscription()
       post_session_id = "test-session-#{:erlang.unique_integer([:positive])}"
@@ -426,9 +618,9 @@ defmodule Hologram.RealtimeTest do
       pre = %Server{session_id: pre_session_id, user_id: 7}
       post = %Server{session_id: post_session_id, user_id: 7}
 
-      maybe_announce_identity_change(pre, post)
+      maybe_announce_identity_change(pre, post, "1.tag")
 
-      assert_receive {:identity_changed, ^post_session_id, 7}
+      assert_receive {:identity_changed, ^post_session_id, 7, "1.tag"}
     end
 
     test "broadcasts on the pre session's announce topic when user_id changes" do
@@ -436,9 +628,9 @@ defmodule Hologram.RealtimeTest do
       pre = %Server{session_id: session_id, user_id: nil}
       post = %Server{session_id: session_id, user_id: 7}
 
-      maybe_announce_identity_change(pre, post)
+      maybe_announce_identity_change(pre, post, "1.tag")
 
-      assert_receive {:identity_changed, ^session_id, 7}
+      assert_receive {:identity_changed, ^session_id, 7, "1.tag"}
     end
 
     test "broadcasts post identity when both session_id and user_id change" do
@@ -448,18 +640,18 @@ defmodule Hologram.RealtimeTest do
       pre = %Server{session_id: pre_session_id, user_id: 7}
       post = %Server{session_id: post_session_id, user_id: 8}
 
-      maybe_announce_identity_change(pre, post)
+      maybe_announce_identity_change(pre, post, "1.tag")
 
-      assert_receive {:identity_changed, ^post_session_id, 8}
+      assert_receive {:identity_changed, ^post_session_id, 8, "1.tag"}
     end
 
     test "emits no broadcast when nothing changed" do
       session_id = setup_session_announce_subscription()
       server = %Server{session_id: session_id, user_id: 7}
 
-      maybe_announce_identity_change(server, server)
+      maybe_announce_identity_change(server, server, "1.tag")
 
-      refute_receive {:identity_changed, _session_id, _user_id}
+      refute_receive {:identity_changed, _session_id, _user_id, _tag}
     end
 
     test "emits no broadcast when pre.session_id is nil even if user_id changes" do
@@ -468,14 +660,43 @@ defmodule Hologram.RealtimeTest do
       pre = %Server{session_id: nil, user_id: nil}
       post = %Server{session_id: nil, user_id: 7}
 
-      maybe_announce_identity_change(pre, post)
+      maybe_announce_identity_change(pre, post, "1.tag")
 
-      refute_receive {:identity_changed, _session_id, _user_id}
+      refute_receive {:identity_changed, _session_id, _user_id, _tag}
     end
   end
 
   test "session_announce_topic/1" do
     assert session_announce_topic(42) == "hologram:announce:session:42"
+  end
+
+  describe "close_streams/1" do
+    setup do
+      start_supervised!(Store)
+
+      :ok
+    end
+
+    test "tells the streams of the instance only" do
+      instance = Instance.new("my_db")
+      other = Instance.new("my_db")
+      :ok = Phoenix.PubSub.subscribe(Hologram.PubSub, streams_topic(instance))
+
+      assert close_streams(other) == :ok
+      refute_received {:close, _reason}
+
+      assert close_streams(instance) == :ok
+      assert_received {:close, :lease_ended}
+    end
+  end
+
+  describe "streams_topic/1" do
+    test "has the instance's id" do
+      start_supervised!(Store)
+      instance = Instance.new("my_db")
+
+      assert streams_topic(instance) == "hologram:streams:#{instance.id}"
+    end
   end
 
   describe "subscribe/3" do
@@ -558,6 +779,45 @@ defmodule Hologram.RealtimeTest do
     end
   end
 
+  describe "subscribe/3, in several instances" do
+    setup do
+      start_supervised!(Store)
+
+      own = Instance.new("my_db_1")
+      Instance.put_current(own)
+
+      [other: Instance.new("my_db_2")]
+    end
+
+    test "doesn't reach another instance's stream of the same user", %{other: other} do
+      Phoenix.PubSub.subscribe(Hologram.PubSub, user_announce_topic(7))
+
+      in_instance(other, fn -> subscribe({:user, 7}, :notifications, "c1") end)
+
+      refute_receive {:add_subscription, _channel, _cid}
+    end
+
+    test "purges the calling process's instance's tombstones only", %{other: other} do
+      unsubscribe({:user, 7}, :notifications, "c1")
+      unsubscribe_all({:user, 7}, :notifications)
+
+      binding_key = Tombstone.key({{:user, 7}, :notifications, "c1"})
+      channel_key = Tombstone.key({{:user, 7}, :notifications})
+
+      in_instance(other, fn -> subscribe({:user, 7}, :notifications, "c1") end)
+      :sys.get_state(Tombstone)
+
+      assert [_tombstone] = :ets.lookup(Tombstone.ets_table_name(), binding_key)
+      assert [_tombstone] = :ets.lookup(Tombstone.ets_table_name(), channel_key)
+
+      subscribe({:user, 7}, :notifications, "c1")
+      :sys.get_state(Tombstone)
+
+      assert :ets.lookup(Tombstone.ets_table_name(), binding_key) == []
+      assert :ets.lookup(Tombstone.ets_table_name(), channel_key) == []
+    end
+  end
+
   describe "unsubscribe/3" do
     test "writes a binding-level tombstone for the identity/channel/cid key" do
       identity = {:user, 7}
@@ -598,6 +858,48 @@ defmodule Hologram.RealtimeTest do
       assert_raise ArgumentError, fn ->
         unsubscribe({:user, 7}, "string-channel", "c1")
       end
+    end
+  end
+
+  describe "unsubscribe/3 and unsubscribe_all/2, in several instances" do
+    setup do
+      start_supervised!(Store)
+
+      own = Instance.new("my_db_1")
+      Instance.put_current(own)
+
+      [other: Instance.new("my_db_2")]
+    end
+
+    test "write tombstones for the calling process's instance only", %{other: other} do
+      binding_key = {{:user, 7}, :notifications, "c1"}
+      channel_key = {{:user, 7}, :notifications}
+
+      unsubscribe({:user, 7}, :notifications, "c1")
+      unsubscribe_all({:user, 7}, :notifications)
+
+      table = Tombstone.ets_table_name()
+
+      assert :ets.member(table, Tombstone.key(binding_key))
+      assert :ets.member(table, Tombstone.key(channel_key))
+
+      refute :ets.member(table, in_instance(other, fn -> Tombstone.key(binding_key) end))
+      refute :ets.member(table, in_instance(other, fn -> Tombstone.key(channel_key) end))
+
+      refute :ets.member(table, binding_key)
+      refute :ets.member(table, channel_key)
+    end
+
+    test "don't reach another instance's stream of the same user", %{other: other} do
+      Phoenix.PubSub.subscribe(Hologram.PubSub, user_announce_topic(7))
+
+      in_instance(other, fn ->
+        unsubscribe({:user, 7}, :notifications, "c1")
+        unsubscribe_all({:user, 7}, :notifications)
+      end)
+
+      refute_receive {:drop_sub_receipts, _sub_keys}
+      refute_receive {:drop_channel, _channel}
     end
   end
 
@@ -644,7 +946,18 @@ defmodule Hologram.RealtimeTest do
     end
   end
 
-  test "user_announce_topic/1" do
-    assert user_announce_topic(7) == "hologram:announce:user:7"
+  describe "user_announce_topic/1" do
+    test "encodes the user id" do
+      assert user_announce_topic(7) == "hologram:announce:user:7"
+    end
+
+    test "starts with the instance's id for an instance that isn't the default one" do
+      start_supervised!(Store)
+
+      instance = Instance.new("my_db")
+      Instance.put_current(instance)
+
+      assert user_announce_topic(7) == "#{instance.id}:hologram:announce:user:7"
+    end
   end
 end

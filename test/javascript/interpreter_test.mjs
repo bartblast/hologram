@@ -380,6 +380,30 @@ describe("Interpreter", () => {
 
       assert.deepStrictEqual(result, expected);
     });
+
+    it("removes duplicate results when the unique flag is set", async () => {
+      // for x <- [1, 2, 1], uniq: true, do: x
+
+      const generator = {
+        type: "generator",
+        match: Type.variablePattern("x"),
+        guards: [],
+        body: async (_context) =>
+          Type.list([Type.integer(1), Type.integer(2), Type.integer(1)]),
+      };
+
+      const result = await Interpreter.asyncComprehension(
+        [generator],
+        Type.list(),
+        true,
+        async (context) => context.vars.x,
+        context,
+      );
+
+      const expected = Type.list([Type.integer(1), Type.integer(2)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
   });
 
   describe("asyncComprehensionReduce()", () => {
@@ -992,6 +1016,66 @@ describe("Interpreter", () => {
       "See what to do here: https://www.hologram.page/TODO";
 
     assert.equal(result, expected);
+  });
+
+  describe("buildFunctionCapture()", () => {
+    beforeEach(() => {
+      ERTS.funSequence.reset();
+    });
+
+    it("captures an Elixir module function", () => {
+      const result = Interpreter.buildFunctionCapture(
+        Type.alias("Kernel"),
+        Type.atom("inspect"),
+        1,
+      );
+
+      assert.equal(result.capturedModule, "Kernel");
+      assert.equal(result.capturedFunction, "inspect");
+      assert.equal(result.arity, 1);
+      assert.equal(result.clauses.length, 1);
+      assert.deepStrictEqual(result.context, Interpreter.buildContext());
+
+      const callResult = Interpreter.callAnonymousFunction(result, [
+        Type.integer(123),
+      ]);
+
+      assert.deepStrictEqual(callResult, Type.bitstring("123"));
+    });
+
+    it("captures an Erlang module function", () => {
+      const result = Interpreter.buildFunctionCapture(
+        Type.atom("erlang"),
+        Type.atom("+"),
+        2,
+      );
+
+      assert.equal(result.capturedModule, ":erlang");
+      assert.equal(result.capturedFunction, "+");
+      assert.equal(result.arity, 2);
+      assert.equal(result.clauses.length, 1);
+
+      const callResult = Interpreter.callAnonymousFunction(result, [
+        Type.integer(2),
+        Type.integer(3),
+      ]);
+
+      assert.deepStrictEqual(callResult, Type.integer(5));
+    });
+
+    it("raises UndefinedFunctionError when the captured function is not exported", () => {
+      const result = Interpreter.buildFunctionCapture(
+        Type.alias("Kernel"),
+        Type.atom("not_a_function"),
+        1,
+      );
+
+      assertBoxedError(
+        () => Interpreter.callAnonymousFunction(result, [Type.integer(1)]),
+        "UndefinedFunctionError",
+        "function Kernel.not_a_function/1 is undefined or private",
+      );
+    });
   });
 
   // Only frame tracking is unit-tested here - clause dispatch behavior is
@@ -4574,6 +4658,12 @@ describe("Interpreter", () => {
         const result = Interpreter.inspect(Type.float(-0.0));
         assert.equal(result, "-0.0");
       });
+
+      it("non-finite floats", () => {
+        assert.equal(Interpreter.inspect(Type.float(Infinity)), "Infinity");
+        assert.equal(Interpreter.inspect(Type.float(-Infinity)), "-Infinity");
+        assert.equal(Interpreter.inspect(Type.float(NaN)), "NaN");
+      });
     });
 
     it("integer", () => {
@@ -4826,6 +4916,48 @@ describe("Interpreter", () => {
         );
 
         assert.equal(result, "{1, 2, 3}");
+      });
+    });
+
+    // A query term is the value that reaches this - the query stages build it as a plain object.
+    describe("value with no boxed type", () => {
+      it("plain object", () => {
+        const term = {entity: "MyApp.Task", filter: [["done", "==", true]]};
+        const result = Interpreter.inspect(term);
+
+        assert.equal(
+          result,
+          '{"entity":"MyApp.Task","filter":[["done","==",true]]}',
+        );
+      });
+
+      it("inside a boxed value", () => {
+        const term = {entity: "MyApp.Task"};
+        const result = Interpreter.inspect(Type.list([Type.integer(1), term]));
+
+        assert.equal(result, '[1, {"entity":"MyApp.Task"}]');
+      });
+
+      it("null", () => {
+        assert.equal(Interpreter.inspect(null), "null");
+      });
+
+      it("undefined", () => {
+        assert.equal(Interpreter.inspect(undefined), "undefined");
+      });
+
+      it("object JSON can't encode", () => {
+        const cyclic = {};
+        cyclic.self = cyclic;
+
+        assert.equal(Interpreter.inspect(cyclic), "[object Object]");
+      });
+
+      it("object holding a BigInt", () => {
+        assert.equal(
+          Interpreter.inspect({count: 9007199254740993n}),
+          '{"count":"9007199254740993"}',
+        );
       });
     });
   });
@@ -10994,6 +11126,50 @@ describe("Interpreter", () => {
         );
       });
 
+      it("leaves the clauses out when one of the heads carries no rendered sources", () => {
+        // def my_fun(1)
+        const clauseHead = {
+          params: (_context) => [Type.integer(1)],
+          guards: [],
+        };
+
+        const blamedClauseHead = {
+          ...clauseHead,
+          blame: {params: ["1"], guards: []},
+        };
+
+        for (const clauseHeads of [
+          [blamedClauseHead, clauseHead],
+          [clauseHead, blamedClauseHead],
+        ]) {
+          Interpreter.defineFunctionClauseHeads(
+            "MyBlamedModule",
+            "my_fun",
+            1,
+            "public",
+            clauseHeads,
+          );
+
+          let caught;
+
+          try {
+            Interpreter.raiseFunctionClauseError(
+              "MyBlamedModule",
+              "my_fun",
+              1,
+              [Type.integer(2)],
+            );
+          } catch (e) {
+            caught = e;
+          }
+
+          assert.deepStrictEqual(
+            caught.value.data["atom(clauses)"][1],
+            Type.nil(),
+          );
+        }
+      });
+
       it("leaves the clauses out when the heads carry no rendered sources", () => {
         defineClauseHeads(false);
 
@@ -11048,6 +11224,49 @@ describe("Interpreter", () => {
     assert.equal(
       boxedErrorMessage(caught),
       "(MatchError) no match of right hand side value:\n\n    :abc\n",
+    );
+  });
+
+  it("raiseMisuseError()", () => {
+    assertBoxedError(
+      () => Interpreter.raiseMisuseError("abc"),
+      "Hologram.MisuseError",
+      "abc",
+    );
+  });
+
+  it("raiseServerOnlyCallError()", () => {
+    let caught;
+
+    try {
+      Interpreter.raiseServerOnlyCallError(
+        Type.alias("Hologram.DB"),
+        "sql!",
+        [Type.bitstring("select $1"), Type.list([Type.integer(1)])],
+        "String.Chars.Aaa.Bbb.to_string/1",
+      );
+    } catch (e) {
+      caught = e;
+    }
+
+    const message =
+      "String.Chars.Aaa.Bbb.to_string/1 calls Hologram.DB.sql!/2, which runs only on the server, so the browser can't run it. Call it from a command or a job instead, and send the client what it needs through an action.";
+
+    assert.deepStrictEqual(
+      caught.value,
+      Type.struct("UndefinedFunctionError", [
+        [Type.atom("__exception__"), Type.boolean(true)],
+        [Type.atom("arity"), Type.integer(2)],
+        [Type.atom("function"), Type.atom("sql!")],
+        [Type.atom("message"), Type.bitstring(message)],
+        [Type.atom("module"), Type.alias("Hologram.DB")],
+        [Type.atom("reason"), Type.atom("function not exported")],
+      ]),
+    );
+
+    assert.equal(
+      boxedErrorMessage(caught),
+      `(UndefinedFunctionError) ${message}`,
     );
   });
 
@@ -11152,7 +11371,7 @@ describe("Interpreter", () => {
             0,
           ),
         "UndefinedFunctionError",
-        "function Aaa.Bbb.__struct__/0 is undefined or private. The browser loads a struct type's __struct__ functions when a struct of the type or the type's module reaches it from the server, or when the page's client code names the type. It loads none for a module that client code builds from a string.",
+        "function Aaa.Bbb.__struct__/0 is undefined or private. The browser has an entity type's __struct__ functions from the data model, and loads another struct type's when a struct of the type or the type's module reaches it from the server, or when the page's client code names the type. It loads none for a module that client code builds from a string.",
       );
     });
 
@@ -11166,7 +11385,7 @@ describe("Interpreter", () => {
             false,
           ),
         "UndefinedFunctionError",
-        "function Aaa.Bbb.__struct__/1 is undefined (module Aaa.Bbb is not available). The browser loads a struct type's __struct__ functions when a struct of the type or the type's module reaches it from the server, or when the page's client code names the type. It loads none for a module that client code builds from a string.",
+        "function Aaa.Bbb.__struct__/1 is undefined (module Aaa.Bbb is not available). The browser has an entity type's __struct__ functions from the data model, and loads another struct type's when a struct of the type or the type's module reaches it from the server, or when the page's client code names the type. It loads none for a module that client code builds from a string.",
       );
     });
 

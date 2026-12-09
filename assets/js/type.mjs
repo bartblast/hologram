@@ -127,12 +127,40 @@ export default class Type {
     ]);
   }
 
+  static componentMetadataStruct(data = {}) {
+    let {unready} = data;
+
+    if (typeof unready === "undefined") {
+      unready = Type.map();
+    }
+
+    return Type.struct("Hologram.Component.Metadata", [
+      [Type.atom("unready"), unready],
+    ]);
+  }
+
   static componentStruct(data = {}) {
-    let {emittedContext, nextAction, nextCommand, nextPage, props, state} =
-      data;
+    let {
+      derived,
+      emittedContext,
+      meta,
+      nextAction,
+      nextCommand,
+      nextPage,
+      props,
+      state,
+    } = data;
+
+    if (typeof derived === "undefined") {
+      derived = Type.map();
+    }
 
     if (typeof emittedContext === "undefined") {
       emittedContext = Type.map();
+    }
+
+    if (typeof meta === "undefined") {
+      meta = Type.componentMetadataStruct();
     }
 
     if (typeof nextAction === "undefined") {
@@ -156,12 +184,14 @@ export default class Type {
     }
 
     return Type.struct("Hologram.Component", [
+      [Type.atom("derived"), derived],
       [Type.atom("emitted_context"), emittedContext],
       [Type.atom("next_action"), nextAction],
       [Type.atom("next_command"), nextCommand],
       [Type.atom("next_page"), nextPage],
       [Type.atom("props"), props],
       [Type.atom("state"), state],
+      [Type.atom("__meta__"), meta],
     ]);
   }
 
@@ -180,7 +210,7 @@ export default class Type {
         return Type.#encodePrimitiveTypeMapKey(term);
 
       case "bitstring":
-        return Bitstring.serialize(term);
+        return Bitstring.encodeMapKey(term);
 
       case "list":
       case "tuple":

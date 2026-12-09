@@ -2,12 +2,12 @@
 defmodule Hologram.Test.Fixtures.Template.Renderer.Module97 do
   use Hologram.Component
 
-  def read_b(map), do: map.b
+  prop :products, :list
 
   @impl Component
   def template do
     ~HOLO"""
-    b = {read_b(:maps.from_list([]))}
+    <select>{%for %{category: category} <- @products, uniq: true}<option>{category}</option>{/for}</select>
     """
   end
 end

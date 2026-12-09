@@ -1,6 +1,8 @@
 defmodule Hologram.Server do
   alias Hologram.Component.Action
+  alias Hologram.MisuseError
   alias Hologram.Router.Helpers, as: RouterHelpers
+  alias Hologram.Runtime.ClientTerm
   alias Hologram.Runtime.Cookie
   alias Hologram.Runtime.PlugConnUtils
   alias Hologram.Runtime.Session
@@ -16,6 +18,7 @@ defmodule Hologram.Server do
             ip: nil,
             method: nil,
             next_action: nil,
+            params: %{},
             path: nil,
             port: nil,
             query: %{},
@@ -32,7 +35,9 @@ defmodule Hologram.Server do
             user_id: nil,
             __meta__: %Metadata{}
 
-  @type identity_id :: String.t() | integer | atom
+  @type identity_id :: String.t() | integer
+
+  @reserved_session_keys Session.reserved_keys()
 
   @type t :: %__MODULE__{
           broadcasts: [Broadcast.t()],
@@ -43,6 +48,7 @@ defmodule Hologram.Server do
           ip: String.t() | nil,
           method: atom() | nil,
           next_action: Action.t() | nil,
+          params: %{atom => any},
           path: String.t() | nil,
           port: :inet.port_number() | nil,
           query: %{String.t() => String.t()},
@@ -114,6 +120,9 @@ defmodule Hologram.Server do
 
   The header name is downcased. If the header already has a value, the new value is
   appended after a comma. Use `put_response_header/3` to replace instead of append.
+
+  The same two headers as for `put_response_header/3` are Hologram's own on a response it
+  writes.
 
   ## Parameters
 
@@ -220,6 +229,10 @@ defmodule Hologram.Server do
 
   Atom keys are automatically converted to string.
 
+  Raises `Hologram.MisuseError` for a key Hologram keeps its own session state under -
+  `:hologram_csrf_token`, `:hologram_session_id` and `:hologram_user_id`. The user id is cleared
+  with `delete_user_id/1`.
+
   ## Parameters
 
     * `server` - The server struct
@@ -230,6 +243,10 @@ defmodule Hologram.Server do
 
   def delete_session(server, key) when is_atom(key) do
     delete_session(server, Atom.to_string(key))
+  end
+
+  def delete_session(_server, key) when key in @reserved_session_keys do
+    raise_reserved_session_key!(key)
   end
 
   def delete_session(server, key) when is_map_key(server.session, key) do
@@ -288,7 +305,8 @@ defmodule Hologram.Server do
   header is dropped from `request_headers` since cookies are exposed via the cookie
   functions, and a request header sent multiple times is comma-joined.
 
-  Excludes "hologram_session" cookie. Populates `session_id` and `user_id`
+  Excludes "hologram_session" cookie, and leaves out a cookie that can't be decoded or holds a
+  refused value, with a warning logged. Populates `session_id` and `user_id`
   from the Phoenix session (each `nil` when the underlying entry is absent),
   and strips those Hologram-managed keys from the `session` map so it
   contains only application-level entries.
@@ -506,6 +524,10 @@ defmodule Hologram.Server do
     * `:same_site` - SameSite attribute (default: `:lax`)
     * `:secure` - Whether the cookie should only be sent over HTTPS (default: `true`)
 
+  The browser can change a cookie before sending it back, so a value holding a function, a
+  `%Hologram.Query{}`, a `%Hologram.File{}` or a `%Hologram.Template.TrustedHTML{}`, at any
+  depth, raises `Hologram.MisuseError`.
+
   ## Examples
 
       iex> server = %Hologram.Server{}
@@ -520,6 +542,11 @@ defmodule Hologram.Server do
   def put_cookie(server, key, value, opts \\ [])
 
   def put_cookie(server, key, value, opts) when is_binary(key) do
+    # The browser sends the value back on later requests, where decoding it refuses what a cookie
+    # can't hold. Refusing it here too raises where the app sets the cookie. The value is stored as
+    # given.
+    ClientTerm.sanitize_deep(value)
+
     new_cookies = Map.put(server.cookies, key, value)
 
     cookie_struct = struct!(Cookie, Keyword.put(opts, :value, value))
@@ -541,6 +568,8 @@ defmodule Hologram.Server do
 
   @doc """
   Sets a temporary (302) redirect to the given target, marking the response as terminal.
+  Both middleware and a page's `init/3` can end the request this way. A component's or layout's
+  `init/3` and a command can't: a redirect set there raises.
 
   The target is either a URL string, used as-is, or a page module, resolved to its path.
   For a page with params, use `put_redirect/3`. For a different status code, follow with
@@ -570,7 +599,8 @@ defmodule Hologram.Server do
 
   @doc """
   Sets a temporary (302) redirect to the given page module with params, marking the
-  response as terminal.
+  response as terminal. Both middleware and a page's `init/3` can end the request this way.
+  A component's or layout's `init/3` and a command can't: a redirect set there raises.
 
   For a different status code, follow with `put_status/2`.
 
@@ -595,8 +625,9 @@ defmodule Hologram.Server do
   Sets a custom response body to be sent to the client.
 
   The body is iodata (a binary or an iolist). Combine with `put_status/2` to build a
-  custom response (the status is what marks the response as terminal and skips the
-  handler).
+  custom response (the status is what marks the response as terminal). Both middleware
+  and a page's `init/3` can end the request this way. With an error status, the body, an
+  empty one included, is sent instead of the app's error page.
 
   ## Parameters
 
@@ -618,6 +649,14 @@ defmodule Hologram.Server do
 
   The header name is downcased, so names are case-insensitive and a later put
   overwrites an earlier one regardless of case.
+
+  Two headers are Hologram's own on a response it writes: `content-type`, since the
+  body is Hologram's, and `content-security-policy`, since a page's policy is set under
+  the `:content_security_policy` config. Setting either raises when Hologram writes the
+  response, a page, a navigation's page data or a command reply, and both are free on a
+  response that middleware or a page's `init/3` ends with `put_status/2`. When an error page
+  is shown in place of that response, both are dropped, with the other headers the Error Pages
+  docs list as describing the body it meant to send. The rest, like `content-language`, go out.
 
   ## Parameters
 
@@ -649,6 +688,10 @@ defmodule Hologram.Server do
   the session is backed by the Phoenix session store, which uses string keys, and recovering
   atom keys would require an unsafe string-to-atom conversion.
 
+  Raises `Hologram.MisuseError` for a key Hologram keeps its own session state under -
+  `:hologram_csrf_token`, `:hologram_session_id` and `:hologram_user_id`. The user id is set with
+  `put_user_id/2`.
+
   ## Parameters
 
     * `server` - The server struct
@@ -660,6 +703,10 @@ defmodule Hologram.Server do
 
   def put_session(server, key, value) when is_atom(key) do
     put_session(server, Atom.to_string(key), value)
+  end
+
+  def put_session(_server, key, _value) when key in @reserved_session_keys do
+    raise_reserved_session_key!(key)
   end
 
   def put_session(server, key, value) when is_binary(key) do
@@ -701,7 +748,18 @@ defmodule Hologram.Server do
   end
 
   @doc """
-  Sets the response status, marking the response as terminal so the handler is skipped.
+  Sets the response status, marking the response as terminal.
+
+  Both middleware and a page's `init/3` can end the request this way. A status set by
+  middleware skips the rest of the middleware and the handler. A status set by a page's
+  `init/3` skips the render: neither the page's template nor its layout runs.
+
+  When a page request ends with an error status (`400..599`) and no response body, the app's
+  error page for that status is shown, if there is one (see `Hologram.ErrorPage`). The response
+  keeps the status.
+
+  A component's or layout's `init/3` and a command can't end the request: a status set there
+  raises.
 
   Accepts an integer status code in the `100..599` range (e.g. `403`) or an atom
   alias (e.g. `:forbidden`), which is resolved to its numeric code. Raises for an
@@ -745,24 +803,40 @@ defmodule Hologram.Server do
   The change is persisted to the session when the server struct is applied. Use
   `delete_user_id/1` to clear the identity.
 
+  Raises `Hologram.MisuseError` for a user id that is not a UTF-8 string or an integer.
+
   ## Parameters
 
     * `server` - The server struct
-    * `user_id` - The user identity (a string, integer, or atom)
+    * `user_id` - The user identity (a UTF-8 string or an integer)
   """
   @spec put_user_id(t(), identity_id()) :: t()
-  def put_user_id(server, user_id)
-
-  def put_user_id(server, user_id)
-      when is_binary(user_id) or is_integer(user_id) or is_atom(user_id) do
-    %{server | user_id: user_id}
+  def put_user_id(server, user_id) do
+    %{server | user_id: validate_user_id!(user_id)}
   end
 
-  # TODO: reconsider if this argument validation is needed once Elixir has static typing
-  def put_user_id(_server, user_id) do
-    raise ArgumentError,
-          "User ID must be a string, integer, or atom, but received #{inspect(user_id)}"
+  @doc false
+  # The one check of a user id, wherever one comes in: put_user_id/2, the session it is persisted
+  # to - which a user id set on the struct directly reaches too - and the actor the framework runs
+  # work as. nil is no user.
+  @spec validate_user_id!(any) :: identity_id | nil
+  def validate_user_id!(nil), do: nil
+
+  def validate_user_id!(user_id) when is_binary(user_id) or is_integer(user_id) do
+    if valid_user_id?(user_id), do: user_id, else: raise_invalid_user_id!(user_id)
   end
+
+  def validate_user_id!(user_id), do: raise_invalid_user_id!(user_id)
+
+  @doc false
+  # A user id is sent to the browser and kept there, so it has to be a value JSON can carry exactly
+  # once it is written as text (see Hologram.Auth.actor_key/1).
+  @spec valid_user_id?(any) :: boolean
+  def valid_user_id?(user_id) when is_integer(user_id), do: true
+
+  def valid_user_id?(user_id) when is_binary(user_id), do: String.valid?(user_id)
+
+  def valid_user_id?(_user_id), do: false
 
   @doc """
   Returns the request's referrer URL, or `nil` when absent.
@@ -814,6 +888,20 @@ defmodule Hologram.Server do
   end
 
   defp ensure_not_cookie_header!(_name), do: :ok
+
+  defp raise_invalid_user_id!(user_id) do
+    raise MisuseError,
+          "User ID must be a UTF-8 string or an integer, but received #{inspect(user_id)}"
+  end
+
+  defp raise_reserved_session_key!("hologram_user_id") do
+    raise MisuseError,
+          ~s(Session key "hologram_user_id" is reserved by Hologram - set the user id with put_user_id/2 and clear it with delete_user_id/1)
+  end
+
+  defp raise_reserved_session_key!(key) do
+    raise MisuseError, "Session key #{inspect(key)} is reserved by Hologram"
+  end
 
   # is_list/1 accepts invalid iolists like [999], so validate the contents (not just
   # the shape) here. iolist_size/1 raises on any non-iodata value (and is O(1) for a
