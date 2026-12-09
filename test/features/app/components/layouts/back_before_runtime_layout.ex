@@ -9,7 +9,8 @@ defmodule HologramFeatureTests.Components.BackBeforeRuntimeLayout do
   # below it held back. The browser runs the rest of the document, the runtime's inline script
   # first, only when the held script has arrived, so the Back is done by then. The driver runs no
   # command while the document loads, so the script is what presses Back. It also marks the
-  # document it runs in, which a reload would take the mark away with.
+  # document it runs in, a mark a reload would take away, and records whether the Back arrived
+  # before the runtime's inline script ran, which is when that script makes `globalThis.Hologram`.
   def template do
     ~HOLO"""
     <!DOCTYPE html>
@@ -28,6 +29,14 @@ defmodule HologramFeatureTests.Components.BackBeforeRuntimeLayout do
 
               sessionStorage.removeItem("history_url_back_before_runtime");
               globalThis.__thisPageLoad = "held";
+
+              addEventListener(
+                "popstate",
+                () => {
+                  globalThis.__backBeforeInlineScript = globalThis.Hologram === undefined;
+                },
+                {once: true}
+              );
 
               history.back();
             })();

@@ -9,8 +9,7 @@ defmodule HologramFeatureTests.HistoryUrl.BackBeforeSocketPage do
   # back. The driver waits for that held bundle before it runs another command, so the script is
   # what presses Back: as the runtime makes its socket, when it has taken Back and Forward over from
   # the document's inline listener, and before the page mounts. The runtime isn't told that the
-  # socket opened until a second after the popstate, which leaves it time to find the socket not
-  # open, and is less than it waits for one.
+  # socket opened until a second after the popstate, so the socket isn't open when the Back arrives.
   def template do
     ~HOLO"""
     <h1 id="back_before_socket_title">History URL / Back Before Socket Page</h1>
