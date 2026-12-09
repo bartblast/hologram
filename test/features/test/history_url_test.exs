@@ -126,6 +126,7 @@ defmodule HologramFeatureTests.HistoryUrlTest do
     |> assert_page(CounterPage)
     |> assert_count(1)
     |> assert_same_page_load()
+    |> assert_script_result("return globalThis.__backBeforeInlineScript;", true)
   end
 
   # The reloaded document's own script presses Back and holds its socket from opening until the
