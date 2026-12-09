@@ -1369,6 +1369,52 @@ defmodule Hologram.Migration.RowEffectsTest do
              ] = RowEffects.differences(dev, production)
     end
 
+    test "names a column whose text constant production's cast can't take as refused" do
+      {dev, production} =
+        effects([
+          ~s(update_entity_type MyApp.Address do
+               add_attribute :rank, :string, default: "2"
+             end),
+          ~s(update_entity_type MyApp.Address do
+               update_attribute :rank, default: "abc"
+               rename_attribute :rank, :points
+               update_attribute :points, type: :integer, default: 3
+             end)
+        ])
+
+      assert [
+               %{
+                 column: "points",
+                 dev: {:const, 2, "int8"},
+                 member: :points,
+                 production: {:refused, "my_app_address", "points"}
+               }
+             ] = RowEffects.differences(dev, production)
+    end
+
+    test "names a column whose float constant is past the integer range as refused" do
+      {dev, production} =
+        effects([
+          ~s(update_entity_type MyApp.Address do
+               add_attribute :score, :float, default: 2.0
+             end),
+          ~s(update_entity_type MyApp.Address do
+               update_attribute :score, default: 1.0e19
+               rename_attribute :score, :points
+               update_attribute :points, type: :integer, default: 3
+             end)
+        ])
+
+      assert [
+               %{
+                 column: "points",
+                 dev: {:const, 2, "int8"},
+                 member: :points,
+                 production: {:refused, "my_app_address", "points"}
+               }
+             ] = RowEffects.differences(dev, production)
+    end
+
     test "folds a constant production's cast takes" do
       {dev, production} =
         effects([

@@ -52,6 +52,7 @@ defmodule Hologram.Migration.RowEffects do
   # so equal effects reached by different op shapes compare equal.
 
   alias Hologram.DB.Codec
+  alias Hologram.DB.DDL
   alias Hologram.DB.Mapper
   alias Hologram.DB.Schema
   alias Hologram.Migration.Renderer
@@ -1302,25 +1303,29 @@ defmodule Hologram.Migration.RowEffects do
   end
 
   # Encoded, cast and decoded, the way `Hologram.Migration.Rows` casts a row's value, and :refused
-  # where the migrator's pre-flight check refuses it. A value that can't be cast so is :error.
+  # where the migrator's pre-flight check refuses it: a value a data-dependent cast takes but
+  # changes, or one it can't take at all, which the check counts too. A value that can't be cast
+  # so otherwise is :error.
   defp cast_value(value, from_sql_type, to_sql_type, enum_types) do
     with {:ok, from_type, from_opts} <- logical_type(from_sql_type, enum_types),
          {:ok, to_type, _to_opts} <- logical_type(to_sql_type, enum_types) do
       native = Codec.decode(value, from_type)
+      data_dependent? = DDL.cast_class(from_sql_type, to_sql_type) == :data_dependent
 
       if preflight_refuses?(native, from_type, to_type),
         do: :refused,
-        else: cast_native(native, from_type, to_type, from_opts)
+        else: cast_native(native, from_type, to_type, from_opts, data_dependent?)
     end
   end
 
-  defp cast_native(native, from_type, to_type, from_opts) do
+  defp cast_native(native, from_type, to_type, from_opts, data_dependent?) do
     wire = Codec.encode_wire(native, from_type)
 
-    with {:ok, cast} <- Cast.value(wire, from_type, to_type, from_opts),
+    with {:cast, {:ok, cast}} <- {:cast, Cast.value(wire, from_type, to_type, from_opts)},
          {:ok, decoded} <- Codec.decode_wire(cast, to_type) do
       {:ok, Codec.encode(decoded, to_type)}
     else
+      {:cast, _not_cast} when data_dependent? -> :refused
       _not_cast -> :error
     end
   end
