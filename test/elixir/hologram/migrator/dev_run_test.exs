@@ -1385,6 +1385,43 @@ defmodule Hologram.Migrator.DevRunTest do
       assert stored_status() == :in_step
     end
 
+    test "asks with no reset when production's cast would refuse the constant the rows hold", %{
+      model: model,
+      scratch: scratch
+    } do
+      opts = opts!("production_refuses_cast_constant")
+      path = draft_path(opts)
+
+      route(scratch, fn ->
+        apply_first_run(
+          opts,
+          task_draft_text(opts, "    add_attribute :score, :float, default: 2.0"),
+          model
+        )
+
+        File.write!(
+          path,
+          task_draft_text(opts, """
+              add_attribute :score, :float, default: 2.0
+              update_attribute :score, default: 1.5
+              rename_attribute :score, :points
+              update_attribute :points, type: :integer, default: 3\
+          """)
+        )
+
+        draft = Generator.compile_draft(path)
+
+        assert {:question, ^path, _line} =
+                 run([@create], draft, model_after(draft.ops), @context, opts)
+
+        text = read_draft(opts)
+
+        assert text =~ "but the finalized migration would refuse them"
+        refute text =~ "Or delete the resolve! line"
+        assert length(Migrator.draft_row().ops) == 1
+      end)
+    end
+
     test "offers no reset with the question about one column while production would refuse the rows over another",
          %{model: model, scratch: scratch} do
       opts = opts!("production_refuses_rows_elsewhere")

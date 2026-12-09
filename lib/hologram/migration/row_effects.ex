@@ -1086,22 +1086,29 @@ defmodule Hologram.Migration.RowEffects do
         state
 
       not refused_tightening?(op, expr, state) ->
-        put_column(state, op.table, op.column, altered(expr, op, state))
+        put_altered(state, op, expr)
 
       match?({:const, nil, _type}, expr) ->
         refuse(state, op.table, op.column)
 
       true ->
-        state = require_value(state, op.table, op.column, expr)
-
-        put_column(state, op.table, op.column, altered(expr, op, state))
+        state
+        |> require_value(op.table, op.column, expr)
+        |> put_altered(op, expr)
     end
   end
 
-  defp altered(expr, op, state) do
-    expr
-    |> fill(op, state)
-    |> retype(op, state)
+  # A constant every row holds that the cast's pre-flight check refuses is refused over any row.
+  defp put_altered(state, op, expr) do
+    altered =
+      expr
+      |> fill(op, state)
+      |> retype(op, state)
+
+    case altered do
+      :refused -> refuse(state, op.table, op.column)
+      altered -> put_column(state, op.table, op.column, altered)
+    end
   end
 
   defp require_value(state, table, column, expr) do
@@ -1285,6 +1292,7 @@ defmodule Hologram.Migration.RowEffects do
       {from_type, {:const, value, _type}} ->
         case cast_value(value, from_type, to_type, state.enum_types) do
           {:ok, cast} -> {:const, cast, to_type}
+          :refused -> :refused
           :error -> {:cast, to_type, expr}
         end
 
@@ -1293,19 +1301,27 @@ defmodule Hologram.Migration.RowEffects do
     end
   end
 
-  # Encoded, cast and decoded, the way `Hologram.Migration.Rows` casts a row's value, and refused
-  # where the migrator's pre-flight check refuses it.
+  # Encoded, cast and decoded, the way `Hologram.Migration.Rows` casts a row's value, and :refused
+  # where the migrator's pre-flight check refuses it. A value that can't be cast so is :error.
   defp cast_value(value, from_sql_type, to_sql_type, enum_types) do
     with {:ok, from_type, from_opts} <- logical_type(from_sql_type, enum_types),
-         {:ok, to_type, _to_opts} <- logical_type(to_sql_type, enum_types),
-         native = Codec.decode(value, from_type),
-         false <- preflight_refuses?(native, from_type, to_type),
-         wire = Codec.encode_wire(native, from_type),
-         {:ok, cast} <- Cast.value(wire, from_type, to_type, from_opts),
+         {:ok, to_type, _to_opts} <- logical_type(to_sql_type, enum_types) do
+      native = Codec.decode(value, from_type)
+
+      if preflight_refuses?(native, from_type, to_type),
+        do: :refused,
+        else: cast_native(native, from_type, to_type, from_opts)
+    end
+  end
+
+  defp cast_native(native, from_type, to_type, from_opts) do
+    wire = Codec.encode_wire(native, from_type)
+
+    with {:ok, cast} <- Cast.value(wire, from_type, to_type, from_opts),
          {:ok, decoded} <- Codec.decode_wire(cast, to_type) do
       {:ok, Codec.encode(decoded, to_type)}
     else
-      _refused -> :error
+      _not_cast -> :error
     end
   end
 
