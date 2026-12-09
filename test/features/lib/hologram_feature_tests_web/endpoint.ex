@@ -20,6 +20,7 @@ defmodule HologramFeatureTestsWeb.Endpoint do
 
   plug HologramFeatureTestsWeb.Plugs.SlowHeadScript
 
+  plug HologramFeatureTestsWeb.Plugs.ForeignNodes
   plug HologramFeatureTestsWeb.Plugs.PhoenixReloadFrame
 
   plug Plug.Static,

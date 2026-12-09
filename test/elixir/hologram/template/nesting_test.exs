@@ -23,6 +23,22 @@ defmodule Hologram.Template.NestingTest do
     end)
   end
 
+  describe "foreign_breakout?/2" do
+    test "tag whose start tag ends foreign content" do
+      assert foreign_breakout?("div", [])
+    end
+
+    test "tag whose start tag doesn't end foreign content" do
+      refute foreign_breakout?("a", [])
+    end
+
+    test "font with a literal color, face or size" do
+      assert foreign_breakout?("font", [{"color", "red"}])
+      refute foreign_breakout?("font", [{"color", nil}])
+      refute foreign_breakout?("font", [{"title", "a"}])
+    end
+  end
+
   describe "check_element/3, unknown parent" do
     test "an element is accepted" do
       assert check_element("tr", [], []) == :ok
@@ -47,11 +63,6 @@ defmodule Hologram.Template.NestingTest do
     test "an element that ends foreign content inside math" do
       assert check_element("p", [], ancestors(~w(math mrow))) ==
                {:error, 1, "ends the <math> before it"}
-    end
-
-    test "an element that ends foreign content, written in uppercase" do
-      assert check_element("DIV", [], ancestors(~w(svg))) ==
-               {:error, 0, "ends the <svg> before it"}
     end
 
     test "an element that ends foreign content, with no svg or math ancestor in the stack" do
@@ -84,11 +95,6 @@ defmodule Hologram.Template.NestingTest do
 
     test "font with a color attribute inside svg" do
       assert check_element("font", [{"color", "red"}], ancestors(~w(svg))) ==
-               {:error, 0, "ends the <svg> before it"}
-    end
-
-    test "font with an uppercase size attribute inside svg" do
-      assert check_element("font", [{"SIZE", "3"}], ancestors(~w(svg))) ==
                {:error, 0, "ends the <svg> before it"}
     end
 
@@ -392,8 +398,8 @@ defmodule Hologram.Template.NestingTest do
       assert check_element("input", [{"type", "hidden"}], ancestors(~w(body table))) == :ok
     end
 
-    test "hidden input written in another case" do
-      assert check_element("input", [{"TYPE", "Hidden"}], ancestors(~w(body table))) == :ok
+    test "hidden input whose type value is written in another case" do
+      assert check_element("input", [{"type", "Hidden"}], ancestors(~w(body table))) == :ok
     end
 
     test "input with a type that isn't literal" do

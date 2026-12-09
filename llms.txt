@@ -15,7 +15,7 @@
 ## Documentation
 
 - [Architecture](https://hologram.page/docs/architecture): Pages and components, code distribution, client-server communication
-- [Template Syntax](https://hologram.page/docs/template-syntax): ~HOLO sigil, HTML markup, nesting rules, @var access, component nodes, dynamic nodes, interpolation, trusted HTML, attribute and prop spread, control flow blocks, keyed lists
+- [Template Syntax](https://hologram.page/docs/template-syntax): ~HOLO sigil, HTML markup, nesting rules, name spelling, @var access, component nodes, dynamic nodes, interpolation, trusted HTML, attribute and prop spread, control flow blocks, keyed lists
 - [Components](https://hologram.page/docs/components): Reusable UI building blocks, props, state, stateful vs stateless, slots, templates
 - [Pages](https://hologram.page/docs/pages): Route entry points, routing and parameters, query parameters and defaults, ending the request from init/3, differences from regular components
 - [Layouts](https://hologram.page/docs/layouts): Root components that wrap page content, specifying layouts, layout templates
@@ -24,7 +24,7 @@
 - [Commands](https://hologram.page/docs/commands): Server-side operations, database/API access, async execution, command targets
 - [Navigation](https://hologram.page/docs/navigation): Link component, params in the path and query string, programmatic navigation, History PushState transitions
 - [Forms](https://hologram.page/docs/forms): Synchronized vs non-synchronized inputs, event handling, input types
-- [DOM](https://hologram.page/docs/dom): Focus control with $focused, autofocus on navigation and insertion, focus events, element refs with $ref and JS.element/1, JS interop changes kept across re-renders
+- [DOM](https://hologram.page/docs/dom): Focus control with $focused, autofocus on navigation and insertion, focus events, element refs with $ref and JS.element/1, JS interop changes kept across re-renders, nodes other tools add
 - [Context](https://hologram.page/docs/context): Sharing data between components without prop drilling
 - [Middleware](https://hologram.page/docs/middleware): Reusable server-side logic running before a page renders or a command executes, composition, dispatch and scoping, request params, terminal responses
 - [Error Pages](https://hologram.page/docs/error-pages): Custom pages for error statuses, defining one with Hologram.ErrorPage, the statuses it covers, differences from other pages, what carries over from the requested page, exceptions

@@ -38,6 +38,11 @@ import {defineModule136Fixture} from "./support/fixtures/renderer/module_136.mjs
 import {defineModule139Fixture} from "./support/fixtures/renderer/module_139.mjs";
 import {defineModule140Fixture} from "./support/fixtures/renderer/module_140.mjs";
 import {defineModule141Fixture} from "./support/fixtures/renderer/module_141.mjs";
+import {defineModule144Fixture} from "./support/fixtures/renderer/module_144.mjs";
+import {defineModule145Fixture} from "./support/fixtures/renderer/module_145.mjs";
+import {defineModule146Fixture} from "./support/fixtures/renderer/module_146.mjs";
+import {defineModule147Fixture} from "./support/fixtures/renderer/module_147.mjs";
+import {defineModule148Fixture} from "./support/fixtures/renderer/module_148.mjs";
 import {defineModule14Fixture} from "./support/fixtures/renderer/module_14.mjs";
 import {defineModule15Fixture} from "./support/fixtures/renderer/module_15.mjs";
 import {defineModule16Fixture} from "./support/fixtures/renderer/module_16.mjs";
@@ -158,6 +163,11 @@ defineModule136Fixture();
 defineModule139Fixture();
 defineModule140Fixture();
 defineModule141Fixture();
+defineModule144Fixture();
+defineModule145Fixture();
+defineModule146Fixture();
+defineModule147Fixture();
+defineModule148Fixture();
 defineModule14Fixture();
 defineModule15Fixture();
 defineModule16Fixture();
@@ -370,6 +380,51 @@ describe("Renderer", () => {
       const expected = vnode("!", "a &amp; b&lt;c&gt; &quot;d&quot; 123");
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    // The client would take the comment for one a trusted HTML range is printed between.
+    it("spelled like the comment a trusted HTML range starts with", () => {
+      // <!--hologram-html-->
+      const node = Type.tuple([
+        Type.atom("public_comment"),
+        Type.list([
+          Type.tuple([Type.atom("text"), Type.bitstring("hologram-html")]),
+        ]),
+      ]);
+
+      const result = Renderer.renderDom(
+        node,
+        context,
+        slots,
+        defaultTarget,
+        parentTagName,
+      );
+
+      assert.deepStrictEqual(result, vnode("!", "hologram&#45;html"));
+    });
+
+    it("spelled like the comment a trusted HTML range ends with", () => {
+      // <!--/hologram-{"html"}-->
+      const node = Type.tuple([
+        Type.atom("public_comment"),
+        Type.list([
+          Type.tuple([Type.atom("text"), Type.bitstring("/hologram-")]),
+          Type.tuple([
+            Type.atom("expression"),
+            Type.tuple([Type.bitstring("html")]),
+          ]),
+        ]),
+      ]);
+
+      const result = Renderer.renderDom(
+        node,
+        context,
+        slots,
+        defaultTarget,
+        parentTagName,
+      );
+
+      assert.deepStrictEqual(result, vnode("!", "/hologram&#45;html"));
     });
 
     it("with a value that isn't valid UTF-8", () => {
@@ -1271,6 +1326,42 @@ describe("Renderer", () => {
             );
 
             Hologram.handleUiEvent.restore();
+          });
+
+          // The browser reads a type value in any case.
+          it("keeps $change event for checkbox element whose type value is upper case", () => {
+            const node = Type.tuple([
+              Type.atom("element"),
+              Type.bitstring("input"),
+              Type.list([
+                Type.tuple([
+                  Type.bitstring("type"),
+                  Type.keywordList([
+                    [Type.atom("text"), Type.bitstring("CHECKBOX")],
+                  ]),
+                ]),
+                Type.tuple([
+                  Type.bitstring("$change"),
+                  Type.list([
+                    Type.tuple([
+                      Type.atom("text"),
+                      Type.bitstring("my_action"),
+                    ]),
+                  ]),
+                ]),
+              ]),
+              Type.list(),
+            ]);
+
+            const vdom = Renderer.renderDom(
+              node,
+              context,
+              slots,
+              defaultTarget,
+              parentTagName,
+            );
+
+            assert.deepStrictEqual(Object.keys(vdom.data.on), ["change"]);
           });
 
           it("maps $change event to $input event for textarea element", () => {
@@ -4757,6 +4848,44 @@ describe("Renderer", () => {
           assert.isUndefined(result.data.hologramFormInputValue);
         });
 
+        // The browser reads a type value in any case.
+        it("radio element whose type value is upper case treats value as regular attribute", () => {
+          const node = Type.tuple([
+            Type.atom("element"),
+            Type.bitstring("input"),
+            Type.list([
+              Type.tuple([
+                Type.bitstring("type"),
+                Type.keywordList([
+                  [Type.atom("text"), Type.bitstring("RADIO")],
+                ]),
+              ]),
+              Type.tuple([
+                Type.bitstring("value"),
+                Type.keywordList([
+                  [Type.atom("text"), Type.bitstring("option1")],
+                ]),
+              ]),
+            ]),
+            Type.list(),
+          ]);
+
+          const result = Renderer.renderDom(
+            node,
+            context,
+            slots,
+            defaultTarget,
+            parentTagName,
+          );
+
+          assert.deepStrictEqual(result.data.attrs, {
+            type: "RADIO",
+            value: "option1",
+          });
+
+          assert.isUndefined(result.data.hologramFormInputValue);
+        });
+
         it("radio element with checked attribute sets up hooks", () => {
           const node = Type.tuple([
             Type.atom("element"),
@@ -5377,14 +5506,6 @@ describe("Renderer", () => {
 
     it("dropped from a style element", () => {
       const result = render(elementWithNonce("style"));
-
-      const expected = vnode("style", {attrs: {rel: "stylesheet"}, on: {}}, []);
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("dropped whatever its case", () => {
-      const result = render(elementWithNonce("style", "NONCE"));
 
       const expected = vnode("style", {attrs: {rel: "stylesheet"}, on: {}}, []);
 
@@ -8491,6 +8612,60 @@ describe("Renderer", () => {
       );
     });
 
+    it("named slot, window or document, with children", () => {
+      for (const tagName of ["slot", "window", "document"]) {
+        // <{"slot"}><span>abc</span></{"slot"}>
+        const childrenDom = Type.list([
+          Type.tuple([
+            Type.atom("element"),
+            Type.bitstring("span"),
+            Type.list(),
+            Type.list([Type.tuple([Type.atom("text"), Type.bitstring("abc")])]),
+          ]),
+        ]);
+
+        const result = render(
+          dynamicTag(Type.bitstring(tagName), Type.list(), childrenDom),
+        );
+
+        assert.deepStrictEqual(
+          result,
+          vnode(tagName, {attrs: {}, on: {}}, [
+            vnode("span", {attrs: {}, on: {}}, ["abc"]),
+          ]),
+        );
+      }
+    });
+
+    it("named slot, without children", () => {
+      // <{"slot"}></{"slot"}>
+      const slotsWithContent = Type.keywordList([
+        [
+          Type.atom("default"),
+          Type.list([Type.tuple([Type.atom("text"), Type.bitstring("abc")])]),
+        ],
+      ]);
+
+      const result = Renderer.renderDom(
+        dynamicTag(Type.bitstring("slot")),
+        context,
+        slotsWithContent,
+        defaultTarget,
+        parentTagName,
+      );
+
+      assert.deepStrictEqual(result, ["abc"]);
+    });
+
+    it("named window or document, without children", () => {
+      for (const tagName of ["window", "document"]) {
+        // <{"window"}></{"window"}>
+        const result = render(dynamicTag(Type.bitstring(tagName)));
+
+        assert.deepStrictEqual(result, Type.nil());
+      }
+    });
+
     it("cid attribute is rendered as a plain HTML attribute", () => {
       const attrsDom = Type.list([
         Type.tuple([
@@ -8611,28 +8786,94 @@ describe("Renderer", () => {
 
     it("tag name with uppercase chars", () => {
       // <{"DIV"}></{"DIV"}>
-      const result = render(dynamicTag(Type.bitstring("DIV")));
-
-      assert.deepStrictEqual(result, vnode("div", {attrs: {}, on: {}}, []));
-    });
-
-    it("SVG tag name that lost its case", () => {
-      // <{"lineargradient"}></{"lineargradient"}>
-      const result = render(dynamicTag(Type.bitstring("lineargradient")));
-
-      assert.deepStrictEqual(
-        result,
-        vnode("linearGradient", {attrs: {}, on: {}}, []),
+      assertBoxedError(
+        () => render(dynamicTag(Type.bitstring("DIV"))),
+        "Hologram.MisuseError",
+        "<DIV> rendered by a template has to be written <div> in HTML",
       );
     });
 
-    it("SVG tag name that is already spelled the way the parser spells it", () => {
-      // <{"linearGradient"}></{"linearGradient"}>
-      const result = render(dynamicTag(Type.bitstring("linearGradient")));
+    it("tag name with mixed case chars", () => {
+      // <{"dIV"}></{"dIV"}>
+      assertBoxedError(
+        () => render(dynamicTag(Type.bitstring("dIV"))),
+        "Hologram.MisuseError",
+        "<dIV> rendered by a template has to be written <div> in HTML",
+      );
+    });
+
+    it("SVG tag name spelled the way the parser spells it, inside SVG", () => {
+      // <svg><{"linearGradient"}></{"linearGradient"}></svg>
+      const node = Type.tuple([
+        Type.atom("element"),
+        Type.bitstring("svg"),
+        Type.list(),
+        Type.list([dynamicTag(Type.bitstring("linearGradient"))]),
+      ]);
 
       assert.deepStrictEqual(
-        result,
-        vnode("linearGradient", {attrs: {}, on: {}}, []),
+        render(node),
+        vnode("svg", {attrs: {}, on: {}}, [
+          vnode("linearGradient", {attrs: {}, on: {}}, []),
+        ]),
+      );
+    });
+
+    it("feDropShadow tag name, inside SVG", () => {
+      // <svg><{"feDropShadow"}></{"feDropShadow"}></svg>
+      const node = Type.tuple([
+        Type.atom("element"),
+        Type.bitstring("svg"),
+        Type.list(),
+        Type.list([dynamicTag(Type.bitstring("feDropShadow"))]),
+      ]);
+
+      assert.deepStrictEqual(
+        render(node),
+        vnode("svg", {attrs: {}, on: {}}, [
+          vnode("feDropShadow", {attrs: {}, on: {}}, []),
+        ]),
+      );
+    });
+
+    it("SVG tag name that lost its case, inside SVG", () => {
+      // <svg><{"lineargradient"}></{"lineargradient"}></svg>
+      const node = Type.tuple([
+        Type.atom("element"),
+        Type.bitstring("svg"),
+        Type.list(),
+        Type.list([dynamicTag(Type.bitstring("lineargradient"))]),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "<lineargradient> rendered by a template has to be written <linearGradient> in SVG",
+      );
+    });
+
+    it("SVG tag name spelled the way the parser spells it in SVG, outside SVG", () => {
+      // <{"linearGradient"}></{"linearGradient"}>
+      assertBoxedError(
+        () => render(dynamicTag(Type.bitstring("linearGradient"))),
+        "Hologram.MisuseError",
+        "<linearGradient> rendered by a template has to be written <lineargradient> in HTML",
+      );
+    });
+
+    it("attribute name with uppercase chars", () => {
+      // <{"div"} tabIndex="1"></{"div"}>
+      const attrsDom = Type.list([
+        Type.tuple([
+          Type.bitstring("tabIndex"),
+          Type.keywordList([[Type.atom("text"), Type.bitstring("1")]]),
+        ]),
+      ]);
+
+      assertBoxedError(
+        () => render(dynamicTag(Type.bitstring("div"), attrsDom)),
+        "Hologram.MisuseError",
+        "the tabIndex attribute on the <div> rendered by a template has to be written tabindex in HTML",
       );
     });
 
@@ -14598,12 +14839,6 @@ describe("Renderer", () => {
         assert.isTrue(isJsonScript([spread]));
       });
 
-      it("attribute name in uppercase", () => {
-        assert.isTrue(
-          isJsonScript([typeAttribute("application/json", "TYPE")]),
-        );
-      });
-
       it("two JSON types", () => {
         assert.isTrue(
           isJsonScript([
@@ -14631,15 +14866,6 @@ describe("Renderer", () => {
         );
       });
 
-      it("JavaScript type and a JSON type under names of different case", () => {
-        assert.isFalse(
-          isJsonScript([
-            typeAttribute("text/javascript", "TYPE"),
-            typeAttribute("application/json"),
-          ]),
-        );
-      });
-
       it("nil", () => {
         assert.isFalse(
           isJsonScript([attribute("type", [expressionNode(Type.nil())])]),
@@ -14658,7 +14884,7 @@ describe("Renderer", () => {
         assert.isTrue(
           isJsonScript([
             typeAttribute("application/json"),
-            attribute("TYPE", [expressionNode(Type.nil())]),
+            attribute("type", [expressionNode(Type.nil())]),
           ]),
         );
       });
@@ -15248,6 +15474,281 @@ describe("Renderer", () => {
       const result = render(node);
 
       assert.equal(result.children[0].sel, "hologram-fill");
+    });
+  });
+
+  // IMPORTANT!
+  // Keep client-side Renderer "name spelling" and server-side Renderer "name spelling" unit tests
+  // consistent.
+  describe("name spelling", () => {
+    const componentNode = (name, childrenDom = []) =>
+      Type.tuple([
+        Type.atom("component"),
+        Type.alias(`Hologram.Test.Fixtures.Template.Renderer.${name}`),
+        Type.list(),
+        Type.list(childrenDom),
+      ]);
+
+    const elementWith = (tagName, attrsDom, childrenDom) =>
+      Type.tuple([
+        Type.atom("element"),
+        Type.bitstring(tagName),
+        Type.list(attrsDom),
+        Type.list(childrenDom),
+      ]);
+
+    const spread = (value) =>
+      Type.tuple([Type.atom("spread"), Type.tuple([value])]);
+
+    const textAttribute = (name, value) =>
+      Type.tuple([
+        Type.bitstring(name),
+        Type.keywordList([[Type.atom("text"), Type.bitstring(value)]]),
+      ]);
+
+    const render = (node) =>
+      Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+
+    it("spread key with uppercase chars", () => {
+      // <div {...%{tabIndex: 1}}></div>
+      const node = elementWith(
+        "div",
+        [spread(Type.map([[Type.atom("tabIndex"), Type.integer(1)]]))],
+        [],
+      );
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "the tabIndex attribute on the <div> rendered by a template has to be written tabindex in HTML",
+      );
+    });
+
+    it("spread key spelled the way the parser spells it in SVG, inside SVG", () => {
+      // <svg {...%{viewBox: "0 0 1 1"}}></svg>
+      const node = elementWith(
+        "svg",
+        [spread(Type.map([[Type.atom("viewBox"), Type.bitstring("0 0 1 1")]]))],
+        [],
+      );
+
+      assert.deepStrictEqual(
+        render(node),
+        vnode("svg", {attrs: {viewBox: "0 0 1 1"}, on: {}}, []),
+      );
+    });
+
+    it("attribute name that lost its case, on a component's top-level element inside SVG", () => {
+      // <div><svg><Module144 /></svg></div>, where Module144 is <path viewbox="0 0 1 1" />
+      const node = elementWith(
+        "div",
+        [],
+        [elementWith("svg", [], [componentNode("Module144")])],
+      );
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "the viewbox attribute on the <path> rendered by Hologram.Test.Fixtures.Template.Renderer.Module144 has to be written viewBox in SVG",
+      );
+    });
+
+    it("attribute name spelled the way the parser spells it, on a component's top-level element inside SVG", () => {
+      // <div><svg><Module145 /></svg></div>, where Module145 is <path viewBox="0 0 1 1" />
+      const node = elementWith(
+        "div",
+        [],
+        [elementWith("svg", [], [componentNode("Module145")])],
+      );
+
+      assert.deepStrictEqual(
+        render(node),
+        vnode("div", {attrs: {}, on: {}}, [
+          vnode("svg", {attrs: {}, on: {}}, [
+            vnode("path", {attrs: {viewBox: "0 0 1 1"}, on: {}}, []),
+          ]),
+        ]),
+      );
+    });
+
+    it("attribute name spelled the way the parser spells it in SVG, on a component's top-level element outside SVG", () => {
+      // <div><Module145 /></div>, where Module145 is <path viewBox="0 0 1 1" />
+      const node = elementWith("div", [], [componentNode("Module145")]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "the viewBox attribute on the <path> rendered by Hologram.Test.Fixtures.Template.Renderer.Module145 has to be written viewbox in HTML",
+      );
+    });
+
+    it("attribute name that lost its case, in slot content placed inside SVG", () => {
+      // <Module146><path viewbox="0 0 1 1" /></Module146>, where Module146 is
+      // <div><svg><slot /></svg></div>
+      const pathNode = elementWith(
+        "path",
+        [textAttribute("viewbox", "0 0 1 1")],
+        [],
+      );
+
+      assertBoxedError(
+        () => render(componentNode("Module146", [pathNode])),
+        "Hologram.MisuseError",
+        "the viewbox attribute on the <path> rendered by a template has to be written viewBox in SVG",
+      );
+    });
+
+    it("attribute name that lost its case, in slot content passed on through a nested slot inside SVG", () => {
+      // <Module147><path viewbox="0 0 1 1" /></Module147>, where Module147 is
+      // <Module148><div><svg><slot /></svg></div></Module148> and Module148 is <slot />
+      const pathNode = elementWith(
+        "path",
+        [textAttribute("viewbox", "0 0 1 1")],
+        [],
+      );
+
+      assertBoxedError(
+        () => render(componentNode("Module147", [pathNode])),
+        "Hologram.MisuseError",
+        "the viewbox attribute on the <path> rendered by a template has to be written viewBox in SVG",
+      );
+    });
+
+    it("attribute name that lost its case, inside a dynamic tag rendered as SVG", () => {
+      // <div><{"svg"}><path viewbox="0 0 1 1" /></{"svg"}></div>
+      const pathNode = elementWith(
+        "path",
+        [textAttribute("viewbox", "0 0 1 1")],
+        [],
+      );
+
+      const node = elementWith(
+        "div",
+        [],
+        [
+          Type.tuple([
+            Type.atom("dynamic_tag"),
+            Type.tuple([Type.bitstring("svg")]),
+            Type.list(),
+            Type.list([pathNode]),
+          ]),
+        ],
+      );
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "the viewbox attribute on the <path> rendered by a template has to be written viewBox in SVG",
+      );
+    });
+
+    it("attribute name that lost its case, inside an annotation-xml", () => {
+      // <div><math><annotation-xml encoding="application/x"><mi definitionurl="a"></mi></annotation-xml></math></div>
+      const miNode = elementWith(
+        "mi",
+        [textAttribute("definitionurl", "a")],
+        [],
+      );
+
+      const annotationXmlNode = elementWith(
+        "annotation-xml",
+        [textAttribute("encoding", "application/x")],
+        [miNode],
+      );
+
+      const node = elementWith(
+        "div",
+        [],
+        [elementWith("math", [], [annotationXmlNode])],
+      );
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "the definitionurl attribute on the <mi> rendered by a template has to be written definitionURL in MathML",
+      );
+    });
+
+    it("attribute name on an element that ends SVG content, in slot content placed inside SVG", () => {
+      // <Module146><font color="red" viewbox="0 0 1 1"></font></Module146>, where Module146 is
+      // <div><svg><slot /></svg></div>
+      const fontNode = elementWith(
+        "font",
+        [textAttribute("color", "red"), textAttribute("viewbox", "0 0 1 1")],
+        [],
+      );
+
+      assertBoxedError(
+        () => render(componentNode("Module146", [fontNode])),
+        "Hologram.MisuseError",
+        "<font> rendered by a template can't be inside the <svg> rendered by Hologram.Test.Fixtures.Template.Renderer.Module146, since the browser's HTML parser ends the <svg> before it",
+      );
+    });
+
+    it("nonce spread key with uppercase chars", () => {
+      // <script {...%{NONCE: "a"}}></script>
+      const node = elementWith(
+        "script",
+        [spread(Type.map([[Type.atom("NONCE"), Type.bitstring("a")]]))],
+        [],
+      );
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "the NONCE attribute on the <script> rendered by a template has to be written nonce in HTML",
+      );
+    });
+
+    it("attribute name that lost its case, inside a dynamic tag named window that holds children", () => {
+      // <div><svg><{"window"}><path viewbox="0 0 1 1" /></{"window"}></svg></div>
+      const pathNode = elementWith(
+        "path",
+        [textAttribute("viewbox", "0 0 1 1")],
+        [],
+      );
+
+      const windowNode = Type.tuple([
+        Type.atom("dynamic_tag"),
+        Type.tuple([Type.bitstring("window")]),
+        Type.list(),
+        Type.list([pathNode]),
+      ]);
+
+      const node = elementWith(
+        "div",
+        [],
+        [elementWith("svg", [], [windowNode])],
+      );
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "the viewbox attribute on the <path> rendered by a template has to be written viewBox in SVG",
+      );
+    });
+
+    it("attribute name spelled the way the parser spells it in MathML, inside MathML", () => {
+      // <math><{"mi"} definitionURL="a"></{"mi"}></math>
+      const node = elementWith(
+        "math",
+        [],
+        [
+          Type.tuple([
+            Type.atom("dynamic_tag"),
+            Type.tuple([Type.bitstring("mi")]),
+            Type.list([textAttribute("definitionURL", "a")]),
+            Type.list(),
+          ]),
+        ],
+      );
+
+      assert.deepStrictEqual(
+        render(node),
+        vnode("math", {attrs: {}, on: {}}, [
+          vnode("mi", {attrs: {definitionURL: "a"}, on: {}}, []),
+        ]),
+      );
     });
   });
 
@@ -15856,7 +16357,7 @@ describe("Renderer", () => {
 
     const element = (tagName, attributes = [], children = []) =>
       Type.tuple([
-        Type.atom("element"),
+        Type.atom("tree_element"),
         Type.bitstring(tagName),
         Type.list(attributes),
         Type.list(children),
@@ -17453,6 +17954,67 @@ describe("Renderer", () => {
       );
     });
 
+    it("a ref on a slot, window or document tag a dynamic tag renders with children", () => {
+      for (const tagName of ["slot", "window", "document"]) {
+        const node = Type.tuple([
+          Type.atom("dynamic_tag"),
+          Type.tuple([Type.bitstring(tagName)]),
+          Type.list([
+            Type.tuple([
+              Type.bitstring("$ref"),
+              Type.keywordList([
+                [Type.atom("expression"), Type.tuple([Type.atom("root")])],
+              ]),
+            ]),
+          ]),
+          Type.list([Type.tuple([Type.atom("text"), Type.bitstring("abc")])]),
+        ]);
+
+        const vdom = render(node);
+
+        assert.strictEqual(vdom.sel, tagName);
+
+        assert.strictEqual(
+          Renderer.refBindings.get(Type.encodeMapKey(Type.atom("root"))).vnode,
+          vdom,
+        );
+
+        Renderer.refBindings.clear();
+      }
+    });
+
+    it("a ref on a slot, window or document tag a dynamic tag renders with children that render nothing, in content passed through a slot", () => {
+      for (const tagName of ["slot", "window", "document"]) {
+        // <Module148><{"window"} $ref={:root}>{%if false}abc{/if}</{"window"}></Module148>
+        const node = Type.tuple([
+          Type.atom("component"),
+          Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module148"),
+          Type.list(),
+          Type.list([
+            Type.tuple([
+              Type.atom("dynamic_tag"),
+              Type.tuple([Type.bitstring(tagName)]),
+              Type.list([
+                Type.tuple([
+                  Type.bitstring("$ref"),
+                  Type.keywordList([
+                    [Type.atom("expression"), Type.tuple([Type.atom("root")])],
+                  ]),
+                ]),
+              ]),
+              Type.list([Type.nil()]),
+            ]),
+          ]),
+        ]);
+
+        const [vdom] = render(node);
+
+        assert.strictEqual(vdom.sel, tagName);
+
+        Renderer.refBindings.clear();
+      }
+    });
+
     it("raises for a ref on a tag a dynamic tag renders that the build keeps refs off", () => {
       const messages = {
         window:
@@ -17663,7 +18225,7 @@ describe("Renderer", () => {
 
     const treeElement = (tagName, attributes = [], childrenTree = []) =>
       Type.tuple([
-        Type.atom("element"),
+        Type.atom("tree_element"),
         Type.bitstring(tagName),
         Type.list(attributes),
         Type.list(childrenTree),
@@ -17672,6 +18234,48 @@ describe("Renderer", () => {
     // A page tree is the document's children, so a single node is wrapped in the list one
     // always is.
     const tree = (...nodes) => Type.list(nodes);
+
+    it("slot element a dynamic tag rendered as an element, with its children", () => {
+      // <{"slot"}><span>abc</span></{"slot"}>
+      const result = Renderer.renderTree(
+        Renderer.decodeTree([["slot", [], [["span", [], ["abc"]]]]]),
+      );
+
+      assert.deepStrictEqual(
+        result.children[0].children[0],
+        vnode("slot", {attrs: {}, on: {}}, [
+          vnode("span", {attrs: {}, on: {}}, ["abc"]),
+        ]),
+      );
+    });
+
+    it("window element a dynamic tag rendered as an element, with its children", () => {
+      // <{"window"}><span>abc</span></{"window"}>
+      const result = Renderer.renderTree(
+        Renderer.decodeTree([["window", [], [["span", [], ["abc"]]]]]),
+      );
+
+      assert.deepStrictEqual(
+        result.children[0].children[0],
+        vnode("window", {attrs: {}, on: {}}, [
+          vnode("span", {attrs: {}, on: {}}, ["abc"]),
+        ]),
+      );
+    });
+
+    it("document element a dynamic tag rendered as an element, with its children", () => {
+      // <{"document"}><span>abc</span></{"document"}>
+      const result = Renderer.renderTree(
+        Renderer.decodeTree([["document", [], [["span", [], ["abc"]]]]]),
+      );
+
+      assert.deepStrictEqual(
+        result.children[0].children[0],
+        vnode("document", {attrs: {}, on: {}}, [
+          vnode("span", {attrs: {}, on: {}}, ["abc"]),
+        ]),
+      );
+    });
 
     it("doesn't check nesting the server already checked", () => {
       // <p><div></div></p>
