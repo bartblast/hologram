@@ -296,7 +296,7 @@ defmodule Hologram.Auth do
   @doc """
   Like grant_role/3, with options. `trust: true` is the only one: it claims the server's own
   authority, so the grant passes no gate, on a row, on a whole type or globally, in a session
-  logged in or not. It is how a sign-up command gives the new user a role:
+  logged in or not. It is how a registration command gives the new user a role:
 
       Auth.grant_role(user, :member, team, trust: true)
       Auth.grant_role(user, MyApp.Admin, :global, trust: true)

@@ -27,7 +27,7 @@ defmodule Mix.Tasks.Holo.Db.Reset do
 
   The test database is built from the data model. Test runs never use the configured test database: each run gets a database of its own (see
   `Hologram.Test.setup/0`). The reset makes the configured one the database for a manual session
-  in the test env, like `MIX_ENV=test HOLOGRAM_START=1 iex -S mix`. A test boot doesn't build the
+  in the test env, like `MIX_ENV=test iex -S mix holo`. A test boot doesn't build the
   schema, so run the reset again after a data model change, before the next such session.
 
   The test env reset also drops what earlier test runs left behind on the server, by name: the
