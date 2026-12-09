@@ -20,10 +20,13 @@ defmodule Hologram.Migrator.Dev do
   alias Hologram.Entity.Model
   alias Hologram.Migration
   alias Hologram.Migration.Compactor
+  alias Hologram.Migration.DraftFills
   alias Hologram.Migration.Generator
   alias Hologram.Migration.HistoryCheck
   alias Hologram.Migration.Loader
   alias Hologram.Migration.Renderer
+  alias Hologram.Migration.RowEffects
+  alias Hologram.Migration.Value
   alias Hologram.Migrator
   alias Hologram.Reflection
   alias Mix.Tasks.Format
@@ -125,9 +128,10 @@ defmodule Hologram.Migrator.Dev do
   database it claimed (see `claim!/1`), before the app starts - and returns what happened. Takes
   what `run/5` takes and runs its steps up to the amend, under the same generator key: first the
   finalized migrations, as `refresh!/3` applies them, then the draft ops past the ones the
-  database applied. Writes nothing to the draft, and compacts nothing. Repairs the indexes the
-  model derives as `run/5` repairs them, and converges the given plan's as `run/5` converges them,
-  so the indexes the queries need stand once the draft applied.
+  database applied. Writes nothing to the draft but the question `run/5` writes when those ops
+  would give the rows other values than the whole draft, and compacts nothing. Repairs the indexes
+  the model derives as `run/5` repairs them, and converges the given plan's as `run/5` converges
+  them, so the indexes the queries need stand once the draft applied.
 
     * `:done` - the database applied draft ops
     * `:nothing_to_do` - there were no draft ops to apply
@@ -397,9 +401,15 @@ defmodule Hologram.Migrator.Dev do
     * `:done` - the database applied draft ops, ones in the draft before the run or ones it wrote
     * `:nothing_to_do` - the database, the draft and the model were in step already
     * `{:question, path, line}` - the draft has a question to answer at the line of its file at
-      the path, one it held or one the run wrote, and the rest of what the run wrote waits for it
-    * `{:failed, reason}` - something raised, and the reason is its message: a
-      finalized migration or the draft failed to apply, the draft failed to compile, folding the
+      the path, one it held or one the run wrote, and the rest of what the run wrote waits for it.
+      One the run wrote can also ask which values the rows that existed before the draft get,
+      when the draft ops past the ones the database applied, applied on their own, would give
+      them other values than the whole draft gives them, as production applies it: none of those
+      ops are applied (see `Hologram.Migration.Generator.ask_backfill/3`)
+    * `{:failed, reason}` - those ops would give the rows other values, or production would
+      refuse them, and no backfill on a line the database applied makes the two match, or
+      working out their values raised: none of them are applied, and the reason says how to go on. Or something raised, and the reason is its
+      message: a finalized migration or the draft failed to apply, the draft failed to compile, folding the
       migrations and the draft raised, the draft rendered whole was refused, as a reset or a
       finalize would refuse it, with none of its ops applied past the ones applied before, the
       finalized migrations or the draft the database applied changed while the run waited for the
@@ -480,16 +490,19 @@ defmodule Hologram.Migrator.Dev do
       (see `Hologram.Migrator.draft_row/0`) the draft no longer begins with (no draft counts as
       one with no ops), or a draft beside a finalized migration it hasn't applied, like one a
       teammate merged or another branch's. The one such migration holding the very ops of the
-      applied draft, and its Elixir fns' code, and sorting after every migration it applied, is
-      the draft finalized, which isn't out of step
+      applied draft, or ops that count as those (see below), and its Elixir fns' code, and
+      sorting after every migration it applied, is the draft finalized, which isn't out of step
     * `:mismatch` - what `mix holo.db.migrate` brings in step: finalized migrations it hasn't
       applied, the draft finalized, a draft with unanswered questions or with ops past the ones it
       applied, or a data model the finalized migrations and the draft don't produce, folding them
       raising included
     * `:in_step` - none of the above
 
-  The ops are compared as `Hologram.Migration.HistoryCheck.comparable_ops/1` compares them. The
-  draft's code of the Elixir fns in the ops the database applied from it is compared too, as
+  The ops are compared as `Hologram.Migration.HistoryCheck.comparable_ops/1` compares them, but
+  ops that differ from the applied draft's only in constant backfills put on, changed or taken off
+  count as those when, each rendered whole from the model of the finalized migrations the database
+  applied, they leave the rows that predate the draft as the applied draft's do. The draft's code
+  of the Elixir fns in the ops the database applied from it is compared too, as
   `Hologram.Migration.HistoryCheck.same_fn_code?/4` compares it, so an edit to one is out of step.
   So is the draft finalized's, against the applied draft's, once both went through the formatter
   finalize formats with (see `Hologram.Migration.HistoryCheck.same_formatted_fn_code?/5`): the
@@ -555,8 +568,9 @@ defmodule Hologram.Migrator.Dev do
   # reload pass can change meanwhile, as by applying a finalized migration another branch's code
   # holds. So under the lock, the database has to hold the given finalized migrations, and no other,
   # and the given number of the draft's ops as its applied draft, or the run applies nothing and
-  # fails, saying to run it again.
-  defp apply_draft_rest(migrations, draft, applied_count, context) do
+  # fails, saying to run it again. Held, the ops are checked to leave the rows that existed before
+  # the draft as the whole draft would (see draft_fills/4), or nothing applies.
+  defp apply_draft_rest(migrations, draft, applied_count, context, opts) do
     if length(draft.ops) > applied_count do
       finalized_model = fold_ops(migrations)
       Renderer.render(draft.ops, finalized_model)
@@ -564,43 +578,191 @@ defmodule Hologram.Migrator.Dev do
       pre_model = Model.fold(finalized_model, Enum.take(draft.ops, applied_count))
 
       Migrator.with_migration_lock(fn ->
-        apply_held_rest(migrations, draft, applied_count, pre_model, context)
+        apply_held_rest(
+          migrations,
+          draft,
+          applied_count,
+          {finalized_model, pre_model},
+          context,
+          opts
+        )
       end)
     else
       false
     end
   end
 
-  defp apply_held_rest(migrations, draft, applied_count, pre_model, context) do
-    if history_held?(migrations, draft, applied_count) do
-      forget_plan()
-      Migrator.create_missing_indexes(pre_model)
-      Migrator.recover_replacements(pre_model)
-      Migrator.apply_draft_ops!(draft, Enum.drop(draft.ops, applied_count), pre_model, context)
+  # The dev database applies the draft run by run, and production the finalized migration whole,
+  # which can fill or cast the rows that existed before the draft otherwise, as with a default
+  # changed after the run that filled a required add with it. The dev database holds what one
+  # render of the ops it applied gives the rows (see apply_draft_rest/5's callers and
+  # applied_prefix?/3), so the ops past them are compared, applied after that render, with the
+  # whole draft's render (see Hologram.Migration.RowEffects). Returns :same when they leave the
+  # rows alike. Otherwise the draft gets the question asking which values the rows get, answered
+  # with a backfill on an applied line (see Hologram.Migration.DraftFills), also when production
+  # would refuse the rows, or the run fails, naming the ways past, when no backfill makes the two
+  # match.
+  defp draft_fills(_draft, 0, _finalized_model, _opts), do: :same
 
-      true
+  defp draft_fills(draft, applied_count, finalized_model, opts) do
+    {applied, new} = Enum.split(draft.ops, applied_count)
+
+    case row_effects(applied, new, draft.ops, finalized_model) do
+      {:ok, dev, production} ->
+        if RowEffects.same?(dev, production),
+          do: :same,
+          else: fills_differ(draft, applied_count, finalized_model, {dev, production}, opts)
+
+      {:error, message} ->
+        {:failed,
+         "can't compare the values the rows that existed before the draft get in the dev " <>
+           "database, which applies the draft run by run, with the ones the finalized " <>
+           "migration would give them: #{message} - run mix holo.db.reset to apply the whole " <>
+           "draft again"}
+    end
+  end
+
+  defp row_effects(applied, new, ops, finalized_model) do
+    {:ok, RowEffects.of([applied, new], finalized_model), RowEffects.of([ops], finalized_model)}
+  rescue
+    error -> {:error, Exception.message(error)}
+  end
+
+  # The search checks a backfill against the applied ops the dev database holds, as the next run's
+  # applied_prefix?/3 does, which the draft's can differ from in backfills already answered. With
+  # no answer, a column production refuses fails the run with no reset offered, since a reset
+  # can't get past it: a dev database holding no such rows lets the draft through, and production
+  # still refuses it.
+  defp fills_differ(draft, applied_count, finalized_model, {dev, production}, opts) do
+    differences = RowEffects.differences(dev, production)
+    lines = new_lines(draft, applied_count)
+    applied_ops = Migrator.draft_row().ops
+
+    case DraftFills.backfill_answer(draft.ops, applied_ops, finalized_model, dev, production) do
+      {:ok, answer} ->
+        question =
+          Map.merge(answer, %{
+            lines: lines,
+            refused_elsewhere: refused_elsewhere(differences, answer)
+          })
+
+        {:ok, path, [line | _lines]} = Generator.ask_backfill(draft, question, opts)
+
+        {:question, path, line}
+
+      :none ->
+        case Enum.find(differences, &match?(%{production: {:refused, _table, _column}}, &1)) do
+          nil -> {:failed, fills_differ_message(hd(differences), lines)}
+          refused -> {:failed, refused_message(refused, lines)}
+        end
+    end
+  end
+
+  # The members whose rows production would refuse besides the answer's column, which a reset
+  # offered with the answer would hide. A refused group of created rows counts too, also over the
+  # answer's member. A column the draft's end holds no member of is named by its column.
+  defp refused_elsewhere(differences, answer) do
+    for %{production: {:refused, table, column}} = difference <- differences,
+        {table, column} != answer.column,
+        uniq: true,
+        do: {difference.entity_type, difference.member || column}
+  end
+
+  defp fills_differ_message(difference, lines) do
+    {numbers, them, their} = line_words(lines)
+
+    "#{rows_differ(difference)}, and a backfill can't make the two match: production applies " <>
+      "#{numbers} together with the lines above #{them}, the dev database applied #{them} on " <>
+      "#{their} own. Run mix holo.db.reset to apply the whole " <>
+      "draft again. " <> own_migration_advice("Or keep", numbers)
+  end
+
+  defp refused_message(difference, lines) do
+    {numbers, them, their} = line_words(lines)
+
+    "#{rows_differ(difference)}: production applies #{numbers} together with the lines above " <>
+      "#{them}, the dev database applied #{them} on #{their} own. " <>
+      own_migration_advice("Keep", numbers)
+  end
+
+  defp new_lines(draft, applied_count) do
+    draft.ops
+    |> Enum.drop(applied_count)
+    |> Enum.map(& &1[:line])
+    |> Enum.reject(&is_nil/1)
+    |> Enum.uniq()
+  end
+
+  defp line_words(lines) do
+    {noun, them, their} =
+      if match?([_line], lines), do: {"line", "it", "its"}, else: {"lines", "them", "their"}
+
+    {"#{noun} #{Generator.line_numbers(lines)}", them, their}
+  end
+
+  defp own_migration_advice(lead, numbers) do
+    "#{lead} the change for a migration of its own: undo it in the code and take #{numbers} out " <>
+      "of the draft, run mix holo.db.finalize, then make the change again and run mix holo.db.migrate"
+  end
+
+  # A difference names the entity type of its table, also for a group of rows a create made in it,
+  # and the column by its member, or by its name when the draft's end holds no member of it, as for
+  # a column a later line deletes.
+  defp rows_differ(%{production: {:refused, _table, _column}} = difference) do
+    "the finalized migration would refuse #{inspect(difference.entity_type)} rows that " <>
+      "existed before the draft, over the #{column_name(difference)} values the dev database " <>
+      "gave them"
+  end
+
+  defp rows_differ(%{column: nil, entity_type: entity_type}) do
+    "the finalized migration would make other #{inspect(entity_type)} rows from the rows that " <>
+      "existed before the draft than the dev database made"
+  end
+
+  defp rows_differ(difference) do
+    "existing #{inspect(difference.entity_type)} rows would get other " <>
+      "#{column_name(difference)} values in production than the dev database gave them"
+  end
+
+  defp column_name(%{member: nil, column: column}), do: "#{inspect(column)} column"
+
+  defp column_name(%{member: member}), do: inspect(member)
+
+  defp apply_held_rest(migrations, draft, applied_count, models, context, opts) do
+    {finalized_model, pre_model} = models
+
+    if history_held?(migrations, draft, applied_count, finalized_model) do
+      with :same <- draft_fills(draft, applied_count, finalized_model, opts) do
+        forget_plan()
+        Migrator.create_missing_indexes(pre_model)
+        Migrator.recover_replacements(pre_model)
+        Migrator.apply_draft_ops!(draft, Enum.drop(draft.ops, applied_count), pre_model, context)
+
+        true
+      end
     else
       {:failed, "the dev database changed while the run waited for it - run it again"}
     end
   end
 
-  defp history_held?(migrations, draft, applied_count) do
+  defp history_held?(migrations, draft, applied_count, finalized_model) do
     held_draft? =
       case Migrator.draft_row() do
         nil ->
           applied_count == 0
 
         applied_draft ->
-          length(applied_draft.ops) == applied_count and applied_prefix?(applied_draft, draft)
+          length(applied_draft.ops) == applied_count and
+            applied_prefix?(applied_draft, draft, fn -> finalized_model end)
       end
 
     held_draft? and Migrator.applied_versions() == MapSet.new(migrations, & &1.version)
   end
 
-  defp apply_draft_rest(_migrations, nil, _context), do: false
+  defp apply_draft_rest(_migrations, nil, _context, _opts), do: false
 
-  defp apply_draft_rest(migrations, draft, context),
-    do: apply_draft_rest(migrations, draft, applied_count(), context)
+  defp apply_draft_rest(migrations, draft, context, opts),
+    do: apply_draft_rest(migrations, draft, applied_count(), context, opts)
 
   # The run's steps up to the amend: past them the database applied the finalized migrations and
   # the draft's ops, unless a step returns why not. Returns {:applied, whether it applied draft ops}.
@@ -609,7 +771,7 @@ defmodule Hologram.Migrator.Dev do
          :ok <- run_refresh(migrations, model, context, opts[:status_stamp]),
          :mismatch <- held_run_status(migrations, draft, model, context, opts[:status_stamp]),
          :ok <- draft_question(draft, opts),
-         applied? when is_boolean(applied?) <- apply_draft_rest(migrations, draft, context) do
+         applied? when is_boolean(applied?) <- apply_draft_rest(migrations, draft, context, opts) do
       {:applied, applied?}
     end
   end
@@ -823,11 +985,12 @@ defmodule Hologram.Migrator.Dev do
     written = Generator.compile_draft(path)
     applied_draft = Migrator.draft_row()
 
-    if applied_draft == nil or applied_prefix?(applied_draft, written) do
+    if applied_draft == nil or
+         applied_prefix?(applied_draft, written, fn -> fold_ops(migrations) end) do
       draft_count = if draft, do: length(draft.ops), else: 0
 
       with applied? when is_boolean(applied?) <-
-             apply_draft_rest(migrations, written, draft_count, context) do
+             apply_draft_rest(migrations, written, draft_count, context, opts) do
         compacted = compact_draft(migrations, written, model, context, opts)
 
         leave_status(migrations, compacted, model, context)
@@ -925,9 +1088,10 @@ defmodule Hologram.Migrator.Dev do
            run_generator(migrations, draft, model, context, opts),
          true <- draft_exists?(opts) || :no_draft do
       applied_draft = Migrator.draft_row()
+      take_model = fn -> fold_ops(migrations) end
 
       applied? = fn migration ->
-        applied_draft != nil and finalized?([migration], applied_draft, context)
+        applied_draft != nil and finalized?([migration], applied_draft, take_model, context)
       end
 
       migration =
@@ -965,11 +1129,12 @@ defmodule Hologram.Migrator.Dev do
   end
 
   # The draft finalized: the one migration the database hasn't applied holds the applied draft's
-  # ops, and their Elixir fns are the code that ran. Finalize formats the finalized file with the
-  # project's formatter, whose plugins can rewrite an fn, so both sides go through it before their
-  # fns are compared.
-  defp finalized?([migration], applied_draft, context) do
-    HistoryCheck.comparable_ops(migration.ops) == HistoryCheck.comparable_ops(applied_draft.ops) and
+  # ops, or ops that leave the rows as those did (see same_ops_or_rows?/3), from the model the given
+  # function returns, the one of the migrations the database applied, and their Elixir fns are the
+  # code that ran. Finalize formats the finalized file with the project's formatter, whose plugins
+  # can rewrite an fn, so both sides go through it before their fns are compared.
+  defp finalized?([migration], applied_draft, take_model, context) do
+    same_ops_or_rows?(applied_draft.ops, migration.ops, take_model) and
       HistoryCheck.same_formatted_fn_code?(
         applied_draft.ops,
         applied_draft.source_code,
@@ -979,14 +1144,14 @@ defmodule Hologram.Migrator.Dev do
       )
   end
 
-  defp finalized?(_pending, _applied_draft, _context), do: false
+  defp finalized?(_pending, _applied_draft, _take_model, _context), do: false
 
   # The applied draft finalized, recorded in its place without running: only when it sorts after
   # every migration the database applied, as a finalized draft does. One sorting before them, as a
   # branch switch can bring, would run before them where the migrations replay, so recording it
   # after them leaves a database the replay wouldn't build.
-  defp adoptable?(pending, applied_draft, applied_versions, context) do
-    finalized?(pending, applied_draft, context) and
+  defp adoptable?(pending, applied_draft, applied_versions, take_model, context) do
+    finalized?(pending, applied_draft, take_model, context) and
       Enum.all?(applied_versions, &(&1 < hd(pending).version))
   end
 
@@ -1080,6 +1245,11 @@ defmodule Hologram.Migrator.Dev do
       raise "the finalized migrations and the compacted draft don't produce the data model"
     end
 
+    if not keeps_rows?(draft, compacted, migrations, opts) do
+      raise "the compacted draft isn't shown to leave the rows that predate the draft as the " <>
+              "draft does"
+    end
+
     # A row with no ops would hold back the pending finalized migrations, which match no draft.
     Migrator.with_migration_lock(fn ->
       if compacted.ops == [],
@@ -1096,6 +1266,26 @@ defmodule Hologram.Migrator.Dev do
     error -> restore_uncompacted(draft, compacted_source, error, opts)
   catch
     :exit, reason -> restore_uncompacted(draft, compacted_source, reason, opts)
+  end
+
+  # The compacted draft leaves the rows that predate the draft as the draft does, each rendered whole
+  # from the finalized migrations' model, which is what dev's rows hold and what production does
+  # with the draft (see Hologram.Migration.RowEffects.same_rows?/4). Its Elixir fns are compared by
+  # their code, which a compaction moves and merges, renaming the functions they compile to. Both
+  # sources are read through the formatter the compacted text went through, so what its plugins
+  # rewrite reads alike, trusting a rewrite to keep what an fn computes, as finalize does (see
+  # Hologram.Migration.HistoryCheck.same_formatted_fn_code?/5). A fill by an fn whose code can't be
+  # read keeps the draft uncompacted.
+  defp keeps_rows?(draft, compacted, migrations, opts) do
+    format = Keyword.get(opts, :format, & &1)
+
+    RowEffects.same_rows?(
+      draft.ops,
+      compacted.ops,
+      fold_ops(migrations),
+      {HistoryCheck.fn_codes(draft.ops, draft.source_code, format),
+       HistoryCheck.fn_codes(compacted.ops, compacted.source_code, format)}
+    )
   end
 
   # Stores the status the run leaves, and repairs the indexes when it's in step - unless a live
@@ -1140,24 +1330,35 @@ defmodule Hologram.Migrator.Dev do
   end
 
   defp out_of_step?(recorded, migrations, pending, applied_draft, draft, context) do
+    applied = MapSet.new(recorded, & &1.version)
+
     history_changed?(recorded, migrations, context) or
       (applied_draft != nil and
-         not adoptable?(pending, applied_draft, Enum.map(recorded, & &1.version), context) and
-         (pending != [] or not applied_prefix?(applied_draft, draft)))
+         not adoptable?(
+           pending,
+           applied_draft,
+           applied,
+           fn -> fold_applied(migrations, applied) end,
+           context
+         ) and
+         (pending != [] or
+            not applied_prefix?(applied_draft, draft, fn -> fold_ops(migrations) end)))
   end
 
-  # The draft begins with the ops the database applied from the draft, and their Elixir fns are the
-  # code that ran: an edited one would fill the rows otherwise where the draft runs next.
-  defp applied_prefix?(applied_draft, nil) do
-    applied_prefix?(applied_draft, %{ops: [], source_code: nil})
+  # The draft begins with the ops the database applied from the draft, or with ops that leave the
+  # rows as those did (see same_ops_or_rows?/3), from the model the given function returns, the
+  # finalized migrations' one. And their Elixir fns are the code that ran: an edited one would fill
+  # the rows otherwise where the draft runs next.
+  defp applied_prefix?(applied_draft, nil, take_model) do
+    applied_prefix?(applied_draft, %{ops: [], source_code: nil}, take_model)
   end
 
-  defp applied_prefix?(applied_draft, draft) do
+  defp applied_prefix?(applied_draft, draft, take_model) do
     applied_count = length(applied_draft.ops)
     leading_ops = Enum.take(draft.ops, applied_count)
 
     applied_count <= length(draft.ops) and
-      HistoryCheck.comparable_ops(applied_draft.ops) == HistoryCheck.comparable_ops(leading_ops) and
+      same_ops_or_rows?(applied_draft.ops, leading_ops, take_model) and
       HistoryCheck.same_fn_code?(
         applied_draft.ops,
         applied_draft.source_code,
@@ -1165,6 +1366,73 @@ defmodule Hologram.Migrator.Dev do
         draft.source_code
       )
   end
+
+  # The given ops are the applied ones, as HistoryCheck.comparable_ops/1 compares them, or differ
+  # from them only in constant backfills put on, changed or taken off, which leave the rows that
+  # predate the draft as the applied ones did. Dev's rows are what one render of the applied ops
+  # gives them, so the two are rendered whole from the model the given function returns, taken only
+  # then, and compared (see Hologram.Migration.RowEffects.same_rows?/3). That compares Elixir fn
+  # backfills by name only, so the callers compare their code too: an edited one stays out of step.
+  # A render or fold raising, as one refusing the edited ops, means they don't leave the same rows.
+  defp same_ops_or_rows?(applied_ops, ops, take_model) do
+    cond do
+      HistoryCheck.comparable_ops(applied_ops) == HistoryCheck.comparable_ops(ops) ->
+        true
+
+      comparable_without_constant_backfills(applied_ops) ==
+          comparable_without_constant_backfills(ops) ->
+        same_rows_kept?(applied_ops, ops, take_model)
+
+      true ->
+        false
+    end
+  end
+
+  defp same_rows_kept?(applied_ops, ops, take_model) do
+    RowEffects.same_rows?(applied_ops, ops, take_model.())
+  rescue
+    _error -> false
+  end
+
+  defp comparable_without_constant_backfills(ops) do
+    ops
+    |> Enum.map(&without_constant_backfill/1)
+    |> HistoryCheck.comparable_ops()
+  end
+
+  # The op with its constant backfills taken out of its options and changes, where an op carries
+  # them (see Hologram.Migration.Value.fetch_backfill/1). A computed one is a Value struct, which
+  # stays.
+  defp without_constant_backfill(op) do
+    if Value.fetch_backfill(op) == :error do
+      op
+    else
+      op
+      |> drop_constant_backfill(:opts)
+      |> drop_constant_backfill(:changes)
+    end
+  end
+
+  defp drop_constant_backfill(op, key) do
+    case op do
+      %{^key => %{backfill: backfill} = options} when not is_struct(backfill, Value) ->
+        %{op | key => Map.delete(options, :backfill)}
+
+      %{^key => options} when is_list(options) ->
+        if List.improper?(options),
+          do: op,
+          else: %{op | key => Enum.reject(options, &constant_backfill?/1)}
+
+      _op ->
+        op
+    end
+  end
+
+  defp constant_backfill?({:backfill, %Value{}}), do: false
+
+  defp constant_backfill?({:backfill, _constant}), do: true
+
+  defp constant_backfill?(_option), do: false
 
   # The draft finalized: the migration holds the applied draft's ops, which the database ran already,
   # so its row is written as though it ran.
@@ -1240,7 +1508,13 @@ defmodule Hologram.Migrator.Dev do
           applied_draft == nil ->
             apply_finalized(migrations, applied, pending, context)
 
-          adoptable?(pending, applied_draft, applied, context) ->
+          adoptable?(
+            pending,
+            applied_draft,
+            applied,
+            fn -> fold_applied(migrations, applied) end,
+            context
+          ) ->
             record_finalized(hd(pending), migrations, applied, context)
 
           true ->

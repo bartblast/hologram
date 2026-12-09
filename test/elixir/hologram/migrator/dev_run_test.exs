@@ -123,13 +123,156 @@ defmodule Hologram.Migrator.DevRunTest do
   # The given draft text with an update_entity_type block on MyApp.Task holding the given line
   # appended to its module.
   defp append_block(text, line) do
-    String.replace(text, ~r/\nend\n\z/, """
+    String.replace(
+      text,
+      ~r/\nend\n\z/,
+      normalize_newlines("""
+
+        update_entity_type MyApp.Task do
+          #{line}
+        end
+      end
+      """)
+    )
+  end
+
+  # The draft text of a required city on MyApp.Task, filled by its default.
+  defp city_draft_text(opts) do
+    normalize_newlines("""
+    defmodule #{inspect(opts[:namespace])}.Draft do
+      use Hologram.Migration
 
       update_entity_type MyApp.Task do
-        #{line}
+        add_attribute :city, :string, default: "Rome"
       end
     end
     """)
+  end
+
+  defp cities do
+    {:ok, %{rows: rows}} =
+      Connection.query(~s|SELECT "city" FROM "hologram_data"."my_app_task"|)
+
+    List.flatten(rows)
+  end
+
+  defp zips do
+    {:ok, %{rows: rows}} =
+      Connection.query(~s|SELECT "zip" FROM "hologram_data"."my_app_task"|)
+
+    List.flatten(rows)
+  end
+
+  # A draft of MyApp.Task updated by the given body.
+  defp task_draft_text(opts, body) do
+    normalize_newlines("""
+    defmodule #{inspect(opts[:namespace])}.Draft do
+      use Hologram.Migration
+
+      update_entity_type MyApp.Task do
+    #{body}
+      end
+    end
+    """)
+  end
+
+  # The dev database applying the draft of the given text in a run of its own, past a task that
+  # existed before it.
+  defp apply_first_run(opts, text, model) do
+    insert_task()
+    write_draft(opts, text)
+
+    draft =
+      opts
+      |> draft_path()
+      |> Generator.compile_draft()
+
+    Migrator.apply_draft_ops!(draft, draft.ops, model, @context)
+  end
+
+  # The run asking which values the rows get for the given attribute, answered with the given
+  # default, the value the dev database gave the rows, as the backfill of the attribute's add.
+  defp answer_backfill(opts, name, default) do
+    path = draft_path(opts)
+    draft = Generator.compile_draft(path)
+    rows = {cities(), Migrator.draft_row().ops}
+
+    assert {:question, ^path, line} =
+             run([@create], draft, model_after(draft.ops), @context, opts)
+
+    lines =
+      opts
+      |> read_draft()
+      |> String.split("\n")
+
+    assert Enum.at(lines, line - 1) =~ "resolve! :backfill, attribute: #{inspect(name)}"
+    assert {cities(), Migrator.draft_row().ops} == rows
+
+    answered =
+      lines
+      |> List.delete_at(line - 1)
+      |> Enum.join("\n")
+      |> String.replace(
+        "add_attribute #{inspect(name)}, :string, default: #{default}\n",
+        "add_attribute #{inspect(name)}, :string, default: #{default}, backfill: #{default}\n"
+      )
+
+    File.write!(path, answered)
+  end
+
+  # The run applying the given second line of a draft past the given first one, which the dev
+  # database applied in a run of its own, with no question, since the two leave the rows that
+  # existed before the draft as the whole draft does.
+  defp assert_second_run_applies(scratch, model, test_dir, first, second) do
+    opts = opts!(test_dir)
+    path = draft_path(opts)
+
+    route(scratch, fn ->
+      apply_first_run(opts, task_draft_text(opts, "    " <> first), model)
+
+      File.write!(path, task_draft_text(opts, "    #{first}\n    #{second}"))
+      draft = Generator.compile_draft(path)
+
+      assert run([@create], draft, model_after(draft.ops), @context, opts) == :done
+      refute read_draft(opts) =~ "resolve!"
+    end)
+
+    assert stored_status() == :in_step
+  end
+
+  # A run compacting away the chain holding the draft's first fn backfill, which leaves the second
+  # one, and returns the compacted draft's text.
+  defp assert_compacts_fn_backfills(scratch, opts) do
+    path = draft_path(opts)
+
+    route(scratch, fn ->
+      assert run([@create], nil, model_after([add_attribute(:title, 3)]), @context, opts) ==
+               :done
+
+      text =
+        opts
+        |> read_draft()
+        |> append_block(
+          "add_attribute :zone, :string, optional: true, backfill: fn title -> String.trim(title) end"
+        )
+        |> append_block("delete_attribute :zone")
+        |> append_block(
+          "add_attribute :label, :string, optional: true, backfill: fn title -> String.upcase(title) end"
+        )
+
+      File.write!(path, text)
+      draft = Generator.compile_draft(path)
+      current_model = model_after([add_attribute(:title, 3), add_attribute(:label, 4)])
+
+      assert run([@create], draft, current_model, @context, opts) == :done
+      assert draft_ops() == [:add_attribute, :add_attribute]
+      assert stored_status() == :in_step
+    end)
+
+    text = read_draft(opts)
+    refute text =~ "zone"
+
+    text
   end
 
   defp column_exists?(column) do
@@ -197,10 +340,12 @@ defmodule Hologram.Migrator.DevRunTest do
 
   defp draft_path(opts), do: Path.join(opts[:dir], "draft.ex")
 
+  # The test file's heredocs hold CRLF line breaks where it's checked out with them, while the
+  # generator writes LF ones.
   defp write_draft(opts, text) do
     opts
     |> draft_path()
-    |> File.write!(text)
+    |> File.write!(normalize_newlines(text))
   end
 
   # A draft of the given ops whose file holds the text it compiled from.
@@ -1037,6 +1182,516 @@ defmodule Hologram.Migrator.DevRunTest do
       assert stored_status() == :in_step
     end
 
+    test "applies the draft ops past the applied ones once a constant backfill that keeps the rows is put on one of them",
+         %{model: model, scratch: scratch} do
+      opts = opts!("backfill_keeps_rows")
+      path = draft_path(opts)
+
+      write_draft(opts, city_draft_text(opts))
+
+      [{module, _bytecode}] = Code.compile_file(path)
+      applied_draft = Loader.draft([module])
+
+      route(scratch, fn ->
+        insert_task()
+        Migrator.apply_draft_ops!(applied_draft, applied_draft.ops, model, @context)
+
+        text =
+          opts
+          |> read_draft()
+          |> String.replace(~s(default: "Rome"\n), """
+          default: "Rome", backfill: "Rome"
+              add_attribute :note, :string, optional: true
+          """)
+
+        File.write!(path, text)
+        draft = Generator.compile_draft(path)
+        current_model = model_after(draft.ops)
+
+        assert run([@create], draft, current_model, @context, opts) == :done
+        assert column_exists?("note")
+        assert cities() == ["Rome"]
+        assert draft_ops() == [:add_attribute, :add_attribute]
+      end)
+
+      assert stored_status() == :in_step
+    end
+
+    test "asks which values the rows get when a default changed after the run that filled a required add",
+         %{scratch: scratch} do
+      opts = opts!("asks_backfill")
+      path = draft_path(opts)
+      rome = %{add_attribute(:city, 3) | opts: [default: "Rome"]}
+      paris_model = model_after([%{rome | opts: [default: "Paris"]}])
+
+      route(scratch, fn ->
+        insert_task()
+
+        assert run([@create], nil, model_after([rome]), @context, opts) == :done
+
+        draft = Generator.compile_draft(path)
+
+        assert {:question, ^path, line} = run([@create], draft, paris_model, @context, opts)
+
+        text = read_draft(opts)
+        lines = String.split(text, "\n")
+
+        assert Enum.at(lines, line - 1) =~ "resolve! :backfill, attribute: :city"
+        assert text =~ ~s(update_attribute :city, default: "Paris")
+        assert text =~ ~s(#   backfill: "Rome")
+        assert draft_ops() == [:add_attribute]
+        assert cities() == ["Rome"]
+
+        answered =
+          lines
+          |> List.delete_at(line - 1)
+          |> Enum.join("\n")
+          |> String.replace(~s(default: "Rome"\n), ~s(default: "Rome", backfill: "Rome"\n))
+
+        File.write!(path, answered)
+        draft = Generator.compile_draft(path)
+
+        assert run([@create], draft, paris_model, @context, opts) == :done
+        assert cities() == ["Rome"]
+
+        assert read_draft(opts) =~
+                 ~s(add_attribute :city, :string, default: "Paris", backfill: "Rome")
+      end)
+
+      assert stored_status() == :in_step
+    end
+
+    test "asks which values the rows get for a line written by hand past the applied ones", %{
+      model: model,
+      scratch: scratch
+    } do
+      opts = opts!("asks_backfill_by_hand")
+      path = draft_path(opts)
+
+      route(scratch, fn ->
+        apply_first_run(opts, city_draft_text(opts), model)
+
+        text =
+          opts
+          |> read_draft()
+          |> String.replace(~s(default: "Rome"\n), """
+          default: "Rome"
+              update_attribute :city, default: "Paris"
+          """)
+
+        File.write!(path, text)
+        draft = Generator.compile_draft(path)
+
+        assert {:question, ^path, line} =
+                 run([@create], draft, model_after(draft.ops), @context, opts)
+
+        lines =
+          opts
+          |> read_draft()
+          |> String.split("\n")
+
+        assert Enum.at(lines, line - 1) =~ "resolve! :backfill, attribute: :city"
+        assert length(Migrator.draft_row().ops) == 1
+        assert cities() == ["Rome"]
+      end)
+    end
+
+    test "asks which values the rows get for each of two columns whose defaults changed, one run at a time",
+         %{model: model, scratch: scratch} do
+      opts = opts!("asks_backfill_two_columns")
+      path = draft_path(opts)
+
+      route(scratch, fn ->
+        apply_first_run(
+          opts,
+          task_draft_text(opts, """
+              add_attribute :city, :string, default: "Rome"
+              add_attribute :zip, :string, default: "00100"\
+          """),
+          model
+        )
+
+        File.write!(
+          path,
+          task_draft_text(opts, """
+              add_attribute :city, :string, default: "Rome"
+              add_attribute :zip, :string, default: "00100"
+              update_attribute :city, default: "Paris"
+              update_attribute :zip, default: "20100"\
+          """)
+        )
+
+        answer_backfill(opts, :city, ~s("Rome"))
+        answer_backfill(opts, :zip, ~s("00100"))
+
+        draft = Generator.compile_draft(path)
+
+        assert run([@create], draft, model_after(draft.ops), @context, opts) == :done
+        assert cities() == ["Rome"]
+        assert zips() == ["00100"]
+        assert length(Migrator.draft_row().ops) == 4
+      end)
+
+      assert stored_status() == :in_step
+    end
+
+    test "asks which values the rows get when production would refuse the rows the runs filled",
+         %{model: model, scratch: scratch} do
+      opts = opts!("production_refuses_rows")
+      path = draft_path(opts)
+
+      route(scratch, fn ->
+        apply_first_run(opts, city_draft_text(opts), model)
+
+        text =
+          task_draft_text(opts, """
+              add_attribute :city, :string, default: "Rome"
+              update_attribute :city, default: nil\
+          """)
+
+        File.write!(path, text)
+
+        draft = Generator.compile_draft(path)
+
+        assert {:question, ^path, line} =
+                 run([@create], draft, model_after(draft.ops), @context, opts)
+
+        lines =
+          opts
+          |> read_draft()
+          |> String.split("\n")
+
+        assert Enum.slice(lines, (line - 8)..(line - 1)) == [
+                 ~s(    # RESOLVE: MyApp.Task rows that existed before this draft hold "Rome" for :city in the dev),
+                 "    # database, but the finalized migration would refuse them: production applies line 6 together",
+                 "    # with the add_attribute :city line (line 5), while the dev database applied it on its own.",
+                 ~s(    # To keep "Rome": add backfill: "Rome" to the add_attribute :city line, then delete the),
+                 "    # resolve! line.",
+                 "    # To give them another value: add backfill: with that value instead, delete the resolve! line,",
+                 "    # and run mix holo.db.reset.",
+                 "    resolve! :backfill, attribute: :city"
+               ]
+
+        assert length(Migrator.draft_row().ops) == 1
+        assert cities() == ["Rome"]
+
+        # answer_backfill/3 runs the question again.
+        File.write!(path, text)
+        answer_backfill(opts, :city, ~s("Rome"))
+        draft = Generator.compile_draft(path)
+
+        assert run([@create], draft, model_after(draft.ops), @context, opts) == :done
+        assert cities() == ["Rome"]
+
+        assert read_draft(opts) =~
+                 ~s(add_attribute :city, :string, default: nil, backfill: "Rome")
+      end)
+
+      assert stored_status() == :in_step
+    end
+
+    test "asks with no reset when production's cast would refuse the constant the rows hold", %{
+      model: model,
+      scratch: scratch
+    } do
+      opts = opts!("production_refuses_cast_constant")
+      path = draft_path(opts)
+
+      route(scratch, fn ->
+        apply_first_run(
+          opts,
+          task_draft_text(opts, "    add_attribute :score, :float, default: 2.0"),
+          model
+        )
+
+        File.write!(
+          path,
+          task_draft_text(opts, """
+              add_attribute :score, :float, default: 2.0
+              update_attribute :score, default: 1.5
+              rename_attribute :score, :points
+              update_attribute :points, type: :integer, default: 3\
+          """)
+        )
+
+        draft = Generator.compile_draft(path)
+
+        assert {:question, ^path, _line} =
+                 run([@create], draft, model_after(draft.ops), @context, opts)
+
+        text = read_draft(opts)
+
+        assert text =~ "but the finalized migration would refuse them"
+        refute text =~ "Or delete the resolve! line"
+        assert length(Migrator.draft_row().ops) == 1
+      end)
+    end
+
+    test "offers no reset with the question about one column while production would refuse the rows over another",
+         %{model: model, scratch: scratch} do
+      opts = opts!("production_refuses_rows_elsewhere")
+      path = draft_path(opts)
+
+      route(scratch, fn ->
+        apply_first_run(
+          opts,
+          task_draft_text(opts, """
+              add_attribute :city, :string, default: "Rome"
+              add_attribute :zip, :string, default: "00100"\
+          """),
+          model
+        )
+
+        text =
+          task_draft_text(opts, """
+              add_attribute :city, :string, default: "Rome"
+              add_attribute :zip, :string, default: "00100"
+              update_attribute :city, optional: true
+              update_attribute :zip, default: nil\
+          """)
+
+        File.write!(path, text)
+        draft = Generator.compile_draft(path)
+
+        assert {:question, ^path, line} =
+                 run([@create], draft, model_after(draft.ops), @context, opts)
+
+        lines =
+          opts
+          |> read_draft()
+          |> String.split("\n")
+
+        assert Enum.slice(lines, (line - 9)..(line - 1)) == [
+                 ~s(    # RESOLVE: MyApp.Task rows that existed before this draft hold "Rome" for :city in the dev),
+                 "    # database, but the finalized migration would leave them empty: production applies lines 7-8",
+                 "    # together with the add_attribute :city line (line 5), while the dev database applied them on",
+                 "    # their own.",
+                 "    # Add this to the add_attribute :city line, then delete the resolve! line:",
+                 ~s(    #   backfill: "Rome"  - the rows keep what the dev database gave them),
+                 "    # No reset is offered: the finalized migration would also refuse MyApp.Task rows over :zip,",
+                 "    # which a reset would hide. A later run reports it.",
+                 "    resolve! :backfill, attribute: :city"
+               ]
+
+        # answer_backfill/3 runs the question again.
+        File.write!(path, text)
+        answer_backfill(opts, :city, ~s("Rome"))
+        answer_backfill(opts, :zip, ~s("00100"))
+
+        assert read_draft(opts) =~
+                 ~s(hold "00100" for :zip in the dev\n) <>
+                   "    # database, but the finalized migration would refuse them"
+
+        draft = Generator.compile_draft(path)
+
+        assert run([@create], draft, model_after(draft.ops), @context, opts) == :done
+        assert cities() == ["Rome"]
+        assert zips() == ["00100"]
+      end)
+
+      assert stored_status() == :in_step
+    end
+
+    test "fails, saying how to go on, when production would refuse rows no backfill can fill", %{
+      scratch: scratch
+    } do
+      opts = opts!("production_refuses_rows_no_backfill")
+      path = draft_path(opts)
+      migrations = [@create, migration("20260813091523000", [add_attribute(:code, 3)])]
+      model = model_after([add_attribute(:code, 3)])
+
+      route(scratch, fn ->
+        :in_step = boot(migrations, nil, model, @context)
+
+        apply_first_run(
+          opts,
+          task_draft_text(opts, "    update_attribute :code, type: :integer"),
+          model
+        )
+
+        text =
+          task_draft_text(opts, """
+              update_attribute :code, type: :integer
+              update_attribute :code, optional: false, default: 0\
+          """)
+
+        File.write!(path, text)
+        draft = Generator.compile_draft(path)
+
+        assert {:failed, reason} =
+                 run(migrations, draft, Model.fold(model, draft.ops), @context, opts)
+
+        assert reason ==
+                 "the finalized migration would refuse MyApp.Task rows that existed before the " <>
+                   "draft, over the :code values the dev database gave them: production applies " <>
+                   "line 6 together with the lines above it, the dev database applied it on its " <>
+                   "own. Keep the change for a migration of its own: undo it in the code and take " <>
+                   "line 6 out of the draft, run mix holo.db.finalize, then make the change again " <>
+                   "and run mix holo.db.migrate"
+
+        assert length(Migrator.draft_row().ops) == 1
+        assert read_draft(opts) == text
+      end)
+    end
+
+    test "fails when production would refuse rows over a column of a table a later line drops",
+         %{model: model, scratch: scratch} do
+      opts = opts!("production_refuses_rows_dropped")
+      path = draft_path(opts)
+
+      route(scratch, fn ->
+        apply_first_run(opts, city_draft_text(opts), model)
+
+        text = """
+        defmodule #{inspect(opts[:namespace])}.Draft do
+          use Hologram.Migration
+
+          update_entity_type MyApp.Task do
+            add_attribute :city, :string, default: "Rome"
+            update_attribute :city, default: nil
+            rename_attribute :city, :town
+          end
+
+          delete_entity_type MyApp.Task
+        end
+        """
+
+        File.write!(path, text)
+        draft = Generator.compile_draft(path)
+
+        assert {:failed, reason} =
+                 run([@create], draft, model_after(draft.ops), @context, opts)
+
+        assert reason =~
+                 "the finalized migration would refuse MyApp.Task rows that existed before the " <>
+                   ~s(draft, over the "town" column values the dev database gave them: )
+
+        assert length(Migrator.draft_row().ops) == 1
+        assert cities() == ["Rome"]
+        assert read_draft(opts) == text
+      end)
+    end
+
+    test "fails, saying how to go on, when no backfill keeps the rows the runs gave them", %{
+      scratch: scratch
+    } do
+      opts = opts!("no_backfill_keeps_rows")
+      path = draft_path(opts)
+      code_migration = migration("20260813091523000", [add_attribute(:code, 3)])
+      migrations = [@create, code_migration]
+      model = model_after([add_attribute(:code, 3)])
+
+      route(scratch, fn ->
+        :in_step = boot(migrations, nil, model, @context)
+
+        apply_first_run(
+          opts,
+          task_draft_text(opts, "    update_attribute :code, type: :integer"),
+          model
+        )
+
+        text =
+          task_draft_text(opts, """
+              update_attribute :code, type: :integer
+              update_attribute :code, type: :string
+              add_attribute :note, :string, optional: true\
+          """)
+
+        File.write!(path, text)
+        draft = Generator.compile_draft(path)
+        current_model = Model.fold(model, draft.ops)
+
+        assert {:failed, reason} = run(migrations, draft, current_model, @context, opts)
+
+        assert reason ==
+                 "existing MyApp.Task rows would get other :code values in production than " <>
+                   "the dev database gave them, and a backfill can't make the two match: " <>
+                   "production applies lines 6-7 together with the lines above them, the dev " <>
+                   "database applied them on their own. Run mix holo.db.reset to apply the whole " <>
+                   "draft again. Or keep the change for a migration of its own: undo it in the " <>
+                   "code and take lines 6-7 out of the draft, run mix holo.db.finalize, then make " <>
+                   "the change again and run mix holo.db.migrate"
+
+        assert length(Migrator.draft_row().ops) == 1
+        assert read_draft(opts) == text
+      end)
+    end
+
+    test "fails, naming the one line, when no backfill keeps the rows the runs gave them past it",
+         %{
+           scratch: scratch
+         } do
+      opts = opts!("no_backfill_keeps_rows_one_line")
+      path = draft_path(opts)
+      migrations = [@create, migration("20260813091523000", [add_attribute(:code, 3)])]
+      model = model_after([add_attribute(:code, 3)])
+
+      route(scratch, fn ->
+        :in_step = boot(migrations, nil, model, @context)
+
+        apply_first_run(
+          opts,
+          task_draft_text(opts, "    update_attribute :code, type: :integer"),
+          model
+        )
+
+        File.write!(
+          path,
+          task_draft_text(opts, """
+              update_attribute :code, type: :integer
+              update_attribute :code, type: :string\
+          """)
+        )
+
+        draft = Generator.compile_draft(path)
+
+        assert {:failed, reason} =
+                 run(migrations, draft, Model.fold(model, draft.ops), @context, opts)
+
+        assert reason =~
+                 "production applies line 6 together with the lines above it, the dev database " <>
+                   "applied it on its own."
+
+        assert reason =~ "take line 6 out of the draft"
+      end)
+    end
+
+    test "applies an add past an applied add without asking", %{model: model, scratch: scratch} do
+      assert_second_run_applies(
+        scratch,
+        model,
+        "add_past_add",
+        ~s(add_attribute :city, :string, default: "Rome"),
+        ~s(add_attribute :zip, :string, default: "00100")
+      )
+    end
+
+    test "applies a tightening past the applied optional add with a default without asking", %{
+      model: model,
+      scratch: scratch
+    } do
+      assert_second_run_applies(
+        scratch,
+        model,
+        "tightening_past_add",
+        ~s(add_attribute :city, :string, optional: true, default: "Rome"),
+        "update_attribute :city, optional: false"
+      )
+    end
+
+    test "applies a retype past the applied add without asking", %{
+      model: model,
+      scratch: scratch
+    } do
+      assert_second_run_applies(
+        scratch,
+        model,
+        "retype_past_add",
+        ~s(add_attribute :level, :string, default: "12"),
+        "update_attribute :level, type: :integer, default: 12"
+      )
+    end
+
     test "applies none of the draft ops past the applied ones when the whole draft is refused", %{
       model: model,
       scratch: scratch
@@ -1126,6 +1781,78 @@ defmodule Hologram.Migrator.DevRunTest do
 
       assert text =~ "add_attribute :heading, :string, optional: true"
       refute text =~ "rename_attribute"
+    end
+
+    # The compaction drops the chain holding the draft's first fn, so the fn left compiles to
+    # another function: the check that the compacted draft keeps the rows compares fns by code.
+    test "compacts a draft whose fn backfills the compaction renumbers", %{scratch: scratch} do
+      text = assert_compacts_fn_backfills(scratch, opts!("compacts_fn_backfills"))
+
+      assert text =~ "fn title -> String.upcase(title) end"
+    end
+
+    # The project's formatter runs over the compacted text, here rewriting the fn left, so the
+    # check reads the draft's fns through it too. Like a real formatter, it writes LF line breaks,
+    # also where the library's templates hold CRLF ones.
+    test "compacts a draft whose fn backfill the project's formatter rewrites", %{
+      scratch: scratch
+    } do
+      opts =
+        "compacts_formatted_fn_backfill"
+        |> opts!()
+        |> Keyword.put(
+          :format,
+          &(&1
+            |> normalize_newlines()
+            |> String.replace("String.upcase(title)", "title |> String.upcase()"))
+        )
+
+      text = assert_compacts_fn_backfills(scratch, opts)
+
+      assert text =~ "fn title -> title |> String.upcase() end"
+    end
+
+    # The project's formatter runs over the compacted text, here changing the backfill the update
+    # gave the rows, so the compacted draft would fill them otherwise than the draft did.
+    test "keeps the draft as written when the compacted draft would leave other rows", %{
+      scratch: scratch
+    } do
+      opts =
+        "compaction_changes_rows"
+        |> opts!()
+        |> Keyword.put(
+          :format,
+          &(&1
+            |> normalize_newlines()
+            |> String.replace(~s(backfill: "a"), ~s(backfill: "b")))
+        )
+
+      path = draft_path(opts)
+
+      route(scratch, fn ->
+        assert run([@create], nil, model_after([add_attribute(:title, 3)]), @context, opts) ==
+                 :done
+
+        text =
+          opts
+          |> read_draft()
+          |> append_block("add_attribute :zone, :string, optional: true")
+          |> append_block(~s(update_attribute :zone, optional: false, backfill: "a"))
+
+        File.write!(path, text)
+        draft = Generator.compile_draft(path)
+
+        log =
+          capture_log(fn ->
+            assert run([@create], draft, model_after(draft.ops), @context, opts) == :done
+          end)
+
+        assert log =~ "compacting #{Path.relative_to_cwd(path)} failed, so it stays as written"
+        assert log =~ "the compacted draft isn't shown to leave the rows that predate the draft"
+        assert read_draft(opts) == text
+        assert draft_ops() == [:add_attribute, :add_attribute, :update_attribute]
+        assert stored_status() == :in_step
+      end)
     end
 
     test "deletes the applied draft row when compacting leaves the draft no ops", %{
@@ -2101,6 +2828,43 @@ defmodule Hologram.Migrator.DevRunTest do
 
         assert File.read!(finalized_path) =~ "id |> String.slice(0, 8)"
         assert draft_ops() == nil
+
+        version = Path.basename(finalized_path, ".ex")
+        assert version in Enum.map(ModelHistory.fetch_migrations(), & &1.version)
+      end)
+
+      assert stored_status() == :in_step
+    end
+
+    test "records the draft it finalized when a constant backfill that keeps the rows was put on an applied op",
+         %{model: model, scratch: scratch} do
+      opts = opts!("finalize_backfill_keeps_rows")
+      path = draft_path(opts)
+
+      write_draft(opts, city_draft_text(opts))
+
+      [{module, _bytecode}] = Code.compile_file(path)
+      applied_draft = Loader.draft([module])
+
+      route(scratch, fn ->
+        insert_task()
+        Migrator.apply_draft_ops!(applied_draft, applied_draft.ops, model, @context)
+
+        text =
+          opts
+          |> read_draft()
+          |> String.replace(~s(default: "Rome"), ~s(default: "Rome", backfill: "Rome"))
+
+        File.write!(path, text)
+        draft = Generator.compile_draft(path)
+        current_model = model_after(draft.ops)
+
+        assert {:finalized, finalized_path} =
+                 finalize([@create], draft, current_model, @context, opts)
+
+        assert File.read!(finalized_path) =~ ~s(backfill: "Rome")
+        assert draft_ops() == nil
+        assert cities() == ["Rome"]
 
         version = Path.basename(finalized_path, ".ex")
         assert version in Enum.map(ModelHistory.fetch_migrations(), & &1.version)
