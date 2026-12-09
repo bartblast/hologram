@@ -1169,15 +1169,18 @@ describe("Vdom", () => {
           ],
           '<input type="hidden" name="x-tool">' +
             '<input type="text" value="my_value">' +
-            '<input type="checkbox" checked>',
+            '<input type="checkbox" checked>' +
+            '<input type="checkbox" name="x-tool">',
         );
 
         const inputs = Array.from(element.children);
-
-        patched();
+        const booted = patched();
 
         assert.deepStrictEqual(Array.from(element.children), inputs);
         assert.equal(inputs[0].getAttribute("type"), "hidden");
+        assert.equal(booted.children[0].elm, inputs[1]);
+        assert.equal(booted.children[1].elm, inputs[2]);
+        assert.equal(inputs[3].getAttribute("name"), "x-tool");
       });
 
       it("leaves foreign elements at the start and end of the body alone", () => {
