@@ -1321,12 +1321,17 @@ defmodule Hologram.Migration.RowEffects do
   defp cast_native(native, from_type, to_type, from_opts, data_dependent?) do
     wire = Codec.encode_wire(native, from_type)
 
-    with {:cast, {:ok, cast}} <- {:cast, Cast.value(wire, from_type, to_type, from_opts)},
-         {:ok, decoded} <- Codec.decode_wire(cast, to_type) do
-      {:ok, Codec.encode(decoded, to_type)}
-    else
-      {:cast, _not_cast} when data_dependent? -> :refused
+    case Cast.value(wire, from_type, to_type, from_opts) do
+      {:ok, cast} -> decode_cast(cast, to_type)
+      _not_cast when data_dependent? -> :refused
       _not_cast -> :error
+    end
+  end
+
+  defp decode_cast(cast, to_type) do
+    case Codec.decode_wire(cast, to_type) do
+      {:ok, decoded} -> {:ok, Codec.encode(decoded, to_type)}
+      _not_decoded -> :error
     end
   end
 
