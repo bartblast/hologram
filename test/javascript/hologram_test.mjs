@@ -11343,7 +11343,7 @@ describe("Hologram", () => {
       Hologram.trackInitialScripts();
 
       const errors = errorsRaisedLater(() =>
-        errorListener()({target: scriptWithSrc(`${chunkUrl}?v=2`)}),
+        errorListener()({target: scriptWithSrc(chunkUrl)}),
       );
 
       assert.deepStrictEqual(errors, []);
