@@ -1631,6 +1631,29 @@ describe("Vdom", () => {
         assert.equal(booted.children[0].elm, nodes[1]);
       });
 
+      it("doesn't pair an inline script with the only script on the page, whose code is another tool's", () => {
+        const {element, patched} = adoptIn(
+          "head",
+          [
+            vnode(
+              "script",
+              {attrs: {}, hologramScript: {code: "", src: null}, key: "k1"},
+              [],
+            ),
+          ],
+          "<script>xTool();</script>",
+        );
+
+        const [foreignScript] = element.children;
+        const booted = patched();
+
+        assert.equal(element.children.length, 2);
+        assert.equal(element.children[0], foreignScript);
+        assert.equal(foreignScript.textContent, "xTool();");
+        assert.notEqual(booted.children[0].elm, foreignScript);
+        assert.equal(booted.children[0].elm.textContent, "");
+      });
+
       it("doesn't pair a script without a resource key with the only script on the page, which loads something else", () => {
         const {element, patched} = adoptIn(
           "head",
