@@ -25,7 +25,7 @@ defmodule Hologram.Migration.DraftFills do
   @type answer :: %{
           column: {RowEffects.table_key(), String.t()},
           dev: any,
-          dev_held: any,
+          dev_held: {:value, any} | {:nils, any} | :other,
           entity_type: module,
           member: {:attribute | :relationship, atom},
           op: %{atom => any},
@@ -52,8 +52,10 @@ defmodule Hologram.Migration.DraftFills do
   Returns {:ok, answer}, a map with the fields of a `Hologram.Migration.Generator.ask_backfill/3`
   question but its :lines and :refused_elsewhere, and with the `:column` it answers, as the table,
   or group of created rows in it, and the column `RowEffects.differences/2` names, or :none. `:dev`
-  is the backfill, and `:dev_held` what the rows hold in the dev database at the draft's end, which
-  differs from it when a later op cast the column. The member is named by its kind and the name the
+  is the backfill, and `:dev_held` what the rows hold in the dev database at the draft's end:
+  `{:value, value}` when every row holds the constant, which differs from the backfill when a later
+  op cast the column, `{:nils, value}` when the rows that held nil hold it and the others keep their
+  own values, and :other when what they hold depends on the row. The member is named by its kind and the name the
   draft's end gives it, the entity type by the module whose table, or group of created rows in it,
   differs.
   `:production` is production's value when it's a constant, nil included, `:refused` when
@@ -263,13 +265,7 @@ defmodule Hologram.Migration.DraftFills do
     {type, _default} =
       member_spec(context.end_model, difference.entity_type, difference.member, kind)
 
-    dev_held =
-      with {:const, constant, _type} <- difference.dev,
-           {:ok, value} <- decode(constant, type) do
-        value
-      else
-        _other -> dev_value
-      end
+    dev_held = dev_held(difference.dev, type)
 
     production =
       with {:const, constant, _type} <- difference.production,
@@ -290,6 +286,20 @@ defmodule Hologram.Migration.DraftFills do
       production: production,
       production_backfill?: production_backfill?(context, index, production)
     }
+  end
+
+  defp dev_held({:const, constant, _type}, type), do: held(:value, constant, type)
+
+  defp dev_held({:fill_nil, _expr, {:const, constant, _type}}, type),
+    do: held(:nils, constant, type)
+
+  defp dev_held(_expr, _type), do: :other
+
+  defp held(kind, constant, type) do
+    case decode(constant, type) do
+      {:ok, value} -> {kind, value}
+      :error -> :other
+    end
   end
 
   defp production_backfill?(_context, _index, {:value, nil}), do: false

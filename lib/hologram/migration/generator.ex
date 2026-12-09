@@ -106,8 +106,10 @@ defmodule Hologram.Migration.Generator do
       least one
     * `:dev` - the backfill that keeps the value the dev database gave the rows, a constant
       other than nil, since a backfill can't be nil
-    * `:dev_held` - the value the rows hold in the dev database at the draft's end, which differs
-      from `:dev` when a later line cast the column
+    * `:dev_held` - what the rows hold in the dev database at the draft's end: `{:value, value}`
+      when every row holds the value, which differs from `:dev` when a later line cast the
+      column, `{:nils, value}` when the rows that were empty hold it and the others keep their
+      own values, or `:other` when what they hold depends on the row
     * `:production` - `{:value, value}` when production gives the rows a constant, nil included,
       `:other` when it gives them something else, or `:refused` when it would refuse them. A
       refusal offers no reset, since a dev database holding no such rows lets the draft through,
@@ -2207,7 +2209,19 @@ defmodule Hologram.Migration.Generator do
     line_name = "#{question.op.op} #{inspect(question.op.name)} line"
     {_kind, member} = question.member
     dev = render_opt_value(question.dev)
-    dev_held = render_opt_value(question.dev_held)
+
+    held =
+      case question.dev_held do
+        {:value, value} ->
+          "#{render_opt_value(value)} for #{inspect(member)} in the dev database"
+
+        {:nils, value} ->
+          "#{render_opt_value(value)} for #{inspect(member)} in the dev database where it " <>
+            "was empty, and their own values otherwise"
+
+        :other ->
+          "the values dev's runs gave them for #{inspect(member)} in the dev database"
+      end
 
     production =
       case question.production do
@@ -2224,8 +2238,7 @@ defmodule Hologram.Migration.Generator do
 
     fact =
       "RESOLVE: #{inspect(question.entity_type)} rows that existed before this draft hold " <>
-        "#{dev_held} for #{inspect(member)} in the dev database, but " <>
-        "the finalized migration would #{production}: production applies #{noun} " <>
+        "#{held}, but the finalized migration would #{production}: production applies #{noun} " <>
         "#{line_numbers(question.lines)} together with the #{line_name} " <>
         "(line #{question.op.line}), while the dev database applied #{applied}."
 

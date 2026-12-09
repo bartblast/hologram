@@ -2005,7 +2005,7 @@ defmodule Hologram.Migration.GeneratorTest do
         op: %{op: :add_attribute, name: :city, line: 7},
         lines: [11],
         dev: "Rome",
-        dev_held: "Rome",
+        dev_held: {:value, "Rome"},
         production: {:value, "Paris"},
         production_backfill?: true
       }
@@ -2043,7 +2043,7 @@ defmodule Hologram.Migration.GeneratorTest do
         op: %{op: :add_attribute, name: :city, line: 7},
         lines: [12, 11],
         dev: "Rome",
-        dev_held: "Rome",
+        dev_held: {:value, "Rome"},
         production: {:value, nil},
         production_backfill?: false
       }
@@ -2066,6 +2066,58 @@ defmodule Hologram.Migration.GeneratorTest do
       assert File.read!(path) == module_text(draft_module(opts), expected)
     end
 
+    test "says the rows that were empty hold the value and the others keep their own" do
+      opts = opts!("ask_backfill_nils")
+
+      {path, _body, draft} =
+        write_city_draft(opts, [
+          ~s(update_attribute :city, default: "Paris"),
+          "update_attribute :city, optional: true"
+        ])
+
+      question = %{
+        entity_type: MyApp.Address,
+        member: {:attribute, :city},
+        op: %{op: :add_attribute, name: :city, line: 7},
+        lines: [12, 11],
+        dev: "Rome",
+        dev_held: {:nils, "Rome"},
+        production: :other,
+        production_backfill?: false
+      }
+
+      assert ask_backfill(draft, question, opts) == {:ok, path, [20]}
+
+      assert File.read!(path) =~
+               ~s(# RESOLVE: MyApp.Address rows that existed before this draft hold "Rome" for :city in the dev database where it was empty, and their own values otherwise, but the finalized migration would give them other values: production applies lines 11-12)
+    end
+
+    test "says the rows hold the values dev's runs gave them when they depend on the row" do
+      opts = opts!("ask_backfill_held_other")
+
+      {path, _body, draft} =
+        write_city_draft(opts, [
+          ~s(update_attribute :city, default: "Paris"),
+          "update_attribute :city, optional: true"
+        ])
+
+      question = %{
+        entity_type: MyApp.Address,
+        member: {:attribute, :city},
+        op: %{op: :add_attribute, name: :city, line: 7},
+        lines: [12, 11],
+        dev: "Rome",
+        dev_held: :other,
+        production: :other,
+        production_backfill?: false
+      }
+
+      assert ask_backfill(draft, question, opts) == {:ok, path, [20]}
+
+      assert File.read!(path) =~
+               "# RESOLVE: MyApp.Address rows that existed before this draft hold the values dev's runs gave them for :city in the dev database, but the finalized migration would give them other values:"
+    end
+
     test "offers a backfill of another value, with no reset alone, when production would refuse the rows" do
       opts = opts!("ask_backfill_refused")
       {path, body, draft} = write_city_draft(opts, ["update_attribute :city, default: nil"])
@@ -2076,7 +2128,7 @@ defmodule Hologram.Migration.GeneratorTest do
         op: %{op: :add_attribute, name: :city, line: 7},
         lines: [11],
         dev: "Rome",
-        dev_held: "Rome",
+        dev_held: {:value, "Rome"},
         production: :refused,
         production_backfill?: false
       }
@@ -2108,7 +2160,7 @@ defmodule Hologram.Migration.GeneratorTest do
         op: %{op: :add_attribute, name: :city, line: 7},
         lines: [11],
         dev: "Rome",
-        dev_held: "Rome",
+        dev_held: {:value, "Rome"},
         production: :refused,
         production_backfill?: false,
         refused_elsewhere: [{MyApp.Address, :zip}, {MyApp.Place, :code}, {MyApp.Address, "note"}]
@@ -2153,7 +2205,7 @@ defmodule Hologram.Migration.GeneratorTest do
         op: %{op: :add_attribute, name: :rank, line: 7},
         lines: [11],
         dev: 1,
-        dev_held: "1",
+        dev_held: {:value, "1"},
         production: {:value, "x"},
         production_backfill?: false
       }
@@ -2197,7 +2249,7 @@ defmodule Hologram.Migration.GeneratorTest do
         op: %{op: :add_attribute, name: :due, line: 7},
         lines: [11],
         dev: ~D[2026-08-13],
-        dev_held: ~D[2026-08-13],
+        dev_held: {:value, ~D[2026-08-13]},
         production: {:value, ~D[2026-09-01]},
         production_backfill?: true
       }
@@ -2255,7 +2307,7 @@ defmodule Hologram.Migration.GeneratorTest do
         op: %{op: :update_relationship, name: :place, line: 7},
         lines: [16, 11, 15],
         dev: 5,
-        dev_held: 5,
+        dev_held: {:value, 5},
         production: :other,
         production_backfill?: false
       }
