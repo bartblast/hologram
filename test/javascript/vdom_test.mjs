@@ -1727,6 +1727,62 @@ describe("Vdom", () => {
         assert.equal(preload.getAttribute("as"), "style");
       });
 
+      it("pairs a stylesheet whose attributes changed with its own link rather than a preload link for the same file whose attributes match it more closely", () => {
+        const {element, patched} = adoptIn(
+          "head",
+          [
+            vnode(
+              "link",
+              {
+                attrs: {
+                  rel: "stylesheet",
+                  href: "/app.css",
+                  media: "print",
+                  title: "app",
+                },
+                key: "__hologramLink__:/app.css",
+              },
+              [],
+            ),
+          ],
+          '<link rel="stylesheet" href="/app.css" media="all"><link rel="preload" href="/app.css" as="style" media="print" title="app">',
+        );
+
+        const [stylesheet, preload] = element.children;
+        const booted = patched();
+
+        assert.deepStrictEqual(Array.from(element.children), [
+          stylesheet,
+          preload,
+        ]);
+
+        assert.equal(booted.children[0].elm, stylesheet);
+        assert.equal(preload.getAttribute("rel"), "preload");
+      });
+
+      it("pairs a preload link with the stylesheet it turned into", () => {
+        const {element, patched} = adoptIn(
+          "head",
+          [
+            vnode(
+              "link",
+              {
+                attrs: {rel: "preload", href: "/app.css", as: "style"},
+                key: "__hologramLink__:/app.css",
+              },
+              [],
+            ),
+          ],
+          '<link rel="stylesheet" href="/app.css" as="style">',
+        );
+
+        const [stylesheet] = element.children;
+        const booted = patched();
+
+        assert.deepStrictEqual(Array.from(element.children), [stylesheet]);
+        assert.equal(booted.children[0].elm, stylesheet);
+      });
+
       it("pairs a stylesheet whose attributes changed before boot rather than a changed element of another type it can't pair along with", () => {
         const {element, patched} = adoptIn(
           "head",

@@ -863,10 +863,17 @@ export default class Vdom {
       return false;
     }
 
-    return $.#isResourceKey(renderedVnode.key)
-      ? $.#resourceKey(domNode, $.#domNodeAttrs(domNode)) ===
-          $.#renderedResourceKey(renderedVnode)
-      : true;
+    if (!$.#isResourceKey(renderedVnode.key)) {
+      return true;
+    }
+
+    const domAttrs = $.#domNodeAttrs(domNode);
+
+    return (
+      $.#resourceKey(domNode, domAttrs) ===
+        $.#renderedResourceKey(renderedVnode) &&
+      $.#isRelKept(renderedVnode.data.attrs?.rel, domAttrs.rel)
+    );
   }
 
   // Tells Hologram's direct children of <head> or <body> from the ones other tools put there, by
@@ -1039,6 +1046,15 @@ export default class Vdom {
   // Both are given as their pair infos.
   static #matchesExactly(renderedInfo, domInfo) {
     return $.#pairScore(renderedInfo, domInfo)?.differences === 0;
+  }
+
+  // Whether a link's rel on the page can have come from the rel a rendered link loading the same file
+  // gives it: not when the rendered link is a stylesheet and the one on the page isn't, like a
+  // preload link another tool adds for the stylesheet's file. A link can turn into a stylesheet
+  // before the first render, like a preload that switches itself on once it loads, but a
+  // stylesheet doesn't turn into anything else.
+  static #isRelKept(renderedRel, domRel) {
+    return !$.#isStylesheetRel(renderedRel) || $.#isStylesheetRel(domRel);
   }
 
   static #isResourceKey(key) {
@@ -1414,7 +1430,8 @@ export default class Vdom {
   //
   // A pair is exact when it has no differences, a <style> always makes an exact pair with one of
   // the same CSS, and a link or script with a resource key always makes an exact pair with an
-  // element loading the same thing (see #renderedResourceKey): it can
+  // element loading the same thing (see #renderedResourceKey), unless a rendered stylesheet meets
+  // a link that isn't one (see #isRelKept): it can
   // change its own attributes before the first render, like a stylesheet loaded with media="print"
   // switching itself on, and taking it for another tool's would have the patch load or run it
   // again. Its differences still count, all but the attributes only the DOM element has, which
@@ -1426,7 +1443,11 @@ export default class Vdom {
       domInfo.namespace !== renderedInfo.namespace ||
       domInfo.tagName !== renderedInfo.tagName ||
       (renderedInfo.resourceKey !== null &&
-        domInfo.resourceKey !== renderedInfo.resourceKey)
+        (domInfo.resourceKey !== renderedInfo.resourceKey ||
+          !$.#isRelKept(
+            renderedInfo.vnode.data.attrs?.rel,
+            domInfo.node.getAttribute("rel"),
+          )))
     ) {
       return null;
     }
@@ -1481,6 +1502,13 @@ export default class Vdom {
   // The part of a trusted HTML error or warning naming the module whose template rendered it.
   static #renderedIn(module) {
     return module === null ? "" : ` rendered in ${module}`;
+  }
+
+  static #isStylesheetRel(rel) {
+    return (
+      typeof rel === "string" &&
+      rel.toLowerCase().split(/\s+/).includes("stylesheet")
+    );
   }
 
   // The resource key of a rendered link or script as #resourceKey() reads it off the DOM element:
