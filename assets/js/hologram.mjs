@@ -1363,7 +1363,8 @@ export default class Hologram {
         return;
       }
 
-      if (url.search !== "" || url.hash !== "" || src.includes("#")) {
+      // By the serialized URL, since a bare ? or # leaves search and hash empty.
+      if (url.href.includes("?") || url.href.includes("#")) {
         return;
       }
 

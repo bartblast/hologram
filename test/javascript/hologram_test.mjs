@@ -11288,6 +11288,23 @@ describe("Hologram", () => {
       ]);
     });
 
+    it("leaves a document's own script loading when a script with its path and an empty query string fails", () => {
+      requireInitialScripts();
+
+      Hologram.trackInitialScripts();
+
+      const errors = errorsRaisedLater(() =>
+        errorListener()({target: scriptWithSrc(`${chunkUrl}?`)}),
+      );
+
+      assert.deepStrictEqual(errors, []);
+
+      assert.deepStrictEqual(statuses(), [
+        ["my_page_digest", "requested"],
+        ["CCCCCCCC", "requested"],
+      ]);
+    });
+
     it("leaves a document's own script loading when the shell recorded a failed script with its path and a fragment", () => {
       requireInitialScripts();
       globalThis.Hologram._failedScripts = [`${chunkUrl}#v2`];
