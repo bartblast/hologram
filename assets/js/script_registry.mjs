@@ -39,6 +39,9 @@ export default class ScriptRegistry {
   // whose definitions raise is marked failed once they all are defined, and the scripts after it
   // are still defined. The first error raised is raised again then, so that it still surfaces as
   // an uncaught error, and the failures are reported (see markFailed) before it is.
+  //
+  // A script whose functions one run of it defined stays loaded when another run of it raises, as
+  // when another tool adds a second copy of its script element: its functions are defined.
   static defineLoaded(deps) {
     const pendingScripts = globalThis.Hologram.pendingScripts ?? [];
     globalThis.Hologram.pendingScripts = [];
@@ -52,16 +55,21 @@ export default class ScriptRegistry {
         $.statuses.set(digest, "loaded");
         $.paths.delete(digest);
       } catch (error) {
-        $.statuses.set(digest, "failed");
         errors.push(error);
-        failedDigests.push(digest);
+
+        if ($.statuses.get(digest) !== "loaded") {
+          $.statuses.set(digest, "failed");
+          failedDigests.push(digest);
+        }
       }
     }
 
     $.#resolveWaiters();
 
-    for (const digest of failedDigests) {
-      $.markFailed(digest, "Failed to define script");
+    for (const digest of new Set(failedDigests)) {
+      if ($.statuses.get(digest) === "failed") {
+        $.markFailed(digest, "Failed to define script");
+      }
     }
 
     if (errors.length > 0) {

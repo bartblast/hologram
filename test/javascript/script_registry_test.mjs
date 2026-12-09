@@ -146,6 +146,51 @@ describe("ScriptRegistry", () => {
 
       await promiseB;
     });
+
+    // Another tool added a second copy of the script's element, and the second run raised.
+    it("keeps a loaded script loaded when another run of it raises, and raises the error", () => {
+      const error = new Error("my error");
+      const failureHandler = sinon.spy();
+      ScriptRegistry.failureHandler = failureHandler;
+      ScriptRegistry.statuses.set("AAAAAAAA", "loaded");
+
+      globalThis.Hologram.pendingScripts = [
+        {
+          define: () => {
+            throw error;
+          },
+          digest: "AAAAAAAA",
+        },
+      ];
+
+      assert.throws(() => ScriptRegistry.defineLoaded(deps), error);
+
+      assert.deepStrictEqual(Array.from(ScriptRegistry.statuses), [
+        ["AAAAAAAA", "loaded"],
+      ]);
+
+      sinon.assert.notCalled(failureHandler);
+    });
+
+    it("keeps a script loaded when one run of it defines its functions and another run of it raises", () => {
+      const error = new Error("my error");
+
+      globalThis.Hologram.pendingScripts = [
+        {
+          define: () => {
+            throw error;
+          },
+          digest: "AAAAAAAA",
+        },
+        {define: () => null, digest: "AAAAAAAA"},
+      ];
+
+      assert.throws(() => ScriptRegistry.defineLoaded(deps), error);
+
+      assert.deepStrictEqual(Array.from(ScriptRegistry.statuses), [
+        ["AAAAAAAA", "loaded"],
+      ]);
+    });
   });
 
   describe("hasFailed()", () => {
