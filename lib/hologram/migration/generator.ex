@@ -2267,7 +2267,7 @@ defmodule Hologram.Migration.Generator do
   # through, and production still refuses it.
   defp backfill_answer_lines(%{production: :refused} = question, line_name, dev) do
     [
-      "To keep #{dev}: add #{render_opts(backfill: question.dev)} to the #{line_name}, then " <>
+      "To keep #{dev}: add #{render_backfill(question.dev)} to the #{line_name}, then " <>
         "delete the resolve! line.",
       "To give them another value: add backfill: with that value instead, delete the resolve! " <>
         "line, and run mix holo.db.reset."
@@ -2275,13 +2275,13 @@ defmodule Hologram.Migration.Generator do
   end
 
   defp backfill_answer_lines(question, line_name, _dev) do
-    keep = {render_opts(backfill: question.dev), "the rows keep what the dev database gave them"}
+    keep = {render_backfill(question.dev), "the rows keep what the dev database gave them"}
 
     if question.production_backfill? do
       {:value, value} = question.production
 
       reset =
-        {render_opts(backfill: value),
+        {render_backfill(value),
          "then run mix holo.db.reset, so the dev database gives them " <>
            "#{render_opt_value(value)} too"}
 
@@ -2298,6 +2298,14 @@ defmodule Hologram.Migration.Generator do
       ])
     end
   end
+
+  # A backfill answer's option. A migration takes a string, number or atom as written, and any
+  # other value, as a date or a map, only pinned, as the surrounding code's.
+  defp render_backfill(value)
+       when is_binary(value) or is_number(value) or is_atom(value),
+       do: "backfill: #{render_opt_value(value)}"
+
+  defp render_backfill(value), do: "backfill: ^#{render_opt_value(value)}"
 
   # The answers of a question, each a call and its outcome, with the outcomes lined up.
   defp aligned_answers(answers) do

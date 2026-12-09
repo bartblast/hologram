@@ -2142,6 +2142,58 @@ defmodule Hologram.Migration.GeneratorTest do
       assert File.read!(path) == module_text(draft_module(opts), expected)
     end
 
+    test "pins a date in the backfill answers, so that each compiles" do
+      opts = opts!("ask_backfill_date")
+
+      body = """
+      update_entity_type MyApp.Address do
+        add_attribute :due, :date, default: ~D[2026-08-13]
+      end
+
+      update_entity_type MyApp.Address do
+        update_attribute :due, default: ~D[2026-09-01]
+      end
+      """
+
+      {path, draft} = write_draft(opts, body)
+
+      question = %{
+        entity_type: MyApp.Address,
+        member: {:attribute, :due},
+        op: %{op: :add_attribute, name: :due, line: 7},
+        lines: [11],
+        dev: ~D[2026-08-13],
+        dev_held: ~D[2026-08-13],
+        production: {:value, ~D[2026-09-01]},
+        production_backfill?: true
+      }
+
+      assert ask_backfill(draft, question, opts) == {:ok, path, [19]}
+
+      expected =
+        body <>
+          """
+
+          update_entity_type MyApp.Address do
+            # RESOLVE: MyApp.Address rows that existed before this draft hold ~D[2026-08-13] for :due in the dev database, but the finalized migration would give them ~D[2026-09-01]: production applies line 11 together with the add_attribute :due line (line 7), while the dev database applied it on its own.
+            # Add one of these to the add_attribute :due line, then delete the resolve! line:
+            #   backfill: ^~D[2026-08-13]  - the rows keep what the dev database gave them
+            #   backfill: ^~D[2026-09-01]  - then run mix holo.db.reset, so the dev database gives them ~D[2026-09-01] too
+            resolve! :backfill, attribute: :due
+          end
+          """
+
+      assert File.read!(path) == module_text(draft_module(opts), expected)
+
+      for answer <- ["backfill: ^~D[2026-08-13]", "backfill: ^~D[2026-09-01]"] do
+        answered =
+          String.replace(body, "default: ~D[2026-08-13]", "default: ~D[2026-08-13], #{answer}")
+
+        assert {_path, %{ops: [%{opts: op_opts} | _ops]}} = write_draft(opts, answered)
+        assert %Date{} = op_opts[:backfill]
+      end
+    end
+
     test "names a to-one in the resolve! line and writes other values for production's" do
       opts = opts!("ask_backfill_relationship")
 
