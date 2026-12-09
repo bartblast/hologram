@@ -1355,15 +1355,14 @@ defmodule Hologram.Migrator.DevRunTest do
           |> read_draft()
           |> String.split("\n")
 
-        assert Enum.slice(lines, (line - 4)..(line - 1)) == [
-                 ~s(    # RESOLVE: MyApp.Task rows that existed before this draft hold "Rome" ) <>
-                   "for :city in the dev database, but the finalized migration would refuse " <>
-                   "them: production applies line 6 together with the add_attribute :city line " <>
-                   "(line 5), while the dev database applied it on its own.",
-                 ~s(    # To keep "Rome": add backfill: "Rome" to the add_attribute :city line, ) <>
-                   "then delete the resolve! line.",
-                 "    # To give them another value: add backfill: with that value instead, " <>
-                   "delete the resolve! line, and run mix holo.db.reset.",
+        assert Enum.slice(lines, (line - 8)..(line - 1)) == [
+                 ~s(    # RESOLVE: MyApp.Task rows that existed before this draft hold "Rome" for :city in the dev),
+                 "    # database, but the finalized migration would refuse them: production applies line 6 together",
+                 "    # with the add_attribute :city line (line 5), while the dev database applied it on its own.",
+                 ~s(    # To keep "Rome": add backfill: "Rome" to the add_attribute :city line, then delete the),
+                 "    # resolve! line.",
+                 "    # To give them another value: add backfill: with that value instead, delete the resolve! line,",
+                 "    # and run mix holo.db.reset.",
                  "    resolve! :backfill, attribute: :city"
                ]
 
@@ -1456,15 +1455,15 @@ defmodule Hologram.Migrator.DevRunTest do
           |> read_draft()
           |> String.split("\n")
 
-        assert Enum.slice(lines, (line - 5)..(line - 1)) == [
-                 ~s(    # RESOLVE: MyApp.Task rows that existed before this draft hold "Rome" ) <>
-                   "for :city in the dev database, but the finalized migration would leave them " <>
-                   "empty: production applies lines 7-8 together with the add_attribute :city " <>
-                   "line (line 5), while the dev database applied them on their own.",
+        assert Enum.slice(lines, (line - 9)..(line - 1)) == [
+                 ~s(    # RESOLVE: MyApp.Task rows that existed before this draft hold "Rome" for :city in the dev),
+                 "    # database, but the finalized migration would leave them empty: production applies lines 7-8",
+                 "    # together with the add_attribute :city line (line 5), while the dev database applied them on",
+                 "    # their own.",
                  "    # Add this to the add_attribute :city line, then delete the resolve! line:",
                  ~s(    #   backfill: "Rome"  - the rows keep what the dev database gave them),
-                 "    # No reset is offered: the finalized migration would also refuse MyApp.Task " <>
-                   "rows over :zip, which a reset would hide. A later run reports it.",
+                 "    # No reset is offered: the finalized migration would also refuse MyApp.Task rows over :zip,",
+                 "    # which a reset would hide. A later run reports it.",
                  "    resolve! :backfill, attribute: :city"
                ]
 
@@ -1474,8 +1473,8 @@ defmodule Hologram.Migrator.DevRunTest do
         answer_backfill(opts, :zip, ~s("00100"))
 
         assert read_draft(opts) =~
-                 ~s(hold "00100" for :zip in the dev database, but the finalized migration ) <>
-                   "would refuse them"
+                 ~s(hold "00100" for :zip in the dev\n) <>
+                   "    # database, but the finalized migration would refuse them"
 
         draft = Generator.compile_draft(path)
 

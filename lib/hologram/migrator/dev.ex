@@ -458,7 +458,8 @@ defmodule Hologram.Migrator.Dev do
     * `:namespace` and `:format` - as for `Hologram.Migration.Generator.amend/4`, `:format` also
       formatting the compacted draft
     * `:formatter_opts` - the formatter options the compacted draft is printed with, by default
-      the vocabulary's locals_without_parens alone; mix holo.db.migrate passes the project's
+      the vocabulary's locals_without_parens alone; mix holo.db.migrate passes the project's. Its
+      `:line_length` is the width the comments written into the draft wrap at, 98 by default
     * `:plan` - a zero-arity function returning the index plan to converge once the run leaves
       the database in step (see `Hologram.DB.IndexPlan.plan/1`), none by default. It's called
       then, not as the run starts, so a newer plan a reload converged meanwhile isn't undone

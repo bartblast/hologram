@@ -6,6 +6,7 @@ defmodule Hologram.Migration.Generator do
   alias Hologram.Entity.Model
   alias Hologram.Job
   alias Hologram.Migration
+  alias Hologram.Migration.CommentWrapper
   alias Hologram.Migration.Compactor
   alias Hologram.Migration.Diff
   alias Hologram.Migration.Loader
@@ -59,6 +60,8 @@ defmodule Hologram.Migration.Generator do
       Required while `:dir` holds no migration
     * `:format` - formats what's written, by default with the vocabulary's locals_without_parens
       alone; the generate task passes the project's formatter
+    * `:formatter_opts` - the project's formatter options, whose `:line_length` is the width the
+      comments written into the draft wrap at, 98 by default
   """
   @spec amend(list(%{atom => any}), %{atom => any} | nil, %{atom => any}, keyword) ::
           :nothing_to_do | {:ok, String.t(), list(pos_integer)}
@@ -172,7 +175,8 @@ defmodule Hologram.Migration.Generator do
     * `:format` - formats the renamed module's text, by default with the vocabulary's
       locals_without_parens alone; mix holo.db.finalize passes the project's formatter
     * `:formatter_opts` - the formatter options the renamed module is printed with, by default the
-      vocabulary's locals_without_parens alone; mix holo.db.finalize passes the project's
+      vocabulary's locals_without_parens alone; mix holo.db.finalize passes the project's. Its
+      `:line_length` is the width the starting test file's comments wrap at, 98 by default
     * `:applied?` - a function taking the finalized migration, compiled from the renamed copy, and
       returning whether it holds the draft the dev database applied, checked before the shadow
       verification; by default every one does
@@ -323,7 +327,7 @@ defmodule Hologram.Migration.Generator do
 
   @doc """
   Returns the text of the migration module with the given name expressing the given plan,
-  formatted with the given function.
+  formatted with the given function, with the comments it writes wrapped at the given line length.
 
   Entity type renames come first, so every later line names the type as the current model
   does - then the blocks creating entity types, so a relationship never sits above the type it
@@ -335,8 +339,8 @@ defmodule Hologram.Migration.Generator do
   config formats it; the generate task formats with the project's own config, so a fresh
   file is what the project's mix format would write.
   """
-  @spec render(%{atom => any}, module, (String.t() -> String.t())) :: String.t()
-  def render(plan, module, format \\ &format/1) do
+  @spec render(%{atom => any}, module, (String.t() -> String.t()), pos_integer) :: String.t()
+  def render(plan, module, format \\ &format/1, line_length \\ 98) do
     {delete_questions, questions} = Enum.split_with(plan.questions, &(&1.kind == :delete))
     noted = Map.get(plan, :old_tab_lines, %{})
 
@@ -355,15 +359,18 @@ defmodule Hologram.Migration.Generator do
 
     # @moduledoc false because Credo's strict checks read the source, where the module
     # the generator writes would otherwise have none.
-    format.("""
-    defmodule #{inspect(module)} do
-    @moduledoc false
+    formatted =
+      format.("""
+      defmodule #{inspect(module)} do
+      @moduledoc false
 
-    use Hologram.Migration
+      use Hologram.Migration
 
-    #{body}
-    end
-    """)
+      #{body}
+      end
+      """)
+
+    CommentWrapper.wrap(formatted, line_length)
   end
 
   # The ops that can express each ambiguity, with what each one does to existing data.
@@ -766,7 +773,7 @@ defmodule Hologram.Migration.Generator do
 
     File.mkdir_p!(dir)
 
-    {Path.join(dir, "draft.ex"), render(plan, module, format), 1}
+    {Path.join(dir, "draft.ex"), render(plan, module, format, line_length(opts)), 1}
   end
 
   # The draft's own path was taken relative to the directory it compiled from, which needn't be this
@@ -795,7 +802,7 @@ defmodule Hologram.Migration.Generator do
 
     sections =
       plan
-      |> render(draft.module, format)
+      |> render(draft.module, format, line_length(opts))
       |> section_lines()
 
     # The use line is always above, so an empty line sets the sections apart.
@@ -803,6 +810,13 @@ defmodule Hologram.Migration.Generator do
     text = Enum.join(kept_lines ++ sections ++ below, line_break)
 
     {path, text, length(kept_lines) + 1}
+  end
+
+  # The width the comments written into the draft wrap at.
+  defp line_length(opts) do
+    opts
+    |> Keyword.get(:formatter_opts, [])
+    |> Keyword.get(:line_length, 98)
   end
 
   # The given lines with their trailing blank ones replaced by one.
@@ -1714,7 +1728,8 @@ defmodule Hologram.Migration.Generator do
   defp write_test_file(test_dir, version, migration, finalized, current_model, opts) do
     finalized_model = Enum.reduce(finalized, Model.empty(), &Model.fold(&2, &1.ops))
     entity_type = example_type(migration.ops, finalized_model, current_model)
-    text = render_test_file(migration.module, entity_type, Keyword.get(opts, :format, &format/1))
+    format = Keyword.get(opts, :format, &format/1)
+    text = render_test_file(migration.module, entity_type, format, line_length(opts))
     path = Path.join(test_dir, "#{version}_test.exs")
 
     File.mkdir_p!(test_dir)
@@ -2584,22 +2599,21 @@ defmodule Hologram.Migration.Generator do
 
   defp render_section({:question, question}, _statements), do: render_question(question, [])
 
-  defp render_test_file(module, entity_type, format) do
+  # Each paragraph of the comment is one line, broken at the line length by the wrap.
+  defp render_test_file(module, entity_type, format, line_length) do
     entity_type = inspect(entity_type)
 
-    format.("""
+    """
     defmodule #{inspect(module)}Test do
     use Hologram.Test.MigrationCase, migration: #{inspect(module)}
 
-    # Each test gives a row with the fields it needs and compares what comes back. See
-    # Hologram.Test.MigrationCase for the shape of a row and what raises.
+    # Each test gives a row with the fields it needs and compares what comes back. See Hologram.Test.MigrationCase for the shape of a row and what raises.
     #
     # What the migration does to a row, given as the model had it before the migration:
     #
     #     assert up(#{entity_type}, %{...}) == %{...}
     #
-    # What a tab opened before the deploy gets for a row the migration left, given as the model
-    # has it after the migration:
+    # What a tab opened before the deploy gets for a row the migration left, given as the model has it after the migration:
     #
     #     assert down(#{entity_type}, %{...}) == %{...}
     #
@@ -2609,7 +2623,9 @@ defmodule Hologram.Migration.Generator do
     #
     #     assert up(#{entity_type}, down(#{entity_type}, row)) == row
     end
-    """)
+    """
+    |> format.()
+    |> CommentWrapper.wrap(line_length)
   end
 
   # A delete the plan asks about is written as its question, and an op it notes something about

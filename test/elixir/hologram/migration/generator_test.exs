@@ -10,6 +10,7 @@ defmodule Hologram.Migration.GeneratorTest do
   import Hologram.Migration.Generator
 
   alias Hologram.Entity.Model
+  alias Hologram.Migration
   alias Hologram.Migration.Diff
   alias Hologram.Migration.Loader
   alias Hologram.Migration.ShadowVerifier
@@ -23,18 +24,31 @@ defmodule Hologram.Migration.GeneratorTest do
 
   @module MyApp.Migrations.V20260813091522000
 
+  # The given menu rows, last first, with the given menu line added: a row of its own, the
+  # continuation of the last row, or nothing when it's prose.
+  defp add_menu_line(line, rows) do
+    case Regex.run(~r/^ *#(   |    +)(\S.*)$/, line, capture: :all_but_first) do
+      ["   ", text] -> [text | rows]
+      [_hang, text] when rows != [] -> [hd(rows) <> " " <> text | tl(rows)]
+      _other -> rows
+    end
+  end
+
   # The draft with each question about a delete answered by the line at the given position in its
   # menu, by default the last one, the op with no old_clients_get. The formatter sets a question
-  # apart with an empty line, which goes with it.
+  # apart with an empty line, which goes with it. A menu row wrapped onto more lines is joined
+  # back, its continuation lines indented past the row's.
   defp answer_deletes(draft, position \\ -1) do
     question_regex =
-      ~r/(?:(?<=\n)\n)?^( *)# RESOLVE: [^\n]* still run code that reads it\.\n((?: *#[^\n]*\n)+) *resolve! :delete, [^\n]*$/m
+      ~r/(?:(?<=\n)\n)?^( *)# RESOLVE: [^\n]*\n((?: *#[^\n]*\n)+) *resolve! :delete, [^\n]*$/m
 
     Regex.replace(question_regex, draft, fn _question, indent, menu ->
-      ~r/^ *#   (.*?)  - /m
-      |> Regex.scan(menu, capture: :all_but_first)
+      menu
+      |> String.split("\n")
+      |> Enum.reduce([], &add_menu_line/2)
+      |> Enum.reverse()
       |> Enum.at(position)
-      |> then(fn [line] -> indent <> line end)
+      |> then(&(indent <> hd(String.split(&1, "  - "))))
     end)
   end
 
@@ -70,6 +84,37 @@ defmodule Hologram.Migration.GeneratorTest do
     files
     |> Enum.map(fn {version, body} -> compile_migration(version, body) end)
     |> Loader.from_modules!()
+  end
+
+  # The lines of the given text longer than the given length.
+  defp lines_over(text, length) do
+    text
+    |> String.split("\n")
+    |> Enum.filter(&(String.length(&1) > length))
+  end
+
+  # The history and model of a draft whose comments run long: a note about a value added to an
+  # enum, and a rename question.
+  defp long_comments_case do
+    migrations =
+      history([
+        {"20260813091521000",
+         """
+         create_entity_type MyApp.Task do
+           add_attribute :level, :enum, values: [:low]
+           add_attribute :title, :string
+         end
+         """}
+      ])
+
+    current =
+      model(%{
+        MyApp.Task => %{
+          attributes: [{:level, :enum, [values: [:low, :high]]}, {:name, :string, []}]
+        }
+      })
+
+    {migrations, current}
   end
 
   defp model(entities) do
@@ -592,7 +637,7 @@ defmodule Hologram.Migration.GeneratorTest do
         assert {:ok, path, [_first, _second]} = amend(migrations, nil, current, opts)
 
         assert File.read!(path) =~
-                 ~r/update_entity_type MyApp.Beta do\n    # Tabs .*\n    # To .*\n    update_relationship :a, #{unquote(text)}\n  end\n\n  update_entity_type MyApp.Alpha do/
+                 ~r/update_entity_type MyApp.Beta do\n    # Tabs .*\n    # To .*\n    # .*\n    update_relationship :a, #{unquote(text)}\n  end\n\n  update_entity_type MyApp.Alpha do/
 
         answered =
           path
@@ -651,9 +696,9 @@ defmodule Hologram.Migration.GeneratorTest do
 
       assert written =~
                "    # If one of these ends a cycle of required to-ones that a line above closes, " <>
-                 "write it in an update_entity_type block of its own above that line, with the " <>
-                 "delete_unique lines naming it - unless this block's backfill reads what it " <>
-                 "takes away:\n" <>
+                 "write it in an\n    # update_entity_type block of its own above that line, " <>
+                 "with the delete_unique lines naming\n    # it - unless this block's backfill " <>
+                 "reads what it takes away:\n" <>
                  "    #   delete_relationship :a\n"
 
       # Following the note: the delete moves to a block of its own above Alpha's.
@@ -720,9 +765,9 @@ defmodule Hologram.Migration.GeneratorTest do
 
       assert written =~
                "    # If one of these ends a cycle of required to-ones that a line above closes, " <>
-                 "write it in an update_entity_type block of its own above that line, with the " <>
-                 "delete_unique lines naming it - unless this block's backfill reads what it " <>
-                 "takes away:\n" <>
+                 "write it in an\n    # update_entity_type block of its own above that line, " <>
+                 "with the delete_unique lines naming\n    # it - unless this block's backfill " <>
+                 "reads what it takes away:\n" <>
                  "    #   delete_relationship :e\n"
 
       # Following the note: the delete moves to a block of its own above Gamma's.
@@ -843,7 +888,8 @@ defmodule Hologram.Migration.GeneratorTest do
 
     for {label, dir, bodies, current, draft_lines, edits} <- [
           {"dropped values of an extract", "extract_dropped", [create_trip], extracted,
-           ["#   #{line}, backfill: create(city: city, street: street)  - "], [{move, ""}]},
+           ["#   #{line}, backfill: create(city: city,\n    #       street: street)  - "],
+           [{move, ""}]},
           {"an extract", "extract_moved", [create_trip], extracted, [],
            [
              {move, ""},
@@ -1170,9 +1216,9 @@ defmodule Hologram.Migration.GeneratorTest do
            },
            [
              "# If one of these, in a block below, ends a cycle of required to-ones that this " <>
-               "block's backfill or a line above closes, write it in an update_entity_type block of " <>
-               "its own above that line, with the delete_unique lines naming it - unless a " <>
-               "backfill reads what it takes away:\n" <>
+               "block's\n    # backfill or a line above closes, write it in an update_entity_type " <>
+               "block of its own above\n    # that line, with the delete_unique lines naming it " <>
+               "- unless a backfill reads what it takes\n    # away:\n" <>
                "    #   update_relationship :order, type: MyApp.Trip  - on MyApp.Address\n"
            ], [merged_street]},
           {"a merge from a target whose change of target, moved up, ends a cycle",
@@ -1425,8 +1471,10 @@ defmodule Hologram.Migration.GeneratorTest do
           {"a new enum value", "add_attribute :status, :enum, values: [:open, :done]",
            %{attributes: [{:status, :enum, [values: [:open, :review, :done]]}]},
            """
-           # Tabs opened before the deploy don't know the values added to :status, so rows holding one are missing there.
-           # To show those rows with an older value, give add_enum_value old_clients_get: :older_value before the migration is applied.
+           # Tabs opened before the deploy don't know the values added to :status, so rows holding one
+           # are missing there.
+           # To show those rows with an older value, give add_enum_value old_clients_get: :older_value
+           # before the migration is applied.
            add_enum_value :status, :review, after: :open
            """},
           {"several new enum values, once for each attribute",
@@ -1441,35 +1489,48 @@ defmodule Hologram.Migration.GeneratorTest do
              ]
            },
            """
-           # Tabs opened before the deploy don't know the values added to :level, so rows holding one are missing there.
-           # To show those rows with an older value, give add_enum_value old_clients_get: :older_value before the migration is applied.
+           # Tabs opened before the deploy don't know the values added to :level, so rows holding one are
+           # missing there.
+           # To show those rows with an older value, give add_enum_value old_clients_get: :older_value
+           # before the migration is applied.
            add_enum_value :level, :high, after: :low
 
-           # Tabs opened before the deploy don't know the values added to :status, so rows holding one are missing there.
-           # To show those rows with an older value, give add_enum_value old_clients_get: :older_value before the migration is applied.
+           # Tabs opened before the deploy don't know the values added to :status, so rows holding one
+           # are missing there.
+           # To show those rows with an older value, give add_enum_value old_clients_get: :older_value
+           # before the migration is applied.
            add_enum_value :status, :new, before: :open
            add_enum_value :status, :review, after: :open
            """},
           {"a type change some values don't cast back from", "add_attribute :rating, :integer",
            %{attributes: [{:rating, :float, []}]},
            """
-           # Tabs opened before the deploy read :rating as :integer, so rows with a value that doesn't fit it are missing there.
-           # To show another value there, in the rows whose value fits too, give the type change of :rating old_clients_get: <value or expression> before the migration is applied. Rows it has no value for are missing there then.
+           # Tabs opened before the deploy read :rating as :integer, so rows with a value that doesn't
+           # fit it are missing there.
+           # To show another value there, in the rows whose value fits too, give the type change of
+           # :rating old_clients_get: <value or expression> before the migration is applied. Rows it has
+           # no value for are missing there then.
            update_attribute :rating, type: :float
            """},
           {"a type change some values don't cast back from, turning the attribute optional",
            "add_attribute :rating, :integer",
            %{attributes: [{:rating, :float, [optional: true]}]},
            """
-           # Tabs opened before the deploy read :rating as :integer, so rows with none or with a value that doesn't fit it are missing there.
-           # To show another value there, in the rows whose value fits too, give the type change of :rating old_clients_get: <value or expression> before the migration is applied. Rows it has no value for are missing there then.
+           # Tabs opened before the deploy read :rating as :integer, so rows with none or with a value
+           # that doesn't fit it are missing there.
+           # To show another value there, in the rows whose value fits too, give the type change of
+           # :rating old_clients_get: <value or expression> before the migration is applied. Rows it has
+           # no value for are missing there then.
            update_attribute :rating, optional: true, type: :float
            """},
           {"a type change no value casts back from", "add_attribute :due, :date",
            %{attributes: [{:due, :string, []}]},
            """
-           # Tabs opened before the deploy read :due as :date, which :string can't be turned back into, so they ask the user to reload.
-           # To keep them working with another value, give the type change of :due old_clients_get: <value or expression> before the migration is applied. Rows it has no value for are missing there then.
+           # Tabs opened before the deploy read :due as :date, which :string can't be turned back into,
+           # so they ask the user to reload.
+           # To keep them working with another value, give the type change of :due old_clients_get:
+           # <value or expression> before the migration is applied. Rows it has no value for are missing
+           # there then.
            update_attribute :due, type: :string
            """},
           {"a type change every value casts back from", "add_attribute :rating, :string",
@@ -1478,37 +1539,45 @@ defmodule Hologram.Migration.GeneratorTest do
            "add_attribute :rating, :string",
            %{attributes: [{:rating, :integer, [optional: true]}]},
            """
-           # Tabs opened before the deploy expect a value in :rating, so rows with none are missing there.
-           # To show one there, write optional: true as an op of its own below the type change, with old_clients_get: <value or expression>, before the migration is applied.
+           # Tabs opened before the deploy expect a value in :rating, so rows with none are missing
+           # there.
+           # To show one there, write optional: true as an op of its own below the type change, with
+           # old_clients_get: <value or expression>, before the migration is applied.
            update_attribute :rating, optional: true, type: :integer
            """},
           {"an attribute turned optional", "add_attribute :title, :string",
            %{attributes: [{:title, :string, [optional: true]}]},
            """
            # Tabs opened before the deploy expect a value in :title, so rows with none are missing there.
-           # To show one there, give update_attribute old_clients_get: <value or expression> before the migration is applied.
+           # To show one there, give update_attribute old_clients_get: <value or expression> before the
+           # migration is applied.
            update_attribute :title, optional: true
            """},
           {"a to-one turned optional", "add_relationship :owner, MyApp.User",
            %{relationships: [{:owner, MyApp.User, [optional: true]}]},
            """
            # Tabs opened before the deploy expect a value in :owner, so rows with none are missing there.
-           # To show one there, give update_relationship old_clients_get: <entity or id> before the migration is applied.
+           # To show one there, give update_relationship old_clients_get: <entity or id> before the
+           # migration is applied.
            update_relationship :owner, optional: true
            """},
           {"a required to-one turned to-many", "add_relationship :owner, MyApp.User",
            %{relationships: [{:owner, [MyApp.User], []}]},
            """
-           # Tabs opened before the deploy read :owner as a to-one, so rows with several or with none are missing there.
-           # To show one of several there, give update_relationship old_clients_get: <entity or id> before the migration is applied.
+           # Tabs opened before the deploy read :owner as a to-one, so rows with several or with none are
+           # missing there.
+           # To show one of several there, give update_relationship old_clients_get: <entity or id>
+           # before the migration is applied.
            update_relationship :owner, type: [MyApp.User]
            """},
           {"an optional to-one turned to-many",
            "add_relationship :owner, MyApp.User, optional: true",
            %{relationships: [{:owner, [MyApp.User], [optional: true]}]},
            """
-           # Tabs opened before the deploy read :owner as a to-one, so rows with several are missing there.
-           # To show one of several there, give update_relationship old_clients_get: <entity or id> before the migration is applied.
+           # Tabs opened before the deploy read :owner as a to-one, so rows with several are missing
+           # there.
+           # To show one of several there, give update_relationship old_clients_get: <entity or id>
+           # before the migration is applied.
            update_relationship :owner, type: [MyApp.User]
            """},
           {"a to-one pointing at another type", "add_relationship :owner, MyApp.User",
@@ -1663,14 +1732,17 @@ defmodule Hologram.Migration.GeneratorTest do
            """
                # If MyApp.Account is MyApp.User renamed:
                # Tabs opened before the deploy expect a value in :owner, so rows with none are missing there.
-               # To show one there, give update_relationship old_clients_get: <entity or id> before the migration is applied.
+               # To show one there, give update_relationship old_clients_get: <entity or id> before the
+               # migration is applied.
                update_relationship :owner, optional: true, type: MyApp.Account
            """},
           {"turned to-many", {:owner, [MyApp.Account], []},
            """
                # If MyApp.Account is MyApp.User renamed:
-               # Tabs opened before the deploy read :owner as a to-one, so rows with several or with none are missing there.
-               # To show one of several there, give update_relationship old_clients_get: <entity or id> before the migration is applied.
+               # Tabs opened before the deploy read :owner as a to-one, so rows with several or with none are
+               # missing there.
+               # To show one of several there, give update_relationship old_clients_get: <entity or id>
+               # before the migration is applied.
                update_relationship :owner, type: [MyApp.Account]
            """}
         ] do
@@ -1778,8 +1850,10 @@ defmodule Hologram.Migration.GeneratorTest do
       assert File.read!(path) =~
                normalize_newlines("""
                    #   keep optional: true on :title in the entity type  - no op, the nils stay
-                   # Tabs opened before the deploy read :rating as :integer, so rows with a value that doesn't fit it are missing there.
-                   # To show another value there, in the rows whose value fits too, give the type change of :rating old_clients_get: <value or expression> before the migration is applied.
+                   # Tabs opened before the deploy read :rating as :integer, so rows with a value that doesn't
+                   # fit it are missing there.
+                   # To show another value there, in the rows whose value fits too, give the type change of
+                   # :rating old_clients_get: <value or expression> before the migration is applied.
                    resolve! :fill, attributes: [:rating, :title]
                """)
     end
@@ -1805,8 +1879,10 @@ defmodule Hologram.Migration.GeneratorTest do
       assert File.read!(path) =~
                normalize_newlines("""
                    #   add_enum_value :attr, :value, opts         - before:/after: place it in the order
-                   # Tabs opened before the deploy don't know the values added to :status, so rows holding one are missing there.
-                   # To show those rows with an older value, give add_enum_value old_clients_get: :older_value before the migration is applied.
+                   # Tabs opened before the deploy don't know the values added to :status, so rows holding one
+                   # are missing there.
+                   # To show those rows with an older value, give add_enum_value old_clients_get: :older_value
+                   # before the migration is applied.
                    # Looks likely: rename_enum_value :status, :done, :completed
                """)
     end
@@ -1830,7 +1906,7 @@ defmodule Hologram.Migration.GeneratorTest do
       assert {:ok, path, [_line]} = amend(migrations, nil, current, opts)
 
       assert File.read!(path) =~
-               "give add_enum_value old_clients_get: :older_value before the migration is " <>
+               "give add_enum_value old_clients_get: :older_value\n    # before the migration is " <>
                  "applied, and write it above the delete_enum_value of that value."
     end
 
@@ -1934,6 +2010,81 @@ defmodule Hologram.Migration.GeneratorTest do
              |> String.contains?("resolve! :attributes")
     end
 
+    test "wraps the comments it writes at the project's line length" do
+      formatter_opts = [line_length: 80, locals_without_parens: Migration.locals_without_parens()]
+
+      format = fn text ->
+        IO.iodata_to_binary([Code.format_string!(text, formatter_opts), "\n"])
+      end
+
+      opts =
+        "wraps_at_project_line_length"
+        |> opts!()
+        |> Keyword.merge(format: format, formatter_opts: formatter_opts)
+
+      {migrations, current} = long_comments_case()
+
+      assert {:ok, path, [_line]} = amend(migrations, nil, current, opts)
+
+      written = File.read!(path)
+
+      assert written =~ "# Tabs opened before the deploy don't know the values added to :level"
+      assert written =~ "old_clients_get: <value or expression>  - the\n"
+      assert lines_over(written, 80) == []
+      assert format.(written) == written
+    end
+
+    test "wraps the comments it writes at 98 without the project's line length" do
+      opts = opts!("wraps_at_default_line_length")
+      {migrations, current} = long_comments_case()
+
+      assert {:ok, path, [_line]} = amend(migrations, nil, current, opts)
+
+      written = File.read!(path)
+
+      assert written =~ "old_clients_get: <value or expression>  - the same"
+      assert lines_over(written, 98) == []
+      assert lines_over(written, 80) != []
+    end
+
+    test "wraps the sections it writes into a draft and leaves the draft's own comments as they are" do
+      opts =
+        "wraps_written_sections"
+        |> opts!()
+        |> Keyword.put(:formatter_opts, line_length: 98)
+
+      path = Path.join(opts[:dir], "draft.ex")
+      {migrations, current} = long_comments_case()
+
+      hand_written =
+        "  # A hand-written note about the level of a task, written well past the line length of " <>
+          "the project."
+
+      File.write!(
+        path,
+        normalize_newlines("""
+        defmodule #{inspect(draft_module(opts))} do
+          use Hologram.Migration
+
+        #{hand_written}
+          update_entity_type MyApp.Task do
+            add_enum_value :level, :high, after: :low
+          end
+        end
+        """)
+      )
+
+      draft = compile_draft(path)
+
+      assert {:ok, ^path, [_line]} = amend(migrations, draft, current, opts)
+
+      written = File.read!(path)
+
+      assert written =~ hand_written <> "\n"
+      assert written =~ "old_clients_get: <value or expression>  - the same"
+      assert lines_over(written, 98) == [hand_written]
+    end
+
     @tag :database
     test "does nothing when the history already produces the model" do
       opts = opts!("nothing_to_do")
@@ -2010,17 +2161,21 @@ defmodule Hologram.Migration.GeneratorTest do
         production_backfill?: true
       }
 
-      assert ask_backfill(draft, question, opts) == {:ok, path, [19]}
+      assert ask_backfill(draft, question, opts) == {:ok, path, [23]}
 
       expected =
         body <>
           """
 
           update_entity_type MyApp.Address do
-            # RESOLVE: MyApp.Address rows that existed before this draft hold "Rome" for :city in the dev database, but the finalized migration would give them "Paris": production applies line 11 together with the add_attribute :city line (line 7), while the dev database applied it on its own.
+            # RESOLVE: MyApp.Address rows that existed before this draft hold "Rome" for :city in the dev
+            # database, but the finalized migration would give them "Paris": production applies line 11
+            # together with the add_attribute :city line (line 7), while the dev database applied it on
+            # its own.
             # Add one of these to the add_attribute :city line, then delete the resolve! line:
             #   backfill: "Rome"   - the rows keep what the dev database gave them
-            #   backfill: "Paris"  - then run mix holo.db.reset, so the dev database gives them "Paris" too
+            #   backfill: "Paris"  - then run mix holo.db.reset, so the dev database gives them "Paris"
+            #                        too
             resolve! :backfill, attribute: :city
           end
           """
@@ -2048,17 +2203,21 @@ defmodule Hologram.Migration.GeneratorTest do
         production_backfill?: false
       }
 
-      assert ask_backfill(draft, question, opts) == {:ok, path, [20]}
+      assert ask_backfill(draft, question, opts) == {:ok, path, [24]}
 
       expected =
         body <>
           """
 
           update_entity_type MyApp.Address do
-            # RESOLVE: MyApp.Address rows that existed before this draft hold "Rome" for :city in the dev database, but the finalized migration would leave them empty: production applies lines 11-12 together with the add_attribute :city line (line 7), while the dev database applied them on their own.
+            # RESOLVE: MyApp.Address rows that existed before this draft hold "Rome" for :city in the dev
+            # database, but the finalized migration would leave them empty: production applies lines 11-12
+            # together with the add_attribute :city line (line 7), while the dev database applied them on
+            # their own.
             # Add this to the add_attribute :city line, then delete the resolve! line:
             #   backfill: "Rome"  - the rows keep what the dev database gave them
-            # Or delete the resolve! line and run mix holo.db.reset, so the dev database gives them what the finalized migration would.
+            # Or delete the resolve! line and run mix holo.db.reset, so the dev database gives them what
+            # the finalized migration would.
             resolve! :backfill, attribute: :city
           end
           """
@@ -2086,10 +2245,12 @@ defmodule Hologram.Migration.GeneratorTest do
         production_backfill?: false
       }
 
-      assert ask_backfill(draft, question, opts) == {:ok, path, [20]}
+      assert ask_backfill(draft, question, opts) == {:ok, path, [24]}
 
       assert File.read!(path) =~
-               ~s(# RESOLVE: MyApp.Address rows that existed before this draft hold "Rome" for :city in the dev database where it was empty, and their own values otherwise, but the finalized migration would give them other values: production applies lines 11-12)
+               ~s(# RESOLVE: MyApp.Address rows that existed before this draft hold "Rome" for :city in the dev\n) <>
+                 "    # database where it was empty, and their own values otherwise, but the finalized migration\n" <>
+                 "    # would give them other values: production applies lines 11-12"
     end
 
     test "says the rows hold the values dev's runs gave them when they depend on the row" do
@@ -2112,10 +2273,12 @@ defmodule Hologram.Migration.GeneratorTest do
         production_backfill?: false
       }
 
-      assert ask_backfill(draft, question, opts) == {:ok, path, [20]}
+      assert ask_backfill(draft, question, opts) == {:ok, path, [24]}
 
       assert File.read!(path) =~
-               "# RESOLVE: MyApp.Address rows that existed before this draft hold the values dev's runs gave them for :city in the dev database, but the finalized migration would give them other values:"
+               "# RESOLVE: MyApp.Address rows that existed before this draft hold the values dev's runs gave\n" <>
+                 "    # them for :city in the dev database, but the finalized migration would give them other\n" <>
+                 "    # values:"
     end
 
     test "offers a backfill of another value, with no reset alone, when production would refuse the rows" do
@@ -2133,16 +2296,20 @@ defmodule Hologram.Migration.GeneratorTest do
         production_backfill?: false
       }
 
-      assert ask_backfill(draft, question, opts) == {:ok, path, [18]}
+      assert ask_backfill(draft, question, opts) == {:ok, path, [22]}
 
       expected =
         body <>
           """
 
           update_entity_type MyApp.Address do
-            # RESOLVE: MyApp.Address rows that existed before this draft hold "Rome" for :city in the dev database, but the finalized migration would refuse them: production applies line 11 together with the add_attribute :city line (line 7), while the dev database applied it on its own.
-            # To keep "Rome": add backfill: "Rome" to the add_attribute :city line, then delete the resolve! line.
-            # To give them another value: add backfill: with that value instead, delete the resolve! line, and run mix holo.db.reset.
+            # RESOLVE: MyApp.Address rows that existed before this draft hold "Rome" for :city in the dev
+            # database, but the finalized migration would refuse them: production applies line 11 together
+            # with the add_attribute :city line (line 7), while the dev database applied it on its own.
+            # To keep "Rome": add backfill: "Rome" to the add_attribute :city line, then delete the
+            # resolve! line.
+            # To give them another value: add backfill: with that value instead, delete the resolve! line,
+            # and run mix holo.db.reset.
             resolve! :backfill, attribute: :city
           end
           """
@@ -2166,17 +2333,21 @@ defmodule Hologram.Migration.GeneratorTest do
         refused_elsewhere: [{MyApp.Address, :zip}, {MyApp.Place, :code}, {MyApp.Address, "note"}]
       }
 
-      assert ask_backfill(draft, question, opts) == {:ok, path, [19]}
+      assert ask_backfill(draft, question, opts) == {:ok, path, [23]}
 
       expected =
         body <>
           """
 
           update_entity_type MyApp.Address do
-            # RESOLVE: MyApp.Address rows that existed before this draft hold "Rome" for :city in the dev database, but the finalized migration would refuse them: production applies line 11 together with the add_attribute :city line (line 7), while the dev database applied it on its own.
+            # RESOLVE: MyApp.Address rows that existed before this draft hold "Rome" for :city in the dev
+            # database, but the finalized migration would refuse them: production applies line 11 together
+            # with the add_attribute :city line (line 7), while the dev database applied it on its own.
             # Add this to the add_attribute :city line, then delete the resolve! line:
             #   backfill: "Rome"  - the rows keep what the dev database gave them
-            # No reset is offered: the finalized migration would also refuse MyApp.Address rows over :zip, "note" column and MyApp.Place rows over :code, which a reset would hide. A later run reports it.
+            # No reset is offered: the finalized migration would also refuse MyApp.Address rows over :zip,
+            # "note" column and MyApp.Place rows over :code, which a reset would hide. A later run reports
+            # it.
             resolve! :backfill, attribute: :city
           end
           """
@@ -2210,17 +2381,21 @@ defmodule Hologram.Migration.GeneratorTest do
         production_backfill?: false
       }
 
-      assert ask_backfill(draft, question, opts) == {:ok, path, [19]}
+      assert ask_backfill(draft, question, opts) == {:ok, path, [23]}
 
       expected =
         body <>
           """
 
           update_entity_type MyApp.Address do
-            # RESOLVE: MyApp.Address rows that existed before this draft hold "1" for :rank in the dev database, but the finalized migration would give them "x": production applies line 11 together with the add_attribute :rank line (line 7), while the dev database applied it on its own.
+            # RESOLVE: MyApp.Address rows that existed before this draft hold "1" for :rank in the dev
+            # database, but the finalized migration would give them "x": production applies line 11
+            # together with the add_attribute :rank line (line 7), while the dev database applied it on
+            # its own.
             # Add this to the add_attribute :rank line, then delete the resolve! line:
             #   backfill: 1  - the rows keep what the dev database gave them
-            # Or delete the resolve! line and run mix holo.db.reset, so the dev database gives them what the finalized migration would.
+            # Or delete the resolve! line and run mix holo.db.reset, so the dev database gives them what
+            # the finalized migration would.
             resolve! :backfill, attribute: :rank
           end
           """
@@ -2254,17 +2429,21 @@ defmodule Hologram.Migration.GeneratorTest do
         production_backfill?: true
       }
 
-      assert ask_backfill(draft, question, opts) == {:ok, path, [19]}
+      assert ask_backfill(draft, question, opts) == {:ok, path, [23]}
 
       expected =
         body <>
           """
 
           update_entity_type MyApp.Address do
-            # RESOLVE: MyApp.Address rows that existed before this draft hold ~D[2026-08-13] for :due in the dev database, but the finalized migration would give them ~D[2026-09-01]: production applies line 11 together with the add_attribute :due line (line 7), while the dev database applied it on its own.
+            # RESOLVE: MyApp.Address rows that existed before this draft hold ~D[2026-08-13] for :due in
+            # the dev database, but the finalized migration would give them ~D[2026-09-01]: production
+            # applies line 11 together with the add_attribute :due line (line 7), while the dev database
+            # applied it on its own.
             # Add one of these to the add_attribute :due line, then delete the resolve! line:
             #   backfill: ^~D[2026-08-13]  - the rows keep what the dev database gave them
-            #   backfill: ^~D[2026-09-01]  - then run mix holo.db.reset, so the dev database gives them ~D[2026-09-01] too
+            #   backfill: ^~D[2026-09-01]  - then run mix holo.db.reset, so the dev database gives them
+            #                                ~D[2026-09-01] too
             resolve! :backfill, attribute: :due
           end
           """
@@ -2312,17 +2491,21 @@ defmodule Hologram.Migration.GeneratorTest do
         production_backfill?: false
       }
 
-      assert ask_backfill(draft, question, opts) == {:ok, path, [24]}
+      assert ask_backfill(draft, question, opts) == {:ok, path, [28]}
 
       expected =
         body <>
           """
 
           update_entity_type MyApp.Address do
-            # RESOLVE: MyApp.Address rows that existed before this draft hold 5 for :place in the dev database, but the finalized migration would give them other values: production applies lines 11, 15-16 together with the update_relationship :place line (line 7), while the dev database applied them on their own.
+            # RESOLVE: MyApp.Address rows that existed before this draft hold 5 for :place in the dev
+            # database, but the finalized migration would give them other values: production applies lines
+            # 11, 15-16 together with the update_relationship :place line (line 7), while the dev database
+            # applied them on their own.
             # Add this to the update_relationship :place line, then delete the resolve! line:
             #   backfill: 5  - the rows keep what the dev database gave them
-            # Or delete the resolve! line and run mix holo.db.reset, so the dev database gives them what the finalized migration would.
+            # Or delete the resolve! line and run mix holo.db.reset, so the dev database gives them what
+            # the finalized migration would.
             resolve! :backfill, relationship: :place
           end
           """
@@ -2331,7 +2514,7 @@ defmodule Hologram.Migration.GeneratorTest do
     end
   end
 
-  describe "render/3" do
+  describe "render/4" do
     test "renders entity type blocks in alphabetical order after the renames" do
       plan = %{
         ops: [
@@ -2430,7 +2613,8 @@ defmodule Hologram.Migration.GeneratorTest do
       }
 
       expected = """
-      # RESOLVE: the user entity type is changing from MyApp.User to MyApp.Account - role grants reference MyApp.User rows, so they cannot follow it.
+      # RESOLVE: the user entity type is changing from MyApp.User to MyApp.Account - role grants
+      # reference MyApp.User rows, so they cannot follow it.
       # Write both ops, then delete the resolve! line. API:
       #   delete_role_grants()                       - every grant in the store is deleted
       #   set_user_entity_type MyApp.Account         - the store's references follow it
@@ -2495,10 +2679,15 @@ defmodule Hologram.Migration.GeneratorTest do
       update_entity_type MyApp.Task do
         # RESOLVE: :title is required, and MyApp.Task already holds rows - they need a value.
         # Write the op with one of these, then delete the resolve! line. API:
-        #   update_attribute :title, optional: false, backfill: <value or expression>  - the rows holding nil receive it, once, computed from each row when it names the row's fields
-        #   update_attribute :title, optional: false, backfill: fn field -> <query words> end  - the same, in one update
-        #   update_attribute :title, optional: false, backfill: fn field -> <Elixir> end  - the same, run row by row
-        #   update_attribute :title, optional: false  - every row already holds a value - the apply refuses otherwise
+        #   update_attribute :title, optional: false, backfill: <value or expression>  - the rows
+        #                                               holding nil receive it, once, computed from
+        #                                               each row when it names the row's fields
+        #   update_attribute :title, optional: false, backfill: fn field -> <query words> end  - the
+        #                                               same, in one update
+        #   update_attribute :title, optional: false, backfill: fn field -> <Elixir> end  - the same,
+        #                                               run row by row
+        #   update_attribute :title, optional: false  - every row already holds a value - the apply
+        #                                               refuses otherwise
         #   keep optional: true on :title in the entity type  - no op, the nils stay
         resolve! :fill, attributes: [:title]
       end
@@ -2654,9 +2843,9 @@ defmodule Hologram.Migration.GeneratorTest do
 
       assert beta_question =~
                "    # If one of these ends a cycle of required to-ones that a line above closes, " <>
-                 "write it in an update_entity_type block of its own above that line, with the " <>
-                 "delete_unique lines naming it - unless this block's backfill reads what it " <>
-                 "takes away:\n" <>
+                 "write it in an\n    # update_entity_type block of its own above that line, " <>
+                 "with the delete_unique lines naming\n    # it - unless this block's backfill " <>
+                 "reads what it takes away:\n" <>
                  "    #   delete_relationship :a\n" <>
                  "    #   update_relationship :d, type: [MyApp.Alpha]\n" <>
                  "    #   update_relationship :g, type: MyApp.Gamma\n" <>
@@ -2784,20 +2973,20 @@ defmodule Hologram.Migration.GeneratorTest do
 
       notes =
         "    # The lines above free a column a fill in this block takes. To fill from what one " <>
-          "of them takes away, rename that member there instead, fill from the new name, then " <>
-          "write the line below for the new name, renaming the member back after it if it " <>
-          "stays:\n" <>
+          "of them\n    # takes away, rename that member there instead, fill from the new name, " <>
+          "then write the line\n    # below for the new name, renaming the member back after " <>
+          "it if it stays:\n" <>
           "    #   update_relationship :place, type: [MyApp.Alpha]\n" <>
           "    # The answers above come first, since one can free a column a fill takes - one " <>
-          "taking away what a backfill reads renames the member there and takes it away below, " <>
-          "or goes below the fills when it frees no column a fill takes.\n"
+          "taking away\n    # what a backfill reads renames the member there and takes it " <>
+          "away below, or goes below the\n    # fills when it frees no column a fill takes.\n"
 
       assert place_question =~ notes
       assert rank_question =~ notes
 
       # Above the fills it can still end a cycle a line in an earlier block closes.
       assert place_question =~
-               ~r/ends a cycle of required to-ones.*\n    #   update_relationship :place, type: /
+               ~r/ends a cycle of required to-ones.*\n(?:    # \S.*\n)*    #   update_relationship :place, type: /
 
       assert rank_question =~
                "resolve! :fill, attributes: [:rank]\n    delete_attribute :note\n  end\nend"
@@ -2876,8 +3065,8 @@ defmodule Hologram.Migration.GeneratorTest do
       }
 
       assert render(plan, @module) =~
-               "#   update_attribute :rank, max: 10  - keep optional: true on :rank in the " <>
-                 "entity type, the nils stay"
+               "#   update_attribute :rank, max: 10  - keep optional: true on :rank in the entity " <>
+                 "type, the\n    #                                      nils stay"
     end
 
     test "writes a block creating an entity type above the others" do
@@ -2922,10 +3111,15 @@ defmodule Hologram.Migration.GeneratorTest do
       update_entity_type MyApp.Task do
         # RESOLVE: :title is required, and MyApp.Task already holds rows - they need a value.
         # Write the op with one of these, then delete the resolve! line. API:
-        #   add_attribute :title, :string, backfill: <value or expression>  - existing rows receive it, once, computed from each row when it names the row's fields
-        #   add_attribute :title, :string, backfill: fn field -> <query words> end  - the same, in one update
-        #   add_attribute :title, :string, backfill: fn field -> <Elixir> end  - the same, run row by row
-        #   add_attribute :title, :string, default: <value>  - existing rows receive it, and so does every row created without one from now on
+        #   add_attribute :title, :string, backfill: <value or expression>  - existing rows receive
+        #                                                    it, once, computed from each row when it
+        #                                                    names the row's fields
+        #   add_attribute :title, :string, backfill: fn field -> <query words> end  - the same, in one
+        #                                                    update
+        #   add_attribute :title, :string, backfill: fn field -> <Elixir> end  - the same, run row by
+        #                                                    row
+        #   add_attribute :title, :string, default: <value>  - existing rows receive it, and so does
+        #                                                    every row created without one from now on
         #   add_attribute :title, :string, optional: true  - existing rows stay empty
         resolve! :fill, attributes: [:title]
       end
@@ -2953,9 +3147,14 @@ defmodule Hologram.Migration.GeneratorTest do
       update_entity_type MyApp.Task do
         # RESOLVE: :slug is required, and MyApp.Task already holds rows - they need a value.
         # Write the op with one of these, then delete the resolve! line. API:
-        #   add_attribute :slug, :string, unique: true, backfill: <value or expression>  - existing rows receive it, once, computed from each row when it names the row's fields
-        #   add_attribute :slug, :string, unique: true, backfill: fn field -> <query words> end  - the same, in one update
-        #   add_attribute :slug, :string, unique: true, backfill: fn field -> <Elixir> end  - the same, run row by row
+        #   add_attribute :slug, :string, unique: true, backfill: <value or expression>  - existing
+        #                                                                 rows receive it, once,
+        #                                                                 computed from each row when
+        #                                                                 it names the row's fields
+        #   add_attribute :slug, :string, unique: true, backfill: fn field -> <query words> end  - the
+        #                                                                 same, in one update
+        #   add_attribute :slug, :string, unique: true, backfill: fn field -> <Elixir> end  - the
+        #                                                                 same, run row by row
         #   add_attribute :slug, :string, unique: true, optional: true  - existing rows stay empty
         resolve! :fill, attributes: [:slug]
       end
@@ -2999,9 +3198,13 @@ defmodule Hologram.Migration.GeneratorTest do
 
       expected = """
       update_entity_type MyApp.Trip do
-        # RESOLVE: :street disappeared from MyApp.Trip as :address to MyApp.Address appeared, which declares the same.
-        # To move their values, write this in place of the :address line below, then delete the resolve! line. To drop them, delete the resolve! line alone. API:
-        #   add_relationship :address, MyApp.Address, optional: true, backfill: create(street: street)  - each row holding a value gets a MyApp.Address of its own, with what it reads deleted below
+        # RESOLVE: :street disappeared from MyApp.Trip as :address to MyApp.Address appeared, which
+        # declares the same.
+        # To move their values, write this in place of the :address line below, then delete the
+        # resolve! line. To drop them, delete the resolve! line alone. API:
+        #   add_relationship :address, MyApp.Address, optional: true, backfill: create(street:
+        #       street)  - each row holding a value gets a MyApp.Address of its own, with what it
+        #       reads deleted below
         resolve! :move, attributes: [:street], to: MyApp.Address
         add_relationship :address, MyApp.Address, optional: true
         delete_attribute :street
@@ -3047,12 +3250,15 @@ defmodule Hologram.Migration.GeneratorTest do
 
       rendered = render(plan, @module)
 
-      assert rendered =~ "as :home, :work to MyApp.Address appeared, which declares the same.\n"
+      assert rendered =~
+               "as :home, :work to MyApp.Address appeared,\n    # which declares the same.\n"
+
       assert rendered =~ "To move their values, write one of these in place of its line below, "
 
       assert rendered =~
                "#   add_relationship :work, MyApp.Address, optional: true, " <>
-                 "backfill: create(street: street, trip_id: id)  - each row gets a MyApp.Address"
+                 "backfill: create(street: street,\n    #       trip_id: id)  - each row gets a " <>
+                 "MyApp.Address"
     end
 
     test "renders a move question whose link points from the target" do
@@ -3090,9 +3296,13 @@ defmodule Hologram.Migration.GeneratorTest do
 
       expected = """
       update_entity_type MyApp.Trip do
-        # RESOLVE: :street disappeared from MyApp.Trip as :trip to it appeared on MyApp.Address, which declares the same.
-        # To move their values, write both ops here, then delete the resolve! line. To drop them, delete the resolve! line alone. API:
-        #   add_relationship :tmp_address, MyApp.Address, optional: true, backfill: create(street: street, trip_id: id)  - each row gets a MyApp.Address of its own, with what it reads deleted below
+        # RESOLVE: :street disappeared from MyApp.Trip as :trip to it appeared on MyApp.Address, which
+        # declares the same.
+        # To move their values, write both ops here, then delete the resolve! line. To drop them,
+        # delete the resolve! line alone. API:
+        #   add_relationship :tmp_address, MyApp.Address, optional: true, backfill: create(street:
+        #       street, trip_id: id)  - each row gets a MyApp.Address of its own, with what it reads
+        #       deleted below
         #   delete_relationship :tmp_address
         resolve! :move, attributes: [:street], to: MyApp.Address
       end
@@ -3138,15 +3348,15 @@ defmodule Hologram.Migration.GeneratorTest do
       rendered = render(plan, @module)
 
       assert rendered =~
-               "with what it reads deleted below, giving :zip too, once an earlier file adds " <>
-                 "the new values of :kind on MyApp.Address, unless they're renamed here, but a " <>
-                 "row whose :street or :city is nil is refused, so give it a value, like " <>
+               "what it reads deleted below, giving :zip too, once an earlier file adds the new " <>
+                 "values of\n    # :kind on MyApp.Address, unless they're renamed here, but a row " <>
+                 "whose :street or :city is nil\n    # is refused, so give it a value, like " <>
                  "street: coalesce(street, <value>)\n"
 
       assert rendered =~
-               "read through :place, which is deleted below, but a row it's nil in is refused, so " <>
-                 "give those a value, like coalesce(place.street, <value>), above the " <>
-                 "add_attribute of :place when that's another line\n"
+               "read through :place, which is deleted below,\n    # but a row it's nil in is " <>
+                 "refused, so give those a value, like coalesce(place.street,\n    # <value>), " <>
+                 "above the add_attribute of :place when that's another line\n"
     end
 
     test "quotes the names in a suggested backfill that need it" do
@@ -3181,8 +3391,8 @@ defmodule Hologram.Migration.GeneratorTest do
 
       rendered = render(plan, @module)
 
-      assert rendered =~ ~s|backfill: create(street: street, "trip-link_id": id)  -|
-      assert rendered =~ ~s|backfill: place."street-name"  -|
+      assert rendered =~ ~s|# create(street: street, "trip-link_id": id)  -|
+      assert rendered =~ ~s|# place."street-name"  -|
     end
 
     test "says what to move when two blocks need each other both ways" do
@@ -3408,7 +3618,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       assert render(plan, @module) =~
                "# A backfill suggested below reads MyApp.Address - write a delete_entity_type of it " <>
-                 "below that backfill.\n  resolve! :entity_types"
+                 "below that\n  # backfill.\n  resolve! :entity_types"
     end
 
     test "says how a backfill reads through a to-one an answer above can rename" do
@@ -3478,12 +3688,22 @@ defmodule Hologram.Migration.GeneratorTest do
       expected = """
       update_entity_type MyApp.Trip do
         # RESOLVE: :address is required, and MyApp.Trip already holds rows - they need a value.
-        # MyApp.Address, which :address points at, declares the :street disappearing here - the create line moves their values, any other leaves them, and a deleted attribute takes its values with it.
+        # MyApp.Address, which :address points at, declares the :street disappearing here - the create
+        # line moves their values, any other leaves them, and a deleted attribute takes its values
+        # with it.
         # Write the op with one of these, then delete the resolve! line. API:
-        #   add_relationship :address, MyApp.Address, backfill: create(street: street)  - each row gets a MyApp.Address of its own, with what it reads deleted below
-        #   add_relationship :address, MyApp.Address, backfill: <entity or id>  - existing rows receive it, once, computed from each row when it names the row's fields
-        #   add_relationship :address, MyApp.Address, backfill: fn field -> <query words> end  - the same, in one update
-        #   add_relationship :address, MyApp.Address, backfill: fn field -> <Elixir> end  - the same, run row by row
+        #   add_relationship :address, MyApp.Address, backfill: create(street: street)  - each row
+        #                                                               gets a MyApp.Address of its
+        #                                                               own, with what it reads
+        #                                                               deleted below
+        #   add_relationship :address, MyApp.Address, backfill: <entity or id>  - existing rows
+        #                                                               receive it, once, computed
+        #                                                               from each row when it names
+        #                                                               the row's fields
+        #   add_relationship :address, MyApp.Address, backfill: fn field -> <query words> end  - the
+        #                                                               same, in one update
+        #   add_relationship :address, MyApp.Address, backfill: fn field -> <Elixir> end  - the same,
+        #                                                               run row by row
         #   add_relationship :address, MyApp.Address, optional: true  - existing rows stay empty
         resolve! :fill, attributes: [:address]
       end
@@ -3521,7 +3741,9 @@ defmodule Hologram.Migration.GeneratorTest do
 
       assert render(plan, @module) =~
                "API:\n    #   update_relationship :address, optional: false, backfill: " <>
-                 "create(street: street)  - each row holding nil gets a MyApp.Address of its own"
+                 "create(street: street)  - each\n" <>
+                 "    #                                                    row holding nil gets a " <>
+                 "MyApp.Address of\n    #                                                    its own"
     end
 
     test "renders a fill question for merged attributes that need no value" do
@@ -3557,12 +3779,19 @@ defmodule Hologram.Migration.GeneratorTest do
       expected = """
       update_entity_type MyApp.Trip do
         # RESOLVE: :city, :zip appeared on MyApp.Trip as :address disappeared.
-        # MyApp.Address, which the disappearing :address points at, declares :city, :zip too - a line reading through :address moves the values, any other leaves them out.
-        # Write one op for each member, with one of its lines here, then delete the resolve! line. API:
-        #   add_attribute :city, :string, optional: true, backfill: address.city  - existing rows receive it, once, read through :address, which is deleted below
+        # MyApp.Address, which the disappearing :address points at, declares :city, :zip too - a line
+        # reading through :address moves the values, any other leaves them out.
+        # Write one op for each member, with one of its lines here, then delete the resolve! line.
+        # API:
+        #   add_attribute :city, :string, optional: true, backfill: address.city  - existing rows
+        #                                                   receive it, once, read through :address,
+        #                                                   which is deleted below
         #   add_attribute :city, :string, optional: true  - existing rows stay empty
-        #   add_attribute :zip, :string, default: "", min_length: 0, backfill: address.zip  - existing rows receive it, once, read through :address, which is deleted below
-        #   add_attribute :zip, :string, default: "", min_length: 0  - existing rows receive the default
+        #   add_attribute :zip, :string, default: "", min_length: 0, backfill: address.zip  - existing
+        #                                                   rows receive it, once, read through
+        #                                                   :address, which is deleted below
+        #   add_attribute :zip, :string, default: "", min_length: 0  - existing rows receive the
+        #                                                   default
         resolve! :fill, attributes: [:city, :zip]
       end
       """
@@ -3597,10 +3826,10 @@ defmodule Hologram.Migration.GeneratorTest do
 
       assert render(plan, @module) =~
                "# Moving the values: add_attribute :street, :string, backfill: address.street  " <>
-                 "- existing rows receive it, once, read through :address, which is deleted " <>
+                 "- existing rows\n    # receive it, once, read through :address, which is deleted " <>
                  "below\n    # A line moving values goes above the ones taking away what " <>
-                 "it reads, which it calls by the name it has there, and below the ones freeing the name " <>
-                 "or column it takes.\n    resolve! :attributes"
+                 "it reads, which it calls by the\n    # name it has there, and below the ones " <>
+                 "freeing the name or column it takes.\n    resolve! :attributes"
     end
 
     test "says how to move a value whose column the line takes" do
@@ -3632,7 +3861,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       note =
         "or column it takes.\n    # To read what has the column the line takes, rename that member " <>
-          "above it, read it by the new name and delete it below.\n    resolve! :attributes"
+          "above it, read it by the new\n    # name and delete it below.\n    resolve! :attributes"
 
       assert rendered_fun.(to_one, {:create, [address_id: :address_id]}) =~ note
       assert rendered_fun.(attribute, {:path, [:address, :address_id]}) =~ note
@@ -3722,7 +3951,8 @@ defmodule Hologram.Migration.GeneratorTest do
         rename_enum_value :status, :done, :completed
         delete_enum_value :status, :draft
         # The declared order of :status changed - queries ordering by it sort rows differently now.
-        # No value changes: every row keeps what it holds, and the column is rebuilt to apply the order.
+        # No value changes: every row keeps what it holds, and the column is rebuilt to apply the
+        # order.
         reorder_enum_values :status, [:todo, :doing, :completed]
       end
       """
@@ -3815,7 +4045,8 @@ defmodule Hologram.Migration.GeneratorTest do
       expected = """
       update_entity_type MyApp.Task do
         # The declared order of :priority changed - queries ordering by it sort rows differently now.
-        # No value changes: every row keeps what it holds, and the column is rebuilt to apply the order.
+        # No value changes: every row keeps what it holds, and the column is rebuilt to apply the
+        # order.
         reorder_enum_values :priority, [:high, :low, :medium]
       end
       """
@@ -3937,8 +4168,10 @@ defmodule Hologram.Migration.GeneratorTest do
         #   delete_attribute :name                     - the column and its data are dropped
         #   add_attribute :name, :type, opts           - a new column, empty for existing rows
         # Looks likely: rename_attribute :name, :title
-        # Key [:kind, :name] names what disappeared - a rename carries it along, a delete needs delete_unique [:kind, :name] first
-        # Key [:kind, :title] names what appeared - the next run adds it to draft.ex if the answer leaves it out
+        # Key [:kind, :name] names what disappeared - a rename carries it along, a delete needs
+        # delete_unique [:kind, :name] first
+        # Key [:kind, :title] names what appeared - the next run adds it to draft.ex if the answer
+        # leaves it out
         resolve! :attributes, deleted: [:name], added: [:title]
         add_unique [:slug, :title]
       end
@@ -3979,7 +4212,8 @@ defmodule Hologram.Migration.GeneratorTest do
       }
 
       assert render(plan, @module) =~
-               "# Key [:kind, :title], when: title != nil names what appeared - the next run adds it to draft.ex if the answer leaves it out\n"
+               "# Key [:kind, :title], when: title != nil names what appeared - the next run adds " <>
+                 "it to\n    # draft.ex if the answer leaves it out\n"
     end
 
     test "warns when the ops below a question take a field from a key withheld with it" do
@@ -4021,7 +4255,10 @@ defmodule Hologram.Migration.GeneratorTest do
       rendered = render(plan, @module)
 
       assert rendered =~
-               "# Key [:workspace, :owner, :team, :slug] names what disappeared - a rename carries it along, a delete needs delete_unique [:workspace, :owner, :team, :slug] first - the ops below take :workspace, :owner from it, so a rename leaves the key needing a delete_unique of its own\n"
+               "# Key [:workspace, :owner, :team, :slug] names what disappeared - a rename " <>
+                 "carries it along, a\n    # delete needs delete_unique [:workspace, :owner, " <>
+                 ":team, :slug] first - the ops below take\n    # :workspace, :owner from it, so " <>
+                 "a rename leaves the key needing a delete_unique of its own\n"
     end
 
     # The answer to the fill question brings an attribute under the name the relationship
@@ -4139,37 +4376,60 @@ defmodule Hologram.Migration.GeneratorTest do
       update_entity_type MyApp.Task do
         add_attribute :name, :string, optional: true
 
-        # RESOLVE: :title disappeared from MyApp.Task, and tabs opened before the deploy still run code that reads it.
+        # RESOLVE: :title disappeared from MyApp.Task, and tabs opened before the deploy still run
+        # code that reads it.
         # Write the op with one of these, then delete the resolve! line. API:
-        #   delete_attribute :title, old_clients_get: page.title  - those tabs keep working and read it where a line above moves its values, when you write that line, with the rows that have none there hidden from them if it was required
-        #   delete_attribute :title, old_clients_get: <value or expression>  - those tabs keep working and get this, a constant or an expression over the row's other fields, those added above this line included, with the rows it has no value for hidden from them if it was required
+        #   delete_attribute :title, old_clients_get: page.title  - those tabs keep working and read
+        #                              it where a line above moves its values, when you write that
+        #                              line, with the rows that have none there hidden from them if it
+        #                              was required
+        #   delete_attribute :title, old_clients_get: <value or expression>  - those tabs keep working
+        #                              and get this, a constant or an expression over the row's other
+        #                              fields, those added above this line included, with the rows it
+        #                              has no value for hidden from them if it was required
         #   delete_attribute :title  - those tabs ask the user to reload
         resolve! :delete, attribute: :title
 
-        # RESOLVE: :note disappeared from MyApp.Task, and tabs opened before the deploy still run code that reads it.
+        # RESOLVE: :note disappeared from MyApp.Task, and tabs opened before the deploy still run code
+        # that reads it.
         # Write the op with one of these, then delete the resolve! line. API:
-        #   delete_attribute :note, old_clients_get: fn id -> MyApp.Page |> filter(task_id == ^id) |> most_common(note) end  - those tabs keep working and read it where a line above moves its values, when you write that line, with the rows that have none there hidden from them if it was required, right only when no other MyApp.Page rows have their task set, and what those tabs save to it is left out
+        #   delete_attribute :note, old_clients_get: fn id -> MyApp.Page |> filter(task_id == ^id) |>
+        #                             most_common(note) end  - those tabs keep working and read it
+        #                             where a line above moves its values, when you write that line,
+        #                             with the rows that have none there hidden from them if it was
+        #                             required, right only when no other MyApp.Page rows have their
+        #                             task set, and what those tabs save to it is left out
         #   delete_attribute :note  - those tabs ask the user to reload
         resolve! :delete, attribute: :note
 
-        # RESOLVE: :owner disappeared from MyApp.Task, and tabs opened before the deploy still run code that reads it.
+        # RESOLVE: :owner disappeared from MyApp.Task, and tabs opened before the deploy still run
+        # code that reads it.
         # Write the op with one of these, then delete the resolve! line. API:
-        #   delete_relationship :owner, old_clients_get: <entity or id>  - those tabs keep working and get this, a constant or an expression over the row's other fields, those added above this line included, with the rows it has no value for hidden from them if it was required
-        #   delete_relationship :owner, old_clients_get: nil  - those tabs keep working and see it as empty, to pick only when the old code can't misread empty as meaning something
+        #   delete_relationship :owner, old_clients_get: <entity or id>  - those tabs keep working and
+        #                                 get this, a constant or an expression over the row's other
+        #                                 fields, those added above this line included, with the rows
+        #                                 it has no value for hidden from them if it was required
+        #   delete_relationship :owner, old_clients_get: nil  - those tabs keep working and see it as
+        #                                 empty, to pick only when the old code can't misread empty as
+        #                                 meaning something
         #   delete_relationship :owner  - those tabs ask the user to reload
         resolve! :delete, relationship: :owner
 
-        # RESOLVE: :tags disappeared from MyApp.Task, and tabs opened before the deploy still run code that reads it.
+        # RESOLVE: :tags disappeared from MyApp.Task, and tabs opened before the deploy still run code
+        # that reads it.
         # Write the op with one of these, then delete the resolve! line. API:
-        #   delete_relationship :tags, old_clients_get: []  - those tabs keep working and see none, and what they add to it is left out
+        #   delete_relationship :tags, old_clients_get: []  - those tabs keep working and see none,
+        #                                and what they add to it is left out
         #   delete_relationship :tags  - those tabs ask the user to reload
         resolve! :delete, relationship: :tags
         delete_role :editor
       end
 
-      # RESOLVE: MyApp.Comment disappeared from the entity types, and tabs opened before the deploy still run code that reads it.
+      # RESOLVE: MyApp.Comment disappeared from the entity types, and tabs opened before the deploy
+      # still run code that reads it.
       # Write the op with one of these, then delete the resolve! line. API:
-      #   delete_entity_type MyApp.Comment, old_clients_get: []  - those tabs keep working and see none, and what they save to it is refused
+      #   delete_entity_type MyApp.Comment, old_clients_get: []  - those tabs keep working and see
+      #                                       none, and what they save to it is refused
       #   delete_entity_type MyApp.Comment  - those tabs ask the user to reload
       resolve! :delete, entity_type: MyApp.Comment
       """
@@ -4197,10 +4457,28 @@ defmodule Hologram.Migration.GeneratorTest do
         # Write the ops that express what happened, then delete the resolve! line. API:
         #   rename_attribute :old, :new                - the column is renamed, its data kept
         #   delete_attribute :name                     - the column and its data are dropped
-        #   delete_attribute :city, old_clients_get: address.city  - the same, but tabs opened before the deploy keep working and read it where its values move, once the line moving them is above, with the rows that have none there hidden from them if it was required
-        #   delete_attribute :note, old_clients_get: fn id -> MyApp.Address |> filter(task_id == ^id) |> most_common(note) end  - the same, but tabs opened before the deploy keep working and read it where its values move, once the line moving them is above, with the rows that have none there hidden from them if it was required, right only when no other MyApp.Address rows have their task set, and what those tabs save to it is left out
-        #   delete_attribute :name, old_clients_get: <value or expression>  - the same, but tabs opened before the deploy keep working and get this, a constant or an expression over the row's other fields, with the rows it has no value for hidden from them if it was required
-        #   delete_attribute :name, old_clients_get: nil  - the same, but tabs opened before the deploy keep working and see it as empty, for a member that was optional
+        #   delete_attribute :city, old_clients_get: address.city  - the same, but tabs opened before
+        #                                                the deploy keep working and read it where its
+        #                                                values move, once the line moving them is
+        #                                                above, with the rows that have none there
+        #                                                hidden from them if it was required
+        #   delete_attribute :note, old_clients_get: fn id -> MyApp.Address |> filter(task_id == ^id)
+        #                                                |> most_common(note) end  - the same, but
+        #                                                tabs opened before the deploy keep working
+        #                                                and read it where its values move, once the
+        #                                                line moving them is above, with the rows that
+        #                                                have none there hidden from them if it was
+        #                                                required, right only when no other
+        #                                                MyApp.Address rows have their task set, and
+        #                                                what those tabs save to it is left out
+        #   delete_attribute :name, old_clients_get: <value or expression>  - the same, but tabs
+        #                                                opened before the deploy keep working and get
+        #                                                this, a constant or an expression over the
+        #                                                row's other fields, with the rows it has no
+        #                                                value for hidden from them if it was required
+        #   delete_attribute :name, old_clients_get: nil  - the same, but tabs opened before the
+        #                                                deploy keep working and see it as empty, for
+        #                                                a member that was optional
         #   add_attribute :name, :type, opts           - a new column, empty for existing rows
         # After a delete without old_clients_get, those tabs ask the user to reload.
         resolve! :attributes, deleted: [:city, :note], added: [:body]
@@ -4245,7 +4523,8 @@ defmodule Hologram.Migration.GeneratorTest do
       # Write the ops that express what happened, then delete the resolve! line. API:
       #   rename_entity_type MyApp.Old, MyApp.New    - the table is renamed, its rows kept
       #   delete_entity_type MyApp.Old               - the table and its rows are dropped
-      #   delete_entity_type MyApp.Old, old_clients_get: []  - the same, but tabs opened before the deploy keep working and see none
+      #   delete_entity_type MyApp.Old, old_clients_get: []  - the same, but tabs opened before the
+      #                                                deploy keep working and see none
       #   create_entity_type MyApp.New do ... end    - a new table
       # After a delete without old_clients_get, those tabs ask the user to reload.
       # Looks likely: rename_entity_type MyApp.Draft, MyApp.Sketch
@@ -4280,7 +4559,8 @@ defmodule Hologram.Migration.GeneratorTest do
       refute rendered =~ "delete_entity_type MyApp.Account, old_clients_get"
 
       assert rendered =~
-               "# After a delete of MyApp.Account, the user entity type, they ask for it too, whatever the other deletes have."
+               "# After a delete of MyApp.Account, the user entity type, they ask for it too, " <>
+                 "whatever the other\n  # deletes have."
     end
 
     test "names the attribute in an enum value question" do
@@ -4329,7 +4609,8 @@ defmodule Hologram.Migration.GeneratorTest do
       }
 
       expected = """
-      # RESOLVE: MyApp.Roles.Moderator, MyApp.Roles.Legacy disappeared from the roles - MyApp.Roles.Maintainer appeared.
+      # RESOLVE: MyApp.Roles.Moderator, MyApp.Roles.Legacy disappeared from the roles -
+      # MyApp.Roles.Maintainer appeared.
       # Write the ops that express what happened, then delete the resolve! line. API:
       #   rename_role MyApp.Old, MyApp.New           - existing grants follow the label
       #   delete_role MyApp.Old                      - the grants of that role die with it
