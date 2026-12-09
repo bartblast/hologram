@@ -104,8 +104,10 @@ defmodule Hologram.Migration.Generator do
     * `:op` - the applied op to put the backfill on, with its `:op`, `:name` and `:line`
     * `:lines` - the numbers of the new lines that make production fill the rows otherwise, at
       least one
-    * `:dev` - the value the dev database gave the rows, a constant other than nil, since a
-      backfill can't be nil
+    * `:dev` - the backfill that keeps the value the dev database gave the rows, a constant
+      other than nil, since a backfill can't be nil
+    * `:dev_held` - the value the rows hold in the dev database at the draft's end, which differs
+      from `:dev` when a later line cast the column
     * `:production` - `{:value, value}` when production gives the rows a constant, nil included,
       `:other` when it gives them something else, or `:refused` when it would refuse them. A
       refusal offers no reset, since a dev database holding no such rows lets the draft through,
@@ -2200,6 +2202,7 @@ defmodule Hologram.Migration.Generator do
     line_name = "#{question.op.op} #{inspect(question.op.name)} line"
     {_kind, member} = question.member
     dev = render_opt_value(question.dev)
+    dev_held = render_opt_value(question.dev_held)
 
     production =
       case question.production do
@@ -2216,7 +2219,7 @@ defmodule Hologram.Migration.Generator do
 
     fact =
       "RESOLVE: #{inspect(question.entity_type)} rows that existed before this draft hold " <>
-        "#{dev} for #{inspect(member)} in the dev database, but " <>
+        "#{dev_held} for #{inspect(member)} in the dev database, but " <>
         "the finalized migration would #{production}: production applies #{noun} " <>
         "#{line_numbers(question.lines)} together with the #{line_name} " <>
         "(line #{question.op.line}), while the dev database applied #{applied}."

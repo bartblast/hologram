@@ -24,6 +24,7 @@ defmodule Hologram.Migration.DraftFills do
 
   @type answer :: %{
           dev: any,
+          dev_held: any,
           entity_type: module,
           member: {:attribute | :relationship, atom},
           op: %{atom => any},
@@ -48,7 +49,9 @@ defmodule Hologram.Migration.DraftFills do
   differ, each to be answered on its own once this one is.
 
   Returns {:ok, answer}, a map with the fields of a `Hologram.Migration.Generator.ask_backfill/3`
-  question but its :lines, or :none. The member is named by its kind and the name the draft's
+  question but its :lines, or :none. `:dev` is the backfill, and `:dev_held` what the rows hold
+  in the dev database at the draft's end, which differs from it when a later op cast the column.
+  The member is named by its kind and the name the draft's
   end gives it, the entity type by the module whose table, or group of created rows in it, differs.
   `:production` is production's value when it's a constant, nil included, `:refused` when
   production would refuse the rows, and `:production_backfill?` whether a backfill of it on the
@@ -250,11 +253,20 @@ defmodule Hologram.Migration.DraftFills do
 
   defp difference_key(difference), do: {difference.table, difference.column}
 
-  # Production's value is of the member's type at the draft's end. Offered as the op's backfill,
-  # it's checked by the render like any other, so one of another type than the op's is refused.
+  # Production's value and the one dev's rows hold are of the member's type at the draft's end.
+  # Production's, offered as the op's backfill, is checked by the render like any other, so one of
+  # another type than the op's is refused.
   defp answer(context, difference, kind, index, dev_value) do
     {type, _default} =
       member_spec(context.end_model, difference.entity_type, difference.member, kind)
+
+    dev_held =
+      with {:const, constant, _type} <- difference.dev,
+           {:ok, value} <- decode(constant, type) do
+        value
+      else
+        _other -> dev_value
+      end
 
     production =
       with {:const, constant, _type} <- difference.production,
@@ -267,6 +279,7 @@ defmodule Hologram.Migration.DraftFills do
 
     %{
       dev: dev_value,
+      dev_held: dev_held,
       entity_type: difference.entity_type,
       member: {kind, difference.member},
       op: Enum.at(context.draft_ops, index),

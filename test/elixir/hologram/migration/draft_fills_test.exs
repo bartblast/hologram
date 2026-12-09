@@ -43,6 +43,7 @@ defmodule Hologram.Migration.DraftFillsTest do
 
       assert %{
                dev: "Rome",
+               dev_held: "Rome",
                entity_type: MyApp.Address,
                member: {:attribute, :city},
                op: %{op: :add_attribute, name: :city, opts: [default: "Rome"]},
@@ -160,6 +161,7 @@ defmodule Hologram.Migration.DraftFillsTest do
 
       assert %{
                dev: 1,
+               dev_held: "1",
                op: %{op: :add_attribute, name: :rank},
                production: {:value, "x"},
                production_backfill?: false

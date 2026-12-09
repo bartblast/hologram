@@ -2005,6 +2005,7 @@ defmodule Hologram.Migration.GeneratorTest do
         op: %{op: :add_attribute, name: :city, line: 7},
         lines: [11],
         dev: "Rome",
+        dev_held: "Rome",
         production: {:value, "Paris"},
         production_backfill?: true
       }
@@ -2042,6 +2043,7 @@ defmodule Hologram.Migration.GeneratorTest do
         op: %{op: :add_attribute, name: :city, line: 7},
         lines: [12, 11],
         dev: "Rome",
+        dev_held: "Rome",
         production: {:value, nil},
         production_backfill?: false
       }
@@ -2074,6 +2076,7 @@ defmodule Hologram.Migration.GeneratorTest do
         op: %{op: :add_attribute, name: :city, line: 7},
         lines: [11],
         dev: "Rome",
+        dev_held: "Rome",
         production: :refused,
         production_backfill?: false
       }
@@ -2089,6 +2092,50 @@ defmodule Hologram.Migration.GeneratorTest do
             # To keep "Rome": add backfill: "Rome" to the add_attribute :city line, then delete the resolve! line.
             # To give them another value: add backfill: with that value instead, delete the resolve! line, and run mix holo.db.reset.
             resolve! :backfill, attribute: :city
+          end
+          """
+
+      assert File.read!(path) == module_text(draft_module(opts), expected)
+    end
+
+    test "names in the fact the value the rows hold after a later line cast the column" do
+      opts = opts!("ask_backfill_cast")
+
+      body = """
+      update_entity_type MyApp.Address do
+        add_attribute :rank, :integer, default: 1
+      end
+
+      update_entity_type MyApp.Address do
+        update_attribute :rank, type: :string, default: "x"
+      end
+      """
+
+      {path, draft} = write_draft(opts, body)
+
+      question = %{
+        entity_type: MyApp.Address,
+        member: {:attribute, :rank},
+        op: %{op: :add_attribute, name: :rank, line: 7},
+        lines: [11],
+        dev: 1,
+        dev_held: "1",
+        production: {:value, "x"},
+        production_backfill?: false
+      }
+
+      assert ask_backfill(draft, question, opts) == {:ok, path, [19]}
+
+      expected =
+        body <>
+          """
+
+          update_entity_type MyApp.Address do
+            # RESOLVE: MyApp.Address rows that existed before this draft hold "1" for :rank in the dev database, but the finalized migration would give them "x": production applies line 11 together with the add_attribute :rank line (line 7), while the dev database applied it on its own.
+            # Add this to the add_attribute :rank line, then delete the resolve! line:
+            #   backfill: 1  - the rows keep what the dev database gave them
+            # Or delete the resolve! line and run mix holo.db.reset, so the dev database gives them what the finalized migration would.
+            resolve! :backfill, attribute: :rank
           end
           """
 
@@ -2122,6 +2169,7 @@ defmodule Hologram.Migration.GeneratorTest do
         op: %{op: :update_relationship, name: :place, line: 7},
         lines: [16, 11, 15],
         dev: 5,
+        dev_held: 5,
         production: :other,
         production_backfill?: false
       }
