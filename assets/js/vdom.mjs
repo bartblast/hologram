@@ -1586,6 +1586,15 @@ export default class Vdom {
     }
 
     if (renderedInfo.resourceKey !== null) {
+      // A media attribute decides when a stylesheet applies, so a link loading the same file only
+      // for print, say, is another tool's rather than this one with an attribute added.
+      if (
+        domInfo.comparableAttrs.has("media") &&
+        !renderedInfo.comparableAttrs.has("media")
+      ) {
+        differences += 1;
+      }
+
       return {differences, exact: true, shared};
     }
 

@@ -1721,6 +1721,34 @@ describe("Vdom", () => {
         assert.equal(preload.getAttribute("rel"), "preload");
       });
 
+      it("pairs a stylesheet with its own link rather than a link another tool added before it to load the same file for print", () => {
+        const {element, patched} = adoptIn(
+          "head",
+          [
+            vnode(
+              "link",
+              {
+                attrs: {rel: "stylesheet", href: "/app.css"},
+                key: "__hologramLink__:/app.css",
+              },
+              [],
+            ),
+          ],
+          '<link rel="stylesheet" href="/app.css" media="print"><link rel="stylesheet" href="/app.css">',
+        );
+
+        const [printLink, ownLink] = element.children;
+        const booted = patched();
+
+        assert.deepStrictEqual(Array.from(element.children), [
+          printLink,
+          ownLink,
+        ]);
+
+        assert.equal(booted.children[0].elm, ownLink);
+        assert.equal(printLink.getAttribute("media"), "print");
+      });
+
       it("pairs a stylesheet that gained attributes with its own link rather than a link another tool added after it to preload the same file", () => {
         const {element, patched} = adoptIn(
           "head",
@@ -2189,8 +2217,13 @@ describe("Vdom", () => {
             pageAttrs.get(name) === value ? (shared += 1) : (differences += 1);
           }
 
-          // A link counts no attribute only the page element has: another tool can add those.
+          // A link counts no attribute only the page element has, as another tool can add those,
+          // except a media attribute, which decides when the stylesheet applies.
           if (renderedItem.tag === "link") {
+            if (pageAttrs.has("media") && !renderedAttrs.has("media")) {
+              differences += 1;
+            }
+
             return {differences, exact: true, shared};
           }
 
