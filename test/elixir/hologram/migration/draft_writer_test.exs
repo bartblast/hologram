@@ -1096,8 +1096,8 @@ defmodule Hologram.Migration.DraftWriterTest do
         #
         #     assert up(MyApp.Task, %{...}) == %{...}
         #
-        # What a tab opened before the deploy gets for a row the migration left, given as the model
-        # has it after the migration:
+        # What a tab opened before the deploy gets for a row the migration left, given as the model has
+        # it after the migration:
         #
         #     assert down(MyApp.Task, %{...}) == %{...}
         #
@@ -1113,6 +1113,66 @@ defmodule Hologram.Migration.DraftWriterTest do
 
       assert [{test_module, _bytecode}] = Code.compile_file(test_path)
       assert test_module.__hologram_migration_case__() == migration.module
+    end
+
+    @tag :database
+    test "wraps the starting test file's comments at the project's line length" do
+      formatter_opts = [line_length: 72, locals_without_parens: Migration.locals_without_parens()]
+
+      format = fn text ->
+        IO.iodata_to_binary([Code.format_string!(text, formatter_opts), "\n"])
+      end
+
+      opts =
+        "finalize_test_file_line_length"
+        |> test_file_opts!()
+        |> Keyword.merge(format: format, formatter_opts: formatter_opts)
+
+      write_draft(opts, """
+      update_entity_type MyApp.Task do
+        add_attribute :title, :string, optional: true
+      end
+      """)
+
+      current = model(%{MyApp.Task => %{attributes: [{:title, :string, [optional: true]}]}})
+
+      migration = finalize_draft(tasks_history(), current, @timestamp, opts)
+
+      module = inspect(migration.module)
+      test_path = Path.join(opts[:test_dir], "20260813091522123_test.exs")
+      text = File.read!(test_path)
+
+      expected = """
+      defmodule #{module}Test do
+        use Hologram.Test.MigrationCase,
+          migration: #{module}
+
+        # Each test gives a row with the fields it needs and compares what
+        # comes back. See Hologram.Test.MigrationCase for the shape of a row
+        # and what raises.
+        #
+        # What the migration does to a row, given as the model had it before
+        # the migration:
+        #
+        #     assert up(MyApp.Task, %{...}) == %{...}
+        #
+        # What a tab opened before the deploy gets for a row the migration
+        # left, given as the model has it after the migration:
+        #
+        #     assert down(MyApp.Task, %{...}) == %{...}
+        #
+        # For a migration that should keep everything, like a rename, a round
+        # trip, the two composed:
+        #
+        #     row = %{...}
+        #
+        #     assert up(MyApp.Task, down(MyApp.Task, row)) == row
+      end
+      """
+
+      assert text == normalize_newlines(expected)
+
+      assert format.(text) == text
     end
 
     @tag :database
