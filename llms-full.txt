@@ -5341,6 +5341,8 @@ task = Task.new(title: "Write the docs", project_id: project.id)
 
 `new` makes an ID unless you give one, fills in the defaults of the attributes you left out, and leaves the timestamps `nil`. It doesn't validate the entity or save it. `DB.create` does both. A to-one is set through its `_id` field. Giving `new` a relationship, an inverse or a derived field raises a `Hologram.MisuseError`.
 
+To give an ID yourself, make it with `Hologram.Entity.generate_id/0`. Sync tells a browser which entities its user lost access to by a hash of their IDs, which is safe only for IDs with random bits. An ID built from what the entity names, like a username, can be guessed back from its hash.
+
 When the entity type is in a variable, use `Entity.new/2`:
 
 ```elixir
@@ -5788,7 +5790,7 @@ To read one entity by its ID, pass its type and the ID: `DB.read(Task, id)`. It 
 Every entity carries three pairs of system attributes that tell when it was written, and each pair suits a different sort. Entities describes them.
 
 - `created_at` and `updated_at` are the writer's time, when the user made the change. Sort by them for what the user sees, like a list of notes by when they were written. A write made offline keeps its time when it syncs later, but it never moves `updated_at` back.
-- `server_created_at` and `server_updated_at` are the server's time, one clock for everyone. Sort by them to compare writes from different devices by when they arrived. In the browser, an entity the server hasn't confirmed creating yet sorts as the newest.
+- `server_created_at` and `server_updated_at` are the server's time, one clock for everyone. Sort by them to compare writes from different devices by when they arrived. In the browser, an entity the server hasn't confirmed creating yet has no server times and sorts as the newest. Among themselves such entities sort by ID, so add `created_at` as a second sort key. A filter like `>` or `<` on a server time leaves them out, while `!=`, `not in` and `== nil` match them. `server_updated_at` moves only when an update changes a value, so an update whose values all lost a conflict, or a delete, leaves it alone. A field kept on a parent, like a channel's `last_message_at`, takes the message's `server_created_at`.
 - `server_created_seq` and `server_updated_seq` are the order the server committed writes in. Use them for a cursor that must not skip anything, like "everything that changed since I last looked":
 
 ```elixir
@@ -6353,7 +6355,7 @@ Values go in as `$1`-style parameters, never into the text. It returns `{:ok, %{
 
 The statement runs in UTC with ISO dates and exact float text, whatever the database server's own settings say. If `due` is a datetime, `due::date` is its UTC day. For the day in another zone, name the zone, as in `(due AT TIME ZONE 'Europe/Warsaw')::date`. Behind a connection pooler in transaction mode, like PgBouncer, these settings may not hold.
 
-`DB.sql` skips the access rules and sees every row, so a read for a user has to keep to what that user may see in the SQL itself. Nothing removes server-only values from its rows either, so select only what the browser may see. For the same reason it raises a `Hologram.MisuseError` in a template or a derived function. Run it in `init/3` or a command. It runs in a read-only transaction, so a write fails. Write through `DB`, which sends the change to the browsers. It runs only on the server, and a page whose browser code reaches it fails the build. A protocol implementation that calls it passes the build, since the server may be the only one to run it, and raises when it runs in the browser. Its one option is `timeout:`, 15 seconds by default.
+`DB.sql` skips the access rules and sees every row, so a read for a user has to keep to what that user may see in the SQL itself. Nothing removes server-only values from its rows either, so select only what the browser may see. For the same reason it raises a `Hologram.MisuseError` in a template or a derived function. Run it in `init/3` or a command. It runs in a read-only transaction, so a write fails. Write through `DB`, which sends the change to the browsers. It runs only on the server, and a page whose browser code reaches it fails the build. A protocol implementation that calls it passes the build, since the server may be the only one to run it, and raises an `UndefinedFunctionError` naming the implementation and the function when it runs in the browser. The browser never downloads the SQL functions or the database driver. Its one option is `timeout:`, 15 seconds by default.
 
 ### Writing Data
 
@@ -6630,6 +6632,8 @@ end
 
 `code` is PostgreSQL's name for the error, like `:deadlock_detected`, or `nil` when there is none, as with a lost connection. `message` is the whole text of the error. It can hold values from the database, so don't show it to users.
 
+A transaction that runs past its time limit raises it too, and saves nothing. So does a transaction whose function rescued a failed query and went on. An exception the function raises itself comes out of `DB.transaction` unchanged, even a `Postgrex.Error` from another database.
+
 ### Access Control
 
 Each entity type says who may read and write its entities, with `allow` lines in its module. The same rules decide what the server returns and accepts, which entities reach each user's browser, and what `can?` answers in a template.
@@ -6675,7 +6679,7 @@ The options on one line must all hold at once, so the member's update line needs
 Each operation checks a different version of the entity:
 
 - `:read` checks each stored entity, and a user gets only the ones a line allows.
-- `:create` checks the new entity, with the values it's created with.
+- `:create` checks the new entity, with the values it's created with. A to-many the rule reads, like `count(project.tasks)`, doesn't include the entity being created.
 - `:update` checks the entity as stored, before the change. Rules About Changes below shows how to check the values after it.
 - `:delete` checks the entity as stored. Users can't be deleted yet, so a `:delete` line on the user entity type fails the build, as The User Entity in Entities says.
 
@@ -6887,6 +6891,9 @@ Where it can't tell, the browser's `can?` answers `false` while the server may s
 - for a user other than the logged-in one, or for a visitor when someone is logged in
 - while a write the server hasn't answered yet changes an entity type the rule reads
 - for an entity the browser holds from before the rules changed, until sync sends it again, when the answer has to come from the server
+- with values, when it can't hold the entities it would need, like the projects a task could move to, so a picker should list the ones it holds
+- when a rule reads a non-ASCII value with a `format:`, a far date or a date in a non-ISO calendar, since the browser can't judge those as the server does
+- when a rule reads `new(updated_at)` or `new(server_updated_at)`, since the browser can't know what a write will stamp
 
 A rule for any operation but `:read` that reads through an entity type with no `allow :read` line fails the build, since no browser would ever hold those entities and it would answer no where the server says yes.
 
@@ -7271,7 +7278,9 @@ Values the tab got through `old_clients_get:` need more care when they come back
 - An edit of a value that moved to another entity is saved there. This works when `old_clients_get:` is a path to the new place, like `client.name`, and a migration's backfill copied the value there unchanged. A copy made by a job or a script doesn't count. The access rules of the other entity apply, and if they refuse the edit, the server refuses the whole batch.
 - When a to-one relationship became a to-many one, picking another entity in the old tab removes the link it had and adds the new one. If the entity then has several links, the tab shows the one `old_clients_get:` names, which may not be the one the user picked.
 
-A value with nowhere to go, like an edit of an attribute the deploy deleted, is left out. The server applies the rest and logs a warning, and a tab that edited an entity goes back to the value it had before. An app can't see in the browser what was left out yet.
+A value with nowhere to go, like an edit of an attribute the deploy deleted, is left out. The server applies the rest and logs a warning with the entity type and the field, never the value, and a tab that edited an entity goes back to the value it had before. The server's answer lists the value as left out, and the server keeps it in the batch's record, but an app can't see in the browser what was left out yet.
+
+This can lose part of an edit after a migration that merges fields, like one that fills `full_name` from `first_name` and `last_name`, then deletes both. An offline update that set only `first_name` can't be merged, since the stored `last_name` is gone, so `full_name` stays as it was. An update that sets every field the merge reads is merged. Before the deploy, while the fields still exist, the server takes the ones an update doesn't set from the stored entity.
 
 The server refuses the batch when it can't fill in a required value or convert a value to an attribute's new type. It also refuses one that creates or updates an entity of a deleted type, sets a deleted enum value, or grants a deleted role.
 
@@ -7281,7 +7290,7 @@ Writes can still be in the queue when a page loads the new code, like the ones m
 
 The browser deletes what it saved for the old data model once none of its writes are waiting and no tab has it open. Writes of a user who logged out count too, and they wait until that user logs in again.
 
-A data model change also costs every browser one full refill.
+A data model change also costs every browser one full refill, and so does a deploy that turns permission checks in the browser on or off, which happens when the first page whose browser code calls `can?`, `has_role?`, `grant_role` or `revoke_role` arrives, or the last one goes.
 
 #### Keeping Users Logged In
 
@@ -7324,6 +7333,8 @@ An app can't see the queue yet. There's no way to show how many writes are waiti
 Each write in the browser carries the time it was made, from the browser's clock, and that's the time Writing Data uses to settle conflicts. The browser never gives a write an earlier time than one it has already seen, even across reloads, so a clock set back doesn't reorder a user's own edits.
 
 A clock that runs behind is accepted, but its edits look older than they are, so they lose more conflicts. A clock that runs ahead would win conflicts it shouldn't, so the server refuses a batch whose time is more than five minutes ahead of its own, and the browser undoes it. Five minutes covers a device whose clock isn't synced, and a clock within it can win a conflict unfairly by at most that long.
+
+So `server_created_at` can be earlier than `created_at`, by up to five minutes.
 
 #### Tabs and the Leading Tab
 
@@ -7378,6 +7389,8 @@ The app also doesn't boot when:
 **Migrations lock the tables they use**
 
 A migration locks every table it changes or reads until it commits. Requests that write to those tables wait, and often the ones that read them too. Most changes take a moment, but a backfill that goes through a big table can take a while, so run it at a quiet time.
+
+So a backfill doesn't miss a write that commits while the migration runs, and a write that leaves a field empty while the migration makes it required doesn't fail the migration. The write waits for the commit instead. That includes the writes of servers still running the old code. It waits for the first table it locks as long as the database's `lock_timeout` allows. When one of the others is busy, it lets go of them all and tries again, so it doesn't deadlock with requests that take the same tables in another order. A migration runs at `READ COMMITTED`, whatever the database's default isolation level.
 
 A migration also adds an entry to the log sync works from for every row it changes, about 250 bytes each, so a backfill over 10 million rows adds about 2.4 GB to the database. Deploying covers what the database keeps.
 
@@ -7471,6 +7484,8 @@ A migration is a module in `app/migrations` that starts with `use Hologram.Migra
 
 Once a migration is finalized, leave its file as it is and make further changes in the draft. A database runs each migration only once, so an edit would never reach it. At boot, Hologram logs a warning for each migration that was edited or deleted after this database ran it. Comments and formatting don't count as edits.
 
+Docs, specs and types don't count either. A rewrite of the code does, even one that means the same, like those `mix format --migrate` makes. A missing file isn't reported when its migration is newer than every file the app has, or ran after all of them. That's what an older release finds after a newer one migrated the database, so rolling back doesn't warn about those files.
+
 A migration lists what happens to the data model. Each operation records itself while the file compiles, so every operation in the file runs, even one inside an `if` that's false. Write them one after another, without an `if`, a `case` or a comprehension around them.
 
 An entity type's module in a migration, like `MyApp.Task` in `update_entity_type MyApp.Task` or in a backfill's query, is only a name. Hologram doesn't call the module. It reads the entity type as the operations before this one left it, in this migration and the earlier ones, with the fields it had then. So when you later change the module, rename it or delete it, the older migrations keep doing what they did.
@@ -7524,6 +7539,8 @@ Others work only when every value fits: `:string` to `:integer` or `:float`, `:f
 
 Hologram doesn't convert between other types. For those, and for values that don't fit, fill a new attribute from the old one, as Functions below shows.
 
+A value changed to `:string` takes the text PostgreSQL gives it in UTC: a datetime becomes text like `2026-01-05 05:00:00+00`, a date like `2026-01-05`, and a float keeps every digit, like `0.30000000000000004`. Conversions, the checks before them and backfills all run in UTC, with ISO dates and exact float text, whatever the settings of the database, its role or its server say.
+
 A to-one relationship can become a to-many one and keeps its links. The other way isn't supported, so delete the relationship and add it again.
 
 ##### Deleting Enum Values
@@ -7551,7 +7568,7 @@ When you add a required field, the entities that already exist need a value for 
 
 A backfill can be a fixed value, an expression or a function. It can read the entity's other fields, and it sees the data as the operations above it left it. So delete a field below the backfills that read it.
 
-A backfill doesn't change `updated_at`. Its values have to follow the attribute's validation rules. A required field can't end up with a `nil`, and a string attribute can't get `""` unless it sets `min_length: 0`, whether the backfill is a constant or computes the value. Otherwise the migration fails and the error says why.
+A backfill doesn't change `updated_at`. Its values have to follow the attribute's validation rules. A required field can't end up with a `nil`, and a string attribute can't get `""` unless it sets `min_length: 0`, whether the backfill is a constant or computes the value. Otherwise the migration fails and the error says why. A `default:` never fills what a backfill left `nil`, and `backfill: nil` isn't allowed. To leave the existing entities empty, make the field optional.
 
 A filled value keeps the time the field it came from last changed. If a user edited that field offline before the migration and the edit arrives after it, the newer of the two values wins, as it would have without the migration.
 
@@ -7585,12 +7602,14 @@ end
 Expressions can use these:
 
 - `<>` joins strings. The result is `nil` if any part is.
-- `split(text, separator)` cuts a string into parts, and `at(parts, index)` takes one of them, counting from 0.
+- `split(text, separator)` cuts a string into parts, like `String.split/2`, at a separator that isn't empty. `at(parts, index)` takes one of them, counting from 0 up to 1,000,000, and gives `nil` past the end.
 - `coalesce(value, fallback)` gives the fallback when the value is `nil`.
 - `count(entities)` counts the entities of a to-many relationship.
-- `most_common(entities, attribute)` gives the value that comes up most often among them.
+- `most_common(entities, attribute)` gives the value that comes up most often among them, skipping `nil`. A tie goes to the value that sorts first. It doesn't take a `:float` attribute.
 
 PostgreSQL computes an expression in one update, so it's the fastest way to fill a big table.
+
+`split`, `at`, `coalesce` and `most_common` work only in a backfill for now. In a filter, a sort, a `when:` or a derived field, they fail the build with an error that names the word. `use Hologram.DB` keeps `most_common/2`, `inverse/2`, `sum/2` and `average/2` for the query words to come, so a module that uses it can't call a function of its own by one of those names without its module.
 
 ##### Functions
 
@@ -7618,6 +7637,8 @@ This turns estimates typed as text into numbers, and drops the ones that aren't 
 Hologram runs the function in Elixir, once for each entity. It gets `nil` for an empty field, so handle that. The function can have only one clause, and it reads the entity's own fields, not its relationships.
 
 There's one exception. If the body is only a field or a path, or ends in a call to `split`, `at`, `coalesce`, `count` or `most_common`, it runs in PostgreSQL like an expression. For any other expression, like one with `<>`, wrap the body in `query(...)` to get the same.
+
+When the body's outermost call is to a function the migration file imports or defines, the body is Elixir and calls that function, even when it has the name of one of these words. A word inside a query stays the word. An import below the operation that takes a word's name isn't allowed, unless the body is wrapped in `query(...)`.
 
 ##### Values from Related Entities
 
@@ -7689,6 +7710,12 @@ Every project gets a client of its own, even when two projects have the same cli
 `create` can set the new entity's to-one relationships too. Give an entity under the relationship's name, or an ID under its `_id` field. If clients and projects both had an `owner`, you'd add `owner: owner` or `owner_id: owner_id`, but not both.
 
 The new entities don't get any role grants, so if their access rules depend on roles, grant those in server code after the deploy.
+
+Give every required to-one of the new entity type, and every required attribute without a `default:`. A declared default fills an attribute you don't give, and anything else you don't give is `nil`. The migration fails when a required field comes out `nil`, when a value breaks the attribute's rules, when an ID belongs to no entity, and when two new entities would repeat a unique key. Use `coalesce`, like `coalesce(client_name, "unknown")`, to give an empty value a fallback. Declared defaults don't count when an optional relationship decides whether to make an entity, so give a value that's never `nil`, like `project: id`, to make one every time.
+
+When the new entity type holds the reference instead, so a `Client` has a `project`, add a temporary optional to-one on the project with `backfill: create(name: client_name, email: client_email, project: id)`, and delete it lower in the same migration. To move the values back later, read them through the to-one, like `backfill: client.name`, above the deletes. When the client holds the reference, use a function: `fn id -> MyApp.Client |> filter(project_id == ^id) |> most_common(name) end`.
+
+An entity type counts as having entities from its first `create`, even in the migration that creates it, so a required field added to it below that line needs a value. Each entity made, and each entity pointing at one, adds an entry to the log sync works from. The pointing entity also gets a new `server_updated_at`.
 
 #### Open Tabs
 
@@ -7802,6 +7829,8 @@ When production would refuse the existing rows, the run asks too. Say a run adds
 
 A migration has to do the same thing on every database, today and in a year. So the Elixir in it can call only its own functions and the standard library functions that compute a result from their arguments, like most of `Kernel`, `String`, `Enum`, `Map` and `Date`.
 
+An operation can't hold a value the database can't store, like a pid or an anonymous function that isn't a capture of a named one, such as `&String.upcase/1`. That fails the compile, naming the file and line. A function backfill is fine.
+
 Your app's modules, dependencies, the clock, random values and the environment aren't allowed, because their results can change. A migration that uses one doesn't compile, and the error names the line and the call.
 
 When a backfill needs a helper from your app, copy it into the migration:
@@ -7854,6 +7883,17 @@ Stop the app and close any `psql` session first, because the task refuses to run
 It also refuses a database whose Hologram schemas don't say which app and environment they belong to, unless its host is `localhost`, `127.0.0.1` or `::1`. On any other host it can't tell a dev database from a production one. To clear such a database, drop the `hologram_data` and `hologram_system` schemas yourself, then run the task again.
 
 Tests don't need it, since each test run gets a fresh database of its own. `MIX_ENV=test mix holo.db.reset` builds the configured test database, for a session like `MIX_ENV=test iex -S mix holo`, and run it again after you change the data model. It also deletes the databases earlier test runs left behind.
+
+The task changes nothing and stops with an error when:
+
+- it's given any argument, `--help` included, since `mix help holo.db.reset` describes it
+- the database belongs to another app or environment
+- its encoding isn't `UTF8`, which can't change, so point the config at another database
+- objects outside Hologram's schemas depend on them, since dropping the schemas would delete those objects too
+- the database name is longer than PostgreSQL's limit of 63 bytes
+- an earlier task in the same Mix command, like one in an alias, already compiled or started the app, so run it on its own
+
+Seeds that raise fail the task, with the schema already built. If the app fails to boot, or a migration or the draft fails to apply, the schemas stay dropped or half built. Fix what the error names and run the task again.
 
 #### Seeds
 
@@ -8006,6 +8046,8 @@ allow :read, when: actor_id == user_id()
 Visitors and the server have no `actor`, so `actor_id` is `nil` for them.
 
 An app with no user entity type has no `actor`. Its queries and rules can't use `actor` or `actor_id`, and the jobs its users create run as a visitor.
+
+Only Hologram sets these fields. `Job.create/3` and updates refuse them, an `only:` or `except:` list can't name them, and a job type can't declare fields with their names. A job whose `actor_kind` and `actor_id` disagree fails its attempt without calling `run/1`. Creating a job as a logged-in user whose own entity is gone is refused.
 
 #### Retries and Backoff
 
