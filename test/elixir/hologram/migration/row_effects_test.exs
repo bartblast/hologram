@@ -61,8 +61,18 @@ defmodule Hologram.Migration.RowEffectsTest do
 
   # The same asked of `Hologram.Migration.Rows` for the given row, the runs as migrations of their
   # own against the runs as one migration, so the two models can't drift apart where both apply.
-  # A row the runs refuse means dev's table held no such row, which then can't differ.
+  # The runs as migrations of their own must migrate the row: a test that expects them to refuse it
+  # uses assert_same_refused/1.
   defp rows_same?(runs, row) do
+    case migrated_rows(runs, row) do
+      {:refused, _whole} -> flunk("the runs as migrations of their own refused the row")
+      {_split, :refused} -> false
+      {split_row, whole_row} -> split_row == whole_row
+    end
+  end
+
+  # The row the runs as migrations of their own leave, and the row the runs as one migration leave.
+  defp migrated_rows(runs, row) do
     base = %{version: @base_version, ops: base_ops()}
 
     split =
@@ -72,11 +82,7 @@ defmodule Hologram.Migration.RowEffectsTest do
 
     whole = %{version: hd(split).version, ops: Enum.flat_map(split, & &1.ops)}
 
-    case {migrate_row([base | split], row), migrate_row([base, whole], row)} do
-      {:refused, _whole} -> true
-      {_split, :refused} -> false
-      {split_row, whole_row} -> split_row == whole_row
-    end
+    {migrate_row([base | split], row), migrate_row([base, whole], row)}
   end
 
   defp migrate_row([_base | migrations] = all, row) do
@@ -100,6 +106,12 @@ defmodule Hologram.Migration.RowEffectsTest do
   defp assert_differ(runs, row \\ @row) do
     refute same?(runs)
     refute rows_same?(runs, row)
+  end
+
+  # Dev refuses the row in a run, so dev's table holds no such row, and none can differ.
+  defp assert_same_refused(runs) do
+    assert same?(runs)
+    assert {:refused, _whole} = migrated_rows(runs, @row)
   end
 
   # The model the base and the runs leave.
@@ -292,7 +304,7 @@ defmodule Hologram.Migration.RowEffectsTest do
     end
 
     test "a tightening of a column nil in every row skips its table" do
-      assert_same([
+      assert_same_refused([
         ~s(update_entity_type MyApp.Address do
              add_attribute :city, :string, optional: true
              add_attribute :zip, :string, default: "A"
@@ -305,7 +317,7 @@ defmodule Hologram.Migration.RowEffectsTest do
     end
 
     test "a refused column deleted in a later run still skips its table" do
-      assert_same([
+      assert_same_refused([
         ~s(update_entity_type MyApp.Address do
              add_attribute :city, :string, optional: true
              add_attribute :zip, :string, default: "A"
