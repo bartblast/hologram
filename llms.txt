@@ -9,33 +9,46 @@
 ## Guides
 
 - [Introduction](https://hologram.page/docs/introduction): Overview of Hologram, key features, framework philosophy, and inspirations
-- [Installation](https://hologram.page/docs/installation): Prerequisites (Elixir, OTP, Phoenix), step-by-step setup, and umbrella projects
+- [Installation](https://hologram.page/docs/installation): Prerequisites (Elixir, OTP, Phoenix), step-by-step setup, setting up a database for the data layer, the app directory, editor support, AI coding agents, umbrella projects
 - [Quick Start](https://hologram.page/docs/quick-start): Build a simple blog app demonstrating layouts, pages, components, and interactions
+- [AI Coding Agents](https://hologram.page/docs/ai-coding-agents): Why Hologram suits coding agents, generating CLAUDE.md or AGENTS.md, the usage-rules.md and llms files, and letting agents see client errors
 
 ## Documentation
 
-- [Architecture](https://hologram.page/docs/architecture): Pages and components, code distribution, client-server communication
+- [Architecture](https://hologram.page/docs/architecture): Pages and components, code distribution, client-side state, actions and commands, the data layer, client-server communication, runtime behavior
 - [Template Syntax](https://hologram.page/docs/template-syntax): ~HOLO sigil, HTML markup, nesting rules, name spelling, @var access, component nodes, dynamic nodes, interpolation, trusted HTML, attribute and prop spread, control flow blocks, keyed lists
-- [Components](https://hologram.page/docs/components): Reusable UI building blocks, props, state, stateful vs stateless, slots, templates
-- [Pages](https://hologram.page/docs/pages): Route entry points, routing and parameters, query parameters and defaults, ending the request from init/3, differences from regular components
+- [Components](https://hologram.page/docs/components): Reusable UI building blocks, props, state, derived fields, stateful vs stateless, slots, templates, event handling
+- [Pages](https://hologram.page/docs/pages): Route entry points, server-side rendering, routing and parameters, query parameters and defaults, showing data, ending the request from init/3, differences from regular components
 - [Layouts](https://hologram.page/docs/layouts): Root components that wrap page content, specifying layouts, layout templates
-- [Events](https://hologram.page/docs/events): User interaction handling, event types, event data, binding syntax, event targets
-- [Actions](https://hologram.page/docs/actions): Client-side operations, state updates, action parameters, targets, delays
-- [Commands](https://hologram.page/docs/commands): Server-side operations, database/API access, async execution, command targets
-- [Navigation](https://hologram.page/docs/navigation): Link component, params in the path and query string, programmatic navigation, History PushState transitions
-- [Forms](https://hologram.page/docs/forms): Synchronized vs non-synchronized inputs, event handling, input types
+- [Events](https://hologram.page/docs/events): User interaction handling, event types, event data, binding syntax, event targets, window and document events, keyboard key filters, debouncing, throttling, firing once, the native default, stopping propagation, event flow
+- [Actions](https://hologram.page/docs/actions): Client-side operations, state updates, action parameters and results, targets, delays, execution order, writing data, leaving the page before an action finishes
+- [Commands](https://hologram.page/docs/commands): Server-side operations, command parameters and results, reading and writing data, async execution, command targets, leaving the page before the reply
+- [Navigation](https://hologram.page/docs/navigation): Link component, params in the path and query string, programmatic navigation, History PushState transitions, focus after navigation
+- [Forms](https://hologram.page/docs/forms): Synchronized vs non-synchronized inputs, event handling, input types, client-side validation, CSRF protection
 - [DOM](https://hologram.page/docs/dom): Focus control with $focused, autofocus on navigation and insertion, focus events, element refs with $ref and JS.element/1, JS interop changes kept across re-renders, nodes other tools add
 - [Context](https://hologram.page/docs/context): Sharing data between components without prop drilling
 - [Middleware](https://hologram.page/docs/middleware): Reusable server-side logic running before a page renders or a command executes, composition, dispatch and scoping, request params, terminal responses
 - [Error Pages](https://hologram.page/docs/error-pages): Custom pages for error statuses, defining one with Hologram.ErrorPage, the statuses it covers, differences from other pages, what carries over from the requested page, exceptions
 - [Session](https://hologram.page/docs/session): Secure server-side storage persisting across page visits
 - [Cookies](https://hologram.page/docs/cookies): Client-side persistent storage managed through server-side functions
-- [Realtime](https://hologram.page/docs/realtime): Live server-pushed updates, subscribing to channels, broadcasting actions, delivery semantics
-- [Testing](https://hologram.page/docs/data-layer/testing): Database tests with DatabaseCase and E2ECase, running jobs, acting as a user, Wallaby, processes outside the test, use beside Ecto's sandbox
-- [JavaScript Interop](https://hologram.page/docs/javascript-interop): Calling JavaScript from Elixir, importing JS modules, async support
-- [Configuration](https://hologram.page/docs/configuration): Client diagnostics settings, bundle size limit, content security policy, environment variables
-- [Security](https://hologram.page/docs/security): What Hologram protects against by default, escaping, CSRF protection, the strict Content Security Policy and how to configure it, Trusted Types, what the client can fake
-- [Bundling](https://hologram.page/docs/bundling): What goes into the runtime bundle, the page bundles and chunks, how the code of struct types loads, when reflection functions and dynamic components ship
+- [Realtime](https://hologram.page/docs/realtime): How the data layer keeps pages live, broadcasts, subscribing to channels, broadcasting actions, identity on the server struct, calling realtime outside a handler, authorization, delivery semantics, reconnects, deploys and several servers
+- [Data Layer](https://hologram.page/docs/data-layer): Overview of the local-first data layer, how data flows between PostgreSQL and the browser, enabling it, schema management in dev and production, what use Hologram.DB brings in
+- [Database Setup](https://hologram.page/docs/data-layer/database-setup): PostgreSQL requirements, the :database config keys, encrypted connections and the SSL default, Hologram's schemas, sharing a database with Ecto
+- [Entities](https://hologram.page/docs/data-layer/entities): Entity types, attribute types and options, validation options, server-only attributes, system attributes and IDs, relationships and inverses, unique keys, derived fields, building and validating entities, sync mode, the user entity
+- [Queries](https://hologram.page/docs/data-layer/queries): Building queries, filters and comparisons, nil, pinning values, paths through relationships, text search, quantifiers, includes, sorting, paging, counts, composing queries and runtime filters, build-time checks, indexes
+- [Reading Data](https://hologram.page/docs/data-layer/reading-data): Live reads and how they stay current, the logged-in user, one-off reads with DB.read, what reaches the browser, lazy entity types and ready?, paging and loading more, raw SQL with DB.sql
+- [Writing Data](https://hologram.page/docs/data-layer/writing-data): DB.create, DB.update and DB.delete and what they return, counters, to-many relationships, transactions, instant local writes in actions, refused writes, writing past the rules with trust, conflicts, errors
+- [Access Control](https://hologram.page/docs/data-layer/access-control): Deny by default, allow lines with to:, when: and via:, user_id() and logged_in(), field rules, rules about changes, reusable policies, can? checks in the browser and on the server, server-only data
+- [Roles](https://hologram.page/docs/data-layer/roles): Entity roles, extending roles, creator grants, type-wide and global roles, granting and revoking, grant gates, reading grants, why has_role? is not a permission check
+- [Sync and Offline](https://hologram.page/docs/data-layer/sync-and-offline): How browsers sync, first load, catch-up and full refill, rebuilding local databases, lazy entity types, live updates, deploys and open tabs, keeping users logged in, offline writes and retries, clock allowance, tabs and the leading tab, login, logout and tabs, browsers without IndexedDB
+- [Migrations](https://hologram.page/docs/data-layer/migrations): The dev database, migrations in production, writing the migration draft with mix holo.db.migrate, when the dev database needs a reset, finalizing the draft, migration files, operations, backfills, open tabs, answering questions, when production would fill rows differently, checking migrations in CI, mix holo.db.reset, seeds
+- [Jobs](https://hologram.page/docs/data-layer/jobs): Defining and creating jobs, who can create them and who a job runs as, retries and backoff, timeouts, concurrency, tracking jobs, cancelling jobs
+- [Testing](https://hologram.page/docs/testing): Setup for tests that need Hologram running, database tests with DatabaseCase, browser tests with E2ECase, migration tests with MigrationCase, processes outside the test, apps that use Ecto
+- [Deploying](https://hologram.page/docs/deploying): Building the release and the environment it runs as, protecting the production database, migrations at boot and rolling back, connection count and poolers, several servers, open tabs across a deploy, backups and failover, what the database keeps, database outages
+- [JavaScript Interop](https://hologram.page/docs/javascript-interop): Calling JavaScript from Elixir, importing JS modules, API reference, async support, dispatching actions from JavaScript, type conversion, DOM patching, coming from LiveView, publishing packages
+- [Configuration](https://hologram.page/docs/configuration): Client diagnostics settings, compilation and bundle size limit, content security policy, data layer settings, environment variables
+- [Security](https://hologram.page/docs/security): What Hologram protects against by default, escaping, SQL injection, CSRF protection, the strict Content Security Policy and how to configure it, Trusted Types, data layer access, what the client can fake
+- [Bundling](https://hologram.page/docs/bundling): What goes into the runtime bundle, the data model bundle, the page bundles and chunks, how the code of struct types loads, when reflection functions and dynamic components ship
 
 ## Reference
 
@@ -43,7 +56,7 @@
 - [Features](https://hologram.page/reference/features): Feature implementation status and progress tracking
 - [Roadmap](https://hologram.page/docs/roadmap): Short-term, medium-term, and long-term development goals
 - [Contributing](https://hologram.page/reference/contributing): How to contribute, why contributions go through issues rather than pull requests, where security vulnerabilities go instead
-- [Package Naming](https://hologram.page/reference/package-naming): Reserved prefixes and namespaces for Hologram packages
+- [Package Naming](https://hologram.page/reference/package-naming): Reserved prefixes and namespaces for Hologram packages, reserved names in other registries, product names
 - [Sponsor](https://hologram.page/reference/sponsor): Sponsorship information and project impact
 - [Reporting Vulnerabilities](https://hologram.page/reference/reporting-vulnerabilities): How to report a security vulnerability privately, response process, supported versions, scope
 
