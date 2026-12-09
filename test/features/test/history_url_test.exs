@@ -107,8 +107,9 @@ defmodule HologramFeatureTests.HistoryUrlTest do
 
   # The reloaded document's own head script presses Back while the head script after it is held,
   # so the browser is on the counter page's entry before the runtime's inline script runs (see
-  # BackBeforeRuntimeLayout).
-  feature "a document a Back reached before its scripts doesn't boot under the other URL", %{
+  # BackBeforeRuntimeLayout). The script marks the document it runs in, which is the one the
+  # counter page must be restored in.
+  feature "a Back made before a document's scripts restores the entry's page without a reload", %{
     session: session
   } do
     session
@@ -124,14 +125,7 @@ defmodule HologramFeatureTests.HistoryUrlTest do
     |> wait_for_unmarked_document()
     |> assert_page(CounterPage)
     |> assert_count(1)
-    |> assert_script_result(
-      ~s/return sessionStorage.getItem("history_url_back_before_runtime_found");/,
-      "true"
-    )
-    |> assert_script_result(
-      ~s/return sessionStorage.getItem("history_url_back_before_runtime_mounted");/,
-      "false"
-    )
+    |> assert_same_page_load()
   end
 
   # The reloaded document's own script presses Back and holds its socket from opening until the

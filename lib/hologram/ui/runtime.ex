@@ -8,25 +8,25 @@ defmodule Hologram.UI.Runtime do
   prop :page_module, :module, from_context: {Hologram, :page_module}
   prop :page_mounted?, :boolean, from_context: {Hologram, :page_mounted?}
 
-  # The inline script's popstate listener covers the time before the runtime has loaded. A Back in
-  # that time leaves this document under another entry's URL, so the runtime reloads instead of
-  # booting. A jump to a #fragment fires popstate too, with a null state and the same path and query
-  # string, and keeps the document. Only string states are compared, since those are Hologram's
-  # entry ids, and an object state arrives as a new clone that never equals the one read here.
-  # Each move is judged afresh, so a Back and a Forward that end on this document's own entry keep
-  # it.
+  # The client render leaves out everything this template renders, so the first render takes it
+  # out of the page before it mirrors the page. The inline script removes itself as it runs. The
+  # boot data block, the runtime bundle script, the data model bundle script, the chunk scripts and
+  # the page bundle script are removed by #removeBootNodes() in assets/js/hologram.mjs.
   #
-  # A Back can also come before this script has run. Its popstate is gone by then, so the Navigation
-  # API is asked whether the tab is still on the entry the document was loaded into. The entry's key
-  # says it, and not its URL, since a script in the head that replaces the URL stays on the entry. A
-  # #fragment link clicked by then makes a new entry, with a null state and the same URL, and keeps
-  # the document. The runtime is told when the entries say here that the document is the wrong one
-  # (_entryMismatch), as a script in the head that pushes an entry looks the same. No later move
-  # takes that back, since a page that pushes on each load and then jumps to a #fragment would
-  # reload forever. The keys judge the later moves too, where the browser has them. When the tab
-  # is on another entry already, the address bar's URL and the state read here are that entry's. So
-  # the URL compared is the one the document was loaded for, and any string state counts as another
-  # one.
+  # The inline script also records, from the start, the URLs of the scripts that fail to load and
+  # of the ones that finished running, since the document's own scripts can do either before the
+  # runtime runs and has listeners of its own (see trackInitialScripts() in
+  # assets/js/hologram.mjs). A script's error and load events don't bubble, so they are caught in
+  # the capture phase, and a load event never reaches the window. The runtime removes these
+  # listeners and the recorded URLs once it has listeners of its own and has replayed them.
+  #
+  # It also records the history entry the browser is on as it runs, which is the one the document
+  # was loaded for unless the browser left it before, and the last popstate before the runtime
+  # listens for them: going between the entries the earlier page pushed fires popstate in a
+  # document loaded from history too, and the runtime handles a recorded one once it starts (see
+  # takeOverPopstates() in assets/js/hologram.mjs). The entry's key, where the browser has the
+  # Navigation API, tells the runtime whether it is the document's own. The API is read through
+  # globalThis, since a bare navigation throws where it doesn't exist.
   @impl Component
   def template do
     ~HOLO"""
@@ -38,36 +38,45 @@ defmodule Hologram.UI.Runtime do
 
         globalThis.Hologram.dispatchAction = function(actionName, target, params) \{
           globalThis.Hologram._pendingJsInteropActions.push([actionName, target, params]);
+        \}
+
+        globalThis.Hologram._failedScripts = [];
+        globalThis.Hologram._loadedScripts = [];
+
+        globalThis.Hologram._recordFailedScript = function(event) \{
+          if (event.target instanceof HTMLScriptElement) \{
+            globalThis.Hologram._failedScripts.push(event.target.src);
+          \}
         \};
 
-        (function(state, url) \{
-          let key;
+        globalThis.Hologram._recordLoadedScript = function(event) \{
+          if (event.target instanceof HTMLScriptElement) \{
+            globalThis.Hologram._loadedScripts.push(event.target.src);
+          \}
+        \};
 
-          const isMissed = function(currentState) \{
-            const isOtherEntry = !key || navigation.currentEntry.key !== key;
+        window.addEventListener("error", globalThis.Hologram._recordFailedScript, true);
+        document.addEventListener("load", globalThis.Hologram._recordLoadedScript, true);
 
-            return isOtherEntry && (location.pathname + location.search !== url || (typeof currentState === "string" && currentState !== state));
+        globalThis.Hologram._documentEntry = \{
+          href: window.location.href,
+          key: globalThis.navigation?.currentEntry?.key,
+          pathname: window.location.pathname,
+          state: history.state
+        \};
+        globalThis.Hologram._pendingPopstate = null;
+
+        globalThis.Hologram._recordPopstate = function(event) \{
+          globalThis.Hologram._pendingPopstate = \{
+            href: window.location.href,
+            key: globalThis.navigation?.currentEntry?.key ?? null,
+            state: event.state
           \};
+        \};
 
-          try \{
-            const entry = navigation.activation.entry;
+        window.addEventListener("popstate", globalThis.Hologram._recordPopstate);
 
-            if (navigation.currentEntry.key !== entry.key) \{
-              const loadedUrl = entry.url && new URL(entry.url);
-              url = loadedUrl && loadedUrl.pathname + loadedUrl.search;
-              state = null;
-            \}
-
-            key = entry.key;
-            globalThis.Hologram._entryMismatch = globalThis.Hologram._missedPopstate = isMissed(history.state);
-          \} catch \{\}
-
-          globalThis.Hologram._popstateShim = function(event) \{
-            globalThis.Hologram._missedPopstate = isMissed(event.state);
-          \};
-        \})(history.state, location.pathname + location.search);
-
-        addEventListener("popstate", globalThis.Hologram._popstateShim);
+        document.currentScript.remove();
       </script>
       <hologram-fill name="boot_data" />
       <hologram-fill name="data_model_script_tag" />

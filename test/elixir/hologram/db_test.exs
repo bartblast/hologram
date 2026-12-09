@@ -383,13 +383,29 @@ defmodule Hologram.DBTest do
     end
 
     test "applies the session settings as each pool connection connects" do
-      {:ok, {_flags, [%{start: {_pool, :start_link, [{Hologram.DB.Protocol, opts}]}}]}} = init([])
+      {:ok,
+       {_flags,
+        [
+          %{
+            start:
+              {_pool, :start_link,
+               [{Hologram.DB.Protocol, %DBConnection.SensitiveData{data: opts}}]}
+          }
+        ]}} = init([])
 
       assert opts[:after_connect] == {Hologram.DB, :apply_session_settings, []}
     end
 
     test "opens the pool connections with the configured ssl" do
-      {:ok, {_flags, [%{start: {_pool, :start_link, [{Hologram.DB.Protocol, opts}]}}]}} = init([])
+      {:ok,
+       {_flags,
+        [
+          %{
+            start:
+              {_pool, :start_link,
+               [{Hologram.DB.Protocol, %DBConnection.SensitiveData{data: opts}}]}
+          }
+        ]}} = init([])
 
       assert Keyword.fetch(opts, :ssl) == {:ok, false}
     end
@@ -405,7 +421,15 @@ defmodule Hologram.DBTest do
 
       on_exit(fn -> Application.put_env(:hologram, :database, database_config) end)
 
-      {:ok, {_flags, [%{start: {_pool, :start_link, [{Hologram.DB.Protocol, opts}]}}]}} = init([])
+      {:ok,
+       {_flags,
+        [
+          %{
+            start:
+              {_pool, :start_link,
+               [{Hologram.DB.Protocol, %DBConnection.SensitiveData{data: opts}}]}
+          }
+        ]}} = init([])
 
       assert opts[:ssl] == [verify: :verify_none]
     end
@@ -413,7 +437,15 @@ defmodule Hologram.DBTest do
     test "leaves the given after_connect in place" do
       after_connect = {IO, :inspect, []}
 
-      {:ok, {_flags, [%{start: {_pool, :start_link, [{Hologram.DB.Protocol, opts}]}}]}} =
+      {:ok,
+       {_flags,
+        [
+          %{
+            start:
+              {_pool, :start_link,
+               [{Hologram.DB.Protocol, %DBConnection.SensitiveData{data: opts}}]}
+          }
+        ]}} =
         init(after_connect: after_connect)
 
       assert opts[:after_connect] == after_connect
@@ -444,7 +476,15 @@ defmodule Hologram.DBTest do
       System.put_env("HOLOGRAM_ENV", "dev")
       on_exit(fn -> System.delete_env("HOLOGRAM_ENV") end)
 
-      {:ok, {_flags, [%{start: {_pool, :start_link, [{Hologram.DB.Protocol, opts}]}}] = children}} =
+      {:ok,
+       {_flags,
+        [
+          %{
+            start:
+              {_pool, :start_link,
+               [{Hologram.DB.Protocol, %DBConnection.SensitiveData{data: opts}}]}
+          }
+        ] = children}} =
         init(boot: false)
 
       assert Enum.map(children, & &1.id) == [DBConnection.ConnectionPool]

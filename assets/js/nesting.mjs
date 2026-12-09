@@ -447,6 +447,23 @@ export default class Nesting {
     return Nesting.#checkTextInParent(parent.tag, ancestors);
   }
 
+  // Whether the start tag of an element with the given tag name and attributes ends SVG or MathML
+  // content around it, so that the browser's HTML parser puts the element in HTML. An attribute
+  // value is null when it isn't literal, and then doesn't count, since a nil or false value leaves
+  // the attribute out.
+  //
+  // WARNING: must match Hologram.Template.Nesting.foreign_breakout?/2.
+  static isForeignBreakout(tagName, attrs) {
+    if (tagName === "font") {
+      return attrs.some(
+        ([name, value]) =>
+          value !== null && Nesting.#FONT_BREAKOUT_ATTRS.has(name),
+      );
+    }
+
+    return Nesting.#FOREIGN_BREAKOUT_TAGS.has(tagName);
+  }
+
   // Adds to an element with its normalized tag name, namespace and children context the scopes its
   // children find from where they sit, given the ancestors the element itself sits in, and returns
   // it. Only the innermost ancestor is read, so building the ancestors one element at a time costs
@@ -744,7 +761,7 @@ export default class Nesting {
       context === "math" ||
       context === "svg"
     ) {
-      if (Nesting.#isForeignBreakout(tagName.toLowerCase(), attrs)) {
+      if (Nesting.isForeignBreakout(tagName, attrs)) {
         const index = Nesting.#foreignRootIndex(ancestors);
 
         return Nesting.#error(
@@ -1091,29 +1108,14 @@ export default class Nesting {
     return Math.max(runLength - 1, 0);
   }
 
-  // An attribute whose value isn't literal doesn't count, since a nil or false value leaves it out.
-  static #isForeignBreakout(tagName, attrs) {
-    if (tagName === "font") {
-      return attrs.some(
-        ([name, value]) =>
-          value !== null &&
-          Nesting.#FONT_BREAKOUT_ATTRS.has(name.toLowerCase()),
-      );
-    }
-
-    return Nesting.#FOREIGN_BREAKOUT_TAGS.has(tagName);
-  }
-
-  // The parser reads attribute names without regard to case, and takes the first of two with one
-  // name. An input whose type isn't literal counts as hidden, since its type isn't known yet.
+  // A type value is read in any case, as the browser reads it. An input whose type isn't literal
+  // counts as hidden, since its type isn't known yet.
   static #isHiddenInput(tagName, attrs) {
     if (tagName !== "input") {
       return false;
     }
 
-    const typeAttr = attrs.find(
-      ([name, _value]) => name.toLowerCase() === "type",
-    );
+    const typeAttr = attrs.find(([name, _value]) => name === "type");
 
     if (!typeAttr) {
       return false;

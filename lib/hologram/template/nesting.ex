@@ -250,6 +250,31 @@ defmodule Hologram.Template.Nesting do
   end
 
   @doc """
+  Whether the start tag of an element with the given tag name and attributes ends SVG or
+  MathML content around it, so that the browser's HTML parser puts the element in HTML. An
+  attribute value is nil when it isn't literal, and then doesn't count, since a nil or false value
+  leaves the attribute out.
+
+  ## Examples
+
+      iex> foreign_breakout?("div", [])
+      true
+
+      iex> foreign_breakout?("font", [{"color", nil}])
+      false
+  """
+  @spec foreign_breakout?(String.t(), [{String.t(), String.t() | nil}]) :: boolean
+  def foreign_breakout?(tag_name, attrs)
+
+  def foreign_breakout?("font", attrs) do
+    Enum.any?(attrs, fn {name, value} ->
+      value != nil and name in @font_breakout_attrs
+    end)
+  end
+
+  def foreign_breakout?(tag_name, _attrs), do: foreign_breakout_tag?(tag_name)
+
+  @doc """
   Adds to an element with its normalized tag name, namespace and children context the scopes its
   children find from where they sit, given the ancestors the element itself sits in. Only the
   innermost ancestor is read, so building the ancestors one element at a time costs the same at any
@@ -349,7 +374,7 @@ defmodule Hologram.Template.Nesting do
   # Rule 1: foreign content.
   defp check_in_context(tag_name, attrs, ancestors, context)
        when context in [:annotation_xml, :math, :svg] do
-    if foreign_breakout?(String.downcase(tag_name), attrs) do
+    if foreign_breakout?(tag_name, attrs) do
       index = foreign_root_index(ancestors)
       {:error, index, "ends the <#{Enum.at(ancestors, index).tag}> before it"}
     else
@@ -606,15 +631,6 @@ defmodule Hologram.Template.Nesting do
     end
   end
 
-  # An attribute whose value isn't literal doesn't count, since a nil or false value leaves it out.
-  defp foreign_breakout?("font", attrs) do
-    Enum.any?(attrs, fn {name, value} ->
-      value != nil and String.downcase(name) in @font_breakout_attrs
-    end)
-  end
-
-  defp foreign_breakout?(tag_name, _attrs), do: foreign_breakout_tag?(tag_name)
-
   # The parser pops foreign elements until it reaches an HTML element or an integration point, so
   # this is the outermost ancestor of the unbroken run of foreign content around the node - an <svg>
   # or a <math>, or the outermost one the stack has when it doesn't reach that far.
@@ -627,10 +643,10 @@ defmodule Hologram.Template.Nesting do
     max(length(run) - 1, 0)
   end
 
-  # The parser reads attribute names without regard to case, and takes the first of two with one
-  # name. An input whose type isn't literal counts as hidden, since its type isn't known yet.
+  # A type value is read in any case, as the browser reads it. An input whose type isn't literal
+  # counts as hidden, since its type isn't known yet.
   defp hidden_input?("input", attrs) do
-    case Enum.find(attrs, fn {name, _value} -> String.downcase(name) == "type" end) do
+    case List.keyfind(attrs, "type", 0) do
       {_name, nil} -> true
       {_name, value} -> String.downcase(value) == "hidden"
       nil -> false

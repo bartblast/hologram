@@ -5,7 +5,7 @@ defmodule App3.MixProject do
     [
       {:hologram,
        git: "https://github.com/bartblast/hologram.git",
-       ref: "06c5f58eda4ab2d81a31c31f5f2ff119fe3a63c2"}
+       ref: "8c3a787ef63fc87599d2a9d59a70ef61bdd16f70"}
     ]
   end
 

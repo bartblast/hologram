@@ -106,36 +106,45 @@ defmodule Hologram.UI.RuntimeTest do
 
                  globalThis.Hologram.dispatchAction = function(actionName, target, params) {
                    globalThis.Hologram._pendingJsInteropActions.push([actionName, target, params]);
+                 }
+
+                 globalThis.Hologram._failedScripts = [];
+                 globalThis.Hologram._loadedScripts = [];
+
+                 globalThis.Hologram._recordFailedScript = function(event) {
+                   if (event.target instanceof HTMLScriptElement) {
+                     globalThis.Hologram._failedScripts.push(event.target.src);
+                   }
                  };
 
-                 (function(state, url) {
-                   let key;
+                 globalThis.Hologram._recordLoadedScript = function(event) {
+                   if (event.target instanceof HTMLScriptElement) {
+                     globalThis.Hologram._loadedScripts.push(event.target.src);
+                   }
+                 };
 
-                   const isMissed = function(currentState) {
-                     const isOtherEntry = !key || navigation.currentEntry.key !== key;
+                 window.addEventListener("error", globalThis.Hologram._recordFailedScript, true);
+                 document.addEventListener("load", globalThis.Hologram._recordLoadedScript, true);
 
-                     return isOtherEntry && (location.pathname + location.search !== url || (typeof currentState === "string" && currentState !== state));
+                 globalThis.Hologram._documentEntry = {
+                   href: window.location.href,
+                   key: globalThis.navigation?.currentEntry?.key,
+                   pathname: window.location.pathname,
+                   state: history.state
+                 };
+                 globalThis.Hologram._pendingPopstate = null;
+
+                 globalThis.Hologram._recordPopstate = function(event) {
+                   globalThis.Hologram._pendingPopstate = {
+                     href: window.location.href,
+                     key: globalThis.navigation?.currentEntry?.key ?? null,
+                     state: event.state
                    };
+                 };
 
-                   try {
-                     const entry = navigation.activation.entry;
+                 window.addEventListener("popstate", globalThis.Hologram._recordPopstate);
 
-                     if (navigation.currentEntry.key !== entry.key) {
-                       const loadedUrl = entry.url && new URL(entry.url);
-                       url = loadedUrl && loadedUrl.pathname + loadedUrl.search;
-                       state = null;
-                     }
-
-                     key = entry.key;
-                     globalThis.Hologram._entryMismatch = globalThis.Hologram._missedPopstate = isMissed(history.state);
-                   } catch {}
-
-                   globalThis.Hologram._popstateShim = function(event) {
-                     globalThis.Hologram._missedPopstate = isMissed(event.state);
-                   };
-                 })(history.state, location.pathname + location.search);
-
-                 addEventListener("popstate", globalThis.Hologram._popstateShim);
+                 document.currentScript.remove();
                </script>\
              """)
   end
@@ -160,36 +169,45 @@ defmodule Hologram.UI.RuntimeTest do
 
                  globalThis.Hologram.dispatchAction = function(actionName, target, params) {
                    globalThis.Hologram._pendingJsInteropActions.push([actionName, target, params]);
+                 }
+
+                 globalThis.Hologram._failedScripts = [];
+                 globalThis.Hologram._loadedScripts = [];
+
+                 globalThis.Hologram._recordFailedScript = function(event) {
+                   if (event.target instanceof HTMLScriptElement) {
+                     globalThis.Hologram._failedScripts.push(event.target.src);
+                   }
                  };
 
-                 (function(state, url) {
-                   let key;
+                 globalThis.Hologram._recordLoadedScript = function(event) {
+                   if (event.target instanceof HTMLScriptElement) {
+                     globalThis.Hologram._loadedScripts.push(event.target.src);
+                   }
+                 };
 
-                   const isMissed = function(currentState) {
-                     const isOtherEntry = !key || navigation.currentEntry.key !== key;
+                 window.addEventListener("error", globalThis.Hologram._recordFailedScript, true);
+                 document.addEventListener("load", globalThis.Hologram._recordLoadedScript, true);
 
-                     return isOtherEntry && (location.pathname + location.search !== url || (typeof currentState === "string" && currentState !== state));
+                 globalThis.Hologram._documentEntry = {
+                   href: window.location.href,
+                   key: globalThis.navigation?.currentEntry?.key,
+                   pathname: window.location.pathname,
+                   state: history.state
+                 };
+                 globalThis.Hologram._pendingPopstate = null;
+
+                 globalThis.Hologram._recordPopstate = function(event) {
+                   globalThis.Hologram._pendingPopstate = {
+                     href: window.location.href,
+                     key: globalThis.navigation?.currentEntry?.key ?? null,
+                     state: event.state
                    };
+                 };
 
-                   try {
-                     const entry = navigation.activation.entry;
+                 window.addEventListener("popstate", globalThis.Hologram._recordPopstate);
 
-                     if (navigation.currentEntry.key !== entry.key) {
-                       const loadedUrl = entry.url && new URL(entry.url);
-                       url = loadedUrl && loadedUrl.pathname + loadedUrl.search;
-                       state = null;
-                     }
-
-                     key = entry.key;
-                     globalThis.Hologram._entryMismatch = globalThis.Hologram._missedPopstate = isMissed(history.state);
-                   } catch {}
-
-                   globalThis.Hologram._popstateShim = function(event) {
-                     globalThis.Hologram._missedPopstate = isMissed(event.state);
-                   };
-                 })(history.state, location.pathname + location.search);
-
-                 addEventListener("popstate", globalThis.Hologram._popstateShim);
+                 document.currentScript.remove();
                </script>\
              """)
   end

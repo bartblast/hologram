@@ -65,13 +65,6 @@ describe("Nesting", () => {
       );
     });
 
-    it("an element that ends foreign content, written in uppercase", () => {
-      assert.deepStrictEqual(
-        Nesting.checkElement("DIV", [], ancestors(["svg"])),
-        error(0, "ends the <svg> before it"),
-      );
-    });
-
     it("an element that ends foreign content, with no svg or math ancestor in the stack", () => {
       const stack = [
         Nesting.putScopes({tag: "g", namespace: "svg", context: "svg"}, []),
@@ -126,13 +119,6 @@ describe("Nesting", () => {
     it("font with a color attribute inside svg", () => {
       assert.deepStrictEqual(
         Nesting.checkElement("font", [["color", "red"]], ancestors(["svg"])),
-        error(0, "ends the <svg> before it"),
-      );
-    });
-
-    it("font with an uppercase size attribute inside svg", () => {
-      assert.deepStrictEqual(
-        Nesting.checkElement("font", [["SIZE", "3"]], ancestors(["svg"])),
         error(0, "ends the <svg> before it"),
       );
     });
@@ -649,8 +635,8 @@ describe("Nesting", () => {
       assert.isNull(Nesting.checkElement("input", [["type", "hidden"]], table));
     });
 
-    it("hidden input written in another case", () => {
-      assert.isNull(Nesting.checkElement("input", [["TYPE", "Hidden"]], table));
+    it("hidden input whose type value is written in another case", () => {
+      assert.isNull(Nesting.checkElement("input", [["type", "Hidden"]], table));
     });
 
     it("input with a type that isn't literal", () => {

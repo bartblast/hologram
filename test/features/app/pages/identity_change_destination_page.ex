@@ -47,7 +47,7 @@ defmodule HologramFeatureTests.IdentityChangeDestinationPage do
             const shim = globalThis.Hologram;
 
             const ready =
-              shim && !("_popstateShim" in shim) && !shim._missedPopstate && shim["wsConnected?"] === true;
+              shim && !("_recordPopstate" in shim) && shim["wsConnected?"] === true;
 
             if (ready) {
               clearInterval(pressBack);
