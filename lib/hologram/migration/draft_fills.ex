@@ -23,6 +23,7 @@ defmodule Hologram.Migration.DraftFills do
   }
 
   @type answer :: %{
+          column: {RowEffects.table_key(), String.t()},
           dev: any,
           dev_held: any,
           entity_type: module,
@@ -49,10 +50,12 @@ defmodule Hologram.Migration.DraftFills do
   differ, each to be answered on its own once this one is.
 
   Returns {:ok, answer}, a map with the fields of a `Hologram.Migration.Generator.ask_backfill/3`
-  question but its :lines, or :none. `:dev` is the backfill, and `:dev_held` what the rows hold
-  in the dev database at the draft's end, which differs from it when a later op cast the column.
-  The member is named by its kind and the name the draft's
-  end gives it, the entity type by the module whose table, or group of created rows in it, differs.
+  question but its :lines and :refused_elsewhere, and with the `:column` it answers, as the table,
+  or group of created rows in it, and the column `RowEffects.differences/2` names, or :none. `:dev`
+  is the backfill, and `:dev_held` what the rows hold in the dev database at the draft's end, which
+  differs from it when a later op cast the column. The member is named by its kind and the name the
+  draft's end gives it, the entity type by the module whose table, or group of created rows in it,
+  differs.
   `:production` is production's value when it's a constant, nil included, `:refused` when
   production would refuse the rows, and `:production_backfill?` whether a backfill of it on the
   same op leaves production's rows as they are.
@@ -278,6 +281,7 @@ defmodule Hologram.Migration.DraftFills do
       end
 
     %{
+      column: difference_key(difference),
       dev: dev_value,
       dev_held: dev_held,
       entity_type: difference.entity_type,

@@ -2098,6 +2098,40 @@ defmodule Hologram.Migration.GeneratorTest do
       assert File.read!(path) == module_text(draft_module(opts), expected)
     end
 
+    test "offers no reset and names the other members whose rows production would refuse" do
+      opts = opts!("ask_backfill_refused_elsewhere")
+      {path, body, draft} = write_city_draft(opts, ["update_attribute :city, default: nil"])
+
+      question = %{
+        entity_type: MyApp.Address,
+        member: {:attribute, :city},
+        op: %{op: :add_attribute, name: :city, line: 7},
+        lines: [11],
+        dev: "Rome",
+        dev_held: "Rome",
+        production: :refused,
+        production_backfill?: false,
+        refused_elsewhere: [{MyApp.Address, :zip}, {MyApp.Place, :code}, {MyApp.Address, "note"}]
+      }
+
+      assert ask_backfill(draft, question, opts) == {:ok, path, [19]}
+
+      expected =
+        body <>
+          """
+
+          update_entity_type MyApp.Address do
+            # RESOLVE: MyApp.Address rows that existed before this draft hold "Rome" for :city in the dev database, but the finalized migration would refuse them: production applies line 11 together with the add_attribute :city line (line 7), while the dev database applied it on its own.
+            # Add this to the add_attribute :city line, then delete the resolve! line:
+            #   backfill: "Rome"  - the rows keep what the dev database gave them
+            # No reset is offered: the finalized migration would also refuse MyApp.Address rows over :zip, "note" column and MyApp.Place rows over :code, which a reset would hide. A later run reports it.
+            resolve! :backfill, attribute: :city
+          end
+          """
+
+      assert File.read!(path) == module_text(draft_module(opts), expected)
+    end
+
     test "names in the fact the value the rows hold after a later line cast the column" do
       opts = opts!("ask_backfill_cast")
 

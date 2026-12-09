@@ -117,6 +117,11 @@ defmodule Hologram.Migration.Generator do
       production's rows as they are, so it can be offered as an answer. Only true with a
       `:production` of `{:value, value}` and a value other than nil. Without it, the other answer
       is resetting the dev database
+    * `:refused_elsewhere` - optional, the members, as `{entity_type, name}`, whose rows the
+      finalized migration would refuse besides the ones this question is about, a column a later
+      line deletes named by its column's name, a string. With any, the question offers no reset,
+      which would leave the dev database holding none of the rows production refuses, and names
+      them, for a later run to report
 
   Options: `:dir` and `:format`, as for `amend/4`.
   """
@@ -2264,7 +2269,32 @@ defmodule Hologram.Migration.Generator do
   end
 
   # A refusal offers no reset on its own: a dev database holding no such rows lets the draft
-  # through, and production still refuses it.
+  # through, and production still refuses it. The same goes for a refusal of another member's rows,
+  # which a later run asks about only while the dev database holds them.
+  defp backfill_answer_lines(
+         %{refused_elsewhere: [_member | _members]} = question,
+         line_name,
+         _dev
+       ) do
+    refused =
+      question.refused_elsewhere
+      |> Enum.map(&elem(&1, 0))
+      |> Enum.uniq()
+      |> Enum.map_join(" and ", fn entity_type ->
+        names = for {^entity_type, name} <- question.refused_elsewhere, do: refused_name(name)
+        "#{inspect(entity_type)} rows over #{Enum.join(names, ", ")}"
+      end)
+
+    Enum.concat([
+      ["Add this to the #{line_name}, then delete the resolve! line:"],
+      aligned_answers([keep_answer(question)]),
+      [
+        "No reset is offered: the finalized migration would also refuse #{refused}, which a " <>
+          "reset would hide. A later run reports it."
+      ]
+    ])
+  end
+
   defp backfill_answer_lines(%{production: :refused} = question, line_name, dev) do
     [
       "To keep #{dev}: add #{render_backfill(question.dev)} to the #{line_name}, then " <>
@@ -2275,7 +2305,7 @@ defmodule Hologram.Migration.Generator do
   end
 
   defp backfill_answer_lines(question, line_name, _dev) do
-    keep = {render_backfill(question.dev), "the rows keep what the dev database gave them"}
+    keep = keep_answer(question)
 
     if question.production_backfill? do
       {:value, value} = question.production
@@ -2298,6 +2328,14 @@ defmodule Hologram.Migration.Generator do
       ])
     end
   end
+
+  # A column the draft's end holds no member of is named by its column's name, a string.
+  defp refused_name(name) when is_binary(name), do: "#{inspect(name)} column"
+
+  defp refused_name(name), do: inspect(name)
+
+  defp keep_answer(question),
+    do: {render_backfill(question.dev), "the rows keep what the dev database gave them"}
 
   # A backfill answer's option. A migration takes a string, number or atom as written, and any
   # other value, as a date or a map, only pinned, as the surrounding code's.

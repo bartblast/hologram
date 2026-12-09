@@ -42,6 +42,7 @@ defmodule Hologram.Migration.DraftFillsTest do
                )
 
       assert %{
+               column: {"my_app_address", "city"},
                dev: "Rome",
                dev_held: "Rome",
                entity_type: MyApp.Address,

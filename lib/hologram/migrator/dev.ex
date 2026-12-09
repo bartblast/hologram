@@ -639,8 +639,13 @@ defmodule Hologram.Migrator.Dev do
 
     case DraftFills.backfill_answer(draft.ops, applied_ops, finalized_model, dev, production) do
       {:ok, answer} ->
-        {:ok, path, [line | _lines]} =
-          Generator.ask_backfill(draft, Map.put(answer, :lines, lines), opts)
+        question =
+          Map.merge(answer, %{
+            lines: lines,
+            refused_elsewhere: refused_elsewhere(differences, answer)
+          })
+
+        {:ok, path, [line | _lines]} = Generator.ask_backfill(draft, question, opts)
 
         {:question, path, line}
 
@@ -650,6 +655,16 @@ defmodule Hologram.Migrator.Dev do
           refused -> {:failed, refused_message(refused, lines)}
         end
     end
+  end
+
+  # The members whose rows production would refuse besides the answer's column, which a reset
+  # offered with the answer would hide. A refused group of created rows counts too, also over the
+  # answer's member. A column the draft's end holds no member of is named by its column.
+  defp refused_elsewhere(differences, answer) do
+    for %{production: {:refused, table, column}} = difference <- differences,
+        {table, column} != answer.column,
+        uniq: true,
+        do: {difference.entity_type, difference.member || column}
   end
 
   defp fills_differ_message(difference, lines) do

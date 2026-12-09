@@ -1385,6 +1385,71 @@ defmodule Hologram.Migrator.DevRunTest do
       assert stored_status() == :in_step
     end
 
+    test "offers no reset with the question about one column while production would refuse the rows over another",
+         %{model: model, scratch: scratch} do
+      opts = opts!("production_refuses_rows_elsewhere")
+      path = draft_path(opts)
+
+      route(scratch, fn ->
+        apply_first_run(
+          opts,
+          task_draft_text(opts, """
+              add_attribute :city, :string, default: "Rome"
+              add_attribute :zip, :string, default: "00100"\
+          """),
+          model
+        )
+
+        text =
+          task_draft_text(opts, """
+              add_attribute :city, :string, default: "Rome"
+              add_attribute :zip, :string, default: "00100"
+              update_attribute :city, optional: true
+              update_attribute :zip, default: nil\
+          """)
+
+        File.write!(path, text)
+        draft = Generator.compile_draft(path)
+
+        assert {:question, ^path, line} =
+                 run([@create], draft, model_after(draft.ops), @context, opts)
+
+        lines =
+          opts
+          |> read_draft()
+          |> String.split("\n")
+
+        assert Enum.slice(lines, (line - 5)..(line - 1)) == [
+                 ~s(    # RESOLVE: MyApp.Task rows that existed before this draft hold "Rome" ) <>
+                   "for :city in the dev database, but the finalized migration would leave them " <>
+                   "empty: production applies lines 7-8 together with the add_attribute :city " <>
+                   "line (line 5), while the dev database applied them on their own.",
+                 "    # Add this to the add_attribute :city line, then delete the resolve! line:",
+                 ~s(    #   backfill: "Rome"  - the rows keep what the dev database gave them),
+                 "    # No reset is offered: the finalized migration would also refuse MyApp.Task " <>
+                   "rows over :zip, which a reset would hide. A later run reports it.",
+                 "    resolve! :backfill, attribute: :city"
+               ]
+
+        # answer_backfill/3 runs the question again.
+        File.write!(path, text)
+        answer_backfill(opts, :city, ~s("Rome"))
+        answer_backfill(opts, :zip, ~s("00100"))
+
+        assert read_draft(opts) =~
+                 ~s(hold "00100" for :zip in the dev database, but the finalized migration ) <>
+                   "would refuse them"
+
+        draft = Generator.compile_draft(path)
+
+        assert run([@create], draft, model_after(draft.ops), @context, opts) == :done
+        assert cities() == ["Rome"]
+        assert zips() == ["00100"]
+      end)
+
+      assert stored_status() == :in_step
+    end
+
     test "fails, saying how to go on, when production would refuse rows no backfill can fill", %{
       scratch: scratch
     } do
