@@ -1530,6 +1530,31 @@ defmodule Hologram.Migration.RowEffectsTest do
              )
     end
 
+    test "Elixir fn fills of two calls on one line leave rows unlike any other" do
+      model = Model.fold(Model.empty(), base_ops())
+
+      {ops, source} =
+        draft_ops_and_source(~s{
+          update_entity_type MyApp.Address do
+            add_attribute :a, :string, backfill: fn street -> String.upcase(street) end; add_attribute :b, :string, backfill: fn street -> String.downcase(street) end
+          end
+        })
+
+      {other_ops, other_source} =
+        draft_ops_and_source(~s{
+          update_entity_type MyApp.Address do
+            add_attribute :b, :string, backfill: fn street -> String.upcase(street) end; add_attribute :a, :string, backfill: fn street -> String.downcase(street) end
+          end
+        })
+
+      refute RowEffects.same_rows?(
+               ops,
+               other_ops,
+               model,
+               fn_codes(ops, source, other_ops, other_source)
+             )
+    end
+
     test "an Elixir fn fill whose code can't be read leaves rows unlike any other" do
       model = Model.fold(Model.empty(), base_ops())
 

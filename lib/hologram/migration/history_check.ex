@@ -185,14 +185,18 @@ defmodule Hologram.Migration.HistoryCheck do
     end
   end
 
-  # The op's fns are found by its name and line, the ones of an op with no source not at all.
+  # The op's fns are found by its name and line, the ones of an op with no source not at all, nor
+  # the ones of an op whose line holds another call of its name, which would share their code.
   defp op_fn_codes(op, module) do
     names =
       op
       |> function_names([])
       |> Enum.reverse()
 
-    code = if names != [] and module != nil, do: fn_code(op, module), else: :not_found
+    code =
+      if names != [] and module != nil and not shared_line?(op, module),
+        do: fn_code(op, module),
+        else: :not_found
 
     names
     |> Enum.with_index()
@@ -201,6 +205,11 @@ defmodule Hologram.Migration.HistoryCheck do
       {name, index} -> {name, {code, index}}
     end)
   end
+
+  defp shared_line?(op, {:module, _name, statements}),
+    do: match?([_call, _other | _rest], statement_calls(statements, op))
+
+  defp shared_line?(_op, {:text, _text}), do: false
 
   # The names of the functions the term's Elixir fns compile to, last first. A map's entries are
   # walked in order, so an op's fns are numbered alike wherever the op stands.
