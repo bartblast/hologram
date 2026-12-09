@@ -41,6 +41,10 @@ const NAMESPACE_URIS = {
   svg: "http://www.w3.org/2000/svg",
 };
 
+// The elements other tools share with Hologram, whose attributes the boot mirror reads only for the
+// names the render has (see Vdom.#mirroredAttrs).
+const SHARED_ELEMENT_NAMES = new Set(["body", "head", "html"]);
+
 // How many parses of trusted HTML Vdom.trustedHtmlParseCache keeps.
 const TRUSTED_HTML_PARSE_CACHE_SIZE = 32;
 
@@ -416,6 +420,17 @@ export default class Vdom {
   // resource keys included, so the patch aligns and repairs that region on its own terms through
   // the same create, move and remove paths every later patch runs. Repair is not implemented
   // here.
+  //
+  // Directly inside <head> and <body> an element is Hologram's only when a rendered element claims
+  // it: one that matches it exactly, or when something changed a tag of Hologram's, the one the
+  // pairing gives it (see #claimChildNodes). Other tools put their own tags there - a dev
+  // toolbar's <meta> or <script>, a browser extension's <div> - so the elements nothing claims are
+  // left out of the mirror, and the patch, which only touches nodes the old side holds, leaves
+  // them alone. That needs the render to be of the state the document was served with: the pairing
+  // is for the few tags something changed, and a render of other state would differ from the page
+  // in more of them, so they could pair with other tools' tags. Other tools put attributes on
+  // <html>, <head> and <body> too, so on those the mirror reads only the names the render has (see
+  // #mirroredAttrs).
   static mirror(renderedVnode, domNode) {
     return $.#correspondsTo(renderedVnode, domNode)
       ? $.#mirrorNode(renderedVnode, domNode)
@@ -607,15 +622,25 @@ export default class Vdom {
   //
   // Leftover DOM nodes are NOT consumed here: only the element owning the list knows the span is
   // exhausted, so #mirrorNode appends them after this returns.
-  static #mirrorChildren(renderedChildren, domNodes, cursor) {
+  //
+  // Claims, when given, are the indexes of the DOM nodes the rendered elements and trusted HTML
+  // ranges claimed (see #claimChildNodes): those then take only their own claim.
+  static #mirrorChildren(renderedChildren, domNodes, cursor, claims = null) {
     const mirroredChildren = [];
 
     for (const renderedChild of renderedChildren) {
-      // The render is not always a prefix-by-prefix match for the page: a boot render omits the
-      // runtime's own scripts, which the server did emit. So an element takes the first DOM node
-      // it can correspond to rather than only the one at the cursor, and the nodes passed over are
-      // mirrored as they are, for the patch to match or remove.
-      const domIndex = $.#correspondingIndex(renderedChild, domNodes, cursor);
+      // The render is not always a prefix-by-prefix match for the page: something other than
+      // Hologram may have changed it before the first render. So an element takes the first DOM
+      // node it can correspond to rather than only the one at the cursor, and the nodes passed
+      // over are mirrored as they are, for the patch to match or remove.
+      const isClaimant =
+        claims !== null &&
+        ($.#isElementVnode(renderedChild) ||
+          renderedChild.sel === TRUSTED_HTML_SEL);
+
+      const domIndex = isClaimant
+        ? $.#claimedIndex(renderedChild, cursor, claims)
+        : $.#correspondingIndex(renderedChild, domNodes, cursor);
 
       if (domIndex === -1) {
         // Nothing left this child could be: the patch creates it.
@@ -676,7 +701,7 @@ export default class Vdom {
 
     // Attributes are read from the DOM, not copied from the rendered side, so the patch sees what
     // is really there: stale attributes are removed, missing ones added.
-    const data = {attrs: $.#domNodeAttrs(domNode)};
+    const data = {attrs: $.#mirroredAttrs(renderedVnode, domNode)};
 
     if (renderedVnode.key) {
       data.key = renderedVnode.key;
@@ -686,20 +711,27 @@ export default class Vdom {
       return $.#scriptVnodeOfDomNode(renderedVnode.sel, data, domNode);
     }
 
+    const renderedChildren = renderedVnode.children ?? [];
+
+    const {claims, domNodes} =
+      domNode.localName === "head" || domNode.localName === "body"
+        ? $.#claimChildNodes(renderedChildren, domNode)
+        : {claims: null, domNodes: domNode.childNodes};
+
     const cursor = {index: 0};
 
     const mirroredChildren = $.#mirrorChildren(
-      renderedVnode.children ?? [],
-      domNode.childNodes,
+      renderedChildren,
+      domNodes,
       cursor,
+      claims,
     );
 
     // DOM nodes past the rendered children - third-party insertions or divergence - are mirrored
-    // as themselves, so the patch removes them.
-    while (cursor.index < domNode.childNodes.length) {
-      mirroredChildren.push(
-        $.#vnodeOfDomNode(domNode.childNodes[cursor.index]),
-      );
+    // as themselves, so the patch removes them. In <head> and <body> the elements no rendered
+    // element claimed aren't among them, so they stay.
+    while (cursor.index < domNodes.length) {
+      mirroredChildren.push($.#vnodeOfDomNode(domNodes[cursor.index]));
       cursor.index += 1;
     }
 
@@ -709,6 +741,28 @@ export default class Vdom {
       mirroredChildren,
       undefined,
       domNode,
+    );
+  }
+
+  // Whether the page's nodes between a range's start and end comments are what the rendered range's
+  // HTML parses to.
+  static #isTrustedHtmlRangeContent(
+    renderedVnode,
+    domNodes,
+    startIndex,
+    endIndex,
+  ) {
+    const content = Array.from(domNodes).slice(startIndex + 1, endIndex);
+
+    // The nodes are only compared, so the cached ones are read without copying them.
+    const parsedNodes = $.#parsedTrustedHtmlForParent(
+      renderedVnode.data.hologramHtml.html,
+      domNodes[startIndex].parentNode,
+    );
+
+    return (
+      parsedNodes.length === content.length &&
+      parsedNodes.every((node, index) => node.isEqualNode(content[index]))
     );
   }
 
@@ -727,22 +781,25 @@ export default class Vdom {
   ) {
     const start = domNodes[startIndex];
     const end = domNodes[endIndex];
-    const content = Array.from(domNodes).slice(startIndex + 1, endIndex);
     const {html, module} = renderedVnode.data.hologramHtml;
-
-    // The nodes are only compared, so the cached ones are read without copying them.
-    const parsedNodes = $.#parsedTrustedHtmlForParent(html, start.parentNode);
 
     // An empty range for HTML that isn't empty is the browser's parser moving all of it out, as it
     // moves what a table can't hold before the table. Nothing else empties a range: an extension
     // or a translation changes content, but doesn't take all of it away.
-    if (content.length === 0 && parsedNodes.length > 0) {
+    if (
+      endIndex === startIndex + 1 &&
+      $.#parsedTrustedHtmlForParent(html, start.parentNode).length > 0
+    ) {
       throw $.#trustedHtmlMovedError(module);
     }
 
     if (
-      parsedNodes.length !== content.length ||
-      parsedNodes.some((node, index) => !node.isEqualNode(content[index]))
+      !$.#isTrustedHtmlRangeContent(
+        renderedVnode,
+        domNodes,
+        startIndex,
+        endIndex,
+      )
     ) {
       console.warn(
         `Hologram: the page's nodes for trusted HTML${$.#renderedIn(module)} differ from what its HTML parses to, so they're kept as they are until the HTML changes. The browser's HTML parser may have changed them because the HTML isn't valid where it's placed, or something like a browser extension changed the page - see ${TRUSTED_HTML_DOCS_URL}`,
@@ -760,13 +817,40 @@ export default class Vdom {
     );
   }
 
+  // The attributes the mirror gives an adopted element, read from the DOM.
+  //
+  // On <html>, <head> and <body> only the names the render has are read. Other tools put their
+  // own attributes there - a browser extension's data attribute on the body, a dark mode script's
+  // class on the html element - and the patch only touches names the old or the new side holds,
+  // so leaving them out of the mirror keeps them through the boot patch and every later one. The
+  // values still come from the DOM, so the patch corrects a rendered attribute's value.
+  static #mirroredAttrs(renderedVnode, domNode) {
+    const domAttrs = $.#domNodeAttrs(domNode);
+
+    if (!SHARED_ELEMENT_NAMES.has(domNode.localName)) {
+      return domAttrs;
+    }
+
+    const renderedAttrs = renderedVnode.data?.attrs ?? {};
+    const attrs = {};
+
+    for (const name of Object.keys(renderedAttrs)) {
+      if (Object.hasOwn(domAttrs, name)) {
+        attrs[name] = domAttrs[name];
+      }
+    }
+
+    return attrs;
+  }
+
   // Whether a rendered vnode can stand for a DOM node, which is what makes adopting it safe.
   //
   // A resource key names what the element loads, and is the one thing a tag match is not enough
   // for: adopting a script element for a different src would leave the old code running, since a
-  // script that has already executed does not run again when its src changes. The key an element
-  // carries for its place, which the DOM never held, does not constrain the pairing - it is
-  // identity rather than content.
+  // script that has already executed does not run again when its src changes. It is compared the
+  // way the DOM element reads (see #renderedResourceKey), so a repeated script or one whose code
+  // holds carriage returns pairs too. The key an element carries for its place, which the DOM
+  // never held, does not constrain the pairing - it is identity rather than content.
   //
   // Case is dropped on both sides. An HTML tag name has no case - the DOM reads it back uppercase
   // whatever the markup wrote - while an SVG or MathML one keeps the case the spec gives it, and
@@ -791,8 +875,14 @@ export default class Vdom {
       );
     }
 
+    // A rendered comment never has a range marker's text, which both sides escape in a template's
+    // comments, so a comment with it is a range's and not one to take.
     if (renderedVnode.sel === "!") {
-      return domNode.nodeType === Node.COMMENT_NODE;
+      return (
+        domNode.nodeType === Node.COMMENT_NODE &&
+        domNode.data !== TRUSTED_HTML_RANGE_START &&
+        domNode.data !== TRUSTED_HTML_RANGE_END
+      );
     }
 
     if (
@@ -802,9 +892,237 @@ export default class Vdom {
       return false;
     }
 
-    return $.#isResourceKey(renderedVnode.key)
-      ? $.#resourceKey(domNode, $.#domNodeAttrs(domNode)) === renderedVnode.key
-      : true;
+    if (!$.#isResourceKey(renderedVnode.key)) {
+      return true;
+    }
+
+    const domAttrs = $.#domNodeAttrs(domNode);
+
+    return (
+      $.#resourceKey(domNode, domAttrs) ===
+        $.#renderedResourceKey(renderedVnode) &&
+      $.#isRelKept(renderedVnode.data.attrs?.rel, domAttrs.rel)
+    );
+  }
+
+  // Tells Hologram's direct children of <head> or <body> from the ones other tools put there, by
+  // pairing the rendered children with the DOM's in order.
+  //
+  // Trusted HTML ranges are paired first (see #rangePairs), and each pair splits both lists into
+  // segments, which are paired on their own, so no claim crosses a paired range (see
+  // #segmentClaims). An element inside a range is never claimed, so a rendered element can't take
+  // a range's content.
+  //
+  // Returns the claims, a map from a rendered element or trusted HTML range to the index of the DOM
+  // node it claimed among the DOM nodes, which for a range is its start comment, and the DOM nodes
+  // the mirror runs on: every text node and comment, since nothing tells another tool's apart from
+  // Hologram's, every claimed element, and every node inside a trusted HTML range, since a range's
+  // content is HTML Hologram printed, whatever it holds.
+  static #claimChildNodes(renderedChildren, domNode) {
+    const domChildren = Array.from(domNode.childNodes);
+    const rangeSpans = $.#trustedHtmlRangeSpans(domChildren);
+    const inRangeIndexes = new Set();
+
+    for (const {startIndex, endIndex} of rangeSpans) {
+      for (let index = startIndex; index <= endIndex; index += 1) {
+        inRangeIndexes.add(index);
+      }
+    }
+
+    const renderedRanges = renderedChildren.filter(
+      (renderedChild) => renderedChild.sel === TRUSTED_HTML_SEL,
+    );
+
+    const rangePairs = $.#rangePairs(renderedRanges, rangeSpans, domChildren);
+    const spanOfRange = new Map(rangePairs);
+    const segments = [{renderedElements: [], domElements: []}];
+
+    for (const renderedChild of renderedChildren) {
+      if (spanOfRange.has(renderedChild)) {
+        segments.push({renderedElements: [], domElements: []});
+      } else if ($.#isElementVnode(renderedChild)) {
+        segments.at(-1).renderedElements.push(renderedChild);
+      }
+    }
+
+    // A range left unpaired on either side ends no segment: its content is never claimed, and the
+    // elements on both sides of it pair together.
+    const pairedSpans = rangePairs.map(([, span]) => span);
+    let segmentIndex = 0;
+
+    for (let index = 0; index < domChildren.length; index += 1) {
+      while (
+        segmentIndex < pairedSpans.length &&
+        pairedSpans[segmentIndex].endIndex < index
+      ) {
+        segmentIndex += 1;
+      }
+
+      const node = domChildren[index];
+
+      if (node.nodeType === Node.ELEMENT_NODE && !inRangeIndexes.has(index)) {
+        segments[segmentIndex].domElements.push(node);
+      }
+    }
+
+    const claimants = new Map();
+
+    for (const [renderedRange, {startIndex}] of rangePairs) {
+      claimants.set(domChildren[startIndex], renderedRange);
+    }
+
+    for (const {renderedElements, domElements} of segments) {
+      for (const [renderedVnode, domElement] of $.#segmentClaims(
+        renderedElements,
+        domElements,
+      )) {
+        claimants.set(domElement, renderedVnode);
+      }
+    }
+
+    const domNodes = domChildren.filter(
+      (node, index) =>
+        node.nodeType !== Node.ELEMENT_NODE ||
+        claimants.has(node) ||
+        inRangeIndexes.has(index),
+    );
+
+    const claims = new Map();
+
+    domNodes.forEach((node, index) => {
+      if (claimants.has(node)) {
+        claims.set(claimants.get(node), index);
+      }
+    });
+
+    return {claims, domNodes};
+  }
+
+  // Pairs the rendered trusted HTML ranges with the ranges the page holds, in order.
+  //
+  // When both hold as many, the k-th rendered range takes the page's k-th, whatever its content
+  // holds, since the browser's parser or an extension may have changed it (see
+  // #mirrorTrustedHtmlRange). When another tool removed or added one, which is unknown, so a
+  // rendered range takes only a range whose content is what its HTML parses to, and the pairs are
+  // the most such matches in order, the earliest ones when several are as many. A range left
+  // unpaired is created by the patch, or removed by it.
+  //
+  // Returns [rendered range, page range span] pairs.
+  static #rangePairs(renderedRanges, rangeSpans, domChildren) {
+    if (renderedRanges.length === rangeSpans.length) {
+      return renderedRanges.map((renderedRange, index) => [
+        renderedRange,
+        rangeSpans[index],
+      ]);
+    }
+
+    // A range the browser's parser split or emptied is never what its HTML parses to, so it would
+    // pair with no rendered range and no longer raise as it does when mirrored (see
+    // #mirrorTrustedHtmlRange). Which rendered range it is is unknown, so the error names none.
+    // An empty range is the parser's only when no rendered range's HTML parses to nothing.
+    for (const {startIndex, endIndex} of rangeSpans) {
+      if (
+        endIndex === startIndex ||
+        (endIndex === startIndex + 1 &&
+          !renderedRanges.some(
+            (renderedRange) =>
+              $.#parsedTrustedHtmlForParent(
+                renderedRange.data.hologramHtml.html,
+                domChildren[startIndex].parentNode,
+              ).length === 0,
+          ))
+      ) {
+        throw $.#trustedHtmlMovedError(null);
+      }
+    }
+
+    const rows = renderedRanges.length;
+    const cols = rangeSpans.length;
+
+    const isMatch = renderedRanges.map((renderedRange) =>
+      rangeSpans.map(({startIndex, endIndex}) =>
+        $.#isTrustedHtmlRangeContent(
+          renderedRange,
+          domChildren,
+          startIndex,
+          endIndex,
+        ),
+      ),
+    );
+
+    // most[row][col] is the most matches among the rendered ranges from row on and the page's from
+    // col on.
+    const most = Array.from({length: rows + 1}, () =>
+      new Array(cols + 1).fill(0),
+    );
+
+    for (let row = rows - 1; row >= 0; row -= 1) {
+      for (let col = cols - 1; col >= 0; col -= 1) {
+        most[row][col] = isMatch[row][col]
+          ? most[row + 1][col + 1] + 1
+          : Math.max(most[row + 1][col], most[row][col + 1]);
+      }
+    }
+
+    const pairs = [];
+    let row = 0;
+    let col = 0;
+
+    while (row < rows && col < cols) {
+      if (isMatch[row][col] && most[row][col] === most[row + 1][col + 1] + 1) {
+        pairs.push([renderedRanges[row], rangeSpans[col]]);
+        row += 1;
+        col += 1;
+      } else if (most[row + 1][col] >= most[row][col + 1]) {
+        row += 1;
+      } else {
+        col += 1;
+      }
+    }
+
+    return pairs;
+  }
+
+  // The index of the DOM node the rendered element or range claimed, or -1 when it claimed none or the
+  // cursor is already past it.
+  static #claimedIndex(renderedVnode, cursor, claims) {
+    const index = claims.get(renderedVnode) ?? -1;
+
+    return index < cursor.index ? -1 : index;
+  }
+
+  // An element's attributes as an exact match compares them, by name and value:
+  //
+  // - no nonce, which the browser hides and the renderer drops
+  // - no value or checked on a controlled form input, which the rendered side carries outside its
+  //   attributes
+  // - no src on a script, which the rendered side carries in data.hologramScript
+  // - a valueless attribute and an empty one alike, and false as no attribute, as the patch sets
+  //   them
+  // - carriage returns turned into line feeds, as the browser's parser turns them, while the
+  //   server prints them as they are
+  static #comparableAttrs(attrs, renderedVnode) {
+    const data = renderedVnode.data ?? {};
+    const comparableAttrs = new Map();
+
+    for (const [name, value] of Object.entries(attrs)) {
+      if (
+        value === false ||
+        name === "nonce" ||
+        (name === "value" && data.hologramFormInputValue !== undefined) ||
+        (name === "checked" && data.hologramFormInputChecked !== undefined) ||
+        (name === "src" && data.hologramScript !== undefined)
+      ) {
+        continue;
+      }
+
+      comparableAttrs.set(
+        name,
+        value === true || value === "" ? true : $.#withLineFeeds(String(value)),
+      );
+    }
+
+    return comparableAttrs;
   }
 
   // The index of the first DOM node from the cursor on that the rendered vnode can stand for, or
@@ -835,6 +1153,32 @@ export default class Vdom {
     return -1;
   }
 
+  // Whether the rendered vnode is an element: not text, a comment or a trusted HTML range.
+  static #isElementVnode(vnode) {
+    return (
+      vnode.sel !== undefined &&
+      vnode.sel !== "!" &&
+      vnode.sel !== TRUSTED_HTML_SEL
+    );
+  }
+
+  // Whether the DOM element is the element the rendered one would print, which is what makes it
+  // Hologram's directly inside <head> or <body> (see #claimChildNodes): it can stand for it, and
+  // they have no differences (see #pairScore), a link or script loading the same thing included.
+  // Both are given as their pair infos.
+  static #matchesExactly(renderedInfo, domInfo) {
+    return $.#pairScore(renderedInfo, domInfo)?.differences === 0;
+  }
+
+  // Whether a link's rel on the page can have come from the rel a rendered link loading the same file
+  // gives it: not when the rendered link is a stylesheet and the one on the page isn't, like a
+  // preload link another tool adds for the stylesheet's file. A link can turn into a stylesheet
+  // before the first render, like a preload that switches itself on once it loads, but a
+  // stylesheet doesn't turn into anything else.
+  static #isRelKept(renderedRel, domRel) {
+    return !$.#isStylesheetRel(renderedRel) || $.#isStylesheetRel(domRel);
+  }
+
   static #isResourceKey(key) {
     return (
       typeof key === "string" &&
@@ -843,9 +1187,487 @@ export default class Vdom {
     );
   }
 
+  // Pairs rendered elements with DOM elements in order, with as many exact matches as it can, then
+  // as many pairs, then the fewest differences, then the most shared attributes (see #pairScore).
+  // Among pairings that score the same, the first rendered element takes the earliest DOM element
+  // it can, then the second does, and so on.
+  // Takes both as their pair infos and returns [vnode, domElement] pairs.
+  //
+  // So a tag of Hologram's whose attributes changed before the first render - by a browser
+  // extension, or a <details> the user toggled - is still told apart from another tool's tag of
+  // the same type next to it, and the patch fixes it in place rather than adding a second copy.
+  // An exact match is never given up to pair one more tag. When no exact match is at stake, a tag
+  // of Hologram's missing from the page can take another tool's tag of the same type in its place,
+  // since nothing tells that apart from a tag of Hologram's whose attributes all changed.
+  //
+  // The best pairing is searched for within a band of diagonals around the ones the two lists line
+  // up along (see #pairInBand), first a narrow one, then twice as wide each time, until no pairing
+  // outside the band can score as well. One that pairs a rendered element with a DOM element more
+  // than margin places off the band's middle skips enough of the shorter list to have at most
+  // min(N, M) - margin - 1 pairs, so it loses when the band's best has more exact pairs than that,
+  // or as many as any pairing can have (see #exactPairCeiling) and more pairs than that. The
+  // result is then the one a search of every pairing gives, ties included, at a cost of about
+  // (N + M) times the number of elements that are off, rather than N times M.
+  static #pairElements(renderedInfos, domInfos) {
+    const renderedCount = renderedInfos.length;
+    const domCount = domInfos.length;
+
+    if (renderedCount === 0 || domCount === 0) {
+      return [];
+    }
+
+    const exactPairCeiling = $.#exactPairCeiling(renderedInfos, domInfos);
+    const shorterCount = Math.min(renderedCount, domCount);
+
+    for (let margin = 1; ; margin *= 2) {
+      const lowDiagonal = Math.min(0, domCount - renderedCount) - margin;
+      const highDiagonal = Math.max(0, domCount - renderedCount) + margin;
+
+      const {exactPairs, pairs, scorePairs} = $.#pairInBand(
+        renderedInfos,
+        domInfos,
+        lowDiagonal,
+        highDiagonal,
+      );
+
+      const outsideMaxPairs = shorterCount - margin - 1;
+
+      if (
+        (lowDiagonal <= -renderedCount && highDiagonal >= domCount) ||
+        exactPairs > outsideMaxPairs ||
+        (exactPairs >= exactPairCeiling && scorePairs > outsideMaxPairs)
+      ) {
+        return pairs;
+      }
+    }
+  }
+
+  // The best pairing of the rendered elements with the DOM elements, as #pairElements ranks them,
+  // among the pairings whose pairs all lie between two diagonals: those of a rendered element i and
+  // a DOM element j with lowDiagonal <= j - i <= highDiagonal. Returns the pairing's
+  // [vnode, domElement] pairs, and its exact pairs and pairs as scorePairs.
+  //
+  // best(i, j) is the best pairing of the rendered elements from i on with the DOM elements from j
+  // on, and is kept for two rows of i at a time, in typed arrays indexed by the cell's place in the
+  // band. Each cell keeps the step its best pairing starts with, which is all the walk that reads
+  // the pairing back needs: pair i with j, skip DOM element j, or skip rendered element i. Among
+  // pairings that score the same, rendered element i takes the earliest DOM element it can, then
+  // i + 1 does, and so on, so of steps that score the same, pairing wins, then skipping DOM element
+  // j when the best pairing that goes on from there pairs rendered element i, else skipping
+  // rendered element i, which leaves DOM element j to the rendered elements after it. A cell out of
+  // the lists has a score of -1 exact pairs, below any pairing's.
+  static #pairInBand(renderedInfos, domInfos, lowDiagonal, highDiagonal) {
+    const renderedCount = renderedInfos.length;
+    const domCount = domInfos.length;
+    const width = highDiagonal - lowDiagonal + 1;
+
+    const newRow = () => ({
+      differences: new Int32Array(width),
+      exactPairs: new Int32Array(width),
+      pairs: new Int32Array(width),
+      shared: new Int32Array(width),
+    });
+
+    const steps = new Uint8Array(renderedCount * width);
+    // Whether the best pairing of row i's cell pairs rendered element i.
+    const pairsRendered = new Uint8Array(width);
+    let nextRow = newRow();
+    let row = newRow();
+
+    const compare = (left, leftIndex, right, rightIndex) =>
+      left.exactPairs[leftIndex] - right.exactPairs[rightIndex] ||
+      left.pairs[leftIndex] - right.pairs[rightIndex] ||
+      right.differences[rightIndex] - left.differences[leftIndex] ||
+      left.shared[leftIndex] - right.shared[rightIndex];
+
+    const setCell = (target, index, source, sourceIndex) => {
+      target.differences[index] = source.differences[sourceIndex];
+      target.exactPairs[index] = source.exactPairs[sourceIndex];
+      target.pairs[index] = source.pairs[sourceIndex];
+      target.shared[index] = source.shared[sourceIndex];
+    };
+
+    const setEdge = (target, index, isInside) => {
+      target.differences[index] = 0;
+      target.exactPairs[index] = isInside ? 0 : -1;
+      target.pairs[index] = 0;
+      target.shared[index] = 0;
+    };
+
+    // The pairing that pairs i with j, then goes on with the best one from i + 1 and j + 1, kept in
+    // a scratch cell of its own.
+    const paired = newRow();
+
+    for (let offset = 0; offset < width; offset += 1) {
+      const domIndex = renderedCount + lowDiagonal + offset;
+
+      setEdge(nextRow, offset, domIndex >= 0 && domIndex <= domCount);
+    }
+
+    for (let i = renderedCount - 1; i >= 0; i -= 1) {
+      for (let offset = width - 1; offset >= 0; offset -= 1) {
+        const j = i + lowDiagonal + offset;
+
+        if (j < 0 || j >= domCount) {
+          setEdge(row, offset, j === domCount);
+          pairsRendered[offset] = 0;
+          continue;
+        }
+
+        // Skipping DOM element j stays in row i, one place up the band, and skipping rendered
+        // element i goes to row i + 1, one place down it. Off the band is out of reach.
+        let skippedRow = null;
+        let skippedIndex = 0;
+        let skippedStep = 0;
+
+        if (offset + 1 < width) {
+          skippedRow = row;
+          skippedIndex = offset + 1;
+          skippedStep = 1;
+        }
+
+        let order = 0;
+
+        if (
+          offset > 0 &&
+          (skippedRow === null ||
+            (order = compare(nextRow, offset - 1, skippedRow, skippedIndex)) >
+              0 ||
+            (order === 0 && pairsRendered[skippedIndex] === 0))
+        ) {
+          skippedRow = nextRow;
+          skippedIndex = offset - 1;
+          skippedStep = 2;
+        }
+
+        const score = $.#pairScore(renderedInfos[i], domInfos[j]);
+
+        if (score !== null) {
+          paired.differences[0] =
+            nextRow.differences[offset] + score.differences;
+          paired.exactPairs[0] =
+            nextRow.exactPairs[offset] + (score.exact ? 1 : 0);
+          paired.pairs[0] = nextRow.pairs[offset] + 1;
+          paired.shared[0] = nextRow.shared[offset] + score.shared;
+
+          if (compare(paired, 0, skippedRow, skippedIndex) >= 0) {
+            setCell(row, offset, paired, 0);
+            steps[i * width + offset] = 0;
+            pairsRendered[offset] = 1;
+            continue;
+          }
+        }
+
+        setCell(row, offset, skippedRow, skippedIndex);
+        steps[i * width + offset] = skippedStep;
+        pairsRendered[offset] =
+          skippedStep === 1 ? pairsRendered[skippedIndex] : 0;
+      }
+
+      [nextRow, row] = [row, nextRow];
+    }
+
+    const pairs = [];
+    let i = 0;
+    let j = 0;
+
+    while (i < renderedCount && j < domCount) {
+      const step = steps[i * width + j - i - lowDiagonal];
+
+      if (step === 0) {
+        pairs.push([renderedInfos[i].vnode, domInfos[j].node]);
+        i += 1;
+        j += 1;
+      } else if (step === 1) {
+        j += 1;
+      } else {
+        i += 1;
+      }
+    }
+
+    return {
+      exactPairs: nextRow.exactPairs[-lowDiagonal],
+      pairs,
+      scorePairs: nextRow.pairs[-lowDiagonal],
+    };
+  }
+
+  // The most exact pairs any pairing of the rendered elements with the DOM elements can have. An
+  // exact pair's two elements have the same key here, which leaves out the attributes an exact
+  // match can skip and the text and URL a script is compared by, so elements with the same key
+  // need not match exactly, and the count is at most this. A <style> is keyed by its text alone,
+  // which is what makes it an exact pair (see #pairScore). A DOM element with a resource key has a
+  // second key, for the rendered link or script it can stand for by that alone.
+  static #exactPairCeiling(renderedInfos, domInfos) {
+    const domKeyCounts = new Map();
+
+    for (const domInfo of domInfos) {
+      for (const key of domInfo.exactPairKeys) {
+        domKeyCounts.set(key, (domKeyCounts.get(key) ?? 0) + 1);
+      }
+    }
+
+    const renderedKeyCounts = new Map();
+
+    for (const {exactPairKey} of renderedInfos) {
+      renderedKeyCounts.set(
+        exactPairKey,
+        (renderedKeyCounts.get(exactPairKey) ?? 0) + 1,
+      );
+    }
+
+    let ceiling = 0;
+
+    for (const [key, count] of renderedKeyCounts) {
+      ceiling += Math.min(count, domKeyCounts.get(key) ?? 0);
+    }
+
+    return ceiling;
+  }
+
+  // The key #exactPairCeiling counts an element's possible exact pairs by: its tag name and its
+  // comparable attributes other than those an exact match can skip, in name order.
+  static #exactPairAttrsKey(namespace, tagName, comparableAttrs) {
+    const attrs = Array.from(comparableAttrs).filter(
+      ([name]) => name !== "checked" && name !== "src" && name !== "value",
+    );
+
+    attrs.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+
+    return JSON.stringify(["attrs", namespace, tagName, attrs]);
+  }
+
+  // The key #exactPairCeiling counts a <style>'s possible exact pairs by: its text.
+  static #exactPairStyleKey(namespace, text) {
+    return JSON.stringify(["style", namespace, text]);
+  }
+
+  // What pairing a DOM element compares, read once rather than for each rendered element it is
+  // compared with (see #pairScore). Its comparable attributes leave out only what no element
+  // compares, since the attributes an exact match skips depend on the rendered element.
+  static #domPairInfo(domNode) {
+    const attrs = $.#domNodeAttrs(domNode);
+    const comparableAttrs = $.#comparableAttrs(attrs, {});
+    const resourceKey = $.#resourceKey(domNode, attrs);
+    const namespace = domNode.namespaceURI;
+    const tagName = domNode.tagName.toLowerCase();
+
+    const exactPairKeys = [
+      tagName === "style"
+        ? $.#exactPairStyleKey(namespace, domNode.textContent)
+        : $.#exactPairAttrsKey(namespace, tagName, comparableAttrs),
+    ];
+
+    if (resourceKey !== null) {
+      exactPairKeys.push(
+        JSON.stringify(["resource", namespace, tagName, resourceKey]),
+      );
+    }
+
+    return {
+      comparableAttrs,
+      exactPairKeys,
+      localName: domNode.localName,
+      namespace,
+      node: domNode,
+      resourceKey,
+      src: attrs.src,
+      tagName,
+      textContent: domNode.textContent,
+    };
+  }
+
+  // What pairing a rendered element compares, read once (see #domPairInfo), with the names of the
+  // attributes it carries outside its attributes, which the DOM element's are compared without.
+  static #renderedPairInfo(renderedVnode) {
+    const data = renderedVnode.data ?? {};
+    const tagName = renderedVnode.sel.toLowerCase();
+
+    // The namespace the browser's parser gives the element where the server printed it: a tag
+    // lowercased reads the same for an HTML <a> and an SVG one another tool adds, so it can't tell
+    // them apart. Snabbdom marks an <svg> with its namespace, and a <math> gets MathML's.
+    const namespace =
+      data.ns ??
+      (tagName === "math" ? NAMESPACE_URIS.math : NAMESPACE_URIS.html);
+
+    const resourceKey = $.#isResourceKey(renderedVnode.key)
+      ? $.#renderedResourceKey(renderedVnode)
+      : null;
+
+    const comparableAttrs = $.#comparableAttrs(data.attrs ?? {}, renderedVnode);
+
+    const skippedNames = new Set();
+
+    if (data.hologramFormInputValue !== undefined) {
+      skippedNames.add("value");
+    }
+
+    if (data.hologramFormInputChecked !== undefined) {
+      skippedNames.add("checked");
+    }
+
+    if (data.hologramScript !== undefined) {
+      skippedNames.add("src");
+    }
+
+    const styleText =
+      tagName === "style"
+        ? $.#withLineFeeds($.#renderedText(renderedVnode))
+        : null;
+
+    let exactPairKey;
+
+    if (resourceKey !== null) {
+      exactPairKey = JSON.stringify([
+        "resource",
+        namespace,
+        tagName,
+        resourceKey,
+      ]);
+    } else if (styleText !== null) {
+      exactPairKey = $.#exactPairStyleKey(namespace, styleText);
+    } else {
+      exactPairKey = $.#exactPairAttrsKey(namespace, tagName, comparableAttrs);
+    }
+
+    return {
+      comparableAttrs,
+      exactPairKey,
+      namespace,
+      resourceKey,
+      script: data.hologramScript,
+      skippedNames,
+      styleText,
+      tagName,
+      vnode: renderedVnode,
+    };
+  }
+
+  // How well a rendered element and a DOM element pair, given as their pair infos, or null when the
+  // rendered element can't stand for the DOM one (see #correspondsTo).
+  //
+  // The differences are the attribute names one side lacks or whose values differ (see
+  // #comparableAttrs), plus one for a <style> whose text differs. The shared attributes are the
+  // names with equal values.
+  //
+  // A pair is exact when it has no differences, a <style> always makes an exact pair with one of
+  // the same CSS, and a link or script with a resource key always makes an exact pair with an
+  // element loading the same thing (see #renderedResourceKey), unless a rendered stylesheet meets
+  // a link that isn't one (see #isRelKept): it can
+  // change its own attributes before the first render, like a stylesheet loaded with media="print"
+  // switching itself on, and taking it for another tool's would have the patch load or run it
+  // again. Its differences still count, all but the attributes only the DOM element has, which
+  // another tool can add to the element, so of two elements loading the same thing, like a preload
+  // link another tool adds next to a stylesheet, it takes the one whose own attributes are as it
+  // would print them, however many attributes were added to it.
+  static #pairScore(renderedInfo, domInfo) {
+    if (
+      domInfo.namespace !== renderedInfo.namespace ||
+      domInfo.tagName !== renderedInfo.tagName ||
+      (renderedInfo.resourceKey !== null &&
+        (domInfo.resourceKey !== renderedInfo.resourceKey ||
+          !$.#isRelKept(
+            renderedInfo.vnode.data.attrs?.rel,
+            domInfo.node.getAttribute("rel"),
+          )))
+    ) {
+      return null;
+    }
+
+    let differences = 0;
+    let shared = 0;
+
+    for (const [name, value] of renderedInfo.comparableAttrs) {
+      if (domInfo.comparableAttrs.get(name) === value) {
+        shared += 1;
+      } else {
+        differences += 1;
+      }
+    }
+
+    if (renderedInfo.resourceKey !== null) {
+      // A media attribute decides when a stylesheet applies, so a link loading the same file only
+      // for print, say, is another tool's rather than this one with an attribute added.
+      if (
+        domInfo.comparableAttrs.has("media") &&
+        !renderedInfo.comparableAttrs.has("media")
+      ) {
+        differences += 1;
+      }
+
+      return {differences, exact: true, shared};
+    }
+
+    for (const name of domInfo.comparableAttrs.keys()) {
+      if (
+        !renderedInfo.skippedNames.has(name) &&
+        !renderedInfo.comparableAttrs.has(name)
+      ) {
+        differences += 1;
+      }
+    }
+
+    // A script is what it loads or runs, so one loading or running something else is another
+    // script, never this one changed: pairing them would leave this one never run.
+    const script = renderedInfo.script;
+
+    if (
+      script !== undefined &&
+      ($.scriptSrc(domInfo.src) !== script.src ||
+        domInfo.textContent !== (script.code ?? ""))
+    ) {
+      return null;
+    }
+
+    // A style is what its CSS says, as a link or script is what it loads: a style with the same
+    // CSS is this one whatever attributes it gained, while one with other CSS is another tool's.
+    if (renderedInfo.styleText !== null) {
+      return renderedInfo.styleText === domInfo.textContent
+        ? {differences, exact: true, shared}
+        : {differences: differences + 1, exact: false, shared};
+    }
+
+    return {differences, exact: differences === 0, shared};
+  }
+
   // The part of a trusted HTML error or warning naming the module whose template rendered it.
   static #renderedIn(module) {
     return module === null ? "" : ` rendered in ${module}`;
+  }
+
+  static #isStylesheetRel(rel) {
+    return (
+      typeof rel === "string" &&
+      rel.toLowerCase().split(/\s+/).includes("stylesheet")
+    );
+  }
+
+  // The resource key of a rendered link or script as #resourceKey() reads it off the DOM element:
+  // without the number Vdom.dedupeKeys gives a repeat of it, and with carriage returns turned into
+  // line feeds, as the browser's HTML parser turns them in the URL and the code the server prints.
+  static #renderedResourceKey(renderedVnode) {
+    const script = renderedVnode.data.hologramScript;
+
+    return script === undefined
+      ? `__hologramLink__:${$.#withLineFeeds(renderedVnode.data.attrs.href)}`
+      : `__hologramScript__:${$.#withLineFeeds(script.src || script.code)}`;
+  }
+
+  // The text of a rendered element's children, as textContent reads it off the DOM element.
+  static #renderedText(renderedVnode) {
+    if (renderedVnode.children === undefined) {
+      return renderedVnode.text ?? "";
+    }
+
+    return renderedVnode.children
+      .map((child) => {
+        if (typeof child === "string") {
+          return child;
+        }
+
+        return child.sel === "!" ? "" : $.#renderedText(child);
+      })
+      .join("");
   }
 
   // The key a link or script element carries by what it loads, or null for anything else. Mirrors
@@ -862,8 +1684,11 @@ export default class Vdom {
     }
 
     if (tagName === "script" && domNode.textContent) {
-      // Make sure the script is executed if the code changes.
-      return `__hologramScript__:${domNode.textContent}`;
+      // Make sure the script is executed if the code changes. Line endings are read the way
+      // #renderedResourceKey() reads the rendered code, since the parser turns a carriage return in
+      // an HTML script into a line feed but keeps one the server encoded in an SVG script. Two
+      // scripts that differ only in line endings then share the key, and pair in order.
+      return `__hologramScript__:${$.#withLineFeeds(domNode.textContent)}`;
     }
 
     return null;
@@ -883,6 +1708,72 @@ export default class Vdom {
     };
 
     return rawVnode(sel, data, [], undefined, domNode);
+  }
+
+  // The claims of the rendered elements between two trusted HTML ranges among the DOM elements
+  // between the same two ranges, as [vnode, domElement] pairs.
+  //
+  // Each rendered element claims the first DOM element after the previous claim that it matches
+  // exactly (see #matchesExactly). When one finds none - something changed a tag of Hologram's
+  // before the first render, or the render has a tag the page doesn't - the elements are paired
+  // instead (see #pairElements). The elements at the start that match the DOM element at the same
+  // place are kept as they are, so the pairing runs on the rest. Not those at the end: another tool
+  // appends its tags there, and one of the same type as the last rendered element would be taken
+  // for it, while the pairing keeps the earliest of the DOM elements that pair as well.
+  static #segmentClaims(renderedElements, domElements) {
+    const renderedInfos = renderedElements.map((renderedVnode) =>
+      $.#renderedPairInfo(renderedVnode),
+    );
+
+    const domInfos = domElements.map((domElement) =>
+      $.#domPairInfo(domElement),
+    );
+
+    const claims = [];
+    let searchIndex = 0;
+
+    for (const renderedInfo of renderedInfos) {
+      let index = searchIndex;
+
+      while (
+        index < domInfos.length &&
+        !$.#matchesExactly(renderedInfo, domInfos[index])
+      ) {
+        index += 1;
+      }
+
+      if (index === domInfos.length) {
+        break;
+      }
+
+      claims.push([renderedInfo.vnode, domInfos[index].node]);
+      searchIndex = index + 1;
+    }
+
+    if (claims.length === renderedInfos.length) {
+      return claims;
+    }
+
+    const sameCount = Math.min(renderedInfos.length, domInfos.length);
+    let leadCount = 0;
+
+    while (
+      leadCount < sameCount &&
+      $.#matchesExactly(renderedInfos[leadCount], domInfos[leadCount])
+    ) {
+      leadCount += 1;
+    }
+
+    const leadPairs = renderedInfos
+      .slice(0, leadCount)
+      .map((renderedInfo, index) => [renderedInfo.vnode, domInfos[index].node]);
+
+    const restPairs = $.#pairElements(
+      renderedInfos.slice(leadCount),
+      domInfos.slice(leadCount),
+    );
+
+    return [...leadPairs, ...restPairs];
   }
 
   // The index of the comment the range starting at the given index ends with, among the same
@@ -908,6 +1799,40 @@ export default class Vdom {
     }
 
     throw $.#trustedHtmlMovedError(renderedVnode.data.hologramHtml.module);
+  }
+
+  // The spans of the trusted HTML ranges among the given sibling nodes, each from its start
+  // comment to its end comment. A start comment whose end comes only after the next range starts,
+  // or never, spans only itself: it still splits the page where the render has a range, so no
+  // element claims across it and mirroring reaches it and raises.
+  static #trustedHtmlRangeSpans(domNodes) {
+    const spans = [];
+    let startIndex = null;
+
+    for (let index = 0; index < domNodes.length; index += 1) {
+      const node = domNodes[index];
+
+      if (node.nodeType !== Node.COMMENT_NODE) {
+        continue;
+      }
+
+      if (node.data === TRUSTED_HTML_RANGE_START) {
+        if (startIndex !== null) {
+          spans.push({startIndex, endIndex: startIndex});
+        }
+
+        startIndex = index;
+      } else if (node.data === TRUSTED_HTML_RANGE_END && startIndex !== null) {
+        spans.push({startIndex, endIndex: index});
+        startIndex = null;
+      }
+    }
+
+    if (startIndex !== null) {
+      spans.push({startIndex, endIndex: startIndex});
+    }
+
+    return spans;
   }
 
   static #trustedHtmlMovedError(module) {
@@ -959,6 +1884,12 @@ export default class Vdom {
     );
 
     return rawVnode(domNode.localName, data, children, undefined, domNode);
+  }
+
+  // The string with each carriage return, alone or before a line feed, turned into a line feed, as
+  // the browser's HTML parser turns them.
+  static #withLineFeeds(string) {
+    return string.replace(/\r\n?/g, "\n");
   }
 
   static #warnDuplicateKey(key) {

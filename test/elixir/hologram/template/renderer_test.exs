@@ -59,6 +59,10 @@ defmodule Hologram.Template.RendererTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module140
   alias Hologram.Test.Fixtures.Template.Renderer.Module141
   alias Hologram.Test.Fixtures.Template.Renderer.Module143
+  alias Hologram.Test.Fixtures.Template.Renderer.Module144
+  alias Hologram.Test.Fixtures.Template.Renderer.Module145
+  alias Hologram.Test.Fixtures.Template.Renderer.Module146
+  alias Hologram.Test.Fixtures.Template.Renderer.Module147
   alias Hologram.Test.Fixtures.Template.Renderer.Module16
   alias Hologram.Test.Fixtures.Template.Renderer.Module17
   alias Hologram.Test.Fixtures.Template.Renderer.Module18
@@ -1733,6 +1737,33 @@ defmodule Hologram.Template.RendererTest do
       assert render_dom(node, @env, @server) == {"<my-widget>abc</my-widget>", %{}, @server}
     end
 
+    test "named slot, window or document, with children" do
+      for tag_name <- ["slot", "window", "document"] do
+        # <{"slot"}><span>abc</span></{"slot"}>
+        node = {:dynamic_tag, {tag_name}, [], [{:element, "span", [], [text: "abc"]}]}
+
+        assert render_dom(node, @env, @server) ==
+                 {"<#{tag_name}><span>abc</span></#{tag_name}>", %{}, @server}
+      end
+    end
+
+    test "named slot, without children" do
+      # <{"slot"}></{"slot"}>
+      node = {:dynamic_tag, {"slot"}, [], []}
+      env = %Renderer.Env{@env | slots: [default: [text: "abc"]]}
+
+      assert render_dom(node, env, @server) == {"abc", %{}, @server}
+    end
+
+    test "named window or document, without children" do
+      for tag_name <- ["window", "document"] do
+        # <{"window"}></{"window"}>
+        node = {:dynamic_tag, {tag_name}, [], []}
+
+        assert render_tree(node, @env, @server) == {nil, %{}, @server}
+      end
+    end
+
     test "filters out attributes that specify event handlers (starting with '$' character)" do
       node =
         {:dynamic_tag, {"div"},
@@ -1780,29 +1811,53 @@ defmodule Hologram.Template.RendererTest do
       # <{"DIV"}></{"DIV"}>
       node = {:dynamic_tag, {"DIV"}, [], []}
 
-      assert render_dom(node, @env, @server) == {"<div></div>", %{}, @server}
+      assert_error Hologram.MisuseError,
+                   "<DIV> rendered by a template has to be written <div> in HTML",
+                   fn -> render_dom(node, @env, @server) end
     end
 
-    test "SVG tag name that lost its case" do
-      # <{"lineargradient"}></{"lineargradient"}>
-      node = {:dynamic_tag, {"lineargradient"}, [], []}
+    test "tag name with mixed case chars" do
+      # <{"dIV"}></{"dIV"}>
+      node = {:dynamic_tag, {"dIV"}, [], []}
+
+      assert_error Hologram.MisuseError,
+                   "<dIV> rendered by a template has to be written <div> in HTML",
+                   fn -> render_dom(node, @env, @server) end
+    end
+
+    test "SVG tag name spelled the way the parser spells it, inside SVG" do
+      # <svg><{"linearGradient"}></{"linearGradient"}></svg>
+      node = {:element, "svg", [], [{:dynamic_tag, {"linearGradient"}, [], []}]}
 
       assert render_dom(node, @env, @server) ==
-               {"<linearGradient></linearGradient>", %{}, @server}
+               {"<svg><linearGradient></linearGradient></svg>", %{}, @server}
     end
 
-    test "SVG tag name that is already spelled the way the parser spells it" do
+    test "SVG tag name that lost its case, inside SVG" do
+      # <svg><{"lineargradient"}></{"lineargradient"}></svg>
+      node = {:element, "svg", [], [{:dynamic_tag, {"lineargradient"}, [], []}]}
+
+      assert_error Hologram.MisuseError,
+                   "<lineargradient> rendered by a template has to be written <linearGradient> in SVG",
+                   fn -> render_dom(node, @env, @server) end
+    end
+
+    test "SVG tag name spelled the way the parser spells it in SVG, outside SVG" do
       # <{"linearGradient"}></{"linearGradient"}>
       node = {:dynamic_tag, {"linearGradient"}, [], []}
 
-      assert render_dom(node, @env, @server) ==
-               {"<linearGradient></linearGradient>", %{}, @server}
+      assert_error Hologram.MisuseError,
+                   "<linearGradient> rendered by a template has to be written <lineargradient> in HTML",
+                   fn -> render_dom(node, @env, @server) end
     end
 
-    test "void element named with uppercase chars" do
-      node = {:dynamic_tag, {"IMG"}, [{"attr_1", [text: "aaa"]}], []}
+    test "attribute name with uppercase chars" do
+      # <{"div"} tabIndex="1"></{"div"}>
+      node = {:dynamic_tag, {"div"}, [{"tabIndex", [text: "1"]}], []}
 
-      assert render_dom(node, @env, @server) == {~s(<img attr_1="aaa" />), %{}, @server}
+      assert_error Hologram.MisuseError,
+                   "the tabIndex attribute on the <div> rendered by a template has to be written tabindex in HTML",
+                   fn -> render_dom(node, @env, @server) end
     end
   end
 
@@ -2468,6 +2523,15 @@ defmodule Hologram.Template.RendererTest do
       node = {:dynamic_tag, {"div"}, [{"$ref", [expression: {:search}]}], []}
 
       assert render_dom(node, @env, @server) == {"<div></div>", %{}, @server}
+    end
+
+    test "a ref on a slot, window or document tag a dynamic tag renders with children" do
+      for tag_name <- ["slot", "window", "document"] do
+        node = {:dynamic_tag, {tag_name}, [{"$ref", [expression: {:root}]}], [text: "abc"]}
+
+        assert render_dom(node, @env, @server) ==
+                 {"<#{tag_name}>abc</#{tag_name}>", %{}, @server}
+      end
     end
 
     test "raises for two elements of one template under one ref" do
@@ -3306,6 +3370,21 @@ defmodule Hologram.Template.RendererTest do
       node = {:public_comment, [text: " abc < xyz "]}
 
       assert render_dom(node, @env, @server) == {"<!-- abc &lt; xyz -->", %{}, @server}
+    end
+
+    # The client would take the comment for one a trusted HTML range is printed between.
+    test "public comment spelled like the comment a trusted HTML range starts with" do
+      # <!--hologram-html-->
+      node = {:public_comment, [text: "hologram-html"]}
+
+      assert render_dom(node, @env, @server) == {"<!--hologram&#45;html-->", %{}, @server}
+    end
+
+    test "public comment spelled like the comment a trusted HTML range ends with" do
+      # <!--/hologram-{"html"}-->
+      node = {:public_comment, [text: "/hologram-", expression: {"html"}]}
+
+      assert render_dom(node, @env, @server) == {"<!--/hologram&#45;html-->", %{}, @server}
     end
 
     test "text inside attribute" do
@@ -4327,10 +4406,6 @@ defmodule Hologram.Template.RendererTest do
       assert json_script?([{:spread, {%{type: "application/json"}}}])
     end
 
-    test "attribute name in uppercase" do
-      assert json_script?([{"TYPE", [text: "application/json"]}])
-    end
-
     test "two JSON types" do
       assert json_script?([
                {"type", [text: "application/json"]},
@@ -4352,13 +4427,6 @@ defmodule Hologram.Template.RendererTest do
              ])
     end
 
-    test "JavaScript type and a JSON type under names of different case" do
-      refute json_script?([
-               {"TYPE", [text: "text/javascript"]},
-               {"type", [text: "application/json"]}
-             ])
-    end
-
     test "nil" do
       refute json_script?([{"type", [expression: {nil}]}])
     end
@@ -4370,7 +4438,7 @@ defmodule Hologram.Template.RendererTest do
     test "nil next to a JSON type" do
       assert json_script?([
                {"type", [text: "application/json"]},
-               {"TYPE", [expression: {nil}]}
+               {"type", [expression: {nil}]}
              ])
     end
 
@@ -4760,6 +4828,147 @@ defmodule Hologram.Template.RendererTest do
                {{:element, "table", [],
                  [{:element, "hologram-fill", [{"name", [text: "boot_data"]}], []}]}, %{},
                 @server}
+    end
+  end
+
+  # IMPORTANT!
+  # Keep client-side Renderer "name spelling" and server-side Renderer "name spelling" unit tests
+  # consistent.
+  describe "name spelling" do
+    test "spread key with uppercase chars" do
+      # <div {...%{tabIndex: 1}}></div>
+      node = {:element, "div", [{:spread, {%{tabIndex: 1}}}], []}
+
+      assert_error Hologram.MisuseError,
+                   "the tabIndex attribute on the <div> rendered by a template has to be written tabindex in HTML",
+                   fn -> render_dom(node, @env, @server) end
+    end
+
+    test "spread key spelled the way the parser spells it in SVG, inside SVG" do
+      # <svg {...%{viewBox: "0 0 1 1"}}></svg>
+      node = {:element, "svg", [{:spread, {%{viewBox: "0 0 1 1"}}}], []}
+
+      assert render_dom(node, @env, @server) ==
+               {~s(<svg viewBox="0 0 1 1"></svg>), %{}, @server}
+    end
+
+    test "attribute name that lost its case, on a component's top-level element inside SVG" do
+      # <div><svg><Module144 /></svg></div>, where Module144 is <path viewbox="0 0 1 1" />
+      node = {:element, "div", [], [{:element, "svg", [], [{:component, Module144, [], []}]}]}
+
+      assert_error Hologram.MisuseError,
+                   "the viewbox attribute on the <path> rendered by Hologram.Test.Fixtures.Template.Renderer.Module144 has to be written viewBox in SVG",
+                   fn -> render_dom(node, @env, @server) end
+    end
+
+    test "attribute name spelled the way the parser spells it, on a component's top-level element inside SVG" do
+      # <div><svg><Module145 /></svg></div>, where Module145 is <path viewBox="0 0 1 1" />
+      node = {:element, "div", [], [{:element, "svg", [], [{:component, Module145, [], []}]}]}
+
+      assert render_dom(node, @env, @server) ==
+               {~s(<div><svg><path viewBox="0 0 1 1"></path></svg></div>), %{}, @server}
+    end
+
+    test "attribute name spelled the way the parser spells it in SVG, on a component's top-level element outside SVG" do
+      # <div><Module145 /></div>, where Module145 is <path viewBox="0 0 1 1" />
+      node = {:element, "div", [], [{:component, Module145, [], []}]}
+
+      assert_error Hologram.MisuseError,
+                   "the viewBox attribute on the <path> rendered by Hologram.Test.Fixtures.Template.Renderer.Module145 has to be written viewbox in HTML",
+                   fn -> render_dom(node, @env, @server) end
+    end
+
+    test "attribute name that lost its case, in slot content placed inside SVG" do
+      # <Module146><path viewbox="0 0 1 1" /></Module146>, where Module146 is
+      # <div><svg><slot /></svg></div>
+      node =
+        {:component, Module146, [], [{:element, "path", [{"viewbox", [text: "0 0 1 1"]}], []}]}
+
+      assert_error Hologram.MisuseError,
+                   "the viewbox attribute on the <path> rendered by a template has to be written viewBox in SVG",
+                   fn -> render_dom(node, @env, @server) end
+    end
+
+    test "attribute name that lost its case, in slot content passed on through a nested slot inside SVG" do
+      # <Module147><path viewbox="0 0 1 1" /></Module147>, where Module147 is
+      # <Module148><div><svg><slot /></svg></div></Module148> and Module148 is <slot />
+      node =
+        {:component, Module147, [], [{:element, "path", [{"viewbox", [text: "0 0 1 1"]}], []}]}
+
+      assert_error Hologram.MisuseError,
+                   "the viewbox attribute on the <path> rendered by a template has to be written viewBox in SVG",
+                   fn -> render_dom(node, @env, @server) end
+    end
+
+    test "attribute name that lost its case, inside a dynamic tag rendered as SVG" do
+      # <div><{"svg"}><path viewbox="0 0 1 1" /></{"svg"}></div>
+      node =
+        {:element, "div", [],
+         [
+           {:dynamic_tag, {"svg"}, [], [{:element, "path", [{"viewbox", [text: "0 0 1 1"]}], []}]}
+         ]}
+
+      assert_error Hologram.MisuseError,
+                   "the viewbox attribute on the <path> rendered by a template has to be written viewBox in SVG",
+                   fn -> render_dom(node, @env, @server) end
+    end
+
+    test "attribute name that lost its case, inside an annotation-xml" do
+      # <div><math><annotation-xml encoding="application/x"><mi definitionurl="a"></mi></annotation-xml></math></div>
+      mi_node = {:element, "mi", [{"definitionurl", [text: "a"]}], []}
+
+      annotation_xml_node =
+        {:element, "annotation-xml", [{"encoding", [text: "application/x"]}], [mi_node]}
+
+      node = {:element, "div", [], [{:element, "math", [], [annotation_xml_node]}]}
+
+      assert_error Hologram.MisuseError,
+                   "the definitionurl attribute on the <mi> rendered by a template has to be written definitionURL in MathML",
+                   fn -> render_dom(node, @env, @server) end
+    end
+
+    test "attribute name on an element that ends SVG content, in slot content placed inside SVG" do
+      # <Module146><font color="red" viewbox="0 0 1 1"></font></Module146>, where Module146 is
+      # <div><svg><slot /></svg></div>
+      font_node =
+        {:element, "font", [{"color", [text: "red"]}, {"viewbox", [text: "0 0 1 1"]}], []}
+
+      node = {:component, Module146, [], [font_node]}
+
+      assert_error Hologram.MisuseError,
+                   "<font> rendered by a template can't be inside the <svg> rendered by Hologram.Test.Fixtures.Template.Renderer.Module146, since the browser's HTML parser ends the <svg> before it",
+                   fn -> render_dom(node, @env, @server) end
+    end
+
+    test "nonce spread key with uppercase chars" do
+      # <script {...%{NONCE: "a"}}></script>
+      node = {:element, "script", [{:spread, {%{NONCE: "a"}}}], []}
+
+      assert_error Hologram.MisuseError,
+                   "the NONCE attribute on the <script> rendered by a template has to be written nonce in HTML",
+                   fn -> render_dom(node, @env, @server) end
+    end
+
+    test "attribute name that lost its case, inside a dynamic tag named window that holds children" do
+      # <div><svg><{"window"}><path viewbox="0 0 1 1" /></{"window"}></svg></div>
+      path_node = {:element, "path", [{"viewbox", [text: "0 0 1 1"]}], []}
+
+      node =
+        {:element, "div", [],
+         [{:element, "svg", [], [{:dynamic_tag, {"window"}, [], [path_node]}]}]}
+
+      assert_error Hologram.MisuseError,
+                   "the viewbox attribute on the <path> rendered by a template has to be written viewBox in SVG",
+                   fn -> render_dom(node, @env, @server) end
+    end
+
+    test "attribute name spelled the way the parser spells it in MathML, inside MathML" do
+      # <math><{"mi"} definitionURL="a"></{"mi"}></math>
+      node =
+        {:element, "math", [], [{:dynamic_tag, {"mi"}, [{"definitionURL", [text: "a"]}], []}]}
+
+      assert render_dom(node, @env, @server) ==
+               {~s(<math><mi definitionURL="a"></mi></math>), %{}, @server}
     end
   end
 
@@ -6015,8 +6224,8 @@ defmodule Hologram.Template.RendererTest do
     end
 
     test "script element with a nonce the template wrote, which the CSP nonce replaces" do
-      # <script NONCE="written" src="/app.js"></script>
-      dom = {:element, "script", [{"NONCE", [text: "written"]}, {"src", [text: "/app.js"]}], []}
+      # <script nonce="written" src="/app.js"></script>
+      dom = {:element, "script", [{"nonce", [text: "written"]}, {"src", [text: "/app.js"]}], []}
 
       assert print_dom(dom, csp_nonce: @csp_nonce, csp_nonced_elements: @csp_nonced_elements) ==
                ~s(<script nonce="#{@csp_nonce}" src="/app.js"></script>)

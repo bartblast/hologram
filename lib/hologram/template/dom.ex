@@ -15,10 +15,16 @@ defmodule Hologram.Template.DOM do
   # The refs that name the window and the document, which a template can't give an element.
   @built_in_refs [:window, :document]
 
+  # The contexts a tag can sit in, see Hologram.Template.HTMLNormalizer.t:context/0.
+  @contexts [:annotation_xml, :html, :math, :mathml_text, :svg]
+
   # The tags that look like elements but render no element of their own here: <window> and
   # <document> render nothing, <slot> renders content another template places, and <hologram-fill>
   # is printed as whatever HTML fills it.
   @html_nesting_unknown_tags ["document", "hologram-fill", "slot", "window"]
+
+  # The namespaces an element can be in.
+  @namespaces [:html, :math, :svg]
 
   # The attributes a nesting rule reads: an input's type, and a font's color, face and size.
   @nesting_attribute_names ["color", "face", "size", "type"]
@@ -81,6 +87,8 @@ defmodule Hologram.Template.DOM do
     # The code below is built from fragments that pair up only when the tags do, so tags that don't
     # are refused here, with a message about the template rather than about the generated code.
     validate_nesting(tags, lines, source)
+
+    validate_name_spellings(tags, lines, source)
 
     validate_unique_attributes(tags, lines, source)
 
@@ -242,6 +250,77 @@ defmodule Hologram.Template.DOM do
 
   defp check_html_nesting(_tag_with_line, stack, _source), do: stack
 
+  # Checks the spelling of the tag's name and attribute names, and returns the stack its next tag
+  # sits in.
+  #
+  # The stack holds, innermost first, for each open tag the contexts its children can sit in. A
+  # template's own content, a component's content and a dynamic tag's content can sit in any
+  # context: they go where another template, or the render, puts them.
+  defp check_name_spellings(
+         {{:start_tag, {tag_name, attributes}}, line},
+         [contexts | _rest] = stack,
+         source
+       ) do
+    [check_tag_spellings(tag_name, attributes, line, contexts, source) | stack]
+  end
+
+  defp check_name_spellings(
+         {{:self_closing_tag, {tag_name, attributes}}, line},
+         [contexts | _rest] = stack,
+         source
+       ) do
+    check_tag_spellings(tag_name, attributes, line, contexts, source)
+
+    stack
+  end
+
+  defp check_name_spellings({{:end_tag, _tag_name}, _line}, [_contexts | rest], _source),
+    do: rest
+
+  defp check_name_spellings(_tag_with_line, stack, _source), do: stack
+
+  # Checks the spelling of an element opened in one of the given contexts, and returns the contexts
+  # its children can sit in. A component's props and a dynamic tag's attributes are left alone,
+  # since a dynamic tag can name a component.
+  defp check_tag_spellings(tag_name, attributes, line, contexts, source) do
+    if is_binary(tag_name) and Helpers.tag_type(tag_name) == :element do
+      namespaces = spelling_namespaces(tag_name, attributes, contexts)
+
+      validate_tag_name_spelling(tag_name, namespaces, line, source)
+
+      # The element can only be in a namespace its name is spelled for, since the render refuses it
+      # in any other, so its attributes and children are checked for those.
+      namespaces = Enum.filter(namespaces, &(Helpers.tag_name_spelling(tag_name, &1) == tag_name))
+
+      Enum.each(attributes, fn
+        {"$" <> _rest, _value_parts} ->
+          :ok
+
+        {name, _value_parts} when is_binary(name) ->
+          validate_attribute_name_spelling(name, tag_name, namespaces, line, source)
+
+        _spread ->
+          :ok
+      end)
+
+      spelling_children_contexts(tag_name, attributes, namespaces)
+    else
+      @contexts
+    end
+  end
+
+  # Whether the name is spelled the way the browser's HTML parser spells it in one of the given
+  # namespaces, or else how it has to be written, each spelling formatted with the given function.
+  defp check_spelling(name, namespaces, spell, format) do
+    spellings = Enum.map(namespaces, &{&1, spell.(name, &1)})
+
+    if Enum.any?(spellings, fn {_namespace, spelling} -> spelling == name end) do
+      :ok
+    else
+      {:error, describe_spellings(name, spellings, spell, format)}
+    end
+  end
+
   # Closes the innermost open entry with the given closer, or refuses the closer when it can't.
   # Each stack item is an entry with the line it was opened on.
   defp close_entry([], closer, closer_line, source) do
@@ -358,6 +437,30 @@ defmodule Hologram.Template.DOM do
 
   defp describe_closer(:public_comment_end), do: "-->"
 
+  # How a name has to be written in the namespaces of the given spellings. Only SVG and MathML give
+  # a name its case back, so there are two spellings at most, and one is all lower case. When that
+  # one is the only one, and the name has another spelling in a namespace the element isn't in, the
+  # text says so.
+  defp describe_spellings(name, spellings, spell, format) do
+    downcased = String.downcase(name, :ascii)
+
+    case Enum.split_with(spellings, fn {_namespace, spelling} -> spelling == downcased end) do
+      {_downcased_spellings, []} ->
+        hint =
+          Enum.find_value([:svg, :math], "", fn namespace ->
+            spell.(name, namespace) != downcased && " outside #{namespace_label(namespace)}"
+          end)
+
+        format.(downcased) <> hint
+
+      {[], [{namespace, spelling} | _rest]} ->
+        "#{format.(spelling)} in #{namespace_label(namespace)}"
+
+      {_downcased_spellings, [{namespace, spelling} | _rest]} ->
+        "#{format.(spelling)} in #{namespace_label(namespace)} and #{format.(downcased)} outside it"
+    end
+  end
+
   # An {%if} block that has reached its {%else} is still the {%if} block to the person who wrote it.
   defp describe_entry({:block, "else"}), do: "the {%if} block"
 
@@ -398,20 +501,14 @@ defmodule Hologram.Template.DOM do
 
   defp drop_attribute?(_spread), do: false
 
-  # The normalized name and the namespace of an element opened in the given context, and the context
-  # its children sit in.
+  # The namespace of an element opened in the given context, and the context its children sit in.
   defp element_contexts(tag_name, attributes, context) do
-    normalized_tag_name = Helpers.normalize_tag_name(tag_name)
-    namespace = HTMLNormalizer.element_namespace(normalized_tag_name, context)
+    namespace = HTMLNormalizer.element_namespace(tag_name, context)
 
     children_context =
-      HTMLNormalizer.children_context(
-        normalized_tag_name,
-        literal_attributes(attributes),
-        namespace
-      )
+      HTMLNormalizer.children_context(tag_name, literal_attributes(attributes), namespace)
 
-    {normalized_tag_name, namespace, children_context}
+    {namespace, children_context}
   end
 
   # Escapes the text for a double-quoted string in the generated code, so that the string's value is
@@ -465,11 +562,10 @@ defmodule Hologram.Template.DOM do
     context = html_nesting_context(stack)
 
     with true <- is_binary(tag_name) and Helpers.tag_type(tag_name) == :element,
-         {normalized_tag_name, namespace, children_context}
-         when normalized_tag_name not in @html_nesting_unknown_tags <-
-           element_contexts(tag_name, attributes, context) do
+         true <- tag_name not in @html_nesting_unknown_tags,
+         {namespace, children_context} <- element_contexts(tag_name, attributes, context) do
       entry = %{
-        tag: normalized_tag_name,
+        tag: tag_name,
         namespace: namespace,
         context: children_context,
         line: line
@@ -601,7 +697,7 @@ defmodule Hologram.Template.DOM do
   defp unknown_children_context?(%{tag: "annotation-xml", namespace: :math}, attributes) do
     Enum.any?(attributes, fn
       {name, value_parts} when is_binary(name) ->
-        String.downcase(name) == "encoding" and
+        name == "encoding" and
           !Enum.all?(value_parts, &match?({:text, _text}, &1))
 
       _spread ->
@@ -755,12 +851,12 @@ defmodule Hologram.Template.DOM do
           MapSet.new(@nesting_attribute_names)
 
         {name, _value_parts}, acc when is_binary(name) ->
-          MapSet.delete(acc, String.downcase(name))
+          MapSet.delete(acc, name)
       end)
       |> Enum.sort()
 
     Enum.map(spread_set_names, &{&1, nil}) ++
-      Enum.reject(literal_attributes, &(String.downcase(elem(&1, 0)) in spread_set_names))
+      Enum.reject(literal_attributes, &(elem(&1, 0) in spread_set_names))
   end
 
   defp nesting_attribute_value(value_parts) do
@@ -770,6 +866,10 @@ defmodule Hologram.Template.DOM do
       |> HtmlEntities.decode()
     end
   end
+
+  defp namespace_label(:math), do: "MathML"
+
+  defp namespace_label(:svg), do: "SVG"
 
   # Wraps implicit keyword list.
   # {a: 1, b: 2} is not valid Elixir code, although {123, a: 1, b: 2} is allowed.
@@ -816,12 +916,11 @@ defmodule Hologram.Template.DOM do
   defp open_tag(tag_name, attributes, context) do
     # A component's name is a module alias, so <SCRIPT> is a component rather than a script element.
     if Helpers.tag_type(tag_name) == :element do
-      {normalized_tag_name, namespace, children_context} =
-        element_contexts(tag_name, attributes, context)
+      {namespace, children_context} = element_contexts(tag_name, attributes, context)
 
       text_mode =
         cond do
-          normalized_tag_name not in @raw_text_tags -> :markup
+          tag_name not in @raw_text_tags -> :markup
           namespace == :html -> :raw
           true -> :foreign
         end
@@ -1118,12 +1217,9 @@ defmodule Hologram.Template.DOM do
       validate_focus_attributes(attributes)
     end
 
-    # HTML source carries no tag-name case, so the name is written the way the parser would spell
-    # it. The compiled template feeds the server and the client alike, so both then agree - and the
-    # client, which builds elements rather than parsing them, gets a name it can build.
     tag_name_code =
       if tag_type == :element do
-        "\"#{Helpers.normalize_tag_name(tag_name)}\""
+        "\"#{tag_name}\""
       else
         "alias!(#{tag_name})"
       end
@@ -1167,15 +1263,11 @@ defmodule Hologram.Template.DOM do
     same_expression?(open_source, source)
   end
 
+  # An element's name is spelled one way, see validate_name_spellings/3, and so is a component's,
+  # which is a module alias.
   defp same_tag_name?(open_tag_name, tag_name)
        when is_binary(open_tag_name) and is_binary(tag_name) do
-    # HTML end tags are matched regardless of case, so an element's end tag can be spelled in any
-    # case. A component's name is a module alias, which is spelled one way only.
-    if Helpers.tag_type(open_tag_name) == :element do
-      String.downcase(open_tag_name) == String.downcase(tag_name)
-    else
-      open_tag_name == tag_name
-    end
+    open_tag_name == tag_name
   end
 
   defp same_tag_name?(_open_tag_name, _tag_name), do: false
@@ -1205,6 +1297,39 @@ defmodule Hologram.Template.DOM do
   end
 
   defp author_key_attribute?(_spread), do: false
+
+  # The contexts the children of an element in one of the given namespaces can sit in. The content of
+  # a tag that renders no element of its own goes where something else puts it.
+  defp spelling_children_contexts(tag_name, _attributes, _namespaces)
+       when tag_name in @html_nesting_unknown_tags,
+       do: @contexts
+
+  defp spelling_children_contexts(tag_name, attributes, namespaces) do
+    namespaces
+    |> Enum.flat_map(fn namespace ->
+      if unknown_children_context?(%{tag: tag_name, namespace: namespace}, attributes) do
+        [:annotation_xml, :html]
+      else
+        [HTMLNormalizer.children_context(tag_name, literal_attributes(attributes), namespace)]
+      end
+    end)
+    |> Enum.uniq()
+  end
+
+  # The namespaces an element opened in one of the given contexts can be in. An element whose start
+  # tag ends SVG or MathML content is taken to be in HTML, since the nesting checks refuse it
+  # anywhere else, where the browser's HTML parser would move it out. A <font> whose color, face or
+  # size only the render knows takes its namespace from its context, since the render refuses it in
+  # SVG or MathML when the value is given.
+  defp spelling_namespaces(tag_name, attributes, contexts) do
+    if Nesting.foreign_breakout?(tag_name, nesting_attributes(attributes)) do
+      [:html]
+    else
+      contexts
+      |> Enum.map(&HTMLNormalizer.element_namespace(tag_name, &1))
+      |> Enum.uniq()
+    end
+  end
 
   defp substitute_module_attributes({:@, meta_1, [{name, _meta_2, _args}]}) do
     {{:., meta_1, [{:vars, meta_1, nil}, name]}, [{:no_parens, true} | meta_1], []}
@@ -1268,9 +1393,10 @@ defmodule Hologram.Template.DOM do
   end
 
   defp track_nesting({{:end_tag, tag_name} = closer, line}, stack, source) do
-    # The parser reads the start tag of a void element as self-closing, testing the name as written,
-    # so a void element's end tag closes something only when its start tag is spelled in another
-    # case, like <iNPUT></input>. Any other one is refused as an end tag the element can't have.
+    validate_end_tag_spelling(tag_name, line, stack, source)
+
+    # The parser reads the start tag of a void element as self-closing, so a void element's end tag
+    # closes nothing. It's refused as an end tag the element can't have.
     if void_end_tag?(tag_name) and
          not Enum.any?(stack, fn {entry, _line} -> matches_closer?(entry, closer) end) do
       raise_syntax_error(
@@ -1291,7 +1417,14 @@ defmodule Hologram.Template.DOM do
     [{:public_comment, line} | stack]
   end
 
-  defp track_nesting({{:start_tag, {tag_name, _attributes}}, line}, stack, _source) do
+  # A start tag spelled wrong in every namespace is refused here, before its end tag is matched,
+  # so that <dIV></div> is told how to spell the <dIV>. The spelling of the rest is checked once
+  # the tags are known to pair up, see validate_name_spellings/3.
+  defp track_nesting({{:start_tag, {tag_name, _attributes}}, line}, stack, source) do
+    if is_binary(tag_name) and Helpers.tag_type(tag_name) == :element do
+      validate_tag_name_spelling(tag_name, @namespaces, line, source)
+    end
+
     [{{:tag, tag_name}, line} | stack]
   end
 
@@ -1330,6 +1463,41 @@ defmodule Hologram.Template.DOM do
     end
   end
 
+  # An element's end tag is spelled the way the browser's HTML parser spells the element's name in
+  # some namespace, and like its start tag, which validate_name_spellings/3 checks.
+  defp validate_end_tag_spelling(tag_name, line, stack, source) do
+    if is_binary(tag_name) and Helpers.tag_type(tag_name) == :element do
+      with {:error, spelling} <-
+             check_spelling(tag_name, @namespaces, &Helpers.tag_name_spelling/2, &"</#{&1}>") do
+        raise_syntax_error(
+          "</#{tag_name}> has to be written #{spelling}",
+          [{"</#{tag_name}>", line}],
+          source
+        )
+      end
+    end
+
+    case stack do
+      [{{:tag, open_tag_name}, _open_line} | _rest]
+      when is_binary(tag_name) and is_binary(open_tag_name) and tag_name != open_tag_name ->
+        validate_end_tag_like_start_tag(tag_name, open_tag_name, line, source)
+
+      _stack ->
+        :ok
+    end
+  end
+
+  defp validate_end_tag_like_start_tag(tag_name, open_tag_name, line, source) do
+    if Helpers.tag_type(open_tag_name) == :element and
+         String.downcase(tag_name, :ascii) == String.downcase(open_tag_name, :ascii) do
+      raise_syntax_error(
+        "</#{tag_name}> has to be written </#{open_tag_name}>, like its start tag",
+        [{"</#{tag_name}>", line}],
+        source
+      )
+    end
+  end
+
   # Checks that the elements written in the template are each kept by the browser's HTML parser where
   # the template puts them, as far as this template alone tells. Expressions are left to the render,
   # which knows their values.
@@ -1342,6 +1510,22 @@ defmodule Hologram.Template.DOM do
     :ok
   end
 
+  # Checks that element and attribute names are spelled the way the browser's HTML parser stores
+  # them, so that the name the renderers write is the one the browser reads: an element's tag name
+  # and attribute names all in lower case, except the ones the parser gives back their case in SVG
+  # or MathML. Nothing is respelled, so the template reads like the page. Where the template doesn't
+  # tell the element's namespace, a name is refused only when it's spelled wrong in every namespace
+  # the element can be in, and the render checks the rest. Event bindings, $-prefixed attributes and
+  # component props are left alone.
+  defp validate_name_spellings(tags, lines, source) do
+    _stack =
+      tags
+      |> Enum.zip(lines)
+      |> Enum.reduce([@contexts], &check_name_spellings(&1, &2, source))
+
+    :ok
+  end
+
   # Checks that every start tag, block and public comment is closed by its own closer, and every
   # closer closes an open one, innermost first.
   defp validate_nesting(tags, lines, source) do
@@ -1349,6 +1533,28 @@ defmodule Hologram.Template.DOM do
     |> Enum.zip(lines)
     |> Enum.reduce([], &track_nesting(&1, &2, source))
     |> validate_closed(source)
+  end
+
+  defp validate_attribute_name_spelling(name, tag_name, namespaces, line, source) do
+    with {:error, spelling} <-
+           check_spelling(name, namespaces, &Helpers.attribute_name_spelling/2, & &1) do
+      raise_syntax_error(
+        "the #{name} attribute on <#{tag_name}> has to be written #{spelling}",
+        [{"<#{tag_name}>", line}],
+        source
+      )
+    end
+  end
+
+  defp validate_tag_name_spelling(tag_name, namespaces, line, source) do
+    with {:error, spelling} <-
+           check_spelling(tag_name, namespaces, &Helpers.tag_name_spelling/2, &"<#{&1}>") do
+      raise_syntax_error(
+        "<#{tag_name}> has to be written #{spelling}",
+        [{"<#{tag_name}>", line}],
+        source
+      )
+    end
   end
 
   # A tag takes each attribute once, since the browser's HTML parser keeps only the first of two
@@ -1371,8 +1577,6 @@ defmodule Hologram.Template.DOM do
   end
 
   defp validate_unique_tag_attributes(tag_name, attributes, line, source) do
-    component? = is_binary(tag_name) and Helpers.tag_type(tag_name) == :component
-
     _seen_names =
       attributes
       |> Enum.flat_map(fn
@@ -1381,9 +1585,7 @@ defmodule Hologram.Template.DOM do
         _spread -> []
       end)
       |> Enum.reduce(MapSet.new(), fn name, seen ->
-        key = if component?, do: name, else: String.downcase(name, :ascii)
-
-        if MapSet.member?(seen, key) do
+        if MapSet.member?(seen, name) do
           tag_text = "<#{tag_name_source(tag_name)}>"
 
           raise_syntax_error(
@@ -1393,7 +1595,7 @@ defmodule Hologram.Template.DOM do
           )
         end
 
-        MapSet.put(seen, key)
+        MapSet.put(seen, name)
       end)
 
     :ok
@@ -1585,15 +1787,8 @@ defmodule Hologram.Template.DOM do
 
   defp void_end_tag?({:expression, _source}), do: false
 
-  # An element's name has no case, so its end tag is void however it's spelled. A component's name
-  # is a module alias, and a component always has an end tag.
+  # A component's name is a module alias, and a component always has an end tag.
   defp void_end_tag?(tag_name) do
-    if Helpers.tag_type(tag_name) == :element do
-      tag_name
-      |> String.downcase()
-      |> Helpers.void_element?()
-    else
-      false
-    end
+    Helpers.tag_type(tag_name) == :element and Helpers.void_element?(tag_name)
   end
 end

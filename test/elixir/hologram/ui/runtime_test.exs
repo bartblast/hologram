@@ -107,6 +107,44 @@ defmodule Hologram.UI.RuntimeTest do
                  globalThis.Hologram.dispatchAction = function(actionName, target, params) {
                    globalThis.Hologram._pendingJsInteropActions.push([actionName, target, params]);
                  }
+
+                 globalThis.Hologram._failedScripts = [];
+                 globalThis.Hologram._loadedScripts = [];
+
+                 globalThis.Hologram._recordFailedScript = function(event) {
+                   if (event.target instanceof HTMLScriptElement) {
+                     globalThis.Hologram._failedScripts.push(event.target.src);
+                   }
+                 };
+
+                 globalThis.Hologram._recordLoadedScript = function(event) {
+                   if (event.target instanceof HTMLScriptElement) {
+                     globalThis.Hologram._loadedScripts.push(event.target.src);
+                   }
+                 };
+
+                 window.addEventListener("error", globalThis.Hologram._recordFailedScript, true);
+                 document.addEventListener("load", globalThis.Hologram._recordLoadedScript, true);
+
+                 globalThis.Hologram._documentEntry = {
+                   href: window.location.href,
+                   key: globalThis.navigation?.currentEntry?.key,
+                   pathname: window.location.pathname,
+                   state: history.state
+                 };
+                 globalThis.Hologram._pendingPopstate = null;
+
+                 globalThis.Hologram._recordPopstate = function(event) {
+                   globalThis.Hologram._pendingPopstate = {
+                     href: window.location.href,
+                     key: globalThis.navigation?.currentEntry?.key ?? null,
+                     state: event.state
+                   };
+                 };
+
+                 window.addEventListener("popstate", globalThis.Hologram._recordPopstate);
+
+                 document.currentScript.remove();
                </script>\
              """)
   end
@@ -132,6 +170,44 @@ defmodule Hologram.UI.RuntimeTest do
                  globalThis.Hologram.dispatchAction = function(actionName, target, params) {
                    globalThis.Hologram._pendingJsInteropActions.push([actionName, target, params]);
                  }
+
+                 globalThis.Hologram._failedScripts = [];
+                 globalThis.Hologram._loadedScripts = [];
+
+                 globalThis.Hologram._recordFailedScript = function(event) {
+                   if (event.target instanceof HTMLScriptElement) {
+                     globalThis.Hologram._failedScripts.push(event.target.src);
+                   }
+                 };
+
+                 globalThis.Hologram._recordLoadedScript = function(event) {
+                   if (event.target instanceof HTMLScriptElement) {
+                     globalThis.Hologram._loadedScripts.push(event.target.src);
+                   }
+                 };
+
+                 window.addEventListener("error", globalThis.Hologram._recordFailedScript, true);
+                 document.addEventListener("load", globalThis.Hologram._recordLoadedScript, true);
+
+                 globalThis.Hologram._documentEntry = {
+                   href: window.location.href,
+                   key: globalThis.navigation?.currentEntry?.key,
+                   pathname: window.location.pathname,
+                   state: history.state
+                 };
+                 globalThis.Hologram._pendingPopstate = null;
+
+                 globalThis.Hologram._recordPopstate = function(event) {
+                   globalThis.Hologram._pendingPopstate = {
+                     href: window.location.href,
+                     key: globalThis.navigation?.currentEntry?.key ?? null,
+                     state: event.state
+                   };
+                 };
+
+                 window.addEventListener("popstate", globalThis.Hologram._recordPopstate);
+
+                 document.currentScript.remove();
                </script>\
              """)
   end
