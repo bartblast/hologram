@@ -2192,7 +2192,7 @@ describe("Vdom", () => {
         // rendered element has one, otherwise the leading exact matches in place, then the most
         // exact pairs, the most pairs, the fewest differences and the most shared attributes, a
         // rendered element taking the earliest page element it can among pairings that tie.
-        const expectedIndexes = (renderedItems, pageItems) => {
+        const expectedIndexes = (renderedItems, pageItems, caseLabel) => {
           const firstExact = [];
           let searchIndex = 0;
 
@@ -2396,6 +2396,7 @@ describe("Vdom", () => {
             assert.deepStrictEqual(
               indexes.slice(leadCount),
               listedBest(leadCount),
+              caseLabel,
             );
           }
 
@@ -2443,24 +2444,25 @@ describe("Vdom", () => {
             );
             const {element, mirrored} = adoptIn("body", renderedChildren, html);
             const nodes = Array.from(element.childNodes);
+            const caseLabel = `seed ${seed}, case ${index}: ${html}`;
 
             const claims = mirrored.children.map((child) => [
               child.key,
               nodes.indexOf(child.elm),
             ]);
 
-            const expectedClaims = expectedIndexes(renderedItems, pageItems)
+            const expectedClaims = expectedIndexes(
+              renderedItems,
+              pageItems,
+              caseLabel,
+            )
               .map((pageIndex, renderedIndex) => [
                 renderedChildren[renderedIndex].key,
                 pageIndex,
               ])
               .filter(([_key, pageIndex]) => pageIndex !== -1);
 
-            assert.deepStrictEqual(
-              claims,
-              expectedClaims,
-              `seed ${seed}, case ${index}: ${html}`,
-            );
+            assert.deepStrictEqual(claims, expectedClaims, caseLabel);
           }
         };
 
