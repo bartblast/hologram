@@ -48,7 +48,12 @@ defmodule Hologram.DB.Instance.SupervisorTest do
 
       assert {:ok, {%{strategy: :rest_for_one}, [pool, sync, job]}} = init(instance)
 
-      assert %{start: {DBConnection.ConnectionPool, :start_link, [{Protocol, pool_opts}]}} = pool
+      assert %{
+               start:
+                 {DBConnection.ConnectionPool, :start_link,
+                  [{Protocol, %DBConnection.SensitiveData{data: pool_opts}}]}
+             } = pool
+
       assert pool_opts[:after_connect] == {DB, :apply_session_settings, []}
       assert pool_opts[:database] == "my_db"
       assert pool_opts[:name] == instance.pool

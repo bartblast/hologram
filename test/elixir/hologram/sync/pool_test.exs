@@ -25,7 +25,12 @@ defmodule Hologram.Sync.PoolTest do
 
       assert spec.id == Pool.name()
 
-      assert %{start: {DBConnection.ConnectionPool, :start_link, [{Protocol, opts}]}} = spec
+      assert %{
+               start:
+                 {DBConnection.ConnectionPool, :start_link,
+                  [{Protocol, %DBConnection.SensitiveData{data: opts}}]}
+             } = spec
+
       assert opts[:name] == Pool.name()
       assert opts[:pool_size] == 2
     end
