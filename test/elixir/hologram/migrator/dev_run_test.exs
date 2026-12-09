@@ -1792,7 +1792,8 @@ defmodule Hologram.Migrator.DevRunTest do
     end
 
     # The project's formatter runs over the compacted text, here rewriting the fn left, so the
-    # check reads the draft's fns through it too.
+    # check reads the draft's fns through it too. Like a real formatter, it writes LF line breaks,
+    # also where the library's templates hold CRLF ones.
     test "compacts a draft whose fn backfill the project's formatter rewrites", %{
       scratch: scratch
     } do
@@ -1801,7 +1802,9 @@ defmodule Hologram.Migrator.DevRunTest do
         |> opts!()
         |> Keyword.put(
           :format,
-          &String.replace(&1, "String.upcase(title)", "title |> String.upcase()")
+          &(&1
+            |> normalize_newlines()
+            |> String.replace("String.upcase(title)", "title |> String.upcase()"))
         )
 
       text = assert_compacts_fn_backfills(scratch, opts)
@@ -1817,7 +1820,12 @@ defmodule Hologram.Migrator.DevRunTest do
       opts =
         "compaction_changes_rows"
         |> opts!()
-        |> Keyword.put(:format, &String.replace(&1, ~s(backfill: "a"), ~s(backfill: "b")))
+        |> Keyword.put(
+          :format,
+          &(&1
+            |> normalize_newlines()
+            |> String.replace(~s(backfill: "a"), ~s(backfill: "b")))
+        )
 
       path = draft_path(opts)
 
