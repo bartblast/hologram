@@ -5,6 +5,7 @@ defmodule Hologram.Runtime.Deserializer do
 
   alias Hologram.Commons.BitstringUtils
   alias Hologram.Commons.IntegerUtils
+  alias Hologram.Runtime.ClientTerm
 
   # This is added only to make String.to_existing_atom/1 recognize atoms related to client DOM events
   @atoms_whitelist [
@@ -68,6 +69,10 @@ defmodule Hologram.Runtime.Deserializer do
   # Using \x7F (DEL character) which is practically unused.
   @delimiter "\x7F"
 
+  # The versions of the format that terms have been stored in. Rows outlive the code that wrote them,
+  # so no version ever leaves this list.
+  @stored_versions [4]
+
   @doc """
   Returns the atoms whitelist related to client DOM events. 
   """
@@ -93,7 +98,7 @@ defmodule Hologram.Runtime.Deserializer do
   JavaScript strings the format carries beside terms, like a reference's node name, with "j"
   rather than version 3's "s".
 
-  This is the entry point for deserializing, which then recursively uses deserialize/2 for nested structures.
+  This is the entry point for deserializing, which then deserializes nested structures recursively.
   """
   @spec deserialize(binary() | list()) :: any
   def deserialize(json_or_list)
@@ -112,157 +117,38 @@ defmodule Hologram.Runtime.Deserializer do
   Deserializes a term serialized by the client and pre-decoded from JSON.
   """
   @spec deserialize(integer, map | String.t()) :: any
-  def deserialize(version, data)
-
-  def deserialize(4, %{"t" => "r", "n" => "j" <> node, "c" => creation, "i" => id_words}) do
-    deserialize_reference(node, creation, id_words)
+  def deserialize(version, data) do
+    deserialize_term(version, data, :client)
   end
 
-  def deserialize(3, %{"t" => "r", "n" => "s" <> node, "c" => creation, "i" => id_words}) do
-    deserialize_reference(node, creation, id_words)
-  end
+  @doc """
+  Deserializes the term from the JSON text `Hologram.Runtime.Serializer.serialize_for_storage!/1`
+  gives, as it was put in a jsonb column or as Postgres spells it back.
 
-  def deserialize(version, "a" <> value) when version in [4, 3, 2] do
-    String.to_existing_atom(value)
-  end
+  Reads every version of the format terms have been stored in, and raises `ArgumentError` for any
+  other one.
 
-  def deserialize(version, "b") when version in [4, 3, 2] do
-    ""
-  end
+  Only for text the server itself stored, never for what a client sends, because it creates the
+  atoms it reads. Loads no module, so a term naming modules that don't exist anymore is read too:
+  a struct comes back as a map holding its module under `:__struct__`, and a capture as a capture of
+  a function that may not be there. A regex comes back as the tuple it was stored as,
+  `{:regex, source, opts}`.
 
-  def deserialize(version, "b0" <> <<hex::binary>>) when version in [4, 3, 2] do
-    Base.decode16!(hex, case: :lower)
-  end
+  ## Examples
 
-  def deserialize(version, "b" <> <<leftover_bits::binary-size(1), hex::binary>>)
-      when version in [4, 3, 2] do
-    bytes = Base.decode16!(hex, case: :lower)
-    leftover_bit_count = String.to_integer(leftover_bits)
-    full_byte_count = byte_size(bytes) - 1
+      iex> deserialize_stored(~s'[4, {"d": [["atitle", "i1"]], "t": "m"}]')
+      %{title: 1}
+  """
+  @spec deserialize_stored(String.t()) :: any
+  def deserialize_stored(json) do
+    [version, data] = Jason.decode!(json)
 
-    <<full_bytes::binary-size(^full_byte_count), left_aligned_leftover_byte::integer>> = bytes
-    right_aligned_leftover_byte = Bitwise.bsr(left_aligned_leftover_byte, 8 - leftover_bit_count)
-    <<full_bytes::binary, right_aligned_leftover_byte::size(leftover_bit_count)>>
-  end
+    if version not in @stored_versions do
+      raise ArgumentError,
+        message: "unknown version #{inspect(version)} of the stored term format"
+    end
 
-  def deserialize(version, "c" <> data) when version in [4, 3, 2] do
-    [module_str, function_str, arity_str] = String.split(data, @delimiter)
-
-    module = deserialize_module(module_str)
-    function = String.to_existing_atom(function_str)
-    arity = IntegerUtils.parse!(arity_str)
-
-    Function.capture(module, function, arity)
-  end
-
-  def deserialize(version, "f" <> value) when version in [4, 3, 2] do
-    value
-    |> Float.parse()
-    |> elem(0)
-  end
-
-  def deserialize(version, "i" <> value) when version in [4, 3, 2] do
-    IntegerUtils.parse!(value)
-  end
-
-  def deserialize(version, %{"t" => "l", "d" => data}) when version in [4, 3, 2] do
-    Enum.map(data, &deserialize(version, &1))
-  end
-
-  def deserialize(version, %{"t" => "m", "d" => data}) when version in [4, 3, 2] do
-    data
-    |> Enum.map(fn [key, value] -> {deserialize(version, key), deserialize(version, value)} end)
-    |> Enum.into(%{})
-    |> refuse_file()
-    |> maybe_recompile_regex()
-  end
-
-  def deserialize(version, "o" <> data) when version in [4, 3, 2] do
-    [major, minor] = decode_identifier_segments(data)
-    IEx.Helpers.port(major, minor)
-  end
-
-  def deserialize(version, "p" <> data) when version in [4, 3, 2] do
-    [x, y, z] = decode_identifier_segments(data)
-    IEx.Helpers.pid(x, y, z)
-  end
-
-  def deserialize(4, "s" <> string) do
-    string
-  end
-
-  def deserialize(version, %{"t" => "t", "d" => data}) when version in [4, 3, 2] do
-    data
-    |> Enum.map(&deserialize(version, &1))
-    |> List.to_tuple()
-  end
-
-  def deserialize(2, "r" <> data) do
-    [w, x, y, z] = decode_identifier_segments(data)
-    IEx.Helpers.ref(w, x, y, z)
-  end
-
-  def deserialize(1, %{
-        "type" => "anonymous_function",
-        "capturedModule" => module_str,
-        "capturedFunction" => function_str,
-        "arity" => arity
-      }) do
-    module = deserialize_module(module_str)
-    function = String.to_existing_atom(function_str)
-
-    Function.capture(module, function, arity)
-  end
-
-  def deserialize(1, "__atom__:" <> value) do
-    String.to_existing_atom(value)
-  end
-
-  def deserialize(1, "__binary__:" <> value) do
-    value
-  end
-
-  def deserialize(1, %{"type" => "bitstring", "bits" => bits}) do
-    BitstringUtils.from_bit_list(bits)
-  end
-
-  def deserialize(1, "__float__:" <> value) do
-    value
-    |> Float.parse()
-    |> elem(0)
-  end
-
-  def deserialize(1, "__integer__:" <> value) do
-    IntegerUtils.parse!(value)
-  end
-
-  def deserialize(1, %{"type" => "list", "data" => data}) do
-    Enum.map(data, &deserialize(1, &1))
-  end
-
-  def deserialize(1, %{"type" => "map", "data" => data}) do
-    data
-    |> Enum.map(fn [key, value] -> {deserialize(1, key), deserialize(1, value)} end)
-    |> Enum.into(%{})
-    |> refuse_file()
-  end
-
-  def deserialize(1, %{"type" => "pid", "segments" => [x, y, z]}) do
-    IEx.Helpers.pid(x, y, z)
-  end
-
-  def deserialize(1, %{"type" => "port", "value" => value}) do
-    IEx.Helpers.port(value)
-  end
-
-  def deserialize(1, %{"type" => "reference", "value" => value}) do
-    IEx.Helpers.ref(value)
-  end
-
-  def deserialize(1, %{"type" => "tuple", "data" => data}) do
-    data
-    |> Enum.map(&deserialize(1, &1))
-    |> List.to_tuple()
+    deserialize_term(version, data, :storage)
   end
 
   defp decode_identifier_segments(data) do
@@ -273,11 +159,30 @@ defmodule Hologram.Runtime.Deserializer do
     |> Enum.map(&IntegerUtils.parse!/1)
   end
 
-  # The client writes an Erlang module with a leading colon, like ":lists",
-  # and an Elixir module without the "Elixir." prefix, like "Calendar.ISO".
-  defp deserialize_module(":" <> erlang_module), do: String.to_existing_atom(erlang_module)
+  defp deserialize_atom(name, :client), do: String.to_existing_atom(name)
 
-  defp deserialize_module(elixir_module), do: Module.safe_concat([elixir_module])
+  # The names are the ones the app's own models and migrations hold, as many as its history names.
+  # sobelow_skip ["DOS.StringToAtom"]
+  defp deserialize_atom(name, :storage) do
+    # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+    String.to_atom(name)
+  end
+
+  # The client writes an Erlang module with a leading colon, like ":lists", and an Elixir module
+  # without the "Elixir." prefix, like "Calendar.ISO". Stored text has any module as the whole atom
+  # after a colon, like ":Elixir.Calendar.ISO".
+  defp deserialize_module(":" <> name, source) do
+    deserialize_atom(name, source)
+  end
+
+  defp deserialize_module(elixir_module, :client), do: Module.safe_concat([elixir_module])
+
+  # The names are as many as with the atoms above.
+  # sobelow_skip ["DOS.ModuleConcat"]
+  defp deserialize_module(elixir_module, :storage) do
+    # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+    Module.concat([elixir_module])
+  end
 
   # Builds the reference from the parts the client sends, in the Erlang external term format:
   # - 131: VERSION_NUMBER (ETF version)
@@ -300,6 +205,173 @@ defmodule Hologram.Runtime.Deserializer do
     :erlang.binary_to_term(binary, [:safe])
   end
 
+  defp deserialize_term(
+         4,
+         %{"t" => "r", "n" => "j" <> node, "c" => creation, "i" => id_words},
+         _source
+       ) do
+    deserialize_reference(node, creation, id_words)
+  end
+
+  defp deserialize_term(
+         3,
+         %{"t" => "r", "n" => "s" <> node, "c" => creation, "i" => id_words},
+         _source
+       ) do
+    deserialize_reference(node, creation, id_words)
+  end
+
+  defp deserialize_term(version, "a" <> value, source) when version in [4, 3, 2] do
+    deserialize_atom(value, source)
+  end
+
+  defp deserialize_term(version, "b", _source) when version in [4, 3, 2] do
+    ""
+  end
+
+  defp deserialize_term(version, "b0" <> <<hex::binary>>, _source) when version in [4, 3, 2] do
+    Base.decode16!(hex, case: :lower)
+  end
+
+  defp deserialize_term(version, "b" <> <<leftover_bits::binary-size(1), hex::binary>>, _source)
+       when version in [4, 3, 2] do
+    bytes = Base.decode16!(hex, case: :lower)
+    leftover_bit_count = String.to_integer(leftover_bits)
+    full_byte_count = byte_size(bytes) - 1
+
+    <<full_bytes::binary-size(^full_byte_count), left_aligned_leftover_byte::integer>> = bytes
+    right_aligned_leftover_byte = Bitwise.bsr(left_aligned_leftover_byte, 8 - leftover_bit_count)
+    <<full_bytes::binary, right_aligned_leftover_byte::size(leftover_bit_count)>>
+  end
+
+  defp deserialize_term(version, "c" <> data, source) when version in [4, 3, 2] do
+    [module_str, function_str, arity_str] = String.split(data, @delimiter)
+
+    module = deserialize_module(module_str, source)
+    function = deserialize_atom(function_str, source)
+    arity = IntegerUtils.parse!(arity_str)
+
+    Function.capture(module, function, arity)
+  end
+
+  defp deserialize_term(version, "f" <> value, _source) when version in [4, 3, 2] do
+    value
+    |> Float.parse()
+    |> elem(0)
+  end
+
+  defp deserialize_term(version, "i" <> value, _source) when version in [4, 3, 2] do
+    IntegerUtils.parse!(value)
+  end
+
+  defp deserialize_term(version, %{"t" => "l", "d" => data}, source) when version in [4, 3, 2] do
+    Enum.map(data, &deserialize_term(version, &1, source))
+  end
+
+  defp deserialize_term(version, %{"t" => "m", "d" => data}, source) when version in [4, 3, 2] do
+    data
+    |> Enum.map(fn [key, value] ->
+      {deserialize_term(version, key, source), deserialize_term(version, value, source)}
+    end)
+    |> Enum.into(%{})
+    |> maybe_sanitize(source)
+    |> maybe_recompile_regex(source)
+  end
+
+  defp deserialize_term(version, "o" <> data, _source) when version in [4, 3, 2] do
+    [major, minor] = decode_identifier_segments(data)
+    IEx.Helpers.port(major, minor)
+  end
+
+  defp deserialize_term(version, "p" <> data, _source) when version in [4, 3, 2] do
+    [x, y, z] = decode_identifier_segments(data)
+    IEx.Helpers.pid(x, y, z)
+  end
+
+  defp deserialize_term(4, "s" <> string, _source) do
+    string
+  end
+
+  defp deserialize_term(version, %{"t" => "t", "d" => data}, source) when version in [4, 3, 2] do
+    data
+    |> Enum.map(&deserialize_term(version, &1, source))
+    |> List.to_tuple()
+  end
+
+  defp deserialize_term(2, "r" <> data, _source) do
+    [w, x, y, z] = decode_identifier_segments(data)
+    IEx.Helpers.ref(w, x, y, z)
+  end
+
+  defp deserialize_term(
+         1,
+         %{
+           "type" => "anonymous_function",
+           "capturedModule" => module_str,
+           "capturedFunction" => function_str,
+           "arity" => arity
+         },
+         source
+       ) do
+    module = deserialize_module(module_str, source)
+    function = deserialize_atom(function_str, source)
+
+    Function.capture(module, function, arity)
+  end
+
+  defp deserialize_term(1, "__atom__:" <> value, source) do
+    deserialize_atom(value, source)
+  end
+
+  defp deserialize_term(1, "__binary__:" <> value, _source) do
+    value
+  end
+
+  defp deserialize_term(1, %{"type" => "bitstring", "bits" => bits}, _source) do
+    BitstringUtils.from_bit_list(bits)
+  end
+
+  defp deserialize_term(1, "__float__:" <> value, _source) do
+    value
+    |> Float.parse()
+    |> elem(0)
+  end
+
+  defp deserialize_term(1, "__integer__:" <> value, _source) do
+    IntegerUtils.parse!(value)
+  end
+
+  defp deserialize_term(1, %{"type" => "list", "data" => data}, source) do
+    Enum.map(data, &deserialize_term(1, &1, source))
+  end
+
+  defp deserialize_term(1, %{"type" => "map", "data" => data}, source) do
+    data
+    |> Enum.map(fn [key, value] ->
+      {deserialize_term(1, key, source), deserialize_term(1, value, source)}
+    end)
+    |> Enum.into(%{})
+    |> maybe_sanitize(source)
+  end
+
+  defp deserialize_term(1, %{"type" => "pid", "segments" => [x, y, z]}, _source) do
+    IEx.Helpers.pid(x, y, z)
+  end
+
+  defp deserialize_term(1, %{"type" => "port", "value" => value}, _source) do
+    IEx.Helpers.port(value)
+  end
+
+  defp deserialize_term(1, %{"type" => "reference", "value" => value}, _source) do
+    IEx.Helpers.ref(value)
+  end
+
+  defp deserialize_term(1, %{"type" => "tuple", "data" => data}, source) do
+    data
+    |> Enum.map(&deserialize_term(1, &1, source))
+    |> List.to_tuple()
+  end
+
   # A Regex struct's :re_pattern references a compiled pattern that exists
   # only in the client runtime, so the struct is rebuilt by compiling its
   # source and options server-side, which also gives it the exact shape the
@@ -308,22 +380,14 @@ defmodule Hologram.Runtime.Deserializer do
   # The pattern is the client's, so it can be a slow one. That costs something only when the app
   # runs it, and the regex engine's match limit stops such a match early.
   # sobelow_skip ["DOS.Regex"]
-  defp maybe_recompile_regex(%{__struct__: Regex, source: source, opts: opts}) do
+  defp maybe_recompile_regex(%{__struct__: Regex, source: source, opts: opts}, :client) do
     {:ok, regex} = Regex.compile(source, opts)
     regex
   end
 
-  defp maybe_recompile_regex(map), do: map
+  defp maybe_recompile_regex(map, _source), do: map
 
-  # A dropped file lives only in the browser, so a %Hologram.File{} the client sends names nothing
-  # on the server. Refusing it keeps a crafted path from reaching the server's File functions.
-  # TODO: once commands upload dropped files (#228), let a %Hologram.File{} through as the uploaded
-  # file instead of refusing it.
-  defp refuse_file(%{__struct__: Hologram.File}) do
-    raise Hologram.MisuseError,
-      message:
-        "a %Hologram.File{} can't be sent to the server - a dropped file lives only in the browser, so handle the drop in an action"
-  end
+  defp maybe_sanitize(map, :client), do: ClientTerm.sanitize(map)
 
-  defp refuse_file(map), do: map
+  defp maybe_sanitize(map, :storage), do: map
 end

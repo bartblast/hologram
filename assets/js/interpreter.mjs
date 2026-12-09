@@ -744,7 +744,7 @@ export default class Interpreter {
   // TODO: implement opts param
   static inspect(term, opts = Type.keywordList()) {
     // Cases ordered by expected frequency (most common first)
-    switch (term.type) {
+    switch (term?.type) {
       case "atom":
         return Interpreter.#inspectAtom(term, opts);
 
@@ -777,6 +777,9 @@ export default class Interpreter {
 
       case "port":
         return `#Port<${term.segments.join(".")}>`;
+
+      default:
+        return Interpreter.#inspectUnboxed(term);
     }
   }
 
@@ -1330,6 +1333,24 @@ export default class Interpreter {
     Interpreter.raiseError("Hologram.MisuseError", message);
   }
 
+  // Raises in place of a call to a function that runs only on the server, which
+  // no bundle defines (see Hologram.Compiler.CallGraph.server_only_mfas/0). The
+  // caller is the Module.function/arity text of the function making the call,
+  // named in the message because client stacktraces may be off.
+  static raiseServerOnlyCallError(module, functionName, args, caller) {
+    const arity = args.length;
+    const callee = `${Interpreter.inspect(module)}.${functionName}/${arity}`;
+    const message = `${caller} calls ${callee}, which runs only on the server, so the browser can't run it. Call it from a command or a job instead, and send the client what it needs through an action.`;
+
+    Interpreter.#raiseFieldBearingError("UndefinedFunctionError", [
+      [Type.atom("arity"), Type.integer(arity)],
+      [Type.atom("function"), Type.atom(functionName)],
+      [Type.atom("message"), Type.bitstring(message)],
+      [Type.atom("module"), module],
+      [Type.atom("reason"), Type.atom("function not exported")],
+    ]);
+  }
+
   static raiseTryClauseError(term) {
     Interpreter.#raiseFieldBearingError("TryClauseError", [
       [Type.atom("term"), term],
@@ -1850,10 +1871,14 @@ export default class Interpreter {
     return Type.tuple([Type.list(params), Type.list(guards)]);
   }
 
-  // Returns null when the clause heads carry no rendered sources, which is
-  // how they arrive with client stacktraces disabled.
+  // Returns null unless every clause head carries its rendered sources. None
+  // does with client stacktraces disabled, and one whose sources would spell
+  // a server-only default never does.
   static #blameClauseHeads(clauseHeads, args) {
-    if (clauseHeads.length === 0 || !clauseHeads[0].blame) {
+    if (
+      clauseHeads.length === 0 ||
+      clauseHeads.some((clauseHead) => !clauseHead.blame)
+    ) {
       return null;
     }
 
@@ -2341,10 +2366,17 @@ export default class Interpreter {
 
   // Mirrors Elixir's Inspect.Float: whole floats from 1.0 up to (not including)
   // 1.0e16 print as their integer digits plus ".0", the rest as the shortest
-  // round-tripping form.
+  // round-tripping form. The BEAM has no Infinity or NaN, which reach this only
+  // from JavaScript, as the values a check refuses, so they print as JavaScript
+  // writes them.
   // Deps: [:erlang.float_to_binary/2]
   static #inspectFloat(term, _opts) {
     const value = term.value;
+
+    if (!Number.isFinite(value)) {
+      return String(value);
+    }
+
     const abs = Math.abs(value);
 
     if (abs >= 1 && abs < 1e16 && Number.isInteger(value)) {
@@ -2486,6 +2518,21 @@ export default class Interpreter {
       term.data.map((elem) => Interpreter.inspect(elem, opts)).join(", ") +
       "}"
     );
+  }
+
+  // A value no boxed type describes - a query term, which the query stages
+  // build as a plain object, passed where something else goes - prints as its
+  // JSON, so a message names what it was handed rather than "undefined", a
+  // BigInt as its digits. JSON answers undefined for a function, a symbol or
+  // undefined, which print as String spells them, and throws on a cycle, which
+  // prints as its object tag ("[object Object]") - neither may lose the message
+  // being built.
+  static #inspectUnboxed(term) {
+    try {
+      return Utils.stringify(term) ?? String(term);
+    } catch {
+      return Object.prototype.toString.call(term);
+    }
   }
 
   // Mirrors List.ascii_printable?/1 on a proper, nonempty list: 7..13 are the
@@ -2821,7 +2868,7 @@ export default class Interpreter {
     }
 
     if (Interpreter.#STRUCT_FUNCTIONS.has(key)) {
-      return "The browser loads a struct type's __struct__ functions when a struct of the type or the type's module reaches it from the server, or when the page's client code names the type. It loads none for a module that client code builds from a string.";
+      return "The browser has an entity type's __struct__ functions from the data model, and loads another struct type's when a struct of the type or the type's module reaches it from the server, or when the page's client code names the type. It loads none for a module that client code builds from a string.";
     }
 
     return null;

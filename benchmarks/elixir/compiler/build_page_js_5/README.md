@@ -63,11 +63,11 @@ Run Time
 
   <tr>
     <td style="white-space: nowrap">build_page_js/5</td>
-    <td style="white-space: nowrap; text-align: right">214.18</td>
-    <td style="white-space: nowrap; text-align: right">4.67 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;12.03%</td>
-    <td style="white-space: nowrap; text-align: right">4.55 ms</td>
-    <td style="white-space: nowrap; text-align: right">5.57 ms</td>
+    <td style="white-space: nowrap; text-align: right">233.59</td>
+    <td style="white-space: nowrap; text-align: right">4.28 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;12.15%</td>
+    <td style="white-space: nowrap; text-align: right">4.30 ms</td>
+    <td style="white-space: nowrap; text-align: right">5.32 ms</td>
   </tr>
 
 </table>

@@ -4,8 +4,10 @@ defmodule Hologram.PageTest do
   import Hologram.Page
 
   alias Hologram.Component
+  alias Hologram.Component.Metadata
   alias Hologram.Server
   alias Hologram.Test.Fixtures.Page.Module1
+  alias Hologram.Test.Fixtures.Page.Module17
   alias Hologram.Test.Fixtures.Page.Module2
   alias Hologram.Test.Fixtures.Page.Module3
   alias Hologram.Test.Fixtures.Page.Module4
@@ -14,6 +16,24 @@ defmodule Hologram.PageTest do
   alias Hologram.Test.Fixtures.Page.Module7
   alias Hologram.Test.Fixtures.Page.Module8
   alias Hologram.Test.Fixtures.Page.Module9
+
+  describe "__derived__/0" do
+    test "lists the derived fields, reading params and state" do
+      assert Module17.__derived__() == [
+               %{
+                 args: [:project_id, :page_size],
+                 function: &Module17.__derived_label__/2,
+                 name: :label,
+                 reads_state: true,
+                 type: :string
+               }
+             ]
+    end
+
+    test "lists no derived fields for a page declaring none" do
+      assert Module1.__derived__() == []
+    end
+  end
 
   test "__is_hologram_page__/0" do
     assert Module1.__is_hologram_page__()
@@ -185,6 +205,42 @@ defmodule Hologram.PageTest do
       end
     end
 
+    test "valid id value" do
+      assert cast_params(%{e: "0BNUMeXxvhUdvhqDGcyqTA"}, Module6) == %{
+               e: "0BNUMeXxvhUdvhqDGcyqTA"
+             }
+    end
+
+    test "36-character UUID value for an id param" do
+      expected_msg =
+        ~s/can't cast param "e" with value "0189c5e2-1b3a-7c4d-8e5f-6a7b8c9d0e1f" to id / <>
+          ~s/in page "Hologram.Test.Fixtures.Page.Module6"/
+
+      assert_raise Hologram.ParamError, expected_msg, fn ->
+        cast_params(%{e: "0189c5e2-1b3a-7c4d-8e5f-6a7b8c9d0e1f"}, Module6)
+      end
+    end
+
+    test "wrong-length string value for an id param" do
+      expected_msg =
+        ~s/can't cast param "e" with value "0BNUMeXxvhUdvhqDGcyqT" to id / <>
+          ~s/in page "Hologram.Test.Fixtures.Page.Module6"/
+
+      assert_raise Hologram.ParamError, expected_msg, fn ->
+        cast_params(%{e: "0BNUMeXxvhUdvhqDGcyqT"}, Module6)
+      end
+    end
+
+    test "value of invalid type for an id param" do
+      expected_msg =
+        ~s/can't cast param "e" with value 123 to id / <>
+          ~s/in page "Hologram.Test.Fixtures.Page.Module6", because it's of invalid type/
+
+      assert_raise Hologram.ParamError, expected_msg, fn ->
+        cast_params(%{e: 123}, Module6)
+      end
+    end
+
     test "multiple params" do
       assert cast_params(%{"a" => :test, c: "123"}, Module6) == %{a: :test, c: 123}
     end
@@ -203,6 +259,131 @@ defmodule Hologram.PageTest do
                    fn ->
                      cast_params(%{x: 123}, Module6)
                    end
+    end
+  end
+
+  describe "derived/3" do
+    test "raises on a head naming what is no field" do
+      expected_msg =
+        "nofile:10: total is not a field of Hologram.Test.Fixtures.Page.DerivedUnknownName - the arguments of derived field :double's function name the fields it reads: b"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        Code.eval_string("""
+        defmodule Hologram.Test.Fixtures.Page.DerivedUnknownName do
+          use Hologram.Page
+
+          param :b, :integer
+
+          route "/hologram-test-fixtures-page-derived-unknown-name/:b"
+
+          layout Hologram.Test.Fixtures.LayoutFixture
+
+          derived :double, :integer, fn total -> total * 2 end
+
+          def template do
+            ~HOLO""
+          end
+        end
+        """)
+      end
+    end
+
+    test "raises on a name a param declares" do
+      expected_msg =
+        "nofile:10: derived field :b in Hologram.Test.Fixtures.Page.DerivedParamName has the same name as a param, which it would shadow - give them different names"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        Code.eval_string("""
+        defmodule Hologram.Test.Fixtures.Page.DerivedParamName do
+          use Hologram.Page
+
+          param :b, :integer
+
+          route "/hologram-test-fixtures-page-derived-param-name/:b"
+
+          layout Hologram.Test.Fixtures.LayoutFixture
+
+          derived :b, :integer, fn -> 1 end
+
+          def template do
+            ~HOLO""
+          end
+        end
+        """)
+      end
+    end
+
+    test "raises on the name of the layout's cid prop" do
+      expected_msg =
+        "nofile:8: derived field :cid in Hologram.Test.Fixtures.Page.DerivedCidName has the same name as the layout's cid prop, which it would shadow - give them different names"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        Code.eval_string("""
+        defmodule Hologram.Test.Fixtures.Page.DerivedCidName do
+          use Hologram.Page
+
+          route "/hologram-test-fixtures-page-derived-cid-name"
+
+          layout Hologram.Test.Fixtures.LayoutFixture
+
+          derived :cid, :string, fn -> "x" end
+
+          def template do
+            ~HOLO""
+          end
+        end
+        """)
+      end
+    end
+
+    test "raises on a name a state entry declares" do
+      expected_msg =
+        "nofile:10: derived field :size in Hologram.Test.Fixtures.Page.DerivedStateName has the same name as a state entry, which it would shadow - give them different names"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        Code.eval_string("""
+        defmodule Hologram.Test.Fixtures.Page.DerivedStateName do
+          use Hologram.Page
+
+          route "/hologram-test-fixtures-page-derived-state-name"
+
+          layout Hologram.Test.Fixtures.LayoutFixture
+
+          state :size, :integer
+
+          derived :size, :integer, fn -> 1 end
+
+          def template do
+            ~HOLO""
+          end
+        end
+        """)
+      end
+    end
+
+    test "raises on a body reading a param its head doesn't name" do
+      expected_msg =
+        "nofile:10: b is a param of Hologram.Test.Fixtures.Page.DerivedUnnamedParam, which derived field :double's function doesn't name - add it to the head to read it"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        Code.eval_string("""
+        defmodule Hologram.Test.Fixtures.Page.DerivedUnnamedParam do
+          use Hologram.Page
+
+          param :b, :integer
+
+          route "/hologram-test-fixtures-page-derived-unnamed-param/:b"
+
+          layout Hologram.Test.Fixtures.LayoutFixture
+
+          derived :double, :integer, fn -> b * 2 end
+
+          def template do
+            ~HOLO""
+          end
+        end
+        """)
+      end
     end
   end
 
@@ -467,6 +648,30 @@ defmodule Hologram.PageTest do
       end
     end
 
+    test "raises when an id default isn't an entity id" do
+      expected_error_msg =
+        ~s/the default "abc" for param "b" in Hologram.Test.Fixtures.Page.ParamDefaultInvalidId / <>
+          "isn't of type :id"
+
+      assert_error Hologram.CompileError, expected_error_msg, fn ->
+        Code.eval_string("""
+        defmodule Hologram.Test.Fixtures.Page.ParamDefaultInvalidId do
+          use Hologram.Page
+
+          param :b, :id, default: "abc"
+
+          route "/hologram-test-fixtures-page-param-default-invalid-id"
+
+          layout Hologram.Test.Fixtures.LayoutFixture
+
+          def template do
+            ~HOLO""
+          end
+        end
+        """)
+      end
+    end
+
     test "raises when a string default isn't valid UTF-8" do
       expected_error_msg =
         ~s/the default <<224, 164>> for param "b" in Hologram.Test.Fixtures.Page.ParamDefaultInvalidUtf8 / <>
@@ -586,6 +791,57 @@ defmodule Hologram.PageTest do
         """)
 
       assert module.__params__() == [{:b, :integer, []}]
+    end
+  end
+
+  describe "ready?/1" do
+    test "reads the vars of a page's template" do
+      {:module, module, _binary, _result} =
+        defmodule ReadyInTemplate do
+          use Hologram.Page
+
+          route "/hologram-test-fixtures-page-ready-in-template"
+
+          layout Hologram.Test.Fixtures.LayoutFixture
+
+          @impl Page
+          def template do
+            ~HOLO"{%if ready?(:items)}ready{%else}not ready{/if}"
+          end
+        end
+
+      assert module.template().(%{}) == [[text: "ready"]]
+
+      assert module.template().(%{__hologram_unready__: %{items: true}}) == [[text: "not ready"]]
+    end
+  end
+
+  describe "ready?/2" do
+    test "reads the component struct in a page's action" do
+      {:module, module, _binary, _result} =
+        defmodule ReadyInAction do
+          use Hologram.Page
+
+          route "/hologram-test-fixtures-page-ready-in-action"
+
+          layout Hologram.Test.Fixtures.LayoutFixture
+
+          @impl Page
+          def action(:run, _params, component) do
+            put_state(component, :ready, ready?(component, :items))
+          end
+
+          @impl Page
+          def template do
+            ~HOLO""
+          end
+        end
+
+      assert module.action(:run, %{}, %Component{}).state == %{ready: true}
+
+      component = %Component{__meta__: %Metadata{unready: %{items: true}}}
+
+      assert module.action(:run, %{}, component).state == %{ready: false}
     end
   end
 

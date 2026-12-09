@@ -3,16 +3,21 @@ defmodule Hologram.Component do
   alias Hologram.Commons.Types, as: T
   alias Hologram.Compiler.AST
   alias Hologram.Component
+  alias Hologram.Component.Derived
+  alias Hologram.Component.Metadata
+  alias Hologram.Component.ReadyCheck
   alias Hologram.Realtime.Channel
   alias Hologram.Server
   alias Hologram.Server.Broadcast
 
-  defstruct emitted_context: %{},
+  defstruct derived: %{},
+            emitted_context: %{},
             next_action: nil,
             next_command: nil,
             next_page: nil,
             props: %{},
-            state: %{}
+            state: %{},
+            __meta__: %Metadata{}
 
   defmodule Action do
     defstruct delay: 0, name: nil, params: %{}, target: nil
@@ -32,12 +37,14 @@ defmodule Hologram.Component do
   end
 
   @type t :: %__MODULE__{
+          derived: %{atom => any},
           emitted_context: %{atom => any} | %{{module, atom} => any},
           next_action: Action.t() | nil,
           next_command: Command.t() | nil,
           next_page: module | {module, keyword},
           props: %{atom => any},
-          state: %{atom => any}
+          state: %{atom => any},
+          __meta__: Metadata.t()
         }
 
   @doc """
@@ -103,8 +110,15 @@ defmodule Hologram.Component do
 
         use Hologram.Middleware.Builder
 
+        import Hologram.Auth, only: [can?: 3, can?: 4, has_role?: 2, has_role?: 3]
+        import Hologram.Entity, only: [included?: 1, server_only?: 1]
+
         import Hologram.Component,
-          only: unquote([prop: 2, prop: 3, state: 2, state: 3] ++ __helper_imports__())
+          only:
+            unquote(
+              [derived: 3, prop: 2, prop: 3, ready?: 1, ready?: 2, state: 2, state: 3] ++
+                __helper_imports__()
+            )
 
         import Hologram.Router.Helpers, only: [asset_path: 1, page_path: 1, page_path: 2]
         import Hologram.Server, only: unquote(Hologram.Server.__helper_imports__())
@@ -138,6 +152,7 @@ defmodule Hologram.Component do
         defoverridable init: 2, init: 3
       end,
       maybe_register_colocated_template_markup(template_path),
+      Derived.register_accumulator(),
       register_props_accumulator(),
       register_state_accumulator()
     ]
@@ -157,7 +172,7 @@ defmodule Hologram.Component do
 
     state_clause = build_state_clause()
 
-    [template_clause, props_clause, state_clause]
+    Enum.concat([[template_clause, props_clause, state_clause], Derived.reflection(env)])
   end
 
   @doc """
@@ -267,6 +282,102 @@ defmodule Hologram.Component do
 
       Module.put_attribute(__MODULE__, :__props__, {prop_name, unquote(type), unquote(opts)})
     end
+  end
+
+  @doc """
+  Declares a derived field: a value computed from the component's other fields, read-only, and
+  computed again when what it reads changes. A page declares them too, from its params.
+
+  The definition is a function whose arguments name what it reads - props (params on a page), state
+  entries and other derived fields - and whose body reads only them. The body is any Elixir, and
+  inside a query a bare name is the queried row's and `^name` pins an argument:
+
+      derived :open_tasks, [Task], fn project_id, only_mine ->
+        query = filter(Task, project_id == ^project_id)
+
+        if only_mine, do: filter(query, mine == true), else: query
+      end
+
+      derived :summary, :string, fn open_tasks -> "\#{length(open_tasks)} open" end
+
+  A capture of a zero-arity function stands for the function calling it, `&tags_query/0` for
+  `fn -> tags_query() end`.
+
+  The template reads a derived field like any other value, `{@summary}`, and a handler reads it as
+  `component.derived.summary`.
+  """
+  @spec derived(atom, any, Macro.t()) :: Macro.t()
+  defmacro derived(name, type, definition) do
+    Derived.declaration(name, type, definition, __CALLER__)
+  end
+
+  @doc """
+  In a template, returns whether the given derived field shows the answer to its current query, as
+  `ready?(:products)`, or whether the given prop rests only on such fields. In an action, use
+  `ready?/2`.
+
+  A derived field whose query reads a lazy entity type (`sync_mode: :lazy`) shows its last answer
+  until the browser has the answer to its current query, and an empty one when it has none to
+  show: `[]` for a set of rows, nil for one row or a count. Any other field is always ready, and so
+  is every field while the server renders. A field computed from a field or a prop that isn't ready
+  isn't ready either.
+
+  A prop isn't ready when the expression that sets it in the parent's template reads a field or a
+  prop that isn't ready, directly or as the variable of a `{%for}` over it, so being ready or not
+  goes with a value through any number of components:
+
+      <ProductList products={@products} />
+
+  In ProductList, `ready?(:products)` is the parent's `ready?(:products)`. A layout gets the page's
+  derived fields as props the same way. A value that an action or `init` copied into state or
+  context is always ready.
+
+  The build warns about a field that is always ready, as far as its declared type tells.
+
+      {%if ready?(:products) and @products == []}
+        <p>No results</p>
+      {/if}
+  """
+  @spec ready?(atom) :: Macro.t()
+  defmacro ready?(name) do
+    # A template is a function of its vars, which hold what the renderer says isn't ready.
+    if Macro.Env.has_var?(__CALLER__, {:vars, nil}) do
+      ReadyCheck.record(name, __CALLER__)
+
+      quote do
+        vars
+        |> var!()
+        |> Hologram.Component.ready_in_vars?(unquote(name))
+      end
+    else
+      raise Hologram.CompileError,
+        message:
+          "ready?/1 reads the vars of a template, so it can only be called in a template - " <>
+            "in an action, call ready?(component, #{Macro.to_string(name)})",
+        file: __CALLER__.file,
+        line: __CALLER__.line
+    end
+  end
+
+  @doc """
+  Returns whether the given derived field or prop of the given component struct is ready, as
+  `ready?(component, :products)` in an action. See `ready?/1`.
+  """
+  @spec ready?(Component.t(), atom) :: boolean
+  def ready?(%Component{} = component, name) when is_atom(name) do
+    # The client renderer puts the names of the props and fields that aren't ready here. The server
+    # answers every query in full, so it never puts any.
+    not Map.has_key?(component.__meta__.unready, name)
+  end
+
+  @doc false
+  @spec ready_in_vars?(map, atom) :: boolean
+  def ready_in_vars?(vars, name) when is_map(vars) and is_atom(name) do
+    # The client renderer puts the names ready?/2 reads from the struct under this key in the vars a
+    # template gets, only when there are any.
+    not (vars
+         |> Map.get(:__hologram_unready__, %{})
+         |> Map.has_key?(name))
   end
 
   @doc """

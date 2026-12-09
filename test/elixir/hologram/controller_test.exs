@@ -10,8 +10,13 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Assets.PathRegistry, as: AssetPathRegistry
   alias Hologram.Commons.ETS
   alias Hologram.Component
+  alias Hologram.DB.Instance
+  alias Hologram.DB.Instance.Store
+  alias Hologram.DB.QueryCache
+  alias Hologram.Entity.Model
   alias Hologram.LiveReload
   alias Hologram.LiveReload.Diagnostic
+  alias Hologram.Migrator.Dev
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
   alias Hologram.Realtime.Receipt
@@ -23,14 +28,27 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Runtime.Cookie
   alias Hologram.Runtime.CSRFProtection
   alias Hologram.Runtime.Deserializer
+  alias Hologram.Runtime.ReplicaIdentity
   alias Hologram.Runtime.Serializer
   alias Hologram.Runtime.Session
   alias Hologram.Server
+  alias Hologram.Sync.Frame
+  alias Hologram.Sync.Request, as: SyncRequest
   alias Hologram.Template.Renderer
   alias Hologram.Test.Fixtures.Controller.Module1
   alias Hologram.Test.Fixtures.Controller.Module10
   alias Hologram.Test.Fixtures.Controller.Module100
+  alias Hologram.Test.Fixtures.Controller.Module101
+  alias Hologram.Test.Fixtures.Controller.Module102
+  alias Hologram.Test.Fixtures.Controller.Module103
+  alias Hologram.Test.Fixtures.Controller.Module104
+  alias Hologram.Test.Fixtures.Controller.Module105
+  alias Hologram.Test.Fixtures.Controller.Module106
+  alias Hologram.Test.Fixtures.Controller.Module107
+  alias Hologram.Test.Fixtures.Controller.Module108
   alias Hologram.Test.Fixtures.Controller.Module11
+  alias Hologram.Test.Fixtures.Controller.Module110
+  alias Hologram.Test.Fixtures.Controller.Module111
   alias Hologram.Test.Fixtures.Controller.Module12
   alias Hologram.Test.Fixtures.Controller.Module13
   alias Hologram.Test.Fixtures.Controller.Module14
@@ -68,7 +86,6 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module46
   alias Hologram.Test.Fixtures.Controller.Module47
   alias Hologram.Test.Fixtures.Controller.Module48
-  alias Hologram.Test.Fixtures.Controller.Module49
   alias Hologram.Test.Fixtures.Controller.Module5
   alias Hologram.Test.Fixtures.Controller.Module50
   alias Hologram.Test.Fixtures.Controller.Module51
@@ -130,6 +147,7 @@ defmodule Hologram.ControllerTest do
   @csp_nonced_elements ["link", "script", "style"]
   @csrf_token_session_key CSRFProtection.session_key()
   @hologram_session_id "test-session-id"
+  @replica_id "test-replica-id"
 
   @session %{
     @csrf_token_session_key => @unmasked_csrf_token,
@@ -141,6 +159,7 @@ defmodule Hologram.ControllerTest do
   use_module_stub :chunk_registry
   use_module_stub :page_digest_registry
   use_module_stub :page_module_resolver
+  use_module_stub :query_cache
 
   # Error pages are defined inline rather than in file fixtures, because file fixtures would be error
   # pages of the app the compile.hologram Mix task tests compile.
@@ -567,7 +586,13 @@ defmodule Hologram.ControllerTest do
     Jason.encode!(fragment)
   end
 
-  defp handshake_request_body(instance_id, receipts) do
+  defp extract_replica_identity(resp_body) do
+    boot_data = boot_data(resp_body)
+
+    {boot_data["replicaId"], boot_data["replicaToken"]}
+  end
+
+  defp handshake_request_body(instance_id, receipts, extra_entries \\ []) do
     serialized_receipts =
       Enum.map(receipts, fn token -> "b0#{binary_to_hex(token)}" end)
 
@@ -575,10 +600,11 @@ defmodule Hologram.ControllerTest do
       2,
       %{
         "t" => "m",
-        "d" => [
-          ["ainstance_id", "b0#{binary_to_hex(instance_id)}"],
-          ["areceipts", %{"t" => "l", "d" => serialized_receipts}]
-        ]
+        "d" =>
+          [
+            ["ainstance_id", "b0#{binary_to_hex(instance_id)}"],
+            ["areceipts", %{"t" => "l", "d" => serialized_receipts}]
+          ] ++ extra_entries
       }
     ]
   end
@@ -590,20 +616,42 @@ defmodule Hologram.ControllerTest do
     |> Session.identity_tag()
   end
 
-  defp page_request_body(instance_id \\ "test-instance-id", client_claimed_sub_keys \\ []) do
+  # The tag of the identity a response left, the stamp its session holds included.
+  defp identity_tag_left_by(conn, session \\ %{}) do
+    identity_tag_of(
+      Map.merge(
+        %{
+          hologram_identity_stamp: Plug.Conn.get_session(conn, :hologram_identity_stamp),
+          hologram_session_id: Session.get_session_id(conn)
+        },
+        session
+      )
+    )
+  end
+
+  # The build is the tab's data model digest and protocol version, which a tab with no data layer
+  # doesn't send.
+  defp page_request_body(instance_id, client_claimed_sub_keys, build \\ []) do
     serialized_keys =
       Enum.map(client_claimed_sub_keys, fn {channel, cid} ->
         %{"t" => "t", "d" => ["a#{channel}", "b0#{binary_to_hex(cid)}"]}
+      end)
+
+    serialized_build =
+      Enum.map(build, fn
+        {:data_model_digest, digest} -> ["adata_model_digest", "b0#{binary_to_hex(digest)}"]
+        {:protocol_version, version} -> ["aprotocol_version", "i#{version}"]
       end)
 
     [
       2,
       %{
         "t" => "m",
-        "d" => [
-          ["aclient_claimed_sub_keys", %{"t" => "l", "d" => serialized_keys}],
-          ["ainstance_id", "b0#{binary_to_hex(instance_id)}"]
-        ]
+        "d" =>
+          [
+            ["aclient_claimed_sub_keys", %{"t" => "l", "d" => serialized_keys}],
+            ["ainstance_id", "b0#{binary_to_hex(instance_id)}"]
+          ] ++ serialized_build
       }
     ]
   end
@@ -619,6 +667,23 @@ defmodule Hologram.ControllerTest do
     |> Plug.Test.conn("/hologram/sse/handshake", "")
     |> Plug.Test.init_test_session(session_data)
     |> put_req_cookies(cookies)
+    |> Map.put(:body_params, %{"_json" => parsed_json})
+    |> handle_sse_handshake_request()
+  end
+
+  defp post_handshake_wanting_replica(session_data, {replica_id, token}) do
+    parsed_json =
+      "test-instance-id"
+      |> handshake_request_body([], [
+        ["areplica_id", "b0#{binary_to_hex(replica_id)}"],
+        ["areplica_token", "b0#{binary_to_hex(token)}"]
+      ])
+      |> Jason.encode!()
+      |> Jason.decode!()
+
+    :post
+    |> Plug.Test.conn("/hologram/sse/handshake", "")
+    |> Plug.Test.init_test_session(session_data)
     |> Map.put(:body_params, %{"_json" => parsed_json})
     |> handle_sse_handshake_request()
   end
@@ -671,7 +736,8 @@ defmodule Hologram.ControllerTest do
       csp_nonced_elements: @csp_nonced_elements,
       initial_page?: true,
       instance_id: instance_id,
-      csrf_token: @masked_csrf_token
+      csrf_token: @masked_csrf_token,
+      replica_id: @replica_id
     )
   end
 
@@ -702,7 +768,13 @@ defmodule Hologram.ControllerTest do
     :sys.replace_state(pid, fn state ->
       %{
         state
-        | pass: %{ref: pass_ref, registries_reloaded?: true},
+        | pass: %{
+            cursor_digest_checked?: false,
+            cursor_digest_moved?: false,
+            hold: nil,
+            ref: pass_ref,
+            registries_reloaded?: true
+          },
           pending: MapSet.new(page_modules)
       }
     end)
@@ -786,11 +858,11 @@ defmodule Hologram.ControllerTest do
     stub_page_module_resolver([], %{404 => ErrorPage1, 500 => ErrorPage7})
   end
 
-  defp subsequent_page_request_conn(path, session_data \\ %{}) do
+  defp subsequent_page_request_conn(path, session_data \\ %{}, build \\ []) do
     :post
     |> Plug.Test.conn(path, "")
     |> Plug.Test.init_test_session(session_data)
-    |> Map.put(:body_params, %{"_json" => page_request_body()})
+    |> Map.put(:body_params, %{"_json" => page_request_body("test-instance-id", [], build)})
   end
 
   # Gives the resolver a search tree holding just the given pages, and the given error pages by the
@@ -1034,11 +1106,21 @@ defmodule Hologram.ControllerTest do
         identity_tag: "my_identity_tag",
         instance_id: "my_instance_id",
         mount_data: %{
+          actor_user_id: "02x9QDX4pOzriCIlt0xKjn",
           component_registry: %{"page" => %{module: Module1, struct: %Component{}}},
           page_module: Module1,
-          page_params: %{key: "value"}
+          page_params: %{key: "value"},
+          sync_count_types: %{"posts" => ["MyApp.Post"]},
+          sync_counts: %{"posts" => 2},
+          sync_lazy_keys: %{"{\"entity\":\"MyApp.Post\"}" => ["p1"]},
+          sync_point: "9007199254740993",
+          sync_rebuild_seq: 3,
+          sync_rows: %{"posts" => []},
+          sync_tokens_digest: "0123456789abcdef0123456789abcdef"
         },
         page_digest: "abcdef1234567890",
+        replica_id: "my_replica_id",
+        replica_token: "my_replica_token",
         requested_page: nil,
         self_echoes: [%Component.Action{name: :refresh, params: %{}, target: "page"}],
         server_error: nil,
@@ -1059,6 +1141,8 @@ defmodule Hologram.ControllerTest do
              |> build_boot_data()
              |> Map.keys()
              |> Enum.sort() == [
+               :actorEntityId,
+               :actorKey,
                :assetManifest,
                :chunks,
                :componentRegistry,
@@ -1068,10 +1152,37 @@ defmodule Hologram.ControllerTest do
                :pageDigest,
                :pageModule,
                :pageParams,
+               :replicaId,
+               :replicaToken,
                :selfEchoes,
                :subReceiptAdds,
-               :subReceiptDrops
+               :subReceiptDrops,
+               :syncCountTypes,
+               :syncCounts,
+               :syncLazyKeys,
+               :syncPoint,
+               :syncRebuildSeq,
+               :syncRows,
+               :syncTokensDigest
              ]
+    end
+
+    test "sends a user id no user entity can have with no entity id", %{fields: fields} do
+      boot_data = build_boot_data(put_in(fields.mount_data.actor_user_id, 7))
+
+      assert boot_data.actorEntityId == nil
+      assert boot_data.actorKey == "i7"
+    end
+
+    test "sends no digest of the sync tokens as null", %{fields: fields} do
+      decoded =
+        fields
+        |> put_in([:mount_data, :sync_tokens_digest], nil)
+        |> build_boot_data()
+        |> Jason.encode!()
+        |> Jason.decode!()
+
+      assert Map.fetch!(decoded, "syncTokensDigest") == nil
     end
 
     test "carries the requested page of an error page as a navigation's payload does", %{
@@ -1116,12 +1227,25 @@ defmodule Hologram.ControllerTest do
       assert decoded["assetManifest"]["hologram/runtime.js"] ==
                "/hologram/runtime-1234567890abcdef.js"
 
+      assert decoded["actorEntityId"] == "02x9QDX4pOzriCIlt0xKjn"
+
+      assert decoded["actorKey"] == "u02x9QDX4pOzriCIlt0xKjn"
+
       assert decoded["chunks"] == ["AAAAAAAA"]
       assert decoded["csrfToken"] == "my_csrf_token"
       assert decoded["identityTag"] == "my_identity_tag"
       assert decoded["instanceId"] == "my_instance_id"
       assert decoded["pageDigest"] == "abcdef1234567890"
       assert decoded["pageParams"] == serialized_term(%{key: "value"})
+      assert decoded["replicaId"] == "my_replica_id"
+      assert decoded["replicaToken"] == "my_replica_token"
+      assert decoded["syncCountTypes"] == %{"posts" => ["MyApp.Post"]}
+      assert decoded["syncCounts"] == %{"posts" => 2}
+      assert decoded["syncLazyKeys"] == %{~S|{"entity":"MyApp.Post"}| => ["p1"]}
+      assert decoded["syncPoint"] == "9007199254740993"
+      assert decoded["syncRebuildSeq"] == 3
+      assert decoded["syncRows"] == %{"posts" => []}
+      assert decoded["syncTokensDigest"] == "0123456789abcdef0123456789abcdef"
     end
   end
 
@@ -1130,9 +1254,17 @@ defmodule Hologram.ControllerTest do
       fields = %{
         chunk_digests: ["AAAAAAAA", "BBBBBBBB"],
         mount_data: %{
+          actor_user_id: "02x9QDX4pOzriCIlt0xKjn",
           component_registry: %{"page" => %{module: Module1, struct: %Component{}}},
           page_module: Module1,
-          page_params: %{}
+          page_params: %{},
+          sync_count_types: %{"posts" => ["MyApp.Post"]},
+          sync_counts: %{"posts" => 2},
+          sync_lazy_keys: %{"{\"entity\":\"MyApp.Post\"}" => ["p1"]},
+          sync_point: "9007199254740993",
+          sync_rebuild_seq: 3,
+          sync_rows: %{"posts" => []},
+          sync_tokens_digest: "0123456789abcdef0123456789abcdef"
         },
         page_digest: "abcdef1234567890",
         requested_page: nil,
@@ -1181,11 +1313,84 @@ defmodule Hologram.ControllerTest do
 
     # Everything a mount reads travels beside the tree rather than inside it, so it is readable
     # before the render is patched in and never pays the escaping round trip the tree would cost.
+    # The data layer reads the acting user and the rows as plain JSON, so they are nested as they
+    # are rather than serialized as terms.
+    test "carries the acting user, the rows the render read, its point and digest of the sync tokens as plain JSON",
+         %{
+           fields: fields
+         } do
+      decoded =
+        fields
+        |> build_page_data_payload()
+        |> Jason.encode!()
+        |> Jason.decode!()
+
+      assert decoded["actorEntityId"] == "02x9QDX4pOzriCIlt0xKjn"
+
+      assert decoded["actorKey"] == "u02x9QDX4pOzriCIlt0xKjn"
+
+      assert decoded["syncCountTypes"] == %{"posts" => ["MyApp.Post"]}
+      assert decoded["syncCounts"] == %{"posts" => 2}
+      assert decoded["syncLazyKeys"] == %{~S|{"entity":"MyApp.Post"}| => ["p1"]}
+      assert decoded["syncPoint"] == "9007199254740993"
+      assert decoded["syncRebuildSeq"] == 3
+      assert decoded["syncRows"] == %{"posts" => []}
+      assert decoded["syncTokensDigest"] == "0123456789abcdef0123456789abcdef"
+    end
+
+    # The browser's rules read the acting user as the server's data layer does, so a user id no user
+    # entity can have goes as no entity id, while the id's exact text still says whose rows and
+    # writes they are.
+    test "sends a user id no user entity can have as text, with no entity id", %{fields: fields} do
+      for {user_id, actor_key} <- [{7, "i7"}, {"abc", "sabc"}] do
+        payload = build_page_data_payload(put_in(fields.mount_data.actor_user_id, user_id))
+
+        assert payload.actorEntityId == nil
+        assert payload.actorKey == actor_key
+      end
+    end
+
+    # A browser reads a JSON number as a double, so these two would arrive as one owner.
+    test "keeps two integer user ids past 2^53 apart in JSON", %{fields: fields} do
+      [first, second] =
+        for user_id <- [9_007_199_254_740_992, 9_007_199_254_740_993] do
+          fields
+          |> put_in([:mount_data, :actor_user_id], user_id)
+          |> build_page_data_payload()
+          |> Jason.encode!()
+          |> Jason.decode!()
+          |> Map.fetch!("actorKey")
+        end
+
+      assert first == "i9007199254740992"
+      assert second == "i9007199254740993"
+    end
+
+    test "sends no acting user as none", %{fields: fields} do
+      payload = build_page_data_payload(put_in(fields.mount_data.actor_user_id, nil))
+
+      assert payload.actorEntityId == nil
+      assert payload.actorKey == nil
+    end
+
+    test "sends no digest of the sync tokens as null", %{fields: fields} do
+      decoded =
+        fields
+        |> put_in([:mount_data, :sync_tokens_digest], nil)
+        |> build_page_data_payload()
+        |> Jason.encode!()
+        |> Jason.decode!()
+
+      assert Map.fetch!(decoded, "syncTokensDigest") == nil
+    end
+
     test "carries what a mount reads beside the tree", %{fields: fields} do
       assert fields
              |> build_page_data_payload()
              |> Map.keys()
              |> Enum.sort() == [
+               :actorEntityId,
+               :actorKey,
                :chunks,
                :componentRegistry,
                :pageDigest,
@@ -1194,6 +1399,13 @@ defmodule Hologram.ControllerTest do
                :selfEchoes,
                :subReceiptAdds,
                :subReceiptDrops,
+               :syncCountTypes,
+               :syncCounts,
+               :syncLazyKeys,
+               :syncPoint,
+               :syncRebuildSeq,
+               :syncRows,
+               :syncTokensDigest,
                :tree,
                :type
              ]
@@ -1288,7 +1500,7 @@ defmodule Hologram.ControllerTest do
 
   describe "resolve_redirect_target/1" do
     setup do
-      stub_page_module_resolver([Module1, Module100, Module11, Module32, Module4])
+      stub_page_module_resolver([Module1, Module111, Module11, Module32, Module4])
     end
 
     test "resolves a path to the page that owns it" do
@@ -1337,9 +1549,9 @@ defmodule Hologram.ControllerTest do
     end
 
     test "gives a query param with an empty value its default" do
-      assert {:redirect, _to, Module100, %{param_a: "x", category: nil, page: 1}} =
+      assert {:redirect, _to, Module111, %{param_a: "x", category: nil, page: 1}} =
                resolve_redirect_target(
-                 "/hologram-test-fixtures-controller-module100/x?category=&page="
+                 "/hologram-test-fixtures-controller-module111/x?category=&page="
                )
     end
 
@@ -1565,6 +1777,54 @@ defmodule Hologram.ControllerTest do
                })
     end
 
+    test "runs middleware as the session user" do
+      session = Map.put(@session, :hologram_user_id, "0345qHnCxCNtMoI98fgkFd")
+
+      parsed_json =
+        %{
+          module: Module100,
+          name: :my_command_reporting_middleware_actor,
+          params: %{},
+          target: "my_target_1"
+        }
+        |> serialize_payload()
+        |> Jason.decode!()
+
+      conn =
+        :post
+        |> conn_with_parsed_json("/hologram/command", parsed_json, session)
+        |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
+        |> handle_command_request()
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert response["action"] ==
+               serialized_term(%Component.Action{
+                 name: :my_action,
+                 params: %{actor: "0345qHnCxCNtMoI98fgkFd"},
+                 target: "my_target_1"
+               })
+    end
+
+    test "runs a signed-out visitor's middleware in a session" do
+      conn =
+        execute_command_request(%{
+          module: Module100,
+          name: :my_command_reporting_middleware_session,
+          params: %{},
+          target: "my_target_1"
+        })
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert response["action"] ==
+               serialized_term(%Component.Action{
+                 name: :my_action,
+                 params: %{in_session: true},
+                 target: "my_target_1"
+               })
+    end
+
     test "passes the params of a page's command to middleware" do
       conn =
         execute_command_request(%{
@@ -1665,6 +1925,24 @@ defmodule Hologram.ControllerTest do
                  params: %{cid: "my_target_1"},
                  target: "my_target_1"
                })
+    end
+
+    test "encodes next action params with server-only attribute values replaced by the sentinel" do
+      payload = %{
+        module: Module6,
+        name: :my_command_returning_entity_row,
+        params: %{},
+        target: "my_target_1"
+      }
+
+      conn = execute_command_request(payload)
+
+      expected_sentinel =
+        ~s'["atoken",{"t":"m","d":[["a__struct__","aElixir.Hologram.Entity.ServerOnly"],["a__meta__",{"t":"m","d":[["afield","atoken"]]}]]}]'
+
+      assert String.contains?(conn.resp_body, expected_sentinel)
+      refute String.contains?(conn.resp_body, "note_secret_v5")
+      refute String.contains?(conn.resp_body, "tok_H2sB")
     end
 
     test "extracts instance_id from payload and exposes it via server.instance_id" do
@@ -1851,6 +2129,35 @@ defmodule Hologram.ControllerTest do
 
       assert [{^tombstone_key, _created_at}] =
                :ets.lookup(Tombstone.ets_table_name(), tombstone_key)
+    end
+
+    test "writes the tombstone of a dropped key for the request's instance" do
+      start_supervised!(Store)
+
+      instance = Instance.new("my_db")
+      Instance.put_current(instance)
+
+      :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      SubscriptionRegistry.apply_deltas(
+        "my-instance-id",
+        [{:room_a, "my_target_1"}],
+        [],
+        "seed-user-id"
+      )
+
+      execute_command_request(%{
+        instance_id: "my-instance-id",
+        module: Module6,
+        name: :my_command_deleting_subscription,
+        params: %{},
+        target: "my_target_1"
+      })
+
+      tombstone_key = {instance.id, {{:instance, "my-instance-id"}, :room_a, "my_target_1"}}
+
+      assert [{^tombstone_key, _created_at}] = :ets.tab2list(Tombstone.ets_table_name())
     end
 
     test "writes no tombstones when the command handler raises before subscription_ops flushes" do
@@ -2499,7 +2806,36 @@ defmodule Hologram.ControllerTest do
       |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
       |> handle_command_request()
 
-      assert_receive {:identity_changed, ^session_id, 7}
+      assert_receive {:identity_changed, ^session_id, 7, _identity_tag}
+    end
+
+    # A client hearing the announcement and the response both, in either order, follows one change.
+    test "announces the tag the response names" do
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+      topic = Realtime.session_announce_topic(session_id)
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      session = Map.put(@session, :hologram_session_id, session_id)
+
+      parsed_json =
+        %{
+          instance_id: "my-instance-id",
+          module: Module6,
+          name: :my_command_changing_user_id,
+          params: %{},
+          target: "my_target_1"
+        }
+        |> serialize_payload()
+        |> Jason.decode!()
+
+      conn =
+        :post
+        |> conn_with_parsed_json("/hologram/command", parsed_json, session)
+        |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
+        |> handle_command_request()
+
+      assert_receive {:identity_changed, ^session_id, 7, identity_tag}
+      assert Plug.Conn.get_resp_header(conn, "hologram-identity-tag") == [identity_tag]
     end
 
     test "does not broadcast {:identity_changed, ...} when the handler leaves identity unchanged" do
@@ -2525,7 +2861,7 @@ defmodule Hologram.ControllerTest do
       |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
       |> handle_command_request()
 
-      refute_receive {:identity_changed, _session_id, _user_id}
+      refute_receive {:identity_changed, _session_id, _user_id, _identity_tag}
     end
 
     test "does not broadcast {:identity_changed, ...} when the handler changes identity but raises" do
@@ -2553,7 +2889,37 @@ defmodule Hologram.ControllerTest do
         |> handle_command_request()
       end
 
-      refute_receive {:identity_changed, _session_id, _user_id}
+      refute_receive {:identity_changed, _session_id, _user_id, _identity_tag}
+    end
+
+    test "raises Hologram.MisuseError without broadcasting {:identity_changed, ...} when the handler sets the user id to false directly" do
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+      topic = Realtime.session_announce_topic(session_id)
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      session = Map.put(@session, :hologram_session_id, session_id)
+
+      parsed_json =
+        %{
+          instance_id: "my-instance-id",
+          module: Module6,
+          name: :my_command_setting_false_user_id,
+          params: %{},
+          target: "my_target_1"
+        }
+        |> serialize_payload()
+        |> Jason.decode!()
+
+      assert_error Hologram.MisuseError,
+                   "User ID must be a UTF-8 string or an integer, but received false",
+                   fn ->
+                     :post
+                     |> conn_with_parsed_json("/hologram/command", parsed_json, session)
+                     |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
+                     |> handle_command_request()
+                   end
+
+      refute_receive {:identity_changed, _session_id, _user_id, _identity_tag}
     end
 
     test "broadcasts {:identity_changed, ...} on the pre session's announce topic when middleware changes identity and terminates" do
@@ -2579,7 +2945,37 @@ defmodule Hologram.ControllerTest do
       |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
       |> handle_command_request()
 
-      assert_receive {:identity_changed, ^session_id, 7}
+      assert_receive {:identity_changed, ^session_id, 7, _identity_tag}
+    end
+
+    test "raises Hologram.MisuseError without broadcasting {:identity_changed, ...} when middleware sets the user id to false directly and terminates" do
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+      topic = Realtime.session_announce_topic(session_id)
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      session = Map.put(@session, :hologram_session_id, session_id)
+
+      parsed_json =
+        %{
+          instance_id: "my-instance-id",
+          module: Module105,
+          name: :my_command,
+          params: %{},
+          target: "my_target_1"
+        }
+        |> serialize_payload()
+        |> Jason.decode!()
+
+      assert_error Hologram.MisuseError,
+                   "User ID must be a UTF-8 string or an integer, but received false",
+                   fn ->
+                     :post
+                     |> conn_with_parsed_json("/hologram/command", parsed_json, session)
+                     |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
+                     |> handle_command_request()
+                   end
+
+      refute_receive {:identity_changed, _session_id, _user_id, _identity_tag}
     end
 
     test "does not broadcast {:identity_changed, ...} when middleware terminates without changing identity" do
@@ -2605,7 +3001,7 @@ defmodule Hologram.ControllerTest do
       |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
       |> handle_command_request()
 
-      refute_receive {:identity_changed, _session_id, _user_id}
+      refute_receive {:identity_changed, _session_id, _user_id, _identity_tag}
     end
 
     test "persists the changed user_id into the session when the handler changes identity" do
@@ -2670,10 +3066,58 @@ defmodule Hologram.ControllerTest do
         |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
         |> handle_command_request()
 
-      expected_tag =
-        identity_tag_of(%{hologram_session_id: @hologram_session_id, hologram_user_id: 7})
+      expected_tag = identity_tag_left_by(conn, %{hologram_user_id: 7})
 
       assert Plug.Conn.get_resp_header(conn, "hologram-identity-tag") == [expected_tag]
+    end
+
+    # The stream hears of the change first, so it has to be stamped by then.
+    test "stamps the identity a command changed" do
+      parsed_json =
+        %{
+          instance_id: "my-instance-id",
+          module: Module6,
+          name: :my_command_changing_user_id,
+          params: %{},
+          target: "my_target_1"
+        }
+        |> serialize_payload()
+        |> Jason.decode!()
+
+      conn =
+        :post
+        |> conn_with_parsed_json("/hologram/command", parsed_json)
+        |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
+        |> handle_command_request()
+
+      assert is_integer(Plug.Conn.get_session(conn, :hologram_identity_stamp))
+    end
+
+    test "leaves the stamp alone when the command leaves the identity alone" do
+      conn = execute_successful_command_request()
+
+      assert Plug.Conn.get_session(conn, :hologram_identity_stamp) == nil
+    end
+
+    test "stamps the identity that middleware answering a command changed" do
+      parsed_json =
+        %{
+          instance_id: "my-instance-id",
+          module: Module27,
+          name: :my_command,
+          params: %{},
+          target: "my_target_1"
+        }
+        |> serialize_payload()
+        |> Jason.decode!()
+
+      conn =
+        :post
+        |> conn_with_parsed_json("/hologram/command", parsed_json)
+        |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
+        |> handle_command_request()
+
+      assert is_integer(Plug.Conn.get_session(conn, :hologram_identity_stamp))
     end
 
     test "tells the browser to store nothing of the response of a command that logs the user in" do
@@ -2723,8 +3167,7 @@ defmodule Hologram.ControllerTest do
         |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
         |> handle_command_request()
 
-      expected_tag =
-        identity_tag_of(%{hologram_session_id: @hologram_session_id, hologram_user_id: 7})
+      expected_tag = identity_tag_left_by(conn, %{hologram_user_id: 7})
 
       assert Plug.Conn.get_resp_header(conn, "hologram-identity-tag") == [expected_tag]
     end
@@ -2849,7 +3292,7 @@ defmodule Hologram.ControllerTest do
         |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
         |> handle_command_request()
 
-      expected_tag = identity_tag_of(%{hologram_session_id: Session.get_session_id(conn)})
+      expected_tag = identity_tag_left_by(conn)
 
       assert conn.status == 403
       assert Plug.Conn.get_resp_header(conn, "hologram-identity-tag") == [expected_tag]
@@ -2923,6 +3366,182 @@ defmodule Hologram.ControllerTest do
                    end
 
       refute_receive {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
+    end
+  end
+
+  describe "dev_database_run_reply/2" do
+    test "done, with the database in step" do
+      assert dev_database_run_reply(:done, :in_step) == %{result: "done"}
+    end
+
+    # The notice shows both alike.
+    test "nothing to do answers done, with the database in step" do
+      assert dev_database_run_reply(:nothing_to_do, :in_step) == %{result: "done"}
+    end
+
+    # A live reload pass beside the run stored a mismatch for a newer data model, and done would
+    # reload the page into the notice again.
+    test "done or nothing to do answers changed while a mismatch is stored" do
+      assert dev_database_run_reply(:done, :mismatch) == %{result: "changed"}
+      assert dev_database_run_reply(:nothing_to_do, :mismatch) == %{result: "changed"}
+    end
+
+    test "done or nothing to do answers the stored status when it is out of step" do
+      assert dev_database_run_reply(:done, :out_of_step) == %{result: "out_of_step"}
+      assert dev_database_run_reply(:nothing_to_do, :out_of_step) == %{result: "out_of_step"}
+    end
+
+    test "done or nothing to do answers the stored status when it says a rebuild is needed" do
+      assert dev_database_run_reply(:done, :rebuild_needed) == %{result: "rebuild_needed"}
+
+      assert dev_database_run_reply(:nothing_to_do, :rebuild_needed) == %{
+               result: "rebuild_needed"
+             }
+    end
+
+    test "question, with its path relative to the working directory, and its line" do
+      path = Path.join([File.cwd!(), "app", "migrations", "draft.ex"])
+
+      assert dev_database_run_reply({:question, path, 12}, :mismatch) == %{
+               result: "question",
+               path: "app/migrations/draft.ex",
+               line: 12
+             }
+    end
+
+    test "failed, with the first line of its reason" do
+      reason = "applying the draft failed: boom\n\n    more detail"
+
+      assert dev_database_run_reply({:failed, reason}, :mismatch) == %{
+               result: "failed",
+               reason: "applying the draft failed: boom"
+             }
+    end
+
+    test "failed, with a one-line reason" do
+      assert dev_database_run_reply({:failed, "boom"}, :in_step) == %{
+               result: "failed",
+               reason: "boom"
+             }
+    end
+
+    test "out of step" do
+      assert dev_database_run_reply(:out_of_step, :out_of_step) == %{result: "out_of_step"}
+    end
+
+    test "rebuild needed" do
+      assert dev_database_run_reply(:rebuild_needed, :rebuild_needed) == %{
+               result: "rebuild_needed"
+             }
+    end
+  end
+
+  describe "handle_dev_database_run_request/1" do
+    setup do
+      # Loaded, so its calls can be counted.
+      Code.ensure_loaded!(Dev)
+
+      :ok
+    end
+
+    test "refuses a request without a valid CSRF token, running nothing" do
+      {conn, runs} =
+        capture_log_and_count(fn ->
+          :post
+          |> Plug.Test.conn("/hologram/dev/database", "")
+          |> Plug.Test.init_test_session(%{})
+          |> handle_dev_database_run_request()
+        end)
+
+      assert conn.status == 403
+      assert conn.halted == true
+      assert runs == 0
+    end
+
+    # A failed run can store a mismatch, as when its index repair raises, so the tabs are told the
+    # stored status after it too.
+    test "runs, answering with what happened, and tells the tabs the status after a failed run" do
+      {masked_csrf_token, unmasked_csrf_token} = CSRFProtection.generate_tokens()
+
+      told =
+        count_calls({LiveReload, :database_status_changed, 0}, fn ->
+          {conn, runs} =
+            capture_log_and_count(fn ->
+              :post
+              |> Plug.Test.conn("/hologram/dev/database", "")
+              |> Plug.Test.init_test_session(%{
+                CSRFProtection.session_key() => unmasked_csrf_token
+              })
+              |> Plug.Conn.put_req_header("x-csrf-token", masked_csrf_token)
+              |> handle_dev_database_run_request()
+            end)
+
+          assert runs == 1
+          assert conn.status == 200
+          assert conn.halted == true
+          assert Plug.Conn.get_resp_header(conn, "cache-control") == ["no-store"]
+
+          # The suite's project compiles no app/migrations/, so the run fails reading it.
+          assert %{"result" => "failed", "reason" => reason} = Jason.decode!(conn.resp_body)
+          assert reason =~ "app/migrations/"
+        end)
+
+      assert told == 1
+    end
+
+    defp capture_log_and_count(fun) do
+      parent = self()
+
+      runs =
+        count_calls({Dev, :run, 0}, fn ->
+          capture_log(fn -> send(parent, {:conn, fun.()}) end)
+        end)
+
+      assert_received {:conn, conn}
+
+      {conn, runs}
+    end
+  end
+
+  describe "handle_dev_database_status_request/1" do
+    setup do
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+    end
+
+    test "answers in step" do
+      :persistent_term.put({Dev, :status}, :in_step)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram/dev/database")
+        |> handle_dev_database_status_request()
+
+      assert conn.status == 200
+      assert conn.halted == true
+      assert Jason.decode!(conn.resp_body) == %{"in_step" => true}
+    end
+
+    test "answers not in step for any other status" do
+      for status <- [:mismatch, :out_of_step, :rebuild_needed] do
+        :persistent_term.put({Dev, :status}, status)
+
+        conn =
+          :get
+          |> Plug.Test.conn("/hologram/dev/database")
+          |> handle_dev_database_status_request()
+
+        assert Jason.decode!(conn.resp_body) == %{"in_step" => false}
+      end
+    end
+
+    # The answer is only true at the moment it is sent.
+    test "keeps the answer out of caches" do
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram/dev/database")
+        |> handle_dev_database_status_request()
+
+      assert Plug.Conn.get_resp_header(conn, "cache-control") == ["no-store"]
     end
   end
 
@@ -3044,6 +3663,40 @@ defmodule Hologram.ControllerTest do
                ~r'<script nonce="[^"]+" async src="/hologram/chunk-DDDDDDDD\.js"></script>'
     end
 
+    test "loads the data model bundle, before the runtime, when the build has one" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module34, :dummy_module_34_digest)
+      AssetPathRegistry.register("hologram/data-model.js", "/hologram/data-model-AAAAAAAA.js")
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-controller-module34")
+        |> Plug.Test.init_test_session(%{})
+        |> handle_initial_page_request(Module34)
+
+      data_model_tag =
+        ~r'<script nonce="[^"]+" async src="/hologram/data-model-AAAAAAAA\.js"></script>'
+
+      assert [{data_model_tag_index, _length}] =
+               Regex.run(data_model_tag, conn.resp_body, return: :index)
+
+      [{runtime_tag_index, _length}] =
+        Regex.run(~r'<script[^>]* src="/hologram/runtime-', conn.resp_body, return: :index)
+
+      assert data_model_tag_index < runtime_tag_index
+    end
+
+    test "loads no data model bundle when the build has none" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module34, :dummy_module_34_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-controller-module34")
+        |> Plug.Test.init_test_session(%{})
+        |> handle_initial_page_request(Module34)
+
+      refute conn.resp_body =~ "data-model"
+    end
+
     test "stamps the nonce the client is given on every script tag, chunk tags included" do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module34, :dummy_module_34_digest)
 
@@ -3097,6 +3750,27 @@ defmodule Hologram.ControllerTest do
       # real block from an injected one by.
       assert conn.resp_body =~ ~s'<script nonce="#{@csp_nonce}" type="application/json"'
       assert length(Regex.scan(~r/nonce=/, conn.resp_body)) == 1
+    end
+
+    test "gives the data model script tag no nonce when scripts are not among the stamped kinds" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module34, :dummy_module_34_digest)
+      AssetPathRegistry.register("hologram/data-model.js", "/hologram/data-model-AAAAAAAA.js")
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-controller-module34")
+        |> Plug.Test.init_test_session(%{})
+        |> Plug.Conn.fetch_cookies()
+        |> handle_page_request(Module34, %{}, [],
+          csp_nonce: @csp_nonce,
+          csp_nonced_elements: ["link", "style"],
+          csrf_token: @masked_csrf_token,
+          initial_page?: true,
+          instance_id: "test-instance-id"
+        )
+
+      assert conn.resp_body =~
+               ~s'<script async src="/hologram/data-model-AAAAAAAA.js"></script>'
     end
 
     test "carries the boot data in a block with the nonce the client is given" do
@@ -3376,71 +4050,71 @@ defmodule Hologram.ControllerTest do
     end
 
     test "reads and casts the params the route doesn't name from the query string" do
-      ETS.put(PageDigestRegistryStub.ets_table_name(), Module100, :dummy_module_100_digest)
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module111, :dummy_module_111_digest)
 
       conn =
         :get
         |> Plug.Test.conn(
-          "/hologram-test-fixtures-controller-module100/x?category=hello%20world&page=2"
+          "/hologram-test-fixtures-controller-module111/x?category=hello%20world&page=2"
         )
         |> Plug.Test.init_test_session(%{})
-        |> handle_initial_page_request(Module100)
+        |> handle_initial_page_request(Module111)
 
       # The template inspects the category, and the render escapes the quotes of the string.
       assert conn.resp_body == "param_a = x, category = &quot;hello world&quot;, page = 2"
     end
 
     test "gives the params missing from the query string their defaults" do
-      ETS.put(PageDigestRegistryStub.ets_table_name(), Module100, :dummy_module_100_digest)
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module111, :dummy_module_111_digest)
 
       conn =
         :get
-        |> Plug.Test.conn("/hologram-test-fixtures-controller-module100/x")
+        |> Plug.Test.conn("/hologram-test-fixtures-controller-module111/x")
         |> Plug.Test.init_test_session(%{})
-        |> handle_initial_page_request(Module100)
+        |> handle_initial_page_request(Module111)
 
       assert conn.resp_body == "param_a = x, category = nil, page = 1"
     end
 
     test "ignores query params the page doesn't declare" do
-      ETS.put(PageDigestRegistryStub.ets_table_name(), Module100, :dummy_module_100_digest)
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module111, :dummy_module_111_digest)
 
       conn =
         :get
         |> Plug.Test.conn(
-          "/hologram-test-fixtures-controller-module100/x?utm_source=y&a[]=z&page=3"
+          "/hologram-test-fixtures-controller-module111/x?utm_source=y&a[]=z&page=3"
         )
         |> Plug.Test.init_test_session(%{})
-        |> handle_initial_page_request(Module100)
+        |> handle_initial_page_request(Module111)
 
       assert conn.resp_body == "param_a = x, category = nil, page = 3"
     end
 
     test "raises for a query param whose value isn't valid UTF-8" do
-      ETS.put(PageDigestRegistryStub.ets_table_name(), Module100, :dummy_module_100_digest)
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module111, :dummy_module_111_digest)
 
       conn =
         :get
-        |> Plug.Test.conn("/hologram-test-fixtures-controller-module100/x?category=%E0%A4")
+        |> Plug.Test.conn("/hologram-test-fixtures-controller-module111/x?category=%E0%A4")
         |> Plug.Test.init_test_session(%{})
 
       assert_raise Hologram.ParamError,
                    ~s/can't cast param "category" with value <<224, 164>> to string / <>
-                     ~s/in page "Hologram.Test.Fixtures.Controller.Module100", / <>
+                     ~s/in page "Hologram.Test.Fixtures.Controller.Module111", / <>
                      "because it's not valid UTF-8",
                    fn ->
-                     handle_initial_page_request(conn, Module100)
+                     handle_initial_page_request(conn, Module111)
                    end
     end
 
     test "keeps the path value of a route param the query string names too" do
-      ETS.put(PageDigestRegistryStub.ets_table_name(), Module100, :dummy_module_100_digest)
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module111, :dummy_module_111_digest)
 
       conn =
         :get
-        |> Plug.Test.conn("/hologram-test-fixtures-controller-module100/x?param_a=y")
+        |> Plug.Test.conn("/hologram-test-fixtures-controller-module111/x?param_a=y")
         |> Plug.Test.init_test_session(%{})
-        |> handle_initial_page_request(Module100)
+        |> handle_initial_page_request(Module111)
 
       assert conn.resp_body == "param_a = x, category = nil, page = 1"
     end
@@ -3593,9 +4267,108 @@ defmodule Hologram.ControllerTest do
         |> Plug.Test.init_test_session(%{})
         |> handle_initial_page_request(Module5)
 
-      expected_tag = identity_tag_of(%{hologram_session_id: Session.get_session_id(conn)})
+      expected_tag = identity_tag_left_by(conn)
 
       assert boot_data(conn.resp_body)["identityTag"] == expected_tag
+    end
+
+    test "mints a replica identity bound to the session that rendered the page" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module5, :dummy_module_5_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-runtime-controller-module5")
+        |> Plug.Test.init_test_session(%{})
+        |> handle_initial_page_request(Module5)
+
+      {replica_id, replica_token} = extract_replica_identity(conn.resp_body)
+
+      # Read from the RESPONSE conn: the request carried no session, so this is the id
+      # Session.init/1 minted while the page was being rendered.
+      session_id = Plug.Conn.get_session(conn, :hologram_session_id)
+
+      assert ReplicaIdentity.verify(replica_token, replica_id, session_id, nil) == :ok
+    end
+
+    test "mints a replica identity bound to the signed-in user" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module5, :dummy_module_5_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-runtime-controller-module5")
+        |> Plug.Test.init_test_session(%{
+          hologram_session_id: @hologram_session_id,
+          hologram_user_id: "test-user-id"
+        })
+        |> handle_initial_page_request(Module5)
+
+      {replica_id, replica_token} = extract_replica_identity(conn.resp_body)
+
+      assert ReplicaIdentity.verify(replica_token, replica_id, "another-session", "test-user-id") ==
+               :ok
+    end
+
+    # A token for the identity before the init would be refused for good once it changed.
+    test "mints a replica identity bound to the user an init/3 signed in" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module108, :dummy_module_108_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-controller-module108")
+        |> Plug.Test.init_test_session(%{})
+        |> handle_initial_page_request(Module108)
+
+      {replica_id, replica_token} = extract_replica_identity(conn.resp_body)
+
+      assert ReplicaIdentity.verify(replica_token, replica_id, "another-session", 7) == :ok
+    end
+
+    test "names the user an init/3 signed in as the page's owner" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module108, :dummy_module_108_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-controller-module108")
+        |> Plug.Test.init_test_session(%{})
+        |> handle_initial_page_request(Module108)
+
+      assert boot_data(conn.resp_body)["actorKey"] == "i7"
+    end
+
+    test "mints a fresh replica id on each initial page request" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module5, :dummy_module_5_digest)
+
+      conn_1 =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-runtime-controller-module5")
+        |> Plug.Test.init_test_session(%{})
+        |> handle_initial_page_request(Module5)
+
+      conn_2 =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-runtime-controller-module5")
+        |> Plug.Test.init_test_session(%{})
+        |> handle_initial_page_request(Module5)
+
+      assert extract_replica_identity(conn_1.resp_body) !=
+               extract_replica_identity(conn_2.resp_body)
+    end
+
+    test "sends the page's state with server-only attribute values replaced by the sentinel" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module102, :dummy_module_102_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-controller-module102")
+        |> Plug.Test.init_test_session(%{})
+        |> handle_initial_page_request(Module102)
+
+      expected_sentinel =
+        ~s'["atoken",{"t":"m","d":[["a__struct__","aElixir.Hologram.Entity.ServerOnly"],["a__meta__",{"t":"m","d":[["afield","atoken"]]}]]}]'
+
+      assert String.contains?(conn.resp_body, expected_sentinel)
+      refute String.contains?(conn.resp_body, "note_secret_v7")
+      refute String.contains?(conn.resp_body, "tok_P4qW")
     end
 
     test "updates Plug.Conn session" do
@@ -3703,13 +4476,13 @@ defmodule Hologram.ControllerTest do
     end
 
     test "keeps the caching a page rendered for a logged-in user sets itself" do
-      ETS.put(PageDigestRegistryStub.ets_table_name(), Module49, :dummy_module_49_digest)
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module103, :dummy_module_103_digest)
 
       conn =
         :get
-        |> Plug.Test.conn("/hologram-test-fixtures-controller-module49")
+        |> Plug.Test.conn("/hologram-test-fixtures-controller-module103")
         |> Plug.Test.init_test_session(%{})
-        |> handle_initial_page_request(Module49)
+        |> handle_initial_page_request(Module103)
 
       assert Plug.Conn.get_resp_header(conn, "cache-control") == ["private, max-age=60"]
     end
@@ -3724,6 +4497,18 @@ defmodule Hologram.ControllerTest do
         |> handle_initial_page_request(Module38)
 
       assert Plug.Conn.get_resp_header(conn, "x-my-header") == ["my_value"]
+    end
+
+    test "runs a signed-out visitor's middleware in a session" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module107, :dummy_module_107_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-controller-module107")
+        |> Plug.Test.init_test_session(%{})
+        |> handle_initial_page_request(Module107)
+
+      assert Plug.Conn.get_resp_header(conn, "x-in-session") == ["true"]
     end
 
     test "sends the response headers a layout's init/3 set" do
@@ -4022,6 +4807,31 @@ defmodule Hologram.ControllerTest do
       assert %Plug.Conn{resp_body: "ErrorPage2, status = 404", status: 404} = Task.await(request)
     end
 
+    test "in dev, answers with the notice document when the database falls behind during the error page's bundle wait" do
+      put_hologram_env("dev")
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+
+      pid = start_live_reload()
+      pass_ref = start_pass(pid, [ErrorPage1])
+
+      request =
+        Task.async(fn ->
+          request_page(Module63, "/hologram-test-fixtures-controller-module63/404")
+        end)
+
+      wait_until(fn -> Map.has_key?(:sys.get_state(pid).waiters, ErrorPage1) end)
+
+      # The pass leaves the dev database out of step with the code.
+      :persistent_term.put({Dev, :status}, :mismatch)
+      send(pid, {pass_ref, :ok})
+
+      conn = Task.await(request)
+
+      assert conn.status == 503
+      assert conn.resp_body =~ ~s(id="hologram-database-notice")
+      refute conn.resp_body =~ "ErrorPage1"
+    end
+
     test "in dev, waits for the bundle of the error page a live reload moved the status to" do
       put_hologram_env("dev")
       pid = start_live_reload()
@@ -4142,6 +4952,35 @@ defmodule Hologram.ControllerTest do
 
       assert_received {_ref, {500, _headers, body}}
       assert body =~ "ErrorPage7, status = 500"
+    end
+
+    test "in dev, answers an exception with the notice document when the database falls behind during the error page's bundle wait" do
+      put_hologram_env("dev")
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+
+      pid = start_live_reload()
+      pass_ref = start_pass(pid, [ErrorPage7])
+
+      request =
+        Task.async(fn ->
+          assert_raise WrapperError, fn ->
+            request_page(Module70, "/hologram-test-fixtures-controller-module70/abc")
+          end
+        end)
+
+      wait_until(fn -> Map.has_key?(:sys.get_state(pid).waiters, ErrorPage7) end)
+
+      # The pass leaves the dev database out of step with the code.
+      :persistent_term.put({Dev, :status}, :mismatch)
+      send(pid, {pass_ref, :ok})
+
+      assert %WrapperError{
+               conn: %Plug.Conn{halted: true, state: :sent, status: 503} = conn,
+               reason: %RuntimeError{message: "expected middleware error"}
+             } = Task.await(request)
+
+      assert conn.resp_body =~ ~s(id="hologram-database-notice")
+      refute conn.resp_body =~ "ErrorPage7"
     end
 
     test "shows the error page for an exception raised in the page's init/3, then raises it again" do
@@ -4575,7 +5414,7 @@ defmodule Hologram.ControllerTest do
       assert_receive {:replace_subscriptions, [], nil}
       refute_receive {:replace_subscriptions, _new_sub_keys, _authorizing_user_id}
       refute_received {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
-      refute_received {:identity_changed, _session_id, _user_id}
+      refute_received {:identity_changed, _session_id, _user_id, _identity_tag}
     end
 
     test "fires no broadcast or identity change of a run whose response can't be built" do
@@ -4588,7 +5427,7 @@ defmodule Hologram.ControllerTest do
       end
 
       refute_receive {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
-      refute_received {:identity_changed, _session_id, _user_id}
+      refute_received {:identity_changed, _session_id, _user_id, _identity_tag}
     end
 
     test "leaves no subscription of a run whose response can't be built" do
@@ -4846,6 +5685,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module21, :dummy_module_21_digest)
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module22, :dummy_module_22_digest)
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module26, :dummy_module_26_digest)
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module104, :dummy_module_104_digest)
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module55, :dummy_module_55_digest)
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module56, :dummy_module_56_digest)
 
@@ -4913,7 +5753,13 @@ defmodule Hologram.ControllerTest do
       :sys.replace_state(pid, fn state ->
         %{
           state
-          | pass: %{ref: pass_ref, registries_reloaded?: true},
+          | pass: %{
+              cursor_digest_checked?: false,
+              cursor_digest_moved?: false,
+              hold: nil,
+              ref: pass_ref,
+              registries_reloaded?: true
+            },
             pending: MapSet.new([Module14])
         }
       end)
@@ -4927,6 +5773,9 @@ defmodule Hologram.ControllerTest do
       send(pid, {pass_ref, :ok})
 
       assert %Plug.Conn{status: 200} = Task.await(request)
+
+      # The pass ended and answered the request, rather than live reload going away.
+      assert :sys.get_state(pid).pass == nil
     end
 
     test "skips the render and sends the terminal response when page middleware terminates" do
@@ -4960,6 +5809,32 @@ defmodule Hologram.ControllerTest do
       conn = render_page_with_instance(Module26, "test-instance-id")
 
       assert String.contains?(conn.resp_body, "marker=injected_by_middleware")
+    end
+
+    # The page reads its session user through the query runner, so this one needs the server, and
+    # the read asks the query cache whether the build checks permissions on the client.
+    @tag :database
+    test "runs page middleware as the session user" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module101, :dummy_module_101_digest)
+
+      setup_query_cache(QueryCacheStub, false)
+      QueryCache.init(nil)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/")
+        |> Plug.Test.init_test_session(%{
+          hologram_user_id: "0345qHnCxCNtMoI98fgkFe"
+        })
+        |> Plug.Conn.fetch_cookies()
+        |> handle_page_request(Module101, %{}, [],
+          initial_page?: true,
+          instance_id: "test-instance-id",
+          csrf_token: @masked_csrf_token,
+          replica_id: @replica_id
+        )
+
+      assert String.contains?(conn.resp_body, "actor=0345qHnCxCNtMoI98fgkFe")
     end
 
     test "asks the connection to replace its bindings with the page's accumulated subscriptions" do
@@ -5109,10 +5984,36 @@ defmodule Hologram.ControllerTest do
         csp_nonced_elements: @csp_nonced_elements,
         initial_page?: true,
         instance_id: "test-instance-id",
-        csrf_token: @masked_csrf_token
+        csrf_token: @masked_csrf_token,
+        replica_id: @replica_id
       )
 
-      assert_receive {:identity_changed, ^session_id, 7}
+      assert_receive {:identity_changed, ^session_id, 7, _identity_tag}
+    end
+
+    test "announces the tag the page's response names" do
+      :ok = SubscriptionRegistry.register_connection("test-instance-id", self())
+
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+      topic = Realtime.session_announce_topic(session_id)
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/")
+        |> Plug.Test.init_test_session(%{hologram_session_id: session_id})
+        |> Plug.Conn.fetch_cookies()
+        |> handle_page_request(Module21, %{}, [],
+          csp_nonce: @csp_nonce,
+          csp_nonced_elements: @csp_nonced_elements,
+          initial_page?: true,
+          instance_id: "test-instance-id",
+          csrf_token: @masked_csrf_token,
+          replica_id: @replica_id
+        )
+
+      assert_receive {:identity_changed, ^session_id, 7, identity_tag}
+      assert Plug.Conn.get_resp_header(conn, "hologram-identity-tag") == [identity_tag]
     end
 
     test "does not broadcast {:identity_changed, ...} when init/3 leaves identity unchanged" do
@@ -5131,10 +6032,11 @@ defmodule Hologram.ControllerTest do
         csp_nonced_elements: @csp_nonced_elements,
         initial_page?: true,
         instance_id: "test-instance-id",
-        csrf_token: @masked_csrf_token
+        csrf_token: @masked_csrf_token,
+        replica_id: @replica_id
       )
 
-      refute_receive {:identity_changed, _session_id, _user_id}
+      refute_receive {:identity_changed, _session_id, _user_id, _identity_tag}
     end
 
     test "does not broadcast {:identity_changed, ...} when init/3 changes identity but raises" do
@@ -5154,11 +6056,64 @@ defmodule Hologram.ControllerTest do
           csp_nonced_elements: @csp_nonced_elements,
           initial_page?: true,
           instance_id: "test-instance-id",
-          csrf_token: @masked_csrf_token
+          csrf_token: @masked_csrf_token,
+          replica_id: @replica_id
         )
       end
 
-      refute_receive {:identity_changed, _session_id, _user_id}
+      refute_receive {:identity_changed, _session_id, _user_id, _identity_tag}
+    end
+
+    test "raises Hologram.MisuseError without broadcasting {:identity_changed, ...} when init/3 sets the user id to false directly" do
+      :ok = SubscriptionRegistry.register_connection("test-instance-id", self())
+
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+      topic = Realtime.session_announce_topic(session_id)
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      assert_error Hologram.MisuseError,
+                   "User ID must be a UTF-8 string or an integer, but received false",
+                   fn ->
+                     :get
+                     |> Plug.Test.conn("/")
+                     |> Plug.Test.init_test_session(%{hologram_session_id: session_id})
+                     |> Plug.Conn.fetch_cookies()
+                     |> handle_page_request(Module104, %{}, [],
+                       csp_nonce: @csp_nonce,
+                       csp_nonced_elements: @csp_nonced_elements,
+                       initial_page?: true,
+                       instance_id: "test-instance-id",
+                       csrf_token: @masked_csrf_token,
+                       replica_id: @replica_id
+                     )
+                   end
+
+      refute_receive {:identity_changed, _session_id, _user_id, _identity_tag}
+    end
+
+    test "raises Hologram.MisuseError without broadcasting {:identity_changed, ...} when page middleware sets the user id to false directly and terminates" do
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+      topic = Realtime.session_announce_topic(session_id)
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      assert_error Hologram.MisuseError,
+                   "User ID must be a UTF-8 string or an integer, but received false",
+                   fn ->
+                     :get
+                     |> Plug.Test.conn("/")
+                     |> Plug.Test.init_test_session(%{hologram_session_id: session_id})
+                     |> Plug.Conn.fetch_cookies()
+                     |> handle_page_request(Module106, %{}, [],
+                       csp_nonce: @csp_nonce,
+                       csp_nonced_elements: @csp_nonced_elements,
+                       initial_page?: true,
+                       instance_id: "test-instance-id",
+                       csrf_token: @masked_csrf_token,
+                       replica_id: @replica_id
+                     )
+                   end
+
+      refute_receive {:identity_changed, _session_id, _user_id, _identity_tag}
     end
 
     test "broadcasts {:identity_changed, ...} on the pre session's announce topic when init/3 changes identity and sets a status" do
@@ -5178,7 +6133,7 @@ defmodule Hologram.ControllerTest do
         csrf_token: @masked_csrf_token
       )
 
-      assert_receive {:identity_changed, ^session_id, 7}
+      assert_receive {:identity_changed, ^session_id, 7, _identity_tag}
     end
 
     test "does not broadcast {:identity_changed, ...} when init/3 sets a status without changing identity" do
@@ -5198,7 +6153,7 @@ defmodule Hologram.ControllerTest do
         csrf_token: @masked_csrf_token
       )
 
-      refute_receive {:identity_changed, _session_id, _user_id}
+      refute_receive {:identity_changed, _session_id, _user_id, _identity_tag}
     end
 
     test "broadcasts {:identity_changed, ...} on the pre session's announce topic when page middleware changes identity and terminates" do
@@ -5215,10 +6170,11 @@ defmodule Hologram.ControllerTest do
         csp_nonced_elements: @csp_nonced_elements,
         initial_page?: true,
         instance_id: "test-instance-id",
-        csrf_token: @masked_csrf_token
+        csrf_token: @masked_csrf_token,
+        replica_id: @replica_id
       )
 
-      assert_receive {:identity_changed, ^session_id, 7}
+      assert_receive {:identity_changed, ^session_id, 7, _identity_tag}
     end
 
     test "does not broadcast {:identity_changed, ...} when page middleware terminates without changing identity" do
@@ -5235,10 +6191,11 @@ defmodule Hologram.ControllerTest do
         csp_nonced_elements: @csp_nonced_elements,
         initial_page?: true,
         instance_id: "test-instance-id",
-        csrf_token: @masked_csrf_token
+        csrf_token: @masked_csrf_token,
+        replica_id: @replica_id
       )
 
-      refute_receive {:identity_changed, _session_id, _user_id}
+      refute_receive {:identity_changed, _session_id, _user_id, _identity_tag}
     end
 
     test "fires broadcasts queued by init/3 that ends the request" do
@@ -5297,7 +6254,8 @@ defmodule Hologram.ControllerTest do
           csp_nonced_elements: @csp_nonced_elements,
           initial_page?: true,
           instance_id: "test-instance-id",
-          csrf_token: @masked_csrf_token
+          csrf_token: @masked_csrf_token,
+          replica_id: @replica_id
         )
 
       assert Plug.Conn.get_session(conn, :hologram_user_id) == 7
@@ -5319,7 +6277,8 @@ defmodule Hologram.ControllerTest do
           csp_nonced_elements: @csp_nonced_elements,
           initial_page?: true,
           instance_id: "test-instance-id",
-          csrf_token: @masked_csrf_token
+          csrf_token: @masked_csrf_token,
+          replica_id: @replica_id
         )
 
       assert Plug.Conn.get_session(conn, :hologram_user_id) == 7
@@ -5559,8 +6518,8 @@ defmodule Hologram.ControllerTest do
         hologram_session_id: session_id
       })
 
-      assert_receive {:identity_changed, ^session_id, 7}
-      refute_receive {:identity_changed, _session_id, _user_id}
+      assert_receive {:identity_changed, ^session_id, 7, _identity_tag}
+      refute_receive {:identity_changed, _session_id, _user_id, _identity_tag}
     end
 
     test "broadcasts {:identity_changed, ...} once, with the final identity, when both runs change it" do
@@ -5574,8 +6533,8 @@ defmodule Hologram.ControllerTest do
         hologram_session_id: session_id
       })
 
-      assert_receive {:identity_changed, ^session_id, 8}
-      refute_receive {:identity_changed, _session_id, _user_id}
+      assert_receive {:identity_changed, ^session_id, 8, _identity_tag}
+      refute_receive {:identity_changed, _session_id, _user_id, _identity_tag}
     end
 
     test "does not broadcast {:identity_changed, ...} when the error page's run raises" do
@@ -5594,7 +6553,7 @@ defmodule Hologram.ControllerTest do
         })
       end
 
-      refute_receive {:identity_changed, _session_id, _user_id}
+      refute_receive {:identity_changed, _session_id, _user_id, _identity_tag}
     end
   end
 
@@ -5636,6 +6595,96 @@ defmodule Hologram.ControllerTest do
       assert {:ok, _info} = UUID.info(handshake_id)
     end
 
+    test "mints an identity for the session when the one it shows belongs to the session" do
+      shown = {"shown-id", ReplicaIdentity.issue("shown-id", "test-session-id", nil)}
+
+      conn = post_handshake_wanting_replica(%{hologram_session_id: "test-session-id"}, shown)
+
+      assert %{"replica" => %{"id" => id, "token" => token}} = Jason.decode!(conn.resp_body)
+      assert {:ok, _info} = UUID.info(id)
+      assert ReplicaIdentity.verify(token, id, "test-session-id", nil) == :ok
+      assert ReplicaIdentity.verify(token, id, "another-session", nil) == {:error, :mismatch}
+    end
+
+    test "mints an identity for the user when the one it shows belongs to the user" do
+      shown = {"shown-id", ReplicaIdentity.issue("shown-id", "test-session-id", "test-user-id")}
+
+      conn =
+        post_handshake_wanting_replica(
+          %{hologram_session_id: "test-session-id", hologram_user_id: "test-user-id"},
+          shown
+        )
+
+      assert %{"replica" => %{"id" => id, "token" => token}} = Jason.decode!(conn.resp_body)
+      assert ReplicaIdentity.verify(token, id, "another-session", "test-user-id") == :ok
+      assert ReplicaIdentity.verify(token, id, "test-session-id", nil) == {:error, :mismatch}
+
+      assert ReplicaIdentity.verify(token, id, "test-session-id", "another-user") ==
+               {:error, :mismatch}
+    end
+
+    # A page opened before the sign-in holds a session's identity, which goes on working after it.
+    test "keeps the new identity with the session when somebody has signed in on it" do
+      shown = {"shown-id", ReplicaIdentity.issue("shown-id", "test-session-id", nil)}
+
+      conn =
+        post_handshake_wanting_replica(
+          %{hologram_session_id: "test-session-id", hologram_user_id: "test-user-id"},
+          shown
+        )
+
+      assert %{"replica" => %{"id" => id, "token" => token}} = Jason.decode!(conn.resp_body)
+      assert ReplicaIdentity.verify(token, id, "test-session-id", nil) == :ok
+    end
+
+    # Minted for the session, the writes this tab has queued would be applied as the new user.
+    test "refuses a new identity when another user holds the session now" do
+      shown = {"shown-id", ReplicaIdentity.issue("shown-id", "test-session-id", "alice")}
+
+      conn =
+        post_handshake_wanting_replica(
+          %{hologram_session_id: "test-session-id", hologram_user_id: "bob"},
+          shown
+        )
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert response["replicaRefused"] == true
+      refute Map.has_key?(response, "replica")
+    end
+
+    test "refuses a new identity for a statement that isn't genuine" do
+      conn =
+        post_handshake_wanting_replica(
+          %{hologram_session_id: "test-session-id"},
+          {"shown-id", "not-a-statement"}
+        )
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert response["replicaRefused"] == true
+      refute Map.has_key?(response, "replica")
+    end
+
+    test "mints a different replica identity each time it is asked" do
+      session_data = %{hologram_session_id: "test-session-id"}
+      shown = {"shown-id", ReplicaIdentity.issue("shown-id", "test-session-id", nil)}
+
+      first = Jason.decode!(post_handshake_wanting_replica(session_data, shown).resp_body)
+      second = Jason.decode!(post_handshake_wanting_replica(session_data, shown).resp_body)
+
+      assert first["replica"]["id"] != second["replica"]["id"]
+    end
+
+    test "says nothing about an identity unless asked" do
+      conn = post_handshake("test-instance-id", %{hologram_session_id: "test-session-id"})
+
+      response = Jason.decode!(conn.resp_body)
+
+      refute Map.has_key?(response, "replica")
+      refute Map.has_key?(response, "replicaRefused")
+    end
+
     test "returns the heartbeat interval the stream will use" do
       conn = post_handshake("test-instance-id", %{hologram_session_id: "test-session-id"})
 
@@ -5653,6 +6702,93 @@ defmodule Hologram.ControllerTest do
       conn = post_handshake("test-instance-id", session_data, [], cookies)
 
       assert {:ok, %{"heartbeatIntervalMs" => 1000}} = Jason.decode(conn.resp_body)
+    end
+
+    test "names the identity tag and the user the cookie signs in" do
+      session_data = %{
+        hologram_identity_stamp: 5,
+        hologram_session_id: "test-session-id",
+        hologram_user_id: 7
+      }
+
+      conn = post_handshake("test-instance-id", session_data)
+
+      expected_tag =
+        :post
+        |> Plug.Test.conn("/", "")
+        |> Plug.Test.init_test_session(session_data)
+        |> Session.identity_tag()
+
+      assert {:ok,
+              %{
+                "actorEntityId" => nil,
+                "actorKey" => "i7",
+                "identityTag" => ^expected_tag
+              }} = Jason.decode(conn.resp_body)
+
+      assert String.starts_with?(expected_tag, "5.")
+    end
+
+    test "names a user entity's id as the actor's entity id" do
+      user_id = Hologram.Entity.generate_id()
+
+      conn =
+        post_handshake("test-instance-id", %{
+          hologram_session_id: "test-session-id",
+          hologram_user_id: user_id
+        })
+
+      assert {:ok, %{"actorEntityId" => ^user_id, "actorKey" => "u" <> _base62}} =
+               Jason.decode(conn.resp_body)
+    end
+
+    test "names no actor for a visitor" do
+      conn = post_handshake("test-instance-id", %{hologram_session_id: "test-session-id"})
+
+      assert {:ok, %{"actorEntityId" => nil, "actorKey" => nil}} =
+               Jason.decode(conn.resp_body)
+    end
+
+    test "mints a replica pair for the signed-in user" do
+      conn =
+        post_handshake("test-instance-id", %{
+          hologram_session_id: "test-session-id",
+          hologram_user_id: 7
+        })
+
+      assert {:ok, %{"sessionReplica" => %{"id" => replica_id, "token" => token}}} =
+               Jason.decode(conn.resp_body)
+
+      assert {:ok, _info} = UUID.info(replica_id)
+      assert ReplicaIdentity.verify(token, replica_id, "other-session-id", 7) == :ok
+    end
+
+    test "mints a replica pair for a visitor's session" do
+      conn = post_handshake("test-instance-id", %{hologram_session_id: "test-session-id"})
+
+      assert {:ok, %{"sessionReplica" => %{"id" => replica_id, "token" => token}}} =
+               Jason.decode(conn.resp_body)
+
+      assert ReplicaIdentity.verify(token, replica_id, "test-session-id", nil) == :ok
+      assert ReplicaIdentity.verify(token, replica_id, "other-session-id", nil) != :ok
+    end
+
+    test "mints a new replica pair on every handshake" do
+      session_data = %{hologram_session_id: "test-session-id"}
+
+      {:ok, %{"sessionReplica" => %{"id" => first_id}}} =
+        "test-instance-id"
+        |> post_handshake(session_data)
+        |> Map.fetch!(:resp_body)
+        |> Jason.decode()
+
+      {:ok, %{"sessionReplica" => %{"id" => second_id}}} =
+        "test-instance-id"
+        |> post_handshake(session_data)
+        |> Map.fetch!(:resp_body)
+        |> Jason.decode()
+
+      assert first_id != second_id
     end
 
     test "returns 401 when the session has no Hologram session_id" do
@@ -5905,12 +7041,12 @@ defmodule Hologram.ControllerTest do
     end
 
     test "gives the params missing from the query string their defaults" do
-      ETS.put(PageDigestRegistryStub.ets_table_name(), Module100, :dummy_module_100_digest)
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module111, :dummy_module_111_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module100?param_a=x&category="
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module111?param_a=x&category="
         |> subsequent_page_request_conn()
-        |> handle_subsequent_page_request(Module100)
+        |> handle_subsequent_page_request(Module111)
 
       response = Jason.decode!(conn.resp_body)
 
@@ -5919,12 +7055,12 @@ defmodule Hologram.ControllerTest do
     end
 
     test "ignores query params the page doesn't declare" do
-      ETS.put(PageDigestRegistryStub.ets_table_name(), Module100, :dummy_module_100_digest)
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module111, :dummy_module_111_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module100?param_a=x&utm_source=y&page=2"
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module111?param_a=x&utm_source=y&page=2"
         |> subsequent_page_request_conn()
-        |> handle_subsequent_page_request(Module100)
+        |> handle_subsequent_page_request(Module111)
 
       response = Jason.decode!(conn.resp_body)
 
@@ -6017,7 +7153,7 @@ defmodule Hologram.ControllerTest do
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module4)
 
-      expected_tag = identity_tag_of(%{hologram_session_id: Session.get_session_id(conn)})
+      expected_tag = identity_tag_left_by(conn)
 
       assert Plug.Conn.get_resp_header(conn, "hologram-identity-tag") == [expected_tag]
     end
@@ -6030,7 +7166,7 @@ defmodule Hologram.ControllerTest do
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module29)
 
-      expected_tag = identity_tag_of(%{hologram_session_id: Session.get_session_id(conn)})
+      expected_tag = identity_tag_left_by(conn)
 
       assert Plug.Conn.get_resp_header(conn, "hologram-identity-tag") == [expected_tag]
     end
@@ -6291,6 +7427,81 @@ defmodule Hologram.ControllerTest do
                      |> subsequent_page_request_conn()
                      |> handle_subsequent_page_request(Module42)
                    end
+    end
+  end
+
+  describe "handle_subsequent_page_request/2 build check" do
+    setup do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module110, :dummy_module_110_digest)
+
+      stub_page_module_resolver([Module110])
+    end
+
+    defp request_page_from_build(build) do
+      "/hologram/page/Hologram.Test.Fixtures.Controller.Module110"
+      |> subsequent_page_request_conn(%{}, build)
+      |> handle_subsequent_page_request(Module110)
+    end
+
+    defp assert_refused(conn) do
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 409
+      assert conn.resp_body == ""
+      assert Plug.Conn.get_resp_header(conn, "cache-control") == ["no-store"]
+      assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == []
+    end
+
+    defp assert_page(conn) do
+      assert conn.status == 200
+      assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == ["true"]
+    end
+
+    test "refuses a tab of another data model, before the page runs" do
+      conn =
+        request_page_from_build(
+          data_model_digest: "a3f9c2",
+          protocol_version: Frame.protocol_version()
+        )
+
+      assert_refused(conn)
+      refute_received :page_init_ran
+    end
+
+    test "refuses a tab of another protocol version, before the page runs" do
+      conn =
+        request_page_from_build(
+          data_model_digest: Model.digest(),
+          protocol_version: Frame.protocol_version() + 1
+        )
+
+      assert_refused(conn)
+      refute_received :page_init_ran
+    end
+
+    test "refuses a tab that names its data model but no protocol version" do
+      conn = request_page_from_build(data_model_digest: Model.digest())
+
+      assert_refused(conn)
+      refute_received :page_init_ran
+    end
+
+    test "answers a tab of the server's build with the page" do
+      conn =
+        request_page_from_build(
+          data_model_digest: Model.digest(),
+          protocol_version: Frame.protocol_version()
+        )
+
+      assert_page(conn)
+      assert_received :page_init_ran
+    end
+
+    test "answers a tab with no data layer with the page" do
+      conn = request_page_from_build([])
+
+      assert_page(conn)
+      assert_received :page_init_ran
     end
   end
 
@@ -6852,7 +8063,7 @@ defmodule Hologram.ControllerTest do
       assert_receive {:replace_subscriptions, [], nil}
       refute_receive {:replace_subscriptions, _new_sub_keys, _authorizing_user_id}
       refute_received {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
-      refute_received {:identity_changed, _session_id, _user_id}
+      refute_received {:identity_changed, _session_id, _user_id, _identity_tag}
     end
 
     test "fires no broadcast or identity change of a run whose payload can't be built" do
@@ -6875,7 +8086,7 @@ defmodule Hologram.ControllerTest do
       end
 
       refute_receive {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
-      refute_received {:identity_changed, _session_id, _user_id}
+      refute_received {:identity_changed, _session_id, _user_id, _identity_tag}
     end
 
     test "fires no broadcast or identity change of a run whose redirect target can't be resolved" do
@@ -6900,7 +8111,7 @@ defmodule Hologram.ControllerTest do
       end
 
       refute_receive {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
-      refute_received {:identity_changed, _session_id, _user_id}
+      refute_received {:identity_changed, _session_id, _user_id, _identity_tag}
     end
 
     test "leaves no subscription of a run whose payload can't be built" do
@@ -7101,6 +8312,167 @@ defmodule Hologram.ControllerTest do
     end
   end
 
+  describe "handle_sync_request/1" do
+    setup do
+      Phoenix.PubSub.subscribe(
+        Hologram.PubSub,
+        Realtime.instance_announce_topic("test-instance-id")
+      )
+
+      :ok
+    end
+
+    defp post_sync(body, opts \\ []) do
+      session = Keyword.get(opts, :session, @session)
+      csrf_token = Keyword.get(opts, :csrf_token, @masked_csrf_token)
+
+      :post
+      |> Plug.Test.conn("/hologram/sync", "")
+      |> Plug.Test.init_test_session(session)
+      |> Map.put(:body_params, body)
+      |> Plug.Conn.put_req_header("x-csrf-token", csrf_token)
+      |> handle_sync_request()
+    end
+
+    defp sync_body(overrides \\ %{}) do
+      Map.merge(
+        %{
+          "instance_id" => "test-instance-id",
+          "number" => 3,
+          "ops" => [["release", "my_key"]],
+          "replaces" => [1, 2],
+          "token" => "my_token"
+        },
+        overrides
+      )
+    end
+
+    test "passes the ops on to the stream of the instance" do
+      args = serialized_term(["shoes"])
+
+      ops = [
+        ["release", "key_1"],
+        ["subscribe", "key_2", "MyApp.Page", "products", args]
+      ]
+
+      conn = post_sync(sync_body(%{"ops" => ops}))
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 204
+      assert conn.resp_body == ""
+
+      {:ok, request} = SyncRequest.encode(3, [1, 2], ops)
+      assert_received {:sync_request, "my_token", ^request}
+    end
+
+    test "names the identity" do
+      conn = post_sync(sync_body())
+
+      assert Plug.Conn.get_resp_header(conn, "hologram-identity-tag") == [
+               Session.identity_tag(conn)
+             ]
+    end
+
+    test "passes the ops on when the caller owns the instance" do
+      :ok = SubscriptionRegistry.register_connection("test-instance-id", self())
+
+      :ok =
+        SubscriptionRegistry.update_identity(
+          "test-instance-id",
+          @session[:hologram_session_id],
+          nil
+        )
+
+      assert post_sync(sync_body()).status == 204
+      assert_received {:sync_request, "my_token", _request}
+    end
+
+    test "returns 403 when the CSRF token validation fails" do
+      {another_masked_token, _another_unmasked_token} = CSRFProtection.generate_tokens()
+
+      {conn, log} =
+        with_log(fn -> post_sync(sync_body(), csrf_token: another_masked_token) end)
+
+      assert conn.halted == true
+      assert conn.status == 403
+      assert conn.resp_body == "Forbidden"
+      assert log =~ "CSRF token validation failed"
+      refute_received {:sync_request, _token, _request}
+    end
+
+    test "returns 403 when another session established the instance" do
+      :ok = SubscriptionRegistry.register_connection("test-instance-id", self())
+      :ok = SubscriptionRegistry.update_identity("test-instance-id", "other-session-id", nil)
+
+      {conn, log} = with_log(fn -> post_sync(sync_body()) end)
+
+      assert conn.halted == true
+      assert conn.status == 403
+      assert conn.resp_body == "Forbidden"
+      assert log =~ "instance_id cross-check failed"
+      refute_received {:sync_request, _token, _request}
+    end
+
+    test "returns 403 naming the identity when the instance serves another user" do
+      :ok = SubscriptionRegistry.register_connection("test-instance-id", self())
+
+      :ok =
+        SubscriptionRegistry.update_identity(
+          "test-instance-id",
+          @session[:hologram_session_id],
+          "other-user-id"
+        )
+
+      {conn, _log} = with_log(fn -> post_sync(sync_body()) end)
+
+      assert conn.status == 403
+
+      assert Plug.Conn.get_resp_header(conn, "hologram-identity-tag") == [
+               Session.identity_tag(conn)
+             ]
+
+      refute_received {:sync_request, _token, _request}
+    end
+
+    test "returns 413 when the body is over the cap" do
+      conn = post_sync(sync_body(%{"ops" => [["release", String.duplicate("a", 1_000_001)]]}))
+
+      assert conn.halted == true
+      assert conn.status == 413
+      assert conn.resp_body == "Content Too Large"
+      refute_received {:sync_request, _token, _request}
+    end
+
+    test "returns 400 when an op is one the session doesn't know" do
+      conn = post_sync(sync_body(%{"ops" => [["release", "my_key"], ["my_op"]]}))
+
+      assert conn.halted == true
+      assert conn.status == 400
+      assert conn.resp_body == "Bad Request"
+      refute_received {:sync_request, _token, _request}
+    end
+
+    test "returns 400 when the body isn't a sync request" do
+      bodies = [
+        %{},
+        %{"_json" => []},
+        sync_body(%{"instance_id" => nil}),
+        sync_body(%{"token" => 1}),
+        sync_body(%{"token" => String.duplicate("a", 65)}),
+        sync_body(%{"number" => "3"}),
+        Map.delete(sync_body(), "number"),
+        sync_body(%{"replaces" => ["1"]}),
+        Map.delete(sync_body(), "ops"),
+        Map.delete(sync_body(), "replaces")
+      ]
+
+      Enum.each(bodies, fn body -> assert post_sync(body).status == 400 end)
+
+      refute_received {:sync_request, _token, _request}
+    end
+  end
+
   describe "send_response/2" do
     setup do
       [conn: Plug.Test.conn(:get, "/")]
@@ -7202,6 +8574,47 @@ defmodule Hologram.ControllerTest do
 
       assert bindings == []
       assert refreshed == []
+    end
+
+    test "checks the tombstones of the request's instance only" do
+      start_supervised!(Store)
+
+      token = Receipt.issue(:room_a, "page", "test-instance-id", "test-user-id")
+      {:ok, %Receipt{created_at: receipt_created_at}} = Receipt.verify(token)
+
+      verify = fn ->
+        {_bindings, refreshed} =
+          verify_and_refresh_receipts(
+            [token],
+            "test-instance-id",
+            "test-session-id",
+            "test-user-id"
+          )
+
+        refreshed
+      end
+
+      own = Instance.new("my_db_1")
+      Instance.put_current(own)
+
+      [binding_key, channel_key] =
+        Enum.map(
+          [{{:user, "test-user-id"}, :room_a, "page"}, {{:user, "test-user-id"}, :room_a}],
+          &Tombstone.key/1
+        )
+
+      other = Instance.new("my_db_2")
+
+      for key <- [binding_key, channel_key] do
+        Tombstone.insert(key, receipt_created_at + 1)
+        assert verify.() == []
+
+        Instance.put_current(other)
+        assert [{:room_a, "page", _fresh_token}] = verify.()
+
+        Instance.put_current(own)
+        :ets.delete(Tombstone.ets_table_name(), key)
+      end
     end
 
     test "skips nil identity levels when checking tombstones" do

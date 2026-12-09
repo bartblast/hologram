@@ -1,5 +1,7 @@
 defmodule Hologram.LiveReload.DiagnosticTest do
-  use Hologram.Test.BasicCase, async: true
+  # async: false - capturing stderr takes what every process of the VM prints, so a compile
+  # warning from a test running beside these lands in the captured diagnostic.
+  use Hologram.Test.BasicCase, async: false
 
   import ExUnit.CaptureIO
   import Hologram.LiveReload.Diagnostic

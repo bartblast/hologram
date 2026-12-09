@@ -151,10 +151,12 @@ jobs:
       - name: Check lib project compiles without warnings
         run: mix compile --all-warnings --warnings-as-errors
 
-      # Step: Execute lib Elixir tests, except the compile task tests, which run in
-      # lib_compile_task_tests.
+      # Step: Execute lib Elixir tests, except the ones that run in a job of their own: the
+      # compile task tests (lib_compile_task_tests), the database tests (lib_database_tests)
+      # and the consistency tests (lib_checks). Excluding the database tests also tells the
+      # suite's test helper not to boot the database, so this job needs no server.
       - name: Run lib Elixir tests
-        run: mix test --warnings-as-errors --exclude consistency --exclude compile_task
+        run: mix test --warnings-as-errors --exclude consistency --exclude compile_task --exclude database
 
       # Step: Execute lib JavaScript tests.
       - name: Run lib JavaScript tests
@@ -169,8 +171,8 @@ jobs:
       # Mix.Tasks.Compile.HologramTest (tagged :compile_task) is most of the lib suite's serial
       # phase, and a test module cannot be split across jobs, so it runs in a job of its own on
       # every tier, alongside the rest of the suite. The split is by tag rather than with
-      # --partitions, which assigns files by a hash of their names: the module's job would then
-      # also get whatever files hash with it.
+      # --partitions, which sorts the test files and deals them out in turn: the module's job
+      # would then also get every Nth other file.
       #
       # The module's file is named in the test step rather than selected with
       # --only compile_task: selecting by tag makes ExUnit load every test file of the suite
@@ -239,9 +241,442 @@ jobs:
           timeout_minutes: 3
           max_attempts: 10
 
-      # Step: Execute lib compile task tests.
+      # Step: Execute lib compile task tests. The module holds no database test, and
+      # --exclude database tells the suite's test helper not to boot the database, so this job
+      # needs no server.
       - name: Run lib compile task tests
-        run: mix test --warnings-as-errors test/elixir/mix/tasks/compile/hologram_test.exs
+        run: mix test --warnings-as-errors --exclude database test/elixir/mix/tasks/compile/hologram_test.exs
+
+  lib_database_tests:
+    runs-on: ${{ matrix.os }}
+    if: ${{ !github.event.pull_request.draft }}
+    name: Lib Database Tests (partition ${{ matrix.partition }} of ${{ matrix.partitions }}) on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}
+    strategy:
+      fail-fast: false
+      # The database tests (tagged :database: the modules of FixtureDatabaseCase and
+      # ScratchDatabaseCase, and the files tagged by hand) are the only lib tests that need a
+      # Postgres server, so they run in a job of their own and only this job starts one.
+      #
+      # They are selected by the tag alone, which makes ExUnit load every test file of the
+      # job's partition before it excludes the rest. A list of paths would load fewer, but the
+      # other lib jobs exclude by the same tag, so a database test in a file off such a list
+      # would run in no job and nothing would fail.
+      #
+      # Each tier is split across runners, because in one job these tests took longer than any
+      # other job of a run. Most of that time is tests that run one at a time, so more
+      # cores would not help, but another runner with its own Postgres server does. Windows
+      # gets more partitions because it is slower.
+      #
+      # Every tier must list each partition from 1 to its partitions value: a missing one
+      # silently skips its files.
+      #
+      # The tiers, not the partitions, must stay in sync with the lib_tests matrix. See the
+      # notes on the bounds there.
+      matrix:
+        include:
+          - os: ubuntu-latest
+            elixir: "1.19.5"
+            otp: "28.5"
+            partition: 1
+            partitions: 2
+          - os: ubuntu-latest
+            elixir: "1.19.5"
+            otp: "28.5"
+            partition: 2
+            partitions: 2
+          - os: ubuntu-latest
+            elixir: "1.20.0"
+            otp: "28.5"
+            partition: 1
+            partitions: 2
+          - os: ubuntu-latest
+            elixir: "1.20.0"
+            otp: "28.5"
+            partition: 2
+            partitions: 2
+          - os: ubuntu-latest
+            elixir: "1.20.0"
+            otp: "29.0"
+            partition: 1
+            partitions: 2
+          - os: ubuntu-latest
+            elixir: "1.20.0"
+            otp: "29.0"
+            partition: 2
+            partitions: 2
+          - os: windows-2022
+            elixir: "1.20.0"
+            otp: "29.0"
+            partition: 1
+            partitions: 3
+          - os: windows-2022
+            elixir: "1.20.0"
+            otp: "29.0"
+            partition: 2
+            partitions: 3
+          - os: windows-2022
+            elixir: "1.20.0"
+            otp: "29.0"
+            partition: 3
+            partitions: 3
+    env:
+      MIX_TEST_PARTITION: ${{ matrix.partition }}
+      # What the "Sample runner activity" steps ask the server. Every type of process, not only
+      # the clients, since any of them can hold up a DROP DATABASE. The whitespace of a query is
+      # collapsed to keep its row on one line.
+      ACTIVITY_QUERY: >-
+        SELECT clock_timestamp(), pid, backend_type, datname, usename, application_name, state,
+        wait_event_type, wait_event, backend_start, query_start,
+        regexp_replace(left(query, 200), '\s+', ' ', 'g') AS query
+        FROM pg_stat_activity ORDER BY pid
+    steps:
+      # Step: Setup Elixir + Erlang/OTP image as the base.
+      - name: Set up Elixir
+        uses: erlef/setup-beam@v1
+        with:
+          hexpm-mirrors: |
+            https://builds.hex.pm
+            https://cdn.jsdelivr.net/hex
+          elixir-version: ${{ matrix.elixir }}
+          otp-version: ${{ matrix.otp }}
+
+      # Step: Checkout the code.
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      ### LIB CHECKS ###
+
+      # Step: Define how to cache the lib Elixir dependencies.
+      - name: Cache lib Elixir deps
+        id: cache-lib-elixir-deps
+        uses: actions/cache@v6
+        env:
+          cache-name: cache-lib-elixir-deps
+        with:
+          path: deps
+          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('mix.lock') }}
+
+      # Step: Define how to cache the lib Elixir build.
+      - name: Cache lib Elixir build
+        id: cache-lib-elixir-build
+        uses: actions/cache@v6
+        env:
+          cache-name: cache-lib-elixir-build
+        with:
+          path: _build
+          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('mix.lock') }}
+
+      # Step: Download lib Elixir dependencies.
+      # If unchanged, uses the cached version.
+      - name: Download lib Elixir deps
+        uses: nick-fields/retry@v4
+        with:
+          command: mix deps.get
+          timeout_minutes: 3
+          max_attempts: 10
+
+      # Step: Start the runner image's preinstalled Postgres server (service containers are
+      # Linux-only, so both OSes start the local server and align it with the zero-config
+      # test defaults: localhost:5432, postgres/postgres).
+      - name: Start Postgres (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo systemctl start postgresql.service
+          sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
+          sudo -u postgres psql -c "SELECT version();"
+
+          # Make the server self-report what a stalled query was waiting on: lock waits
+          # name the blocking session, checkpoints show an I/O storm, and any statement
+          # over two seconds logs its true duration - the backend finishes and logs even
+          # when the client has given up on it. The connection lines tie the PID a stalled
+          # DROP DATABASE waits for to a user, a database and how far its login got.
+          # Uploaded by the failure-only steps below.
+          sudo -u postgres psql -c "ALTER SYSTEM SET log_lock_waits = on;"
+          sudo -u postgres psql -c "ALTER SYSTEM SET log_min_duration_statement = 2000;"
+          sudo -u postgres psql -c "ALTER SYSTEM SET log_checkpoints = on;"
+          sudo -u postgres psql -c "ALTER SYSTEM SET log_connections = on;"
+          sudo -u postgres psql -c "ALTER SYSTEM SET log_disconnections = on;"
+          sudo -u postgres psql -c "SELECT pg_reload_conf();"
+
+      # Step: Sample the runner, so a stalled query can be told apart from a stalled
+      # machine - the st column is CPU stolen by the hypervisor, r is the run queue. The
+      # server's processes are sampled too, since only pg_stat_activity names what a stalled
+      # query's own session waits on. Uploaded by the failure-only steps below.
+      - name: Sample runner activity (Linux)
+        if: runner.os == 'Linux'
+        env:
+          PGCLIENTENCODING: UTF8
+          PGPASSWORD: postgres
+        run: |
+          diagnostics="$RUNNER_TEMP/diagnostics"
+          mkdir -p "$diagnostics"
+
+          nohup vmstat -t 5 > "$diagnostics/vmstat.log" 2>&1 &
+
+          printf '%s \\watch 5\n' "$ACTIVITY_QUERY" > "$RUNNER_TEMP/activity.sql"
+
+          # \watch stops for good on an error or a lost connection, so psql is started again.
+          nohup bash -c '
+            while true; do
+              psql -h localhost -U postgres -d postgres -X --csv -f "$RUNNER_TEMP/activity.sql"
+              sleep 5
+            done
+          ' > "$diagnostics/activity.csv" 2> "$diagnostics/activity.err" &
+
+      # Step: Restore Postgres 16's server files on Windows, the folders "Start Postgres
+      # (Windows)" unpacks from EDB's binaries zip on a miss. The key names the version, so a
+      # version change downloads the new zip.
+      - name: Restore Postgres cache (Windows)
+        id: restore-postgres-cache-windows
+        if: runner.os == 'Windows'
+        uses: actions/cache/restore@v6
+        with:
+          key: postgres-windows-16.4-1
+          path: ${{ runner.temp }}\pgsql
+
+      # The windows-2022 image preinstalls Postgres 14, below Hologram's Postgres 15 floor
+      # (NULLS NOT DISTINCT index + indnullsnotdistinct introspection) - run 16 instead of
+      # starting the preinstalled service.
+      - name: Start Postgres (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PGPASSWORD: postgres
+        run: |
+          # The server's files from EDB's binaries zip, then initdb and pg_ctl. EDB's installer
+          # unpacks a full distribution and registers a Windows service, which a test run has
+          # no use for. Downloaded from EDB rather than through Chocolatey: the community feed
+          # rate-limits CI runners and answers "package was not found" while it does, which no
+          # amount of retrying resolves (it outlasted three attempts on 2026-08-14). The
+          # version is pinned so a CI run is reproducible.
+          $pgsql = "$env:RUNNER_TEMP\pgsql"
+          $pgdata = "$env:RUNNER_TEMP\pgdata"
+          $psql = "$pgsql\bin\psql.exe"
+          $diagnostics = "$env:RUNNER_TEMP\diagnostics"
+          $zip = "$env:RUNNER_TEMP\postgresql-16-windows-x64-binaries.zip"
+          $url = "https://get.enterprisedb.com/postgresql/postgresql-16.4-1-windows-x64-binaries.zip"
+
+          # EDB publishes no checksum file, so this one was taken from the artifact itself on
+          # 2026-10-14, a download of 338,727,828 bytes. Nothing else authenticates what is
+          # about to run as administrator: the URL pins a name, not the bytes served under it.
+          $expectedSha256 = "3508D8F085BC3980F38211A82E3F31E5FCAE9952105D3DC2F8BE67B64A822BAA"
+
+          function Write-Phase($phase) { Write-Host "$(Get-Date -Format HH:mm:ss) $phase" }
+
+          # The files come from the restore step above while its entry lasts. A miss - a
+          # version change, or an entry evicted after a week unused - downloads the zip.
+          if (Test-Path "$pgsql\bin\pg_ctl.exe") {
+            Write-Phase "server files restored from the cache"
+          } else {
+            Write-Phase "cache miss, downloading the zip"
+
+            foreach ($attempt in 1..3) {
+              try {
+                Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+              } catch {
+                Write-Host "download attempt $attempt failed: $_"
+
+                # A failed transfer leaves what it managed to write, and those bytes would
+                # fail the checksum below - which is fatal by design, turning a dropped
+                # connection into a failed job. Removing them lets the retry mean something.
+                Remove-Item $zip -Force -ErrorAction SilentlyContinue
+              }
+
+              if (Test-Path $zip) { break }
+
+              if ($attempt -eq 3) {
+                throw "the Postgres 16 zip was not downloaded after 3 attempts - see the output above"
+              }
+
+              Start-Sleep -Seconds (15 * $attempt)
+            }
+
+            $sha256 = (Get-FileHash -Path $zip -Algorithm SHA256).Hash
+
+            # Fatal rather than retried: a mismatch means the bytes are not the artifact this
+            # workflow pinned, and downloading them again cannot make them so.
+            if ($sha256 -ne $expectedSha256) {
+              throw "Postgres zip checksum mismatch - expected $expectedSha256, got $sha256"
+            }
+
+            Write-Phase "unpacking the server's folders"
+
+            # Only what a server needs: the executables with their DLLs, the extensions, and
+            # what initdb reads. They are 119 MB of the archive's 920 MB unpacked - pgAdmin,
+            # the debug symbols, StackBuilder, the headers and the docs stay out of the cache.
+            # Windows' own tar, by its full path: it reads zip archives, and a GNU tar earlier
+            # on the PATH would not.
+            & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $env:RUNNER_TEMP pgsql/bin pgsql/lib pgsql/share
+
+            if ($LASTEXITCODE -ne 0) {
+              throw "unpacking the Postgres zip failed - see the output above"
+            }
+
+            Remove-Item $zip -Force
+          }
+
+          Write-Phase "initdb"
+
+          # A fresh data directory every run, never cached. Trust auth: the suite's
+          # postgres/postgres credentials are accepted as they are.
+          & "$pgsql\bin\initdb.exe" -U postgres --auth=trust -E UTF8 -D $pgdata
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "initdb failed - see the output above"
+          }
+
+          Write-Phase "starting the server"
+
+          New-Item -ItemType Directory -Force -Path $diagnostics | Out-Null
+
+          # Postgres refuses to run under an administrative account, and the runner's is one:
+          # pg_ctl and initdb start it under a restricted token. A refused start leaves its
+          # reason in the server's log, printed here.
+          & "$pgsql\bin\pg_ctl.exe" -D $pgdata -l "$diagnostics\postgres.log" -o "-p 5432" start -w
+
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content "$diagnostics\postgres.log" -ErrorAction SilentlyContinue
+            throw "Postgres 16 did not start - its log is above"
+          }
+
+          Write-Phase "checking the server"
+
+          # pg_ctl -w returns once the server accepts connections, so the first probe should
+          # answer. The loop stays for the version check: the port is whatever holds it, and
+          # this image ships Postgres 14. A running 14 would answer here and the suite would
+          # quietly run below Hologram's floor.
+          foreach ($attempt in 1..30) {
+            $reported = & $psql -U postgres -tAc "SHOW server_version_num"
+
+            if ($LASTEXITCODE -eq 0) {
+              $serverVersion = ($reported | Out-String).Trim()
+
+              if ([int]$serverVersion -lt 160000) {
+                throw "port 5432 is served by server_version_num $serverVersion, not the 16 this job started - another server is holding it"
+              }
+
+              & $psql -U postgres -c "SELECT version();"
+
+              break
+            }
+
+            if ($attempt -eq 30) {
+              throw "Postgres 16 started but never accepted connections - see the output above"
+            }
+
+            Start-Sleep -Seconds 2
+          }
+
+          # The database lives for this job alone, so nothing is gained by waiting for the disk
+          # on every commit, and the scratch tier creates and drops a database per test.
+          # Measured on this runner: the tests' serial phase took about 113 s with the three
+          # settings off against about 132 s with the server as installed. The Linux step
+          # does not set them, since the same trial showed no difference there.
+          & $psql -U postgres -c "ALTER SYSTEM SET fsync = off;"
+          & $psql -U postgres -c "ALTER SYSTEM SET synchronous_commit = off;"
+          & $psql -U postgres -c "ALTER SYSTEM SET full_page_writes = off;"
+
+          # The same self-reporting as in the Linux step, where the reasons are. The prefix is
+          # the one Debian's packages set. Without it a line has no user or database.
+          & $psql -U postgres -c "ALTER SYSTEM SET log_lock_waits = on;"
+          & $psql -U postgres -c "ALTER SYSTEM SET log_min_duration_statement = 2000;"
+          & $psql -U postgres -c "ALTER SYSTEM SET log_connections = on;"
+          & $psql -U postgres -c "ALTER SYSTEM SET log_disconnections = on;"
+          & $psql -U postgres -c "ALTER SYSTEM SET log_line_prefix = '%m [%p] %q%u@%d ';"
+          & $psql -U postgres -c "SELECT pg_reload_conf();"
+
+          Write-Phase "ready"
+
+      # Step: Sample the runner and the server's processes, as the Linux step does.
+      - name: Sample runner activity (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        # Without the encoding psql can pick the console's, and then a query with a character
+        # outside it fails the sample.
+        env:
+          PGCLIENTENCODING: UTF8
+          PGPASSWORD: postgres
+        run: |
+          $diagnostics = "$env:RUNNER_TEMP\diagnostics"
+
+          # Add-Content closes the file after each sample, so none is left in a buffer.
+          @'
+          $counters = @(
+            '\Processor(_Total)\% Processor Time'
+            '\System\Processor Queue Length'
+            '\Memory\Available MBytes'
+            '\PhysicalDisk(_Total)\Current Disk Queue Length'
+          )
+
+          Get-Counter -Counter $counters -Continuous -SampleInterval 5 | ForEach-Object {
+            $values = foreach ($sample in $_.CounterSamples) {
+              $name = $sample.Path.Split('\')[-1]
+              "$name = $([math]::Round($sample.CookedValue, 1))"
+            }
+
+            $time = $_.Timestamp.ToString('yyyy-MM-dd HH:mm:ss')
+            Add-Content "$env:RUNNER_TEMP\diagnostics\load.log" "$time $($values -join ', ')"
+          }
+          '@ | Set-Content "$env:RUNNER_TEMP\load.ps1"
+
+          # psql writes the samples itself (-o), since it flushes the file after each one. It is
+          # started again when \watch stops, as in the Linux step, each time with a new file,
+          # because -o empties an existing one.
+          "$env:ACTIVITY_QUERY \watch 5" | Set-Content "$env:RUNNER_TEMP\activity.sql"
+
+          @'
+          $psql = "$env:RUNNER_TEMP\pgsql\bin\psql.exe"
+
+          for ($run = 1; ; $run++) {
+            $output = "$env:RUNNER_TEMP\diagnostics\activity-$run.csv"
+
+            & $psql -h localhost -U postgres -d postgres -X --csv -f "$env:RUNNER_TEMP\activity.sql" -o $output
+            Start-Sleep -Seconds 5
+          }
+          '@ | Set-Content "$env:RUNNER_TEMP\activity.ps1"
+
+          # The errors are redirected inside the new process. With Start-Process's own redirects
+          # it would inherit this step's output pipes, and when those are still open 5 seconds
+          # after the step ends, the runner kills every process the step started.
+          foreach ($name in "load", "activity") {
+            $command = "& $env:RUNNER_TEMP\$name.ps1 2> $diagnostics\$name.err"
+            Start-Process pwsh -WindowStyle Hidden -ArgumentList "-NoProfile", "-Command", $command
+          }
+
+      # Step: Save Postgres 16's server files on a cache miss, right after they are unpacked
+      # rather than at the end of the job, so that a run whose tests fail still keeps them.
+      - name: Save Postgres cache (Windows)
+        if: runner.os == 'Windows' && steps.restore-postgres-cache-windows.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          key: postgres-windows-16.4-1
+          path: ${{ runner.temp }}\pgsql
+
+      # Step: Execute this partition's share of the lib database tests.
+      # Mix sorts the test files and deals them out in turn across the partitions, selecting
+      # this runner's share with MIX_TEST_PARTITION.
+      - name: Run lib database tests
+        run: mix test --warnings-as-errors --only database --partitions ${{ matrix.partitions }}
+
+      # Step: On failure, put the server's whole log next to the samples. The Windows server
+      # writes its log there by itself.
+      - name: Collect Postgres log (Linux)
+        if: ${{ failure() && runner.os == 'Linux' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/diagnostics"
+          sudo install -o "$(id -u)" -m 644 /var/log/postgresql/postgresql-*-main.log "$RUNNER_TEMP/diagnostics"
+
+      # Step: On failure, archive what the server and the machine were doing - a stalled
+      # query is diagnosable only from this side, because the client's timeout destroys
+      # the evidence when it fires.
+      - name: Archive stall diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lib-database-diagnostics-${{ matrix.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-partition-${{ matrix.partition }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diagnostics
 
   lib_checks:
     runs-on: ubuntu-latest
@@ -267,6 +702,7 @@ jobs:
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
+        id: setup-beam
         uses: erlef/setup-beam@v1
         with:
           hexpm-mirrors: |
@@ -373,12 +809,14 @@ jobs:
 
       # Step: Restore lib Dialyzer PLT cache.
       # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
+      # and the matrix one doesn't change with an OTP patch release.
       - name: Restore lib Dialyzer PLT cache
         id: restore-lib-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-lib-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('mix.lock') }}
+            dialyzer-plt-lib-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('mix.lock') }}
           path: |
             plts
 
@@ -396,7 +834,7 @@ jobs:
         if: ${{ steps.restore-lib-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-lib-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('mix.lock') }}
+            dialyzer-plt-lib-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('mix.lock') }}
           path: |
             plts
 
@@ -406,15 +844,16 @@ jobs:
 
       # Step: Check that all lib test scripts have valid file names.
       - name: Check lib test file names
-        run: mix holo.test.check_file_names test/elixir
+        run: mix holo.check.test_file_names test/elixir
 
       # Step: Run lib JavaScript static code analysis with ESLint.
       - name: Run lib JavaScript static code analysis with ESLint
         run: mix eslint
 
-      # Step: Execute lib Elixir consistency tests.
+      # Step: Execute lib Elixir consistency tests. --exclude database tells the suite's test
+      # helper not to boot the database, so this job needs no server.
       - name: Run lib Elixir consistency tests
-        run: mix test --warnings-as-errors --only consistency
+        run: mix test --warnings-as-errors --only consistency --exclude database
 
   feature_tests:
     runs-on: ubuntu-latest
@@ -444,16 +883,11 @@ jobs:
         # is its own runner running one browser at a time, so per-runner load is
         # unchanged no matter how many partitions there are.
         #
-        # Two bounds pin the count. Below, no partition count beats ~2 minutes:
-        # operators_test.exs holds 44 of the suite's ~600 tests and a single file
-        # cannot be split across partitions, and every partition repeats ~50s of
-        # checkout, setup and compile. Above, the account runs at most 20 concurrent
-        # jobs, and the other jobs in this workflow take 7 of them.
-        #
-        # 8 is the policy choice between them: ~4 minutes, 15 concurrent jobs, and
-        # enough headroom that no partition waits for a runner. More partitions keep
-        # helping - 12 would save a further ~40s - but at 19 jobs a queued partition
-        # would cost more than the balance gains.
+        # More partitions help less and less: a single file cannot be split across
+        # partitions, and every partition repeats the checkout, setup and compile. Each
+        # one also takes a runner from the account's limit on concurrent jobs, which all
+        # runs share. 8 is enough, because the feature tests are not the longest jobs of
+        # a run.
         #
         # Must stay in sync with --partitions in the test step below. A partition
         # listed here but outside that range fails loudly, but dropping one silently
@@ -469,6 +903,7 @@ jobs:
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
+        id: setup-beam
         uses: erlef/setup-beam@v1
         with:
           hexpm-mirrors: |
@@ -568,18 +1003,24 @@ jobs:
 
       # Step: Restore feature tests app Dialyzer PLT cache.
       # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
+      # and the matrix one doesn't change with an OTP patch release.
+      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
+      # are restored instead, and the next step updates them, which is faster than a build from scratch.
       - name: Restore feature tests app Dialyzer PLT cache
         id: restore-feature-tests-app-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-feature-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/features/mix.lock') }}
+            dialyzer-plt-feature-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/features/mix.lock') }}
           path: |
             test/features/priv/plts
+          restore-keys: |
+            dialyzer-plt-feature-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-
         if: ${{ env.IS_FIRST_PARTITION == 'true' }}
 
-      # Step: Create feature tests app Dialyzer PLTs if no cache was found.
-      - name: Create feature tests app Dialyzer PLTs
+      # Step: Create or update feature tests app Dialyzer PLTs if no cache with the exact key was found.
+      - name: Create or update feature tests app Dialyzer PLTs
         if: ${{ env.IS_FIRST_PARTITION == 'true' && steps.restore-feature-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         run: mix dialyzer --plt
 
@@ -592,7 +1033,7 @@ jobs:
         if: ${{ env.IS_FIRST_PARTITION == 'true' && steps.restore-feature-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-feature-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/features/mix.lock') }}
+            dialyzer-plt-feature-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/features/mix.lock') }}
           path: |
             test/features/priv/plts
 
@@ -604,7 +1045,15 @@ jobs:
       # Step: Check that all feature tests app test scripts have valid file names.
       - name: Check feature tests app test file names
         if: ${{ env.IS_FIRST_PARTITION == 'true' }}
-        run: mix holo.test.check_file_names test
+        run: mix holo.check.test_file_names test
+
+      # Step: Start the runner image's preinstalled Postgres server, aligned with the
+      # zero-config test defaults (localhost:5432, postgres/postgres) - the feature app
+      # declares entities, which activates the Hologram database.
+      - name: Start Postgres
+        run: |
+          sudo systemctl start postgresql.service
+          sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
 
       # Step: Execute this partition's share of the feature tests app Elixir tests.
       # Mix sorts the test files and deals them round-robin across the partitions,
@@ -626,7 +1075,7 @@ jobs:
       # Step: Archive the ChromeDriver logs of a run that failed or recovered from a browser hang.
       - name: Archive ChromeDriver logs
         # Execute the step if the job has failed or a browser hang was reported, but don't execute it if the job has been canceled.
-        if: ${{ !cancelled() && (failure() || hashFiles('test/features/tmp/chromedriver/hangs.txt') != '') }}
+        if: ${{ !cancelled() && (failure() || hashFiles('test/features/tmp/chromedriver/**/hangs.txt') != '') }}
         uses: actions/upload-artifact@v7
         with:
           name: chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}-partition-${{ matrix.partition }}
@@ -634,7 +1083,11 @@ jobs:
 
   feature_tests_https:
     runs-on: ubuntu-latest
-    if: ${{ !github.event.pull_request.draft }}
+    # Started once the lib checks have ended, so that fewer jobs start together, since the
+    # account's limit on concurrent jobs is shared by all runs. Not a dependency: it runs
+    # however the checks ended, and it is still done before the longest jobs are.
+    needs: lib_checks
+    if: ${{ !cancelled() && !github.event.pull_request.draft }}
     name: Feature Tests over HTTPS on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
     defaults:
       run:
@@ -726,6 +1179,14 @@ jobs:
       - name: Check feature tests app project compiles without warnings
         run: mix compile --all-warnings --warnings-as-errors
 
+      # Step: Start the runner image's preinstalled Postgres server, aligned with the
+      # zero-config test defaults (localhost:5432, postgres/postgres) - the feature app
+      # declares entities, which activates the Hologram database.
+      - name: Start Postgres
+        run: |
+          sudo systemctl start postgresql.service
+          sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
+
       # Step: Execute the feature tests that touch the SSE stream, over HTTP/2. The rest of
       # the suite doesn't touch the transport and runs over HTTP/1.1 in feature_tests. The
       # codebase checks run there too, so this job repeats none of them.
@@ -744,7 +1205,7 @@ jobs:
       # Step: Archive the ChromeDriver logs of a run that failed or recovered from a browser hang.
       - name: Archive ChromeDriver logs
         # Execute the step if the job has failed or a browser hang was reported, but don't execute it if the job has been canceled.
-        if: ${{ !cancelled() && (failure() || hashFiles('test/features/tmp/chromedriver/hangs.txt') != '') }}
+        if: ${{ !cancelled() && (failure() || hashFiles('test/features/tmp/chromedriver/**/hangs.txt') != '') }}
         uses: actions/upload-artifact@v7
         with:
           name: https-chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}
@@ -752,9 +1213,9 @@ jobs:
 
   cluster_tests:
     runs-on: ubuntu-latest
-    # Started once the lib checks have ended, so that 18 jobs start together and none waits on
-    # the account's limit of 20 concurrent jobs. Not a dependency: it runs however the checks
-    # ended, and it is still done long before the longest jobs are.
+    # Started once the lib checks have ended, so that fewer jobs start together, since the
+    # account's limit on concurrent jobs is shared by all runs. Not a dependency: it runs
+    # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     name: Cluster Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
@@ -777,6 +1238,7 @@ jobs:
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
+        id: setup-beam
         uses: erlef/setup-beam@v1
         with:
           hexpm-mirrors: |
@@ -845,18 +1307,24 @@ jobs:
 
       # Step: Restore cluster tests app Dialyzer PLT cache.
       # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
+      # and the matrix one doesn't change with an OTP patch release.
+      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
+      # are restored instead, and the next step updates them, which is faster than a build from scratch.
       - name: Restore cluster tests app Dialyzer PLT cache
         id: restore-cluster-tests-app-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-cluster-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/cluster/mix.lock') }}
+            dialyzer-plt-cluster-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/cluster/mix.lock') }}
           path: |
             test/cluster/priv/plts
+          restore-keys: |
+            dialyzer-plt-cluster-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
 
-      # Step: Create cluster tests app Dialyzer PLTs if no cache was found.
-      - name: Create cluster tests app Dialyzer PLTs
+      # Step: Create or update cluster tests app Dialyzer PLTs if no cache with the exact key was found.
+      - name: Create or update cluster tests app Dialyzer PLTs
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-cluster-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         run: mix dialyzer --plt
 
@@ -869,7 +1337,7 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-cluster-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-cluster-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/cluster/mix.lock') }}
+            dialyzer-plt-cluster-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/cluster/mix.lock') }}
           path: |
             test/cluster/priv/plts
 
@@ -881,7 +1349,15 @@ jobs:
       # Step: Check that all cluster tests app test scripts have valid file names.
       - name: Check cluster tests app test file names
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
-        run: mix holo.test.check_file_names test
+        run: mix holo.check.test_file_names test
+
+      # Step: Start the runner image's preinstalled Postgres server, aligned with the
+      # zero-config test defaults (localhost:5432, postgres/postgres) - the cluster app
+      # declares entities, which activates the Hologram database on every node it boots.
+      - name: Start Postgres
+        run: |
+          sudo systemctl start postgresql.service
+          sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
 
       # Step: Execute cluster tests app Elixir tests.
       - name: Run cluster tests app Elixir tests
@@ -899,16 +1375,16 @@ jobs:
       # Step: Archive the ChromeDriver logs of a run that failed or recovered from a browser hang.
       - name: Archive ChromeDriver logs
         # Execute the step if the job has failed or a browser hang was reported, but don't execute it if the job has been canceled.
-        if: ${{ !cancelled() && (failure() || hashFiles('test/cluster/tmp/chromedriver/hangs.txt') != '') }}
+        if: ${{ !cancelled() && (failure() || hashFiles('test/cluster/tmp/chromedriver/**/hangs.txt') != '') }}
         uses: actions/upload-artifact@v7
         with:
           name: cluster-chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}
           path: test/cluster/tmp/chromedriver
   cowboy_tests:
     runs-on: ubuntu-latest
-    # Started once the lib checks have ended, so that 18 jobs start together and none waits on
-    # the account's limit of 20 concurrent jobs. Not a dependency: it runs however the checks
-    # ended, and it is still done long before the longest jobs are.
+    # Started once the lib checks have ended, so that fewer jobs start together, since the
+    # account's limit on concurrent jobs is shared by all runs. Not a dependency: it runs
+    # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     name: Cowboy Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
@@ -931,6 +1407,7 @@ jobs:
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
+        id: setup-beam
         uses: erlef/setup-beam@v1
         with:
           hexpm-mirrors: |
@@ -1019,18 +1496,24 @@ jobs:
 
       # Step: Restore cowboy tests app Dialyzer PLT cache.
       # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
+      # and the matrix one doesn't change with an OTP patch release.
+      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
+      # are restored instead, and the next step updates them, which is faster than a build from scratch.
       - name: Restore cowboy tests app Dialyzer PLT cache
         id: restore-cowboy-tests-app-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-cowboy-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/cowboy/mix.lock') }}
+            dialyzer-plt-cowboy-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/cowboy/mix.lock') }}
           path: |
             test/cowboy/priv/plts
+          restore-keys: |
+            dialyzer-plt-cowboy-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
 
-      # Step: Create cowboy tests app Dialyzer PLTs if no cache was found.
-      - name: Create cowboy tests app Dialyzer PLTs
+      # Step: Create or update cowboy tests app Dialyzer PLTs if no cache with the exact key was found.
+      - name: Create or update cowboy tests app Dialyzer PLTs
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-cowboy-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         run: mix dialyzer --plt
 
@@ -1043,7 +1526,7 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-cowboy-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-cowboy-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/cowboy/mix.lock') }}
+            dialyzer-plt-cowboy-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/cowboy/mix.lock') }}
           path: |
             test/cowboy/priv/plts
 
@@ -1055,7 +1538,7 @@ jobs:
       # Step: Check that all cowboy tests app test scripts have valid file names.
       - name: Check cowboy tests app test file names
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
-        run: mix holo.test.check_file_names test
+        run: mix holo.check.test_file_names test
 
       # Step: Execute cowboy tests app Elixir tests.
       - name: Run cowboy tests app Elixir tests
@@ -1073,16 +1556,16 @@ jobs:
       # Step: Archive the ChromeDriver logs of a run that failed or recovered from a browser hang.
       - name: Archive ChromeDriver logs
         # Execute the step if the job has failed or a browser hang was reported, but don't execute it if the job has been canceled.
-        if: ${{ !cancelled() && (failure() || hashFiles('test/cowboy/tmp/chromedriver/hangs.txt') != '') }}
+        if: ${{ !cancelled() && (failure() || hashFiles('test/cowboy/tmp/chromedriver/**/hangs.txt') != '') }}
         uses: actions/upload-artifact@v7
         with:
           name: cowboy-chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}
           path: test/cowboy/tmp/chromedriver
   ecosystem_tests:
     runs-on: ubuntu-latest
-    # Started once the lib checks have ended, so that 18 jobs start together and none waits on
-    # the account's limit of 20 concurrent jobs. Not a dependency: it runs however the checks
-    # ended, and it is still done long before the longest jobs are.
+    # Started once the lib checks have ended, so that fewer jobs start together, since the
+    # account's limit on concurrent jobs is shared by all runs. Not a dependency: it runs
+    # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     name: Ecosystem Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
@@ -1105,6 +1588,7 @@ jobs:
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
+        id: setup-beam
         uses: erlef/setup-beam@v1
         with:
           hexpm-mirrors: |
@@ -1173,18 +1657,24 @@ jobs:
 
       # Step: Restore ecosystem tests app Dialyzer PLT cache.
       # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
+      # and the matrix one doesn't change with an OTP patch release.
+      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
+      # are restored instead, and the next step updates them, which is faster than a build from scratch.
       - name: Restore ecosystem tests app Dialyzer PLT cache
         id: restore-ecosystem-tests-app-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-ecosystem-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/ecosystem/mix.lock') }}
+            dialyzer-plt-ecosystem-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/ecosystem/mix.lock') }}
           path: |
             test/ecosystem/priv/plts
+          restore-keys: |
+            dialyzer-plt-ecosystem-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
 
-      # Step: Create ecosystem tests app Dialyzer PLTs if no cache was found.
-      - name: Create ecosystem tests app Dialyzer PLTs
+      # Step: Create or update ecosystem tests app Dialyzer PLTs if no cache with the exact key was found.
+      - name: Create or update ecosystem tests app Dialyzer PLTs
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-ecosystem-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         run: mix dialyzer --plt
 
@@ -1197,7 +1687,7 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-ecosystem-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-ecosystem-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/ecosystem/mix.lock') }}
+            dialyzer-plt-ecosystem-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/ecosystem/mix.lock') }}
           path: |
             test/ecosystem/priv/plts
 
@@ -1209,7 +1699,7 @@ jobs:
       # Step: Check that all ecosystem tests app test scripts have valid file names.
       - name: Check ecosystem tests app test file names
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
-        run: mix holo.test.check_file_names test
+        run: mix holo.check.test_file_names test
 
       # Step: Execute ecosystem tests app Elixir tests.
       - name: Run ecosystem tests app Elixir tests
@@ -1227,16 +1717,319 @@ jobs:
       # Step: Archive the ChromeDriver logs of a run that failed or recovered from a browser hang.
       - name: Archive ChromeDriver logs
         # Execute the step if the job has failed or a browser hang was reported, but don't execute it if the job has been canceled.
-        if: ${{ !cancelled() && (failure() || hashFiles('test/ecosystem/tmp/chromedriver/hangs.txt') != '') }}
+        if: ${{ !cancelled() && (failure() || hashFiles('test/ecosystem/tmp/chromedriver/**/hangs.txt') != '') }}
         uses: actions/upload-artifact@v7
         with:
           name: ecosystem-chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}
           path: test/ecosystem/tmp/chromedriver
+  minimal_tests:
+    runs-on: ubuntu-latest
+    # Started once the lib checks have ended, so that fewer jobs start together, since the
+    # account's limit on concurrent jobs is shared by all runs. Not a dependency: it runs
+    # however the checks ended, and it is still done before the longest jobs are.
+    needs: lib_checks
+    if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    name: Minimal Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
+    defaults:
+      run:
+        working-directory: test/minimal
+    strategy:
+      fail-fast: false
+      # Specify the Elixir and OTP versions to use when building
+      # and running the workflow steps.
+      matrix:
+        elixir:
+          # Run minimal tests on latest pinned stable Elixir version only
+          - "1.20.0"
+        otp:
+          # Run minimal tests on latest pinned stable OTP version only
+          - "29.0"
+    env:
+      IS_HIGHEST_MATRIX_COMBINATION: "true"
+    steps:
+      # Step: Setup Elixir + Erlang/OTP image as the base.
+      - name: Set up Elixir
+        id: setup-beam
+        uses: erlef/setup-beam@v1
+        with:
+          hexpm-mirrors: |
+            https://builds.hex.pm
+            https://cdn.jsdelivr.net/hex
+          elixir-version: ${{ matrix.elixir }}
+          otp-version: ${{ matrix.otp }}
+
+      # Step: Checkout the code.
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      ### MINIMAL TESTS APP CHECKS ###
+
+      # Step: Define how to cache the minimal tests app Elixir dependencies.
+      - name: Cache minimal tests app Elixir deps
+        id: cache-minimal-tests-app-elixir-deps
+        uses: actions/cache@v6
+        env:
+          cache-name: cache-minimal-tests-app-elixir-deps
+        with:
+          path: test/minimal/deps
+          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/minimal/mix.lock') }}
+
+      # Step: Define how to cache the minimal tests app Elixir build.
+      - name: Cache minimal tests app Elixir build
+        id: cache-minimal-tests-app-elixir-build
+        uses: actions/cache@v6
+        env:
+          cache-name: cache-minimal-tests-app-elixir-build
+        with:
+          path: test/minimal/_build
+          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/minimal/mix.lock') }}
+
+      # Step: Download minimal tests app Elixir dependencies.
+      # If unchanged, uses the cached version.
+      - name: Download minimal tests app Elixir deps
+        uses: nick-fields/retry@v4
+        with:
+          # TODO: set working directory with action input when https://github.com/nick-fields/retry/issues/89 is implemented
+          command: cd test/minimal && mix deps.get
+          shell: bash
+          timeout_minutes: 3
+          max_attempts: 10
+
+      # Step: Compile the minimal tests app project treating any warnings as errors.
+      - name: Check minimal tests app project compiles without warnings
+        run: mix compile --all-warnings --warnings-as-errors
+
+      # Step: Check if minimal tests app mix.lock has any unused dependencies.
+      - name: Check minimal tests app unused Elixir deps
+        if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
+        run: mix deps.unlock --check-unused
+
+      # Step: Check that the minimal tests app Elixir code has already been formatted.
+      - name: Check minimal tests app Elixir code formatted
+        if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
+        run: mix format --check-formatted
+
+      # Step: Run minimal tests app Elixir static code analysis with Credo.
+      - name: Run minimal tests app Elixir static code analysis with Credo
+        if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
+        run: mix credo --strict
+
+      # Step: Restore minimal tests app Dialyzer PLT cache.
+      # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
+      # and the matrix one doesn't change with an OTP patch release.
+      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
+      # are restored instead, and the next step updates them, which is faster than a build from scratch.
+      - name: Restore minimal tests app Dialyzer PLT cache
+        id: restore-minimal-tests-app-dialyzer-plt-cache
+        uses: actions/cache/restore@v6
+        with:
+          key: |
+            dialyzer-plt-minimal-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/minimal/mix.lock') }}
+          path: |
+            test/minimal/priv/plts
+          restore-keys: |
+            dialyzer-plt-minimal-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-
+        if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
+
+      # Step: Create or update minimal tests app Dialyzer PLTs if no cache with the exact key was found.
+      - name: Create or update minimal tests app Dialyzer PLTs
+        if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-minimal-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
+        run: mix dialyzer --plt
+
+      # Step: Save minimal tests app Dialyzer PLT cache.
+      # By default, the GitHub Cache action will only save the cache if all steps in the job succeed,
+      # so we separate the cache restore and save steps in case running dialyzer fails.
+      - name: Save minimal tests app Dialyzer PLT cache
+        id: save-minimal-tests-app-dialyzer-plt-cache
+        uses: actions/cache/save@v6
+        if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-minimal-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
+        with:
+          key: |
+            dialyzer-plt-minimal-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/minimal/mix.lock') }}
+          path: |
+            test/minimal/priv/plts
+
+      # Step: Run minimal tests app Elixir static code analysis with Dialyzer.
+      - name: Run minimal tests app Elixir static code analysis with Dialyzer
+        if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
+        run: mix dialyzer --format github
+
+      # Step: Check that all minimal tests app test scripts have valid file names.
+      - name: Check minimal tests app test file names
+        if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
+        run: mix holo.check.test_file_names test
+
+      # Step: Execute minimal tests app Elixir tests.
+      - name: Run minimal tests app Elixir tests
+        run: mix test --warnings-as-errors
+  sync_tests:
+    runs-on: ubuntu-latest
+    # Started once the lib checks have ended, so that fewer jobs start together, since the
+    # account's limit on concurrent jobs is shared by all runs. Not a dependency: it runs
+    # however the checks ended, and it is still done before the longest jobs are.
+    needs: lib_checks
+    if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    name: Sync Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
+    defaults:
+      run:
+        working-directory: test/sync
+    strategy:
+      fail-fast: false
+      # Specify the Elixir and OTP versions to use when building
+      # and running the workflow steps.
+      matrix:
+        elixir:
+          # Run sync tests on latest pinned stable Elixir version only
+          - "1.20.0"
+        otp:
+          # Run sync tests on latest pinned stable OTP version only
+          - "29.0"
+    env:
+      IS_HIGHEST_MATRIX_COMBINATION: "true"
+    steps:
+      # Step: Setup Elixir + Erlang/OTP image as the base.
+      - name: Set up Elixir
+        id: setup-beam
+        uses: erlef/setup-beam@v1
+        with:
+          hexpm-mirrors: |
+            https://builds.hex.pm
+            https://cdn.jsdelivr.net/hex
+          elixir-version: ${{ matrix.elixir }}
+          otp-version: ${{ matrix.otp }}
+
+      # Step: Checkout the code.
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      ### SYNC TESTS APP CHECKS ###
+
+      # Step: Define how to cache the sync tests app Elixir dependencies.
+      - name: Cache sync tests app Elixir deps
+        id: cache-sync-tests-app-elixir-deps
+        uses: actions/cache@v6
+        env:
+          cache-name: cache-sync-tests-app-elixir-deps
+        with:
+          path: test/sync/deps
+          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/sync/mix.lock') }}
+
+      # Step: Define how to cache the sync tests app Elixir build.
+      - name: Cache sync tests app Elixir build
+        id: cache-sync-tests-app-elixir-build
+        uses: actions/cache@v6
+        env:
+          cache-name: cache-sync-tests-app-elixir-build
+        with:
+          path: test/sync/_build
+          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/sync/mix.lock') }}
+
+      # Step: Download sync tests app Elixir dependencies.
+      # If unchanged, uses the cached version.
+      - name: Download sync tests app Elixir deps
+        uses: nick-fields/retry@v4
+        with:
+          # TODO: set working directory with action input when https://github.com/nick-fields/retry/issues/89 is implemented
+          command: cd test/sync && mix deps.get
+          shell: bash
+          timeout_minutes: 3
+          max_attempts: 10
+
+      # Step: Compile the sync tests app project treating any warnings as errors.
+      - name: Check sync tests app project compiles without warnings
+        run: mix compile --all-warnings --warnings-as-errors
+
+      # Step: Check if sync tests app mix.lock has any unused dependencies.
+      - name: Check sync tests app unused Elixir deps
+        if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
+        run: mix deps.unlock --check-unused
+
+      # Step: Check that the sync tests app Elixir code has already been formatted.
+      - name: Check sync tests app Elixir code formatted
+        if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
+        run: mix format --check-formatted
+
+      # Step: Run sync tests app Elixir static code analysis with Credo.
+      - name: Run sync tests app Elixir static code analysis with Credo
+        if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
+        run: mix credo --strict
+
+      # Step: Restore sync tests app Dialyzer PLT cache.
+      # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
+      # and the matrix one doesn't change with an OTP patch release.
+      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
+      # are restored instead, and the next step updates them, which is faster than a build from scratch.
+      - name: Restore sync tests app Dialyzer PLT cache
+        id: restore-sync-tests-app-dialyzer-plt-cache
+        uses: actions/cache/restore@v6
+        with:
+          key: |
+            dialyzer-plt-sync-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/sync/mix.lock') }}
+          path: |
+            test/sync/priv/plts
+          restore-keys: |
+            dialyzer-plt-sync-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-
+        if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
+
+      # Step: Create or update sync tests app Dialyzer PLTs if no cache with the exact key was found.
+      - name: Create or update sync tests app Dialyzer PLTs
+        if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-sync-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
+        run: mix dialyzer --plt
+
+      # Step: Save sync tests app Dialyzer PLT cache.
+      # By default, the GitHub Cache action will only save the cache if all steps in the job succeed,
+      # so we separate the cache restore and save steps in case running dialyzer fails.
+      - name: Save sync tests app Dialyzer PLT cache
+        id: save-sync-tests-app-dialyzer-plt-cache
+        uses: actions/cache/save@v6
+        if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-sync-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
+        with:
+          key: |
+            dialyzer-plt-sync-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/sync/mix.lock') }}
+          path: |
+            test/sync/priv/plts
+
+      # Step: Run sync tests app Elixir static code analysis with Dialyzer.
+      - name: Run sync tests app Elixir static code analysis with Dialyzer
+        if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
+        run: mix dialyzer --format github
+
+      # Step: Check that all sync tests app test scripts have valid file names.
+      - name: Check sync tests app test file names
+        if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
+        run: mix holo.check.test_file_names test
+
+      # Step: Start the runner image's preinstalled Postgres server, aligned with the
+      # zero-config test defaults (localhost:5432, postgres/postgres) - the sync app
+      # declares entities, which activates the Hologram database.
+      - name: Start Postgres
+        run: |
+          sudo systemctl start postgresql.service
+          sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
+
+      # Step: Execute sync tests app Elixir tests.
+      - name: Run sync tests app Elixir tests
+        run: mix test --warnings-as-errors
+
+      # Step: Archive the randomized consistency run's trace when it failed.
+      - name: Archive sync consistency traces
+        # Execute the step if the job has failed, but don't execute it if the job has been canceled.
+        if: ${{ !cancelled() && failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: sync-consistency-traces-${{ matrix.elixir }}-${{ matrix.otp }}
+          path: test/sync/tmp/sync_consistency
   umbrella_tests:
     runs-on: ubuntu-latest
-    # Started once the lib checks have ended, so that 18 jobs start together and none waits on
-    # the account's limit of 20 concurrent jobs. Not a dependency: it runs however the checks
-    # ended, and it is still done long before the longest jobs are.
+    # Started once the lib checks have ended, so that fewer jobs start together, since the
+    # account's limit on concurrent jobs is shared by all runs. Not a dependency: it runs
+    # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     name: Umbrella Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
@@ -1263,6 +2056,7 @@ jobs:
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
+        id: setup-beam
         uses: erlef/setup-beam@v1
         with:
           hexpm-mirrors: |
@@ -1346,18 +2140,24 @@ jobs:
 
       # Step: Restore umbrella tests app Dialyzer PLT cache.
       # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
+      # and the matrix one doesn't change with an OTP patch release.
+      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
+      # are restored instead, and the next step updates them, which is faster than a build from scratch.
       - name: Restore umbrella tests app Dialyzer PLT cache
         id: restore-umbrella-tests-app-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-umbrella-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/umbrella/mix.lock') }}
+            dialyzer-plt-umbrella-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/umbrella/mix.lock') }}
           path: |
             test/umbrella/priv/plts
+          restore-keys: |
+            dialyzer-plt-umbrella-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
 
-      # Step: Create umbrella tests app Dialyzer PLTs if no cache was found.
-      - name: Create umbrella tests app Dialyzer PLTs
+      # Step: Create or update umbrella tests app Dialyzer PLTs if no cache with the exact key was found.
+      - name: Create or update umbrella tests app Dialyzer PLTs
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-umbrella-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         run: mix dialyzer --plt
 
@@ -1370,7 +2170,7 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-umbrella-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-umbrella-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/umbrella/mix.lock') }}
+            dialyzer-plt-umbrella-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/umbrella/mix.lock') }}
           path: |
             test/umbrella/priv/plts
 
@@ -1382,7 +2182,7 @@ jobs:
       # Step: Check that all umbrella tests app test scripts have valid file names.
       - name: Check umbrella tests app test file names
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
-        run: mix holo.test.check_file_names apps/app_1/test
+        run: mix holo.check.test_file_names apps/app_1/test
 
       # Step: Execute umbrella tests app Elixir tests.
       - name: Run umbrella tests app Elixir tests
@@ -1400,7 +2200,7 @@ jobs:
       # Step: Archive the ChromeDriver logs of a run that failed or recovered from a browser hang.
       - name: Archive ChromeDriver logs
         # Execute the step if the job has failed or a browser hang was reported, but don't execute it if the job has been canceled.
-        if: ${{ !cancelled() && (failure() || hashFiles('test/umbrella/apps/app_1/tmp/chromedriver/hangs.txt') != '') }}
+        if: ${{ !cancelled() && (failure() || hashFiles('test/umbrella/apps/app_1/tmp/chromedriver/**/hangs.txt') != '') }}
         uses: actions/upload-artifact@v7
         with:
           name: umbrella-chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}

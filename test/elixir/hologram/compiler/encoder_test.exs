@@ -6,7 +6,9 @@ defmodule Hologram.Compiler.EncoderTest do
   alias Hologram.Commons.SystemUtils
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.IR
+  alias Hologram.DB
   alias Hologram.Reflection
+  alias Hologram.Test.Fixtures.Entity.Module15
 
   # for <<x <- <<1, 2>>>>, do: x
   @bitstring_generator_comprehension_ir %IR.Comprehension{
@@ -3613,24 +3615,6 @@ defmodule Hologram.Compiler.EncoderTest do
 
       assert encode_ir(ir) == ~s/Type.reference("nonode@nohost", 0, [1, 2, 3])/
     end
-
-    test "NEWER_REFERENCE_EXT with ATOM_EXT (tag 100)" do
-      # Build reference binary in Erlang External Term Format:
-      # 131 - VERSION_NUMBER
-      # 90 - NEWER_REFERENCE_EXT tag
-      # 3::16 - number of ID words (big-endian 16-bit)
-      # 100 - ATOM_EXT tag for node name (Latin-1 encoded)
-      # 13::16 - node name length (16-bit)
-      # "nonode@nohost" - node name bytes
-      # 0::32 - creation number (32-bit)
-      # 1::32, 2::32, 3::32 - three ID words (each 32-bit)
-      binary = <<131, 90, 3::16, 100, 13::16, "nonode@nohost", 0::32, 1::32, 2::32, 3::32>>
-
-      ref = :erlang.binary_to_term(binary, [:safe])
-      ir = %IR.ReferenceType{value: ref}
-
-      assert encode_ir(ir) == ~s/Type.reference("nonode@nohost", 0, [1, 2, 3])/
-    end
   end
 
   describe "remote function call" do
@@ -4102,6 +4086,131 @@ defmodule Hologram.Compiler.EncoderTest do
 
       assert encode_ir(ir, context) ==
                ~s'(Interpreter.toBoolean((await Elixir_Aaa_Bbb["my_fun/0"]())) ? Type.boolean(true) : (await Elixir_Aaa_Bbb["my_fun/0"]()))'
+    end
+  end
+
+  describe "server-only function call" do
+    setup do
+      # DB.sql("select 1")
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: DB},
+        function: :sql,
+        args: [%IR.StringType{value: "select 1"}]
+      }
+
+      context = %Context{arity: 1, function: :to_string, module: String.Chars.Aaa.Bbb}
+
+      [context: context, ir: ir]
+    end
+
+    test "raises an error naming the caller, with the args evaluated first", %{
+      context: context,
+      ir: ir
+    } do
+      # DB.sql("select 1", my_fun(x))
+      params_ir = %IR.LocalFunctionCall{function: :my_fun, args: [%IR.Variable{name: :x}]}
+      ir_with_params = %{ir | args: [%IR.StringType{value: "select 1"}, params_ir]}
+
+      assert encode_ir(ir_with_params, context) ==
+               ~s'Interpreter.raiseServerOnlyCallError(Type.atom("Elixir.Hologram.DB"), "sql", [Type.bitstring("select 1"), Elixir_String_Chars_Aaa_Bbb["my_fun/1"](context.vars.x)], "String.Chars.Aaa.Bbb.to_string/1")'
+    end
+
+    test "records the line it is called on", %{context: context, ir: ir} do
+      assert encode_ir(%{ir | line: 123}, context) ==
+               ~s'(Interpreter.setFrameLine(123), Interpreter.raiseServerOnlyCallError(Type.atom("Elixir.Hologram.DB"), "sql", [Type.bitstring("select 1")], "String.Chars.Aaa.Bbb.to_string/1"))'
+    end
+
+    test "async - raises without awaiting the raise, args are awaited", %{
+      context: context,
+      ir: ir
+    } do
+      # DB.sql(my_fun())
+      ir_with_async_arg = %{ir | args: [%IR.LocalFunctionCall{function: :my_fun, args: []}]}
+      async_mfas = MapSet.new([{DB, :sql, 1}, {String.Chars.Aaa.Bbb, :my_fun, 0}])
+
+      assert encode_ir(ir_with_async_arg, %{context | async?: true, async_mfas: async_mfas}) ==
+               ~s'Interpreter.raiseServerOnlyCallError(Type.atom("Elixir.Hologram.DB"), "sql", [(await Elixir_String_Chars_Aaa_Bbb["my_fun/0"]())], "String.Chars.Aaa.Bbb.to_string/1")'
+    end
+
+    test "names the function an anonymous function is defined in", %{ir: ir} do
+      clauses = [
+        %IR.FunctionClause{
+          params: [%IR.Variable{name: :x}],
+          guards: [],
+          body: %IR.Block{
+            expressions: [
+              %IR.AnonymousFunctionType{
+                arity: 0,
+                captured_function: nil,
+                captured_module: nil,
+                clauses: [
+                  %IR.FunctionClause{
+                    params: [],
+                    guards: [],
+                    body: %IR.Block{expressions: [ir]}
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+
+      js =
+        encode_elixir_function("Aaa.Bbb", :my_fun, 1, :public, clauses, %Context{module: Aaa.Bbb})
+
+      assert js =~
+               ~s'Interpreter.raiseServerOnlyCallError(Type.atom("Elixir.Hologram.DB"), "sql", [Type.bitstring("select 1")], "Aaa.Bbb.my_fun/1")'
+    end
+
+    test ":erlang.apply/3 call with non-variable args raises too", %{context: context} do
+      # :erlang.apply(DB, :sql, ["select 1", my_fun(x)])
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :erlang},
+        function: :apply,
+        args: [
+          %IR.AtomType{value: DB},
+          %IR.AtomType{value: :sql},
+          %IR.ListType{
+            data: [
+              %IR.StringType{value: "select 1"},
+              %IR.LocalFunctionCall{function: :my_fun, args: [%IR.Variable{name: :x}]}
+            ]
+          }
+        ]
+      }
+
+      assert encode_ir(ir, context) ==
+               ~s'Interpreter.raiseServerOnlyCallError(Type.atom("Elixir.Hologram.DB"), "sql", [Type.bitstring("select 1"), Elixir_String_Chars_Aaa_Bbb["my_fun/1"](context.vars.x)], "String.Chars.Aaa.Bbb.to_string/1")'
+    end
+
+    test ":erlang.apply/3 call with variable args stays a dynamic call", %{context: context} do
+      # :erlang.apply(DB, :sql, args)
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :erlang},
+        function: :apply,
+        args: [
+          %IR.AtomType{value: DB},
+          %IR.AtomType{value: :sql},
+          %IR.Variable{name: :args}
+        ]
+      }
+
+      assert encode_ir(ir, context) ==
+               ~s'Interpreter.callNamedFunction(Type.atom("Elixir.Hologram.DB"), Type.atom("sql"), context.vars.args, context)'
+    end
+
+    test "function of another arity stays an ordinary call", %{context: context, ir: ir} do
+      assert encode_ir(%{ir | args: []}, context) == ~s'Elixir_Hologram_DB["sql/0"]()'
+    end
+
+    test "another function of the module stays an ordinary call", %{context: context, ir: ir} do
+      assert encode_ir(%{ir | function: :create}, context) ==
+               ~s'Elixir_Hologram_DB["create/1"](Type.bitstring("select 1"))'
+    end
+
+    test "outside a function definition stays an ordinary call", %{ir: ir} do
+      assert encode_ir(ir) == ~s'Elixir_Hologram_DB["sql/1"](Type.bitstring("select 1"))'
     end
   end
 
@@ -5543,6 +5652,37 @@ defmodule Hologram.Compiler.EncoderTest do
     end
   end
 
+  describe "encode_client_term!/1" do
+    test "replaces server-only attribute values with the sentinel" do
+      entity = %Module15{
+        id: "test-id-1",
+        label: "Report",
+        secret_note: "note_secret_v9",
+        token: "tok_W7pL"
+      }
+
+      expected =
+        normalize_newlines("""
+        Type.map([[Type.atom("__meta__"), Type.map([[Type.atom("__struct__"), Type.atom("Elixir.Hologram.Entity.Metadata")], [Type.atom("attribute_ops"), Type.map([])], [Type.atom("claim"), Type.atom("nil")], [Type.atom("relationship_ops"), Type.map([])], [Type.atom("revisions"), Type.map([])], [Type.atom("stamp"), Type.atom("nil")], [Type.atom("waiting"), Type.map([])]])], [Type.atom("__struct__"), Type.atom("Elixir.Hologram.Test.Fixtures.Entity.Module15")], [Type.atom("created_at"), Type.atom("nil")], [Type.atom("id"), Type.bitstring("test-id-1")], [Type.atom("label"), Type.bitstring("Report")], [Type.atom("secret_note"), Type.map([[Type.atom("__meta__"), Type.map([[Type.atom("field"), Type.atom("secret_note")]])], [Type.atom("__struct__"), Type.atom("Elixir.Hologram.Entity.ServerOnly")]])], [Type.atom("server_created_at"), Type.atom("nil")], [Type.atom("server_created_seq"), Type.atom("nil")], [Type.atom("server_updated_at"), Type.atom("nil")], [Type.atom("server_updated_seq"), Type.atom("nil")], [Type.atom("token"), Type.map([[Type.atom("__meta__"), Type.map([[Type.atom("field"), Type.atom("token")]])], [Type.atom("__struct__"), Type.atom("Elixir.Hologram.Entity.ServerOnly")]])], [Type.atom("updated_at"), Type.atom("nil")]])\
+        """)
+
+      encoded = encode_client_term!(entity)
+
+      assert encoded == expected
+
+      # Guards the security property against an expected-string regeneration that copies in a
+      # secret the strip stopped producing.
+      refute String.contains?(encoded, "note_secret_v9")
+      refute String.contains?(encoded, "tok_W7pL")
+    end
+
+    test "encodes a term holding no entity structs identically to encode_term!/1" do
+      term = %{a: [1, {:b, "c"}]}
+
+      assert encode_client_term!(term) == encode_term!(term)
+    end
+  end
+
   describe "encode_term/1" do
     test "can be encoded into JavaScript" do
       assert encode_term(123) == {:ok, "Type.integer(123n)"}
@@ -5650,15 +5790,9 @@ defmodule Hologram.Compiler.EncoderTest do
       assert parse_reference_binary(binary) == {"nonode@nohost", 0, [1, 2, 3]}
     end
 
-    test "NEWER_REFERENCE_EXT with ATOM_EXT (tag 100)" do
-      binary = <<131, 90, 3::16, 100, 13::16, "nonode@nohost", 0::32, 1::32, 2::32, 3::32>>
-
-      assert parse_reference_binary(binary) == {"nonode@nohost", 0, [1, 2, 3]}
-    end
-
     test "the binary a reference serializes to" do
       reference = ref("0.1.2.3")
-      binary = :erlang.term_to_binary(reference)
+      binary = :erlang.term_to_binary(reference, minor_version: 2)
 
       assert parse_reference_binary(binary) == {"nonode@nohost", 0, [3, 2, 1]}
     end

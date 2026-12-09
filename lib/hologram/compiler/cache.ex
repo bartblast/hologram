@@ -15,12 +15,13 @@ defmodule Hologram.Compiler.Cache do
   # that the next compile rebuilds them whether or not its own edit reaches them. So are the modules
   # each page's and component's template uses, so that a compile validates only the templates its
   # edit can affect, and each module's stack trace metadata, so that a compile rebuilds only the
-  # entries of the modules it changed. The inputs every bundle depends on besides its modules
-  # (Hologram's own code and JavaScript, the esbuild version, the client stack traces setting) are
-  # kept with the bundles, so that a compile whose inputs differ forgets them. Started on first use
-  # and not linked to the caller, so it outlives the compile that started it. A compile that finds
-  # the module infos untrusted here (no editable modules kept) starts from the build dir, so nothing
-  # depends on the cache for correctness.
+  # entries of the modules it changed. So is what the data layer was derived from, so that a compile
+  # derives again only the pages' part an edit reaches. The inputs every bundle depends on besides
+  # its modules (Hologram's own code and JavaScript, the esbuild version, the client stack traces
+  # setting) are kept with the bundles, so that a compile whose inputs differ forgets them. Started
+  # on first use and not linked to the caller, so it outlives the compile that started it. A compile
+  # that finds the module infos untrusted here (no editable modules kept) starts from the build dir,
+  # so nothing depends on the cache for correctness.
   # The cache also registers Hologram.Compiler.Tracer when it starts, and owns its table: the
   # modules the tracer records are only of use to a compile that has the kept state to apply them
   # to, so the two live and die together.
@@ -36,7 +37,7 @@ defmodule Hologram.Compiler.Cache do
 
   # Bumped when the compile state's shape changes: a dump of another version is not loaded. A field
   # added to a part forget_bundles/0 forgets (the runtime state, the chunk state, the page states,
-  # the template modules and refs, the encoding inputs) needs no bump: the compile state holds the
+  # the template modules and refs, the encoding inputs, the data layer state) needs no bump: the compile state holds the
   # bundle inputs it was written with, which include the digests of Hologram's own modules, so the
   # compile task forgets those parts of a compile state another Hologram build wrote before it reads
   # them (see keep_bundle_inputs/2 there).
@@ -44,10 +45,14 @@ defmodule Hologram.Compiler.Cache do
 
   # What the chunk bundles were built from: the bundle info of each chunk on disk and the MFAs of
   # each chunk as bundled, folded (see Hologram.Compiler.fold_chunks/5), by signature, the modules
-  # of all the chunks' MFAs, and the size each chunk was folded by, keyed by its MFAs. A chunk with
-  # MFAs and no bundle info is one still to build.
+  # of all the chunks' MFAs, the size each chunk was folded by, keyed by its MFAs, the struct types
+  # with an implementation of a client protocol, and the ones of those whose chunks were merged into
+  # the one every page preloads (see Hologram.Compiler.merge_held_chunks/2). A chunk with MFAs and
+  # no bundle info is one still to build.
   @type chunks_state :: %{
           bundle_infos: %{MapSet.t(module) => map},
+          held_types: MapSet.t(module),
+          impl_types: MapSet.t(module),
           mfas_by_signature: %{MapSet.t(module) => [mfa]},
           modules: MapSet.t(module),
           sizes: %{[mfa] => non_neg_integer}
@@ -57,6 +62,7 @@ defmodule Hologram.Compiler.Cache do
           app_versions: keyword(String.t()) | nil,
           bundle_inputs: map | nil,
           chunks: chunks_state | nil,
+          data_layer: data_layer_state | nil,
           encoding_inputs: encoding_inputs | nil,
           js_input_paths: MapSet.t(String.t()),
           module_metadata: %{module => %{app: atom | nil, file: String.t()}} | nil,
@@ -65,6 +71,22 @@ defmodule Hologram.Compiler.Cache do
           runtime: runtime_state | nil,
           template_modules: %{module => MapSet.t(module)} | nil,
           template_refs: %{module => Compiler.template_refs()} | nil
+        }
+
+  # What the data layer was derived from and what it rendered: the definitions of its derived
+  # fields, the walks of the implementations of the types each page holds through rows, what every
+  # page's walk of the implementations started with, what the data layer read of each page's reach
+  # before those walks were folded in, the shapes of the queries server code writes by module, the
+  # struct types a synced row can hold, and the statement the data model bundle sets the client's
+  # data layer constants with.
+  @type data_layer_state :: %{
+          derived: Compiler.derived_definitions(),
+          held_impl_walks: Compiler.held_impl_walks(),
+          impl_seeds: CallGraph.page_impl_seeds(),
+          pages: %{module => Compiler.kept_page_reach()},
+          query_shapes: %{module => list(Hologram.Query.Shape.t())},
+          row_types: MapSet.t(module),
+          sync_constants_js: String.t()
         }
 
   @type encoding_inputs :: %{async_mfas: MapSet.t(mfa), client_stacktraces?: boolean}
@@ -78,6 +100,7 @@ defmodule Hologram.Compiler.Cache do
           js_binding_modules: MapSet.t(module),
           mfas: [mfa],
           dynamic_calls: CallGraph.runtime_dynamic_calls(),
+          subsystems: [atom],
           types: MapSet.t(module)
         }
 
@@ -88,6 +111,7 @@ defmodule Hologram.Compiler.Cache do
           chunks: chunks_state | nil,
           compile_started?: boolean,
           compile_state_changed?: boolean,
+          data_layer: data_layer_state | nil,
           dump_token: String.t() | nil,
           dumped_at: non_neg_integer | nil,
           editable_modules: MapSet.t(module) | nil,
@@ -139,15 +163,16 @@ defmodule Hologram.Compiler.Cache do
 
   @doc """
   Writes the compile state to the given path: the page states, the pending pages, the runtime state,
-  the chunk state, the app versions, the encoding inputs, the module metadata, the template modules
-  and refs, the bundle inputs and the paths of the files the kept bundles read, which a compile in a
-  new VM needs to keep this VM's bundles (the after picture of a compile, next to the before picture
-  the call graph and module info dumps are). The page MFA lists are left out: they are read only
-  after a change of the runtime's MFAs, and a page without one is rebuilt then. Skipped when nothing
-  in it changed since it was last written or loaded, unless forced: the compile task forces it when
-  the dumps on disk are not this VM's. A change is marked by the functions that change what it
-  holds, and a put of the value already kept marks none, so a compile that changes nothing neither
-  copies the page states out of their PLT nor writes. Returns `:written` or `:unchanged`.
+  the chunk state, the data layer state, the app versions, the encoding inputs, the module metadata,
+  the template modules and refs, the bundle inputs and the paths of the files the kept bundles read,
+  which a compile in a new VM needs to keep this VM's bundles (the after picture of a compile, next
+  to the before picture the call graph and module info dumps are). The page MFA lists are left out:
+  they are read only after a change of the runtime's MFAs, and a page without one is rebuilt then.
+  Skipped when nothing in it changed since it was last written or loaded, unless forced: the compile
+  task forces it when the dumps on disk are not this VM's. A change is marked by the functions that
+  change what it holds, and a put of the value already kept marks none, so a compile that changes
+  nothing neither copies the page states out of their PLT nor writes. Returns `:written` or
+  `:unchanged`.
   """
   @spec dump_compile_state(String.t(), boolean) :: :written | :unchanged
   def dump_compile_state(path, force?) do
@@ -156,13 +181,13 @@ defmodule Hologram.Compiler.Cache do
 
   @doc """
   Forgets every kept bundle and what was derived for it: the page states and MFA lists, the pending
-  pages, the runtime state, the chunk state, the template modules and refs, the encoding inputs, the
-  encoded functions and the paths of the files the kept bundles read. The call graph, the IR PLT,
-  the module infos, the module metadata, the app versions and the bundle inputs describe the
-  modules, not the JavaScript made from them, and stay. The compile task calls it when the bundle
-  inputs changed (see `put_bundle_inputs/1`): the kept bundles were made by another Hologram build,
-  so every page, the runtime and the chunks are built again, as on a fresh build dir. The PLTs are
-  emptied in place, so their references stay valid.
+  pages, the runtime state, the chunk state, the data layer state, the template modules and refs,
+  the encoding inputs, the encoded functions and the paths of the files the kept bundles read. The
+  call graph, the IR PLT, the module infos, the module metadata, the app versions and the bundle
+  inputs describe the modules, not the JavaScript made from them, and stay. The compile task calls
+  it when the bundle inputs changed (see `put_bundle_inputs/1`): the kept bundles were made by
+  another Hologram build, so every page, the runtime and the chunks are built again, as on a fresh
+  build dir. The PLTs are emptied in place, so their references stay valid.
   """
   @spec forget_bundles() :: :ok
   def forget_bundles do
@@ -173,15 +198,16 @@ defmodule Hologram.Compiler.Cache do
   Returns the kept call graph, IR PLT, encode PLT and page states, the encoding inputs, the pending
   pages, the application versions, the module info PLT of the last finished compile with the mtime
   and token of the module info dump it wrote and the modules whose beams a save can rewrite, what
-  the runtime bundle and the chunk bundles were built from, the stack trace metadata of every
-  module, the MFA list of each page (apart from the rest of its state, since only a relisting after
-  a change of the runtime's MFAs reads it), the modules each template uses and the inputs the
-  bundles were built with (the dump time and token, the editable modules, the encoding inputs, the
-  module metadata, the runtime state, the chunk state, the template modules and refs and the bundle
-  inputs are nil when no compile has finished in this VM, and the module info PLT's entries are then
-  not to be trusted), the paths of the files the kept bundles read, whether the compile state
-  changed since it was last dumped or loaded, and whether a compile started in this VM since the
-  cache started or was reset. Starts the cache on first use.
+  the runtime bundle and the chunk bundles were built from, what the data layer was derived from,
+  the stack trace metadata of every module, the MFA list of each page (apart from the rest of its
+  state, since only a relisting after a change of the runtime's MFAs reads it), the modules each
+  template uses and the inputs the bundles were built with (the dump time and token, the editable
+  modules, the encoding inputs, the module metadata, the runtime state, the chunk state, the data
+  layer state, the template modules and refs and the bundle inputs are nil when no compile has
+  finished in this VM, and the module info PLT's entries are then not to be trusted), the paths of
+  the files the kept bundles read, whether the compile state changed since it was last dumped or
+  loaded, and whether a compile started in this VM since the cache started or was reset. Starts the
+  cache on first use.
   """
   @spec get() :: t
   def get do
@@ -225,6 +251,7 @@ defmodule Hologram.Compiler.Cache do
       state
       | chunks: nil,
         compile_state_changed?: true,
+        data_layer: nil,
         encoding_inputs: nil,
         js_input_paths: MapSet.new(),
         pending_pages: MapSet.new(),
@@ -254,6 +281,8 @@ defmodule Hologram.Compiler.Cache do
             # A dump written before the chunk state existed has no such key.
             chunks: Map.get(compile_state, :chunks),
             compile_state_changed?: false,
+            # A dump written before the data layer state existed has no such key.
+            data_layer: Map.get(compile_state, :data_layer),
             encoding_inputs: compile_state.encoding_inputs,
             js_input_paths: compile_state.js_input_paths,
             module_metadata: compile_state.module_metadata,
@@ -294,6 +323,10 @@ defmodule Hologram.Compiler.Cache do
       |> Enum.reduce(put_dumped_field(state, :chunks, chunks_state), &add_js_input_paths(&2, &1))
 
     {:reply, :ok, new_state}
+  end
+
+  def handle_call({:put_data_layer, data_layer_state}, _from, state) do
+    {:reply, :ok, put_dumped_field(state, :data_layer, data_layer_state)}
   end
 
   def handle_call({:put_encoding_inputs, encoding_inputs}, _from, state) do
@@ -439,6 +472,17 @@ defmodule Hologram.Compiler.Cache do
   end
 
   @doc """
+  Keeps what the data layer was derived from and what it rendered: the definitions of its derived
+  fields, what the data layer read of each page's reach, and the statement the data model bundle
+  sets the client's data layer constants with. nil forgets it, so that the next compile derives the
+  whole data layer again.
+  """
+  @spec put_data_layer(data_layer_state | nil) :: :ok
+  def put_data_layer(data_layer_state) do
+    GenServer.call(server(), {:put_data_layer, data_layer_state})
+  end
+
+  @doc """
   Keeps what the kept function encodings depend on besides their modules' IR: the async MFAs, which
   decide what a function awaits and whether it is awaited, and the client stacktraces setting. The
   next compile keeps the encodings only while its own inputs are equal to these.
@@ -552,11 +596,11 @@ defmodule Hologram.Compiler.Cache do
   @doc """
   Replaces the kept call graph, module info PLT, IR PLT, encode PLT, page states and page MFA lists
   with empty ones and forgets the kept dump time and token, editable modules, encoding inputs,
-  module metadata, pending pages, application versions, runtime state, chunk state, template
-  modules and refs, bundle inputs and the paths of the files the kept bundles read, the mark that a
-  compile started (see `mark_compile_started/0`) and the stamp of the module info dump this VM last
-  saw (see `put_seen_dump_stamp/1`), and marks the compile state as unchanged, so the next compile
-  starts from the build dir, as the first one in a new VM does.
+  module metadata, pending pages, application versions, runtime state, chunk state, data layer
+  state, template modules and refs, bundle inputs and the paths of the files the kept bundles read,
+  the mark that a compile started (see `mark_compile_started/0`) and the stamp of the module info
+  dump this VM last saw (see `put_seen_dump_stamp/1`), and marks the compile state as unchanged, so
+  the next compile starts from the build dir, as the first one in a new VM does.
   """
   @spec reset() :: :ok
   def reset do
@@ -586,6 +630,7 @@ defmodule Hologram.Compiler.Cache do
       app_versions: state.app_versions,
       bundle_inputs: state.bundle_inputs,
       chunks: state.chunks,
+      data_layer: state.data_layer,
       encoding_inputs: state.encoding_inputs,
       js_input_paths: state.js_input_paths,
       module_metadata: state.module_metadata,
@@ -607,6 +652,7 @@ defmodule Hologram.Compiler.Cache do
       chunks: nil,
       compile_started?: false,
       compile_state_changed?: false,
+      data_layer: nil,
       dump_token: nil,
       dumped_at: nil,
       editable_modules: nil,

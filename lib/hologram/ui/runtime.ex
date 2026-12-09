@@ -2,16 +2,16 @@ defmodule Hologram.UI.Runtime do
   use Hologram.Component
   alias Hologram.Router.Helpers, as: RouterHelpers
 
-  prop :csp_nonce, :string, default: nil, from_context: {Hologram.Runtime, :csp_nonce}
-  prop :initial_page?, :boolean, from_context: {Hologram.Runtime, :initial_page?}
-  prop :page_digest, :string, from_context: {Hologram.Runtime, :page_digest}
-  prop :page_module, :module, from_context: {Hologram.Runtime, :page_module}
-  prop :page_mounted?, :boolean, from_context: {Hologram.Runtime, :page_mounted?}
+  prop :csp_nonce, :string, default: nil, from_context: {Hologram, :csp_nonce}
+  prop :initial_page?, :boolean, from_context: {Hologram, :initial_page?}
+  prop :page_digest, :string, from_context: {Hologram, :page_digest}
+  prop :page_module, :module, from_context: {Hologram, :page_module}
+  prop :page_mounted?, :boolean, from_context: {Hologram, :page_mounted?}
 
   # The client render leaves out everything this template renders, so the first render takes it
   # out of the page before it mirrors the page. The inline script removes itself as it runs. The
-  # boot data block, the runtime bundle script, the chunk scripts and the page bundle script are
-  # removed by #removeBootNodes() in assets/js/hologram.mjs.
+  # boot data block, the runtime bundle script, the data model bundle script, the chunk scripts and
+  # the page bundle script are removed by #removeBootNodes() in assets/js/hologram.mjs.
   #
   # The inline script also records, from the start, the URLs of the scripts that fail to load and
   # of the ones that finished running, since the document's own scripts can do either before the
@@ -79,6 +79,7 @@ defmodule Hologram.UI.Runtime do
         document.currentScript.remove();
       </script>
       <hologram-fill name="boot_data" />
+      <hologram-fill name="data_model_script_tag" />
       <script async src={asset_path("hologram/runtime.js")}></script>
       <hologram-fill name="chunk_script_tags" />
     {/if}

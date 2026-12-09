@@ -63,56 +63,56 @@ Run Time
 
   <tr>
     <td style="white-space: nowrap">1 vertex</td>
-    <td style="white-space: nowrap; text-align: right">1223.41 K</td>
-    <td style="white-space: nowrap; text-align: right">0.82 &micro;s</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;45.44%</td>
-    <td style="white-space: nowrap; text-align: right">0.75 &micro;s</td>
-    <td style="white-space: nowrap; text-align: right">2.80 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">39.83 K</td>
+    <td style="white-space: nowrap; text-align: right">25.10 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;120.06%</td>
+    <td style="white-space: nowrap; text-align: right">22.73 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">194.09 &micro;s</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">2 vertices</td>
-    <td style="white-space: nowrap; text-align: right">1021.14 K</td>
-    <td style="white-space: nowrap; text-align: right">0.98 &micro;s</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;37.39%</td>
-    <td style="white-space: nowrap; text-align: right">0.92 &micro;s</td>
-    <td style="white-space: nowrap; text-align: right">2.97 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">35.25 K</td>
+    <td style="white-space: nowrap; text-align: right">28.37 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;114.93%</td>
+    <td style="white-space: nowrap; text-align: right">26.92 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">54.81 &micro;s</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">4 vertices</td>
-    <td style="white-space: nowrap; text-align: right">951.39 K</td>
-    <td style="white-space: nowrap; text-align: right">1.05 &micro;s</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;29.82%</td>
-    <td style="white-space: nowrap; text-align: right">1 &micro;s</td>
-    <td style="white-space: nowrap; text-align: right">2.69 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">29.82 K</td>
+    <td style="white-space: nowrap; text-align: right">33.54 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;24.33%</td>
+    <td style="white-space: nowrap; text-align: right">33.25 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">67.55 &micro;s</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">8 vertices</td>
-    <td style="white-space: nowrap; text-align: right">818.56 K</td>
-    <td style="white-space: nowrap; text-align: right">1.22 &micro;s</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;19.47%</td>
-    <td style="white-space: nowrap; text-align: right">1.21 &micro;s</td>
-    <td style="white-space: nowrap; text-align: right">2.13 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">19.52 K</td>
+    <td style="white-space: nowrap; text-align: right">51.23 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;16.54%</td>
+    <td style="white-space: nowrap; text-align: right">51.13 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">81.53 &micro;s</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">16 vertices</td>
-    <td style="white-space: nowrap; text-align: right">645.65 K</td>
-    <td style="white-space: nowrap; text-align: right">1.55 &micro;s</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;18.91%</td>
-    <td style="white-space: nowrap; text-align: right">1.50 &micro;s</td>
-    <td style="white-space: nowrap; text-align: right">2.65 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">10.44 K</td>
+    <td style="white-space: nowrap; text-align: right">95.80 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;11.33%</td>
+    <td style="white-space: nowrap; text-align: right">94.75 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">123.90 &micro;s</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">32 vertices</td>
-    <td style="white-space: nowrap; text-align: right">377.95 K</td>
-    <td style="white-space: nowrap; text-align: right">2.65 &micro;s</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;17.06%</td>
-    <td style="white-space: nowrap; text-align: right">2.54 &micro;s</td>
-    <td style="white-space: nowrap; text-align: right">4.96 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">3.24 K</td>
+    <td style="white-space: nowrap; text-align: right">308.58 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;27.35%</td>
+    <td style="white-space: nowrap; text-align: right">294.75 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">400.79 &micro;s</td>
   </tr>
 
 </table>
@@ -127,38 +127,38 @@ Run Time Comparison
     <th style="text-align: right">Slower</th>
   <tr>
     <td style="white-space: nowrap">1 vertex</td>
-    <td style="white-space: nowrap;text-align: right">1223.41 K</td>
+    <td style="white-space: nowrap;text-align: right">39.83 K</td>
     <td>&nbsp;</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">2 vertices</td>
-    <td style="white-space: nowrap; text-align: right">1021.14 K</td>
-    <td style="white-space: nowrap; text-align: right">1.2x</td>
+    <td style="white-space: nowrap; text-align: right">35.25 K</td>
+    <td style="white-space: nowrap; text-align: right">1.13x</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">4 vertices</td>
-    <td style="white-space: nowrap; text-align: right">951.39 K</td>
-    <td style="white-space: nowrap; text-align: right">1.29x</td>
+    <td style="white-space: nowrap; text-align: right">29.82 K</td>
+    <td style="white-space: nowrap; text-align: right">1.34x</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">8 vertices</td>
-    <td style="white-space: nowrap; text-align: right">818.56 K</td>
-    <td style="white-space: nowrap; text-align: right">1.49x</td>
+    <td style="white-space: nowrap; text-align: right">19.52 K</td>
+    <td style="white-space: nowrap; text-align: right">2.04x</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">16 vertices</td>
-    <td style="white-space: nowrap; text-align: right">645.65 K</td>
-    <td style="white-space: nowrap; text-align: right">1.89x</td>
+    <td style="white-space: nowrap; text-align: right">10.44 K</td>
+    <td style="white-space: nowrap; text-align: right">3.82x</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">32 vertices</td>
-    <td style="white-space: nowrap; text-align: right">377.95 K</td>
-    <td style="white-space: nowrap; text-align: right">3.24x</td>
+    <td style="white-space: nowrap; text-align: right">3.24 K</td>
+    <td style="white-space: nowrap; text-align: right">12.29x</td>
   </tr>
 
 </table>

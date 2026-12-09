@@ -1,5 +1,6 @@
 defmodule Hologram.Runtime.PlugConnUtilsTest do
   use Hologram.Test.BasicCase, async: true
+  import ExUnit.CaptureLog
   import Hologram.Runtime.PlugConnUtils
   alias Hologram.Runtime.Cookie
 
@@ -49,6 +50,46 @@ defmodule Hologram.Runtime.PlugConnUtilsTest do
       assert result["plain_cookie"] == "plain_value"
       assert result["encoded_cookie"] == %{key: "value"}
     end
+
+    test "leaves out a cookie holding a function and logs a warning" do
+      {fun, _binding} = Code.eval_string("fn -> :ok end")
+      assert_cookie_left_out(Cookie.encode(%{secret: "s3cr3t", fun: fun}))
+    end
+
+    test "leaves out a cookie holding a query and logs a warning" do
+      value =
+        Cookie.encode(%{secret: "s3cr3t", query: %Hologram.Query{entity: Version, trust: true}})
+
+      assert_cookie_left_out(value)
+    end
+
+    test "leaves out a cookie holding an unknown atom and logs a warning" do
+      value =
+        {:s3cr3t, :__hologram_unknown_atom_for_plug_conn_utils_test__}
+        |> :erlang.term_to_binary()
+        |> String.replace(
+          "__hologram_unknown_atom_for_plug_conn_utils_test__",
+          "__hologram_unknown_atom_for_plug_conn_utils_test_x"
+        )
+        |> Base.encode64(padding: false)
+
+      assert_cookie_left_out("%H" <> value)
+    end
+
+    test "leaves out a cookie with bad base64 and logs a warning" do
+      assert_cookie_left_out("%H!s3cr3t")
+    end
+  end
+
+  defp assert_cookie_left_out(value) do
+    conn = %Plug.Conn{cookies: %{"bad" => value, "theme" => "dark"}}
+
+    {result, log} = with_log(fn -> extract_cookies(conn) end)
+
+    assert result == %{"theme" => "dark"}
+    assert log =~ "[warning]"
+    assert log =~ ~s(cookie "bad" was left out)
+    refute log =~ "s3cr3t"
   end
 
   describe "init_conn/1" do

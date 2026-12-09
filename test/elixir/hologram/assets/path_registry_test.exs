@@ -31,6 +31,18 @@ defmodule Hologram.Assets.PathRegistryTest do
     System.put_env("HOLOGRAM_ENV", env)
   end
 
+  # Reads the registry as fast as it can until asked what it saw, so a reload that empties the
+  # table even briefly is caught rather than stepped over. What it keeps is the DISTINCT answers:
+  # the loop turns over thousands of times while a reload runs, and every one of them says the same
+  # thing unless something is wrong - which is the only thing the caller asks about.
+  defp watch_lookups(report_to, static_path, answers) do
+    receive do
+      {:report, ^report_to} -> send(report_to, {:answers, answers})
+    after
+      0 -> watch_lookups(report_to, static_path, MapSet.put(answers, lookup(static_path)))
+    end
+  end
+
   defp write_bundle_file(file_name) do
     AssetPathRegistryStub.bundles_dir()
     |> Path.join(file_name)
@@ -418,6 +430,24 @@ defmodule Hologram.Assets.PathRegistryTest do
       reload()
 
       assert ETS.get_all(ets_table_name) == mapping
+    end
+
+    # A reload that empties the bundle entries first leaves every bundle unresolvable for as long as
+    # the walk of the bundles dir takes - so a page rendered in that window would be served links to
+    # bundles the registry says do not exist.
+    test "never answers with nothing for a bundle it holds", %{mapping: mapping} do
+      static_path = "hologram/runtime.js"
+      asset_path = mapping[static_path]
+
+      test_pid = self()
+      reader = spawn_link(fn -> watch_lookups(test_pid, static_path, MapSet.new()) end)
+
+      Enum.each(1..50, fn _round -> reload() end)
+
+      send(reader, {:report, self()})
+      assert_receive {:answers, answers}
+
+      assert answers == MapSet.new([{:ok, asset_path}])
     end
   end
 

@@ -1,25 +1,47 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
 defmodule Hologram.Test.Fixtures.Controller.Module49 do
-  use Hologram.Page
+  use Hologram.Component
 
-  alias Hologram.Test.Fixtures.LayoutFixture
+  import Hologram.Query, only: [trust: 1]
 
-  route "/hologram-test-fixtures-controller-module49"
+  alias Hologram.Auth
+  alias Hologram.DB
+  alias Hologram.Test.Fixtures.Policy.Module1
+  alias Hologram.Test.Fixtures.Role.Module1, as: Role1
 
-  layout LayoutFixture
+  @impl Component
+  def command(:my_command_creating_entity, _params, server) do
+    entity = Module1.new()
 
-  @impl Page
-  def init(_params, component, server) do
-    server =
-      server
-      |> put_user_id(7)
-      |> put_response_header("cache-control", "private, max-age=60")
+    entity
+    |> trust()
+    |> DB.create!()
 
-    {component, server}
+    %{server | next_action: nil}
   end
 
-  @impl Page
+  def command(:my_command_creating_entity_on_the_users_authority, _params, server) do
+    DB.create!(Module1.new())
+
+    %{server | next_action: nil}
+  end
+
+  def command(:my_command_granting_global_role, %{user_id: user_id}, server) do
+    Auth.grant_role(user_id, Role1)
+
+    %{server | next_action: nil}
+  end
+
+  def command(:my_command_revoking_role, params, server) do
+    %{entity_id: entity_id, user_id: user_id} = params
+
+    Auth.revoke_role(user_id, :owner, %Module1{id: entity_id})
+
+    %{server | next_action: nil}
+  end
+
+  @impl Component
   def template do
-    ~HOLO"Module49"
+    ~HOLO""
   end
 end

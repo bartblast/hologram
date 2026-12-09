@@ -14,8 +14,11 @@ defmodule Hologram.Template.RendererTest do
   alias Hologram.Server
   alias Hologram.Server.Broadcast
   alias Hologram.Server.Metadata
+  alias Hologram.Sync.FinalSeq
+  alias Hologram.Sync.Rebuild
   alias Hologram.Template.Renderer
   alias Hologram.Template.TrustedHTML
+  alias Hologram.Test.Fixtures.Entity.Module15, as: ServerOnlyEntity
   alias Hologram.Test.Fixtures.LayoutFixture
   alias Hologram.Test.Fixtures.Template.Renderer.Module1
   alias Hologram.Test.Fixtures.Template.Renderer.Module10
@@ -45,7 +48,6 @@ defmodule Hologram.Template.RendererTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module122
   alias Hologram.Test.Fixtures.Template.Renderer.Module123
   alias Hologram.Test.Fixtures.Template.Renderer.Module125
-  alias Hologram.Test.Fixtures.Template.Renderer.Module126
   alias Hologram.Test.Fixtures.Template.Renderer.Module127
   alias Hologram.Test.Fixtures.Template.Renderer.Module128
   alias Hologram.Test.Fixtures.Template.Renderer.Module130
@@ -53,22 +55,33 @@ defmodule Hologram.Template.RendererTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module132
   alias Hologram.Test.Fixtures.Template.Renderer.Module133
   alias Hologram.Test.Fixtures.Template.Renderer.Module134
-  alias Hologram.Test.Fixtures.Template.Renderer.Module138
   alias Hologram.Test.Fixtures.Template.Renderer.Module139
   alias Hologram.Test.Fixtures.Template.Renderer.Module14
   alias Hologram.Test.Fixtures.Template.Renderer.Module140
   alias Hologram.Test.Fixtures.Template.Renderer.Module141
   alias Hologram.Test.Fixtures.Template.Renderer.Module143
-  alias Hologram.Test.Fixtures.Template.Renderer.Module144
-  alias Hologram.Test.Fixtures.Template.Renderer.Module145
-  alias Hologram.Test.Fixtures.Template.Renderer.Module146
-  alias Hologram.Test.Fixtures.Template.Renderer.Module147
   alias Hologram.Test.Fixtures.Template.Renderer.Module16
   alias Hologram.Test.Fixtures.Template.Renderer.Module17
+  alias Hologram.Test.Fixtures.Template.Renderer.Module176
   alias Hologram.Test.Fixtures.Template.Renderer.Module18
+  alias Hologram.Test.Fixtures.Template.Renderer.Module184
+  alias Hologram.Test.Fixtures.Template.Renderer.Module186
+  alias Hologram.Test.Fixtures.Template.Renderer.Module187
+  alias Hologram.Test.Fixtures.Template.Renderer.Module188
   alias Hologram.Test.Fixtures.Template.Renderer.Module19
+  alias Hologram.Test.Fixtures.Template.Renderer.Module190
+  alias Hologram.Test.Fixtures.Template.Renderer.Module198
+  alias Hologram.Test.Fixtures.Template.Renderer.Module199
   alias Hologram.Test.Fixtures.Template.Renderer.Module2
+  alias Hologram.Test.Fixtures.Template.Renderer.Module200
+  alias Hologram.Test.Fixtures.Template.Renderer.Module201
+  alias Hologram.Test.Fixtures.Template.Renderer.Module204
+  alias Hologram.Test.Fixtures.Template.Renderer.Module208
+  alias Hologram.Test.Fixtures.Template.Renderer.Module209
   alias Hologram.Test.Fixtures.Template.Renderer.Module21
+  alias Hologram.Test.Fixtures.Template.Renderer.Module210
+  alias Hologram.Test.Fixtures.Template.Renderer.Module211
+  alias Hologram.Test.Fixtures.Template.Renderer.Module212
   alias Hologram.Test.Fixtures.Template.Renderer.Module24
   alias Hologram.Test.Fixtures.Template.Renderer.Module25
   alias Hologram.Test.Fixtures.Template.Renderer.Module27
@@ -1005,6 +1018,19 @@ defmodule Hologram.Template.RendererTest do
       assert render_dom(node, @env, @server) ==
                {"component vars = %{__hologram_vars__: true}", %{}, @server}
     end
+
+    test "recorded prop reads change nothing" do
+      node =
+        {:component, Module2,
+         [
+           {"a", [text: "ddd"]},
+           {"b", [expression: {222}], [:x]},
+           {"c", [text: "fff", expression: {333}, text: "hhh"], :all}
+         ], []}
+
+      assert render_dom(node, @env, @server) ==
+               {"<div>prop_a = ddd, prop_b = 222, prop_c = fff333hhh</div>", %{}, @server}
+    end
   end
 
   describe "component prop spread" do
@@ -1180,6 +1206,18 @@ defmodule Hologram.Template.RendererTest do
                    ~s(event bindings can't be set through a spread, got the "$click" key),
                    fn -> render_dom(node, @env, @server) end
     end
+
+    test "recorded prop reads change nothing" do
+      node =
+        {:component, Module16,
+         [
+           {:spread, {%{prop_1: "my_value_1", prop_2: 1}}, [:x]},
+           {"prop_2", [expression: {2}], [:y]}
+         ], []}
+
+      assert {~s'component vars = %{__hologram_vars__: true, prop_1: &quot;my_value_1&quot;, prop_2: 2}',
+              _registry, _server_struct} = render_dom(node, @env, @server)
+    end
   end
 
   describe "stateless component" do
@@ -1221,7 +1259,7 @@ defmodule Hologram.Template.RendererTest do
     end
 
     test "with a missing key read from a map the template builds, template without vars" do
-      node = {:component, Module126, [], []}
+      node = {:component, Module176, [], []}
 
       assert_raise KeyError, build_key_error_msg(:b, %{}), fn ->
         render_dom(node, @env, @server)
@@ -1859,6 +1897,19 @@ defmodule Hologram.Template.RendererTest do
                    "the tabIndex attribute on the <div> rendered by a template has to be written tabindex in HTML",
                    fn -> render_dom(node, @env, @server) end
     end
+
+    test "recorded prop reads change nothing" do
+      node =
+        {:dynamic_tag, {"div"},
+         [
+           {"title", [expression: {123}], [:x]},
+           {:spread, {%{lang: "aaa"}}, :all},
+           {"$click", [text: "my_action"], [debounce: 300]}
+         ], []}
+
+      assert render_dom(node, @env, @server) ==
+               {~s(<div title="123" lang="aaa"></div>), %{}, @server}
+    end
   end
 
   describe "dynamic tag node, component branch" do
@@ -1935,6 +1986,19 @@ defmodule Hologram.Template.RendererTest do
 
       assert render_dom(node, @env, @server) ==
                {"<div>prop_a = ddd, prop_b = 222, prop_c = fff</div>", %{}, @server}
+    end
+
+    test "recorded prop reads change nothing" do
+      node =
+        {:dynamic_tag, {Module2},
+         [
+           {"a", [text: "ddd"]},
+           {"b", [expression: {222}], [:x]},
+           {:spread, {%{c: "ccc"}}, :all}
+         ], []}
+
+      assert render_dom(node, @env, @server) ==
+               {"<div>prop_a = ddd, prop_b = 222, prop_c = ccc</div>", %{}, @server}
     end
   end
 
@@ -2656,10 +2720,11 @@ defmodule Hologram.Template.RendererTest do
                     module: Module39,
                     struct: %Component{
                       emitted_context: %{
-                        {Hologram.Runtime, :initial_page?} => false,
-                        {Hologram.Runtime, :page_digest} => :dummy_module_39_digest,
-                        {Hologram.Runtime, :page_module} => Module39,
-                        {Hologram.Runtime, :page_mounted?} => true,
+                        {Hologram, :initial_page?} => false,
+                        {Hologram, :page_digest} => :dummy_module_39_digest,
+                        {Hologram, :page_module} => Module39,
+                        {Hologram, :page_mounted?} => true,
+                        {Hologram, :user} => nil,
                         {:my_scope, :my_key} => 123
                       }
                     }
@@ -2684,10 +2749,11 @@ defmodule Hologram.Template.RendererTest do
                     module: Module46,
                     struct: %Component{
                       emitted_context: %{
-                        {Hologram.Runtime, :initial_page?} => false,
-                        {Hologram.Runtime, :page_digest} => :dummy_module_46_digest,
-                        {Hologram.Runtime, :page_module} => Module46,
-                        {Hologram.Runtime, :page_mounted?} => true,
+                        {Hologram, :initial_page?} => false,
+                        {Hologram, :page_digest} => :dummy_module_46_digest,
+                        {Hologram, :page_module} => Module46,
+                        {Hologram, :page_mounted?} => true,
+                        {Hologram, :user} => nil,
                         {:my_scope, :my_key} => 123
                       }
                     }
@@ -2712,10 +2778,11 @@ defmodule Hologram.Template.RendererTest do
                     module: Module40,
                     struct: %Component{
                       emitted_context: %{
-                        {Hologram.Runtime, :initial_page?} => false,
-                        {Hologram.Runtime, :page_digest} => :dummy_module_40_digest,
-                        {Hologram.Runtime, :page_module} => Module40,
-                        {Hologram.Runtime, :page_mounted?} => true,
+                        {Hologram, :initial_page?} => false,
+                        {Hologram, :page_digest} => :dummy_module_40_digest,
+                        {Hologram, :page_module} => Module40,
+                        {Hologram, :page_mounted?} => true,
+                        {Hologram, :user} => nil,
                         {:my_scope, :my_key} => 123
                       }
                     }
@@ -2740,10 +2807,11 @@ defmodule Hologram.Template.RendererTest do
                     module: Module43,
                     struct: %Component{
                       emitted_context: %{
-                        {Hologram.Runtime, :initial_page?} => false,
-                        {Hologram.Runtime, :page_digest} => :dummy_module_43_digest,
-                        {Hologram.Runtime, :page_module} => Module43,
-                        {Hologram.Runtime, :page_mounted?} => true
+                        {Hologram, :initial_page?} => false,
+                        {Hologram, :page_digest} => :dummy_module_43_digest,
+                        {Hologram, :page_module} => Module43,
+                        {Hologram, :page_mounted?} => true,
+                        {Hologram, :user} => nil
                       }
                     }
                   }
@@ -2767,10 +2835,11 @@ defmodule Hologram.Template.RendererTest do
                     module: Module45,
                     struct: %Component{
                       emitted_context: %{
-                        {Hologram.Runtime, :initial_page?} => false,
-                        {Hologram.Runtime, :page_digest} => :dummy_module_45_digest,
-                        {Hologram.Runtime, :page_module} => Module45,
-                        {Hologram.Runtime, :page_mounted?} => true
+                        {Hologram, :initial_page?} => false,
+                        {Hologram, :page_digest} => :dummy_module_45_digest,
+                        {Hologram, :page_module} => Module45,
+                        {Hologram, :page_mounted?} => true,
+                        {Hologram, :user} => nil
                       }
                     }
                   }
@@ -2999,10 +3068,11 @@ defmodule Hologram.Template.RendererTest do
                     module: Module28,
                     struct: %Component{
                       emitted_context: %{
-                        {Hologram.Runtime, :initial_page?} => false,
-                        {Hologram.Runtime, :page_digest} => :dummy_module_28_digest,
-                        {Hologram.Runtime, :page_module} => Module28,
-                        {Hologram.Runtime, :page_mounted?} => true
+                        {Hologram, :initial_page?} => false,
+                        {Hologram, :page_digest} => :dummy_module_28_digest,
+                        {Hologram, :page_module} => Module28,
+                        {Hologram, :page_mounted?} => true,
+                        {Hologram, :user} => nil
                       },
                       state: %{state_1: "value_1", state_2: "value_2"}
                     }
@@ -3027,10 +3097,11 @@ defmodule Hologram.Template.RendererTest do
                     module: Module29,
                     struct: %Component{
                       emitted_context: %{
-                        {Hologram.Runtime, :initial_page?} => false,
-                        {Hologram.Runtime, :page_digest} => :dummy_module_29_digest,
-                        {Hologram.Runtime, :page_module} => Module29,
-                        {Hologram.Runtime, :page_mounted?} => true
+                        {Hologram, :initial_page?} => false,
+                        {Hologram, :page_digest} => :dummy_module_29_digest,
+                        {Hologram, :page_module} => Module29,
+                        {Hologram, :page_mounted?} => true,
+                        {Hologram, :user} => nil
                       }
                     }
                   }
@@ -3145,19 +3216,26 @@ defmodule Hologram.Template.RendererTest do
       %{tree: tree} = render_page(Module48, @params, @server, @opts)
 
       printed_with_fills =
-        print_dom(tree, fills: %{"boot_data" => "<boot />", "chunk_script_tags" => "<chunks />"})
+        print_dom(tree,
+          fills: %{
+            "boot_data" => "<boot />",
+            "chunk_script_tags" => "<chunks />",
+            "data_model_script_tag" => "<data_model />"
+          }
+        )
 
       assert String.contains?(printed_with_fills, "<boot />")
       assert String.contains?(printed_with_fills, "<chunks />")
+      assert String.contains?(printed_with_fills, "<data_model />")
       refute String.contains?(printed_with_fills, "hologram-fill")
       refute String.contains?(printed_with_fills, "Type.")
     end
 
     test "with a layout and components put together into a valid document" do
-      ETS.put(PageDigestRegistryStub.ets_table_name(), Module138, :dummy_module_138_digest)
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module208, :dummy_module_208_digest)
 
       assert {html, _component_registry, _server_struct} =
-               render_page_without_tree(Module138, @params, @server, @opts)
+               render_page_without_tree(Module208, @params, @server, @opts)
 
       assert html =~ "<td><div>card</div></td>"
     end
@@ -3213,7 +3291,7 @@ defmodule Hologram.Template.RendererTest do
 
       page_emitted_context = component_registry["page"].struct.emitted_context
 
-      refute Map.has_key?(page_emitted_context, {Hologram.Runtime, :csp_nonce})
+      refute Map.has_key?(page_emitted_context, {Hologram, :csp_nonce})
     end
 
     # A page sent without a policy has no nonce.
@@ -3330,11 +3408,296 @@ defmodule Hologram.Template.RendererTest do
 
       assert mount_data
              |> Map.keys()
-             |> Enum.sort() == [:component_registry, :page_module, :page_params]
+             |> Enum.sort() == [
+               :actor_user_id,
+               :component_registry,
+               :page_module,
+               :page_params,
+               :sync_count_types,
+               :sync_counts,
+               :sync_lazy_keys,
+               :sync_point,
+               :sync_rebuild_seq,
+               :sync_rows,
+               :sync_tokens_digest
+             ]
 
+      assert mount_data.actor_user_id == nil
       assert mount_data.page_module == Module48
       assert mount_data.page_params == %{}
+      assert mount_data.sync_count_types == %{}
+      assert mount_data.sync_counts == %{}
+      assert mount_data.sync_lazy_keys == %{}
+      assert mount_data.sync_rows == %{}
       assert %{"page" => %{module: Module48}} = mount_data.component_registry
+    end
+
+    # The browser tells from it whether the place it stored is past what the render read, so it is
+    # the limit the render's queries read under, as text a JavaScript number can't round.
+    test "carries the final limit the render read under as the sync point" do
+      ETS.put(
+        PageDigestRegistryStub.ets_table_name(),
+        Module48,
+        "102790adb6c3b1956db310be523a7693"
+      )
+
+      %{mount_data: mount_data} =
+        FinalSeq.with_pinned(9_007_199_254_740_993, fn ->
+          render_page(Module48, @params, @server, @opts)
+        end)
+
+      assert mount_data.sync_point == "9007199254740993"
+    end
+
+    # A point says nothing under another digest of the sync tokens, so the browser reads it by the
+    # one the page names.
+    test "carries the digest of the sync tokens the sync point was taken under" do
+      ETS.put(
+        PageDigestRegistryStub.ets_table_name(),
+        Module48,
+        "102790adb6c3b1956db310be523a7693"
+      )
+
+      sync_tokens_digest = "0123456789abcdef0123456789abcdef"
+
+      %{mount_data: mount_data} =
+        FinalSeq.with_pinned(4_216, sync_tokens_digest, fn ->
+          render_page(Module48, @params, @server, @opts)
+        end)
+
+      assert mount_data.sync_tokens_digest == sync_tokens_digest
+      assert mount_data.sync_point == "4216"
+    end
+
+    test "carries no digest of the sync tokens when the sync point was taken under none" do
+      ETS.put(
+        PageDigestRegistryStub.ets_table_name(),
+        Module48,
+        "102790adb6c3b1956db310be523a7693"
+      )
+
+      %{mount_data: mount_data} =
+        FinalSeq.with_pinned(4_216, fn ->
+          render_page(Module48, @params, @server, @opts)
+        end)
+
+      assert mount_data.sync_tokens_digest == nil
+      assert mount_data.sync_point == "4216"
+    end
+
+    # The browser tells from it whether the page was rendered before the last rebuild it did.
+    test "carries the node's rebuild seq" do
+      ETS.put(
+        PageDigestRegistryStub.ets_table_name(),
+        Module48,
+        "102790adb6c3b1956db310be523a7693"
+      )
+
+      seq = Rebuild.seq()
+      on_exit(fn -> Rebuild.put_seq(seq) end)
+
+      Rebuild.put_seq(3)
+
+      %{mount_data: mount_data} = render_page(Module48, @params, @server, @opts)
+
+      assert mount_data.sync_rebuild_seq == 3
+    end
+
+    test "carries the rebuild seq the node had when the render started" do
+      ETS.put(
+        PageDigestRegistryStub.ets_table_name(),
+        Module204,
+        "102790adb6c3b1956db310be523a7693"
+      )
+
+      seq = Rebuild.seq()
+      on_exit(fn -> Rebuild.put_seq(seq) end)
+
+      Rebuild.put_seq(3)
+
+      # The page's init/3 raises the seq to 4.
+      %{mount_data: mount_data} = render_page(Module204, @params, @server, @opts)
+
+      assert Rebuild.seq() == 4
+      assert mount_data.sync_rebuild_seq == 3
+    end
+  end
+
+  describe "server-only values" do
+    @token_placeholder "%Hologram.Entity.ServerOnly{__meta__: %{field: :token}}"
+
+    setup do
+      setup_asset_path_registry(AssetPathRegistryStub)
+      AssetPathRegistry.register("hologram/runtime.js", "/hologram/runtime-1234567890abcdef.js")
+
+      setup_chunk_registry(ChunkRegistryStub)
+
+      setup_page_digest_registry(PageDigestRegistryStub)
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module184, :dummy_module_184_digest)
+
+      :ok
+    end
+
+    test "a page's template reads a state row with its server-only attributes as placeholders" do
+      {html, component_registry, _server_struct} =
+        render_page_without_tree(Module184, @params, @server, @opts)
+
+      assert String.contains?(html, "page = #{@token_placeholder};")
+      refute String.contains?(html, "tok_page_secret")
+
+      assert component_registry["page"].struct.state.row.token == "tok_page_secret"
+    end
+
+    test "a layout's template reads a page's state row with its server-only attributes as placeholders" do
+      {html, component_registry, _server_struct} =
+        render_page_without_tree(Module184, @params, @server, @opts)
+
+      assert String.contains?(html, "layout = #{@token_placeholder};")
+
+      assert component_registry["layout"].struct.props.row.token ==
+               %Hologram.Entity.ServerOnly{__meta__: %{field: :token}}
+    end
+
+    test "a page's derived field computed after init reads a state row's server-only attributes as placeholders" do
+      {html, _component_registry, _server_struct} =
+        render_page_without_tree(Module184, @params, @server, @opts)
+
+      assert String.contains?(html, "derived = true;")
+    end
+
+    test "a stateless component's template reads a prop row with its server-only attributes as placeholders" do
+      row = ServerOnlyEntity.new(%{token: "tok_prop_secret"})
+      node = {:component, Module186, [{"row", [expression: {row}]}], []}
+
+      assert render_dom(node, @env, @server) ==
+               {"stateless = #{@token_placeholder}", %{}, @server}
+    end
+
+    test "a stateful component's template reads a state row with its server-only attributes as placeholders" do
+      row = ServerOnlyEntity.new(%{token: "tok_state_secret"})
+
+      node =
+        {:component, Module187, [{"cid", [text: "my_component"]}, {"row", [expression: {row}]}],
+         []}
+
+      {html, component_registry, _server_struct} = render_dom(node, @env, @server)
+
+      assert String.starts_with?(html, "stateful = #{@token_placeholder};")
+      refute String.contains?(html, "tok_state_secret")
+
+      assert component_registry["my_component"].struct.state.copy.token == "tok_state_secret"
+    end
+
+    test "a stateful component's derived field computed after init reads a state row's server-only attributes as placeholders" do
+      row = ServerOnlyEntity.new(%{token: "tok_state_secret"})
+
+      node =
+        {:component, Module187, [{"cid", [text: "my_component"]}, {"row", [expression: {row}]}],
+         []}
+
+      {html, _component_registry, _server_struct} = render_dom(node, @env, @server)
+
+      assert String.ends_with?(html, "derived = true")
+    end
+
+    test "a component's template reads a context row with its server-only attributes as placeholders" do
+      node = {:component, Module188, [{"cid", [text: "parent"]}], []}
+
+      {html, component_registry, _server_struct} = render_dom(node, @env, @server)
+
+      assert String.starts_with?(html, "context = #{@token_placeholder};")
+      refute String.contains?(html, "tok_context_secret")
+
+      assert component_registry["parent"].struct.emitted_context[{:module_188, :row}].token ==
+               "tok_context_secret"
+    end
+
+    test "a derived field computed before init reads a context row's server-only attributes as placeholders" do
+      node = {:component, Module188, [{"cid", [text: "parent"]}], []}
+
+      {html, _component_registry, _server_struct} = render_dom(node, @env, @server)
+
+      assert String.ends_with?(html, "derived = true")
+    end
+
+    test "a child's init/3 reads a row its parent's template passes with its server-only attributes as placeholders" do
+      node = {:component, Module190, [{"cid", [text: "parent"]}], []}
+
+      {html, component_registry, _server_struct} = render_dom(node, @env, @server)
+
+      assert html == "child init = true"
+      assert component_registry["parent"].struct.state.row.token == "tok_parent_secret"
+    end
+
+    test "a stateless component's template reads a prop default with its server-only attributes as placeholders" do
+      node = {:component, Module198, [], []}
+
+      {html, _component_registry, _server_struct} = render_dom(node, @env, @server)
+
+      assert String.starts_with?(html, "stateless = #{@token_placeholder};")
+      refute String.contains?(html, "tok_default_secret")
+    end
+
+    test "a stateless component's derived field reads a prop default's server-only attributes as placeholders" do
+      node = {:component, Module198, [], []}
+
+      {html, _component_registry, _server_struct} = render_dom(node, @env, @server)
+
+      assert String.ends_with?(html, "derived = true")
+    end
+
+    test "a stateful component's template reads a prop default with its server-only attributes as placeholders" do
+      node = {:component, Module199, [{"cid", [text: "my_component"]}], []}
+
+      {html, _component_registry, _server_struct} = render_dom(node, @env, @server)
+
+      assert String.starts_with?(html, "stateful = #{@token_placeholder};")
+      refute String.contains?(html, "tok_default_secret")
+    end
+
+    test "a stateful component's derived field computed before init reads a prop default's server-only attributes as placeholders" do
+      node = {:component, Module199, [{"cid", [text: "my_component"]}], []}
+
+      {html, _component_registry, _server_struct} = render_dom(node, @env, @server)
+
+      assert String.contains?(html, "derived = true;")
+    end
+
+    test "init/3 reads a prop default with its server-only attributes as placeholders" do
+      node = {:component, Module199, [{"cid", [text: "my_component"]}], []}
+
+      {html, _component_registry, _server_struct} = render_dom(node, @env, @server)
+
+      assert String.ends_with?(html, "init = true")
+    end
+
+    test "a component's struct stores a prop default with its server-only attributes as placeholders" do
+      node = {:component, Module199, [{"cid", [text: "my_component"]}], []}
+
+      {_html, component_registry, _server_struct} = render_dom(node, @env, @server)
+
+      assert component_registry["my_component"].struct.props.row.token ==
+               %Hologram.Entity.ServerOnly{__meta__: %{field: :token}}
+    end
+
+    test "a prop default is checked against the declared values as declared" do
+      node = {:component, Module201, [], []}
+
+      assert render_dom(node, @env, @server) ==
+               {"limited = #{@token_placeholder}", %{}, @server}
+    end
+
+    test "a layout reads a literal prop with its server-only attributes as placeholders" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module200, :dummy_module_200_digest)
+
+      {html, component_registry, _server_struct} =
+        render_page_without_tree(Module200, @params, @server, @opts)
+
+      assert String.contains?(html, "layout = #{@token_placeholder};")
+      refute String.contains?(html, "tok_layout_secret")
+
+      assert component_registry["layout"].struct.props.row.token ==
+               %Hologram.Entity.ServerOnly{__meta__: %{field: :token}}
     end
   end
 
@@ -4853,36 +5216,36 @@ defmodule Hologram.Template.RendererTest do
     end
 
     test "attribute name that lost its case, on a component's top-level element inside SVG" do
-      # <div><svg><Module144 /></svg></div>, where Module144 is <path viewbox="0 0 1 1" />
-      node = {:element, "div", [], [{:element, "svg", [], [{:component, Module144, [], []}]}]}
+      # <div><svg><Module209 /></svg></div>, where Module209 is <path viewbox="0 0 1 1" />
+      node = {:element, "div", [], [{:element, "svg", [], [{:component, Module209, [], []}]}]}
 
       assert_error Hologram.MisuseError,
-                   "the viewbox attribute on the <path> rendered by Hologram.Test.Fixtures.Template.Renderer.Module144 has to be written viewBox in SVG",
+                   "the viewbox attribute on the <path> rendered by Hologram.Test.Fixtures.Template.Renderer.Module209 has to be written viewBox in SVG",
                    fn -> render_dom(node, @env, @server) end
     end
 
     test "attribute name spelled the way the parser spells it, on a component's top-level element inside SVG" do
-      # <div><svg><Module145 /></svg></div>, where Module145 is <path viewBox="0 0 1 1" />
-      node = {:element, "div", [], [{:element, "svg", [], [{:component, Module145, [], []}]}]}
+      # <div><svg><Module210 /></svg></div>, where Module210 is <path viewBox="0 0 1 1" />
+      node = {:element, "div", [], [{:element, "svg", [], [{:component, Module210, [], []}]}]}
 
       assert render_dom(node, @env, @server) ==
                {~s(<div><svg><path viewBox="0 0 1 1"></path></svg></div>), %{}, @server}
     end
 
     test "attribute name spelled the way the parser spells it in SVG, on a component's top-level element outside SVG" do
-      # <div><Module145 /></div>, where Module145 is <path viewBox="0 0 1 1" />
-      node = {:element, "div", [], [{:component, Module145, [], []}]}
+      # <div><Module210 /></div>, where Module210 is <path viewBox="0 0 1 1" />
+      node = {:element, "div", [], [{:component, Module210, [], []}]}
 
       assert_error Hologram.MisuseError,
-                   "the viewBox attribute on the <path> rendered by Hologram.Test.Fixtures.Template.Renderer.Module145 has to be written viewbox in HTML",
+                   "the viewBox attribute on the <path> rendered by Hologram.Test.Fixtures.Template.Renderer.Module210 has to be written viewbox in HTML",
                    fn -> render_dom(node, @env, @server) end
     end
 
     test "attribute name that lost its case, in slot content placed inside SVG" do
-      # <Module146><path viewbox="0 0 1 1" /></Module146>, where Module146 is
+      # <Module211><path viewbox="0 0 1 1" /></Module211>, where Module211 is
       # <div><svg><slot /></svg></div>
       node =
-        {:component, Module146, [], [{:element, "path", [{"viewbox", [text: "0 0 1 1"]}], []}]}
+        {:component, Module211, [], [{:element, "path", [{"viewbox", [text: "0 0 1 1"]}], []}]}
 
       assert_error Hologram.MisuseError,
                    "the viewbox attribute on the <path> rendered by a template has to be written viewBox in SVG",
@@ -4890,10 +5253,10 @@ defmodule Hologram.Template.RendererTest do
     end
 
     test "attribute name that lost its case, in slot content passed on through a nested slot inside SVG" do
-      # <Module147><path viewbox="0 0 1 1" /></Module147>, where Module147 is
-      # <Module148><div><svg><slot /></svg></div></Module148> and Module148 is <slot />
+      # <Module212><path viewbox="0 0 1 1" /></Module212>, where Module212 is
+      # <Module213><div><svg><slot /></svg></div></Module213> and Module213 is <slot />
       node =
-        {:component, Module147, [], [{:element, "path", [{"viewbox", [text: "0 0 1 1"]}], []}]}
+        {:component, Module212, [], [{:element, "path", [{"viewbox", [text: "0 0 1 1"]}], []}]}
 
       assert_error Hologram.MisuseError,
                    "the viewbox attribute on the <path> rendered by a template has to be written viewBox in SVG",
@@ -4928,15 +5291,15 @@ defmodule Hologram.Template.RendererTest do
     end
 
     test "attribute name on an element that ends SVG content, in slot content placed inside SVG" do
-      # <Module146><font color="red" viewbox="0 0 1 1"></font></Module146>, where Module146 is
+      # <Module211><font color="red" viewbox="0 0 1 1"></font></Module211>, where Module211 is
       # <div><svg><slot /></svg></div>
       font_node =
         {:element, "font", [{"color", [text: "red"]}, {"viewbox", [text: "0 0 1 1"]}], []}
 
-      node = {:component, Module146, [], [font_node]}
+      node = {:component, Module211, [], [font_node]}
 
       assert_error Hologram.MisuseError,
-                   "<font> rendered by a template can't be inside the <svg> rendered by Hologram.Test.Fixtures.Template.Renderer.Module146, since the browser's HTML parser ends the <svg> before it",
+                   "<font> rendered by a template can't be inside the <svg> rendered by Hologram.Test.Fixtures.Template.Renderer.Module211, since the browser's HTML parser ends the <svg> before it",
                    fn -> render_dom(node, @env, @server) end
     end
 
@@ -5876,6 +6239,22 @@ defmodule Hologram.Template.RendererTest do
       assert Renderer.chunk_script_tags(["AAAAAAAA", "BBBBBBBB"], @csp_nonce) ==
                ~s'<script nonce="#{@csp_nonce}" async src="/hologram/chunk-AAAAAAAA.js"></script>' <>
                  ~s'<script nonce="#{@csp_nonce}" async src="/hologram/chunk-BBBBBBBB.js"></script>'
+    end
+  end
+
+  describe "data_model_script_tag/2" do
+    test "the script tag of the data model bundle" do
+      assert Renderer.data_model_script_tag("/hologram/data-model-AAAAAAAA.js", nil) ==
+               ~s'<script async src="/hologram/data-model-AAAAAAAA.js"></script>'
+    end
+
+    test "the CSP nonce on the script tag" do
+      assert Renderer.data_model_script_tag("/hologram/data-model-AAAAAAAA.js", @csp_nonce) ==
+               ~s'<script nonce="#{@csp_nonce}" async src="/hologram/data-model-AAAAAAAA.js"></script>'
+    end
+
+    test "no script tag for a build with no data model bundle" do
+      assert Renderer.data_model_script_tag(nil, @csp_nonce) == ""
     end
   end
 

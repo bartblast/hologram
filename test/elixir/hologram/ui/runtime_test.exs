@@ -19,11 +19,11 @@ defmodule Hologram.UI.RuntimeTest do
 
     [
       context: %{
-        {Hologram.Runtime, :csp_nonce} => "test-csp-nonce-67890",
-        {Hologram.Runtime, :initial_page?} => false,
-        {Hologram.Runtime, :page_digest} => "102790adb6c3b1956db310be523a7693",
-        {Hologram.Runtime, :page_module} => MyPage,
-        {Hologram.Runtime, :page_mounted?} => false
+        {Hologram, :csp_nonce} => "test-csp-nonce-67890",
+        {Hologram, :initial_page?} => false,
+        {Hologram, :page_digest} => "102790adb6c3b1956db310be523a7693",
+        {Hologram, :page_module} => MyPage,
+        {Hologram, :page_mounted?} => false
       }
     ]
   end
@@ -37,8 +37,8 @@ defmodule Hologram.UI.RuntimeTest do
   test "initial page, page mounted", %{context: context} do
     context =
       context
-      |> Map.put({Hologram.Runtime, :initial_page?}, true)
-      |> Map.put({Hologram.Runtime, :page_mounted?}, true)
+      |> Map.put({Hologram, :initial_page?}, true)
+      |> Map.put({Hologram, :page_mounted?}, true)
 
     markup = render_component(Runtime, %{}, context)
 
@@ -50,21 +50,21 @@ defmodule Hologram.UI.RuntimeTest do
   end
 
   test "initial page, page not mounted", %{context: context} do
-    context = Map.put(context, {Hologram.Runtime, :initial_page?}, true)
+    context = Map.put(context, {Hologram, :initial_page?}, true)
     markup = render_component(Runtime, %{}, context)
 
     assert String.contains?(markup, @shell)
     assert String.contains?(markup, @runtime_path)
     assert String.contains?(markup, @page_bundle_path)
 
-    assert fill_names(context) == ["boot_data", "chunk_script_tags"]
+    assert fill_names(context) == ["boot_data", "data_model_script_tag", "chunk_script_tags"]
   end
 
   test "not initial page, page mounted", %{context: initial_context} do
     context =
       initial_context
-      |> Map.delete({Hologram.Runtime, :csp_nonce})
-      |> Map.put({Hologram.Runtime, :page_mounted?}, true)
+      |> Map.delete({Hologram, :csp_nonce})
+      |> Map.put({Hologram, :page_mounted?}, true)
 
     markup = render_component(Runtime, %{}, context)
 
@@ -79,7 +79,7 @@ defmodule Hologram.UI.RuntimeTest do
   # the block that would carry it is not rendered - only the page bundle is, and the client drops
   # that one itself.
   test "not initial page, page not mounted", %{context: initial_context} do
-    context = Map.delete(initial_context, {Hologram.Runtime, :csp_nonce})
+    context = Map.delete(initial_context, {Hologram, :csp_nonce})
     markup = render_component(Runtime, %{}, context)
 
     refute String.contains?(markup, @shell)
@@ -92,7 +92,7 @@ defmodule Hologram.UI.RuntimeTest do
   # Under a policy the shell runs only because it carries the nonce, so it holds nothing built from
   # app data: the values the boot reads travel in the boot data block, which the browser never runs.
   test "shell", %{context: initial_context} do
-    context = Map.put(initial_context, {Hologram.Runtime, :initial_page?}, true)
+    context = Map.put(initial_context, {Hologram, :initial_page?}, true)
     markup = render_component(Runtime, %{}, context)
 
     [shell] = Regex.run(~r'<script>.*?</script>'s, markup)
@@ -153,8 +153,8 @@ defmodule Hologram.UI.RuntimeTest do
   test "shell, without a CSP nonce", %{context: initial_context} do
     context =
       initial_context
-      |> Map.delete({Hologram.Runtime, :csp_nonce})
-      |> Map.put({Hologram.Runtime, :initial_page?}, true)
+      |> Map.delete({Hologram, :csp_nonce})
+      |> Map.put({Hologram, :initial_page?}, true)
 
     markup = render_component(Runtime, %{}, context)
 

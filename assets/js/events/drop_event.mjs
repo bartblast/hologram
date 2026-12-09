@@ -8,8 +8,8 @@ export default class DropEvent {
   // allow_default.
   static isDefaultAllowed = false;
 
-  static buildOperationParam(event) {
-    return DragEvent.buildOperationParam(event);
+  static buildEventParam(event) {
+    return DragEvent.buildEventParam(event);
   }
 
   static isEventIgnored(event) {

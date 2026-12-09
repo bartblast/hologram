@@ -2,6 +2,7 @@
   "devDependencies": {
     "chai": "^6",
     "eslint": "^9",
+    "fake-indexeddb": "^6",
     "jsdom": "27.0.0",
     "jsdom-global": "^3",
     "mocha": "^12",
@@ -9,7 +10,7 @@
     "sinon": "^22"
   },
   "scripts": {
-    "test": "mocha ../test/javascript/*.mjs ../test/javascript/*/*.mjs ../test/javascript/*/*/*.mjs ../test/javascript/*/*/*/*.mjs --color --require jsdom-global/register",
-    "test-file": "mocha --color --require jsdom-global/register"
+    "test": "mocha ../test/javascript/*.mjs ../test/javascript/*/*.mjs ../test/javascript/*/*/*.mjs ../test/javascript/*/*/*/*.mjs --color --require jsdom-global/register --require ../test/javascript/support/root_hooks.mjs",
+    "test-file": "mocha --color --require jsdom-global/register --require ../test/javascript/support/root_hooks.mjs"
   }
 }

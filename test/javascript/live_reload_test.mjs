@@ -242,8 +242,76 @@ describe("LiveReload", () => {
       assert.isFalse(LiveReload.snapshotFits(snapshot, "page-1", "runtime-2"));
     });
 
+    it("another data model bundle", () => {
+      const stamped = {...snapshot, dataModelBundleDigest: "model-1"};
+
+      assert.isTrue(
+        LiveReload.snapshotFits(stamped, "page-1", "runtime-1", "model-1"),
+      );
+
+      assert.isFalse(
+        LiveReload.snapshotFits(stamped, "page-1", "runtime-1", "model-2"),
+      );
+    });
+
+    it("a data model bundle the snapshot was taken without", () => {
+      const stamped = {...snapshot, dataModelBundleDigest: null};
+
+      assert.isFalse(
+        LiveReload.snapshotFits(stamped, "page-1", "runtime-1", "model-1"),
+      );
+    });
+
+    it("a snapshot from before snapshots recorded the data model, in a build with one", () => {
+      assert.isFalse(
+        LiveReload.snapshotFits(snapshot, "page-1", "runtime-1", "model-1"),
+      );
+    });
+
+    it("a snapshot from before snapshots recorded the data model, in a build without one", () => {
+      assert.isTrue(
+        LiveReload.snapshotFits(snapshot, "page-1", "runtime-1", null),
+      );
+    });
+
     it("a snapshot with no stamp", () => {
       assert.isTrue(LiveReload.snapshotFits({}, "page-2", "runtime-2"));
+    });
+
+    it("a snapshot with no stamp, in a build with a data model", () => {
+      assert.isFalse(
+        LiveReload.snapshotFits({}, "page-2", "runtime-2", "model-1"),
+      );
+    });
+
+    it("a snapshot stamped with no page bundle and another data model", () => {
+      assert.isFalse(
+        LiveReload.snapshotFits(
+          {
+            dataModelBundleDigest: "model-1",
+            pageDigest: null,
+            runtimeDigest: "runtime-1",
+          },
+          "page-2",
+          "runtime-2",
+          "model-2",
+        ),
+      );
+    });
+
+    it("a snapshot stamped with no page bundle and the same data model", () => {
+      assert.isTrue(
+        LiveReload.snapshotFits(
+          {
+            dataModelBundleDigest: "model-1",
+            pageDigest: null,
+            runtimeDigest: "runtime-1",
+          },
+          "page-2",
+          "runtime-2",
+          "model-1",
+        ),
+      );
     });
 
     it("a snapshot stamped with no page bundle", () => {
@@ -261,6 +329,53 @@ describe("LiveReload", () => {
 
       assert.isTrue(LiveReload.snapshotFits(snapshot, "page-2", "runtime-2"));
     });
+  });
+
+  // Unlike snapshotFits(), whether live reload is on or not.
+  describe("snapshotMatches()", () => {
+    const snapshot = {
+      dataModelBundleDigest: "model-1",
+      pageDigest: "page-1",
+      runtimeDigest: "runtime-1",
+    };
+
+    it("the code it was taken with", () => {
+      assert.isTrue(
+        LiveReload.snapshotMatches(snapshot, "page-1", "runtime-1", "model-1"),
+      );
+    });
+
+    it("another data model, taken with no code stamped", () => {
+      assert.isFalse(
+        LiveReload.snapshotMatches(
+          {dataModelBundleDigest: "model-1"},
+          "page-1",
+          "runtime-1",
+          "model-2",
+        ),
+      );
+    });
+
+    it("the data model it was taken with, taken with no code stamped", () => {
+      assert.isTrue(
+        LiveReload.snapshotMatches(
+          {dataModelBundleDigest: "model-1"},
+          "page-1",
+          "runtime-1",
+          "model-1",
+        ),
+      );
+    });
+
+    for (const [name, digests] of [
+      ["page bundle", ["page-2", "runtime-1", "model-1"]],
+      ["runtime", ["page-1", "runtime-2", "model-1"]],
+      ["data model", ["page-1", "runtime-1", "model-2"]],
+    ]) {
+      it(`another ${name}`, () => {
+        assert.isFalse(LiveReload.snapshotMatches(snapshot, ...digests));
+      });
+    }
   });
 
   it("showErrorOverlay()", () => {

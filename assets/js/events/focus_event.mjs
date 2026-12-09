@@ -19,7 +19,7 @@ export default class FocusEvent {
   static isRuntimeFocusChange = false;
 
   // TODO: add fields specific to FocusEvent
-  static buildOperationParam(_event) {
+  static buildEventParam(_event) {
     return Type.map();
   }
 

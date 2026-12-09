@@ -4,6 +4,7 @@ defmodule Hologram.Realtime do
   """
 
   alias Hologram.Component.Action
+  alias Hologram.DB.Instance
   alias Hologram.Realtime.Channel
   alias Hologram.Realtime.Tombstone
   alias Hologram.Server
@@ -54,10 +55,13 @@ defmodule Hologram.Realtime do
   # identity tuples like `{:instance, X}` round-trip through the same encoding
   # as `identity_topic/2`. Shared by `Hologram.Realtime.publish/5` and the SSE
   # process (subscribe/unsubscribe on PubSub topics).
+  #
+  # Scoped to the calling process's database instance (see scoped/1), so both
+  # sides have to call it in processes of the same one.
   @doc false
   @spec channel_topic(atom | tuple) :: String.t()
   def channel_topic(channel) when is_atom(channel) do
-    "hologram:channel:#{channel}"
+    scoped("hologram:channel:#{channel}")
   end
 
   def channel_topic(channel) when is_tuple(channel) do
@@ -66,15 +70,30 @@ defmodule Hologram.Realtime do
       |> Tuple.to_list()
       |> Enum.join(":")
 
-    "hologram:channel:#{parts}"
+    scoped("hologram:channel:#{parts}")
+  end
+
+  # Closes the streams of the given database instance, whose lease has ended.
+  @doc false
+  @spec close_streams(Instance.t()) :: :ok
+  def close_streams(instance) do
+    if Process.whereis(Hologram.PubSub) do
+      Phoenix.PubSub.local_broadcast(
+        Hologram.PubSub,
+        streams_topic(instance),
+        {:close, :lease_ended}
+      )
+    end
+
+    :ok
   end
 
   # Returns the PubSub topic string for an identity channel. `kind` must be one
-  # of `:instance`, `:session`, or `:user`.
+  # of `:instance`, `:session`, or `:user`. Scoped as `channel_topic/1` is.
   @doc false
   @spec identity_topic(:instance | :session | :user, term) :: String.t()
   def identity_topic(kind, id) when kind in [:instance, :session, :user] do
-    "hologram:channel:#{kind}:#{id}"
+    scoped("hologram:channel:#{kind}:#{id}")
   end
 
   # Returns the framework-private instance announcement PubSub topic.
@@ -84,6 +103,9 @@ defmodule Hologram.Realtime do
   # process auto-subscribes to its own instance announce topic at stream open;
   # `instance_id` is stable for the SSE process's lifetime so no reconciliation
   # is needed. Not user-addressable.
+  #
+  # Not scoped to a database instance: the id is random, and
+  # `SubscriptionRegistry` publishes here from a process shared by all of them.
   @doc false
   @spec instance_announce_topic(term) :: String.t()
   def instance_announce_topic(instance_id) do
@@ -143,11 +165,13 @@ defmodule Hologram.Realtime do
   # post-handler identity differs from the pre-handler identity. Compares
   # `session_id` and `user_id` between `pre` and `post`; if either differs and
   # `pre.session_id` is not nil, broadcasts `{:identity_changed,
-  # post.session_id, post.user_id}` on
-  # `"hologram:announce:session:<pre.session_id>"`. Returns `:ok` either way.
+  # post.session_id, post.user_id, identity_tag}` on
+  # `"hologram:announce:session:<pre.session_id>"`. The tag is the one the
+  # response making the change names (see `Hologram.Runtime.Session.identity_tag/1`),
+  # which each stream passes on to its client. Returns `:ok` either way.
   @doc false
-  @spec maybe_announce_identity_change(Server.t(), Server.t()) :: :ok
-  def maybe_announce_identity_change(%Server{} = pre, %Server{} = post) do
+  @spec maybe_announce_identity_change(Server.t(), Server.t(), String.t()) :: :ok
+  def maybe_announce_identity_change(%Server{} = pre, %Server{} = post, identity_tag) do
     identity_changed? = pre.session_id != post.session_id or pre.user_id != post.user_id
 
     if identity_changed? and pre.session_id != nil do
@@ -156,7 +180,7 @@ defmodule Hologram.Realtime do
       Phoenix.PubSub.broadcast(
         Hologram.PubSub,
         topic,
-        {:identity_changed, post.session_id, post.user_id}
+        {:identity_changed, post.session_id, post.user_id, identity_tag}
       )
     end
 
@@ -169,11 +193,21 @@ defmodule Hologram.Realtime do
   # (`:identity_changed` today, other framework state-transition announcements
   # in the future). Every SSE process auto-subscribes to this topic at stream
   # open and reconciles it on session change. Not user-addressable - the
-  # public realtime API surface never publishes here.
+  # public realtime API surface never publishes here. Not scoped to a database
+  # instance, as the id is random.
   @doc false
   @spec session_announce_topic(term) :: String.t()
   def session_announce_topic(session_id) do
     "hologram:announce:session:#{session_id}"
+  end
+
+  # Returns the framework-private PubSub topic of the streams of the given database
+  # instance, which its lease ending closes (see `Hologram.Test.Databases.Lease`).
+  # The default instance's streams have none, as it isn't leased.
+  @doc false
+  @spec streams_topic(Instance.t()) :: String.t()
+  def streams_topic(%Instance{id: id}) when is_binary(id) do
+    "hologram:streams:#{id}"
   end
 
   @doc """
@@ -214,8 +248,8 @@ defmodule Hologram.Realtime do
     Phoenix.PubSub.broadcast(Hologram.PubSub, topic, envelope)
 
     gossip_topic = Tombstone.gossip_topic()
-    binding_key = {identity, channel, cid}
-    channel_key = {identity, channel}
+    binding_key = Tombstone.key({identity, channel, cid})
+    channel_key = Tombstone.key({identity, channel})
 
     # The purge carries when it happened rather than letting each node stamp it on
     # arrival. A revocation raced against this re-grant has its own time, and comparing
@@ -243,7 +277,7 @@ defmodule Hologram.Realtime do
       when kind in [:instance, :session, :user] and is_binary(cid) do
     Channel.validate!(channel)
 
-    tombstone_key = {identity, channel, cid}
+    tombstone_key = Tombstone.key({identity, channel, cid})
     Tombstone.insert(tombstone_key, System.system_time(:millisecond))
 
     topic = announce_topic_for(kind, id)
@@ -267,7 +301,7 @@ defmodule Hologram.Realtime do
       when kind in [:instance, :session, :user] do
     Channel.validate!(channel)
 
-    tombstone_key = {identity, channel}
+    tombstone_key = Tombstone.key({identity, channel})
     Tombstone.insert(tombstone_key, System.system_time(:millisecond))
 
     topic = announce_topic_for(kind, id)
@@ -284,10 +318,11 @@ defmodule Hologram.Realtime do
   # `{:user, U}` variant of `unsubscribe` / `unsubscribe_all`). Every
   # authenticated SSE process auto-subscribes to its user announce topic at
   # stream open and reconciles it on identity change. Not user-addressable.
+  # Scoped to the calling process's database instance, as `channel_topic/1` is.
   @doc false
   @spec user_announce_topic(term) :: String.t()
   def user_announce_topic(user_id) do
-    "hologram:announce:user:#{user_id}"
+    scoped("hologram:announce:user:#{user_id}")
   end
 
   defp announce_topic_for(:instance, id), do: instance_announce_topic(id)
@@ -321,5 +356,15 @@ defmodule Hologram.Realtime do
     end)
 
     %{server | broadcasts: []}
+  end
+
+  # Keeps tests that run at the same time on databases of their own from hearing
+  # each other, where they use the same channel or user id. Outside of a test run
+  # there is one instance, the default one, whose topics are left as they are.
+  defp scoped(topic) do
+    case Instance.current() do
+      %Instance{id: nil} -> topic
+      %Instance{id: id} -> "#{id}:#{topic}"
+    end
   end
 end

@@ -1,0 +1,85 @@
+defmodule HologramFeatureTests.PermissionCatchupTest do
+  # async: false - each test truncates the shared tables.
+  use HologramFeatureTests.TestCase, async: false
+
+  alias Hologram.Auth
+  alias Hologram.DB
+  alias HologramFeatureTests.Entities.Document
+  alias HologramFeatureTests.Entities.User
+  alias HologramFeatureTests.Policies.Page1
+
+  # The resume end of the permission check. `permission_checks_test.exs` holds the LIVE halves of
+  # these two - a grant written while the stream is attached, delivered by the round it wakes -
+  # and these assert the same outcome for a change that lands while no stream is attached at all.
+  #
+  # The lever is `simulate_sse_disconnect/1` plus the client's own reconnect: with the stream
+  # killed, a grant written from the test process wakes nothing this browser can hear, so what
+  # reaches the screen afterwards can only have come through the resume. The gap the client comes
+  # back with names the grant row and nothing else - the documents it covers never moved - so
+  # before this issue neither of these could pass.
+  #
+  # Other tables reference the user table, so every table truncates with it.
+  setup do
+    truncate_every_entity_table()
+  end
+
+  defp create_document(title) do
+    %{public: true, title: title}
+    |> Document.new()
+    |> DB.create!()
+  end
+
+  defp session_user do
+    User
+    |> DB.read()
+    |> Enum.find(&(&1.email == "manager@example.com"))
+  end
+
+  feature "hands over what a grant given while away covers", %{session: session} do
+    document = create_document("almanac")
+
+    session
+    |> visit(Page1)
+    |> click(button("Log in"))
+    |> assert_text(css("#result"), "logged_in")
+    |> reload()
+    |> assert_text(css("#managed_documents"), ~r/^$/)
+    |> mark_this_page_load()
+
+    instance_id = current_instance_id(session)
+    :ok = simulate_sse_disconnect(instance_id)
+
+    Auth.grant_role(session_user(), :owner, document)
+
+    # Wallaby's own retry rides out the reconnect backoff, which starts at 250 ms.
+    session
+    |> assert_text(css("#managed_documents"), ~r/^almanac$/)
+    |> assert_same_page_load()
+  end
+
+  feature "takes away what a revoked grant covered", %{session: session} do
+    document = create_document("bestiary")
+
+    session
+    |> visit(Page1)
+    |> click(button("Log in"))
+    |> assert_text(css("#result"), "logged_in")
+
+    user = session_user()
+    Auth.grant_role(user, :owner, document)
+
+    session
+    |> reload()
+    |> assert_text(css("#managed_documents"), ~r/^bestiary$/)
+    |> mark_this_page_load()
+
+    instance_id = current_instance_id(session)
+    :ok = simulate_sse_disconnect(instance_id)
+
+    Auth.revoke_role(user, :owner, document)
+
+    session
+    |> assert_text(css("#managed_documents"), ~r/^$/)
+    |> assert_same_page_load()
+  end
+end

@@ -63,11 +63,11 @@ Run Time
 
   <tr>
     <td style="white-space: nowrap">IR PLT</td>
-    <td style="white-space: nowrap; text-align: right">1.81</td>
-    <td style="white-space: nowrap; text-align: right">551.54 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;3.17%</td>
-    <td style="white-space: nowrap; text-align: right">552.08 ms</td>
-    <td style="white-space: nowrap; text-align: right">581.32 ms</td>
+    <td style="white-space: nowrap; text-align: right">1.48</td>
+    <td style="white-space: nowrap; text-align: right">675.67 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;10.27%</td>
+    <td style="white-space: nowrap; text-align: right">645.65 ms</td>
+    <td style="white-space: nowrap; text-align: right">844.92 ms</td>
   </tr>
 
 </table>

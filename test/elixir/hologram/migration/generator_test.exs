@@ -1,0 +1,4768 @@
+defmodule Hologram.Migration.GeneratorTest do
+  # async: false - the tests shadow-verify against the scratch database, a per-suite singleton
+  # (the configured name + "_shadow"), and compile_draft/1 turns a compiler option on for the whole VM
+  # while it compiles.
+  #
+  # The tests tagged :database are the ones that shadow-verify: the verifier opens its own
+  # connection to the server, so they need one, whatever the suite booted.
+  use Hologram.Test.BasicCase, async: false
+
+  import Hologram.Migration.Generator
+
+  alias Hologram.Entity.Model
+  alias Hologram.Migration
+  alias Hologram.Migration.Diff
+  alias Hologram.Migration.Loader
+  alias Hologram.Migration.ShadowVerifier
+  alias Hologram.Reflection
+  alias Hologram.Sync.Lens
+  alias Hologram.Test.Fixtures.Entity.Module1
+  alias Hologram.Test.Fixtures.Entity.Module68
+  alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
+
+  @tmp_dir Path.join([Reflection.tmp_dir(), "tests", "migration", "generator"])
+
+  @module MyApp.Migrations.V20260813091522000
+
+  # The given menu rows, last first, with the given menu line added: a row of its own, the
+  # continuation of the last row, or nothing when it's prose.
+  defp add_menu_line(line, rows) do
+    case Regex.run(~r/^ *#(   |    +)(\S.*)$/, line, capture: :all_but_first) do
+      ["   ", text] -> [text | rows]
+      [_hang, text] when rows != [] -> [hd(rows) <> " " <> text | tl(rows)]
+      _other -> rows
+    end
+  end
+
+  # The draft with each question about a delete answered by the line at the given position in its
+  # menu, by default the last one, the op with no old_clients_get. The formatter sets a question
+  # apart with an empty line, which goes with it. A menu row wrapped onto more lines is joined
+  # back, its continuation lines indented past the row's.
+  defp answer_deletes(draft, position \\ -1) do
+    question_regex =
+      ~r/(?:(?<=\n)\n)?^( *)# RESOLVE: [^\n]*\n((?: *#[^\n]*\n)+) *resolve! :delete, [^\n]*$/m
+
+    Regex.replace(question_regex, draft, fn _question, indent, menu ->
+      menu
+      |> String.split("\n")
+      |> Enum.reduce([], &add_menu_line/2)
+      |> Enum.reverse()
+      |> Enum.at(position)
+      |> then(&(indent <> hd(String.split(&1, "  - "))))
+    end)
+  end
+
+  # Asserts that the draft at the given path takes the given finalized migrations to the model, and
+  # that they build its schema with the draft finalized after them, and returns the draft.
+  defp assert_builds(finalized, path, current, opts) do
+    draft = compile_draft(path)
+
+    assert amend(finalized, draft, current, opts) == :nothing_to_do
+
+    finalized
+    |> Enum.concat([%{draft | version: "99991231235959999"}])
+    |> ShadowVerifier.verify!(current)
+
+    draft
+  end
+
+  # Compiles the module the given plan renders to and returns its ops.
+  defp compile_rendered(plan) do
+    module = migration_module(random_module())
+
+    plan
+    |> render(module)
+    |> Code.compile_string("app/migrations/20260813091522000.ex")
+
+    module.__hologram_migration__().ops
+  end
+
+  # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+  defp draft_module(opts), do: Module.concat(opts[:namespace], Draft)
+
+  defp history(files) do
+    files
+    |> Enum.map(fn {version, body} -> compile_migration(version, body) end)
+    |> Loader.from_modules!()
+  end
+
+  # The lines of the given text longer than the given length.
+  defp lines_over(text, length) do
+    text
+    |> String.split("\n")
+    |> Enum.filter(&(String.length(&1) > length))
+  end
+
+  # The history and model of a draft whose comments run long: a note about a value added to an
+  # enum, and a rename question.
+  defp long_comments_case do
+    migrations =
+      history([
+        {"20260813091521000",
+         """
+         create_entity_type MyApp.Task do
+           add_attribute :level, :enum, values: [:low]
+           add_attribute :title, :string
+         end
+         """}
+      ])
+
+    current =
+      model(%{
+        MyApp.Task => %{
+          attributes: [{:level, :enum, [values: [:low, :high]]}, {:name, :string, []}]
+        }
+      })
+
+    {migrations, current}
+  end
+
+  defp model(entities) do
+    entries =
+      Map.new(entities, fn {entity_type, entry_overrides} ->
+        entry =
+          Map.merge(%{attributes: [], relationships: [], roles: [], uniques: []}, entry_overrides)
+
+        {entity_type, entry}
+      end)
+
+    %{Model.empty() | entity_types: entries}
+  end
+
+  defp module_text(module, body) do
+    indented_body =
+      body
+      |> normalize_newlines()
+      |> String.trim_trailing()
+      |> String.split("\n")
+      |> Enum.map_join("\n", fn
+        "" -> ""
+        line -> "  " <> line
+      end)
+
+    # Normalized as a whole: on Windows this file is checked out with CRLF line endings, so
+    # the heredoc's own lines carry them, while the generator writes LF.
+    normalize_newlines("""
+    defmodule #{inspect(module)} do
+      @moduledoc false
+
+      use Hologram.Migration
+
+    #{indented_body}
+    end
+    """)
+  end
+
+  # The directory a test's draft is written to, and a namespace no other test's modules use.
+  defp opts!(test_dir) do
+    dir = Path.join([@tmp_dir, test_dir, "app", "migrations"])
+
+    File.rm_rf!(dir)
+    File.mkdir_p!(dir)
+
+    [dir: dir, namespace: random_module()]
+  end
+
+  # Writes the draft with the given body and returns its path and its compiled migration.
+  defp write_draft(opts, body) do
+    path = Path.join(opts[:dir], "draft.ex")
+    File.write!(path, module_text(draft_module(opts), body))
+
+    {path, compile_draft(path)}
+  end
+
+  # A draft adding a required :city to a type that predates it, with one default in one run and
+  # other lines in the next. The add_attribute is on line 7, the given lines start on line 11.
+  defp write_city_draft(opts, update_lines) do
+    body = """
+    update_entity_type MyApp.Address do
+      add_attribute :city, :string, default: "Rome"
+    end
+
+    update_entity_type MyApp.Address do
+    #{Enum.map_join(update_lines, "\n", &"  #{&1}")}
+    end
+    """
+
+    {path, draft} = write_draft(opts, body)
+
+    {path, body, draft}
+  end
+
+  # The module of the migration of version 20260813091522000 in the given namespace.
+  defp migration_module(namespace) do
+    # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+    Module.concat(namespace, "V20260813091522000")
+  end
+
+  describe "amend/4" do
+    @tag :database
+    test "writes the migration taking the history to the model" do
+      opts = opts!("writes_migration")
+      current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
+
+      assert {:ok, path, []} = amend([], nil, current, opts)
+      assert path == Path.join(opts[:dir], "draft.ex")
+
+      expected = """
+      create_entity_type MyApp.Task do
+        add_attribute :title, :string
+      end
+      """
+
+      assert File.read!(path) == module_text(draft_module(opts), expected)
+
+      assert_builds([], path, current, opts)
+    end
+
+    @tag :database
+    test "writes a draft that finalizes into a versioned migration" do
+      opts = opts!("finalizes_written")
+      current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
+
+      assert {:ok, draft_path, []} = amend([], nil, current, opts)
+
+      migration = finalize_draft([], current, ~U[2026-08-13 09:15:22.000000Z], opts)
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      module = Module.concat(opts[:namespace], V20260813091522000)
+      path = Path.join(opts[:dir], "20260813091522000.ex")
+
+      assert migration.version == "20260813091522000"
+      assert migration.module == module
+
+      assert [
+               %{op: :create_entity_type, entity_type: MyApp.Task},
+               %{op: :add_attribute, entity_type: MyApp.Task, name: :title}
+             ] = migration.ops
+
+      refute File.exists?(draft_path)
+
+      expected = """
+      create_entity_type MyApp.Task do
+        add_attribute :title, :string
+      end
+      """
+
+      assert File.read!(path) == module_text(module, expected)
+    end
+
+    @tag :database
+    test "writes a key after the members it names, in a history that builds its index" do
+      opts = opts!("writes_key")
+
+      current =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}, {:slug, :string, []}],
+            uniques: [{[:slug, :kind], []}]
+          }
+        })
+
+      assert {:ok, path, []} = amend([], nil, current, opts)
+
+      expected = """
+      create_entity_type MyApp.Task do
+        add_attribute :kind, :string
+        add_attribute :slug, :string
+        add_unique [:slug, :kind]
+      end
+      """
+
+      assert File.read!(path) == module_text(draft_module(opts), expected)
+
+      assert_builds([], path, current, opts)
+    end
+
+    @tag :database
+    test "finds nothing to do once a key's field is renamed in the history" do
+      opts = opts!("key_follows_rename")
+
+      create_body = """
+      create_entity_type MyApp.Task do
+        add_attribute :kind, :string
+        add_attribute :name, :string
+        add_unique [:kind, :name]
+      end
+      """
+
+      rename_body = """
+      update_entity_type MyApp.Task do
+        rename_attribute :name, :title
+      end
+      """
+
+      migrations =
+        history([{"20260813091521000", create_body}, {"20260813091522000", rename_body}])
+
+      current =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:kind, :string, []}, {:title, :string, []}],
+            uniques: [{[:kind, :title], []}]
+          }
+        })
+
+      assert amend(migrations, nil, current, opts) == :nothing_to_do
+      assert File.ls!(opts[:dir]) == []
+
+      ShadowVerifier.verify!(migrations, current)
+    end
+
+    test "names the module after the namespace of the newest migration in the directory" do
+      opts = opts!("newest_namespace")
+      namespace = random_module()
+      newest_path = Path.join(opts[:dir], "20260813091521000.ex")
+
+      File.write!(newest_path, """
+      defmodule #{inspect(namespace)}.V20260813091521000 do
+        use Hologram.Migration
+
+        create_entity_type MyApp.Task
+      end
+      """)
+
+      [{newest, _bytecode}] = Code.compile_file(newest_path)
+      migrations = Loader.from_modules!([newest])
+      current = model(%{MyApp.Task => %{attributes: [{:title, :string, [optional: true]}]}})
+
+      assert {:ok, path, []} = amend(migrations, nil, current, opts)
+      assert File.read!(path) =~ "defmodule #{inspect(draft_module(namespace: namespace))} do"
+    end
+
+    test "takes the given namespace while the directory holds no migration" do
+      opts = opts!("outside_namespace")
+
+      # Compiled as though in another app's app/migrations/ - an umbrella sibling's.
+      migrations = history([{"20260813091521000", "create_entity_type MyApp.Task"}])
+      current = model(%{MyApp.Task => %{attributes: [{:title, :string, [optional: true]}]}})
+
+      assert {:ok, path, []} = amend(migrations, nil, current, opts)
+      assert File.read!(path) =~ "defmodule #{inspect(draft_module(opts))} do"
+    end
+
+    @tag :database
+    test "writes a to-one replaced by an attribute taking its column" do
+      opts = opts!("takes_column")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Place
+
+           create_entity_type MyApp.Task do
+             add_relationship :place, MyApp.Place, optional: true
+           end
+           """}
+        ])
+
+      current =
+        model(%{
+          MyApp.Place => %{},
+          MyApp.Task => %{attributes: [{:place_id, :uuid, [optional: true]}]}
+        })
+
+      assert {:ok, path, [_line]} = amend(migrations, nil, current, opts)
+
+      answered =
+        path
+        |> File.read!()
+        |> answer_deletes()
+
+      assert answered =~ "add_attribute :place_id, :uuid"
+      assert answered =~ "    delete_relationship :place\n"
+
+      File.write!(path, answered)
+
+      assert_builds(migrations, path, current, opts)
+    end
+
+    # A backfill applies apart from the ops around it, so the answer can't take the column while
+    # the to-one below it still holds it. Each case gives the lines freeing the column and the
+    # edits answering the draft.
+    fill = "resolve! :fill, attributes: [:place_id]"
+    delete = "delete_relationship :place"
+    to_many = "update_relationship :place, type: [MyApp.Place]"
+
+    for {label, current_extra, freeing_lines, edits} <- [
+          {"a deleted to-one, answered from a value", %{}, [delete],
+           [{fill, "add_attribute :place_id, :id, backfill: backup_id"}]},
+          {"a deleted to-one, answered from it renamed", %{}, [delete],
+           [
+             {"#{delete}\n    # RESOLVE",
+              "rename_relationship :place, :old_place\n    # RESOLVE"},
+             {fill,
+              "add_attribute :place_id, :id, backfill: old_place.id\n" <>
+                "    delete_relationship :old_place"}
+           ]},
+          {"a to-one turning to-many, answered from a value",
+           %{relationships: [{:place, [MyApp.Place], [optional: true]}]}, [to_many],
+           [{fill, "add_attribute :place_id, :id, backfill: backup_id"}]},
+          {"a to-one turning to-many, answered from it renamed",
+           %{relationships: [{:place, [MyApp.Place], [optional: true]}]}, [to_many],
+           [
+             {"#{to_many}\n    # RESOLVE",
+              "rename_relationship :place, :old_place\n    # RESOLVE"},
+             {fill,
+              "add_attribute :place_id, :id, backfill: old_place.id\n" <>
+                "    update_relationship :old_place, type: [MyApp.Place]\n" <>
+                "    rename_relationship :old_place, :place"}
+           ]},
+          {"a to-one an answer deletes, answered from a value",
+           %{relationships: [{:venue, MyApp.Place, [optional: true]}]}, [],
+           [
+             {"resolve! :relationships, deleted: [:place], added: [:venue]",
+              "delete_relationship :place\n" <>
+                "    add_relationship :venue, MyApp.Place, optional: true"},
+             {fill, "add_attribute :place_id, :id, backfill: backup_id"}
+           ]},
+          {"a to-one an answer deletes, answered from it renamed",
+           %{relationships: [{:venue, MyApp.Place, [optional: true]}]}, [],
+           [
+             {"resolve! :relationships, deleted: [:place], added: [:venue]",
+              "rename_relationship :place, :old_place\n" <>
+                "    add_relationship :venue, MyApp.Place, optional: true"},
+             {fill,
+              "add_attribute :place_id, :id, backfill: old_place.id\n" <>
+                "    delete_relationship :old_place"}
+           ]}
+        ] do
+      @tag :database
+      test "lets a fill take a column a to-one frees: #{label}" do
+        opts = opts!("takes_column_required")
+
+        migrations =
+          history([
+            {"20260813091521000",
+             """
+             create_entity_type MyApp.Place
+
+             create_entity_type MyApp.Task do
+               add_relationship :place, MyApp.Place, optional: true
+               add_attribute :backup_id, :id, default: "0000000000000000000001"
+             end
+             """}
+          ])
+
+        task =
+          Map.merge(
+            %{attributes: [], relationships: []},
+            unquote(Macro.escape(current_extra)),
+            fn _key, left, right -> left ++ right end
+          )
+
+        current =
+          model(%{
+            MyApp.Place => %{},
+            MyApp.Task => %{
+              task
+              | attributes:
+                  Enum.sort([
+                    {:backup_id, :id, [default: "0000000000000000000001"]},
+                    {:place_id, :id, []} | task.attributes
+                  ])
+            }
+          })
+
+        assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+        draft =
+          path
+          |> File.read!()
+          |> answer_deletes()
+
+        for line <- unquote(freeing_lines) do
+          assert draft =~ ~r/#{Regex.escape(line)}\n *# RESOLVE: :place_id is required/
+          assert draft =~ "#   #{line}\n"
+        end
+
+        answered =
+          Enum.reduce(unquote(edits), draft, fn {from, to}, text ->
+            assert [_before, _after] = String.split(text, from)
+            String.replace(text, from, to)
+          end)
+
+        File.write!(path, answered)
+
+        assert_builds(migrations, path, current, opts)
+      end
+    end
+
+    # Only the final model is free of a required cycle, so the swap must not split the file into
+    # parts that each have to stand.
+    @tag :database
+    test "writes that replacement beside a required cycle moving to another side" do
+      opts = opts!("takes_column_cycle")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Alpha
+           create_entity_type MyApp.Beta
+           create_entity_type MyApp.Place
+
+           update_entity_type MyApp.Alpha do
+             add_relationship :b, MyApp.Beta, optional: true
+           end
+
+           update_entity_type MyApp.Beta do
+             add_relationship :a, MyApp.Alpha
+             add_relationship :place, MyApp.Place, optional: true
+           end
+           """}
+        ])
+
+      current =
+        model(%{
+          MyApp.Alpha => %{relationships: [{:b, MyApp.Beta, []}]},
+          MyApp.Beta => %{
+            attributes: [{:place_id, :uuid, [optional: true]}],
+            relationships: [{:a, MyApp.Alpha, [optional: true]}]
+          },
+          MyApp.Place => %{}
+        })
+
+      assert {:ok, path, [_first, _second]} = amend(migrations, nil, current, opts)
+
+      answered =
+        path
+        |> File.read!()
+        |> answer_deletes()
+        |> String.replace(
+          ~r/^( *)resolve! :fill, attributes: \[:b\]$/m,
+          "\\1update_relationship :b, optional: false"
+        )
+
+      refute answered =~ ~r/^ *resolve!/m
+
+      File.write!(path, answered)
+
+      assert_builds(migrations, path, current, opts)
+    end
+
+    # A backfill applies apart from the ops around it, so the relaxation ending the cycle is
+    # written above the question.
+    @tag :database
+    test "writes a relaxation ending a required cycle above a fill a backfill answers" do
+      opts = opts!("backfilled_cycle")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Alpha
+           create_entity_type MyApp.Beta
+           create_entity_type MyApp.Place
+
+           update_entity_type MyApp.Alpha do
+             add_relationship :b, MyApp.Beta, optional: true
+           end
+
+           update_entity_type MyApp.Beta do
+             add_relationship :a, MyApp.Alpha
+             add_relationship :place, MyApp.Place, optional: true
+           end
+           """}
+        ])
+
+      current =
+        model(%{
+          MyApp.Alpha => %{relationships: [{:b, MyApp.Beta, []}]},
+          MyApp.Beta => %{
+            attributes: [{:place_id, :uuid, [optional: true]}],
+            relationships: [{:a, MyApp.Alpha, [optional: true]}]
+          },
+          MyApp.Place => %{}
+        })
+
+      assert {:ok, path, [_first, _second]} = amend(migrations, nil, current, opts)
+
+      answered =
+        path
+        |> File.read!()
+        |> answer_deletes()
+        |> String.replace(
+          ~r/^( *)resolve! :fill, attributes: \[:b\]$/m,
+          "\\1update_relationship :b, optional: false, backfill: ^\"02wndAAHBC95f4Al8rNFlA\""
+        )
+
+      refute answered =~ ~r/^ *resolve!/m
+
+      File.write!(path, answered)
+
+      assert_builds(migrations, path, current, opts)
+    end
+
+    # The blocks asking for a fill are written by name, so a relaxation in a later one is written
+    # above all of them - with the other changes it makes to the member, too.
+    for {label, dir, changes, text} <- [
+          {"alone", "backfilled_cross_block_cycle", [optional: true], "optional: true"},
+          {"beside another change", "backfilled_cross_block_cycle_unique",
+           [optional: true, unique: true], "optional: true, unique: true"}
+        ] do
+      @tag :database
+      test "writes a relaxation #{label} ending a required cycle above another block's fill a backfill answers" do
+        opts = opts!(unquote(dir))
+
+        migrations =
+          history([
+            {"20260813091521000",
+             """
+             create_entity_type MyApp.Alpha
+             create_entity_type MyApp.Beta
+             create_entity_type MyApp.Place
+
+             update_entity_type MyApp.Alpha do
+               add_relationship :b, MyApp.Beta, optional: true
+             end
+
+             update_entity_type MyApp.Beta do
+               add_relationship :a, MyApp.Alpha
+               add_relationship :place, MyApp.Place, optional: true
+             end
+             """}
+          ])
+
+        current =
+          model(%{
+            MyApp.Alpha => %{relationships: [{:b, MyApp.Beta, []}]},
+            MyApp.Beta => %{
+              relationships: [{:a, MyApp.Alpha, unquote(changes)}, {:place, MyApp.Place, []}]
+            },
+            MyApp.Place => %{}
+          })
+
+        assert {:ok, path, [_first, _second]} = amend(migrations, nil, current, opts)
+
+        assert File.read!(path) =~
+                 ~r/update_entity_type MyApp.Beta do\n    # Tabs .*\n    # To .*\n    # .*\n    update_relationship :a, #{unquote(text)}\n  end\n\n  update_entity_type MyApp.Alpha do/
+
+        answered =
+          path
+          |> File.read!()
+          |> String.replace(
+            ~r/^( *)resolve! :fill, attributes: \[:(b|place)\]$/m,
+            "\\1update_relationship :\\2, optional: false, backfill: ^\"02wndAAHBC95f4Al8rNFlA\""
+          )
+
+        refute answered =~ ~r/^ *resolve!/m
+
+        File.write!(path, answered)
+
+        assert_builds(migrations, path, current, opts)
+      end
+    end
+
+    # A delete can't go above the fills, since the block's own backfill can read what it takes
+    # away, so the note says where to write it when another block's backfill needs it.
+    @tag :database
+    test "notes a delete ending a required cycle that another block's fill a backfill answers needs" do
+      opts = opts!("backfilled_cross_block_cycle_delete")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Alpha
+           create_entity_type MyApp.Beta
+           create_entity_type MyApp.Place
+
+           update_entity_type MyApp.Alpha do
+             add_relationship :b, MyApp.Beta, optional: true
+           end
+
+           update_entity_type MyApp.Beta do
+             add_relationship :a, MyApp.Alpha
+             add_relationship :place, MyApp.Place, optional: true
+           end
+           """}
+        ])
+
+      current =
+        model(%{
+          MyApp.Alpha => %{relationships: [{:b, MyApp.Beta, []}]},
+          MyApp.Beta => %{relationships: [{:place, MyApp.Place, []}]},
+          MyApp.Place => %{}
+        })
+
+      assert {:ok, path, [_first, _second, _third]} = amend(migrations, nil, current, opts)
+
+      written =
+        path
+        |> File.read!()
+        |> answer_deletes()
+
+      assert written =~
+               "    # If one of these ends a cycle of required to-ones that a line above closes, " <>
+                 "write it in an\n    # update_entity_type block of its own above that line, " <>
+                 "with the delete_unique lines naming\n    # it - unless this block's backfill " <>
+                 "reads what it takes away:\n" <>
+                 "    #   delete_relationship :a\n"
+
+      # Following the note: the delete moves to a block of its own above Alpha's.
+      answered =
+        written
+        |> String.replace(~r/^    delete_relationship :a\n/m, "")
+        |> String.replace(
+          "  update_entity_type MyApp.Alpha do",
+          "  update_entity_type MyApp.Beta do\n    delete_relationship :a\n  end\n\n  update_entity_type MyApp.Alpha do"
+        )
+        |> String.replace(
+          ~r/^( *)resolve! :fill, attributes: \[:(b|place)\]$/m,
+          "\\1update_relationship :\\2, optional: false, backfill: ^\"02wndAAHBC95f4Al8rNFlA\""
+        )
+
+      refute answered =~ ~r/^ *resolve!/m
+
+      File.write!(path, answered)
+
+      assert_builds(migrations, path, current, opts)
+    end
+
+    # The blocks asking for a fill come after the others, so a retarget in another block can close
+    # a cycle a delete in the first of them ends.
+    @tag :database
+    test "notes a delete ending a required cycle that a retarget above closes" do
+      opts = opts!("retargeted_cycle_delete")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Alpha
+           create_entity_type MyApp.Gamma
+           create_entity_type MyApp.Other
+
+           update_entity_type MyApp.Alpha do
+             add_attribute :title, :string, optional: true
+             add_relationship :e, MyApp.Gamma
+           end
+
+           update_entity_type MyApp.Gamma do
+             add_relationship :g, MyApp.Other
+           end
+           """}
+        ])
+
+      current =
+        model(%{
+          MyApp.Alpha => %{attributes: [{:title, :string, []}]},
+          MyApp.Gamma => %{relationships: [{:g, MyApp.Alpha, []}]},
+          MyApp.Other => %{}
+        })
+
+      assert {:ok, path, [_first, _second]} = amend(migrations, nil, current, opts)
+
+      written =
+        path
+        |> File.read!()
+        |> answer_deletes()
+
+      assert written =~
+               "update_entity_type MyApp.Gamma do\n    update_relationship :g, type: MyApp.Alpha\n  end"
+
+      assert written =~
+               "    # If one of these ends a cycle of required to-ones that a line above closes, " <>
+                 "write it in an\n    # update_entity_type block of its own above that line, " <>
+                 "with the delete_unique lines naming\n    # it - unless this block's backfill " <>
+                 "reads what it takes away:\n" <>
+                 "    #   delete_relationship :e\n"
+
+      # Following the note: the delete moves to a block of its own above Gamma's.
+      answered =
+        written
+        |> String.replace(~r/^    delete_relationship :e\n/m, "")
+        |> String.replace(
+          "  update_entity_type MyApp.Gamma do",
+          "  update_entity_type MyApp.Alpha do\n    delete_relationship :e\n  end\n\n  update_entity_type MyApp.Gamma do"
+        )
+        |> String.replace(
+          ~r/^( *)resolve! :fill, attributes: \[:title\]$/m,
+          "\\1update_attribute :title, optional: false, backfill: \"untitled\""
+        )
+
+      refute answered =~ ~r/^ *resolve!/m
+
+      File.write!(path, answered)
+
+      assert_builds(migrations, path, current, opts)
+    end
+
+    # A block asking no fill comes before the fill blocks, so a retarget there can close a cycle
+    # that a relaxation from a fill block ends.
+    @tag :database
+    test "writes a relaxation ending a required cycle above a retarget closing it" do
+      opts = opts!("retargeted_cycle_relaxation")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Zeta
+           create_entity_type MyApp.Gamma
+           create_entity_type MyApp.Other
+
+           update_entity_type MyApp.Zeta do
+             add_attribute :title, :string, optional: true
+             add_relationship :e, MyApp.Gamma
+           end
+
+           update_entity_type MyApp.Gamma do
+             add_relationship :g, MyApp.Other
+           end
+           """}
+        ])
+
+      current =
+        model(%{
+          MyApp.Zeta => %{
+            attributes: [{:title, :string, []}],
+            relationships: [{:e, MyApp.Gamma, [optional: true]}]
+          },
+          MyApp.Gamma => %{relationships: [{:g, MyApp.Zeta, []}]},
+          MyApp.Other => %{}
+        })
+
+      assert {:ok, path, [_line]} = amend(migrations, nil, current, opts)
+
+      written = File.read!(path)
+
+      assert written =~
+               "    update_relationship :e, optional: true\n" <>
+                 "  end\n\n" <>
+                 "  update_entity_type MyApp.Gamma do\n" <>
+                 "    update_relationship :g, type: MyApp.Zeta\n" <>
+                 "  end\n"
+
+      answered =
+        String.replace(
+          written,
+          ~r/^( *)resolve! :fill, attributes: \[:title\]$/m,
+          "\\1update_attribute :title, optional: false, backfill: \"untitled\""
+        )
+
+      refute answered =~ ~r/^ *resolve!/m
+
+      File.write!(path, answered)
+
+      assert_builds(migrations, path, current, opts)
+    end
+
+    # Each case gives the history and model entries, lines the draft holds, and the edits answering
+    # it. The first one starts from an extract, whose values deleting the resolve! line drops.
+    trip_fields = [{:city, :string, [optional: true]}, {:street, :string, []}]
+    link = {:address, MyApp.Address, [optional: true]}
+    move = "resolve! :move, attributes: [:city, :street], to: MyApp.Address\n"
+    line = "add_relationship :address, MyApp.Address, optional: true"
+
+    create_trip = """
+    create_entity_type MyApp.Trip do
+      add_attribute :city, :string, optional: true
+      add_attribute :street, :string
+    end
+    """
+
+    create_address = """
+    create_entity_type MyApp.Address do
+      add_attribute :city, :string, optional: true
+      add_attribute :street, :string
+    end
+    """
+
+    link_trip = """
+    create_entity_type MyApp.Trip do
+      add_relationship :address, MyApp.Address, optional: true
+    end
+    """
+
+    merged_street =
+      {"resolve! :fill, attributes: [:street]",
+       "add_attribute :street, :string, optional: true, backfill: address.street"}
+
+    extracted = %{
+      MyApp.Address => %{attributes: trip_fields},
+      MyApp.Trip => %{relationships: [link]}
+    }
+
+    for {label, dir, bodies, current, draft_lines, edits} <- [
+          {"dropped values of an extract", "extract_dropped", [create_trip], extracted,
+           ["#   #{line}, backfill: create(city: city,\n    #       street: street)  - "],
+           [{move, ""}]},
+          {"an extract", "extract_moved", [create_trip], extracted, [],
+           [
+             {move, ""},
+             {"    #{line}\n", "    #{line}, backfill: create(city: city, street: street)\n"}
+           ]},
+          {"an extract into a required to-one", "extract_required", [create_trip],
+           %{extracted | MyApp.Trip => %{relationships: [{:address, MyApp.Address, []}]}},
+           ["#   add_relationship :address, MyApp.Address, backfill: create(city: city, "],
+           [
+             {"resolve! :fill, attributes: [:address]",
+              "add_relationship :address, MyApp.Address, " <>
+                "backfill: create(city: city, street: street)"}
+           ]},
+          {"an extract whose target, written below by name, gains what it takes",
+           "extract_existing", ["create_entity_type MyApp.Zone\n", create_trip],
+           %{
+             MyApp.Zone => %{
+               attributes: [{:city, :string, [optional: true]}, {:street, :string, []}]
+             },
+             MyApp.Trip => %{relationships: [{:zone, MyApp.Zone, [optional: true]}]}
+           }, [],
+           [
+             {"resolve! :fill, attributes: [:street]",
+              "add_attribute :street, :string, backfill: \"none\""},
+             {"resolve! :move, attributes: [:city, :street], to: MyApp.Zone\n", ""},
+             {"    add_relationship :zone, MyApp.Zone, optional: true\n",
+              "    add_relationship :zone, MyApp.Zone, optional: true, " <>
+                "backfill: create(city: city, street: street)\n"}
+           ]},
+          {"an extract whose to-one takes a deleted attribute's column", "extract_freed",
+           [
+             String.replace(
+               create_trip,
+               "create_entity_type MyApp.Trip do",
+               "create_entity_type MyApp.Trip do\n  add_attribute :address_id, :string"
+             )
+           ], extracted, ["    delete_attribute :address_id\n\n    # RESOLVE: "],
+           [
+             {move, ""},
+             {"    #{line}\n", "    #{line}, backfill: create(city: city, street: street)\n"}
+           ]},
+          {"an extract with the link the other way", "extract_reverse", [create_trip],
+           %{
+             MyApp.Address => %{
+               attributes: trip_fields,
+               relationships: [{:trip, MyApp.Trip, []}]
+             },
+             MyApp.Trip => %{}
+           }, ["#   delete_relationship :tmp_address\n"],
+           [
+             {move,
+              "add_relationship :tmp_address, MyApp.Address, optional: true, " <>
+                "backfill: create(city: city, street: street, trip_id: id)\n" <>
+                "    delete_relationship :tmp_address\n"}
+           ]},
+          {"a merge", "merge", [create_address, link_trip],
+           %{MyApp.Trip => %{attributes: trip_fields}},
+           ["#   add_attribute :city, :string, optional: true, backfill: address.city  - "],
+           [
+             {"resolve! :fill, attributes: [:city]",
+              "add_attribute :city, :string, optional: true, backfill: address.city"},
+             {"resolve! :fill, attributes: [:street]",
+              "add_attribute :street, :string, backfill: address.street"}
+           ]},
+          {"an extract into a target whose required back link stands", "extract_back_link",
+           [
+             create_trip,
+             """
+             create_entity_type MyApp.Address do
+               add_attribute :city, :string, optional: true
+               add_attribute :street, :string
+               add_relationship :trip, MyApp.Trip
+             end
+             """
+           ],
+           %{
+             MyApp.Address => %{
+               attributes: trip_fields,
+               relationships: [{:trip, MyApp.Trip, []}]
+             },
+             MyApp.Trip => %{relationships: [link]}
+           }, [],
+           [
+             {move, ""},
+             {"    #{line}\n",
+              "    #{line}, backfill: create(city: city, street: street, trip_id: id)\n"}
+           ]},
+          {"a merge from a target whose attributes change type and gain values", "merge_changed",
+           [
+             """
+             create_entity_type MyApp.Address do
+               add_attribute :kind, :enum, values: [:home]
+               add_attribute :rank, :integer
+             end
+             """,
+             link_trip
+           ],
+           %{
+             MyApp.Address => %{
+               attributes: [{:kind, :enum, [values: [:home, :work]]}, {:rank, :string, []}]
+             },
+             MyApp.Trip => %{
+               attributes: [
+                 {:kind, :enum, [optional: true, values: [:home]]},
+                 {:rank, :integer, [optional: true]}
+               ]
+             }
+           }, [],
+           [
+             {"resolve! :fill, attributes: [:kind, :rank]",
+              "add_attribute :kind, :enum, optional: true, values: [:home], " <>
+                "backfill: address.kind\n" <>
+                "    add_attribute :rank, :integer, optional: true, backfill: address.rank"}
+           ]},
+          {"a merge from a target gaining a to-one in the attribute's place", "merge_replaced",
+           [
+             """
+             create_entity_type MyApp.Address do
+               add_attribute :street, :string
+             end
+             """,
+             "create_entity_type MyApp.Street\n",
+             link_trip
+           ],
+           %{
+             MyApp.Address => %{
+               relationships: [{:street, MyApp.Street, [optional: true]}]
+             },
+             MyApp.Street => %{},
+             MyApp.Trip => %{attributes: [{:street, :string, [optional: true]}]}
+           }, [],
+           [
+             {"resolve! :fill, attributes: [:street]",
+              "add_attribute :street, :string, optional: true, backfill: address.street"}
+           ]},
+          {"a merge from a target whose attribute could be renamed", "merge_renamed",
+           [
+             """
+             create_entity_type MyApp.Address do
+               add_attribute :street, :string
+             end
+             """,
+             link_trip
+           ],
+           %{
+             MyApp.Address => %{attributes: [{:line, :string, []}]},
+             MyApp.Trip => %{attributes: [{:street, :string, [optional: true]}]}
+           }, [],
+           [
+             {"resolve! :fill, attributes: [:street]",
+              "add_attribute :street, :string, optional: true, backfill: address.street"},
+             {"resolve! :attributes, deleted: [:street], added: [:line]",
+              "rename_attribute :street, :line"}
+           ]},
+          {"a merge and an extract of one target", "merge_extract",
+           [
+             """
+             create_entity_type MyApp.Address do
+               add_attribute :street, :string
+               add_attribute :zip, :string
+             end
+
+             create_entity_type MyApp.Order do
+               add_relationship :address, MyApp.Address, optional: true
+             end
+
+             create_entity_type MyApp.Trip do
+               add_attribute :street, :string
+             end
+             """
+           ],
+           %{
+             MyApp.Address => %{attributes: [{:street, :string, []}]},
+             MyApp.Order => %{attributes: [{:zip, :string, [optional: true]}]},
+             MyApp.Trip => %{relationships: [link]}
+           }, [],
+           [
+             {"resolve! :fill, attributes: [:zip]",
+              "add_attribute :zip, :string, optional: true, backfill: address.zip"},
+             {"resolve! :move, attributes: [:street], to: MyApp.Address\n", ""},
+             {"    #{line}\n", "    #{line}, backfill: create(street: street)\n"}
+           ]},
+          {"a merge from a target whose delete ends a cycle another fill closes", "merge_cycle",
+           [
+             """
+             create_entity_type MyApp.Order do
+             end
+
+             create_entity_type MyApp.Address do
+               add_attribute :code, :string
+               add_attribute :street, :string
+               add_relationship :order, MyApp.Order
+               add_unique [:code, :order]
+             end
+
+             update_entity_type MyApp.Order do
+               add_relationship :place, MyApp.Address, optional: true
+             end
+             """,
+             link_trip
+           ],
+           %{
+             MyApp.Address => %{attributes: [{:code, :string, []}]},
+             MyApp.Order => %{
+               relationships: [
+                 {:address, MyApp.Address, []},
+                 {:place, MyApp.Address, [optional: true]}
+               ]
+             },
+             MyApp.Trip => %{attributes: [{:street, :string, [optional: true]}]}
+           },
+           [
+             "  update_entity_type MyApp.Address do\n    delete_unique [:code, :order]\n" <>
+               "    delete_relationship :order\n  end\n\n  update_entity_type MyApp.Order do\n"
+           ],
+           [
+             {"resolve! :fill, attributes: [:address]",
+              "add_relationship :address, MyApp.Address, backfill: place.id"},
+             {"resolve! :fill, attributes: [:street]",
+              "add_attribute :street, :string, optional: true, backfill: address.street"}
+           ]},
+          {"a merge from a target whose delete ends a cycle a change of target closes",
+           "merge_retarget_delete",
+           [
+             """
+             create_entity_type MyApp.Depot
+
+             create_entity_type MyApp.Aaa do
+               add_relationship :place, MyApp.Depot
+             end
+
+             create_entity_type MyApp.Address do
+               add_attribute :street, :string
+               add_relationship :order, MyApp.Aaa
+             end
+             """,
+             link_trip
+           ],
+           %{
+             MyApp.Aaa => %{relationships: [{:place, MyApp.Address, []}]},
+             MyApp.Address => %{attributes: [{:street, :string, []}]},
+             MyApp.Depot => %{},
+             MyApp.Trip => %{attributes: [{:street, :string, [optional: true]}]}
+           }, [], [merged_street]},
+          {"a merge from a target whose to-many ends a cycle a change of target closes",
+           "merge_retarget_widen",
+           [
+             """
+             create_entity_type MyApp.Depot
+
+             create_entity_type MyApp.Aaa do
+               add_relationship :place, MyApp.Depot
+             end
+
+             create_entity_type MyApp.Address do
+               add_attribute :street, :string
+               add_relationship :order, MyApp.Aaa
+             end
+             """,
+             link_trip
+           ],
+           %{
+             MyApp.Aaa => %{relationships: [{:place, MyApp.Address, []}]},
+             MyApp.Address => %{
+               attributes: [{:street, :string, []}],
+               relationships: [{:order, [MyApp.Aaa], []}]
+             },
+             MyApp.Depot => %{},
+             MyApp.Trip => %{attributes: [{:street, :string, [optional: true]}]}
+           }, [], [merged_street]},
+          {"a merge from a target whose to-one turns into a to-many of a created type",
+           "merge_widen_created",
+           [
+             """
+             create_entity_type MyApp.Depot
+
+             create_entity_type MyApp.Aaa do
+               add_relationship :place, MyApp.Depot
+             end
+
+             create_entity_type MyApp.Address do
+               add_attribute :street, :string
+               add_relationship :order, MyApp.Aaa
+             end
+             """,
+             link_trip
+           ],
+           %{
+             MyApp.Aaa => %{relationships: [{:place, MyApp.Depot, []}]},
+             MyApp.Address => %{
+               attributes: [{:street, :string, []}],
+               relationships: [{:order, [MyApp.Zone], []}]
+             },
+             MyApp.Depot => %{},
+             MyApp.Trip => %{attributes: [{:street, :string, [optional: true]}]},
+             MyApp.Zone => %{}
+           },
+           [
+             "create_entity_type MyApp.Zone do\n  end\n\n  update_entity_type MyApp.Address do\n    update_relationship"
+           ], [merged_street]},
+          {"a merge from a target whose change of target would close a cycle above",
+           "merge_retarget_late",
+           [
+             """
+             create_entity_type MyApp.Order
+
+             create_entity_type MyApp.Address do
+               add_attribute :street, :string
+               add_relationship :order, MyApp.Order
+             end
+
+             create_entity_type MyApp.Trip do
+               add_relationship :address, MyApp.Address
+             end
+             """
+           ],
+           %{
+             MyApp.Address => %{
+               attributes: [{:street, :string, []}],
+               relationships: [{:order, MyApp.Trip, []}]
+             },
+             MyApp.Order => %{},
+             MyApp.Trip => %{attributes: [{:street, :string, [optional: true]}]}
+           },
+           [
+             "# If one of these, in a block below, ends a cycle of required to-ones that this " <>
+               "block's\n    # backfill or a line above closes, write it in an update_entity_type " <>
+               "block of its own above\n    # that line, with the delete_unique lines naming it " <>
+               "- unless a backfill reads what it takes\n    # away:\n" <>
+               "    #   update_relationship :order, type: MyApp.Trip  - on MyApp.Address\n"
+           ], [merged_street]},
+          {"a merge from a target whose change of target, moved up, ends a cycle",
+           "merge_retarget_moved",
+           [
+             """
+             create_entity_type MyApp.Depot
+
+             create_entity_type MyApp.Order
+
+             create_entity_type MyApp.Address do
+               add_attribute :street, :string
+               add_relationship :order, MyApp.Order
+             end
+
+             update_entity_type MyApp.Order do
+               add_relationship :place, MyApp.Address, optional: true
+             end
+             """,
+             link_trip
+           ],
+           %{
+             MyApp.Address => %{
+               attributes: [{:street, :string, []}],
+               relationships: [{:order, MyApp.Depot, []}]
+             },
+             MyApp.Depot => %{},
+             MyApp.Order => %{
+               relationships: [
+                 {:address, MyApp.Address, []},
+                 {:place, MyApp.Address, [optional: true]}
+               ]
+             },
+             MyApp.Trip => %{attributes: [{:street, :string, [optional: true]}]}
+           }, ["#   update_relationship :order, type: MyApp.Depot  - on MyApp.Address\n"],
+           [
+             {"\n\n  update_entity_type MyApp.Address do\n" <>
+                "    update_relationship :order, type: MyApp.Depot\n  end", ""},
+             {"  update_entity_type MyApp.Order do\n",
+              "  update_entity_type MyApp.Address do\n" <>
+                "    update_relationship :order, type: MyApp.Depot\n  end\n\n" <>
+                "  update_entity_type MyApp.Order do\n"},
+             {"resolve! :fill, attributes: [:address]",
+              "add_relationship :address, MyApp.Address, backfill: place.id"},
+             merged_street
+           ]},
+          {"a merge from a target only loosening a to-one", "merge_loosened",
+           [
+             """
+             create_entity_type MyApp.Order
+
+             create_entity_type MyApp.Address do
+               add_attribute :street, :string
+               add_relationship :order, MyApp.Order
+             end
+             """,
+             link_trip
+           ],
+           %{
+             MyApp.Address => %{
+               attributes: [{:street, :string, []}],
+               relationships: [{:order, MyApp.Order, [optional: true]}]
+             },
+             MyApp.Order => %{},
+             MyApp.Trip => %{attributes: [{:street, :string, [optional: true]}]}
+           }, [],
+           [
+             {"resolve! :fill, attributes: [:street]",
+              "add_attribute :street, :string, optional: true, backfill: address.street"}
+           ]},
+          {"a merge from a target losing the attributes, written above by name", "merge_late",
+           [create_address, link_trip],
+           %{MyApp.Address => %{}, MyApp.Trip => %{attributes: trip_fields}},
+           [
+             "\n\n  update_entity_type MyApp.Address do\n    delete_attribute :city\n" <>
+               "    delete_attribute :street\n  end\nend\n"
+           ],
+           [
+             {"resolve! :fill, attributes: [:city]",
+              "add_attribute :city, :string, optional: true, backfill: address.city"},
+             {"resolve! :fill, attributes: [:street]",
+              "add_attribute :street, :string, backfill: address.street"}
+           ]}
+        ] do
+      @tag :database
+      test "writes a draft whose answer stands: #{label}" do
+        opts = opts!("moves_#{unquote(dir)}")
+        migrations = history([{"20260813091521000", Enum.join(unquote(bodies), "\n")}])
+        current = model(unquote(Macro.escape(current)))
+
+        assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+        draft =
+          path
+          |> File.read!()
+          |> answer_deletes()
+
+        for line <- unquote(draft_lines), do: assert(draft =~ line)
+
+        answered =
+          Enum.reduce(unquote(edits), draft, fn {from, to}, text ->
+            assert [_before, _after] = String.split(text, from)
+            String.replace(text, from, to)
+          end)
+
+        refute answered =~ ~r/^ *resolve!/m
+
+        File.write!(path, answered)
+
+        assert_builds(migrations, path, current, opts)
+      end
+    end
+
+    # The lines offered first, filled in by the generator, stand as written once the values are moved.
+    for {label, dir, trip_links, address_links, {from, to}, values} <- [
+          {"through a required to-one", "old_values_required", [{:address, MyApp.Address, []}],
+           [],
+           {"resolve! :fill, attributes: [:address]",
+            "add_relationship :address, MyApp.Address, " <>
+              "backfill: create(city: city, street: street)"},
+           ["address.city", "address.street"]},
+          {"through an optional to-one", "old_values_optional", [link], [],
+           {"#{move}    #{line}\n", "#{line}, backfill: create(city: city, street: street)\n"},
+           ["address.city", "address.street"]},
+          {"by the rows pointing at this one", "old_values_reverse", [],
+           [{:trip, MyApp.Trip, []}],
+           {move,
+            "add_relationship :tmp_address, MyApp.Address, optional: true, " <>
+              "backfill: create(city: city, street: street, trip_id: id)\n" <>
+              "    delete_relationship :tmp_address\n"},
+           [
+             "fn id -> MyApp.Address |> filter(trip_id == ^id) |> most_common(city) end",
+             "fn id -> MyApp.Address |> filter(trip_id == ^id) |> most_common(street) end"
+           ]}
+        ] do
+      @tag :database
+      test "writes what old tabs get for moved attributes: #{label}" do
+        opts = opts!(unquote(dir))
+        migrations = history([{"20260813091521000", unquote(create_trip)}])
+
+        current =
+          model(%{
+            MyApp.Address => %{
+              attributes: unquote(Macro.escape(trip_fields)),
+              relationships: unquote(Macro.escape(address_links))
+            },
+            MyApp.Trip => %{relationships: unquote(Macro.escape(trip_links))}
+          })
+
+        assert {:ok, path, [_first, _second, _third]} = amend(migrations, nil, current, opts)
+
+        draft =
+          path
+          |> File.read!()
+          |> answer_deletes(0)
+
+        [city, street] = unquote(values)
+
+        assert draft =~ "    delete_attribute :city, old_clients_get: #{city}\n"
+        assert draft =~ "    delete_attribute :street, old_clients_get: #{street}\n"
+
+        assert [_before, _after] = String.split(draft, unquote(from))
+
+        answered = String.replace(draft, unquote(from), unquote(to))
+
+        refute answered =~ ~r/^ *resolve!/m
+
+        File.write!(path, answered)
+
+        assert_builds(migrations, path, current, opts)
+      end
+    end
+
+    @tag :database
+    test "writes nil and [] for old tabs where the option takes them" do
+      opts = opts!("old_values_empty")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.User
+
+           create_entity_type MyApp.Comment
+
+           create_entity_type MyApp.Task do
+             add_attribute :note, :string, optional: true
+             add_relationship :owner, MyApp.User, optional: true
+             add_relationship :tags, [MyApp.User]
+           end
+           """}
+        ])
+
+      current = model(%{MyApp.Task => %{}, MyApp.User => %{}})
+
+      assert {:ok, path, [_first, _second, _third, _fourth]} =
+               amend(migrations, nil, current, opts)
+
+      answered =
+        path
+        |> File.read!()
+        |> answer_deletes(-2)
+
+      for line <- [
+            "    delete_attribute :note, old_clients_get: nil\n",
+            "    delete_relationship :owner, old_clients_get: nil\n",
+            "    delete_relationship :tags, old_clients_get: []\n",
+            "  delete_entity_type MyApp.Comment, old_clients_get: []\n"
+          ],
+          do: assert(answered =~ line)
+
+      refute answered =~ ~r/^ *resolve!/m
+
+      File.write!(path, answered)
+
+      assert_builds(migrations, path, current, opts)
+    end
+
+    @tag :database
+    test "writes a delete of a server_only attribute as a plain op" do
+      opts = opts!("server_only_delete")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Task do
+             add_attribute :secret, :string, server_only: true
+           end
+           """}
+        ])
+
+      current = model(%{MyApp.Task => %{}})
+
+      assert {:ok, path, []} = amend(migrations, nil, current, opts)
+
+      expected = """
+      update_entity_type MyApp.Task do
+        delete_attribute :secret
+      end
+      """
+
+      assert File.read!(path) == module_text(draft_module(opts), expected)
+
+      assert_builds(migrations, path, current, opts)
+    end
+
+    # The members of MyApp.Task before and after, and the lines of its block.
+    for {label, old_members, new_entry, lines} <- [
+          {"a new enum value", "add_attribute :status, :enum, values: [:open, :done]",
+           %{attributes: [{:status, :enum, [values: [:open, :review, :done]]}]},
+           """
+           # Tabs opened before the deploy don't know the values added to :status, so rows holding one
+           # are missing there.
+           # To show those rows with an older value, give add_enum_value old_clients_get: :older_value
+           # before the migration is applied.
+           add_enum_value :status, :review, after: :open
+           """},
+          {"several new enum values, once for each attribute",
+           """
+           add_attribute :level, :enum, values: [:low]
+           add_attribute :status, :enum, values: [:open, :done]
+           """,
+           %{
+             attributes: [
+               {:level, :enum, [values: [:low, :high]]},
+               {:status, :enum, [values: [:new, :open, :review, :done]]}
+             ]
+           },
+           """
+           # Tabs opened before the deploy don't know the values added to :level, so rows holding one are
+           # missing there.
+           # To show those rows with an older value, give add_enum_value old_clients_get: :older_value
+           # before the migration is applied.
+           add_enum_value :level, :high, after: :low
+
+           # Tabs opened before the deploy don't know the values added to :status, so rows holding one
+           # are missing there.
+           # To show those rows with an older value, give add_enum_value old_clients_get: :older_value
+           # before the migration is applied.
+           add_enum_value :status, :new, before: :open
+           add_enum_value :status, :review, after: :open
+           """},
+          {"a type change some values don't cast back from", "add_attribute :rating, :integer",
+           %{attributes: [{:rating, :float, []}]},
+           """
+           # Tabs opened before the deploy read :rating as :integer, so rows with a value that doesn't
+           # fit it are missing there.
+           # To show another value there, in the rows whose value fits too, give the type change of
+           # :rating old_clients_get: <value or expression> before the migration is applied. Rows it has
+           # no value for are missing there then.
+           update_attribute :rating, type: :float
+           """},
+          {"a type change some values don't cast back from, turning the attribute optional",
+           "add_attribute :rating, :integer",
+           %{attributes: [{:rating, :float, [optional: true]}]},
+           """
+           # Tabs opened before the deploy read :rating as :integer, so rows with none or with a value
+           # that doesn't fit it are missing there.
+           # To show another value there, in the rows whose value fits too, give the type change of
+           # :rating old_clients_get: <value or expression> before the migration is applied. Rows it has
+           # no value for are missing there then.
+           update_attribute :rating, optional: true, type: :float
+           """},
+          {"a type change no value casts back from", "add_attribute :due, :date",
+           %{attributes: [{:due, :string, []}]},
+           """
+           # Tabs opened before the deploy read :due as :date, which :string can't be turned back into,
+           # so they ask the user to reload.
+           # To keep them working with another value, give the type change of :due old_clients_get:
+           # <value or expression> before the migration is applied. Rows it has no value for are missing
+           # there then.
+           update_attribute :due, type: :string
+           """},
+          {"a type change every value casts back from", "add_attribute :rating, :string",
+           %{attributes: [{:rating, :integer, []}]}, "update_attribute :rating, type: :integer"},
+          {"a type change every value casts back from, turning the attribute optional",
+           "add_attribute :rating, :string",
+           %{attributes: [{:rating, :integer, [optional: true]}]},
+           """
+           # Tabs opened before the deploy expect a value in :rating, so rows with none are missing
+           # there.
+           # To show one there, write optional: true as an op of its own below the type change, with
+           # old_clients_get: <value or expression>, before the migration is applied.
+           update_attribute :rating, optional: true, type: :integer
+           """},
+          {"an attribute turned optional", "add_attribute :title, :string",
+           %{attributes: [{:title, :string, [optional: true]}]},
+           """
+           # Tabs opened before the deploy expect a value in :title, so rows with none are missing there.
+           # To show one there, give update_attribute old_clients_get: <value or expression> before the
+           # migration is applied.
+           update_attribute :title, optional: true
+           """},
+          {"a to-one turned optional", "add_relationship :owner, MyApp.User",
+           %{relationships: [{:owner, MyApp.User, [optional: true]}]},
+           """
+           # Tabs opened before the deploy expect a value in :owner, so rows with none are missing there.
+           # To show one there, give update_relationship old_clients_get: <entity or id> before the
+           # migration is applied.
+           update_relationship :owner, optional: true
+           """},
+          {"a required to-one turned to-many", "add_relationship :owner, MyApp.User",
+           %{relationships: [{:owner, [MyApp.User], []}]},
+           """
+           # Tabs opened before the deploy read :owner as a to-one, so rows with several or with none are
+           # missing there.
+           # To show one of several there, give update_relationship old_clients_get: <entity or id>
+           # before the migration is applied.
+           update_relationship :owner, type: [MyApp.User]
+           """},
+          {"an optional to-one turned to-many",
+           "add_relationship :owner, MyApp.User, optional: true",
+           %{relationships: [{:owner, [MyApp.User], [optional: true]}]},
+           """
+           # Tabs opened before the deploy read :owner as a to-one, so rows with several are missing
+           # there.
+           # To show one of several there, give update_relationship old_clients_get: <entity or id>
+           # before the migration is applied.
+           update_relationship :owner, type: [MyApp.User]
+           """},
+          {"a to-one pointing at another type", "add_relationship :owner, MyApp.User",
+           %{relationships: [{:owner, MyApp.Team, []}]},
+           "update_relationship :owner, type: MyApp.Team"},
+          {"a to-many turned optional", "add_relationship :owners, [MyApp.User]",
+           %{relationships: [{:owners, [MyApp.User], [optional: true]}]},
+           "update_relationship :owners, optional: true"},
+          {"a new value of a server_only enum",
+           "add_attribute :status, :enum, values: [:open], server_only: true",
+           %{attributes: [{:status, :enum, [values: [:open, :done], server_only: true]}]},
+           "add_enum_value :status, :done, after: :open"},
+          {"a new value of an enum that was server_only",
+           "add_attribute :status, :enum, values: [:open], server_only: true",
+           %{attributes: [{:status, :enum, [values: [:open, :done]]}]},
+           """
+           update_attribute :status, server_only: false
+           add_enum_value :status, :done, after: :open
+           """},
+          {"a new value of an enum turned server_only",
+           "add_attribute :status, :enum, values: [:open]",
+           %{attributes: [{:status, :enum, [values: [:open, :done], server_only: true]}]},
+           """
+           update_attribute :status, server_only: true
+           add_enum_value :status, :done, after: :open
+           """},
+          {"a server_only attribute turned optional",
+           "add_attribute :secret, :string, server_only: true",
+           %{attributes: [{:secret, :string, [optional: true, server_only: true]}]},
+           "update_attribute :secret, optional: true"},
+          {"an attribute turned server_only and optional", "add_attribute :secret, :string",
+           %{attributes: [{:secret, :string, [optional: true, server_only: true]}]},
+           "update_attribute :secret, optional: true, server_only: true"}
+        ] do
+      @tag :database
+      test "writes what old tabs miss above the op: #{label}" do
+        opts = opts!("old_tabs_miss")
+
+        migrations =
+          history([
+            {"20260813091521000",
+             """
+             create_entity_type MyApp.Team
+             create_entity_type MyApp.User
+
+             create_entity_type MyApp.Task do
+               #{unquote(old_members)}
+             end
+             """}
+          ])
+
+        current =
+          model(%{
+            MyApp.Task => unquote(Macro.escape(new_entry)),
+            MyApp.Team => %{},
+            MyApp.User => %{}
+          })
+
+        assert {:ok, path, []} = amend(migrations, nil, current, opts)
+
+        body =
+          unquote(lines)
+          |> normalize_newlines()
+          |> String.trim_trailing()
+          |> String.replace(~r/^(?=.)/m, "  ")
+
+        assert File.read!(path) ==
+                 module_text(
+                   draft_module(opts),
+                   "update_entity_type MyApp.Task do\n#{body}\nend"
+                 )
+
+        assert_builds(migrations, path, current, opts)
+      end
+    end
+
+    @tag :database
+    test "offers old_clients_get where the written ops take it" do
+      opts = opts!("old_tabs_answered")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.User
+
+           create_entity_type MyApp.Task do
+             add_attribute :due, :date
+             add_attribute :rating, :string
+             add_attribute :score, :integer
+             add_attribute :status, :enum, values: [:open]
+             add_relationship :creator, MyApp.User
+             add_relationship :owner, MyApp.User
+             add_relationship :reviewer, MyApp.User
+           end
+           """}
+        ])
+
+      current =
+        model(%{
+          MyApp.Task => %{
+            attributes: [
+              {:due, :string, []},
+              {:rating, :integer, [optional: true]},
+              {:score, :float, [optional: true]},
+              {:status, :enum, [values: [:open, :done]]}
+            ],
+            relationships: [
+              {:creator, MyApp.User, []},
+              {:owner, [MyApp.User], []},
+              {:reviewer, MyApp.User, [optional: true]}
+            ]
+          },
+          MyApp.User => %{}
+        })
+
+      assert {:ok, path, []} = amend(migrations, nil, current, opts)
+
+      answers = [
+        {"update_attribute :due, type: :string", ", old_clients_get: ^~D[2026-08-13]"},
+        {"update_attribute :rating, optional: true, type: :integer",
+         "\n    update_attribute :rating, optional: true, old_clients_get: 0"},
+        {"update_attribute :score, optional: true, type: :float", ", old_clients_get: 0"},
+        {"add_enum_value :status, :done, after: :open", ", old_clients_get: :open"},
+        {"update_relationship :owner, type: [MyApp.User]", ", old_clients_get: creator"},
+        {"update_relationship :reviewer, optional: true", ", old_clients_get: creator_id"}
+      ]
+
+      written = File.read!(path)
+
+      answered =
+        Enum.reduce(answers, written, fn {line, answer}, text ->
+          assert text =~ line
+
+          # The one answered by an op of its own.
+          kept = if answer =~ "\n", do: String.replace(line, ", optional: true", ""), else: line
+
+          String.replace(text, line, kept <> answer)
+        end)
+
+      File.write!(path, answered)
+
+      draft = assert_builds(migrations, path, current, opts)
+
+      old_model = Enum.reduce(migrations, Model.empty(), &Model.fold(&2, &1.ops))
+
+      assert {:ok, _lens} = Lens.build(old_model, draft.ops)
+    end
+
+    for {label, new_relationship, lines} <- [
+          {"turned optional", {:owner, MyApp.Account, [optional: true]},
+           """
+               # If MyApp.Account is MyApp.User renamed:
+               # Tabs opened before the deploy expect a value in :owner, so rows with none are missing there.
+               # To show one there, give update_relationship old_clients_get: <entity or id> before the
+               # migration is applied.
+               update_relationship :owner, optional: true, type: MyApp.Account
+           """},
+          {"turned to-many", {:owner, [MyApp.Account], []},
+           """
+               # If MyApp.Account is MyApp.User renamed:
+               # Tabs opened before the deploy read :owner as a to-one, so rows with several or with none are
+               # missing there.
+               # To show one of several there, give update_relationship old_clients_get: <entity or id>
+               # before the migration is applied.
+               update_relationship :owner, type: [MyApp.Account]
+           """}
+        ] do
+      @tag :database
+      test "writes what old tabs miss with a to-one #{label} as its type can be renamed" do
+        opts = opts!("old_tabs_renamed_target")
+
+        migrations =
+          history([
+            {"20260813091521000",
+             """
+             create_entity_type MyApp.User
+
+             create_entity_type MyApp.Task do
+               add_relationship :creator, MyApp.User
+               add_relationship :owner, MyApp.User
+             end
+             """}
+          ])
+
+        current =
+          model(%{
+            MyApp.Account => %{},
+            MyApp.Task => %{
+              relationships: [
+                {:creator, MyApp.Account, []},
+                unquote(Macro.escape(new_relationship))
+              ]
+            }
+          })
+
+        assert {:ok, path, [_line]} = amend(migrations, nil, current, opts)
+
+        written = File.read!(path)
+        lines = normalize_newlines(unquote(lines))
+
+        assert written =~ lines
+
+        # The to-one that only points at the renamed type has no note.
+        assert written =~ "do\n    update_relationship :creator, type: MyApp.Account\n"
+
+        answered =
+          written
+          |> String.replace(~r/^ *resolve! .*$/m, "rename_entity_type MyApp.User, MyApp.Account")
+          |> String.replace(lines, String.trim_trailing(lines) <> ", old_clients_get: creator\n")
+
+        File.write!(path, answered)
+
+        draft = assert_builds(migrations, path, current, opts)
+
+        old_model = Enum.reduce(migrations, Model.empty(), &Model.fold(&2, &1.ops))
+
+        assert {:ok, _lens} = Lens.build(old_model, draft.ops)
+      end
+    end
+
+    test "writes nothing about old tabs for a to-one turned to-many of another type they know" do
+      opts = opts!("old_tabs_other_target")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Account
+           create_entity_type MyApp.User
+
+           create_entity_type MyApp.Task do
+             add_relationship :owner, MyApp.User
+           end
+           """}
+        ])
+
+      # The old type is gone, but the other one was there before, so it isn't the old one renamed.
+      current =
+        model(%{
+          MyApp.Account => %{},
+          MyApp.Task => %{relationships: [{:owner, [MyApp.Account], []}]}
+        })
+
+      assert {:ok, path, [_line]} = amend(migrations, nil, current, opts)
+
+      assert File.read!(path) =~
+               "update_entity_type MyApp.Task do\n    update_relationship :owner, type: [MyApp.Account]\n"
+    end
+
+    test "writes what old tabs miss in the question about a type change" do
+      opts = opts!("old_tabs_fill")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Task do
+             add_attribute :rating, :integer, optional: true
+             add_attribute :title, :string, optional: true
+           end
+           """}
+        ])
+
+      current =
+        model(%{MyApp.Task => %{attributes: [{:rating, :float, []}, {:title, :string, []}]}})
+
+      assert {:ok, path, [_line]} = amend(migrations, nil, current, opts)
+
+      assert File.read!(path) =~
+               normalize_newlines("""
+                   #   keep optional: true on :title in the entity type  - no op, the nils stay
+                   # Tabs opened before the deploy read :rating as :integer, so rows with a value that doesn't
+                   # fit it are missing there.
+                   # To show another value there, in the rows whose value fits too, give the type change of
+                   # :rating old_clients_get: <value or expression> before the migration is applied.
+                   resolve! :fill, attributes: [:rating, :title]
+               """)
+    end
+
+    test "writes what old tabs miss in the question about an enum's values" do
+      opts = opts!("old_tabs_enum_question")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Task do
+             add_attribute :status, :enum, values: [:open, :done]
+           end
+           """}
+        ])
+
+      current =
+        model(%{MyApp.Task => %{attributes: [{:status, :enum, [values: [:open, :completed]]}]}})
+
+      assert {:ok, path, [_line]} = amend(migrations, nil, current, opts)
+
+      assert File.read!(path) =~
+               normalize_newlines("""
+                   #   add_enum_value :attr, :value, opts         - before:/after: place it in the order
+                   # Tabs opened before the deploy don't know the values added to :status, so rows holding one
+                   # are missing there.
+                   # To show those rows with an older value, give add_enum_value old_clients_get: :older_value
+                   # before the migration is applied.
+                   # Looks likely: rename_enum_value :status, :done, :completed
+               """)
+    end
+
+    test "writes where an older value goes when the enum keeps none of its values" do
+      opts = opts!("old_tabs_enum_replaced")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Task do
+             add_attribute :status, :enum, values: [:draft, :ready]
+           end
+           """}
+        ])
+
+      current =
+        model(%{MyApp.Task => %{attributes: [{:status, :enum, [values: [:live, :gone]]}]}})
+
+      assert {:ok, path, [_line]} = amend(migrations, nil, current, opts)
+
+      assert File.read!(path) =~
+               "give add_enum_value old_clients_get: :older_value\n    # before the migration is " <>
+                 "applied, and write it above the delete_enum_value of that value."
+    end
+
+    @tag :database
+    test "writes nothing about old tabs for a job's framework fields" do
+      opts = opts!("old_tabs_job")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type #{inspect(JobModule1)} do
+             add_attribute :error, :string
+             add_attribute :status, :enum, values: [:queued]
+           end
+           """}
+        ])
+
+      current =
+        model(%{
+          JobModule1 => %{
+            attributes: [
+              {:error, :string, [optional: true]},
+              {:status, :enum, [values: [:queued, :running]]}
+            ]
+          }
+        })
+
+      assert {:ok, path, []} = amend(migrations, nil, current, opts)
+
+      refute File.read!(path) =~ "#"
+
+      assert_builds(migrations, path, current, opts)
+    end
+
+    @tag :database
+    test "writes nothing about old tabs when the user entity type changes, which they reload for" do
+      opts = opts!("old_tabs_user_entity_type")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.User do
+             add_attribute :name, :string
+           end
+           """}
+        ])
+
+      current = %{
+        model(%{MyApp.User => %{attributes: [{:name, :string, [optional: true]}]}})
+        | user_entity_type: MyApp.User
+      }
+
+      assert {:ok, path, []} = amend(migrations, nil, current, opts)
+
+      refute File.read!(path) =~ "#"
+
+      assert_builds(migrations, path, current, opts)
+    end
+
+    test "formats the file with the given formatter" do
+      opts =
+        "formatter"
+        |> opts!()
+        |> Keyword.put(:format, &(&1 <> "# formatted\n"))
+
+      current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
+
+      assert {:ok, path, []} = amend([], nil, current, opts)
+
+      # Normalized: the given formatter is the only one, and on Windows the generator's own
+      # source carries CRLF line endings that a real formatter would turn into LF.
+      assert path
+             |> File.read!()
+             |> normalize_newlines()
+             |> String.ends_with?("end\n# formatted\n")
+    end
+
+    test "returns the line of the question it writes" do
+      opts = opts!("draft_count")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Task do
+             add_attribute :name, :string
+           end
+           """}
+        ])
+
+      current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
+
+      assert {:ok, path, [line]} = amend(migrations, nil, current, opts)
+
+      assert path
+             |> File.read!()
+             |> String.split("\n")
+             |> Enum.at(line - 1)
+             |> String.contains?("resolve! :attributes")
+    end
+
+    test "wraps the comments it writes at the project's line length" do
+      formatter_opts = [line_length: 80, locals_without_parens: Migration.locals_without_parens()]
+
+      format = fn text ->
+        IO.iodata_to_binary([Code.format_string!(text, formatter_opts), "\n"])
+      end
+
+      opts =
+        "wraps_at_project_line_length"
+        |> opts!()
+        |> Keyword.merge(format: format, formatter_opts: formatter_opts)
+
+      {migrations, current} = long_comments_case()
+
+      assert {:ok, path, [_line]} = amend(migrations, nil, current, opts)
+
+      written = File.read!(path)
+
+      assert written =~ "# Tabs opened before the deploy don't know the values added to :level"
+      assert written =~ "old_clients_get: <value or expression>  - the\n"
+      assert lines_over(written, 80) == []
+      assert format.(written) == written
+    end
+
+    test "wraps the comments it writes at 98 without the project's line length" do
+      opts = opts!("wraps_at_default_line_length")
+      {migrations, current} = long_comments_case()
+
+      assert {:ok, path, [_line]} = amend(migrations, nil, current, opts)
+
+      written = File.read!(path)
+
+      assert written =~ "old_clients_get: <value or expression>  - the same"
+      assert lines_over(written, 98) == []
+      assert lines_over(written, 80) != []
+    end
+
+    test "wraps the sections it writes into a draft and leaves the draft's own comments as they are" do
+      opts =
+        "wraps_written_sections"
+        |> opts!()
+        |> Keyword.put(:formatter_opts, line_length: 98)
+
+      path = Path.join(opts[:dir], "draft.ex")
+      {migrations, current} = long_comments_case()
+
+      hand_written =
+        "  # A hand-written note about the level of a task, written well past the line length of " <>
+          "the project."
+
+      File.write!(
+        path,
+        normalize_newlines("""
+        defmodule #{inspect(draft_module(opts))} do
+          use Hologram.Migration
+
+        #{hand_written}
+          update_entity_type MyApp.Task do
+            add_enum_value :level, :high, after: :low
+          end
+        end
+        """)
+      )
+
+      draft = compile_draft(path)
+
+      assert {:ok, ^path, [_line]} = amend(migrations, draft, current, opts)
+
+      written = File.read!(path)
+
+      assert written =~ hand_written <> "\n"
+      assert written =~ "old_clients_get: <value or expression>  - the same"
+      assert lines_over(written, 98) == [hand_written]
+    end
+
+    @tag :database
+    test "does nothing when the history already produces the model" do
+      opts = opts!("nothing_to_do")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Task do
+             add_attribute :title, :string
+           end
+           """}
+        ])
+
+      current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
+
+      assert amend(migrations, nil, current, opts) == :nothing_to_do
+      assert File.ls!(opts[:dir]) == []
+
+      ShadowVerifier.verify!(migrations, current)
+    end
+
+    @tag :database
+    test "writes an option's regex with the modifiers it was declared with" do
+      opts = opts!("regex_option")
+
+      current =
+        model(%{
+          MyApp.Task => %{attributes: [{:title, :string, [format: {:regex, "^a", [:caseless]}]}]}
+        })
+
+      assert {:ok, path, []} = amend([], nil, current, opts)
+
+      expected = """
+      create_entity_type MyApp.Task do
+        add_attribute :title, :string, format: ~r/^a/i
+      end
+      """
+
+      assert File.read!(path) == module_text(draft_module(opts), expected)
+
+      assert_builds([], path, current, opts)
+    end
+
+    @tag :database
+    test "the history it writes for a model holding a regex produces that model" do
+      opts = opts!("regex_round_trip")
+
+      current =
+        model(%{MyApp.Task => %{attributes: [{:title, :string, [format: {:regex, "^a", []}]}]}})
+
+      assert {:ok, path, []} = amend([], nil, current, opts)
+
+      draft = assert_builds([], path, current, opts)
+      replayed = Model.fold(Model.empty(), draft.ops)
+
+      assert replayed == current
+    end
+  end
+
+  describe "ask_backfill/3" do
+    test "offers production's value when its backfill leaves production's rows as they are" do
+      opts = opts!("ask_backfill_production")
+      {path, body, draft} = write_city_draft(opts, [~s(update_attribute :city, default: "Paris")])
+
+      question = %{
+        entity_type: MyApp.Address,
+        member: {:attribute, :city},
+        op: %{op: :add_attribute, name: :city, line: 7},
+        lines: [11],
+        dev: "Rome",
+        dev_held: {:value, "Rome"},
+        production: {:value, "Paris"},
+        production_backfill?: true
+      }
+
+      assert ask_backfill(draft, question, opts) == {:ok, path, [23]}
+
+      expected =
+        body <>
+          """
+
+          update_entity_type MyApp.Address do
+            # RESOLVE: MyApp.Address rows that existed before this draft hold "Rome" for :city in the dev
+            # database, but the finalized migration would give them "Paris": production applies line 11
+            # together with the add_attribute :city line (line 7), while the dev database applied it on
+            # its own.
+            # Add one of these to the add_attribute :city line, then delete the resolve! line:
+            #   backfill: "Rome"   - the rows keep what the dev database gave them
+            #   backfill: "Paris"  - then run mix holo.db.reset, so the dev database gives them "Paris"
+            #                        too
+            resolve! :backfill, attribute: :city
+          end
+          """
+
+      assert File.read!(path) == module_text(draft_module(opts), expected)
+    end
+
+    test "offers resetting the dev database when no backfill gives production's values" do
+      opts = opts!("ask_backfill_reset")
+
+      {path, body, draft} =
+        write_city_draft(opts, [
+          ~s(update_attribute :city, default: "Paris"),
+          "update_attribute :city, optional: true"
+        ])
+
+      question = %{
+        entity_type: MyApp.Address,
+        member: {:attribute, :city},
+        op: %{op: :add_attribute, name: :city, line: 7},
+        lines: [12, 11],
+        dev: "Rome",
+        dev_held: {:value, "Rome"},
+        production: {:value, nil},
+        production_backfill?: false
+      }
+
+      assert ask_backfill(draft, question, opts) == {:ok, path, [24]}
+
+      expected =
+        body <>
+          """
+
+          update_entity_type MyApp.Address do
+            # RESOLVE: MyApp.Address rows that existed before this draft hold "Rome" for :city in the dev
+            # database, but the finalized migration would leave them empty: production applies lines 11-12
+            # together with the add_attribute :city line (line 7), while the dev database applied them on
+            # their own.
+            # Add this to the add_attribute :city line, then delete the resolve! line:
+            #   backfill: "Rome"  - the rows keep what the dev database gave them
+            # Or delete the resolve! line and run mix holo.db.reset, so the dev database gives them what
+            # the finalized migration would.
+            resolve! :backfill, attribute: :city
+          end
+          """
+
+      assert File.read!(path) == module_text(draft_module(opts), expected)
+    end
+
+    test "says the rows that were empty hold the value and the others keep their own" do
+      opts = opts!("ask_backfill_nils")
+
+      {path, _body, draft} =
+        write_city_draft(opts, [
+          ~s(update_attribute :city, default: "Paris"),
+          "update_attribute :city, optional: true"
+        ])
+
+      question = %{
+        entity_type: MyApp.Address,
+        member: {:attribute, :city},
+        op: %{op: :add_attribute, name: :city, line: 7},
+        lines: [12, 11],
+        dev: "Rome",
+        dev_held: {:nils, "Rome"},
+        production: :other,
+        production_backfill?: false
+      }
+
+      assert ask_backfill(draft, question, opts) == {:ok, path, [24]}
+
+      assert File.read!(path) =~
+               ~s(# RESOLVE: MyApp.Address rows that existed before this draft hold "Rome" for :city in the dev\n) <>
+                 "    # database where it was empty, and their own values otherwise, but the finalized migration\n" <>
+                 "    # would give them other values: production applies lines 11-12"
+    end
+
+    test "says the rows hold the values dev's runs gave them when they depend on the row" do
+      opts = opts!("ask_backfill_held_other")
+
+      {path, _body, draft} =
+        write_city_draft(opts, [
+          ~s(update_attribute :city, default: "Paris"),
+          "update_attribute :city, optional: true"
+        ])
+
+      question = %{
+        entity_type: MyApp.Address,
+        member: {:attribute, :city},
+        op: %{op: :add_attribute, name: :city, line: 7},
+        lines: [12, 11],
+        dev: "Rome",
+        dev_held: :other,
+        production: :other,
+        production_backfill?: false
+      }
+
+      assert ask_backfill(draft, question, opts) == {:ok, path, [24]}
+
+      assert File.read!(path) =~
+               "# RESOLVE: MyApp.Address rows that existed before this draft hold the values dev's runs gave\n" <>
+                 "    # them for :city in the dev database, but the finalized migration would give them other\n" <>
+                 "    # values:"
+    end
+
+    test "offers a backfill of another value, with no reset alone, when production would refuse the rows" do
+      opts = opts!("ask_backfill_refused")
+      {path, body, draft} = write_city_draft(opts, ["update_attribute :city, default: nil"])
+
+      question = %{
+        entity_type: MyApp.Address,
+        member: {:attribute, :city},
+        op: %{op: :add_attribute, name: :city, line: 7},
+        lines: [11],
+        dev: "Rome",
+        dev_held: {:value, "Rome"},
+        production: :refused,
+        production_backfill?: false
+      }
+
+      assert ask_backfill(draft, question, opts) == {:ok, path, [22]}
+
+      expected =
+        body <>
+          """
+
+          update_entity_type MyApp.Address do
+            # RESOLVE: MyApp.Address rows that existed before this draft hold "Rome" for :city in the dev
+            # database, but the finalized migration would refuse them: production applies line 11 together
+            # with the add_attribute :city line (line 7), while the dev database applied it on its own.
+            # To keep "Rome": add backfill: "Rome" to the add_attribute :city line, then delete the
+            # resolve! line.
+            # To give them another value: add backfill: with that value instead, delete the resolve! line,
+            # and run mix holo.db.reset.
+            resolve! :backfill, attribute: :city
+          end
+          """
+
+      assert File.read!(path) == module_text(draft_module(opts), expected)
+    end
+
+    test "offers no reset and names the other members whose rows production would refuse" do
+      opts = opts!("ask_backfill_refused_elsewhere")
+      {path, body, draft} = write_city_draft(opts, ["update_attribute :city, default: nil"])
+
+      question = %{
+        entity_type: MyApp.Address,
+        member: {:attribute, :city},
+        op: %{op: :add_attribute, name: :city, line: 7},
+        lines: [11],
+        dev: "Rome",
+        dev_held: {:value, "Rome"},
+        production: :refused,
+        production_backfill?: false,
+        refused_elsewhere: [{MyApp.Address, :zip}, {MyApp.Place, :code}, {MyApp.Address, "note"}]
+      }
+
+      assert ask_backfill(draft, question, opts) == {:ok, path, [23]}
+
+      expected =
+        body <>
+          """
+
+          update_entity_type MyApp.Address do
+            # RESOLVE: MyApp.Address rows that existed before this draft hold "Rome" for :city in the dev
+            # database, but the finalized migration would refuse them: production applies line 11 together
+            # with the add_attribute :city line (line 7), while the dev database applied it on its own.
+            # Add this to the add_attribute :city line, then delete the resolve! line:
+            #   backfill: "Rome"  - the rows keep what the dev database gave them
+            # No reset is offered: the finalized migration would also refuse MyApp.Address rows over :zip,
+            # "note" column and MyApp.Place rows over :code, which a reset would hide. A later run reports
+            # it.
+            resolve! :backfill, attribute: :city
+          end
+          """
+
+      assert File.read!(path) == module_text(draft_module(opts), expected)
+    end
+
+    test "names in the fact the value the rows hold after a later line cast the column" do
+      opts = opts!("ask_backfill_cast")
+
+      body = """
+      update_entity_type MyApp.Address do
+        add_attribute :rank, :integer, default: 1
+      end
+
+      update_entity_type MyApp.Address do
+        update_attribute :rank, type: :string, default: "x"
+      end
+      """
+
+      {path, draft} = write_draft(opts, body)
+
+      question = %{
+        entity_type: MyApp.Address,
+        member: {:attribute, :rank},
+        op: %{op: :add_attribute, name: :rank, line: 7},
+        lines: [11],
+        dev: 1,
+        dev_held: {:value, "1"},
+        production: {:value, "x"},
+        production_backfill?: false
+      }
+
+      assert ask_backfill(draft, question, opts) == {:ok, path, [23]}
+
+      expected =
+        body <>
+          """
+
+          update_entity_type MyApp.Address do
+            # RESOLVE: MyApp.Address rows that existed before this draft hold "1" for :rank in the dev
+            # database, but the finalized migration would give them "x": production applies line 11
+            # together with the add_attribute :rank line (line 7), while the dev database applied it on
+            # its own.
+            # Add this to the add_attribute :rank line, then delete the resolve! line:
+            #   backfill: 1  - the rows keep what the dev database gave them
+            # Or delete the resolve! line and run mix holo.db.reset, so the dev database gives them what
+            # the finalized migration would.
+            resolve! :backfill, attribute: :rank
+          end
+          """
+
+      assert File.read!(path) == module_text(draft_module(opts), expected)
+    end
+
+    test "pins a date in the backfill answers, so that each compiles" do
+      opts = opts!("ask_backfill_date")
+
+      body = """
+      update_entity_type MyApp.Address do
+        add_attribute :due, :date, default: ~D[2026-08-13]
+      end
+
+      update_entity_type MyApp.Address do
+        update_attribute :due, default: ~D[2026-09-01]
+      end
+      """
+
+      {path, draft} = write_draft(opts, body)
+
+      question = %{
+        entity_type: MyApp.Address,
+        member: {:attribute, :due},
+        op: %{op: :add_attribute, name: :due, line: 7},
+        lines: [11],
+        dev: ~D[2026-08-13],
+        dev_held: {:value, ~D[2026-08-13]},
+        production: {:value, ~D[2026-09-01]},
+        production_backfill?: true
+      }
+
+      assert ask_backfill(draft, question, opts) == {:ok, path, [23]}
+
+      expected =
+        body <>
+          """
+
+          update_entity_type MyApp.Address do
+            # RESOLVE: MyApp.Address rows that existed before this draft hold ~D[2026-08-13] for :due in
+            # the dev database, but the finalized migration would give them ~D[2026-09-01]: production
+            # applies line 11 together with the add_attribute :due line (line 7), while the dev database
+            # applied it on its own.
+            # Add one of these to the add_attribute :due line, then delete the resolve! line:
+            #   backfill: ^~D[2026-08-13]  - the rows keep what the dev database gave them
+            #   backfill: ^~D[2026-09-01]  - then run mix holo.db.reset, so the dev database gives them
+            #                                ~D[2026-09-01] too
+            resolve! :backfill, attribute: :due
+          end
+          """
+
+      assert File.read!(path) == module_text(draft_module(opts), expected)
+
+      for answer <- ["backfill: ^~D[2026-08-13]", "backfill: ^~D[2026-09-01]"] do
+        answered =
+          String.replace(body, "default: ~D[2026-08-13]", "default: ~D[2026-08-13], #{answer}")
+
+        assert {_path, %{ops: [%{opts: op_opts} | _ops]}} = write_draft(opts, answered)
+        assert %Date{} = op_opts[:backfill]
+      end
+    end
+
+    test "names a to-one in the resolve! line and writes other values for production's" do
+      opts = opts!("ask_backfill_relationship")
+
+      # The update_relationship lines are on lines 7 and 11, the add_attributes on lines 15 and 16.
+      body = """
+      update_entity_type MyApp.Address do
+        update_relationship :place, optional: false
+      end
+
+      update_entity_type MyApp.Address do
+        update_relationship :place, optional: true
+      end
+
+      update_entity_type MyApp.Place do
+        add_attribute :code, :string
+        add_attribute :zip, :string
+      end
+      """
+
+      {path, draft} = write_draft(opts, body)
+
+      question = %{
+        entity_type: MyApp.Address,
+        member: {:relationship, :place},
+        op: %{op: :update_relationship, name: :place, line: 7},
+        lines: [16, 11, 15],
+        dev: 5,
+        dev_held: {:value, 5},
+        production: :other,
+        production_backfill?: false
+      }
+
+      assert ask_backfill(draft, question, opts) == {:ok, path, [28]}
+
+      expected =
+        body <>
+          """
+
+          update_entity_type MyApp.Address do
+            # RESOLVE: MyApp.Address rows that existed before this draft hold 5 for :place in the dev
+            # database, but the finalized migration would give them other values: production applies lines
+            # 11, 15-16 together with the update_relationship :place line (line 7), while the dev database
+            # applied them on their own.
+            # Add this to the update_relationship :place line, then delete the resolve! line:
+            #   backfill: 5  - the rows keep what the dev database gave them
+            # Or delete the resolve! line and run mix holo.db.reset, so the dev database gives them what
+            # the finalized migration would.
+            resolve! :backfill, relationship: :place
+          end
+          """
+
+      assert File.read!(path) == module_text(draft_module(opts), expected)
+    end
+  end
+
+  describe "render/4" do
+    test "renders entity type blocks in alphabetical order after the renames" do
+      plan = %{
+        ops: [
+          %{op: :create_entity_type, entity_type: MyApp.Comment},
+          %{op: :add_attribute, entity_type: MyApp.Comment, name: :body, type: :string, opts: []},
+          %{op: :rename_entity_type, from: MyApp.Draft, to: MyApp.Sketch},
+          %{op: :rename_attribute, entity_type: MyApp.Task, from: :name, to: :title},
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :priority,
+            type: :integer,
+            opts: [optional: true]
+          },
+          %{op: :delete_entity_type, entity_type: MyApp.Archive}
+        ],
+        questions: []
+      }
+
+      expected = """
+      rename_entity_type MyApp.Draft, MyApp.Sketch
+
+      create_entity_type MyApp.Comment do
+        add_attribute :body, :string
+      end
+
+      update_entity_type MyApp.Task do
+        rename_attribute :name, :title
+        add_attribute :priority, :integer, optional: true
+      end
+
+      delete_entity_type MyApp.Archive
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "renders the user entity type op after the entity type blocks" do
+      plan = %{
+        ops: [
+          %{op: :create_entity_type, entity_type: MyApp.Account},
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Account,
+            name: :email,
+            type: :string,
+            opts: []
+          },
+          %{op: :set_user_entity_type, entity_type: MyApp.Account}
+        ],
+        questions: []
+      }
+
+      expected = """
+      create_entity_type MyApp.Account do
+        add_attribute :email, :string
+      end
+
+      set_user_entity_type MyApp.Account
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "renders the role grant deletion, the one op carrying parens" do
+      plan = %{ops: [%{op: :delete_role_grants}], questions: []}
+
+      expected = """
+      delete_role_grants()
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "renders a removed user entity type as nil" do
+      plan = %{ops: [%{op: :set_user_entity_type, entity_type: nil}], questions: []}
+
+      expected = """
+      set_user_entity_type nil
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "renders a changed user entity type question with both ops the answer needs" do
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :user_entity_type,
+            from: MyApp.User,
+            to: MyApp.Account,
+            withheld_ops: []
+          }
+        ]
+      }
+
+      expected = """
+      # RESOLVE: the user entity type is changing from MyApp.User to MyApp.Account - role grants
+      # reference MyApp.User rows, so they cannot follow it.
+      # Write both ops, then delete the resolve! line. API:
+      #   delete_role_grants()                       - every grant in the store is deleted
+      #   set_user_entity_type MyApp.Account         - the store's references follow it
+      resolve! :user_entity_type, from: MyApp.User, to: MyApp.Account
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "renders a removed user entity type question as the store's drop" do
+      plan = %{
+        ops: [],
+        questions: [%{kind: :user_entity_type, from: MyApp.User, to: nil, withheld_ops: []}]
+      }
+
+      rendered = render(plan, @module)
+
+      assert rendered =~
+               "set_user_entity_type nil                   - the role grant store is dropped"
+
+      assert rendered =~ "resolve! :user_entity_type, from: MyApp.User, to: nil"
+    end
+
+    test "renders a fill question for a to-one, which takes no default" do
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :fill,
+            entity_type: MyApp.Task,
+            attributes: [:owner],
+            members: [{:add_relationship, :owner, MyApp.User, []}],
+            withheld_ops: [],
+            freeing_ops: []
+          }
+        ]
+      }
+
+      rendered = render(plan, @module)
+
+      assert rendered =~ "#   add_relationship :owner, MyApp.User, backfill: <entity or id>"
+      assert rendered =~ "#   add_relationship :owner, MyApp.User, optional: true"
+      refute rendered =~ "default:"
+    end
+
+    test "renders a tightening question with its answers" do
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :fill,
+            entity_type: MyApp.Task,
+            attributes: [:title],
+            members: [{:update_attribute, :title, [optional: false]}],
+            withheld_ops: [],
+            freeing_ops: []
+          }
+        ]
+      }
+
+      expected = """
+      update_entity_type MyApp.Task do
+        # RESOLVE: :title is required, and MyApp.Task already holds rows - they need a value.
+        # Write the op with one of these, then delete the resolve! line. API:
+        #   update_attribute :title, optional: false, backfill: <value or expression>  - the rows
+        #                                               holding nil receive it, once, computed from
+        #                                               each row when it names the row's fields
+        #   update_attribute :title, optional: false, backfill: fn field -> <query words> end  - the
+        #                                               same, in one update
+        #   update_attribute :title, optional: false, backfill: fn field -> <Elixir> end  - the same,
+        #                                               run row by row
+        #   update_attribute :title, optional: false  - every row already holds a value - the apply
+        #                                               refuses otherwise
+        #   keep optional: true on :title in the entity type  - no op, the nils stay
+        resolve! :fill, attributes: [:title]
+      end
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "writes the relaxations of the blocks asking for a fill in blocks above all of them" do
+      fill = fn entity, name ->
+        %{
+          kind: :fill,
+          entity_type: entity,
+          attributes: [name],
+          members: [{:update_attribute, name, [optional: false]}],
+          withheld_ops: [],
+          freeing_ops: []
+        }
+      end
+
+      plan = %{
+        ops: [
+          %{op: :add_attribute, entity_type: MyApp.Beta, name: :note, type: :string, opts: []},
+          %{
+            op: :update_relationship,
+            entity_type: MyApp.Beta,
+            name: :a,
+            changes: [optional: true]
+          }
+        ],
+        questions: [fill.(MyApp.Alpha, :title), fill.(MyApp.Beta, :rank)]
+      }
+
+      [before_questions, alpha_question, beta_question] =
+        plan
+        |> render(@module)
+        |> String.split("# RESOLVE:")
+
+      assert before_questions =~
+               "update_entity_type MyApp.Beta do\n    update_relationship :a, optional: true\n  end\n\n" <>
+                 "  update_entity_type MyApp.Alpha do"
+
+      refute alpha_question =~ "update_relationship :a"
+      assert beta_question =~ "add_attribute :note, :string"
+      refute beta_question =~ "update_relationship :a"
+    end
+
+    test "writes the changes making a to-one optional above the blocks asking for a fill" do
+      fill = fn entity, name ->
+        %{
+          kind: :fill,
+          entity_type: entity,
+          attributes: [name],
+          members: [{:update_attribute, name, [optional: false]}],
+          withheld_ops: [],
+          freeing_ops: []
+        }
+      end
+
+      update = fn name, changes ->
+        %{op: :update_relationship, entity_type: MyApp.Beta, name: name, changes: changes}
+      end
+
+      plan = %{
+        ops: [
+          update.(:a, optional: true, unique: true),
+          update.(:c, optional: true, type: MyApp.Gamma),
+          update.(:g, type: MyApp.Gamma),
+          update.(:d, type: [MyApp.Alpha]),
+          update.(:e, unique: true),
+          %{op: :delete_relationship, entity_type: MyApp.Beta, name: :f}
+        ],
+        questions: [fill.(MyApp.Alpha, :title), fill.(MyApp.Beta, :rank)]
+      }
+
+      [before_questions, _alpha_question, beta_question] =
+        plan
+        |> render(@module)
+        |> String.split("# RESOLVE:")
+
+      assert before_questions =~
+               "update_entity_type MyApp.Beta do\n" <>
+                 "    update_relationship :a, optional: true, unique: true\n" <>
+                 "  end\n\n" <>
+                 "  update_entity_type MyApp.Alpha do"
+
+      # A retarget can add a required edge, and it, optional or not, a to-many and a delete change
+      # what Beta's own backfill can still read. The cycle note lists them too, as comments.
+      beta_lines = String.split(beta_question, "\n")
+
+      for line <- [
+            "update_relationship :c, optional: true, type: MyApp.Gamma",
+            "update_relationship :d, type: [MyApp.Alpha]",
+            "update_relationship :g, type: MyApp.Gamma",
+            "update_relationship :e, unique: true",
+            "delete_relationship :f"
+          ] do
+        assert ("    " <> line) in beta_lines
+      end
+    end
+
+    test "notes the lines that can end a required to-one in the fill questions below another block's fill" do
+      fill = fn entity, name ->
+        %{
+          kind: :fill,
+          entity_type: entity,
+          attributes: [name],
+          members: [{:update_attribute, name, [optional: false]}],
+          withheld_ops: [],
+          freeing_ops: []
+        }
+      end
+
+      plan = %{
+        ops: [
+          %{op: :delete_relationship, entity_type: MyApp.Alpha, name: :z},
+          %{op: :delete_relationship, entity_type: MyApp.Beta, name: :a},
+          %{
+            op: :update_relationship,
+            entity_type: MyApp.Beta,
+            name: :d,
+            changes: [type: [MyApp.Alpha]]
+          },
+          %{op: :update_relationship, entity_type: MyApp.Beta, name: :e, changes: [unique: true]},
+          %{
+            op: :update_relationship,
+            entity_type: MyApp.Beta,
+            name: :g,
+            changes: [type: MyApp.Gamma]
+          },
+          %{op: :delete_attribute, entity_type: MyApp.Beta, name: :note}
+        ],
+        questions: [
+          fill.(MyApp.Alpha, :title),
+          fill.(MyApp.Beta, :rank),
+          %{
+            kind: :relationships,
+            entity_type: MyApp.Beta,
+            deleted: [:owner],
+            added: [:author],
+            hints: [],
+            withheld_ops: []
+          }
+        ]
+      }
+
+      [_before_questions, alpha_question, _rename_question, beta_question] =
+        plan
+        |> render(@module)
+        |> String.split("# RESOLVE:")
+
+      refute alpha_question =~ "If one of these"
+
+      assert beta_question =~
+               "    # If one of these ends a cycle of required to-ones that a line above closes, " <>
+                 "write it in an\n    # update_entity_type block of its own above that line, " <>
+                 "with the delete_unique lines naming\n    # it - unless this block's backfill " <>
+                 "reads what it takes away:\n" <>
+                 "    #   delete_relationship :a\n" <>
+                 "    #   update_relationship :d, type: [MyApp.Alpha]\n" <>
+                 "    #   update_relationship :g, type: MyApp.Gamma\n" <>
+                 "    #   your answer to the relationships question\n" <>
+                 "    resolve! :fill, attributes: [:rank]\n"
+    end
+
+    # Gamma's block asks no fill, so it's written above Alpha's, the first block asking one.
+    for {label, gamma_ops, gamma_questions, noted?} <- [
+          {"a retarget", [%{op: :update_relationship, name: :g, changes: [type: MyApp.Alpha]}],
+           [], true},
+          {"a relationships question adding a required to-one", [],
+           [
+             %{
+               kind: :relationships,
+               deleted: [:old],
+               added: [:g],
+               hints: [],
+               withheld_ops: [
+                 %{op: :add_relationship, name: :g, type: MyApp.Alpha, opts: []},
+                 %{op: :delete_relationship, name: :old}
+               ]
+             }
+           ], true},
+          {"an optional retarget",
+           [%{op: :update_relationship, name: :g, changes: [optional: true, type: MyApp.Alpha]}],
+           [], false},
+          {"an optional to-one",
+           [%{op: :add_relationship, name: :g, type: MyApp.Alpha, opts: [optional: true]}], [],
+           false},
+          {"a to-many", [%{op: :add_relationship, name: :g, type: [MyApp.Alpha], opts: []}], [],
+           false},
+          {"a created entity type's required to-one",
+           [
+             %{op: :create_entity_type},
+             %{op: :add_relationship, name: :g, type: MyApp.Alpha, opts: []}
+           ], [], false}
+        ] do
+      test "#{if noted?, do: "notes", else: "doesn't note"} the lines that can end a required to-one in the first fill question below #{label}" do
+        in_gamma = fn item ->
+          item
+          |> Map.put(:entity_type, MyApp.Gamma)
+          |> Map.update(:withheld_ops, [], fn ops ->
+            Enum.map(ops, &Map.put(&1, :entity_type, MyApp.Gamma))
+          end)
+        end
+
+        plan = %{
+          ops: [
+            %{op: :delete_relationship, entity_type: MyApp.Alpha, name: :e}
+            | Enum.map(unquote(Macro.escape(gamma_ops)), in_gamma)
+          ],
+          questions: [
+            %{
+              kind: :fill,
+              entity_type: MyApp.Alpha,
+              attributes: [:title],
+              members: [{:update_attribute, :title, [optional: false]}],
+              withheld_ops: [],
+              freeing_ops: []
+            }
+            | Enum.map(unquote(Macro.escape(gamma_questions)), in_gamma)
+          ]
+        }
+
+        assert render(plan, @module) =~ "#   delete_relationship :e\n" == unquote(noted?)
+      end
+    end
+
+    # An answer can take away a member whose column a fill takes, so the fills come below it.
+    test "writes the fills last, with the ops freeing a column one takes above them" do
+      to_many = %{
+        op: :update_relationship,
+        entity_type: MyApp.Beta,
+        name: :place,
+        changes: [type: [MyApp.Alpha]]
+      }
+
+      fill = %{kind: :fill, withheld_ops: [], freeing_ops: []}
+
+      plan = %{
+        ops: [%{op: :delete_attribute, entity_type: MyApp.Beta, name: :note}, to_many],
+        questions: [
+          Map.merge(fill, %{
+            entity_type: MyApp.Alpha,
+            attributes: [:title],
+            members: [{:update_attribute, :title, [optional: false]}]
+          }),
+          Map.merge(fill, %{
+            entity_type: MyApp.Beta,
+            attributes: [:place_id],
+            members: [{:add_attribute, :place_id, :uuid, []}],
+            freeing_ops: [to_many]
+          }),
+          %{
+            kind: :relationships,
+            entity_type: MyApp.Beta,
+            deleted: [:foo],
+            added: [:bar],
+            hints: [],
+            withheld_ops: [%{op: :delete_unique, entity_type: MyApp.Beta, fields: [:foo, :place]}]
+          },
+          Map.merge(fill, %{
+            entity_type: MyApp.Beta,
+            attributes: [:rank],
+            members: [{:update_attribute, :rank, [optional: false]}],
+            freeing_ops: [to_many]
+          })
+        ]
+      }
+
+      [_alpha_block, beta_block] =
+        plan
+        |> render(@module)
+        |> String.split("update_entity_type MyApp.Beta do\n")
+
+      [_header, rename_question, place_question, rank_question] =
+        String.split(beta_block, "# RESOLVE:")
+
+      # The to-many change still takes :place from under the key the answer can respell.
+      assert rename_question =~ "the ops below take :place from it"
+
+      assert [_question, "\n    update_relationship :place, type: [MyApp.Alpha]\n    "] =
+               String.split(rename_question, ~r/resolve! :relationships, .*/)
+
+      notes =
+        "    # The lines above free a column a fill in this block takes. To fill from what one " <>
+          "of them\n    # takes away, rename that member there instead, fill from the new name, " <>
+          "then write the line\n    # below for the new name, renaming the member back after " <>
+          "it if it stays:\n" <>
+          "    #   update_relationship :place, type: [MyApp.Alpha]\n" <>
+          "    # The answers above come first, since one can free a column a fill takes - one " <>
+          "taking away\n    # what a backfill reads renames the member there and takes it " <>
+          "away below, or goes below the\n    # fills when it frees no column a fill takes.\n"
+
+      assert place_question =~ notes
+      assert rank_question =~ notes
+
+      # Above the fills it can still end a cycle a line in an earlier block closes.
+      assert place_question =~
+               ~r/ends a cycle of required to-ones.*\n(?:    # \S.*\n)*    #   update_relationship :place, type: /
+
+      assert rank_question =~
+               "resolve! :fill, attributes: [:rank]\n    delete_attribute :note\n  end\nend"
+    end
+
+    # A roles answer frees no column.
+    for {label, other_questions} <- [
+          {"nothing else", []},
+          {"only roles",
+           [
+             %{
+               kind: :roles,
+               entity_type: MyApp.Task,
+               deleted: [MyApp.Roles.Legacy],
+               added: [MyApp.Roles.Maintainer],
+               hints: [],
+               withheld_ops: []
+             }
+           ]}
+        ] do
+      test "notes no answers above a fill whose block asks #{label} besides" do
+        fill = %{
+          kind: :fill,
+          entity_type: MyApp.Task,
+          attributes: [:rank],
+          members: [{:update_attribute, :rank, [optional: false]}],
+          withheld_ops: [],
+          freeing_ops: []
+        }
+
+        plan = %{ops: [], questions: [fill | unquote(Macro.escape(other_questions))]}
+
+        refute render(plan, @module) =~ "The answers above"
+      end
+    end
+
+    test "writes a tightening beside a type change as two ops when it backfills" do
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :fill,
+            entity_type: MyApp.Task,
+            attributes: [:rank],
+            members: [{:update_attribute, :rank, [optional: false, type: :string]}],
+            withheld_ops: [],
+            freeing_ops: []
+          }
+        ]
+      }
+
+      rendered = render(plan, @module)
+
+      assert rendered =~
+               "#   update_attribute :rank, type: :string  - first, as an op of its own"
+
+      assert rendered =~ "#   update_attribute :rank, optional: false, backfill: <value or"
+
+      assert rendered =~
+               "#   update_attribute :rank, optional: false, type: :string  - every row already"
+    end
+
+    test "keeps the other changes in the answer leaving the member optional" do
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :fill,
+            entity_type: MyApp.Task,
+            attributes: [:rank],
+            members: [{:update_attribute, :rank, [max: 10, optional: false]}],
+            withheld_ops: [],
+            freeing_ops: []
+          }
+        ]
+      }
+
+      assert render(plan, @module) =~
+               "#   update_attribute :rank, max: 10  - keep optional: true on :rank in the entity " <>
+                 "type, the\n    #                                      nils stay"
+    end
+
+    test "writes a block creating an entity type above the others" do
+      plan = %{
+        ops: [
+          %{
+            op: :add_relationship,
+            entity_type: MyApp.Alpha,
+            name: :zed,
+            type: MyApp.Zed,
+            opts: [optional: true]
+          },
+          %{op: :create_entity_type, entity_type: MyApp.Zed}
+        ],
+        questions: []
+      }
+
+      rendered = render(plan, @module)
+
+      {create_at, _length} = :binary.match(rendered, "create_entity_type MyApp.Zed")
+      {update_at, _length} = :binary.match(rendered, "update_entity_type MyApp.Alpha")
+
+      assert create_at < update_at
+    end
+
+    test "renders a fill question with its answers" do
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :fill,
+            entity_type: MyApp.Task,
+            attributes: [:title],
+            members: [{:add_attribute, :title, :string, []}],
+            withheld_ops: [],
+            freeing_ops: []
+          }
+        ]
+      }
+
+      expected = """
+      update_entity_type MyApp.Task do
+        # RESOLVE: :title is required, and MyApp.Task already holds rows - they need a value.
+        # Write the op with one of these, then delete the resolve! line. API:
+        #   add_attribute :title, :string, backfill: <value or expression>  - existing rows receive
+        #                                                    it, once, computed from each row when it
+        #                                                    names the row's fields
+        #   add_attribute :title, :string, backfill: fn field -> <query words> end  - the same, in one
+        #                                                    update
+        #   add_attribute :title, :string, backfill: fn field -> <Elixir> end  - the same, run row by
+        #                                                    row
+        #   add_attribute :title, :string, default: <value>  - existing rows receive it, and so does
+        #                                                    every row created without one from now on
+        #   add_attribute :title, :string, optional: true  - existing rows stay empty
+        resolve! :fill, attributes: [:title]
+      end
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "leaves the default answer out of a fill question for a unique attribute" do
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :fill,
+            entity_type: MyApp.Task,
+            attributes: [:slug],
+            members: [{:add_attribute, :slug, :string, [unique: true]}],
+            withheld_ops: [],
+            freeing_ops: []
+          }
+        ]
+      }
+
+      expected = """
+      update_entity_type MyApp.Task do
+        # RESOLVE: :slug is required, and MyApp.Task already holds rows - they need a value.
+        # Write the op with one of these, then delete the resolve! line. API:
+        #   add_attribute :slug, :string, unique: true, backfill: <value or expression>  - existing
+        #                                                                 rows receive it, once,
+        #                                                                 computed from each row when
+        #                                                                 it names the row's fields
+        #   add_attribute :slug, :string, unique: true, backfill: fn field -> <query words> end  - the
+        #                                                                 same, in one update
+        #   add_attribute :slug, :string, unique: true, backfill: fn field -> <Elixir> end  - the
+        #                                                                 same, run row by row
+        #   add_attribute :slug, :string, unique: true, optional: true  - existing rows stay empty
+        resolve! :fill, attributes: [:slug]
+      end
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "renders a move question above the op and the deletes its answers leave" do
+      link = %{
+        op: :add_relationship,
+        entity_type: MyApp.Trip,
+        name: :address,
+        type: MyApp.Address,
+        opts: [optional: true]
+      }
+
+      plan = %{
+        ops: [%{op: :delete_attribute, entity_type: MyApp.Trip, name: :street}, link],
+        questions: [
+          %{
+            kind: :move,
+            entity_type: MyApp.Trip,
+            target: MyApp.Address,
+            attributes: [:street],
+            moves: [
+              %{
+                op: link,
+                value: {:create, [street: :street]},
+                target: MyApp.Address,
+                attributes: [:street],
+                later_ops: [],
+                notes: []
+              }
+            ],
+            withheld_ops: [],
+            freeing_ops: []
+          }
+        ]
+      }
+
+      expected = """
+      update_entity_type MyApp.Trip do
+        # RESOLVE: :street disappeared from MyApp.Trip as :address to MyApp.Address appeared, which
+        # declares the same.
+        # To move their values, write this in place of the :address line below, then delete the
+        # resolve! line. To drop them, delete the resolve! line alone. API:
+        #   add_relationship :address, MyApp.Address, optional: true, backfill: create(street:
+        #       street)  - each row holding a value gets a MyApp.Address of its own, with what it
+        #       reads deleted below
+        resolve! :move, attributes: [:street], to: MyApp.Address
+        add_relationship :address, MyApp.Address, optional: true
+        delete_attribute :street
+      end
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "renders a move question offering several to-ones" do
+      moves =
+        for name <- [:home, :work] do
+          %{
+            op: %{
+              op: :add_relationship,
+              entity_type: MyApp.Trip,
+              name: name,
+              type: MyApp.Address,
+              opts: [optional: true]
+            },
+            value: {:create, [street: :street, trip: :id]},
+            target: MyApp.Address,
+            attributes: [:street],
+            later_ops: [],
+            notes: []
+          }
+        end
+
+      plan = %{
+        ops: Enum.map(moves, & &1.op),
+        questions: [
+          %{
+            kind: :move,
+            entity_type: MyApp.Trip,
+            target: MyApp.Address,
+            attributes: [:street],
+            moves: moves,
+            withheld_ops: [],
+            freeing_ops: []
+          }
+        ]
+      }
+
+      rendered = render(plan, @module)
+
+      assert rendered =~
+               "as :home, :work to MyApp.Address appeared,\n    # which declares the same.\n"
+
+      assert rendered =~ "To move their values, write one of these in place of its line below, "
+
+      assert rendered =~
+               "#   add_relationship :work, MyApp.Address, optional: true, " <>
+                 "backfill: create(street: street,\n    #       trip_id: id)  - each row gets a " <>
+                 "MyApp.Address"
+    end
+
+    test "renders a move question whose link points from the target" do
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :move,
+            entity_type: MyApp.Trip,
+            target: MyApp.Address,
+            attributes: [:street],
+            moves: [
+              %{
+                op: %{
+                  op: :add_relationship,
+                  entity_type: MyApp.Trip,
+                  name: :tmp_address,
+                  type: MyApp.Address,
+                  opts: [optional: true]
+                },
+                value: {:create, [street: :street, trip: :id]},
+                target: MyApp.Address,
+                attributes: [:street],
+                later_ops: [
+                  %{op: :delete_relationship, entity_type: MyApp.Trip, name: :tmp_address}
+                ],
+                notes: []
+              }
+            ],
+            withheld_ops: [],
+            freeing_ops: []
+          }
+        ]
+      }
+
+      expected = """
+      update_entity_type MyApp.Trip do
+        # RESOLVE: :street disappeared from MyApp.Trip as :trip to it appeared on MyApp.Address, which
+        # declares the same.
+        # To move their values, write both ops here, then delete the resolve! line. To drop them,
+        # delete the resolve! line alone. API:
+        #   add_relationship :tmp_address, MyApp.Address, optional: true, backfill: create(street:
+        #       street, trip_id: id)  - each row gets a MyApp.Address of its own, with what it reads
+        #       deleted below
+        #   delete_relationship :tmp_address
+        resolve! :move, attributes: [:street], to: MyApp.Address
+      end
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "says what a suggested backfill needs besides" do
+      move = fn name, value, notes ->
+        %{
+          op: %{op: :add_relationship, name: name, type: MyApp.Address, opts: [optional: true]},
+          value: value,
+          target: MyApp.Address,
+          attributes: [:street],
+          later_ops: [],
+          notes: notes
+        }
+      end
+
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :relationships,
+            entity_type: MyApp.Trip,
+            deleted: [:place],
+            added: [:home, :work],
+            hints: [],
+            moves: [
+              move.(:home, {:create, [street: :street]},
+                gives: [:zip],
+                values_first: [:kind],
+                nils_refused: [:street, :city]
+              ),
+              move.(:work, {:path, [:place, :street]}, [:nil_refused, name_taken: :place])
+            ],
+            withheld_ops: []
+          }
+        ]
+      }
+
+      rendered = render(plan, @module)
+
+      assert rendered =~
+               "what it reads deleted below, giving :zip too, once an earlier file adds the new " <>
+                 "values of\n    # :kind on MyApp.Address, unless they're renamed here, but a row " <>
+                 "whose :street or :city is nil\n    # is refused, so give it a value, like " <>
+                 "street: coalesce(street, <value>)\n"
+
+      assert rendered =~
+               "read through :place, which is deleted below,\n    # but a row it's nil in is " <>
+                 "refused, so give those a value, like coalesce(place.street,\n    # <value>), " <>
+                 "above the add_attribute of :place when that's another line\n"
+    end
+
+    test "quotes the names in a suggested backfill that need it" do
+      move = fn name, value ->
+        %{
+          op: %{op: :add_relationship, name: name, type: MyApp.Address, opts: [optional: true]},
+          value: value,
+          target: MyApp.Address,
+          attributes: [:street],
+          later_ops: [],
+          notes: []
+        }
+      end
+
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :relationships,
+            entity_type: MyApp.Trip,
+            deleted: [:place],
+            added: [:home, :work],
+            hints: [],
+            moves: [
+              move.(:home, {:create, [street: :street, "trip-link": :id]}),
+              move.(:work, {:path, [:place, :"street-name"]})
+            ],
+            withheld_ops: []
+          }
+        ]
+      }
+
+      rendered = render(plan, @module)
+
+      assert rendered =~ ~s|# create(street: street, "trip-link_id": id)  -|
+      assert rendered =~ ~s|# place."street-name"  -|
+    end
+
+    test "says what to move when two blocks need each other both ways" do
+      question = fn entity_type, target ->
+        op = %{
+          op: :add_relationship,
+          entity_type: entity_type,
+          name: :link,
+          type: target,
+          opts: [optional: true]
+        }
+
+        %{
+          kind: :move,
+          entity_type: entity_type,
+          target: target,
+          attributes: [:code],
+          moves: [
+            %{
+              op: op,
+              value: {:create, [code: :code]},
+              target: target,
+              attributes: [:code],
+              later_ops: [],
+              notes: []
+            }
+          ],
+          withheld_ops: [],
+          freeing_ops: []
+        }
+      end
+
+      plan = %{
+        ops: [],
+        questions: [
+          question.(MyApp.Address, MyApp.Trip),
+          question.(MyApp.Trip, MyApp.Address)
+        ]
+      }
+
+      rendered = render(plan, @module)
+
+      assert rendered =~ "# Write what the create needs of MyApp.Trip above it.\n"
+      refute rendered =~ "# Write what the create needs of MyApp.Address above it."
+    end
+
+    test "puts blocks that need each other above another one reads" do
+      replayed =
+        model(%{
+          MyApp.Address => %{attributes: [{:street, :string, []}]},
+          MyApp.Trip => %{
+            attributes: [{:m, :string, []}],
+            relationships: [{:address, MyApp.Address, [optional: true]}]
+          },
+          MyApp.Zone => %{attributes: [{:n, :string, []}]}
+        })
+
+      current =
+        model(%{
+          MyApp.Address => %{attributes: [{:street, :integer, []}]},
+          MyApp.Trip => %{
+            attributes: [{:n, :string, [optional: true]}, {:street, :string, [optional: true]}],
+            relationships: [{:zone, MyApp.Zone, [optional: true]}]
+          },
+          MyApp.Zone => %{
+            attributes: [{:m, :string, [optional: true]}],
+            relationships: [{:trip, MyApp.Trip, [optional: true]}]
+          }
+        })
+
+      rendered =
+        replayed
+        |> Diff.diff(current)
+        |> render(@module)
+
+      assert [_before, trip, address, zone] = String.split(rendered, ~r/(?=update_entity_type )/)
+      assert trip =~ "update_entity_type MyApp.Trip do"
+      assert address =~ "update_entity_type MyApp.Address do"
+      assert zone =~ "update_entity_type MyApp.Zone do"
+
+      assert trip =~ "# Write what the create needs of MyApp.Zone above it.\n"
+      refute rendered =~ "Write what takes away what it reads"
+      refute zone =~ "Write what the create needs"
+    end
+
+    test "puts blocks that need each other below another such pair one needs" do
+      question = fn entity_type, target ->
+        %{
+          kind: :move,
+          entity_type: entity_type,
+          target: target,
+          attributes: [:code],
+          moves: [
+            %{
+              op: %{
+                op: :add_relationship,
+                entity_type: entity_type,
+                name: :link,
+                type: target,
+                opts: [optional: true]
+              },
+              value: {:create, [code: :code]},
+              target: target,
+              attributes: [:code],
+              later_ops: [],
+              notes: []
+            }
+          ],
+          withheld_ops: [],
+          freeing_ops: []
+        }
+      end
+
+      plan = %{
+        ops: [],
+        questions: [
+          question.(MyApp.A, MyApp.B),
+          question.(MyApp.B, MyApp.A),
+          question.(MyApp.B, MyApp.C),
+          question.(MyApp.C, MyApp.D),
+          question.(MyApp.D, MyApp.C)
+        ]
+      }
+
+      blocks = Regex.scan(~r/update_entity_type (\S+) do/, render(plan, @module))
+
+      assert Enum.map(blocks, &List.last/1) == ["MyApp.C", "MyApp.D", "MyApp.A", "MyApp.B"]
+    end
+
+    test "says in a rename question that its answer can end a cycle a line above closes" do
+      path = %{
+        op: %{op: :add_attribute, entity_type: MyApp.Trip, name: :street, type: :string, opts: []},
+        value: {:path, [:address, :street]},
+        target: MyApp.Address,
+        attributes: [:street],
+        later_ops: [],
+        notes: []
+      }
+
+      relationships = fn entity_type ->
+        %{
+          kind: :relationships,
+          entity_type: entity_type,
+          deleted: [:order],
+          added: [:depot],
+          hints: [],
+          withheld_ops: [
+            %{op: :delete_unique, entity_type: entity_type, fields: [:boss, :order]},
+            %{op: :delete_relationship, entity_type: entity_type, name: :order}
+          ]
+        }
+      end
+
+      plan = %{
+        ops: [%{op: :delete_relationship, entity_type: MyApp.Address, name: :boss}],
+        questions: [
+          relationships.(MyApp.Address),
+          %{
+            kind: :fill,
+            entity_type: MyApp.Order,
+            attributes: [:code],
+            members: [{:add_attribute, :code, :string, []}],
+            withheld_ops: [],
+            freeing_ops: []
+          },
+          %{
+            kind: :attributes,
+            entity_type: MyApp.Trip,
+            deleted: [:code],
+            added: [:street],
+            hints: [],
+            moves: [path],
+            withheld_ops: []
+          },
+          relationships.(MyApp.Trip)
+        ]
+      }
+
+      rendered = render(plan, @module)
+
+      assert [_before, _order, trip, address] =
+               String.split(rendered, ~r/(?=update_entity_type MyApp)/)
+
+      # The key waits for the answer, so the delete of what it names does too.
+      assert address =~ "#   delete_relationship :boss\n    #   your answer to this question\n"
+      assert address =~ "\n    delete_relationship :boss\n"
+
+      assert trip =~ "#   your answer to the relationships question\n    resolve! :attributes"
+      assert [_one, _two] = String.split(trip, "your answer to")
+    end
+
+    test "says where a delete of an entity type a suggested backfill reads goes" do
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :entity_types,
+            deleted: [MyApp.Address],
+            added: [MyApp.Invoice],
+            hints: [],
+            withheld_ops: []
+          },
+          %{
+            kind: :fill,
+            entity_type: MyApp.Trip,
+            attributes: [:street],
+            members: [{:add_attribute, :street, :string, []}],
+            moves: [
+              %{
+                op: %{op: :add_attribute, name: :street},
+                value: {:path, [:address, :street]},
+                target: MyApp.Address,
+                attributes: [:street],
+                later_ops: [],
+                notes: []
+              }
+            ],
+            withheld_ops: [],
+            freeing_ops: []
+          }
+        ]
+      }
+
+      assert render(plan, @module) =~
+               "# A backfill suggested below reads MyApp.Address - write a delete_entity_type of it " <>
+                 "below that\n  # backfill.\n  resolve! :entity_types"
+    end
+
+    test "says how a backfill reads through a to-one an answer above can rename" do
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :relationships,
+            entity_type: MyApp.Trip,
+            deleted: [:address],
+            added: [:place],
+            hints: [],
+            withheld_ops: []
+          },
+          %{
+            kind: :fill,
+            entity_type: MyApp.Trip,
+            attributes: [:street],
+            members: [{:add_attribute, :street, :string, []}],
+            moves: [
+              %{
+                op: %{op: :add_attribute, name: :street},
+                value: {:path, [:address, :street]},
+                target: MyApp.Address,
+                attributes: [:street],
+                later_ops: [],
+                notes: []
+              }
+            ],
+            withheld_ops: [],
+            freeing_ops: []
+          }
+        ]
+      }
+
+      assert render(plan, @module) =~
+               "# A backfill reading through a to-one an answer above renames takes its new name."
+    end
+
+    test "opens a fill question with the create moving values into a required to-one" do
+      op = %{op: :add_relationship, name: :address, type: MyApp.Address, opts: []}
+
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :fill,
+            entity_type: MyApp.Trip,
+            attributes: [:address],
+            members: [{:add_relationship, :address, MyApp.Address, []}],
+            moves: [
+              %{
+                op: op,
+                value: {:create, [street: :street]},
+                target: MyApp.Address,
+                attributes: [:street],
+                later_ops: [],
+                notes: []
+              }
+            ],
+            withheld_ops: [],
+            freeing_ops: []
+          }
+        ]
+      }
+
+      expected = """
+      update_entity_type MyApp.Trip do
+        # RESOLVE: :address is required, and MyApp.Trip already holds rows - they need a value.
+        # MyApp.Address, which :address points at, declares the :street disappearing here - the create
+        # line moves their values, any other leaves them, and a deleted attribute takes its values
+        # with it.
+        # Write the op with one of these, then delete the resolve! line. API:
+        #   add_relationship :address, MyApp.Address, backfill: create(street: street)  - each row
+        #                                                               gets a MyApp.Address of its
+        #                                                               own, with what it reads
+        #                                                               deleted below
+        #   add_relationship :address, MyApp.Address, backfill: <entity or id>  - existing rows
+        #                                                               receive it, once, computed
+        #                                                               from each row when it names
+        #                                                               the row's fields
+        #   add_relationship :address, MyApp.Address, backfill: fn field -> <query words> end  - the
+        #                                                               same, in one update
+        #   add_relationship :address, MyApp.Address, backfill: fn field -> <Elixir> end  - the same,
+        #                                                               run row by row
+        #   add_relationship :address, MyApp.Address, optional: true  - existing rows stay empty
+        resolve! :fill, attributes: [:address]
+      end
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "opens a tightening question with the create moving values into the rows holding nil" do
+      op = %{op: :update_relationship, name: :address, changes: [optional: false]}
+
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :fill,
+            entity_type: MyApp.Trip,
+            attributes: [:address],
+            members: [{:update_relationship, :address, [optional: false]}],
+            moves: [
+              %{
+                op: op,
+                value: {:create, [street: :street]},
+                target: MyApp.Address,
+                attributes: [:street],
+                later_ops: [],
+                notes: []
+              }
+            ],
+            withheld_ops: [],
+            freeing_ops: []
+          }
+        ]
+      }
+
+      assert render(plan, @module) =~
+               "API:\n    #   update_relationship :address, optional: false, backfill: " <>
+                 "create(street: street)  - each\n" <>
+                 "    #                                                    row holding nil gets a " <>
+                 "MyApp.Address of\n    #                                                    its own"
+    end
+
+    test "renders a fill question for merged attributes that need no value" do
+      move = fn name ->
+        %{
+          op: %{op: :add_attribute, name: name},
+          value: {:path, [:address, name]},
+          target: MyApp.Address,
+          attributes: [name],
+          later_ops: [],
+          notes: []
+        }
+      end
+
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :fill,
+            entity_type: MyApp.Trip,
+            attributes: [:city, :zip],
+            members: [
+              {:add_attribute, :city, :string, [optional: true]},
+              {:add_attribute, :zip, :string, [default: "", min_length: 0]}
+            ],
+            moves: [move.(:city), move.(:zip)],
+            withheld_ops: [],
+            freeing_ops: []
+          }
+        ]
+      }
+
+      expected = """
+      update_entity_type MyApp.Trip do
+        # RESOLVE: :city, :zip appeared on MyApp.Trip as :address disappeared.
+        # MyApp.Address, which the disappearing :address points at, declares :city, :zip too - a line
+        # reading through :address moves the values, any other leaves them out.
+        # Write one op for each member, with one of its lines here, then delete the resolve! line.
+        # API:
+        #   add_attribute :city, :string, optional: true, backfill: address.city  - existing rows
+        #                                                   receive it, once, read through :address,
+        #                                                   which is deleted below
+        #   add_attribute :city, :string, optional: true  - existing rows stay empty
+        #   add_attribute :zip, :string, default: "", min_length: 0, backfill: address.zip  - existing
+        #                                                   rows receive it, once, read through
+        #                                                   :address, which is deleted below
+        #   add_attribute :zip, :string, default: "", min_length: 0  - existing rows receive the
+        #                                                   default
+        resolve! :fill, attributes: [:city, :zip]
+      end
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "renders a move in a question about what could be a rename" do
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :attributes,
+            entity_type: MyApp.Trip,
+            deleted: [:code],
+            added: [:street],
+            hints: [],
+            moves: [
+              %{
+                op: %{op: :add_attribute, name: :street, type: :string, opts: []},
+                value: {:path, [:address, :street]},
+                target: MyApp.Address,
+                attributes: [:street],
+                later_ops: [],
+                notes: []
+              }
+            ],
+            withheld_ops: []
+          }
+        ]
+      }
+
+      assert render(plan, @module) =~
+               "# Moving the values: add_attribute :street, :string, backfill: address.street  " <>
+                 "- existing rows\n    # receive it, once, read through :address, which is deleted " <>
+                 "below\n    # A line moving values goes above the ones taking away what " <>
+                 "it reads, which it calls by the\n    # name it has there, and below the ones " <>
+                 "freeing the name or column it takes.\n    resolve! :attributes"
+    end
+
+    test "says how to move a value whose column the line takes" do
+      rendered_fun = fn op, value ->
+        move = %{
+          op: Map.put(op, :opts, optional: true),
+          value: value,
+          target: MyApp.Address,
+          attributes: [:street],
+          later_ops: [],
+          notes: []
+        }
+
+        question = %{
+          kind: :attributes,
+          entity_type: MyApp.Trip,
+          deleted: [:code],
+          added: [:street],
+          hints: [],
+          moves: [move],
+          withheld_ops: []
+        }
+
+        render(%{ops: [], questions: [question]}, @module)
+      end
+
+      to_one = %{op: :add_relationship, name: :address, type: MyApp.Address}
+      attribute = %{op: :add_attribute, name: :address_id, type: :string}
+
+      note =
+        "or column it takes.\n    # To read what has the column the line takes, rename that member " <>
+          "above it, read it by the new\n    # name and delete it below.\n    resolve! :attributes"
+
+      assert rendered_fun.(to_one, {:create, [address_id: :address_id]}) =~ note
+      assert rendered_fun.(attribute, {:path, [:address, :address_id]}) =~ note
+
+      refute rendered_fun.(to_one, {:create, [street: :street]}) =~ "rename that member above it"
+
+      refute rendered_fun.(attribute, {:path, [:place, :address_id]}) =~
+               "rename that member above it"
+    end
+
+    test "renders every entity-scoped op kind" do
+      plan = %{
+        ops: [
+          %{
+            op: :update_attribute,
+            entity_type: MyApp.Task,
+            name: :estimate,
+            changes: [default: nil, type: :float]
+          },
+          %{op: :delete_attribute, entity_type: MyApp.Task, name: :legacy},
+          %{
+            op: :add_relationship,
+            entity_type: MyApp.Task,
+            name: :tags,
+            type: [MyApp.Tag],
+            opts: [optional: true]
+          },
+          %{
+            op: :update_relationship,
+            entity_type: MyApp.Task,
+            name: :author,
+            changes: [type: MyApp.Account]
+          },
+          %{op: :rename_relationship, entity_type: MyApp.Task, from: :author, to: :creator},
+          %{op: :delete_relationship, entity_type: MyApp.Task, name: :project},
+          %{op: :add_role, entity_type: MyApp.Task, name: :owner, opts: [extends: :editor]},
+          %{
+            op: :update_role,
+            entity_type: MyApp.Task,
+            name: :editor,
+            changes: [granted_to: :creator]
+          },
+          %{op: :rename_role, entity_type: MyApp.Task, from: :moderator, to: :maintainer},
+          %{op: :delete_role, entity_type: MyApp.Task, name: :viewer},
+          %{op: :add_unique, entity_type: MyApp.Task, fields: [:workspace, :slug], opts: []},
+          %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug]},
+          %{
+            op: :add_enum_value,
+            entity_type: MyApp.Task,
+            attribute: :status,
+            value: :doing,
+            opts: [after: :todo]
+          },
+          %{
+            op: :rename_enum_value,
+            entity_type: MyApp.Task,
+            attribute: :status,
+            from: :done,
+            to: :completed
+          },
+          %{op: :delete_enum_value, entity_type: MyApp.Task, attribute: :status, value: :draft},
+          %{
+            op: :reorder_enum_values,
+            entity_type: MyApp.Task,
+            attribute: :status,
+            values: [:todo, :doing, :completed]
+          }
+        ],
+        questions: []
+      }
+
+      expected = """
+      update_entity_type MyApp.Task do
+        delete_unique [:kind, :slug]
+        update_attribute :estimate, default: nil, type: :float
+        delete_attribute :legacy
+        add_relationship :tags, [MyApp.Tag], optional: true
+        update_relationship :author, type: MyApp.Account
+        rename_relationship :author, :creator
+        delete_relationship :project
+        add_role :owner, extends: :editor
+        update_role :editor, granted_to: :creator
+        rename_role :moderator, :maintainer
+        delete_role :viewer
+        add_unique [:workspace, :slug]
+        add_enum_value :status, :doing, after: :todo
+        rename_enum_value :status, :done, :completed
+        delete_enum_value :status, :draft
+        # The declared order of :status changed - queries ordering by it sort rows differently now.
+        # No value changes: every row keeps what it holds, and the column is rebuilt to apply the
+        # order.
+        reorder_enum_values :status, [:todo, :doing, :completed]
+      end
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "renders a key's condition as the entity type writes it" do
+      plan = %{
+        ops: [
+          %{
+            op: :add_unique,
+            entity_type: MyApp.Task,
+            fields: [:workspace, :number],
+            opts: [when: [number: {:!=, nil}]]
+          },
+          %{
+            op: :add_unique,
+            entity_type: MyApp.Task,
+            fields: [:workspace, :team, :number],
+            opts: [when: [team: {:!=, nil}, number: {:!=, nil}]]
+          }
+        ],
+        questions: []
+      }
+
+      expected = """
+      update_entity_type MyApp.Task do
+        add_unique [:workspace, :number], when: number != nil
+        add_unique [:workspace, :team, :number], when: team != nil and number != nil
+      end
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+
+      ops = compile_rendered(plan)
+
+      assert Enum.map(ops, &Map.delete(&1, :line)) == plan.ops
+    end
+
+    test "renders a file that replays to the model holding a key's condition" do
+      current =
+        model(%{
+          MyApp.Task => %{
+            attributes: [
+              {:number, :integer, [optional: true]},
+              {:team, :string, [optional: true]}
+            ],
+            relationships: [{:workspace, MyApp.User, []}],
+            uniques: [
+              {[:workspace, :team, :number], [when: [team: {:!=, nil}, number: {:!=, nil}]]}
+            ]
+          }
+        })
+
+      plan = Diff.diff(Model.empty(), current)
+
+      assert plan.questions == []
+      assert Model.fold(Model.empty(), compile_rendered(plan)) == current
+    end
+
+    test "renders a file that replays to the model an entity type declaring a key's condition " <>
+           "gives" do
+      current = Model.from_modules([Module1, Module68])
+      plan = Diff.diff(Model.empty(), current)
+
+      assert current.entity_types[Module68].uniques == [
+               {[:workspace, :number], [when: [number: {:!=, nil}]]}
+             ]
+
+      assert plan.questions == []
+      assert Model.fold(Model.empty(), compile_rendered(plan)) == current
+    end
+
+    # A reorder reads as a refactor and is not one - the declared order is what ordering by the
+    # attribute follows - so the draft says what changed, and what did not.
+    test "warns above a reorder, saying no value changes" do
+      plan = %{
+        ops: [
+          %{
+            op: :reorder_enum_values,
+            entity_type: MyApp.Task,
+            attribute: :priority,
+            values: [:high, :low, :medium]
+          }
+        ],
+        questions: []
+      }
+
+      expected = """
+      update_entity_type MyApp.Task do
+        # The declared order of :priority changed - queries ordering by it sort rows differently now.
+        # No value changes: every row keeps what it holds, and the column is rebuilt to apply the
+        # order.
+        reorder_enum_values :priority, [:high, :low, :medium]
+      end
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    # inspect cuts a list past 200 items, its default limit, ending it in ... instead of the rest.
+    test "writes every value of a long reorder" do
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      values = Enum.map(1..250, &:"value_#{&1}")
+
+      plan = %{
+        ops: [
+          %{op: :reorder_enum_values, entity_type: MyApp.Task, attribute: :status, values: values}
+        ],
+        questions: []
+      }
+
+      assert render(plan, @module) =~
+               "reorder_enum_values :status, [\n" <>
+                 Enum.map_join(values, ",\n", &"      #{inspect(&1)}") <> "\n    ]"
+    end
+
+    test "renders global role ops as flat statements" do
+      plan = %{
+        ops: [
+          %{op: :create_role, role: MyApp.Roles.Support, opts: [extends: [MyApp.Roles.Admin]]},
+          %{op: :update_role, role: MyApp.Roles.Owner, changes: [extends: nil]},
+          %{op: :rename_role, from: MyApp.Roles.Admin, to: MyApp.Roles.Manager},
+          %{op: :delete_role, role: MyApp.Roles.Legacy}
+        ],
+        questions: []
+      }
+
+      expected = """
+      create_role MyApp.Roles.Support, extends: [MyApp.Roles.Admin]
+
+      update_role MyApp.Roles.Owner, extends: nil
+
+      rename_role MyApp.Roles.Admin, MyApp.Roles.Manager
+
+      delete_role MyApp.Roles.Legacy
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "renders an entity-scoped question inside its block, before the ops" do
+      plan = %{
+        ops: [
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :priority,
+            type: :integer,
+            opts: [backfill: 0]
+          }
+        ],
+        questions: [
+          %{
+            kind: :attributes,
+            entity_type: MyApp.Task,
+            deleted: [:desc, :name],
+            added: [:body, :title],
+            hints: [{:rename, :name, :title}],
+            withheld_ops: []
+          }
+        ]
+      }
+
+      expected = """
+      update_entity_type MyApp.Task do
+        # RESOLVE: :desc, :name disappeared from the attributes - :body, :title appeared.
+        # Write the ops that express what happened, then delete the resolve! line. API:
+        #   rename_attribute :old, :new                - the column is renamed, its data kept
+        #   delete_attribute :name                     - the column and its data are dropped
+        #   add_attribute :name, :type, opts           - a new column, empty for existing rows
+        # Looks likely: rename_attribute :name, :title
+        resolve! :attributes, deleted: [:desc, :name], added: [:body, :title]
+        add_attribute :priority, :integer, backfill: 0
+      end
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "says what each answer does to the keys withheld with the question" do
+      plan = %{
+        ops: [%{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :title], opts: []}],
+        questions: [
+          %{
+            kind: :attributes,
+            entity_type: MyApp.Task,
+            deleted: [:name],
+            added: [:title],
+            hints: [{:rename, :name, :title}],
+            withheld_ops: [
+              %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :name]},
+              %{
+                op: :add_attribute,
+                entity_type: MyApp.Task,
+                name: :title,
+                type: :string,
+                opts: []
+              },
+              %{op: :delete_attribute, entity_type: MyApp.Task, name: :name},
+              %{op: :add_unique, entity_type: MyApp.Task, fields: [:kind, :title], opts: []}
+            ]
+          }
+        ]
+      }
+
+      expected = """
+      update_entity_type MyApp.Task do
+        # RESOLVE: :name disappeared from the attributes - :title appeared.
+        # Write the ops that express what happened, then delete the resolve! line. API:
+        #   rename_attribute :old, :new                - the column is renamed, its data kept
+        #   delete_attribute :name                     - the column and its data are dropped
+        #   add_attribute :name, :type, opts           - a new column, empty for existing rows
+        # Looks likely: rename_attribute :name, :title
+        # Key [:kind, :name] names what disappeared - a rename carries it along, a delete needs
+        # delete_unique [:kind, :name] first
+        # Key [:kind, :title] names what appeared - the next run adds it to draft.ex if the answer
+        # leaves it out
+        resolve! :attributes, deleted: [:name], added: [:title]
+        add_unique [:slug, :title]
+      end
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "names a withheld key with its condition" do
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :attributes,
+            entity_type: MyApp.Task,
+            deleted: [:name],
+            added: [:title],
+            hints: [{:rename, :name, :title}],
+            withheld_ops: [
+              %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :name]},
+              %{
+                op: :add_attribute,
+                entity_type: MyApp.Task,
+                name: :title,
+                type: :string,
+                opts: [optional: true]
+              },
+              %{op: :delete_attribute, entity_type: MyApp.Task, name: :name},
+              %{
+                op: :add_unique,
+                entity_type: MyApp.Task,
+                fields: [:kind, :title],
+                opts: [when: [title: {:!=, nil}]]
+              }
+            ]
+          }
+        ]
+      }
+
+      assert render(plan, @module) =~
+               "# Key [:kind, :title], when: title != nil names what appeared - the next run adds " <>
+                 "it to\n    # draft.ex if the answer leaves it out\n"
+    end
+
+    test "warns when the ops below a question take a field from a key withheld with it" do
+      plan = %{
+        ops: [
+          %{op: :delete_relationship, entity_type: MyApp.Task, name: :workspace},
+          %{
+            op: :update_relationship,
+            entity_type: MyApp.Task,
+            name: :owner,
+            changes: [type: [MyApp.User]]
+          },
+          %{
+            op: :update_relationship,
+            entity_type: MyApp.Task,
+            name: :team,
+            changes: [type: MyApp.Group]
+          },
+          %{op: :delete_attribute, entity_type: MyApp.Task, name: :legacy}
+        ],
+        questions: [
+          %{
+            kind: :attributes,
+            entity_type: MyApp.Task,
+            deleted: [:slug],
+            added: [:handle],
+            hints: [],
+            withheld_ops: [
+              %{
+                op: :delete_unique,
+                entity_type: MyApp.Task,
+                fields: [:workspace, :owner, :team, :slug]
+              }
+            ]
+          }
+        ]
+      }
+
+      rendered = render(plan, @module)
+
+      assert rendered =~
+               "# Key [:workspace, :owner, :team, :slug] names what disappeared - a rename " <>
+                 "carries it along, a\n    # delete needs delete_unique [:workspace, :owner, " <>
+                 ":team, :slug] first - the ops below take\n    # :workspace, :owner from it, so " <>
+                 "a rename leaves the key needing a delete_unique of its own\n"
+    end
+
+    # The answer to the fill question brings an attribute under the name the relationship
+    # still holds, and the replay refuses that while a key names it.
+    test "renders the keys that leave above the questions of their block" do
+      plan = %{
+        ops: [
+          %{op: :delete_unique, entity_type: MyApp.Task, fields: [:owner, :slug]},
+          %{op: :delete_relationship, entity_type: MyApp.Task, name: :owner},
+          %{op: :add_unique, entity_type: MyApp.Task, fields: [:owner, :slug], opts: []}
+        ],
+        questions: [
+          %{
+            kind: :fill,
+            entity_type: MyApp.Task,
+            attributes: [:owner],
+            members: [{:add_attribute, :owner, :string, []}],
+            withheld_ops: [],
+            freeing_ops: []
+          }
+        ]
+      }
+
+      module = migration_module(random_module())
+      rendered = render(plan, module)
+
+      lines =
+        rendered
+        |> String.split("\n")
+        |> Enum.map(&String.trim/1)
+        |> Enum.reject(&(&1 == ""))
+
+      block_start = Enum.find_index(lines, &(&1 == "update_entity_type MyApp.Task do"))
+
+      assert [
+               "update_entity_type MyApp.Task do",
+               "delete_unique [:owner, :slug]",
+               "# RESOLVE: :owner is required" <> _rest | _lines
+             ] = Enum.drop(lines, block_start)
+
+      assert Enum.take(lines, -5) == [
+               "resolve! :fill, attributes: [:owner]",
+               "delete_relationship :owner",
+               "add_unique [:owner, :slug]",
+               "end",
+               "end"
+             ]
+
+      answered =
+        String.replace(
+          rendered,
+          "resolve! :fill, attributes: [:owner]",
+          ~s(add_attribute :owner, :string, backfill: "x")
+        )
+
+      replayed =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:slug, :string, []}],
+            relationships: [{:owner, MyApp.User, []}],
+            uniques: [{[:owner, :slug], []}]
+          }
+        })
+
+      Code.compile_string(answered, "app/migrations/20260813091522000.ex")
+
+      ops = module.__hologram_migration__().ops
+
+      assert Model.fold(replayed, ops).entity_types[MyApp.Task] == %{
+               attributes: [{:owner, :string, []}, {:slug, :string, []}],
+               relationships: [],
+               roles: [],
+               uniques: [{[:owner, :slug], []}]
+             }
+    end
+
+    test "renders a question about a delete in place of its op" do
+      delete_question = fn op, values ->
+        %{
+          kind: :delete,
+          entity_type: op.entity_type,
+          op: op,
+          old_clients_get: values,
+          withheld_ops: []
+        }
+      end
+
+      add = %{
+        op: :add_attribute,
+        entity_type: MyApp.Task,
+        name: :name,
+        type: :string,
+        opts: [optional: true]
+      }
+
+      title = %{op: :delete_attribute, entity_type: MyApp.Task, name: :title}
+      note = %{op: :delete_attribute, entity_type: MyApp.Task, name: :note}
+      owner = %{op: :delete_relationship, entity_type: MyApp.Task, name: :owner}
+      tags = %{op: :delete_relationship, entity_type: MyApp.Task, name: :tags}
+      role = %{op: :delete_role, entity_type: MyApp.Task, name: :editor}
+      comment = %{op: :delete_entity_type, entity_type: MyApp.Comment}
+
+      plan = %{
+        ops: [add, title, note, owner, tags, role, comment],
+        questions: [
+          delete_question.(title, [{:path, [:page, :title]}, :value]),
+          delete_question.(note, [{:most_common, MyApp.Page, :task, :note}]),
+          delete_question.(owner, [:value, nil]),
+          delete_question.(tags, [[]]),
+          delete_question.(comment, [[]])
+        ]
+      }
+
+      expected = """
+      update_entity_type MyApp.Task do
+        add_attribute :name, :string, optional: true
+
+        # RESOLVE: :title disappeared from MyApp.Task, and tabs opened before the deploy still run
+        # code that reads it.
+        # Write the op with one of these, then delete the resolve! line. API:
+        #   delete_attribute :title, old_clients_get: page.title  - those tabs keep working and read
+        #                              it where a line above moves its values, when you write that
+        #                              line, with the rows that have none there hidden from them if it
+        #                              was required
+        #   delete_attribute :title, old_clients_get: <value or expression>  - those tabs keep working
+        #                              and get this, a constant or an expression over the row's other
+        #                              fields, those added above this line included, with the rows it
+        #                              has no value for hidden from them if it was required
+        #   delete_attribute :title  - those tabs ask the user to reload
+        resolve! :delete, attribute: :title
+
+        # RESOLVE: :note disappeared from MyApp.Task, and tabs opened before the deploy still run code
+        # that reads it.
+        # Write the op with one of these, then delete the resolve! line. API:
+        #   delete_attribute :note, old_clients_get: fn id -> MyApp.Page |> filter(task_id == ^id) |>
+        #                             most_common(note) end  - those tabs keep working and read it
+        #                             where a line above moves its values, when you write that line,
+        #                             with the rows that have none there hidden from them if it was
+        #                             required, right only when no other MyApp.Page rows have their
+        #                             task set, and what those tabs save to it is left out
+        #   delete_attribute :note  - those tabs ask the user to reload
+        resolve! :delete, attribute: :note
+
+        # RESOLVE: :owner disappeared from MyApp.Task, and tabs opened before the deploy still run
+        # code that reads it.
+        # Write the op with one of these, then delete the resolve! line. API:
+        #   delete_relationship :owner, old_clients_get: <entity or id>  - those tabs keep working and
+        #                                 get this, a constant or an expression over the row's other
+        #                                 fields, those added above this line included, with the rows
+        #                                 it has no value for hidden from them if it was required
+        #   delete_relationship :owner, old_clients_get: nil  - those tabs keep working and see it as
+        #                                 empty, to pick only when the old code can't misread empty as
+        #                                 meaning something
+        #   delete_relationship :owner  - those tabs ask the user to reload
+        resolve! :delete, relationship: :owner
+
+        # RESOLVE: :tags disappeared from MyApp.Task, and tabs opened before the deploy still run code
+        # that reads it.
+        # Write the op with one of these, then delete the resolve! line. API:
+        #   delete_relationship :tags, old_clients_get: []  - those tabs keep working and see none,
+        #                                and what they add to it is left out
+        #   delete_relationship :tags  - those tabs ask the user to reload
+        resolve! :delete, relationship: :tags
+        delete_role :editor
+      end
+
+      # RESOLVE: MyApp.Comment disappeared from the entity types, and tabs opened before the deploy
+      # still run code that reads it.
+      # Write the op with one of these, then delete the resolve! line. API:
+      #   delete_entity_type MyApp.Comment, old_clients_get: []  - those tabs keep working and see
+      #                                       none, and what they save to it is refused
+      #   delete_entity_type MyApp.Comment  - those tabs ask the user to reload
+      resolve! :delete, entity_type: MyApp.Comment
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "renders what old tabs can get in the menu of a rename question" do
+      question = %{
+        kind: :attributes,
+        entity_type: MyApp.Task,
+        deleted: [:city, :note],
+        added: [:body],
+        hints: [],
+        old_clients_get: [
+          city: [{:path, [:address, :city]}, :value],
+          note: [{:most_common, MyApp.Address, :task, :note}, :value, nil]
+        ],
+        withheld_ops: []
+      }
+
+      expected_attributes = """
+      update_entity_type MyApp.Task do
+        # RESOLVE: :city, :note disappeared from the attributes - :body appeared.
+        # Write the ops that express what happened, then delete the resolve! line. API:
+        #   rename_attribute :old, :new                - the column is renamed, its data kept
+        #   delete_attribute :name                     - the column and its data are dropped
+        #   delete_attribute :city, old_clients_get: address.city  - the same, but tabs opened before
+        #                                                the deploy keep working and read it where its
+        #                                                values move, once the line moving them is
+        #                                                above, with the rows that have none there
+        #                                                hidden from them if it was required
+        #   delete_attribute :note, old_clients_get: fn id -> MyApp.Address |> filter(task_id == ^id)
+        #                                                |> most_common(note) end  - the same, but
+        #                                                tabs opened before the deploy keep working
+        #                                                and read it where its values move, once the
+        #                                                line moving them is above, with the rows that
+        #                                                have none there hidden from them if it was
+        #                                                required, right only when no other
+        #                                                MyApp.Address rows have their task set, and
+        #                                                what those tabs save to it is left out
+        #   delete_attribute :name, old_clients_get: <value or expression>  - the same, but tabs
+        #                                                opened before the deploy keep working and get
+        #                                                this, a constant or an expression over the
+        #                                                row's other fields, with the rows it has no
+        #                                                value for hidden from them if it was required
+        #   delete_attribute :name, old_clients_get: nil  - the same, but tabs opened before the
+        #                                                deploy keep working and see it as empty, for
+        #                                                a member that was optional
+        #   add_attribute :name, :type, opts           - a new column, empty for existing rows
+        # After a delete without old_clients_get, those tabs ask the user to reload.
+        resolve! :attributes, deleted: [:city, :note], added: [:body]
+      end
+      """
+
+      assert render(%{ops: [], questions: [question]}, @module) ==
+               module_text(@module, expected_attributes)
+
+      relationships = %{
+        question
+        | kind: :relationships,
+          deleted: [:owner, :tags],
+          added: [:creator],
+          old_clients_get: [owner: [:value], tags: [[]]]
+      }
+
+      rendered = render(%{ops: [], questions: [relationships]}, @module)
+
+      assert rendered =~ "#   delete_relationship :name, old_clients_get: <entity or id>  - "
+      assert rendered =~ "#   delete_relationship :name, old_clients_get: []  - "
+      refute rendered =~ "old_clients_get: nil"
+    end
+
+    test "renders an entity question at the top level" do
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :entity_types,
+            deleted: [MyApp.Draft],
+            added: [MyApp.Sketch],
+            hints: [{:rename, MyApp.Draft, MyApp.Sketch}],
+            old_clients_get: [{MyApp.Draft, [[]]}],
+            withheld_ops: []
+          }
+        ]
+      }
+
+      expected = """
+      # RESOLVE: MyApp.Draft disappeared from the entity types - MyApp.Sketch appeared.
+      # Write the ops that express what happened, then delete the resolve! line. API:
+      #   rename_entity_type MyApp.Old, MyApp.New    - the table is renamed, its rows kept
+      #   delete_entity_type MyApp.Old               - the table and its rows are dropped
+      #   delete_entity_type MyApp.Old, old_clients_get: []  - the same, but tabs opened before the
+      #                                                deploy keep working and see none
+      #   create_entity_type MyApp.New do ... end    - a new table
+      # After a delete without old_clients_get, those tabs ask the user to reload.
+      # Looks likely: rename_entity_type MyApp.Draft, MyApp.Sketch
+      resolve! :entity_types, deleted: [MyApp.Draft], added: [MyApp.Sketch]
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+
+      # The user entity type alone, which old tabs reload for.
+      [question] = plan.questions
+      without_option = %{plan | questions: [Map.delete(question, :old_clients_get)]}
+
+      refute render(without_option, @module) =~ "old_clients_get"
+    end
+
+    test "names the deleted types old tabs can get none of when the user entity type goes too" do
+      replayed = model(%{MyApp.Account => %{}, MyApp.Draft => %{}, MyApp.Note => %{}})
+      current = model(%{MyApp.Member => %{}})
+
+      rendered =
+        %{replayed | user_entity_type: MyApp.Account}
+        |> Diff.diff(%{current | user_entity_type: MyApp.Member})
+        |> render(@module)
+
+      assert rendered =~
+               "#   delete_entity_type MyApp.Draft, old_clients_get: []  - the same, but "
+
+      assert rendered =~
+               "#   delete_entity_type MyApp.Note, old_clients_get: []  - the same, but "
+
+      refute rendered =~ "delete_entity_type MyApp.Old, old_clients_get"
+      refute rendered =~ "delete_entity_type MyApp.Account, old_clients_get"
+
+      assert rendered =~
+               "# After a delete of MyApp.Account, the user entity type, they ask for it too, " <>
+                 "whatever the other\n  # deletes have."
+    end
+
+    test "names the attribute in an enum value question" do
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :enum_values,
+            entity_type: MyApp.Task,
+            attribute: :status,
+            deleted: [:done],
+            added: [:completed],
+            hints: [{:rename, :done, :completed}],
+            withheld_ops: []
+          }
+        ]
+      }
+
+      expected = """
+      update_entity_type MyApp.Task do
+        # RESOLVE: :done disappeared from the values of :status - :completed appeared.
+        # Write the ops that express what happened, then delete the resolve! line. API:
+        #   rename_enum_value :attr, :old, :new        - the rows holding it follow the label
+        #   delete_enum_value :attr, :value            - refused while rows still hold it
+        #   add_enum_value :attr, :value, opts         - before:/after: place it in the order
+        # Looks likely: rename_enum_value :status, :done, :completed
+        resolve! :enum_values, attribute: :status, deleted: [:done], added: [:completed]
+      end
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "renders a question without hints" do
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :roles,
+            deleted: [MyApp.Roles.Moderator, MyApp.Roles.Legacy],
+            added: [MyApp.Roles.Maintainer],
+            hints: [],
+            withheld_ops: []
+          }
+        ]
+      }
+
+      expected = """
+      # RESOLVE: MyApp.Roles.Moderator, MyApp.Roles.Legacy disappeared from the roles -
+      # MyApp.Roles.Maintainer appeared.
+      # Write the ops that express what happened, then delete the resolve! line. API:
+      #   rename_role MyApp.Old, MyApp.New           - existing grants follow the label
+      #   delete_role MyApp.Old                      - the grants of that role die with it
+      #   create_role MyApp.New, opts                - a new grantable role
+      resolve! :roles,
+        deleted: [MyApp.Roles.Moderator, MyApp.Roles.Legacy],
+        added: [MyApp.Roles.Maintainer]
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "renders a question about the roles of an entity type with the ops of its block" do
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :roles,
+            entity_type: MyApp.Task,
+            deleted: [:moderator],
+            added: [:maintainer],
+            hints: [{:rename, :moderator, :maintainer}],
+            withheld_ops: []
+          }
+        ]
+      }
+
+      expected = """
+      update_entity_type MyApp.Task do
+        # RESOLVE: :moderator disappeared from the roles - :maintainer appeared.
+        # Write the ops that express what happened, then delete the resolve! line. API:
+        #   rename_role :old, :new                     - existing grants follow the label
+        #   delete_role :name                          - the grants of that role die with it
+        #   add_role :name, opts                       - a new grantable role
+        # Looks likely: rename_role :moderator, :maintainer
+        resolve! :roles, deleted: [:moderator], added: [:maintainer]
+      end
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "renders the changes of what roles extend above the question about the roles" do
+      old_roles = [{:editor, []}, {:owner, [extends: [:editor]]}, {:viewer, []}]
+
+      new_roles = [
+        {:maintainer, []},
+        {:owner, [extends: [:maintainer]]},
+        {:viewer, [granted_to: :creator]}
+      ]
+
+      old_global_roles = [
+        {MyApp.Roles.Editor, []},
+        {MyApp.Roles.Owner, [extends: [MyApp.Roles.Editor]]}
+      ]
+
+      new_global_roles = [
+        {MyApp.Roles.Maintainer, []},
+        {MyApp.Roles.Owner, [extends: [MyApp.Roles.Maintainer]]}
+      ]
+
+      replayed = %{model(%{MyApp.Task => %{roles: old_roles}}) | roles: old_global_roles}
+      current = %{model(%{MyApp.Task => %{roles: new_roles}}) | roles: new_global_roles}
+
+      draft =
+        replayed
+        |> Diff.diff(current)
+        |> render(@module)
+
+      lines =
+        for line <- String.split(draft, "\n"),
+            trimmed = String.trim(line),
+            trimmed =~ ~r/^(resolve!|update_)/,
+            do: trimmed
+
+      assert lines == [
+               "update_role MyApp.Roles.Owner, extends: [MyApp.Roles.Maintainer]",
+               "resolve! :roles, deleted: [MyApp.Roles.Editor], added: [MyApp.Roles.Maintainer]",
+               "update_entity_type MyApp.Task do",
+               "update_role :owner, extends: [:maintainer]",
+               "resolve! :roles, deleted: [:editor], added: [:maintainer]",
+               "update_role :viewer, granted_to: :creator"
+             ]
+
+      answers = [
+        {"delete_role MyApp.Roles.Editor\ncreate_role MyApp.Roles.Maintainer",
+         "delete_role :editor\nadd_role :maintainer"},
+        {"rename_role MyApp.Roles.Editor, MyApp.Roles.Maintainer",
+         "rename_role :editor, :maintainer"}
+      ]
+
+      for {global_answer, entity_answer} <- answers do
+        module = migration_module(random_module())
+
+        draft
+        |> String.replace(inspect(@module), inspect(module))
+        |> String.replace(~r/resolve! :roles, deleted: \[MyApp[^\n]*/, global_answer)
+        |> String.replace(~r/resolve! :roles, deleted: \[:editor[^\n]*/, entity_answer)
+        |> Code.compile_string("app/migrations/20260813091522000.ex")
+
+        assert Model.fold(replayed, module.__hologram_migration__().ops) == current
+      end
+    end
+
+    test "renders text the loader reads back as the given ops" do
+      ops = [
+        %{op: :rename_entity_type, from: MyApp.Draft, to: MyApp.Sketch},
+        %{op: :create_entity_type, entity_type: MyApp.Comment},
+        %{op: :add_attribute, entity_type: MyApp.Comment, name: :body, type: :string, opts: []},
+        %{op: :add_attribute, entity_type: MyApp.Comment, name: :kind, type: :string, opts: []},
+        %{op: :add_unique, entity_type: MyApp.Comment, fields: [:kind, :body], opts: []},
+        %{op: :delete_unique, entity_type: MyApp.Task, fields: [:kind, :slug]},
+        %{
+          op: :add_enum_value,
+          entity_type: MyApp.Task,
+          attribute: :status,
+          value: :doing,
+          opts: [after: :todo]
+        },
+        %{op: :create_role, role: MyApp.Roles.Support, opts: []},
+        %{op: :update_role, role: MyApp.Roles.Support, changes: [extends: [MyApp.Roles.Staff]]},
+        %{op: :delete_role_grants},
+        %{op: :set_user_entity_type, entity_type: MyApp.Comment}
+      ]
+
+      loaded = compile_rendered(%{ops: ops, questions: []})
+
+      assert Enum.map(loaded, &Map.delete(&1, :line)) == ops
+    end
+
+    test "renders a draft the loader reads back with its resolve! op" do
+      question = %{
+        kind: :attributes,
+        entity_type: MyApp.Task,
+        deleted: [:name],
+        added: [:title],
+        hints: [{:rename, :name, :title}],
+        withheld_ops: []
+      }
+
+      loaded = compile_rendered(%{ops: [], questions: [question]})
+
+      assert Enum.map(loaded, &Map.delete(&1, :line)) == [
+               %{
+                 op: :resolve!,
+                 entity_type: MyApp.Task,
+                 kind: :attributes,
+                 payload: [deleted: [:name], added: [:title]]
+               }
+             ]
+
+      assert Loader.unresolved(loaded) == loaded
+    end
+  end
+end

@@ -4,6 +4,7 @@ defmodule HologramClusterTests.CommandSubscriptionTest do
   import HologramClusterTests.RealtimeHelpers
 
   alias Hologram.Realtime
+  alias HologramClusterTests.CommandSubscribePage
 
   @channel {:room, :command}
 
@@ -23,13 +24,11 @@ defmodule HologramClusterTests.CommandSubscriptionTest do
     feature @feature_name,
             %{session: session, sse_peer: sse_peer, other_peer: other_peer} do
       policy = placement_policy(@placement, sse_peer, other_peer)
-      token = Proxy.register_policy(policy)
 
       session =
         session
-        |> visit("/external")
-        |> set_cookie(Proxy.route_cookie(), token)
-        |> visit("/command-subscribe")
+        |> put_routing_policy(policy)
+        |> visit(CommandSubscribePage)
 
       wait_for_channel_binding(sse_peer, @channel)
       wait_for_channel_subscriber(sse_peer, @channel)

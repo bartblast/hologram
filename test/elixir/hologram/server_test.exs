@@ -195,6 +195,54 @@ defmodule Hologram.ServerTest do
   end
 
   describe "delete_session/2" do
+    test "raises Hologram.MisuseError for the reserved hologram_csrf_token key given as an atom" do
+      assert_error Hologram.MisuseError,
+                   "Session key \"hologram_csrf_token\" is reserved by Hologram",
+                   fn ->
+                     delete_session(%Server{}, :hologram_csrf_token)
+                   end
+    end
+
+    test "raises Hologram.MisuseError for the reserved hologram_csrf_token key given as a string" do
+      assert_error Hologram.MisuseError,
+                   "Session key \"hologram_csrf_token\" is reserved by Hologram",
+                   fn ->
+                     delete_session(%Server{}, "hologram_csrf_token")
+                   end
+    end
+
+    test "raises Hologram.MisuseError for the reserved hologram_user_id key given as an atom" do
+      assert_error Hologram.MisuseError,
+                   "Session key \"hologram_user_id\" is reserved by Hologram - set the user id with put_user_id/2 and clear it with delete_user_id/1",
+                   fn ->
+                     delete_session(%Server{}, :hologram_user_id)
+                   end
+    end
+
+    test "raises Hologram.MisuseError for the reserved hologram_user_id key given as a string" do
+      assert_error Hologram.MisuseError,
+                   "Session key \"hologram_user_id\" is reserved by Hologram - set the user id with put_user_id/2 and clear it with delete_user_id/1",
+                   fn ->
+                     delete_session(%Server{}, "hologram_user_id")
+                   end
+    end
+
+    test "raises Hologram.MisuseError for the reserved hologram_session_id key given as an atom" do
+      assert_error Hologram.MisuseError,
+                   "Session key \"hologram_session_id\" is reserved by Hologram",
+                   fn ->
+                     delete_session(%Server{}, :hologram_session_id)
+                   end
+    end
+
+    test "raises Hologram.MisuseError for the reserved hologram_session_id key given as a string" do
+      assert_error Hologram.MisuseError,
+                   "Session key \"hologram_session_id\" is reserved by Hologram",
+                   fn ->
+                     delete_session(%Server{}, "hologram_session_id")
+                   end
+    end
+
     test "removes an existing session entry from the server struct using atom key" do
       server = %Server{session: %{"theme" => "dark", "user_id" => 123}}
 
@@ -896,6 +944,46 @@ defmodule Hologram.ServerTest do
       end
     end
 
+    test "stores an entity with a trust claim as given" do
+      entity = %{
+        Hologram.Test.Fixtures.Policy.Module1.new()
+        | __meta__: %Hologram.Entity.Metadata{claim: :trust}
+      }
+
+      result = put_cookie(%Server{}, "note", entity)
+
+      assert result.cookies["note"] == entity
+      assert result.__meta__.cookie_ops["note"] == %Cookie{value: entity}
+    end
+
+    test "refuses a Hologram.Query struct" do
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Query{} can't be sent to the server - send the values it is built from and build the query in the command",
+                   fn -> put_cookie(%Server{}, "query", [%Hologram.Query{entity: Version}]) end
+    end
+
+    test "refuses a Hologram.File struct" do
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.File{} can't be sent to the server - a dropped file lives only in the browser, so handle the drop in an action",
+                   fn -> put_cookie(%Server{}, "file", %{file: %Hologram.File{path: "a.txt"}}) end
+    end
+
+    test "refuses a Hologram.Template.TrustedHTML struct" do
+      assert_error Hologram.MisuseError,
+                   "a %Hologram.Template.TrustedHTML{} can't be sent to the server - send the HTML as a string and mark it with trust_html/1 in the command, after sanitizing what users wrote",
+                   fn ->
+                     put_cookie(%Server{}, "html", %Hologram.Template.TrustedHTML{
+                       html: "<b>x</b>"
+                     })
+                   end
+    end
+
+    test "refuses a function" do
+      assert_error Hologram.MisuseError,
+                   "a cookie can't hold a function - store the data it works on instead",
+                   fn -> put_cookie(%Server{}, "fun", {:ok, &String.upcase/1}) end
+    end
+
     test "raises KeyError when invalid option is given" do
       assert_error KeyError, "key :invalid_opt not found", fn ->
         put_cookie(%Server{}, "abc", :value, invalid_opt: 123)
@@ -1063,6 +1151,54 @@ defmodule Hologram.ServerTest do
   end
 
   describe "put_session/3" do
+    test "raises Hologram.MisuseError for the reserved hologram_csrf_token key given as an atom" do
+      assert_error Hologram.MisuseError,
+                   "Session key \"hologram_csrf_token\" is reserved by Hologram",
+                   fn ->
+                     put_session(%Server{}, :hologram_csrf_token, "value")
+                   end
+    end
+
+    test "raises Hologram.MisuseError for the reserved hologram_csrf_token key given as a string" do
+      assert_error Hologram.MisuseError,
+                   "Session key \"hologram_csrf_token\" is reserved by Hologram",
+                   fn ->
+                     put_session(%Server{}, "hologram_csrf_token", "value")
+                   end
+    end
+
+    test "raises Hologram.MisuseError for the reserved hologram_user_id key given as an atom" do
+      assert_error Hologram.MisuseError,
+                   "Session key \"hologram_user_id\" is reserved by Hologram - set the user id with put_user_id/2 and clear it with delete_user_id/1",
+                   fn ->
+                     put_session(%Server{}, :hologram_user_id, "user-1")
+                   end
+    end
+
+    test "raises Hologram.MisuseError for the reserved hologram_user_id key given as a string" do
+      assert_error Hologram.MisuseError,
+                   "Session key \"hologram_user_id\" is reserved by Hologram - set the user id with put_user_id/2 and clear it with delete_user_id/1",
+                   fn ->
+                     put_session(%Server{}, "hologram_user_id", "user-1")
+                   end
+    end
+
+    test "raises Hologram.MisuseError for the reserved hologram_session_id key given as an atom" do
+      assert_error Hologram.MisuseError,
+                   "Session key \"hologram_session_id\" is reserved by Hologram",
+                   fn ->
+                     put_session(%Server{}, :hologram_session_id, "value")
+                   end
+    end
+
+    test "raises Hologram.MisuseError for the reserved hologram_session_id key given as a string" do
+      assert_error Hologram.MisuseError,
+                   "Session key \"hologram_session_id\" is reserved by Hologram",
+                   fn ->
+                     put_session(%Server{}, "hologram_session_id", "value")
+                   end
+    end
+
     test "adds a session entry using atom key" do
       result = put_session(%Server{}, :username, "abc123")
 
@@ -1232,23 +1368,55 @@ defmodule Hologram.ServerTest do
       assert result.user_id == 123
     end
 
-    test "sets an atom identity" do
-      result = put_user_id(%Server{}, :admin)
-
-      assert result.user_id == :admin
-    end
-
     test "overwrites an existing user identity" do
       result = put_user_id(%Server{user_id: 123}, 456)
 
       assert result.user_id == 456
     end
 
-    test "raises ArgumentError when the identity is not a string, integer, or atom" do
-      assert_error ArgumentError,
-                   "User ID must be a string, integer, or atom, but received %{}",
+    test "clears the identity when given nil" do
+      result = put_user_id(%Server{user_id: 123}, nil)
+
+      assert result.user_id == nil
+    end
+
+    test "raises Hologram.MisuseError when the identity is not a string or integer" do
+      assert_error Hologram.MisuseError,
+                   "User ID must be a UTF-8 string or an integer, but received %{}",
                    fn ->
                      put_user_id(%Server{}, %{})
+                   end
+    end
+
+    test "raises Hologram.MisuseError when the identity is an atom" do
+      assert_error Hologram.MisuseError,
+                   "User ID must be a UTF-8 string or an integer, but received :admin",
+                   fn ->
+                     put_user_id(%Server{}, :admin)
+                   end
+    end
+
+    test "raises Hologram.MisuseError when the identity is a string that isn't UTF-8" do
+      assert_error Hologram.MisuseError,
+                   "User ID must be a UTF-8 string or an integer, but received <<255, 254>>",
+                   fn ->
+                     put_user_id(%Server{}, <<255, 254>>)
+                   end
+    end
+
+    test "raises Hologram.MisuseError when the identity is false" do
+      assert_error Hologram.MisuseError,
+                   "User ID must be a UTF-8 string or an integer, but received false",
+                   fn ->
+                     put_user_id(%Server{}, false)
+                   end
+    end
+
+    test "raises Hologram.MisuseError when the identity is true" do
+      assert_error Hologram.MisuseError,
+                   "User ID must be a UTF-8 string or an integer, but received true",
+                   fn ->
+                     put_user_id(%Server{}, true)
                    end
     end
   end

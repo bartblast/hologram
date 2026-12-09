@@ -12,21 +12,21 @@ describe("DropEvent", () => {
     assert.isFalse(DropEvent.isDefaultAllowed);
   });
 
-  it("buildOperationParam()", () => {
-    const dragEventBuildOperationParamStub = sinon
-      .stub(DragEvent, "buildOperationParam")
+  it("buildEventParam()", () => {
+    const dragEventBuildEventParamStub = sinon
+      .stub(DragEvent, "buildEventParam")
       .callsFake(() => "dummy_param");
 
-    const result = DropEvent.buildOperationParam("dummy_event");
+    const result = DropEvent.buildEventParam("dummy_event");
 
     assert.equal(result, "dummy_param");
 
     sinon.assert.calledOnceWithExactly(
-      dragEventBuildOperationParamStub,
+      dragEventBuildEventParamStub,
       "dummy_event",
     );
 
-    DragEvent.buildOperationParam.restore();
+    DragEvent.buildEventParam.restore();
   });
 
   it("isEventIgnored()", () => {

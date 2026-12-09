@@ -63,20 +63,20 @@ Run Time
 
   <tr>
     <td style="white-space: nowrap">no load</td>
-    <td style="white-space: nowrap; text-align: right">64.12 K</td>
-    <td style="white-space: nowrap; text-align: right">0.0156 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;53.27%</td>
-    <td style="white-space: nowrap; text-align: right">0.0140 ms</td>
-    <td style="white-space: nowrap; text-align: right">0.0345 ms</td>
+    <td style="white-space: nowrap; text-align: right">71.88 K</td>
+    <td style="white-space: nowrap; text-align: right">0.0139 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;45.46%</td>
+    <td style="white-space: nowrap; text-align: right">0.0134 ms</td>
+    <td style="white-space: nowrap; text-align: right">0.0237 ms</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">do load</td>
-    <td style="white-space: nowrap; text-align: right">0.31 K</td>
-    <td style="white-space: nowrap; text-align: right">3.26 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;2.99%</td>
-    <td style="white-space: nowrap; text-align: right">3.24 ms</td>
-    <td style="white-space: nowrap; text-align: right">3.62 ms</td>
+    <td style="white-space: nowrap; text-align: right">0.22 K</td>
+    <td style="white-space: nowrap; text-align: right">4.54 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;7.61%</td>
+    <td style="white-space: nowrap; text-align: right">4.49 ms</td>
+    <td style="white-space: nowrap; text-align: right">5.25 ms</td>
   </tr>
 
 </table>
@@ -91,14 +91,14 @@ Run Time Comparison
     <th style="text-align: right">Slower</th>
   <tr>
     <td style="white-space: nowrap">no load</td>
-    <td style="white-space: nowrap;text-align: right">64.12 K</td>
+    <td style="white-space: nowrap;text-align: right">71.88 K</td>
     <td>&nbsp;</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">do load</td>
-    <td style="white-space: nowrap; text-align: right">0.31 K</td>
-    <td style="white-space: nowrap; text-align: right">208.97x</td>
+    <td style="white-space: nowrap; text-align: right">0.22 K</td>
+    <td style="white-space: nowrap; text-align: right">326.65x</td>
   </tr>
 
 </table>

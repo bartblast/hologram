@@ -6,9 +6,15 @@ defmodule Hologram.Controller do
   alias Hologram.Assets.ChunkRegistry
   alias Hologram.Assets.ManifestCache, as: AssetManifestCache
   alias Hologram.Assets.PageDigestRegistry
+  alias Hologram.Assets.PathRegistry, as: AssetPathRegistry
+  alias Hologram.Auth
+  alias Hologram.Auth.Context
   alias Hologram.Component.Action
+  alias Hologram.Entity.Model
   alias Hologram.LiveReload
   alias Hologram.LiveReload.Diagnostic
+  alias Hologram.Migrator.Dev
+  alias Hologram.Migrator.DevNotice
   alias Hologram.Page
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
@@ -23,11 +29,16 @@ defmodule Hologram.Controller do
   alias Hologram.Runtime.CSRFProtection
   alias Hologram.Runtime.Deserializer
   alias Hologram.Runtime.PlugConnUtils
+  alias Hologram.Runtime.ReplicaIdentity
   alias Hologram.Runtime.Serializer
   alias Hologram.Runtime.Session
   alias Hologram.Server
   alias Hologram.Server.Middleware
+  alias Hologram.Sync.Frame
+  alias Hologram.Sync.Request, as: SyncRequest
   alias Hologram.Template.Renderer
+  alias Hologram.WriteBatch
+  alias Hologram.WriteBatch.Body, as: WriteBatchBody
   alias Phoenix.Controller
   alias Plug.Conn.WrapperError
 
@@ -53,6 +64,11 @@ defmodule Hologram.Controller do
   The body_params should contain %{"_json" => [version, data]} directly.
   """
   @type command_conn :: %Plug.Conn{body_params: map}
+
+  @typedoc """
+  A connection with a parsed JSON body carrying what a client asks of its sync session.
+  """
+  @type sync_conn :: %Plug.Conn{body_params: map}
 
   @doc """
   Applies a map of cookie operations to the given Plug.Conn struct.
@@ -125,11 +141,18 @@ defmodule Hologram.Controller do
   mount data and the realtime bookkeeping, every term among them in Hologram's term format as a
   nested JSON value. Without the tree, which the markup itself is. The document-wide values a
   navigation already has join them: the asset manifest, the CSRF token, the identity tag (see
-  `Hologram.Runtime.Session.identity_tag/1`) and the instance id.
+  `Hologram.Runtime.Session.identity_tag/1`), the instance id, and the data layer's replica id with
+  the token proving it was minted for this session.
   """
   @spec build_boot_data(map) :: map
   def build_boot_data(
-        %{csrf_token: csrf_token, identity_tag: identity_tag, instance_id: instance_id} = fields
+        %{
+          csrf_token: csrf_token,
+          identity_tag: identity_tag,
+          instance_id: instance_id,
+          replica_id: replica_id,
+          replica_token: replica_token
+        } = fields
       ) do
     asset_manifest_json = AssetManifestCache.get_manifest_json()
 
@@ -139,7 +162,9 @@ defmodule Hologram.Controller do
       assetManifest: Jason.Fragment.new(asset_manifest_json),
       csrfToken: csrf_token,
       identityTag: identity_tag,
-      instanceId: instance_id
+      instanceId: instance_id,
+      replicaId: replica_id,
+      replicaToken: replica_token
     })
   end
 
@@ -293,6 +318,14 @@ defmodule Hologram.Controller do
         target: target
       } = payload
 
+      # The identity the tab follows and the model and sync protocol its bundle is of, which a tab
+      # with no data layer doesn't send.
+      client_identity = %{
+        data_model_digest: Map.get(payload, :data_model_digest),
+        identity_tag: Map.get(payload, :identity_tag),
+        protocol_version: Map.get(payload, :protocol_version)
+      }
+
       if caller_owns_instance_id?(conn, instance_id) do
         handle_validated_command_request(
           conn,
@@ -301,7 +334,8 @@ defmodule Hologram.Controller do
           name,
           params,
           sub_receipts,
-          target
+          target,
+          client_identity
         )
       else
         Logger.warning("instance_id cross-check failed")
@@ -334,12 +368,20 @@ defmodule Hologram.Controller do
   # doesn't match - the caller is using an `instance_id` they didn't
   # establish (forgery, or post-logout stale state).
   defp caller_owns_instance_id?(conn, instance_id) do
-    case SubscriptionRegistry.identity_of(instance_id) do
-      nil ->
-        true
+    instance_ownership(conn, instance_id) == :owned
+  end
 
-      registry_identity ->
-        registry_identity == {Session.get_session_id(conn), Session.get_user_id(conn)}
+  # The same session under another user is a login or logout the stream hasn't recorded yet, rather
+  # than a caller claiming somebody else's tab.
+  defp instance_ownership(conn, instance_id) do
+    session_id = Session.get_session_id(conn)
+    user_id = Session.get_user_id(conn)
+
+    case SubscriptionRegistry.identity_of(instance_id) do
+      nil -> :owned
+      {^session_id, ^user_id} -> :owned
+      {^session_id, _other_user_id} -> :user_changed
+      _other_identity -> :foreign
     end
   end
 
@@ -355,7 +397,8 @@ defmodule Hologram.Controller do
          name,
          params,
          sub_receipts,
-         target
+         target,
+         client_identity
        ) do
     {validated_bindings, _refreshed_receipts} =
       verify_and_refresh_receipts(
@@ -378,22 +421,35 @@ defmodule Hologram.Controller do
         subscriptions: target_subscriptions
     }
 
-    middleware_server_struct = Middleware.run(server_struct, module.__middleware__())
+    # Middleware acts on behalf of the session for the same reason the command below does, so it
+    # runs under the same actor - the user the request ARRIVED with, since a step that changes
+    # identity changes it for the work after it rather than for its own execution.
+    middleware_server_struct =
+      Context.with_actor(server_struct.user_id, fn ->
+        Middleware.run(server_struct, module.__middleware__())
+      end)
 
     if middleware_server_struct.status do
       # Middleware produced a terminal response - skip the command and send it,
       # still sending the broadcasts and applying the decorations accumulated by
       # the steps that ran.
-      Realtime.maybe_announce_identity_change(server_struct, middleware_server_struct)
+      ensure_valid_user_id!(middleware_server_struct)
 
       flushed_server_struct = Realtime.flush_terminal_broadcasts(middleware_server_struct)
 
       conn
+      |> announce_identity_change(server_struct, flushed_server_struct)
       |> decorate_conn(server_struct, flushed_server_struct)
       |> send_response(flushed_server_struct)
       |> Plug.Conn.halt()
     else
-      command_result = module.command(name, params, middleware_server_struct)
+      # The handler reads the session user from its server struct - the actor context is set
+      # for the framework's sake, so that writes made during the command carry the acting user
+      # into machinery whose signatures cannot: creator role grants and grant gating.
+      command_result =
+        Context.with_actor(middleware_server_struct.user_id, fn ->
+          module.command(name, params, middleware_server_struct)
+        end)
 
       {processed_server_struct, next_action} =
         process_command_result(command_result, middleware_server_struct, target)
@@ -402,6 +458,7 @@ defmodule Hologram.Controller do
       ensure_no_status!(processed_server_struct, module)
       ensure_no_content_security_policy!(processed_server_struct)
       ensure_no_content_type!(processed_server_struct)
+      ensure_valid_user_id!(processed_server_struct)
 
       # Apply subscription deltas before flushing broadcasts so a registry
       # failure (GenServer.call timeout) leaves no half-done state.
@@ -409,7 +466,7 @@ defmodule Hologram.Controller do
       # side effects land.
       {sub_receipt_adds, sub_receipt_drops} = apply_subscription_deltas(processed_server_struct)
 
-      Realtime.maybe_announce_identity_change(server_struct, processed_server_struct)
+      announced_conn = announce_identity_change(conn, server_struct, processed_server_struct)
 
       # Snapshot self-echoes before flush_broadcasts/1 clears the queue. Self-echoes
       # reach every component on the originating instance subscribed to the
@@ -431,9 +488,9 @@ defmodule Hologram.Controller do
           {:error, message} -> {message, 0}
         end
 
-      conn
-      |> decorate_conn(server_struct, flushed_server_struct)
-      |> send_json(%{
+      decorated_conn = decorate_conn(announced_conn, server_struct, flushed_server_struct)
+
+      reply = %{
         action: action,
         # The chunks the struct types in the action and in the self echoes need, which the client
         # loads before it runs them.
@@ -442,10 +499,126 @@ defmodule Hologram.Controller do
         status: command_status,
         subReceiptAdds: serialize_to_fragment(sub_receipt_adds),
         subReceiptDrops: serialize_to_fragment(sub_receipt_drops)
-      })
+      }
+
+      reply_with_identity =
+        maybe_put_identity(
+          reply,
+          client_identity,
+          Session.identity_tag(decorated_conn),
+          flushed_server_struct.user_id
+        )
+
+      decorated_conn
+      |> send_json(reply_with_identity)
       |> Plug.Conn.halt()
     end
   end
+
+  defp handle_validated_write_request(conn) do
+    ownership = instance_ownership(conn, conn.body_params["instance_id"])
+
+    cond do
+      ownership == :foreign ->
+        forbid(conn, "instance_id cross-check failed")
+
+      ownership == :user_changed or not batch_of_session_user?(conn) ->
+        conn
+        |> Plug.Conn.put_status(409)
+        |> Controller.text("Conflict")
+        |> Plug.Conn.halt()
+
+      not replica_identity_verified?(conn) ->
+        forbid(conn, "replica identity check failed")
+
+      true ->
+        send_write_response(conn)
+    end
+  end
+
+  @doc """
+  Handles the dev database notice's HTTP POST asking for a generator run: brings the dev database,
+  the migration draft and the data model in step, as mix holo.db.migrate does (see
+  `Hologram.Migrator.Dev.run/0`), and answers with what happened as JSON (see
+  `dev_database_run_reply/2`). Dev only: the router answers 404 elsewhere.
+
+  Answers 403 when the CSRF token doesn't check out, before running anything. Waits for the data
+  model a live reload holds first (see `Hologram.LiveReload.await_model/0`), runs in the request
+  process, then has the tabs told what the dev database's status now says (see
+  `Hologram.LiveReload.database_status_changed/0`), a failed run's too, which can store a
+  mismatch, as when its index repair raises. Never stored.
+  """
+  @spec handle_dev_database_run_request(Plug.Conn.t()) :: Plug.Conn.t()
+  def handle_dev_database_run_request(initial_conn) do
+    conn = PlugConnUtils.init_conn(initial_conn)
+
+    if validate_csrf_token(conn) do
+      LiveReload.await_model()
+
+      result = Dev.run()
+
+      # Tells the stored status, which a run that failed before storing one leaves as it was.
+      LiveReload.database_status_changed()
+
+      conn
+      |> Plug.Conn.put_resp_header("cache-control", "no-store")
+      |> send_json(dev_database_run_reply(result, Dev.stored_status()))
+      |> Plug.Conn.halt()
+    else
+      forbid(conn, "CSRF token validation failed")
+    end
+  end
+
+  @doc """
+  Handles the dev database notice's HTTP GET asking whether the dev database is in step: answers
+  `{"in_step": true}` or `{"in_step": false}` as JSON, from the status the dev server last stored
+  (see `Hologram.Migrator.Dev.stored_status/0`), so it reads no database. Dev only: the router
+  answers 404 elsewhere. Never stored, since it is only true at the moment it is sent.
+  """
+  @spec handle_dev_database_status_request(Plug.Conn.t()) :: Plug.Conn.t()
+  def handle_dev_database_status_request(conn) do
+    conn
+    |> Plug.Conn.put_resp_header("cache-control", "no-store")
+    |> send_json(%{in_step: Dev.stored_status() == :in_step})
+    |> Plug.Conn.halt()
+  end
+
+  @doc """
+  Returns the JSON reply to the dev database notice's run request for the given result of a
+  generator run (see `Hologram.Migrator.Dev.run/5`) and the dev database status stored once it
+  returned (see `Hologram.Migrator.Dev.stored_status/0`). Nothing to do answers done, as the notice
+  shows both alike. A question carries its path, relative to the working directory, and line, and a
+  failure the first line of its reason.
+
+  A run that was done or had nothing to do answers done only when the stored status is in step,
+  since the notice reloads the page on done. A status stored meanwhile for a newer data model, as by
+  a live reload pass beside the run, can say otherwise: a mismatch answers changed, which a run
+  for the newer model brings in step, and out of step or rebuild needed answer as those results do.
+  """
+  @spec dev_database_run_reply(Dev.run_result(), Dev.status()) ::
+          %{atom => String.t() | pos_integer}
+  def dev_database_run_reply(result, stored_status)
+
+  def dev_database_run_reply(result, stored_status) when result in [:done, :nothing_to_do] do
+    case stored_status do
+      :in_step -> %{result: "done"}
+      :mismatch -> %{result: "changed"}
+      status -> dev_database_run_reply(status, stored_status)
+    end
+  end
+
+  def dev_database_run_reply({:question, path, line}, _stored_status) do
+    %{result: "question", path: Path.relative_to_cwd(path), line: line}
+  end
+
+  def dev_database_run_reply({:failed, reason}, _stored_status) do
+    [first_line | _lines] = String.split(reason, "\n", parts: 2)
+    %{result: "failed", reason: first_line}
+  end
+
+  def dev_database_run_reply(:out_of_step, _stored_status), do: %{result: "out_of_step"}
+
+  def dev_database_run_reply(:rebuild_needed, _stored_status), do: %{result: "rebuild_needed"}
 
   @doc """
   Handles the identity tag HTTP GET request: answers with no body and the tag of the identity the
@@ -489,7 +662,10 @@ defmodule Hologram.Controller do
     {conn_with_csrf_token, {masked_csrf_token, _unmasked_csrf_token}} =
       CSRFProtection.ensure_tokens(conn)
 
+    conn_with_session = Session.init(conn_with_csrf_token)
+
     instance_id = UUID.uuid4()
+    replica_id = UUID.uuid4()
 
     # Read once, so the nonce and the elements it is stamped on follow the same policy. A page sent
     # without a policy carries no nonce at all, since nothing would read it.
@@ -502,10 +678,11 @@ defmodule Hologram.Controller do
       csp_nonced_elements: ContentSecurityPolicy.nonced_elements(csp_directives),
       csrf_token: masked_csrf_token,
       initial_page?: true,
-      instance_id: instance_id
+      instance_id: instance_id,
+      replica_id: replica_id
     ]
 
-    handle_page_request(conn_with_csrf_token, page_module, params, [], renderer_opts)
+    handle_page_request(conn_with_session, page_module, params, [], renderer_opts)
   end
 
   # Public for tests so they can drive a page render with a known instance_id
@@ -559,10 +736,12 @@ defmodule Hologram.Controller do
       session_id ->
         current_user_id = Session.get_user_id(conn)
 
-        %{instance_id: instance_id, receipts: receipts} =
+        payload =
           conn.body_params
           |> Map.get("_json")
           |> Deserializer.deserialize()
+
+        %{instance_id: instance_id, receipts: receipts} = payload
 
         {validated_bindings, refreshed_receipts} =
           verify_and_refresh_receipts(receipts, instance_id, session_id, current_user_id)
@@ -577,12 +756,34 @@ defmodule Hologram.Controller do
           expires_at
         )
 
+        # Who the stream will serve, as the cookie says: the cookie can lag an identity change the
+        # tab has already heard of, or tell the tab of one it never heard of. And a replica pair for
+        # this session, as a page render mints one, for a tab whose pair a change of user dropped.
+        # A tab that shows a pair asks for one minted for that pair's owner (see
+        # maybe_mint_replica/4).
+        session_replica_id = UUID.uuid4()
+
+        response =
+          maybe_mint_replica(
+            %{
+              actorEntityId: Auth.canonical_id(current_user_id),
+              actorKey: Auth.actor_key(current_user_id),
+              handshakeId: handshake_id,
+              heartbeatIntervalMs: SSE.heartbeat_interval_ms(conn),
+              identityTag: Session.identity_tag(conn),
+              refreshedReceipts: serialize_to_fragment(refreshed_receipts),
+              sessionReplica: %{
+                id: session_replica_id,
+                token: ReplicaIdentity.issue(session_replica_id, session_id, current_user_id)
+              }
+            },
+            payload,
+            session_id,
+            current_user_id
+          )
+
         conn
-        |> send_json(%{
-          handshakeId: handshake_id,
-          heartbeatIntervalMs: SSE.heartbeat_interval_ms(conn),
-          refreshedReceipts: serialize_to_fragment(refreshed_receipts)
-        })
+        |> send_json(response)
         |> Plug.Conn.halt()
     end
   end
@@ -594,13 +795,30 @@ defmodule Hologram.Controller do
   Runs the same lifecycle the initial request runs - session, middleware, render, subscription
   transition, broadcasts - and differs only in what it sends back, so a page behaves the same way
   however it is reached.
+
+  A tab of another build - another data model or sync protocol - is answered 409 with no page
+  before anything runs, since the rows a page carries would be filed under the tab's model. The
+  client loads the page as a new document then, which comes with this build's bundle.
   """
   @spec handle_subsequent_page_request(Plug.Conn.t(), module) :: Plug.Conn.t()
   def handle_subsequent_page_request(initial_conn, page_module) do
     conn = PlugConnUtils.init_conn(initial_conn)
 
-    {instance_id, client_claimed_sub_keys} = extract_page_request_payload(conn)
+    {instance_id, client_claimed_sub_keys, client_build} = extract_page_request_payload(conn)
 
+    if other_build?(client_build) do
+      refuse_other_build_page_request(conn)
+    else
+      answer_subsequent_page_request(
+        conn,
+        page_module,
+        instance_id,
+        client_claimed_sub_keys
+      )
+    end
+  end
+
+  defp answer_subsequent_page_request(conn, page_module, instance_id, client_claimed_sub_keys) do
     # The route params travel in the query string here too, since the client asks for the page by
     # its module, not by its URL.
     params =
@@ -618,6 +836,98 @@ defmodule Hologram.Controller do
       renderer_opts,
       &build_subsequent_page_response/1
     )
+  end
+
+  @doc """
+  Handles an HTTP POST carrying what a client asks of its sync session (see
+  `Hologram.Sync.Request`).
+
+  Checks the CSRF token and the instance cross-check exactly as a command request does, and passes
+  the ops on to the stream of the client's instance, whichever node holds it, which hands them to
+  its session. The token names the session they are for, as the client heard it. Answers with no
+  body: what comes of the ops travels on the stream, in order with the changes it carries.
+  """
+  @spec handle_sync_request(sync_conn()) :: Plug.Conn.t()
+  def handle_sync_request(initial_conn) do
+    # Every reply names the identity, as a write request's does.
+    conn =
+      initial_conn
+      |> PlugConnUtils.init_conn()
+      |> Session.init()
+      |> put_identity_tag_header()
+
+    cond do
+      not validate_csrf_token(conn) ->
+        forbid(conn, "CSRF token validation failed")
+
+      SyncRequest.too_big?(conn.body_params) ->
+        send_text(conn, 413, "Content Too Large")
+
+      not caller_owns_instance_id?(conn, conn.body_params["instance_id"]) ->
+        forbid(conn, "instance_id cross-check failed")
+
+      true ->
+        route_sync_request(conn)
+    end
+  end
+
+  @doc """
+  Handles an HTTP POST carrying a batch of client writes.
+
+  Reads the body itself, since the client sends it with no content type and Plug.Parsers leaves it
+  unread. Answers 413 when it's over the limit, 408 when it stopped arriving (unless the web server
+  raises or closes the connection first), and 400 when it isn't a JSON object. In dev, answers 503
+  while the dev database isn't in step with the code (see `Hologram.Migrator.DevNotice.paused?/0`),
+  and the client sends the batch again later. The 503 comes once the body is read and the wait for
+  the data model is over, so a slow upload delays it, and it takes precedence over the CSRF check
+  and those body errors.
+
+  Checks the CSRF token and the instance cross-check exactly as a command request does, checks that
+  the batch was made for the session's user and that its replica id is one the session presenting
+  it was given, applies the batch on behalf of the session, and answers with what became of it as
+  JSON.
+
+  ## Parameters
+
+    * `initial_conn` - The Plug.Conn struct representing the HTTP request, its body not read yet
+
+  ## Returns
+
+  The updated and halted Plug.Conn struct with the JSON response.
+  """
+  @spec handle_write_request(Plug.Conn.t()) :: Plug.Conn.t()
+  def handle_write_request(initial_conn) do
+    # The body is read before anything is refused, since an answer to a half-sent upload can reach
+    # the browser as a reset connection, and before the session is fetched, since the upload can
+    # take minutes and a session kept on the server may change meanwhile. The wait for the data model
+    # goes between them, since a save can come during the upload, and the wait can be long too.
+    {outcome, value, conn_after_read} = WriteBatchBody.read(initial_conn)
+
+    maybe_await_model()
+
+    # Every reply names the identity, since a tab that only saves learns of a change here (a save
+    # never changes it). Named after Session.init/1, which mints a session for a browser that lost
+    # its own.
+    conn =
+      conn_after_read
+      |> PlugConnUtils.init_conn()
+      |> Session.init()
+      |> put_identity_tag_header()
+
+    cond do
+      # Checked once the wait is over, since a live reload pass changes the status.
+      DevNotice.paused?() ->
+        DevNotice.refuse(conn)
+
+      not validate_csrf_token(conn) ->
+        forbid(conn, "CSRF token validation failed")
+
+      outcome == :ok ->
+        handle_validated_write_request(%{conn | body_params: value})
+
+      outcome == :error ->
+        send_write_body_error(conn, value)
+    end
   end
 
   @doc """
@@ -660,13 +970,21 @@ defmodule Hologram.Controller do
   # The error page's run starts from the server struct the failed run started from, so nothing the
   # failed run put on its own reaches the error page or the response.
   @spec answer_exception(
+          Plug.Conn.t(),
           Server.t(),
           :error | :exit | :throw,
           term,
           Exception.stacktrace(),
           (module, Server.t(), [[Diagnostic.segment()]] | nil -> Plug.Conn.t())
         ) :: no_return
-  defp answer_exception(server_struct, kind, reason, stacktrace, build_error_page_response) do
+  defp answer_exception(
+         initial_conn,
+         server_struct,
+         kind,
+         reason,
+         stacktrace,
+         build_error_page_response
+       ) do
     terminal_server_struct = %{server_struct | status: 500}
 
     build_response = fn error_page ->
@@ -674,9 +992,9 @@ defmodule Hologram.Controller do
       build_error_page_response.(error_page, terminal_server_struct, server_error)
     end
 
-    with %Plug.Conn{} = built_conn <-
-           build_exception_response(terminal_server_struct, build_response),
-         %Plug.Conn{} = sent_conn <- send_exception_response(built_conn) do
+    with response when response != nil <-
+           build_exception_response(initial_conn, terminal_server_struct, build_response),
+         %Plug.Conn{} = sent_conn <- send_exception_response(response) do
       maybe_log_exception(kind, reason, stacktrace)
 
       WrapperError.reraise(sent_conn, kind, reason, stacktrace)
@@ -701,6 +1019,30 @@ defmodule Hologram.Controller do
        ) do
     maybe_await_page_bundle(page_module)
 
+    # A save during the wait can leave the dev database out of step after the router checked it, so
+    # the page waits behind the notice then too (see Hologram.Migrator.DevNotice).
+    if DevNotice.paused?() do
+      DevNotice.send_document(initial_conn)
+    else
+      run_page_request(
+        initial_conn,
+        page_module,
+        params,
+        client_claimed_sub_keys,
+        renderer_opts,
+        build_response
+      )
+    end
+  end
+
+  defp run_page_request(
+         initial_conn,
+         page_module,
+         params,
+         client_claimed_sub_keys,
+         renderer_opts,
+         build_response
+       ) do
     conn = Session.init(initial_conn)
 
     server_struct = %{
@@ -748,14 +1090,58 @@ defmodule Hologram.Controller do
       {:built, built_conn} ->
         send_built_response(built_conn)
 
+      # A save during the wait for the error page's bundle can leave the dev database out of step
+      # too, and the error page waits behind the notice then the way the page does.
       {:error_page, error_page, terminal_server_struct} ->
-        error_page
-        |> build_error_page_response.(terminal_server_struct, nil)
-        |> send_built_response()
+        if DevNotice.paused?() do
+          DevNotice.send_document(initial_conn)
+        else
+          error_page
+          |> build_error_page_response.(terminal_server_struct, nil)
+          |> send_built_response()
+        end
 
       {:exception, kind, reason, stacktrace} ->
-        answer_exception(server_struct, kind, reason, stacktrace, build_error_page_response)
+        answer_exception(
+          initial_conn,
+          server_struct,
+          kind,
+          reason,
+          stacktrace,
+          build_error_page_response
+        )
     end
+  end
+
+  # A batch applies as the session's user, and a tab that hasn't heard of a login yet can still send
+  # what the previous user wrote. A visitor's replica token keeps verifying after they sign in, so
+  # the token can't catch this. This and a stream that hasn't recorded the login answer 409 rather
+  # than 403, since a 403 makes the client replace its replica id and token, and neither of these
+  # two is about them.
+  defp batch_of_session_user?(conn) do
+    session_actor_key =
+      conn
+      |> Session.get_user_id()
+      |> Auth.actor_key()
+
+    conn.body_params["actor_key"] == session_actor_key
+  end
+
+  # The statement proves that the session presenting this replica id is the one it was minted for -
+  # a stranger who learned an id cannot spend its sequence numbers. It never decides the actor:
+  # that is still the session's user.
+  defp replica_identity_verified?(conn) do
+    raw = conn.body_params
+    token = raw["replica_token"]
+    replica_id = raw["replica_id"]
+
+    is_binary(token) and is_binary(replica_id) and
+      ReplicaIdentity.verify(
+        token,
+        replica_id,
+        Session.get_session_id(conn),
+        Session.get_user_id(conn)
+      ) == :ok
   end
 
   defp apply_subscription_deltas(%Server{__meta__: %{subscription_ops: ops}}) when ops == %{},
@@ -771,7 +1157,8 @@ defmodule Hologram.Controller do
     now = System.system_time(:millisecond)
 
     Enum.each(actually_dropped, fn {channel, cid} ->
-      Tombstone.insert({{:instance, server.instance_id}, channel, cid}, now)
+      key = Tombstone.key({{:instance, server.instance_id}, channel, cid})
+      Tombstone.insert(key, now)
     end)
 
     {build_receipts(actually_added, server), actually_dropped}
@@ -802,13 +1189,13 @@ defmodule Hologram.Controller do
     built_conn = build_response.(run_result)
 
     case run_result do
-      {:rendered, _conn, %{server_struct: rendered_server_struct}} ->
+      {:rendered, conn, %{server_struct: rendered_server_struct}} ->
         publish_subscriptions(rendered_server_struct)
-        Realtime.maybe_announce_identity_change(server_struct, rendered_server_struct)
+        publish_identity_change(conn, server_struct, rendered_server_struct)
         Realtime.flush_broadcasts(rendered_server_struct)
 
-      {:terminal, _conn, terminal_server_struct} ->
-        Realtime.maybe_announce_identity_change(server_struct, terminal_server_struct)
+      {:terminal, conn, terminal_server_struct} ->
+        publish_identity_change(conn, server_struct, terminal_server_struct)
         Realtime.flush_terminal_broadcasts(terminal_server_struct)
     end
 
@@ -831,22 +1218,16 @@ defmodule Hologram.Controller do
 
   # The response with the error page shown for an exception, nil when there is no such error page or
   # when it can't be built. What goes wrong here is logged rather than raised, so it doesn't take the
-  # place of the exception the error page is shown for.
-  defp build_exception_response(terminal_server_struct, build_response) do
-    if error_page = await_error_page(terminal_server_struct) do
-      try do
-        build_response.(error_page)
-      catch
-        kind, reason ->
-          log_error_page_exception(
-            "#{inspect(error_page)} raised while rendering the error page for an exception",
-            kind,
-            reason,
-            __STACKTRACE__
-          )
+  # place of the exception the error page is shown for. A save during the wait for the error page's
+  # bundle can leave the dev database out of step, and the error page waits behind the notice then,
+  # as one shown for a response does: {:notice, initial_conn} stands for the notice document.
+  defp build_exception_response(initial_conn, terminal_server_struct, build_response) do
+    error_page = await_error_page(terminal_server_struct)
 
-          nil
-      end
+    cond do
+      error_page == nil -> nil
+      DevNotice.paused?() -> {:notice, initial_conn}
+      true -> build_error_page_for_exception(error_page, build_response)
     end
   catch
     kind, reason ->
@@ -860,8 +1241,33 @@ defmodule Hologram.Controller do
       nil
   end
 
+  defp build_error_page_for_exception(error_page, build_response) do
+    build_response.(error_page)
+  catch
+    kind, reason ->
+      log_error_page_exception(
+        "#{inspect(error_page)} raised while rendering the error page for an exception",
+        kind,
+        reason,
+        __STACKTRACE__
+      )
+
+      nil
+  end
+
   # The response to a first page load: the page's markup, or the terminal response as it stands.
   defp build_initial_page_response({:rendered, conn, result}, renderer_opts) do
+    replica_id = renderer_opts[:replica_id]
+
+    # Minted from the session the lifecycle leaves behind: middleware or an init/3 can have
+    # changed who is signed in, and a token for the previous user would be refused for good.
+    replica_token =
+      ReplicaIdentity.issue(
+        replica_id,
+        Session.get_session_id(conn),
+        Session.get_user_id(conn)
+      )
+
     boot_data =
       build_boot_data(%{
         chunk_digests: result.chunk_digests,
@@ -870,6 +1276,8 @@ defmodule Hologram.Controller do
         instance_id: renderer_opts[:instance_id],
         mount_data: result.mount_data,
         page_digest: PageDigestRegistry.lookup(result.page_module),
+        replica_id: replica_id,
+        replica_token: replica_token,
         requested_page: result.requested_page,
         self_echoes: result.self_echoes,
         server_error: result.server_error,
@@ -878,11 +1286,13 @@ defmodule Hologram.Controller do
       })
 
     csp_nonce = renderer_opts[:csp_nonce]
+    script_csp_nonce = script_csp_nonce(renderer_opts)
 
     fills = %{
       "boot_data" => Renderer.boot_data_element(boot_data, csp_nonce),
-      "chunk_script_tags" =>
-        Renderer.chunk_script_tags(result.chunk_digests, chunk_csp_nonce(renderer_opts))
+      "chunk_script_tags" => Renderer.chunk_script_tags(result.chunk_digests, script_csp_nonce),
+      "data_model_script_tag" =>
+        Renderer.data_model_script_tag(data_model_bundle_path(), script_csp_nonce)
     }
 
     # Printed here rather than by the renderer, since only now is every value the markers are
@@ -935,13 +1345,6 @@ defmodule Hologram.Controller do
     put_terminal_page_data(conn, server_struct)
   end
 
-  # The chunk tags are script elements, so they carry the nonce only when scripts are stamped.
-  defp chunk_csp_nonce(renderer_opts) do
-    nonced_elements = renderer_opts[:csp_nonced_elements] || []
-
-    if "script" in nonced_elements, do: renderer_opts[:csp_nonce]
-  end
-
   # What follows a page's render: the header checks, the live reload note, the subscription
   # transition and the self echoes, with the decorations applied to the connection. The identity
   # announce and the broadcasts wait until the response is built (see build_and_publish/3).
@@ -961,6 +1364,7 @@ defmodule Hologram.Controller do
        ) do
     ensure_no_content_security_policy!(rendered_server_struct)
     ensure_no_content_type!(rendered_server_struct)
+    ensure_valid_user_id!(rendered_server_struct)
 
     maybe_note_page_rendered(
       renderer_opts[:instance_id],
@@ -991,7 +1395,21 @@ defmodule Hologram.Controller do
       tree: rendered_tree
     }
 
-    {:rendered, decorate_conn(conn, server_struct, rendered_server_struct), result}
+    decorated_conn =
+      conn
+      |> stamp_identity_change(server_struct, rendered_server_struct)
+      |> decorate_conn(server_struct, rendered_server_struct)
+
+    {:rendered, decorated_conn, result}
+  end
+
+  # The path the data model bundle is served from, or nil for a build that has none (see
+  # Hologram.Compiler.build_data_model_js/1).
+  defp data_model_bundle_path do
+    case AssetPathRegistry.lookup("hologram/data-model.js") do
+      {:ok, path} -> path
+      :error -> nil
+    end
   end
 
   # A page request answered by its middleware or by the page's init/3 before anything was rendered.
@@ -1000,10 +1418,15 @@ defmodule Hologram.Controller do
   # to then are still sent and the decorations accumulated up to then are still applied, while the
   # subscriptions queued by then are dropped, since the page never mounts.
   defp end_page_lifecycle(conn, server_struct, terminal_server_struct, build_response) do
+    ensure_valid_user_id!(terminal_server_struct)
+
     if error_page = await_error_page(terminal_server_struct) do
       {:error_page, error_page, terminal_server_struct}
     else
-      decorated_conn = decorate_conn(conn, server_struct, terminal_server_struct)
+      decorated_conn =
+        conn
+        |> stamp_identity_change(server_struct, terminal_server_struct)
+        |> decorate_conn(server_struct, terminal_server_struct)
 
       built_conn =
         build_and_publish(
@@ -1109,15 +1532,39 @@ defmodule Hologram.Controller do
     }
   end
 
+  # A user id set on the struct directly skips put_user_id/2's check, so it is checked here, before
+  # anything acts on it: the subscriptions it authorizes, the identity announced to the session's
+  # other tabs and the session it is persisted to.
+  defp ensure_valid_user_id!(server) do
+    Server.validate_user_id!(server.user_id)
+
+    :ok
+  end
+
   # Reads the Hologram-serialized JSON body produced by `Client.fetchPage` and
-  # pulls out the two fields the page-render path needs from the client:
-  # the stable JS-context `instance_id` and the subscription keys the client claims to
-  # currently hold in its subscription receipt registry.
+  # pulls out what the page-render path needs from the client:
+  # the stable JS-context `instance_id`, the subscription keys the client claims to
+  # currently hold in its subscription receipt registry, and the build the tab runs,
+  # which a tab with no data layer doesn't send.
   defp extract_page_request_payload(%Plug.Conn{body_params: %{"_json" => json}}) do
     %{instance_id: instance_id, client_claimed_sub_keys: client_claimed_sub_keys} =
-      Deserializer.deserialize(json)
+      payload = Deserializer.deserialize(json)
 
-    {instance_id, client_claimed_sub_keys}
+    client_build = %{
+      data_model_digest: Map.get(payload, :data_model_digest),
+      protocol_version: Map.get(payload, :protocol_version)
+    }
+
+    {instance_id, client_claimed_sub_keys, client_build}
+  end
+
+  defp forbid(conn, log_message) do
+    Logger.warning(log_message)
+
+    conn
+    |> Plug.Conn.put_status(403)
+    |> Controller.text("Forbidden")
+    |> Plug.Conn.halt()
   end
 
   # The text an exception is logged with. Reading it runs the app's code, the exception's message/1 and
@@ -1193,6 +1640,13 @@ defmodule Hologram.Controller do
     )
   end
 
+  # The wait the router makes for the other requests (see Hologram.Router.maybe_await_model/0).
+  defp maybe_await_model do
+    if Hologram.env() == :dev, do: LiveReload.await_model()
+
+    :ok
+  end
+
   # In dev a live reload may still be building the page's bundle: the render names the bundle, so
   # it waits for it, and asking for the page has it built next. This is what serves a page the
   # live reload could not tell was about to be visited, a path computed at runtime or a redirect,
@@ -1238,6 +1692,37 @@ defmodule Hologram.Controller do
 
   defp maybe_log_exception(_kind, _reason, _stacktrace), do: :ok
 
+  # A tab that counts its batches in memory asks for an identity no other tab can hold. The one in
+  # its page can't be that, since a browser can serve one cached page to two tabs. Nothing is
+  # recorded: the signed statement is the whole of what makes the id usable.
+  #
+  # The tab shows the identity it holds, and the new one belongs to the same owner, so it can do no
+  # more than that one could. Bound to the session alone, the writes the tab has queued would be
+  # applied as whoever has signed in on that session since. An identity that no longer verifies
+  # earns no new one, and the tab's writes wait for a reload, as they do after a 403.
+  defp maybe_mint_replica(
+         response,
+         %{replica_id: presented_id, replica_token: presented_token},
+         session_id,
+         user_id
+       )
+       when is_binary(presented_id) and is_binary(presented_token) do
+    case ReplicaIdentity.verified_subject(presented_token, presented_id, session_id, user_id) do
+      {:ok, subject} ->
+        replica_id = UUID.uuid4()
+
+        Map.put(response, :replica, %{
+          id: replica_id,
+          token: ReplicaIdentity.issue_for(replica_id, subject)
+        })
+
+      {:error, _reason} ->
+        Map.put(response, :replicaRefused, true)
+    end
+  end
+
+  defp maybe_mint_replica(response, _payload, _session_id, _user_id), do: response
+
   # In dev a live reload builds the pages open in tabs first, and the page a tab shows is the page
   # it rendered last. A first page also renders the tab's document, which loads the app's assets, so
   # live reload can tell the tab about an asset change it missed. The document is noted after the
@@ -1250,6 +1735,48 @@ defmodule Hologram.Controller do
 
       if initial_page?, do: LiveReload.document_rendered(instance_id)
     end
+  end
+
+  # Stamped ahead of the announcement, so that the streams hearing of a change and the response
+  # making it name the same tag.
+  defp announce_identity_change(conn, pre_server, post_server) do
+    stamped_conn = stamp_identity_change(conn, pre_server, post_server)
+
+    publish_identity_change(stamped_conn, pre_server, post_server)
+
+    stamped_conn
+  end
+
+  # Names the identity the reply leaves behind to a tab that follows another one, so the tab takes it
+  # before it runs what the reply pushes. The tags are compared rather than the users before and
+  # after the command, so a tab that missed an earlier change hears of it too. The plain JSON
+  # spelling is a page's (see page_fields/1).
+  defp maybe_put_identity(reply, %{identity_tag: nil}, _identity_tag, _user_id), do: reply
+
+  defp maybe_put_identity(reply, %{identity_tag: identity_tag}, identity_tag, _user_id), do: reply
+
+  defp maybe_put_identity(reply, client_identity, identity_tag, user_id) do
+    identity = %{
+      actorEntityId: Auth.canonical_id(user_id),
+      actorKey: Auth.actor_key(user_id),
+      identityTag: identity_tag
+    }
+
+    # The row is filed under the tab's model, by its bundle's sync code.
+    {user_rows, sync_tokens_digest} =
+      Renderer.try_session_user_rows(user_id, fn ->
+        client_identity.data_model_digest == Model.digest() and
+          client_identity.protocol_version == Frame.protocol_version()
+      end)
+
+    identity_with_row =
+      if user_rows do
+        Map.merge(identity, %{syncTokensDigest: sync_tokens_digest, userRow: user_rows})
+      else
+        identity
+      end
+
+    Map.put(reply, :identity, identity_with_row)
   end
 
   # Persists a handler-driven `server.user_id` change into the Phoenix session
@@ -1297,6 +1824,16 @@ defmodule Hologram.Controller do
   end
 
   # The fields describing a page that the first page's boot data and a navigation's payload share.
+  # The acting user, the rows the render read, the point it read them at, the digest of the sync
+  # tokens the point was worked out under and the node's rebuild seq are plain JSON, which the data
+  # layer reads as it is, so they are nested as they are rather than serialized as terms.
+  #
+  # The acting user goes twice. As exact text (see Auth.actor_key/1), it names whose rows and queued
+  # writes the browser holds, and two users of the same browser must stay apart there whatever their
+  # ids. As the data layer reads it - a user entity's id, or nil for a user id no user entity can
+  # have, like an app's own serial id - it is what the browser's rules and grants ask about, so they
+  # answer such a session as the server does, a visitor.
+  #
   # Only an error page's carry the requested page, and only those of one shown for an exception carry
   # the server error.
   defp page_fields(%{
@@ -1310,6 +1847,8 @@ defmodule Hologram.Controller do
          sub_receipt_drops: sub_receipt_drops
        }) do
     fields = %{
+      actorEntityId: Auth.canonical_id(mount_data.actor_user_id),
+      actorKey: Auth.actor_key(mount_data.actor_user_id),
       chunks: chunk_digests,
       componentRegistry: serialize_to_fragment(mount_data.component_registry),
       pageDigest: page_digest,
@@ -1317,7 +1856,14 @@ defmodule Hologram.Controller do
       pageParams: serialize_to_fragment(mount_data.page_params),
       selfEchoes: serialize_to_fragment(self_echoes),
       subReceiptAdds: serialize_to_fragment(sub_receipt_adds),
-      subReceiptDrops: serialize_to_fragment(sub_receipt_drops)
+      subReceiptDrops: serialize_to_fragment(sub_receipt_drops),
+      syncCountTypes: mount_data.sync_count_types,
+      syncCounts: mount_data.sync_counts,
+      syncLazyKeys: mount_data.sync_lazy_keys,
+      syncPoint: mount_data.sync_point,
+      syncRebuildSeq: mount_data.sync_rebuild_seq,
+      syncRows: mount_data.sync_rows,
+      syncTokensDigest: mount_data.sync_tokens_digest
     }
 
     fields
@@ -1349,6 +1895,15 @@ defmodule Hologram.Controller do
     Plug.Conn.resp(typed_conn, conn.status || 200, html)
   end
 
+  # Announces the identity change a run made, if any, under the tag the given connection's stamp
+  # gives it. The tag is made from the identity the run ends with, since a connection that isn't
+  # decorated yet still holds the previous one.
+  defp publish_identity_change(stamped_conn, pre_server, post_server) do
+    identity_tag = Session.identity_tag(stamped_conn, post_server.session_id, post_server.user_id)
+
+    Realtime.maybe_announce_identity_change(pre_server, post_server, identity_tag)
+  end
+
   # Replaces the instance's whole set of subscriptions with the ones its new page declares. Addressed to
   # the connection rather than applied here, since another node may hold it. Nothing is awaited, and a
   # miss is legitimate on an initial render, where no connection exists yet and the receipts ride the
@@ -1368,6 +1923,29 @@ defmodule Hologram.Controller do
   # holds once it has the response.
   defp put_identity_tag_header(conn) do
     Plug.Conn.put_resp_header(conn, "hologram-identity-tag", Session.identity_tag(conn))
+  end
+
+  defp route_sync_request(conn) do
+    with %{
+           "instance_id" => instance_id,
+           "number" => number,
+           "ops" => spellings,
+           "replaces" => replaced,
+           "token" => spelled_token
+         }
+         when is_binary(instance_id) <- conn.body_params,
+         {:ok, token} <- SyncRequest.parse_token(spelled_token),
+         {:ok, request} <- SyncRequest.encode(number, replaced, spellings) do
+      topic = Realtime.instance_announce_topic(instance_id)
+
+      Phoenix.PubSub.broadcast(Hologram.PubSub, topic, {:sync_request, token, request})
+
+      conn
+      |> Plug.Conn.send_resp(204, "")
+      |> Plug.Conn.halt()
+    else
+      _malformed -> send_text(conn, 400, "Bad Request")
+    end
   end
 
   # Sets the payload as the JSON body through Jason, whatever JSON library the app's Phoenix is
@@ -1474,10 +2052,12 @@ defmodule Hologram.Controller do
     status = terminal_server_struct.status
     params = %{status: status}
 
+    error_page_server_struct = error_page_server_struct(terminal_server_struct, params)
+
     middleware_server_struct =
-      terminal_server_struct
-      |> error_page_server_struct(params)
-      |> Middleware.run(error_page.__middleware__())
+      Context.with_actor(error_page_server_struct.user_id, fn ->
+        Middleware.run(error_page_server_struct, error_page.__middleware__())
+      end)
 
     if middleware_server_struct.status do
       raise_error_page_status!(error_page, middleware_server_struct.status, status)
@@ -1521,7 +2101,9 @@ defmodule Hologram.Controller do
          build_response
        ) do
     middleware_server_struct =
-      Middleware.run(server_struct, page_module.__middleware__())
+      Context.with_actor(server_struct.user_id, fn ->
+        Middleware.run(server_struct, page_module.__middleware__())
+      end)
 
     if middleware_server_struct.status do
       end_page_lifecycle(conn, server_struct, middleware_server_struct, build_response)
@@ -1567,15 +2149,38 @@ defmodule Hologram.Controller do
     |> put_identity_tag_header()
   end
 
+  # The chunk tags and the data model bundle's tag are script elements, so they carry the nonce only
+  # when scripts are stamped.
+  defp script_csp_nonce(renderer_opts) do
+    nonced_elements = renderer_opts[:csp_nonced_elements] || []
+
+    if "script" in nonced_elements, do: renderer_opts[:csp_nonce]
+  end
+
   defp send_built_response(conn) do
     conn
     |> Plug.Conn.send_resp()
     |> Plug.Conn.halt()
   end
 
-  # Sends the response with the error page shown for an exception, and returns nil when that fails, as
-  # when the client is gone or a before_send callback raises. What goes wrong here is logged rather than
-  # raised, so it doesn't take the place of the exception the error page is shown for.
+  # Sends the response with the error page shown for an exception, or the notice document that takes
+  # its place (see build_exception_response/3), and returns nil when that fails, as when the client
+  # is gone or a before_send callback raises. What goes wrong here is logged rather than raised, so it
+  # doesn't take the place of the exception the error page is shown for.
+  defp send_exception_response({:notice, initial_conn}) do
+    DevNotice.send_document(initial_conn)
+  catch
+    kind, reason ->
+      log_error_page_exception(
+        "Sending the notice document for an exception failed",
+        kind,
+        reason,
+        __STACKTRACE__
+      )
+
+      nil
+  end
+
   defp send_exception_response(built_conn) do
     send_built_response(built_conn)
   catch
@@ -1594,6 +2199,38 @@ defmodule Hologram.Controller do
     conn
     |> put_json(payload)
     |> Plug.Conn.send_resp()
+  end
+
+  defp send_write_body_error(conn, reason) do
+    {status, message} =
+      case reason do
+        :too_large -> {413, "Content Too Large"}
+        :timeout -> {408, "Request Timeout"}
+        :invalid -> {400, "body must be a JSON object"}
+      end
+
+    conn
+    |> Plug.Conn.put_status(status)
+    |> Controller.text(message)
+    |> Plug.Conn.halt()
+  end
+
+  # Transport only: what a batch becomes is Hologram.WriteBatch's, the spelling of its answer
+  # included - so that a repeated batch is answered with what its first arrival produced, only the
+  # grants it names read again.
+  defp send_write_response(conn) do
+    response =
+      case WriteBatch.run(conn.body_params, Server.from(conn)) do
+        {:ok, answer} ->
+          Controller.json(conn, answer)
+
+        {:invalid, message} ->
+          conn
+          |> Plug.Conn.put_status(400)
+          |> Controller.text(message)
+      end
+
+    Plug.Conn.halt(response)
   end
 
   # Whether the status the exception declares is a 5xx, which it is when it declares none. A status
@@ -1628,6 +2265,30 @@ defmodule Hologram.Controller do
     _kind, _reason -> nil
   end
 
+  # Whether the tab runs a build other than the server's. A tab that sends no digest has no data
+  # layer, so no rows to file, and isn't checked.
+  defp other_build?(%{data_model_digest: nil}), do: false
+
+  defp other_build?(%{data_model_digest: data_model_digest, protocol_version: protocol_version}) do
+    data_model_digest != Model.digest() or protocol_version != Frame.protocol_version()
+  end
+
+  # No page for the client to file, and no page-data header, so the client loads the page as a new
+  # document. Never cached, since the same request from a tab of this build gets the page.
+  defp refuse_other_build_page_request(conn) do
+    conn
+    |> Plug.Conn.put_resp_header("cache-control", "no-store")
+    |> Plug.Conn.send_resp(409, "")
+    |> Plug.Conn.halt()
+  end
+
+  defp send_text(conn, status, text) do
+    conn
+    |> Plug.Conn.put_status(status)
+    |> Controller.text(text)
+    |> Plug.Conn.halt()
+  end
+
   # A term travels as a nested JSON value rather than as a JSON string holding one: the client then
   # parses the response once, and no quote inside the term is escaped on the way.
   defp serialize_to_fragment(term) do
@@ -1657,6 +2318,17 @@ defmodule Hologram.Controller do
 
   defp same_site_to_string(nil), do: nil
 
+  # Stamps an identity change on the session, which the response saves and the tag announced to the
+  # session's streams names (see publish_identity_change/3).
+  defp stamp_identity_change(conn, pre_server, post_server) do
+    if {pre_server.session_id, pre_server.user_id} ==
+         {post_server.session_id, post_server.user_id} do
+      conn
+    else
+      Session.stamp_identity(conn)
+    end
+  end
+
   defp tombstone_at_or_after?(key, threshold) do
     case :ets.lookup(Tombstone.ets_table_name(), key) do
       [{^key, tombstone_at}] -> tombstone_at >= threshold
@@ -1674,8 +2346,8 @@ defmodule Hologram.Controller do
     identities
     |> Enum.reject(fn {_kind, id} -> is_nil(id) end)
     |> Enum.any?(fn identity ->
-      binding_key = {identity, receipt.channel, receipt.cid}
-      channel_key = {identity, receipt.channel}
+      binding_key = Tombstone.key({identity, receipt.channel, receipt.cid})
+      channel_key = Tombstone.key({identity, receipt.channel})
 
       tombstone_at_or_after?(binding_key, receipt.created_at) or
         tombstone_at_or_after?(channel_key, receipt.created_at)

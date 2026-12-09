@@ -14,8 +14,10 @@ defmodule Hologram.Compiler.Encoder do
   alias Hologram.Commons.IntegerUtils
   alias Hologram.Commons.StringUtils
   alias Hologram.Compiler
+  alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.IR
+  alias Hologram.Entity
   alias Hologram.Reflection
 
   # See Hologram.Compiler.IR: a `%Context{}` default MapSet reads as concrete and won't unify
@@ -95,6 +97,30 @@ defmodule Hologram.Compiler.Encoder do
   @spec encode_as_string(String.t()) :: String.t()
   def encode_as_string(str) do
     encode_as_string(str, true)
+  end
+
+  @doc """
+  Encodes an Elixir term bound for the client into JavaScript.
+  Returns {:ok, js}, or {:error, message} when the term can't be encoded into JavaScript.
+  Values of attributes declared server_only never reach the output - every entity struct in the term, at any nesting depth, has them replaced with the Hologram.Entity.ServerOnly placeholder first.
+  """
+  @spec encode_client_term(any) :: {:ok, String.t()} | {:error, String.t()}
+  def encode_client_term(term) do
+    {:ok, encode_client_term!(term)}
+  rescue
+    e in ArgumentError ->
+      {:error, e.message}
+  end
+
+  @doc """
+  Encodes an Elixir term bound for the client into JavaScript, erroring out if the term can't be encoded into JavaScript.
+  Values of attributes declared server_only never reach the output - every entity struct in the term, at any nesting depth, has them replaced with the Hologram.Entity.ServerOnly placeholder first.
+  """
+  @spec encode_client_term!(any) :: String.t()
+  def encode_client_term!(term) do
+    term
+    |> Entity.strip_server_only_deep()
+    |> encode_term!()
   end
 
   @doc """
@@ -556,7 +582,7 @@ defmodule Hologram.Compiler.Encoder do
   end
 
   def encode_ir(%IR.ReferenceType{value: value}, context) do
-    binary = :erlang.term_to_binary(value)
+    binary = :erlang.term_to_binary(value, minor_version: 2)
     {node_name, creation, id_words} = parse_reference_binary(binary)
 
     node_js = encode_as_string(node_name, true)
@@ -802,37 +828,25 @@ defmodule Hologram.Compiler.Encoder do
   # - 131: VERSION_NUMBER (Erlang External Term Format version tag)
   # - 90: NEWER_REFERENCE_EXT tag
   # - len: number of ID words (16-bit big-endian)
-  # - atom tag (119 or 100): node name encoding format
-  #   - 119: SMALL_ATOM_UTF8_EXT (1-byte length, UTF-8 encoded)
-  #   - 100: ATOM_EXT (2-byte length, Latin-1 encoded)
-  # - atom_len: length of node name
+  # - 119: SMALL_ATOM_UTF8_EXT tag
+  # - atom_len: length of node name in bytes (8-bit)
   # - atom_bytes: node name bytes
   # - creation: creation number (32-bit big-endian)
   # - rest: ID words (each 32-bit big-endian)
   #
-  # Note: Modern BEAM always produces NEWER_REFERENCE_EXT (tag 90) when serializing references.
-  # Even if a reference was originally encoded with an older format (e.g., NEW_REFERENCE_EXT tag 114),
-  # the BEAM automatically normalizes it to NEWER_REFERENCE_EXT when re-serializing.
-  # Therefore, we only need to handle this format.
+  # Note: The BEAM always writes a reference as NEWER_REFERENCE_EXT, even one it read from an older
+  # format (e.g., NEW_REFERENCE_EXT tag 114). The callers pin minor_version: 2, which writes a node
+  # name of up to 255 bytes as SMALL_ATOM_UTF8_EXT. Therefore, we only need to handle this format.
   @doc """
   Splits the external term format of a reference into its node name, creation number and ID
   words, the parts the client builds a reference from.
   """
   @spec parse_reference_binary(binary) :: {String.t(), non_neg_integer, [non_neg_integer]}
   def parse_reference_binary(binary) do
-    case binary do
-      # NEWER_REFERENCE_EXT with SMALL_ATOM_UTF8_EXT (tag 119)
-      <<131, 90, len::16, 119, atom_len::8, atom_bytes::binary-size(atom_len), creation::32,
-        rest::binary>> ->
-        id_words = parse_id_words(rest, len)
-        {atom_bytes, creation, id_words}
+    <<131, 90, len::16, 119, atom_len::8, atom_bytes::binary-size(atom_len), creation::32,
+      rest::binary>> = binary
 
-      # NEWER_REFERENCE_EXT with ATOM_EXT (tag 100)
-      <<131, 90, len::16, 100, atom_len::16, atom_bytes::binary-size(atom_len), creation::32,
-        rest::binary>> ->
-        id_words = parse_id_words(rest, len)
-        {atom_bytes, creation, id_words}
-    end
+    {atom_bytes, creation, parse_id_words(rest, len)}
   end
 
   # See info about the internal structure of PIDs: https://stackoverflow.com/a/262179/13040586
@@ -1290,26 +1304,40 @@ defmodule Hologram.Compiler.Encoder do
 
   # Encoded as Interpreter.callNamedFunction() instead of Erlang["apply/3"]()
   # because we can't pass the runtime context to the ported function.
+  # A call spelled out in full to a server-only function raises, like a direct call to it does.
   defp encode_named_function_call(
          %IR.AtomType{value: :erlang},
          :apply,
          [module, function, args],
          context
        ) do
-    encode_dynamic_named_function_call(module, function, args, context)
+    with %IR.AtomType{value: module_value} <- module,
+         %IR.AtomType{value: function_value} <- function,
+         %IR.ListType{data: args_data} <- args,
+         true <- server_only_call?({module_value, function_value, length(args_data)}, context) do
+      encode_server_only_call(module, function_value, args_data, context)
+    else
+      _ordinary_call -> encode_dynamic_named_function_call(module, function, args, context)
+    end
   end
 
   defp encode_named_function_call(%IR.AtomType{} = module, function, args, context) do
-    class = encode_as_class_name(module.value)
     arity = Enum.count(args)
-    args_js = Enum.map_join(args, ", ", &encode_ir(&1, context))
+    mfa = {module.value, function, arity}
 
-    call = "#{class}[\"#{function}/#{arity}\"](#{args_js})"
-
-    if MapSet.member?(context.async_mfas, {module.value, function, arity}) do
-      "(await #{call})"
+    if server_only_call?(mfa, context) do
+      encode_server_only_call(module, function, args, context)
     else
-      call
+      class = encode_as_class_name(module.value)
+      args_js = Enum.map_join(args, ", ", &encode_ir(&1, context))
+
+      call = "#{class}[\"#{function}/#{arity}\"](#{args_js})"
+
+      if MapSet.member?(context.async_mfas, mfa) do
+        "(await #{call})"
+      else
+        call
+      end
     end
   end
 
@@ -1340,6 +1368,21 @@ defmodule Hologram.Compiler.Encoder do
 
   defp encode_primitive_type(type, value, false) do
     "Type.#{type}(#{value})"
+  end
+
+  # No bundle defines a server-only function (see CallGraph.server_only_mfas/0), so a call to one
+  # raises an error that names the function making it. The args are evaluated first, as in any call.
+  defp encode_server_only_call(module, function, args, context) do
+    module_js = encode_ir(module, context)
+    function_js = encode_as_string(function, true)
+    args_js = encode_as_array(args, context)
+
+    caller_js =
+      context.module
+      |> Exception.format_mfa(context.function, context.arity)
+      |> encode_as_string(true)
+
+    "Interpreter.raiseServerOnlyCallError(#{module_js}, #{function_js}, #{args_js}, #{caller_js})"
   end
 
   # :erlang.andalso/2 and :erlang.orelse/2 are operators, and are written with JavaScript's own.
@@ -1585,6 +1628,11 @@ defmodule Hologram.Compiler.Encoder do
 
     "s#{index}"
   end
+
+  # Code encoded outside a function definition has no caller to name.
+  defp server_only_call?(_mfa, %Context{function: nil}), do: false
+
+  defp server_only_call?(mfa, _context), do: mfa in CallGraph.server_only_mfas()
 
   defp short_circuit_operator(:andalso), do: " && "
   defp short_circuit_operator(:orelse), do: " || "

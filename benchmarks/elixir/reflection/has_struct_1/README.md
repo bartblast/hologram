@@ -63,11 +63,11 @@ Run Time
 
   <tr>
     <td style="white-space: nowrap">has_struct?/1</td>
-    <td style="white-space: nowrap; text-align: right">3.36 K</td>
-    <td style="white-space: nowrap; text-align: right">297.41 &micro;s</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;245.63%</td>
-    <td style="white-space: nowrap; text-align: right">278.54 &micro;s</td>
-    <td style="white-space: nowrap; text-align: right">438.82 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">3.31 K</td>
+    <td style="white-space: nowrap; text-align: right">302.29 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;27.58%</td>
+    <td style="white-space: nowrap; text-align: right">289.54 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">455.19 &micro;s</td>
   </tr>
 
 </table>

@@ -63,11 +63,11 @@ Run Time
 
   <tr>
     <td style="white-space: nowrap">validate_page_modules/2</td>
-    <td style="white-space: nowrap; text-align: right">64.75 K</td>
-    <td style="white-space: nowrap; text-align: right">15.44 &micro;s</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;57.83%</td>
-    <td style="white-space: nowrap; text-align: right">14.42 &micro;s</td>
-    <td style="white-space: nowrap; text-align: right">48.75 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">55.47 K</td>
+    <td style="white-space: nowrap; text-align: right">18.03 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;37.66%</td>
+    <td style="white-space: nowrap; text-align: right">17.21 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">36.88 &micro;s</td>
   </tr>
 
 </table>

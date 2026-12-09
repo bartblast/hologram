@@ -1,23 +1,17 @@
+# credo:disable-for-this-file Credo.Check.Readability.Specs
 defmodule Hologram.Test.Fixtures.Template.Renderer.Module138 do
-  use Hologram.Page
+  use Hologram.Component
 
-  alias Hologram.Test.Fixtures.Template.Renderer.Module134
+  alias Hologram.Test.Fixtures.Entity.Module14, as: User
 
-  route "/hologram-test-fixtures-template-renderer-module138"
+  # The prop remaps the framework's {Hologram, :user} context value to the conventional
+  # current_user template name.
+  prop :current_user, User, from_context: {Hologram, :user}
 
-  layout Hologram.Test.Fixtures.Template.Renderer.Module137
-
-  @impl Page
+  @impl Component
   def template do
     ~HOLO"""
-    <p>intro</p>
-    <table>
-      <tbody>
-        <tr>
-          <td><Module134 /></td>
-        </tr>
-      </tbody>
-    </table>
+    current user = {if(@current_user, do: @current_user.email, else: "none")}
     """
   end
 end

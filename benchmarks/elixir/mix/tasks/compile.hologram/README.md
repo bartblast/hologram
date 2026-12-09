@@ -62,21 +62,66 @@ Run Time
   </tr>
 
   <tr>
-    <td style="white-space: nowrap">has cache</td>
-    <td style="white-space: nowrap; text-align: right">0.51</td>
-    <td style="white-space: nowrap; text-align: right">1.96 s</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;9.24%</td>
-    <td style="white-space: nowrap; text-align: right">1.87 s</td>
-    <td style="white-space: nowrap; text-align: right">2.31 s</td>
+    <td style="white-space: nowrap">nothing changed, Hologram off</td>
+    <td style="white-space: nowrap; text-align: right">1630.68</td>
+    <td style="white-space: nowrap; text-align: right">0.61 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;17.30%</td>
+    <td style="white-space: nowrap; text-align: right">0.58 ms</td>
+    <td style="white-space: nowrap; text-align: right">1.11 ms</td>
   </tr>
 
   <tr>
-    <td style="white-space: nowrap">no cache</td>
-    <td style="white-space: nowrap; text-align: right">0.185</td>
-    <td style="white-space: nowrap; text-align: right">5.39 s</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;3.78%</td>
-    <td style="white-space: nowrap; text-align: right">5.39 s</td>
-    <td style="white-space: nowrap; text-align: right">5.54 s</td>
+    <td style="white-space: nowrap">nothing changed, new VM</td>
+    <td style="white-space: nowrap; text-align: right">106.00</td>
+    <td style="white-space: nowrap; text-align: right">9.43 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;5.02%</td>
+    <td style="white-space: nowrap; text-align: right">9.26 ms</td>
+    <td style="white-space: nowrap; text-align: right">11.20 ms</td>
+  </tr>
+
+  <tr>
+    <td style="white-space: nowrap">a module changed, Hologram off</td>
+    <td style="white-space: nowrap; text-align: right">26.23</td>
+    <td style="white-space: nowrap; text-align: right">38.13 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;18.58%</td>
+    <td style="white-space: nowrap; text-align: right">35.24 ms</td>
+    <td style="white-space: nowrap; text-align: right">63.59 ms</td>
+  </tr>
+
+  <tr>
+    <td style="white-space: nowrap">a module no page uses edited, same VM</td>
+    <td style="white-space: nowrap; text-align: right">13.16</td>
+    <td style="white-space: nowrap; text-align: right">75.98 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;6.38%</td>
+    <td style="white-space: nowrap; text-align: right">75.22 ms</td>
+    <td style="white-space: nowrap; text-align: right">111.53 ms</td>
+  </tr>
+
+  <tr>
+    <td style="white-space: nowrap">nothing changed, same VM</td>
+    <td style="white-space: nowrap; text-align: right">12.90</td>
+    <td style="white-space: nowrap; text-align: right">77.51 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;6.04%</td>
+    <td style="white-space: nowrap; text-align: right">75.85 ms</td>
+    <td style="white-space: nowrap; text-align: right">99.62 ms</td>
+  </tr>
+
+  <tr>
+    <td style="white-space: nowrap">one page edited, same VM</td>
+    <td style="white-space: nowrap; text-align: right">3.52</td>
+    <td style="white-space: nowrap; text-align: right">284.13 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;1.91%</td>
+    <td style="white-space: nowrap; text-align: right">283.39 ms</td>
+    <td style="white-space: nowrap; text-align: right">304.71 ms</td>
+  </tr>
+
+  <tr>
+    <td style="white-space: nowrap">cold</td>
+    <td style="white-space: nowrap; text-align: right">0.39</td>
+    <td style="white-space: nowrap; text-align: right">2592.58 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;1.20%</td>
+    <td style="white-space: nowrap; text-align: right">2589.86 ms</td>
+    <td style="white-space: nowrap; text-align: right">2631.87 ms</td>
   </tr>
 
 </table>
@@ -90,15 +135,45 @@ Run Time Comparison
     <th style="text-align: right">IPS</th>
     <th style="text-align: right">Slower</th>
   <tr>
-    <td style="white-space: nowrap">has cache</td>
-    <td style="white-space: nowrap;text-align: right">0.51</td>
+    <td style="white-space: nowrap">nothing changed, Hologram off</td>
+    <td style="white-space: nowrap;text-align: right">1630.68</td>
     <td>&nbsp;</td>
   </tr>
 
   <tr>
-    <td style="white-space: nowrap">no cache</td>
-    <td style="white-space: nowrap; text-align: right">0.185</td>
-    <td style="white-space: nowrap; text-align: right">2.75x</td>
+    <td style="white-space: nowrap">nothing changed, new VM</td>
+    <td style="white-space: nowrap; text-align: right">106.00</td>
+    <td style="white-space: nowrap; text-align: right">15.38x</td>
+  </tr>
+
+  <tr>
+    <td style="white-space: nowrap">a module changed, Hologram off</td>
+    <td style="white-space: nowrap; text-align: right">26.23</td>
+    <td style="white-space: nowrap; text-align: right">62.17x</td>
+  </tr>
+
+  <tr>
+    <td style="white-space: nowrap">a module no page uses edited, same VM</td>
+    <td style="white-space: nowrap; text-align: right">13.16</td>
+    <td style="white-space: nowrap; text-align: right">123.89x</td>
+  </tr>
+
+  <tr>
+    <td style="white-space: nowrap">nothing changed, same VM</td>
+    <td style="white-space: nowrap; text-align: right">12.90</td>
+    <td style="white-space: nowrap; text-align: right">126.39x</td>
+  </tr>
+
+  <tr>
+    <td style="white-space: nowrap">one page edited, same VM</td>
+    <td style="white-space: nowrap; text-align: right">3.52</td>
+    <td style="white-space: nowrap; text-align: right">463.32x</td>
+  </tr>
+
+  <tr>
+    <td style="white-space: nowrap">cold</td>
+    <td style="white-space: nowrap; text-align: right">0.39</td>
+    <td style="white-space: nowrap; text-align: right">4227.67x</td>
   </tr>
 
 </table>

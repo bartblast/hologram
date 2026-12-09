@@ -1,5 +1,9 @@
 defmodule Mix.Tasks.Holo.Compiler.PageExFunSizesTest do
-  use Hologram.Test.BasicCase, async: true
+  # async: false - the task builds the call graph of the whole project, which takes a few
+  # seconds alone. Run concurrently with the other compiler task tests and the async suite, the
+  # builds contend for the runner's cores - on Windows CI they took up to 56 s, and sometimes ran
+  # past the 60 s timeout.
+  use Hologram.Test.BasicCase, async: false
   import ExUnit.CaptureIO
   alias Mix.Tasks.Holo.Compiler.PageExFunSizes, as: Task
 
@@ -29,11 +33,14 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizesTest do
         \{\{Hologram\.Test\.Fixtures\.LayoutFixture, :__state__, 0\}, [[:alnum:]]+\},
         \{\{Hologram\.Test\.Fixtures\.Mix\.Tasks\.Holo\.Compiler\.PageExFunSizes\.Module1,
           :__layout_props__, 0\}, [[:alnum:]]+\},
+        \{\{Hologram\.Test\.Fixtures\.Mix\.Tasks\.Holo\.Compiler\.PageExFunSizes\.Module1,
+          :__derived__, 0\}, [[:alnum:]]+\},
         \{\{Hologram\.Test\.Fixtures\.LayoutFixture, :init, 2\}, [[:alnum:]]+\},
         \{\{Hologram\.Test\.Fixtures\.Mix\.Tasks\.Holo\.Compiler\.PageExFunSizes\.Module1,
           :fun_1, 0\}, [[:alnum:]]+\},
         \{\{Hologram\.Test\.Fixtures\.Mix\.Tasks\.Holo\.Compiler\.PageExFunSizes\.Module1,
-          :fun_2, 0\}, [[:alnum:]]+\}
+          :fun_2, 0\}, [[:alnum:]]+\},
+        \{\{Hologram\.Test\.Fixtures\.LayoutFixture, :__derived__, 0\}, [[:alnum:]]+\}
       \]
       """)
 

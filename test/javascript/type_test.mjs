@@ -382,23 +382,68 @@ describe("Type", () => {
     });
   });
 
+  describe("componentMetadataStruct()", () => {
+    it("default values", () => {
+      assert.deepStrictEqual(
+        Type.componentMetadataStruct(),
+        Type.map([
+          [Type.atom("__struct__"), Type.alias("Hologram.Component.Metadata")],
+          [Type.atom("unready"), Type.map()],
+        ]),
+      );
+    });
+
+    it("custom values", () => {
+      const unready = Type.map([[Type.atom("a"), Type.boolean(true)]]);
+
+      assert.deepStrictEqual(
+        Type.componentMetadataStruct({unready}),
+        Type.map([
+          [Type.atom("__struct__"), Type.alias("Hologram.Component.Metadata")],
+          [Type.atom("unready"), unready],
+        ]),
+      );
+    });
+
+    it("shares no default map between two structs", () => {
+      const [unready1, unready2] = [1, 2].map(
+        () => Type.componentMetadataStruct().data["atom(unready)"][1],
+      );
+
+      assert.notStrictEqual(unready1, unready2);
+    });
+  });
+
   describe("componentStruct()", () => {
     it("default values", () => {
       assert.deepStrictEqual(
         Type.componentStruct(),
         Type.map([
           [Type.atom("__struct__"), Type.alias("Hologram.Component")],
+          [Type.atom("derived"), Type.map()],
           [Type.atom("emitted_context"), Type.map()],
           [Type.atom("next_action"), Type.nil()],
           [Type.atom("next_command"), Type.nil()],
           [Type.atom("next_page"), Type.nil()],
           [Type.atom("props"), Type.map()],
           [Type.atom("state"), Type.map()],
+          [
+            Type.atom("__meta__"),
+            Type.map([
+              [
+                Type.atom("__struct__"),
+                Type.alias("Hologram.Component.Metadata"),
+              ],
+              [Type.atom("unready"), Type.map()],
+            ]),
+          ],
         ]),
       );
     });
 
     it("custom values", () => {
+      const derived = Type.map([[Type.atom("g"), Type.integer(7)]]);
+
       const emittedContext = Type.map([
         [Type.atom("a"), Type.integer(1)],
         [Type.atom("b"), Type.integer(2)],
@@ -426,8 +471,12 @@ describe("Type", () => {
         [Type.atom("f"), Type.integer(6)],
       ]);
 
+      const unready = Type.map([[Type.atom("g"), Type.boolean(true)]]);
+
       const result = Type.componentStruct({
+        derived,
         emittedContext,
+        meta: Type.componentMetadataStruct({unready}),
         nextAction,
         nextCommand,
         nextPage,
@@ -439,12 +488,23 @@ describe("Type", () => {
         result,
         Type.map([
           [Type.atom("__struct__"), Type.alias("Hologram.Component")],
+          [Type.atom("derived"), derived],
           [Type.atom("emitted_context"), emittedContext],
           [Type.atom("next_action"), nextAction],
           [Type.atom("next_command"), nextCommand],
           [Type.atom("next_page"), nextPage],
           [Type.atom("props"), props],
           [Type.atom("state"), state],
+          [
+            Type.atom("__meta__"),
+            Type.map([
+              [
+                Type.atom("__struct__"),
+                Type.alias("Hologram.Component.Metadata"),
+              ],
+              [Type.atom("unready"), unready],
+            ]),
+          ],
         ]),
       );
     });
@@ -1763,17 +1823,38 @@ describe("Type", () => {
       );
     });
 
+    it("component metadata struct", () => {
+      assert.deepStrictEqual(
+        Type.componentMetadataStruct(),
+        Type.map([
+          [Type.atom("__struct__"), Type.alias("Hologram.Component.Metadata")],
+          [Type.atom("unready"), Type.map()],
+        ]),
+      );
+    });
+
     it("component struct", () => {
       assert.deepStrictEqual(
         Type.componentStruct(),
         Type.map([
           [Type.atom("__struct__"), Type.alias("Hologram.Component")],
+          [Type.atom("derived"), Type.map()],
           [Type.atom("emitted_context"), Type.map()],
           [Type.atom("next_action"), Type.nil()],
           [Type.atom("next_command"), Type.nil()],
           [Type.atom("next_page"), Type.nil()],
           [Type.atom("props"), Type.map()],
           [Type.atom("state"), Type.map()],
+          [
+            Type.atom("__meta__"),
+            Type.map([
+              [
+                Type.atom("__struct__"),
+                Type.alias("Hologram.Component.Metadata"),
+              ],
+              [Type.atom("unready"), Type.map()],
+            ]),
+          ],
         ]),
       );
     });

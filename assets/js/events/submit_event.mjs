@@ -8,7 +8,7 @@ const textEncoder = new TextEncoder();
 export default class SubmitEvent {
   static isDefaultAllowed = false;
 
-  static buildOperationParam(event) {
+  static buildEventParam(event) {
     const form = event.target;
 
     // Read before FormData is built: a formdata listener runs inside its constructor and can change

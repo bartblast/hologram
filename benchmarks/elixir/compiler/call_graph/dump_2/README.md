@@ -62,30 +62,30 @@ Run Time
   </tr>
 
   <tr>
-    <td style="white-space: nowrap">dump dir exists, dump file exists</td>
-    <td style="white-space: nowrap; text-align: right">17.27</td>
-    <td style="white-space: nowrap; text-align: right">57.89 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;4.36%</td>
-    <td style="white-space: nowrap; text-align: right">57.10 ms</td>
-    <td style="white-space: nowrap; text-align: right">75.79 ms</td>
+    <td style="white-space: nowrap">dump dir doesn't exists</td>
+    <td style="white-space: nowrap; text-align: right">14.00</td>
+    <td style="white-space: nowrap; text-align: right">71.44 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;7.50%</td>
+    <td style="white-space: nowrap; text-align: right">69.94 ms</td>
+    <td style="white-space: nowrap; text-align: right">105.19 ms</td>
   </tr>
 
   <tr>
-    <td style="white-space: nowrap">dump dir doesn't exists</td>
-    <td style="white-space: nowrap; text-align: right">17.22</td>
-    <td style="white-space: nowrap; text-align: right">58.06 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;4.14%</td>
-    <td style="white-space: nowrap; text-align: right">57.47 ms</td>
-    <td style="white-space: nowrap; text-align: right">74.25 ms</td>
+    <td style="white-space: nowrap">dump dir exists, dump file exists</td>
+    <td style="white-space: nowrap; text-align: right">13.82</td>
+    <td style="white-space: nowrap; text-align: right">72.37 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;8.08%</td>
+    <td style="white-space: nowrap; text-align: right">70.57 ms</td>
+    <td style="white-space: nowrap; text-align: right">110.78 ms</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">dump dir exists, dump file doesn't exist</td>
-    <td style="white-space: nowrap; text-align: right">17.20</td>
-    <td style="white-space: nowrap; text-align: right">58.14 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;4.19%</td>
-    <td style="white-space: nowrap; text-align: right">57.47 ms</td>
-    <td style="white-space: nowrap; text-align: right">75.62 ms</td>
+    <td style="white-space: nowrap; text-align: right">13.80</td>
+    <td style="white-space: nowrap; text-align: right">72.47 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;15.80%</td>
+    <td style="white-space: nowrap; text-align: right">69.42 ms</td>
+    <td style="white-space: nowrap; text-align: right">156.60 ms</td>
   </tr>
 
 </table>
@@ -99,21 +99,21 @@ Run Time Comparison
     <th style="text-align: right">IPS</th>
     <th style="text-align: right">Slower</th>
   <tr>
-    <td style="white-space: nowrap">dump dir exists, dump file exists</td>
-    <td style="white-space: nowrap;text-align: right">17.27</td>
+    <td style="white-space: nowrap">dump dir doesn't exists</td>
+    <td style="white-space: nowrap;text-align: right">14.00</td>
     <td>&nbsp;</td>
   </tr>
 
   <tr>
-    <td style="white-space: nowrap">dump dir doesn't exists</td>
-    <td style="white-space: nowrap; text-align: right">17.22</td>
-    <td style="white-space: nowrap; text-align: right">1.0x</td>
+    <td style="white-space: nowrap">dump dir exists, dump file exists</td>
+    <td style="white-space: nowrap; text-align: right">13.82</td>
+    <td style="white-space: nowrap; text-align: right">1.01x</td>
   </tr>
 
   <tr>
     <td style="white-space: nowrap">dump dir exists, dump file doesn't exist</td>
-    <td style="white-space: nowrap; text-align: right">17.20</td>
-    <td style="white-space: nowrap; text-align: right">1.0x</td>
+    <td style="white-space: nowrap; text-align: right">13.80</td>
+    <td style="white-space: nowrap; text-align: right">1.01x</td>
   </tr>
 
 </table>

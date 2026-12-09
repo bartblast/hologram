@@ -1,15 +1,35 @@
 defmodule Hologram.Template.Renderer do
   @moduledoc false
 
+  require Hologram.Query
+  require Logger
+
   alias Hologram.Assets.ChunkRegistry
   alias Hologram.Assets.PageDigestRegistry
+  alias Hologram.Auth
+  alias Hologram.Auth.Context
+  alias Hologram.Auth.RoleGrant
   alias Hologram.Commons.StringUtils
   alias Hologram.Commons.Types, as: T
   alias Hologram.Component
+  alias Hologram.Component.Derived, as: ComponentDerived
+  alias Hologram.DB
+  alias Hologram.DB.QueryCache
+  alias Hologram.DB.QueryRunner
+  alias Hologram.Entity
+  alias Hologram.Entity.Derived
+  alias Hologram.Entity.NotIncluded
   alias Hologram.Identifier
+  alias Hologram.Query
+  alias Hologram.Query.Stage
+  alias Hologram.Query.Window
   alias Hologram.Reflection
   alias Hologram.Router.Helpers, as: RouterHelpers
   alias Hologram.Server
+  alias Hologram.StaleDataModelError
+  alias Hologram.Sync.Carry
+  alias Hologram.Sync.FinalSeq
+  alias Hologram.Sync.Rebuild
   alias Hologram.Template.DataTransfer
   alias Hologram.Template.DOM
   alias Hologram.Template.Helpers
@@ -54,6 +74,8 @@ defmodule Hologram.Template.Renderer do
   # Where the refs of the render in progress are kept, each with the module whose template wrote its
   # element, so that a second element under one of them is caught wherever in the page it renders.
   @rendered_refs_key {__MODULE__, :rendered_refs}
+  @response_changes_key {__MODULE__, :response_changes}
+  @restart_render {__MODULE__, :restart_render}
 
   # The characters a value cannot carry into a script element as the text of a JavaScript string
   # literal, each with the escape sequence it is written as instead. Every sequence is valid
@@ -324,6 +346,28 @@ defmodule Hologram.Template.Renderer do
     end)
   end
 
+  @doc """
+  Builds the script tag of the data model bundle at the given path, printed where the Runtime
+  component's `data_model_script_tag` marker sits (see `print_dom/2`), or nothing when the build
+  has no data model bundle (see `Hologram.Compiler.build_data_model_js/1`). The path is the asset
+  path registry's, which names the compiler's own file and needs no escaping.
+
+  The script tag carries the given Content Security Policy nonce like the chunk script tags do (see
+  `chunk_script_tags/2`), or no nonce when it is `nil`.
+
+  ## Examples
+
+      iex> data_model_script_tag("/hologram/data-model-AAAAAAAA.js", "abc123")
+      ~s(<script nonce="abc123" async src="/hologram/data-model-AAAAAAAA.js"></script>)
+  """
+  @spec data_model_script_tag(String.t() | nil, String.t() | nil) :: String.t()
+  def data_model_script_tag(nil, _csp_nonce), do: ""
+
+  def data_model_script_tag(data_model_bundle_path, csp_nonce) do
+    nonce_attribute_html = if csp_nonce, do: ~s( nonce="#{csp_nonce}"), else: ""
+    ~s(<script#{nonce_attribute_html} async src="#{data_model_bundle_path}"></script>)
+  end
+
   # TODO: revisit this shape when the vdom renderer and the template format are rewritten. It was
   # chosen for a client that rebuilds boxed terms from it; a client that walks plain JavaScript
   # literals wants a different one, and the object-attribute forms ruled out here become eligible
@@ -472,9 +516,17 @@ defmodule Hologram.Template.Renderer do
         chunk_digests: ["ABCDEFGH"],
         component_registry: %{"page" => %{module: MyPage, struct: %Component{state: %{a: 1, b: 2}}}},
         mount_data: %{
+          actor_user_id: "123",
           component_registry: %{"page" => %{module: MyPage, struct: %Component{}}},
           page_module: MyPage,
-          page_params: %{param: "value"}
+          page_params: %{param: "value"},
+          sync_count_types: %{},
+          sync_counts: %{},
+          sync_lazy_keys: %{},
+          sync_point: "1234",
+          sync_rebuild_seq: 0,
+          sync_rows: %{},
+          sync_tokens_digest: "0123456789abcdef0123456789abcdef"
         },
         server_struct: %Server{session: %{user_id: 123}},
         tree: [{:element, "div", [{"$key", [text: "k2xq91:0"]}], [{:text, "full page content including layout"}]}]
@@ -488,19 +540,84 @@ defmodule Hologram.Template.Renderer do
             chunk_digests: [String.t()],
             component_registry: %{String.t() => %{module: module, struct: Component.t()}},
             mount_data: %{
+              actor_user_id: Server.identity_id() | nil,
               component_registry: %{String.t() => %{module: module, struct: Component.t()}},
               page_module: module,
-              page_params: %{atom => any}
+              page_params: %{atom => any},
+              sync_count_types: %{String.t() => [String.t()]},
+              sync_counts: %{String.t() => integer},
+              sync_lazy_keys: %{String.t() => [any] | nil},
+              sync_point: String.t(),
+              sync_rebuild_seq: non_neg_integer,
+              sync_rows: map,
+              sync_tokens_digest: String.t() | nil
             },
             server_struct: Server.t(),
             tree: tree
           }
           | {:terminal, Server.t()}
   def render_page(page_module, params, server_struct, opts) do
+    render_page_once(page_module, params, server_struct, opts)
+  catch
+    :throw, {@restart_render, user_id, changes} ->
+      Process.put(@response_changes_key, changes)
+
+      try do
+        page_module
+        |> rerender_page_as(params, %{server_struct | user_id: user_id}, opts)
+        |> put_uncarried_changes()
+      after
+        Process.delete(@response_changes_key)
+      end
+  end
+
+  # One limit for the whole render, so a number every query of the page reads is final in all of
+  # them or in none: one shown in a list and hidden in another would leave the page disagreeing
+  # with what the browser works out from the rows it carries. A render again for a user signed in
+  # during it is a render of its own, and pins a limit of its own.
+  defp render_page_once(page_module, params, server_struct, opts) do
+    FinalSeq.with_pinned(fn ->
+      Context.with_actor(server_struct.user_id, fn ->
+        render_page_as_actor(page_module, params, server_struct, opts)
+      end)
+    end)
+  end
+
+  # A layout's or child's init/3 changed who is signed in after the render had read data as the
+  # previous user. Rendering again is the one way for the whole page to be the new user's. Started
+  # from the struct the render began with, so what the first run queued isn't done twice. What that
+  # init/3 set in the response along with the user is kept, since it runs again for the new user
+  # and need not set it then. It's put back where that init/3 runs, so the inits before and after
+  # it write over one another as they did (see response_changes/3).
+  defp rerender_page_as(page_module, params, server_struct, opts) do
+    render_page_once(page_module, params, server_struct, opts)
+  catch
+    :throw, {@restart_render, _user_id, _changes} ->
+      raise Hologram.MisuseError,
+        message:
+          "#{inspect(page_module)} changed the logged-in user in a layout's or component's " <>
+            "init/3 again when it was rendered for the new user - change it in one place: " <>
+            "the page's init/3, middleware or a command"
+  end
+
+  # Queries evaluated during the render are filtered by the session user's policies, and the
+  # actor reaches them through the process context: prop queries run deep inside the render,
+  # with no server struct in their signatures.
+  defp render_page_as_actor(page_module, params, server_struct, opts) do
+    # Read before any row, since a restart of the node's database part can raise it during the
+    # render, and a page naming the raised one would claim its rows were read after that rebuild.
+    rebuild_seq = Rebuild.seq()
+
+    Carry.start()
+
     {page_component_struct, page_server_struct} =
-      init_component(page_module, params, server_struct)
+      init_component(page_module, params, server_struct, true)
 
     if page_server_struct.status do
+      # Nothing carries what init/3 read.
+      Carry.take_grant_scopes()
+      Carry.discard()
+
       {:terminal, page_server_struct}
     else
       render_initialized_page(
@@ -508,9 +625,75 @@ defmodule Hologram.Template.Renderer do
         params,
         page_component_struct,
         page_server_struct,
+        rebuild_seq,
         opts
       )
     end
+  end
+
+  @doc """
+  Returns the session user's row as the given user sees it, spelled the way a page carries its rows
+  (see `Hologram.Sync.Carry.take/1`), or nil when there's no row to carry: nobody is logged in, the
+  app designates no user entity type, the id isn't an entity id, or the user's read rules deny the
+  row. On a build checking permissions on the client, the rows its type's rules read through
+  relationships come with it.
+
+  Read the way a page reads the row it hands its components as `{Hologram, :user}`, for a stream or
+  a command's reply telling a tab that its session changed user, so the tab holds the new user's row
+  before its stream fills it. Called outside a render: it clears the rows the process gathered before
+  it reads, and takes the ones its read gathers.
+  """
+  @spec session_user_rows(Server.identity_id() | nil) :: map | nil
+  def session_user_rows(user_id) do
+    Carry.discard()
+
+    # Checks the id before the data model, which raises while a live reload holds it.
+    with id when id != nil <- Auth.canonical_id(user_id),
+         row when row != nil <- read_session_user(RoleGrant.user_entity(), id) do
+      Carry.take(id)
+    end
+  end
+
+  # The session user's row (see session_user_rows/1) for telling a tab that its session changed
+  # user, with the digest of the sync tokens its numbers were taken under. Both are read under one
+  # pin, so the digest belongs to the limit the row was read under. With no row there's no digest
+  # either. Both are nil when the row can't be read: a raise would keep the tab from hearing of the
+  # change. The tab then holds the row once its stream fills it or its next page carries it.
+  #
+  # Nor is it read for a tab of another model, which the given function answers: the row is spelled
+  # the way the current model names it, and that tab reads the old names, which only its sync
+  # translates to. Asked in here, since the current data model's digest raises while a live reload
+  # holds the data model.
+  @doc false
+  @spec try_session_user_rows(Server.identity_id() | nil, (-> boolean)) ::
+          {map | nil, String.t() | nil}
+  def try_session_user_rows(user_id, of_current_model?) do
+    if of_current_model?.() do
+      FinalSeq.with_pinned(fn ->
+        user_rows = session_user_rows(user_id)
+
+        {user_rows, user_rows && FinalSeq.sync_tokens_digest()}
+      end)
+    else
+      {nil, nil}
+    end
+  rescue
+    # A live reload holds the data model, which is no failure.
+    StaleDataModelError ->
+      {nil, nil}
+
+    exception ->
+      Logger.warning(
+        "Hologram: reading the session user's row failed: " <> Exception.message(exception)
+      )
+
+      {nil, nil}
+  catch
+    # A database pool that's down exits rather than raises.
+    :exit, reason ->
+      Logger.warning("Hologram: reading the session user's row failed: " <> inspect(reason))
+
+      {nil, nil}
   end
 
   @doc """
@@ -538,12 +721,18 @@ defmodule Hologram.Template.Renderer do
   def render_tree({:component, module, props_dom, children_dom}, env, server_struct) do
     expanded_children_dom = expand_slots(children_dom, env.slots, env.slots_parent_module)
 
-    props =
+    given_props =
       props_dom
       |> cast_props(module)
       |> inject_props_from_context(module, env.context)
+
+    # A default is checked as declared, and its server-only values are replaced by placeholders
+    # only then, since the :values it has to be one of are declared the same way.
+    props =
+      given_props
       |> inject_default_prop_values(module)
       |> validate_props(module, env.parent_module)
+      |> strip_default_prop_values(given_props)
 
     key_scope = component_key_scope(explicit_key(props_dom), props, env.key_scope)
 
@@ -557,9 +746,23 @@ defmodule Hologram.Template.Renderer do
         key_scope
       )
     else
+      # A component rendered without a cid has no struct and no state, so its derived fields are
+      # computed from its props for this render alone.
+      #
+      # WARNING: must match the client renderer's #renderComponent.
+      derived =
+        compute_derived(
+          module.__derived__(),
+          module,
+          props,
+          %{},
+          %{},
+          [{:stateless, true} | derived_compute_opts(module)]
+        )
+
       render_template(
         module,
-        props,
+        Map.merge(props, derived),
         expanded_children_dom,
         env,
         server_struct,
@@ -580,6 +783,8 @@ defmodule Hologram.Template.Renderer do
     if List.keymember?(attrs_dom, "$ref", 0) do
       validate_ref_tag(tag_name, renders_element?)
     end
+
+    attrs_dom = drop_prop_reads(attrs_dom)
 
     if renders_element? do
       render_element(tag_name, attrs_dom, children_dom, env, server_struct, :dynamic_tag)
@@ -684,11 +889,11 @@ defmodule Hologram.Template.Renderer do
   # WARNING: must match the client renderer's expression case (renderer.mjs).
   def render_tree({:expression, {value}}, %Env{tag_name: tag_name}, server_struct)
       when tag_name in @raw_text_elems do
-    {{:interpolated_value, to_string(value)}, %{}, server_struct}
+    {{:interpolated_value, stringify(value)}, %{}, server_struct}
   end
 
   def render_tree({:expression, {value}}, env, server_struct) do
-    text = to_string(value)
+    text = stringify(value)
 
     validate_text_nesting(text, env)
 
@@ -797,7 +1002,7 @@ defmodule Hologram.Template.Renderer do
   @spec stringify_for_script_interpolation(any) :: String.t()
   def stringify_for_script_interpolation(value) do
     value
-    |> to_string()
+    |> stringify()
     |> String.replace(@script_text_escapable_chars, &Map.fetch!(@script_text_escapes, &1))
   end
 
@@ -826,7 +1031,7 @@ defmodule Hologram.Template.Renderer do
   @spec stringify_for_style_interpolation(any) :: String.t()
   def stringify_for_style_interpolation(value) do
     value
-    |> to_string()
+    |> stringify()
     |> String.replace(@style_text_escapable_chars, &Map.fetch!(@style_text_escapes, &1))
   end
 
@@ -838,15 +1043,19 @@ defmodule Hologram.Template.Renderer do
 
   defp attribute_spelling_check(_spelling, false), do: :none
 
-  defp build_layout_props_dom(page_module, page_state) do
+  # The props the layout declaration spells out hold placeholders for their server-only values, like
+  # the page values merged over them.
+  defp build_layout_props_dom(page_module, page_values) do
     page_module.__layout_props__()
+    |> Entity.strip_server_only_deep()
     |> Enum.into(%{cid: "layout"})
-    |> Map.merge(page_state)
+    |> Map.merge(page_values)
     |> Enum.map(fn {name, value} -> {to_string(name), [expression: {value}]} end)
   end
 
   defp cast_props(props_dom, module) do
     props_dom
+    |> drop_prop_reads()
     |> expand_prop_spreads()
     |> filter_allowed_props(module)
     |> Stream.map(&evaluate_prop_value/1)
@@ -953,7 +1162,7 @@ defmodule Hologram.Template.Renderer do
   defp compose_attribute_name(key, name_prefix) do
     segment =
       key
-      |> to_string()
+      |> stringify()
       |> validate_spread_key()
       |> String.replace("_", "-")
 
@@ -983,6 +1192,62 @@ defmodule Hologram.Template.Renderer do
   end
 
   defp component_key_scope(:error, _props, key_scope), do: key_scope
+
+  # A derived function reading the database itself gets the rows with their server-only attributes
+  # as placeholders, as the browser computes it, so nothing computed from a server-only value
+  # reaches the HTML.
+  defp compute_derived(entries, module, props, state, computed, opts) do
+    Context.in_render(fn ->
+      ComponentDerived.compute(entries, module, props, state, computed, opts)
+    end)
+  end
+
+  # The derived fields of a page or component whose init/3 returned: the ones computed before it, and
+  # over again when it changed who is signed in, then the ones reading the state it left.
+  defp compute_derived_after_init(
+         module,
+         props,
+         state,
+         {before_init, after_init, computed_before_init},
+         {server_struct, returned_server_struct},
+         page?
+       ) do
+    compute_opts = derived_compute_opts(module)
+
+    derived_before_init =
+      cond do
+        returned_server_struct.user_id == server_struct.user_id ->
+          computed_before_init
+
+        page? ->
+          render_as_user(returned_server_struct.user_id)
+
+          compute_derived(before_init, module, props, state_defaults(module), %{}, compute_opts)
+
+        true ->
+          follow_user_change(module, server_struct, returned_server_struct)
+
+          computed_before_init
+      end
+
+    # Only a field reading state is a placeholder while init runs, so a component declaring none
+    # has nothing to look for - and its state, which can hold every row it loaded, isn't walked.
+    if after_init != [] do
+      ComponentDerived.validate_state_computed!(state, module, "init/3")
+    end
+
+    # Computed over the state with its server-only values replaced by their placeholders, as the
+    # browser computes them, so nothing computed from a server-only value reaches the HTML. The
+    # struct keeps the real state for the server code that reads it.
+    compute_derived(
+      after_init,
+      module,
+      props,
+      Entity.strip_server_only_deep(state),
+      derived_before_init,
+      compute_opts
+    )
+  end
 
   defp contains_trusted_html?(nodes) do
     Enum.any?(nodes, fn
@@ -1017,15 +1282,58 @@ defmodule Hologram.Template.Renderer do
   defp delete_csp_nonce_context(%{emitted_context: context} = page_component_struct) do
     %{
       page_component_struct
-      | emitted_context: Map.delete(context, {Hologram.Runtime, :csp_nonce})
+      | emitted_context: Map.delete(context, {Hologram, :csp_nonce})
     }
   end
+
+  # A derived field returning a query runs it against the database, policies applied.
+  defp derived_compute_opts(module) do
+    [run_query: &run_query!(module, &1, &2, &3)]
+  end
+
+  # An event with modifiers is a tuple of three as well.
+  defp drop_attribute_prop_reads({"$" <> _event, _value_dom, _modifiers} = attr_dom), do: attr_dom
+
+  defp drop_attribute_prop_reads({name_or_spread, value, _prop_reads}),
+    do: {name_or_spread, value}
+
+  defp drop_attribute_prop_reads(attr_dom), do: attr_dom
+
+  # What Hologram.Template.PropReads records tells which props aren't ready, which on the server they
+  # always are.
+  defp drop_prop_reads(attrs_dom), do: Enum.map(attrs_dom, &drop_attribute_prop_reads/1)
 
   # WARNING: must match the client renderer's #duplicateRefMessage (renderer.mjs).
   defp duplicate_ref_message(ref, first_module, second_module) do
     "two elements are rendered under the ref #{inspect(ref)}#{ref_writers(first_module, second_module)} - " <>
       "a ref names one element, so give each element a ref of its own, " <>
       "like #{ref_example(ref)} for the items of a loop"
+  end
+
+  # The browser answers a derived field's query from the rows sync sends it, so every type the query
+  # reads has to be one sync sends. The build lists those from the names browser code spells (see
+  # Hologram.Compiler.build_sync_constants/2), so a type reached only through a name the code builds
+  # at run time is missing - and without this the browser would show the rows the render carried and
+  # never update them.
+  #
+  # WARNING: must match the client's QueryCheck.unsyncedRefusal (query_check.mjs), messages included.
+  defp validate_synced_types!(module, name, term) do
+    synced_types = QueryCache.synced_types()
+
+    unsynced_types =
+      term
+      |> Window.entity_types()
+      |> Enum.reject(&(&1 in synced_types))
+
+    if unsynced_types != [] do
+      rows = if length(unsynced_types) == 1, do: "its rows", else: "their rows"
+
+      raise Hologram.MisuseError,
+        message:
+          "derived field #{inspect(name)} in #{Reflection.module_name(module)} reads #{Enum.map_join(unsynced_types, ", ", &inspect/1)}, which browser code never names, so sync never sends #{rows} - name the entity type, or the relationship or derived field leading to it, as written in browser code, like include(project) or %Project{}"
+    end
+
+    :ok
   end
 
   # WARNING: must match the client renderer's #valueDomToText: parts evaluate raw and concatenate,
@@ -1046,7 +1354,7 @@ defmodule Hologram.Template.Renderer do
         raise_phoenix_safe_tuple()
 
       {:expression, {value}} ->
-        to_string(value)
+        stringify(value)
     end)
   end
 
@@ -1195,9 +1503,19 @@ defmodule Hologram.Template.Renderer do
   # one the template holds or builds. The one way around it is a template handing the bare `vars`
   # on to a helper that reads a missing key from it. The marker costs a copy of the map per render,
   # the rescue nothing until something raises.
+  #
+  # Every template renders through here, so this is where the server-only values the server holds
+  # are replaced by their placeholders: what a template reads is what the browser's copy holds, and
+  # neither the HTML nor the props it passes on carry a value the browser never gets. A row the
+  # template reads from the database itself is stripped the same way. Text carries no origin, so
+  # the check can't sit on the HTML.
   defp evaluate_template(module, vars) do
-    marked_vars = Map.put(vars, :__hologram_vars__, true)
-    module.template().(marked_vars)
+    marked_vars =
+      vars
+      |> Entity.strip_server_only_deep()
+      |> Map.put(:__hologram_vars__, true)
+
+    Context.in_render(fn -> module.template().(marked_vars) end)
   rescue
     error in KeyError ->
       case error do
@@ -1318,7 +1636,7 @@ defmodule Hologram.Template.Renderer do
     |> Enum.map(fn {key, entry_value} ->
       name =
         key
-        |> to_string()
+        |> stringify()
         |> validate_spread_key()
 
       {name, [expression: {entry_value}]}
@@ -1414,17 +1732,45 @@ defmodule Hologram.Template.Renderer do
     end)
   end
 
-  # The client works every struct's props out again during its first render, so sending them would
-  # put each prop value in the payload a second time - once inside the parent's state, once as the
-  # child's props - for the client to immediately overwrite. The key stays and holds an empty map:
-  # the client reads the field with :maps.get/2, which raises on a key that isn't there. What this
+  # The client works every struct's props and derived fields out again during its first render, so
+  # sending them would put each value in the payload a second time - a prop once inside the parent's
+  # state and once as the child's props, a derived field's rows once beside the rows the page
+  # carries - for the client to immediately overwrite. The keys stay and hold an empty map: the
+  # client reads the fields with :maps.get/2, which raises on a key that isn't there. What this
   # relies on is that nothing runs a handler before that first render, which is why #mountPage
   # (hologram.mjs) says so where it orders its drains.
-  defp hollow_props(component_registry) do
+  defp hollow_struct(component_registry) do
     Map.new(component_registry, fn {cid, %{module: module, struct: struct}} ->
-      {cid, %{module: module, struct: %{struct | props: %{}}}}
+      {cid, %{module: module, struct: %{struct | derived: %{}, props: %{}}}}
     end)
   end
+
+  # What the template is handed is what the query asked for: a relationship read only for the rows
+  # a path reads keeps the sentinel saying nobody asked for it, as it would had it not been read. A
+  # derived field's rows keep what its definition embeds beside what the query asked for.
+  defp included_as_asked(rows, term) when is_list(rows),
+    do: Enum.map(rows, &included_as_asked(&1, term))
+
+  defp included_as_asked(%entity_type{} = row, term) do
+    entity_type
+    |> Entity.loadable_names()
+    |> Enum.reduce(row, fn name, acc ->
+      case Map.fetch(term.include, name) do
+        {:ok, nil} ->
+          acc
+
+        {:ok, sub_term} ->
+          rows_term = Derived.rows_term(entity_type, name, sub_term)
+
+          Map.update!(acc, name, &included_as_asked(&1, rows_term))
+
+        :error ->
+          Map.put(acc, name, %NotIncluded{__meta__: %{field: name}})
+      end
+    end)
+  end
+
+  defp included_as_asked(result, _term), do: result
 
   # The props are both handed to init and written back onto whatever it returned, so the field holds
   # the props the render actually used rather than anything a handler put there. That is what lets a
@@ -1435,9 +1781,24 @@ defmodule Hologram.Template.Renderer do
   # The declared state defaults are in place before init runs, so init sees them and can override
   # them, and a component or page with nothing else to set up needs no init at all.
   #
+  # The derived fields reading only props are computed before init, so init reads them. The ones
+  # reading state hold a placeholder while init runs and are computed once it has returned, from
+  # the state it returned - so the template renders once, with what init set.
+  #
   # WARNING: the struct it starts from must match the client renderer's #maybeInitComponent.
-  defp init_component(module, props, server_struct) do
-    initial_component_struct = %Component{props: props, state: state_defaults(module)}
+  defp init_component(module, props, server_struct, page? \\ false) do
+    {before_init, after_init} = ComponentDerived.split_by_init(module.__derived__())
+    state_defaults = state_defaults(module)
+    compute_opts = derived_compute_opts(module)
+
+    computed_before_init =
+      compute_derived(before_init, module, props, state_defaults, %{}, compute_opts)
+
+    initial_component_struct = %Component{
+      derived: Map.merge(computed_before_init, ComponentDerived.not_computed(after_init)),
+      props: props,
+      state: state_defaults
+    }
 
     init_result =
       if Reflection.has_function?(module, :init, 3) do
@@ -1446,7 +1807,7 @@ defmodule Hologram.Template.Renderer do
         {initial_component_struct, server_struct}
       end
 
-    {component_struct, returned_server_struct} =
+    {component_struct, initialized_server_struct} =
       case init_result do
         {component_struct, mutaded_server_struct} ->
           {component_struct, mutaded_server_struct}
@@ -1460,7 +1821,159 @@ defmodule Hologram.Template.Renderer do
 
     validate_declared_state(component_struct.state, module, "init/3")
 
-    {%{component_struct | props: props}, %{returned_server_struct | cid: nil}}
+    returned_server_struct = put_carried_changes(initialized_server_struct, module, server_struct)
+
+    if !page?, do: validate_no_status(returned_server_struct.status, module)
+
+    # A page that ends the request isn't rendered, and its init/3 needn't have set the state the
+    # derived fields read, so they aren't computed.
+    derived =
+      if returned_server_struct.status do
+        component_struct.derived
+      else
+        compute_derived_after_init(
+          module,
+          props,
+          component_struct.state,
+          {before_init, after_init, computed_before_init},
+          {server_struct, returned_server_struct},
+          page?
+        )
+      end
+
+    {%{component_struct | derived: derived, props: props}, %{returned_server_struct | cid: nil}}
+  end
+
+  # What follows a page's init/3 that changed who is signed in renders for the user it left signed
+  # in. What the render gathered before it belongs to the previous user, so it stays behind.
+  defp render_as_user(user_id) do
+    Context.put_actor(user_id)
+    Carry.start()
+  end
+
+  # A layout's or child's init/3 changed who is signed in. When the render read anything as the
+  # previous user, part of the page is theirs, so it starts over (see render_page/4). The page's
+  # {Hologram, :user} context counts, worked out for them even for a visitor, as does a query that
+  # found nothing. With nothing read, as in an app with no data model, the render just goes
+  # on as the new user. Outside a page render there's no actor to move.
+  defp follow_user_change(module, server_struct, returned_server_struct) do
+    user_id = returned_server_struct.user_id
+
+    cond do
+      not Carry.active?() ->
+        :ok
+
+      RoleGrant.user_entity() != nil or Carry.read?() ->
+        changes = response_changes(module, server_struct, returned_server_struct)
+        throw({@restart_render, user_id, changes})
+
+      true ->
+        Context.put_actor(user_id)
+    end
+  end
+
+  # The session entries, cookies and response headers one init/3 set or deleted, each as the key
+  # and what the returned struct holds under it, :error for a deleted one, and the body it set. Only
+  # that init/3's: the ones before it run again, and a change carried over would then be made twice.
+  # Named by the component and its cid, which the render for the new user gives it again.
+  #
+  # A write of the value already there changes the entry's operation and not its value. Its value
+  # goes with it all the same: an earlier init/3 can set another one when it runs again, and the
+  # page would then read one value and persist the other.
+  defp response_changes(module, server_struct, returned_server_struct) do
+    cookie_ops =
+      map_changes(server_struct.__meta__.cookie_ops, returned_server_struct.__meta__.cookie_ops)
+
+    session_ops =
+      map_changes(server_struct.__meta__.session_ops, returned_server_struct.__meta__.session_ops)
+
+    %{
+      component: {module, server_struct.cid},
+      cookie_ops: cookie_ops,
+      cookies: value_changes(server_struct.cookies, returned_server_struct.cookies, cookie_ops),
+      response_fields: field_changes(server_struct, returned_server_struct, [:response_body]),
+      response_headers:
+        map_changes(server_struct.response_headers, returned_server_struct.response_headers),
+      session: value_changes(server_struct.session, returned_server_struct.session, session_ops),
+      session_ops: session_ops
+    }
+  end
+
+  defp field_changes(before, returned, fields) do
+    for field <- fields,
+        value = Map.fetch!(returned, field),
+        value != Map.fetch!(before, field),
+        do: {field, value}
+  end
+
+  defp value_changes(before, returned, op_changes) do
+    changes = map_changes(before, returned)
+    op_keys = for {key, _op} <- op_changes, not List.keymember?(changes, key, 0), do: key
+
+    changes ++ Enum.map(op_keys, &{&1, Map.fetch(returned, &1)})
+  end
+
+  defp map_changes(before, returned) do
+    keys = Enum.uniq(Map.keys(before) ++ Map.keys(returned))
+
+    for key <- keys,
+        fetched = Map.fetch(returned, key),
+        fetched != Map.fetch(before, key),
+        do: {key, fetched}
+  end
+
+  # Puts back what the init/3 that changed the user set, after it runs again for the new user.
+  defp put_carried_changes(returned_server_struct, module, server_struct) do
+    case Process.get(@response_changes_key) do
+      %{component: {^module, cid}} = changes when cid == server_struct.cid ->
+        Process.delete(@response_changes_key)
+        put_response_changes(returned_server_struct, changes)
+
+      _no_changes ->
+        returned_server_struct
+    end
+  end
+
+  # The component that changed the user can be left out of the render for the new user, like a
+  # sign-in form shown only to a visitor. What it set goes on the response then.
+  # So it does when the page's init/3 ends the request instead of rendering for the new user.
+  defp put_uncarried_changes(result) do
+    case {Process.delete(@response_changes_key), result} do
+      {nil, _result} ->
+        result
+
+      {changes, {:terminal, server_struct}} ->
+        {:terminal, put_response_changes(server_struct, changes)}
+
+      {changes, _result} ->
+        %{result | server_struct: put_response_changes(result.server_struct, changes)}
+    end
+  end
+
+  defp put_response_changes(server_struct, changes) do
+    meta = %{
+      server_struct.__meta__
+      | cookie_ops: put_map_changes(server_struct.__meta__.cookie_ops, changes.cookie_ops),
+        session_ops: put_map_changes(server_struct.__meta__.session_ops, changes.session_ops)
+    }
+
+    server_struct = %{
+      server_struct
+      | __meta__: meta,
+        cookies: put_map_changes(server_struct.cookies, changes.cookies),
+        response_headers:
+          put_map_changes(server_struct.response_headers, changes.response_headers),
+        session: put_map_changes(server_struct.session, changes.session)
+    }
+
+    struct!(server_struct, changes.response_fields)
+  end
+
+  defp put_map_changes(map, changes) do
+    Enum.reduce(changes, map, fn
+      {key, {:ok, value}}, acc -> Map.put(acc, key, value)
+      {key, :error}, acc -> Map.delete(acc, key)
+    end)
   end
 
   defp inject_default_prop_values(props, module) do
@@ -1604,7 +2117,7 @@ defmodule Hologram.Template.Renderer do
       csp_nonce ->
         Component.put_context(
           page_component_struct,
-          {Hologram.Runtime, :csp_nonce},
+          {Hologram, :csp_nonce},
           csp_nonce
         )
     end
@@ -1850,7 +2363,7 @@ defmodule Hologram.Template.Renderer do
   defp put_initial_page_flag_context(page_component_struct, initial_page?) do
     Component.put_context(
       page_component_struct,
-      {Hologram.Runtime, :initial_page?},
+      {Hologram, :initial_page?},
       initial_page?
     )
   end
@@ -1862,7 +2375,7 @@ defmodule Hologram.Template.Renderer do
   defp put_page_digest_context(page_component_struct, page_digest) do
     Component.put_context(
       page_component_struct,
-      {Hologram.Runtime, :page_digest},
+      {Hologram, :page_digest},
       page_digest
     )
   end
@@ -1870,7 +2383,7 @@ defmodule Hologram.Template.Renderer do
   defp put_page_module_context(page_component_struct, page_module) do
     Component.put_context(
       page_component_struct,
-      {Hologram.Runtime, :page_module},
+      {Hologram, :page_module},
       page_module
     )
   end
@@ -1878,7 +2391,7 @@ defmodule Hologram.Template.Renderer do
   defp put_page_mounted_flag_context(page_component_struct, page_mounted?) do
     Component.put_context(
       page_component_struct,
-      {Hologram.Runtime, :page_mounted?},
+      {Hologram, :page_mounted?},
       page_mounted?
     )
   end
@@ -1898,6 +2411,20 @@ defmodule Hologram.Template.Renderer do
       nil ->
         :ok
     end
+  end
+
+  # The row is handed over already carrying the sentinel, so the server-rendered HTML and the
+  # client re-render agree on framework-delivered rows. It was carried as stored, before the
+  # strip: the wire leaves server-only values out of what the client is told.
+  #
+  # WARNING: must match the client renderer's #putSessionUserContext (renderer.mjs).
+  defp put_user_context(page_component_struct) do
+    user =
+      RoleGrant.user_entity()
+      |> read_session_user(Auth.user_id())
+      |> Entity.strip_server_only_deep()
+
+    Component.put_context(page_component_struct, {Hologram, :user}, user)
   end
 
   # WARNING: must match the client renderer's #raiseInvalidExplicitKey (renderer.mjs).
@@ -1920,6 +2447,38 @@ defmodule Hologram.Template.Renderer do
     raise ArgumentError,
       message:
         "Phoenix.HTML safe tuples aren't supported in Hologram templates, use trust_html/1 instead"
+  end
+
+  # The session user's row, read through the policied path - the framework grants itself
+  # no bypass, so the value is the row AS VISIBLE to that user: nil when the user entity's
+  # read rules deny it (or none matches the own row), nil when anonymous, nil when no user
+  # entity is designated. A session user id that is not a canonical entity id also yields
+  # nil - the session's user_id keeps its wider latitude for apps not using the data layer.
+  #
+  # The row is carried with the page the way a derived field's rows are, so the client's database
+  # holds it from the first render. On a build checking permissions on the client it is read with
+  # the rows its type's rules read through relationships, so the client's checks on the context
+  # user read what the server's did, and it is handed back with only what was asked included.
+  #
+  # WARNING: must match the client's DataLayer.sessionUser (data_layer.mjs).
+  defp read_session_user(nil, _user_id), do: nil
+
+  defp read_session_user(user_entity, user_id) do
+    if Auth.canonical_id(user_id) do
+      term =
+        user_entity
+        |> Query.filter(id: ^user_id)
+        |> Query.one()
+        |> Stage.normalize()
+
+      read_term = Window.embed(term, QueryCache.permission_checking?())
+
+      stored = QueryRunner.run_policied(read_term, DB.mapping(), user_id)
+
+      Carry.collect(stored)
+
+      if read_term == term, do: stored, else: included_as_asked(stored, term)
+    end
   end
 
   # The ref with a loop item's id added as a part, written as template code, to show how the
@@ -2009,6 +2568,7 @@ defmodule Hologram.Template.Renderer do
          params,
          page_component_struct,
          page_server_struct,
+         rebuild_seq,
          opts
        ) do
     initial_page? = opts[:initial_page?] || false
@@ -2022,6 +2582,7 @@ defmodule Hologram.Template.Renderer do
       |> put_page_module_context(page_module)
       |> put_page_mounted_flag_context(false)
       |> maybe_put_csp_nonce_context(opts, initial_page?)
+      |> put_user_context()
 
     {initial_tree, initial_component_registry, final_server_struct} =
       with_rendered_refs(fn ->
@@ -2048,16 +2609,44 @@ defmodule Hologram.Template.Renderer do
         %{module: page_module, struct: page_component_struct_with_emitted_context_after_rendering}
       )
 
-    component_registry_for_client = hollow_props(component_registry_with_page_struct)
+    # The rows this render read, and who read them, both read by the data layer rather than by
+    # compiled code: the rows go through the same ingest a frame does, and the acting user is what
+    # binds the actor predicates of the queries the client re-runs. Gathered first, because it
+    # answers what the render ASKED rather than what it read: a permission check reads no rows, so
+    # the rows behind its answer are looked up once the questions are all in - and they join what
+    # the page carries like any other rows.
+    Carry.take_grant_scopes()
+    |> Auth.carried_grants()
+    |> Carry.collect()
+
+    component_registry_for_client = hollow_struct(component_registry_with_page_struct)
 
     # The values a mount reads, grouped because they travel together, and returned as terms for the
     # controller to serialize: into the first page's boot data block, or into a navigation's
     # payload. The values that depend on the render's Realtime state, the self-echoes and the
-    # receipts, join them there, which keeps the renderer Realtime-agnostic.
+    # receipts, join them there, which keeps the renderer Realtime-agnostic. The acting user and the
+    # rows travel as plain JSON, since the data layer reads them as JSON. The acting user is the one
+    # the render leaves signed in, since that's whose session the page's writes go out under. The
+    # point is the final limit the render read under: every save at or below it had ended, so the
+    # rows lack only changes above it, which tells the browser whether its stored place is past
+    # them. It goes as a string, since a JavaScript number can't hold every bigint - the limit a
+    # test sandbox reads (see FinalSeq.all_final/0) is 2^63 - 1. The digest of the sync tokens is
+    # the one the point was worked out under, the only one it says anything about, and is nil when
+    # the point was worked out under none (see FinalSeq.sync_tokens_digest/0). The rebuild seq is
+    # the one the node had when the render started, so the browser can tell a page rendered before
+    # the last rebuild it did (see Hologram.Sync.Rebuild).
     mount_data = %{
+      actor_user_id: final_server_struct.user_id,
       component_registry: component_registry_for_client,
       page_module: page_module,
-      page_params: params
+      page_params: params,
+      sync_count_types: Carry.take_count_types(),
+      sync_counts: Carry.take_counts(),
+      sync_lazy_keys: Carry.take_lazy_keys(),
+      sync_point: Integer.to_string(FinalSeq.current()),
+      sync_rebuild_seq: rebuild_seq,
+      sync_rows: Carry.take(final_server_struct.user_id),
+      sync_tokens_digest: FinalSeq.sync_tokens_digest()
     }
 
     %{
@@ -2073,21 +2662,40 @@ defmodule Hologram.Template.Renderer do
          page_module,
          params,
          %{
+           derived: page_derived,
            emitted_context: page_emitted_context,
            state: page_state
          },
          server_struct
        ) do
-    vars = Map.merge(params, page_state)
+    # WARNING: must match the client renderer's #renderPageInsideLayout.
+    vars =
+      params
+      |> Map.merge(page_state)
+      |> Map.merge(page_derived)
+
     page_dom = evaluate_template(page_module, vars)
 
     layout_module = page_module.__layout_module__()
-    layout_props_dom = build_layout_props_dom(page_module, page_state)
+
+    # The layout takes the page's state and derived fields as props, by name, with their
+    # server-only values replaced by placeholders, like any prop a template passes.
+    layout_props_dom =
+      page_state
+      |> Map.merge(page_derived)
+      |> Entity.strip_server_only_deep()
+      |> then(&build_layout_props_dom(page_module, &1))
+
     layout_node = {:component, layout_module, layout_props_dom, page_dom}
 
+    # The context the page emitted keeps its real values on the page's struct, while the props the
+    # components below take from it hold placeholders, like the props a template passes.
     render_tree(
       layout_node,
-      %Env{context: page_emitted_context, parent_module: page_module},
+      %Env{
+        context: Entity.strip_server_only_deep(page_emitted_context),
+        parent_module: page_module
+      },
       server_struct
     )
   end
@@ -2103,10 +2711,16 @@ defmodule Hologram.Template.Renderer do
     server_struct = %{server_struct | cid: props.cid}
     {component_struct, mutated_server_struct} = init_component(module, props, server_struct)
 
-    validate_no_status(mutated_server_struct.status, module)
+    # WARNING: must match the client renderer's #renderStatefulComponent.
+    vars =
+      props
+      |> Map.merge(component_struct.state)
+      |> Map.merge(component_struct.derived)
 
-    vars = Map.merge(props, component_struct.state)
-    merged_context = Map.merge(env.context, component_struct.emitted_context)
+    # The context the component emitted keeps its real values on its struct, while the props the
+    # components below take from it hold placeholders, like the props a template passes.
+    merged_context =
+      Map.merge(env.context, Entity.strip_server_only_deep(component_struct.emitted_context))
 
     {tree, children_component_registry, final_server_struct} =
       render_template(
@@ -2251,6 +2865,49 @@ defmodule Hologram.Template.Renderer do
     |> Enum.reject(&is_nil/1)
   end
 
+  # Runs the given normalized query term a derived field of the given module is defined by, for the
+  # given name. The arguments its function was called with are in the term, as the values it reads.
+  defp run_query!(module, name, _args, term) do
+    validate_synced_types!(module, name, term)
+
+    # A path reads rows the query does not return, and the client answers the query over what it
+    # holds - so the rows along the paths are read with it, the read policy deciding which, and
+    # carried beside the rows it returns. A client checking permissions answers each rule over what
+    # it holds too, so the rows the rules read through relationships are read and carried the same
+    # way, and its first check reads the rows the server's did, as far as the session user may read
+    # them. A count is answered by the number alone.
+    read_term =
+      if term.cardinality == :count do
+        term
+      else
+        Window.embed(term, QueryCache.permission_checking?())
+      end
+
+    stored = QueryRunner.run_policied(read_term, DB.mapping(), Auth.user_id())
+
+    # Gathered as the query resolves, so the client is handed the rows this render read - which is
+    # what lets its own first render answer the same query from its own database rather than from
+    # a value passed down beside it. Gathered as stored: the server works a carried row's verdicts
+    # out over the row as it is stored, and the wire leaves its server-only values out of what the
+    # client is told.
+    Carry.collect(stored)
+
+    result = Entity.strip_server_only_deep(stored)
+
+    # A count has no rows behind it, so carried rows cannot re-derive one - the number itself is
+    # handed over, and the client holds it until its own database is complete enough to count.
+    if is_integer(result) do
+      Carry.collect_count(module, name, term, result)
+    end
+
+    # A lazy type's rows reach the client only through the queries reading them, so the client is
+    # told which ones this render answered in full, and with which rows, to answer them from those
+    # rows until its own subscription is ready.
+    Carry.collect_lazy_key(term, result)
+
+    if read_term == term, do: result, else: included_as_asked(result, term)
+  end
+
   # Whether the given text is the start of a guarded sequence of the given element, but not the whole of
   # it. The HTML parser matches them without regard to ASCII case.
   #
@@ -2328,9 +2985,30 @@ defmodule Hologram.Template.Renderer do
     end)
   end
 
+  # The text of a value a template prints. Elixir implements String.Chars for binaries, numbers and
+  # atoms itself. The implementation for any other value can be app code the render runs, so what it
+  # reads holds its server-only values as placeholders, as in the template.
+  defp stringify(value) when is_binary(value) or is_number(value) or is_atom(value) do
+    to_string(value)
+  end
+
+  defp stringify(value) do
+    Context.in_render(fn -> to_string(value) end)
+  end
+
   defp stringify_for_interpolation(value, "script"), do: stringify_for_script_interpolation(value)
 
   defp stringify_for_interpolation(value, "style"), do: stringify_for_style_interpolation(value)
+
+  # A prop the component was not given holds its default. Its server-only values are replaced by
+  # placeholders, like those of a prop a template passes, so neither the template, the derived
+  # functions nor init/3 read them.
+  defp strip_default_prop_values(props, given_props) do
+    props
+    |> Map.drop(Map.keys(given_props))
+    |> Entity.strip_server_only_deep()
+    |> Map.merge(given_props)
+  end
 
   defp struct_key_part(%{__struct__: module}) when is_atom(module) do
     "#m" <> escape_key_text(Atom.to_string(module))

@@ -63,11 +63,11 @@ Run Time
 
   <tr>
     <td style="white-space: nowrap">list_runtime_mfas/1</td>
-    <td style="white-space: nowrap; text-align: right">42.80</td>
-    <td style="white-space: nowrap; text-align: right">23.37 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;18.60%</td>
-    <td style="white-space: nowrap; text-align: right">25.17 ms</td>
-    <td style="white-space: nowrap; text-align: right">29.31 ms</td>
+    <td style="white-space: nowrap; text-align: right">308.21</td>
+    <td style="white-space: nowrap; text-align: right">3.24 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;11.32%</td>
+    <td style="white-space: nowrap; text-align: right">3.13 ms</td>
+    <td style="white-space: nowrap; text-align: right">4.11 ms</td>
   </tr>
 
 </table>

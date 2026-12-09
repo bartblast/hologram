@@ -29,7 +29,7 @@ import {defineModule122Fixture} from "./support/fixtures/renderer/module_122.mjs
 import {defineModule123Fixture} from "./support/fixtures/renderer/module_123.mjs";
 import {defineModule124Fixture} from "./support/fixtures/renderer/module_124.mjs";
 import {defineModule125Fixture} from "./support/fixtures/renderer/module_125.mjs";
-import {defineModule126Fixture} from "./support/fixtures/renderer/module_126.mjs";
+import {defineModule176Fixture} from "./support/fixtures/renderer/module_176.mjs";
 import {defineModule12Fixture} from "./support/fixtures/renderer/module_12.mjs";
 import {defineModule133Fixture} from "./support/fixtures/renderer/module_133.mjs";
 import {defineModule134Fixture} from "./support/fixtures/renderer/module_134.mjs";
@@ -154,7 +154,7 @@ defineModule122Fixture();
 defineModule123Fixture();
 defineModule124Fixture();
 defineModule125Fixture();
-defineModule126Fixture();
+defineModule176Fixture();
 defineModule12Fixture();
 defineModule133Fixture();
 defineModule134Fixture();
@@ -993,7 +993,7 @@ describe("Renderer", () => {
           const stub = sinon
             .stub(Hologram, "handleUiEvent")
             .callsFake(
-              (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+              (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
 
           vdom.data.on.click("dummyEvent");
@@ -1086,7 +1086,7 @@ describe("Renderer", () => {
           const stub = sinon
             .stub(Hologram, "handleUiEvent")
             .callsFake(
-              (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+              (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
 
           vdom.data.on.click("dummyClickEvent");
@@ -1162,7 +1162,7 @@ describe("Renderer", () => {
           const stub = sinon
             .stub(Hologram, "handleUiEvent")
             .callsFake(
-              (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+              (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
 
           vdom.data.on.keydown("dummyEvent");
@@ -1806,8 +1806,7 @@ describe("Renderer", () => {
             const stub = sinon
               .stub(Hologram, "handleUiEvent")
               .callsFake(
-                (_event, _eventType, _operationSpecVdom, _defaultTarget) =>
-                  null,
+                (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
               );
 
             // A non-matching key is gated out - the handler never dispatches.
@@ -1881,8 +1880,7 @@ describe("Renderer", () => {
             const stub = sinon
               .stub(Hologram, "handleUiEvent")
               .callsFake(
-                (_event, _eventType, _operationSpecVdom, _defaultTarget) =>
-                  null,
+                (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
               );
 
             vdom.data.on.keydown({key: "Enter"});
@@ -2451,7 +2449,7 @@ describe("Renderer", () => {
         });
       });
 
-      describe("default operation target", () => {
+      describe("default dispatch target", () => {
         it("current stateful component", () => {
           const node = Type.tuple([
             Type.atom("component"),
@@ -2483,7 +2481,7 @@ describe("Renderer", () => {
           const stub = sinon
             .stub(Hologram, "handleUiEvent")
             .callsFake(
-              (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+              (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
 
           vdom[0].children[1].data.on.click("dummyEvent");
@@ -2522,7 +2520,7 @@ describe("Renderer", () => {
           const stub = sinon
             .stub(Hologram, "handleUiEvent")
             .callsFake(
-              (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+              (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
 
           vdom[0].children[1].data.on.click("dummyEvent");
@@ -2558,7 +2556,7 @@ describe("Renderer", () => {
           const stub = sinon
             .stub(Hologram, "handleUiEvent")
             .callsFake(
-              (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+              (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
 
           vdom.children[0].children[0].children[1].data.on.click("dummyEvent");
@@ -2594,7 +2592,7 @@ describe("Renderer", () => {
           const stub = sinon
             .stub(Hologram, "handleUiEvent")
             .callsFake(
-              (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+              (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
 
           vdom.children[0].children[0].children[1].data.on.click("dummyEvent");
@@ -2672,7 +2670,7 @@ describe("Renderer", () => {
           const stub = sinon
             .stub(Hologram, "handleUiEvent")
             .callsFake(
-              (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+              (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
 
           vdom[0].children[1].children[1].data.on.click("dummyEvent");
@@ -6770,6 +6768,50 @@ describe("Renderer", () => {
         "component vars = %{__hologram_vars__: true}",
       ]);
     });
+
+    it("recorded prop reads change nothing", () => {
+      const node = Type.tuple([
+        Type.atom("component"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module2"),
+        Type.list([
+          Type.tuple([
+            Type.bitstring("a"),
+            Type.keywordList([
+              [Type.atom("expression"), Type.tuple([Type.integer(1)])],
+            ]),
+          ]),
+          Type.tuple([
+            Type.bitstring("b"),
+            Type.keywordList([
+              [Type.atom("expression"), Type.tuple([Type.integer(2)])],
+            ]),
+            Type.list([Type.atom("x")]),
+          ]),
+          Type.tuple([
+            Type.bitstring("c"),
+            Type.keywordList([
+              [Type.atom("expression"), Type.tuple([Type.integer(3)])],
+            ]),
+            Type.atom("all"),
+          ]),
+        ]),
+        Type.list(),
+      ]);
+
+      const result = Renderer.renderDom(
+        node,
+        context,
+        slots,
+        defaultTarget,
+        parentTagName,
+      );
+
+      assert.deepStrictEqual(result, [
+        vnode("div", {attrs: {}, on: {}}, [
+          "prop_a = 1, prop_b = 2, prop_c = 3",
+        ]),
+      ]);
+    });
   });
 
   describe("component prop spread", () => {
@@ -7118,6 +7160,29 @@ describe("Renderer", () => {
         `event bindings can't be set through a spread, got the "$click" key`,
       );
     });
+
+    it("recorded prop reads change nothing", () => {
+      const propsDom = [
+        Type.tuple([
+          Type.atom("spread"),
+          Type.tuple([
+            Type.map([[Type.atom("prop_1"), Type.bitstring("my_value_1")]]),
+          ]),
+          Type.list([Type.atom("x")]),
+        ]),
+        Type.tuple([
+          Type.bitstring("prop_2"),
+          Type.keywordList([
+            [Type.atom("expression"), Type.tuple([Type.integer(2)])],
+          ]),
+          Type.list([Type.atom("x")]),
+        ]),
+      ];
+
+      assert.deepStrictEqual(renderComponent(module16, propsDom), [
+        'component vars = %{__hologram_vars__: true, prop_1: "my_value_1", prop_2: 2}',
+      ]);
+    });
   });
 
   describe("stateless component", () => {
@@ -7254,7 +7319,7 @@ describe("Renderer", () => {
     it("with a missing key read from a map the template builds, template without vars", () => {
       const node = Type.tuple([
         Type.atom("component"),
-        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module126"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module176"),
         Type.list(),
         Type.list(),
       ]);
@@ -8635,7 +8700,7 @@ describe("Renderer", () => {
       const stub = sinon
         .stub(Hologram, "handleUiEvent")
         .callsFake(
-          (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+          (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
         );
 
       result.data.on.click("dummyEvent");
@@ -8820,6 +8885,54 @@ describe("Renderer", () => {
         result,
         vnode("constructor", {attrs: {}, on: {}}, []),
       );
+    });
+
+    it("recorded prop reads change nothing", () => {
+      const attrsDom = Type.list([
+        Type.tuple([
+          Type.bitstring("title"),
+          Type.keywordList([
+            [Type.atom("expression"), Type.tuple([Type.integer(123)])],
+          ]),
+          Type.list([Type.atom("x")]),
+        ]),
+        Type.tuple([
+          Type.atom("spread"),
+          Type.tuple([Type.map([[Type.atom("lang"), Type.bitstring("aaa")]])]),
+          Type.atom("all"),
+        ]),
+      ]);
+
+      const result = render(dynamicTag(Type.bitstring("div"), attrsDom));
+
+      assert.deepStrictEqual(
+        result,
+        vnode("div", {attrs: {title: "123", lang: "aaa"}, on: {}}, []),
+      );
+    });
+
+    it("a recorded spread next to an event and a key", () => {
+      const attrsDom = Type.list([
+        Type.tuple([
+          Type.bitstring("$key"),
+          Type.keywordList([[Type.atom("text"), Type.bitstring("abc:0")]]),
+        ]),
+        Type.tuple([
+          Type.bitstring("$click"),
+          Type.keywordList([[Type.atom("text"), Type.bitstring("my_action")]]),
+        ]),
+        Type.tuple([
+          Type.atom("spread"),
+          Type.tuple([Type.map([[Type.atom("title"), Type.bitstring("aaa")]])]),
+          Type.list([Type.atom("x")]),
+        ]),
+      ]);
+
+      const result = render(dynamicTag(Type.bitstring("div"), attrsDom));
+
+      assert.equal(result.key, "abc:0");
+      assert.deepStrictEqual(result.data.attrs, {title: "aaa"});
+      assert.equal(typeof result.data.on.click, "function");
     });
 
     it("tag name made of script and another word", () => {
@@ -9033,6 +9146,42 @@ describe("Renderer", () => {
         ]),
       ]);
     });
+
+    it("recorded prop reads change nothing", () => {
+      const propsDom = Type.list([
+        Type.tuple([
+          Type.bitstring("a"),
+          Type.keywordList([
+            [Type.atom("expression"), Type.tuple([Type.integer(1)])],
+          ]),
+        ]),
+        Type.tuple([
+          Type.bitstring("b"),
+          Type.keywordList([
+            [Type.atom("expression"), Type.tuple([Type.integer(2)])],
+          ]),
+          Type.list([Type.atom("x")]),
+        ]),
+        Type.tuple([
+          Type.atom("spread"),
+          Type.tuple([Type.map([[Type.atom("c"), Type.integer(3)]])]),
+          Type.atom("all"),
+        ]),
+      ]);
+
+      const result = render(
+        dynamicTag(
+          Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module2"),
+          propsDom,
+        ),
+      );
+
+      assert.deepStrictEqual(result, [
+        vnode("div", {attrs: {}, on: {}}, [
+          "prop_a = 1, prop_b = 2, prop_c = 3",
+        ]),
+      ]);
+    });
   });
 
   describe("dynamic tag node, slots", () => {
@@ -9173,7 +9322,7 @@ describe("Renderer", () => {
       const stub = sinon
         .stub(Hologram, "handleUiEvent")
         .callsFake(
-          (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+          (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
         );
 
       Renderer.listenerBindings[0].handler("dummyEvent");
@@ -9385,7 +9534,7 @@ describe("Renderer", () => {
       const stub = sinon
         .stub(Hologram, "handleUiEvent")
         .callsFake(
-          (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+          (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
         );
 
       const handler = Renderer.listenerBindings[0].handler;
@@ -9437,7 +9586,7 @@ describe("Renderer", () => {
       const stub = sinon
         .stub(Hologram, "handleUiEvent")
         .callsFake(
-          (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+          (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
         );
 
       const event = {target: {}};
@@ -9551,7 +9700,7 @@ describe("Renderer", () => {
       const stub = sinon
         .stub(Hologram, "handleUiEvent")
         .callsFake(
-          (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+          (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
         );
 
       const event = {target: {}};
@@ -9721,7 +9870,7 @@ describe("Renderer", () => {
       const stub = sinon
         .stub(Hologram, "handleUiEvent")
         .callsFake(
-          (_event, _eventType, _operationSpecVdom, _defaultTarget) => null,
+          (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
         );
 
       const entry = {

@@ -1,6 +1,7 @@
 defmodule Hologram.Compiler do
   @moduledoc false
 
+  alias Hologram.Auth.RoleGrant
   alias Hologram.Commons.FileUtils
   alias Hologram.Commons.PathUtils
   alias Hologram.Commons.PLT
@@ -14,7 +15,206 @@ defmodule Hologram.Compiler do
   alias Hologram.Compiler.Encoder
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.IR
+  alias Hologram.Compiler.QueryChains
+  alias Hologram.Compiler.QueryExtractor
+  alias Hologram.DB.Codec
+  alias Hologram.DB.IndexPlan
+  alias Hologram.Entity
+  alias Hologram.Entity.Derived
+  alias Hologram.Entity.Model
+  alias Hologram.Entity.ServerOnly
+  alias Hologram.Entity.Validator
+  alias Hologram.Job
+  alias Hologram.Policy
+  alias Hologram.Policy.Edges
+  alias Hologram.Query.Ordering
+  alias Hologram.Query.Shape
+  alias Hologram.Query.Stage
+  alias Hologram.Query.Window
   alias Hologram.Reflection
+  alias Hologram.Runtime.Serializer
+  alias Hologram.Sync.Fill
+  alias Hologram.Sync.Frame
+
+  # The options a write is judged against, which is why they are the ones baked into the client's
+  # model, bar those of a server-only attribute, which stay on the server. They are baked as the
+  # validator applies them, defaults included, such as a text attribute's min_length of 1. What is
+  # missing from the list is missing on purpose: :values already travels as the entry's enum values,
+  # :default as its defaults, and :server_only as the names a client is told it may not have.
+  @baked_constraint_opts [
+    :format,
+    :in,
+    :length,
+    :max,
+    :max_length,
+    :min,
+    :min_length,
+    :optional,
+    :unique
+  ]
+
+  # The MFAs whose presence in a page's client code makes the page a permission checker - one
+  # that reads grant rows in the browser. The grant verbs join can?/3 because each asks the gate
+  # locally before it writes, and the role checks because they read the grant rows themselves.
+  #
+  # What being a checker buys a page: the grant type and the types its rules read among the page's
+  # own types, filled first (first-render completeness), and, build-wide, that they sync at all.
+  @permission_mfas [
+    {Hologram.Auth, :can?, 3},
+    {Hologram.Auth, :can?, 4},
+    {Hologram.Auth, :grant_role, 3},
+    {Hologram.Auth, :grant_role, 4},
+    {Hologram.Auth, :has_role?, 2},
+    {Hologram.Auth, :has_role?, 3},
+    {Hologram.Auth, :revoke_role, 3},
+    {Hologram.Auth, :revoke_role, 4}
+  ]
+
+  # The calls an app spells an entity operation at, each with the position of the argument the
+  # operation is read from.
+  @operation_asks %{{Hologram.Auth, :can?, 3} => 1, {Hologram.Auth, :can?, 4} => 1}
+
+  # The modules the runtime entry file always imports, by class and file under the js dir.
+  @runtime_imports [
+    {"Bitstring", "bitstring.mjs"},
+    {"ERTS", "erts.mjs"},
+    {"Hologram", "hologram.mjs"},
+    {"HologramBoxedError", "errors/boxed_error.mjs"},
+    {"HologramInterpreterError", "errors/interpreter_error.mjs"},
+    {"Interpreter", "interpreter.mjs"},
+    {"MemoryStorage", "memory_storage.mjs"},
+    {"PerformanceTimer", "performance_timer.mjs"},
+    {"Type", "type.mjs"},
+    {"Utils", "utils.mjs"}
+  ]
+
+  # The name the data model bundle's file starts with, and the bundle's name in a size error.
+  @data_model_bundle_name "data-model"
+
+  # The struct a field of each attribute type is in the browser (see Model.boxValue in
+  # assets/js/model.mjs).
+  @field_struct_types %{date: Date, datetime: DateTime, time: Time}
+
+  # The structs a row holds whatever its type declares (see Model.box in assets/js/model.mjs): its
+  # metadata, and what stands in for a field it wasn't given.
+  @row_struct_types [
+    Hologram.Entity.Metadata,
+    Hologram.Entity.NotIncluded,
+    Hologram.Entity.ServerOnly
+  ]
+
+  # The runtime's classes a page bundle, a chunk or the data model bundle is defined with (see
+  # render_script_deps/1). The keys of Hologram.#deps in assets/js/hologram.mjs.
+  @script_deps ~w(
+    Bitstring
+    ERTS
+    ElementRefRegistry
+    HologramBoxedError
+    HologramInterpreterError
+    Interpreter
+    MemoryStorage
+    Type
+    Utils
+  )
+
+  # The key of a struct's type in the pairs of a map literal's IR.
+  @struct_key_ir %IR.AtomType{value: :__struct__}
+
+  # The hand-written runtime modules a build ships only when it needs them, each with its file under
+  # the js dir, its class, the handle the runtime reads it through and the Elixir modules whose
+  # manually ported functions it defines. The handle is a public static of Hologram, null when the
+  # module is not shipped, which the runtime calls through `?.`. The bundler only follows imports,
+  # so a module no other runtime module imports is left out of a bundle whose entry file does not
+  # import it either.
+  @optional_runtime_subsystems [
+    data_layer: %{
+      class: "DataLayer",
+      file: "data_layer.mjs",
+      handle: "dataLayer",
+      ported_modules: [
+        Hologram.Auth,
+        Hologram.DB,
+        Hologram.Entity,
+        Hologram.Job,
+        Hologram.Query.Stage
+      ]
+    }
+  ]
+
+  @typedoc """
+  The definition of every derived field of a build, keyed by entity type and field name, and the
+  modules a walk followed calls into resolving them - besides the entity types, the modules whose
+  edits can change a definition (see `resolve_derived_definitions/2`).
+  """
+  @type derived_definitions :: %{
+          definitions: %{{module, atom} => Derived.definition()},
+          read_modules: [module]
+        }
+
+  @typedoc """
+  What the data layer keeps of a page's reach between compiles: whether the page's client code
+  reaches a permission check (see `pages_checking_permissions/1`), the atoms its client code spells
+  (see `build_kept_page_reach/4`), the modules it names, which are the ones it reaches, the struct
+  types it names and the ones the implementations it can dispatch to spell, the modules those
+  implementations reach, which only say when an edit moves the page's reach, whether one of the
+  components among them reads the session user from the context, and the queries its client code
+  writes in one piece (see `Hologram.Compiler.QueryChains`).
+  """
+  @type kept_page_reach :: %{
+          atoms: MapSet.t(atom),
+          checks_permissions?: boolean,
+          impl_modules: MapSet.t(module),
+          modules: MapSet.t(module),
+          query_chains: [QueryChains.t()],
+          reads_session_user?: boolean
+        }
+
+  @typedoc """
+  What a page's client code reaches (see `list_reach_by_page/2`): the MFAs reachable from it, the
+  struct types it names, which carry no MFA of their own in the list, and, once `put_impl_mfas/2`
+  has added them, the MFAs it reaches through the protocol implementations for struct types.
+  """
+  @type page_reach :: %{
+          required(:mfas) => [mfa],
+          required(:types) => [module],
+          optional(:impl_mfas) => [mfa]
+        }
+
+  @typedoc """
+  What the data layer reads of the MFAs a walk of protocol implementations lists (see
+  `read_impl_mfas/3`): the atoms they spell, the modules they name, the queries they write in one
+  piece, and whether they check permissions or read the session user.
+  """
+  @type impl_read :: %{
+          atoms: MapSet.t(atom),
+          checks_permissions?: boolean,
+          names: MapSet.t(module),
+          query_chains: [QueryChains.t()],
+          reads_session_user?: boolean
+        }
+
+  @typedoc """
+  The walks of each page's protocol implementations with the types it holds through rows (see
+  `fold_held_impls/5`), by page and by the held types of the walk: what it read, and the modules it
+  reached and named, an edit of which makes it stale.
+  """
+  @type held_impl_walks :: %{
+          module => %{MapSet.t(module) => %{modules: MapSet.t(module), read: impl_read}}
+        }
+
+  @typedoc """
+  What the client's data layer is compiled with (see `build_sync_constants/2`).
+  """
+  @type sync_constants :: %{
+          data_model_digest: String.t() | nil,
+          entity_types: MapSet.t(module),
+          lazy_types: list(module),
+          page_types: %{module => list(module)},
+          policy_digest: String.t() | nil,
+          role_modules: list(module),
+          synced_types: list(module),
+          user_entity: module | nil
+        }
 
   @type js_input_fingerprint ::
           {:digest, integer} | {:stat, non_neg_integer, non_neg_integer} | :fresh | :missing
@@ -35,7 +235,7 @@ defmodule Hologram.Compiler do
           | {:component, module}
 
   # A chunk whose rendered definitions are smaller than this many bytes is folded into another
-  # chunk (see fold_small_chunks/2), because shipping it as a file of its own costs more than it
+  # chunk (see fold_small_chunks/3), because shipping it as a file of its own costs more than it
   # holds. The measured part: a bundled chunk with no function is 403 bytes, and the response
   # headers of a static script are about 185 bytes, so a file costs about 590 bytes on the wire
   # before its first function. Rendered definitions minify to about 0.69 of their size (measured on
@@ -190,6 +390,202 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
+  Returns every place the build spells an entity operation at, sorted by the calling function:
+  each call of `Hologram.Auth.can?/3` or `can?/4` found in the IR of the functions the call graph names as
+  its callers, with the line of the call and the operation it names - a literal atom, a literal
+  `{name, role}` tuple of atoms, a literal `{:update, field}` or `{:update, fields}` tuple, or
+  `{:dynamic}` when the operation is computed and the build cannot read it - a tuple rather than an
+  atom, so a name an allow line carries, `:dynamic` included, is never mistaken for it.
+
+  Takes the UNSPLIT call graph - `can?/3` and `can?/4` are hand-ported, so the runtime graph no longer holds the
+  vertices whose callers this reads. The IR of a caller whose module the call graph's module info
+  PLT holds is built into the IR PLT when it is missing (the compile task builds IR as it is read,
+  see `build_missing_ir!/2`); a caller the IR PLT does not hold after that is skipped, as
+  `validate_prop_usages/2` skips one.
+
+  ## Options
+
+    * `:modules` - the modules whose callers are read, for a compile that validated the rest
+      already; every caller is read without it (default: none).
+  """
+  @spec operation_asks(CallGraph.t(), PLT.t(), T.opts()) ::
+          list(%{mfa: mfa, line: integer | nil, operation: Entity.operation() | {:dynamic}})
+  def operation_asks(call_graph, ir_plt, opts \\ []) do
+    callers =
+      @operation_asks
+      |> Map.keys()
+      |> Enum.map(fn {module, _function, _arity} -> module end)
+      |> Enum.uniq()
+      |> Enum.flat_map(&CallGraph.remote_incoming_edges(call_graph, &1))
+      |> Enum.filter(fn {_from, to} -> Map.has_key?(@operation_asks, to) end)
+      |> Enum.map(fn {from, _to} -> from end)
+      |> Enum.filter(&match?({_module, _function, _arity}, &1))
+      |> Enum.uniq()
+      |> Enum.sort()
+      |> scope_callers(opts[:modules])
+
+    build_caller_ir!(callers, CallGraph.module_info_plt(call_graph), ir_plt)
+
+    Enum.flat_map(callers, &caller_operation_asks(&1, ir_plt))
+  end
+
+  @doc """
+  Returns the optional runtime subsystems: the hand-written runtime modules a build ships only when
+  it needs them, by key, each with its file under the js dir, its class, the name of the
+  `Hologram` static the runtime reads it through and the Elixir modules whose manually ported
+  functions it defines.
+  """
+  @spec optional_runtime_subsystems() ::
+          keyword(%{
+            class: String.t(),
+            file: String.t(),
+            handle: String.t(),
+            ported_modules: [module]
+          })
+  def optional_runtime_subsystems, do: @optional_runtime_subsystems
+
+  @doc """
+  Returns the pages that can check permissions on the CLIENT - the ones whose bundled code
+  reaches one of `permission_mfas/0`: a permission check, which reads the rules and the server's
+  verdicts, and the grant rows when the model has a grant store, a role check, which reads grant
+  rows, or a grant verb, which asks the same gate locally before it writes - from what each page's
+  client code reaches, as `list_reach_by_page/2` lists it.
+
+  Takes the pages' reach on the call graph BEFORE manually ported MFAs are removed: every one of
+  those MFAs is ported, so the graph the bundles are derived from no longer holds the vertex to ask
+  about. Reachability is read through the same page walk the bundles use, so what syncs the grant
+  rows is what actually ships - a `can?` reached only from command handlers, which run on the
+  server, does not.
+
+  Whether the app has a grant store at all is not asked here: a data model with no user entity
+  type has none - the framework's grant entity joins the data model only with one - and what syncs
+  the grant rows checks that where it reads this list (see `build_sync_constants/2`).
+  """
+  @spec pages_checking_permissions([{module, page_reach}]) :: list(module)
+  def pages_checking_permissions(reach_by_page) do
+    for {page_module, %{mfas: mfas}} <- reach_by_page,
+        Enum.any?(mfas, &(&1 in @permission_mfas)) do
+      page_module
+    end
+  end
+
+  @doc """
+  Returns the pages whose client code reaches a permission check only through a protocol
+  implementation for a struct type, from each page's reach with its implementation MFAs (see
+  `put_impl_mfas/2`).
+
+  Those MFAs are listed on the graph without the manually ported functions, which every permission
+  MFA is one of, so the given call graph, which still holds them, says which of the MFAs call one.
+  Asked this way because a walk of the implementations on that graph would follow the Elixir bodies
+  of the ported functions, which don't run on the client.
+  """
+  @spec pages_checking_permissions_in_impls([{module, page_reach}], CallGraph.t()) :: [module]
+  def pages_checking_permissions_in_impls(reach_by_page, call_graph) do
+    callers = CallGraph.list_callers(call_graph, @permission_mfas)
+
+    for {page_module, reach} <- reach_by_page,
+        reach
+        |> Map.get(:impl_mfas, [])
+        |> Enum.any?(&MapSet.member?(callers, &1)) do
+      page_module
+    end
+  end
+
+  @doc """
+  Returns true when some page checks permissions on the client, or false otherwise - from what the
+  data layer keeps of each page's reach (see `build_kept_page_reach/4`).
+
+  What it gates is build-wide: the related rows a checking query embeds beside the rows it returns
+  (see `Hologram.Query.Window.embed/2`), the types sync sends for the rules to read, and the
+  server's verdicts its rows carry. The rules and roles ship with every build that has a data model (see
+  `build_sync_constants/2`).
+
+  Whether the data model has a grant store is not asked: one with no user entity type has none,
+  but its pages still check rules that name no role - an app with no logins calls `can?/3` for
+  the anonymous session, and the browser answers it from the server's verdicts like any other. What
+  needs the grant store, the grant type's rows, checks for it on its own (see
+  `build_sync_constants/2`).
+  """
+  @spec permission_checking?(%{module => kept_page_reach}) :: boolean
+  def permission_checking?(reach_by_page) do
+    Enum.any?(reach_by_page, fn {_page_module, reach} -> reach.checks_permissions? end)
+  end
+
+  @doc false
+  @spec permission_mfas() :: list(mfa)
+  # Read by the test that pins every permission MFA as a manually ported one: a page reaching one
+  # of these in client code would otherwise have the verb's server call tree transpiled into its
+  # bundle, down to a NIF. The two lists live in two modules for two reasons, and this is the
+  # invariant that ties them.
+  def permission_mfas, do: @permission_mfas
+
+  @doc """
+  Adds to each page's reach the MFAs its client code reaches through the protocol implementations
+  for struct types (see `CallGraph.list_page_impl_mfas/5`), one task per page through a shared
+  graph. Give it the graph without the manually ported functions.
+  """
+  @spec put_impl_mfas([{module, page_reach}], CallGraph.t()) :: [{module, page_reach}]
+  def put_impl_mfas([], _call_graph), do: []
+
+  def put_impl_mfas(reach_by_page, call_graph) do
+    module_info_plt = CallGraph.module_info_plt(call_graph)
+    analyses = PLT.start()
+
+    try do
+      CallGraph.with_shared_graph(call_graph, fn read_graph ->
+        seeds = CallGraph.page_impl_seeds(read_graph.(), module_info_plt)
+
+        TaskUtils.map_concurrently(reach_by_page, fn {page_module, reach} ->
+          impl_mfas =
+            CallGraph.list_page_impl_mfas(
+              read_graph.(),
+              page_module,
+              analyses,
+              module_info_plt,
+              seeds
+            )
+
+          {page_module, Map.put(reach, :impl_mfas, impl_mfas)}
+        end)
+      end)
+    after
+      PLT.stop(analyses)
+    end
+  end
+
+  @doc false
+  @spec server_only_mfas() :: list(mfa)
+  # None of these may be manually ported: a ported function leaves the graph the reach is listed
+  # on, so the check could never see a page reaching it.
+  defdelegate server_only_mfas, to: CallGraph
+
+  @doc """
+  Refuses a page whose client code reaches a function that runs only on the server, or returns :ok.
+
+  Takes each page's reach as the compile task lists it. Command handlers and the initialization a
+  page or component runs on the server are not part of a page's reach, so a call made there
+  passes. A function that runs only on the server reached from client code would have its server
+  call tree transpiled into the page's bundle, down to the database driver, and fail in the
+  browser when the code runs - the build fails instead, naming the page and the function. The
+  pages are judged in module order, so the same build always names the same page.
+
+  Raises Hologram.CompileError.
+  """
+  @spec validate_server_only_mfas!([{module, page_reach}]) :: :ok
+  def validate_server_only_mfas!(reach_by_page) do
+    server_only_mfas = CallGraph.server_only_mfas()
+
+    reach_by_page
+    |> Enum.sort_by(fn {page_module, _reach} -> page_module end)
+    |> Enum.each(fn {page_module, %{mfas: mfas}} ->
+      case Enum.find(mfas, &(&1 in server_only_mfas)) do
+        nil -> :ok
+        mfa -> raise Hologram.CompileError, message: server_only_mfa_message(page_module, mfa)
+      end
+    end)
+  end
+
+  @doc """
   Builds the call graph of all modules in the project.
   """
   @spec build_call_graph :: CallGraph.t()
@@ -203,7 +599,7 @@ defmodule Hologram.Compiler do
   calling process, like every PLT); the compile task builds its own instead and passes it to
   `build_call_graph/2`.
 
-  Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/compiler/build_call_graph_1/README.md
+  Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_call_graph_1/README.md
   """
   @spec build_call_graph(PLT.t()) :: CallGraph.t()
   def build_call_graph(ir_plt) do
@@ -282,13 +678,14 @@ defmodule Hologram.Compiler do
       signature holds the type. A type no chunk's signature holds has no entry.
 
     * `{:page, page}` - the digests of the chunks a page preloads, sorted: the ones its own types
-      need and the ones the given runtime types need. A page that preloads none has an empty list.
+      need and the ones the given shared types need. A page that preloads none has an empty list.
 
   A chunk's digest names its file (see `Hologram.Router.Helpers.chunk_bundle_path/1`).
 
   Takes the chunks' bundle infos by signature (see `bundle/4`), each page's types (see
-  `CallGraph.list_page_chunk_types/4`) and the struct types the runtime's code names (see
-  `CallGraph.runtime_analysis/1`).
+  `CallGraph.list_page_chunk_types/4`) and the types every page needs: the struct types the
+  runtime's code names (see `CallGraph.runtime_analysis/1`) and the ones whose implementations run
+  on synced rows (see `merge_held_chunks/2`).
   """
   @spec build_chunk_registry_plt(
           %{MapSet.t(module) => map},
@@ -299,7 +696,7 @@ defmodule Hologram.Compiler do
   def build_chunk_registry_plt(
         bundle_infos_by_signature,
         chunk_types_by_page,
-        runtime_types,
+        shared_types,
         opts
       ) do
     digests_by_type =
@@ -316,7 +713,7 @@ defmodule Hologram.Compiler do
       Enum.map(chunk_types_by_page, fn {page, types} ->
         digests =
           types
-          |> Enum.concat(runtime_types)
+          |> Enum.concat(shared_types)
           |> Enum.flat_map(&Map.get(digests_by_type, &1, []))
           |> Enum.uniq()
           |> Enum.sort()
@@ -333,6 +730,86 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
+  Builds the JavaScript source of the data model bundle from the given statement, which sets the
+  client's data layer constants (see `build_sync_constants_js/1`).
+
+  The statement cannot run when the bundle does: the terms it builds need the runtime's classes,
+  and the bundle can run before the runtime has. So the bundle leaves a function behind that runs
+  the statement given the runtime's classes, and dispatches `hologram:dataModelLoaded`, and the
+  runtime calls the function before it boots (see `defineDataModel()` in
+  `assets/js/hologram.mjs`).
+  """
+  @spec build_data_model_js(String.t()) :: String.t()
+  def build_data_model_js(sync_constants_js) do
+    """
+    "use strict";
+
+    globalThis.Hologram ??= {};
+
+    globalThis.Hologram.pendingDataModel = (deps) => {
+      #{render_script_deps(2)}
+
+      #{sync_constants_js}
+    };
+
+    document.dispatchEvent(new CustomEvent("hologram:dataModelLoaded"));\
+    """
+  end
+
+  @doc """
+  Returns the access needs of the statements the server runs that the build knows of (see
+  `Hologram.DB.IndexPlan.needs/3`), given the shapes of the queries the code writes (see
+  `list_query_shapes/1`):
+
+    * each synced type's fill, policied,
+    * each entity type bare, as `DB.read/1` reads it, raw and policied,
+    * each query chain the code writes, raw - recorded wherever it is written, a derived field's
+      body included, so a chain only the browser reads can add an index no statement uses, which
+      costs writes where missing one would cost a scan. A shape the stages refuse when replayed,
+      or one on a type the mapping doesn't hold, gives nothing.
+
+  Policied is under the read rules of a logged-in session and of an anonymous one. The read rules
+  give the needs a policied read of any shape shares, so a query the code writes - raw, policied
+  as `DB.read/1` reads it, or as a derived field's render reads it - needs no more than its raw
+  needs and its type's bare ones. A query built at run time, which records no shape, has its
+  type's bare needs.
+  """
+  @spec build_index_needs(list(module), list(Shape.t()), %{module => %{atom => any}}) ::
+          list(IndexPlan.need())
+  def build_index_needs(synced_types, query_shapes, mapping) do
+    fill_terms = Enum.map(synced_types, &Fill.term(&1, synced_types))
+
+    bare_terms =
+      mapping
+      |> Map.keys()
+      |> Enum.sort()
+      |> Enum.map(&Stage.normalize/1)
+
+    server_terms =
+      for shape <- query_shapes,
+          {:ok, term} <- [Shape.replay(shape)],
+          Map.has_key?(mapping, term.entity),
+          do: term
+
+    raw_needs = Enum.flat_map(bare_terms ++ server_terms, &IndexPlan.needs(&1, mapping))
+    policied_needs = Enum.flat_map(fill_terms ++ bare_terms, &policied_needs(&1, mapping))
+
+    Enum.uniq(raw_needs ++ policied_needs)
+  end
+
+  @doc """
+  Builds the index needs PLT, whose one item is the access needs the build derived (see
+  `build_index_needs/3`), and returns it with the path to dump it at.
+  """
+  @spec build_index_needs_plt(list(IndexPlan.need()), T.opts()) :: {PLT.t(), T.file_path()}
+  def build_index_needs_plt(index_needs, opts) do
+    plt = PLT.start(items: [needs: index_needs], supervisor: opts[:supervisor])
+    dump_path = Path.join([opts[:build_dir], Reflection.index_needs_plt_dump_file_name()])
+
+    {plt, dump_path}
+  end
+
+  @doc """
   Builds IR persistent lookup table (PLT) of all modules in the project.
   Pass `modules:` to build IR for exactly those modules instead of listing them; the compile task passes the
   module info PLT's keys.
@@ -340,11 +817,14 @@ defmodule Hologram.Compiler do
   compiles.
   A module with a consolidated beam on the code path is read from it, whatever beam the VM loaded the
   module from.
+  Neither an entity type's struct, its derived `Inspect` implementation, nor a struct literal of it in
+  any module holds a default of a server-only attribute in the IR, and nor does a pattern of the whole
+  struct, see `hide_server_only_defaults/2`.
 
-  Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/compiler/build_ir_plt_1/README.md
+  Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_ir_plt_0/README.md
   """
   @spec build_ir_plt(T.opts()) :: PLT.t()
-  # credo:disable-for-lines:27 Credo.Check.Refactor.Nesting
+  # credo:disable-for-lines:40 Credo.Check.Refactor.Nesting
   # The above Credo check is disabled because the function is optimised this way
   def build_ir_plt(opts \\ []) do
     ir_plt = opts[:plt] || PLT.start(opts)
@@ -361,32 +841,243 @@ defmodule Hologram.Compiler do
     # when resolve_beam_source/2 goes (see the removal note there).
     umbrella? = Reflection.umbrella?()
 
-    modules
-    |> Enum.chunk_every(chunk_size)
-    |> TaskUtils.map_concurrently(fn module_chunk ->
-      Enum.each(module_chunk, fn module ->
-        beam_source = resolve_beam_source(module, consolidated_beams, umbrella?)
+    # An entity type is asked about once per build, however many struct literals of it there are.
+    hidden_values_plt = PLT.start()
 
-        if beam_source do
-          ir = IR.for_module(module, beam_source)
-          PLT.put(ir_plt, module, ir)
-        end
+    try do
+      modules
+      |> Enum.chunk_every(chunk_size)
+      |> TaskUtils.map_concurrently(fn module_chunk ->
+        Enum.each(module_chunk, fn module ->
+          beam_source = resolve_beam_source(module, consolidated_beams, umbrella?)
+
+          if beam_source do
+            ir =
+              module
+              |> IR.for_module(beam_source)
+              |> hide_server_only_defaults(hidden_values_plt)
+
+            PLT.put(ir_plt, module, ir)
+          end
+        end)
       end)
-    end)
+    after
+      PLT.stop(hidden_values_plt)
+    end
 
     ir_plt
   end
 
   @doc """
+  Folds what each page's client code reaches, as `list_reach_by_page/2` lists it, into what the data
+  layer keeps of it (see `kept_page_reach`), keyed by page module. A page reads the session user when
+  one of the components among the reached modules, told by the given module info PLT, or the page
+  itself declares a prop taking it from the context (`from_context: {Hologram, :user}`).
+  The pages checking permissions are given as `pages_checking_permissions/1` lists them, from the
+  pages' reach on the call graph BEFORE manually ported MFAs are removed.
+
+  The atoms are every atom literal in the IR of the functions a page's client code reaches, read
+  from the given IR PLT, which the modules it lacks are built into first. They name what the page's
+  code reads of the data model without a walk of it: a relationship it includes or a path goes
+  through, a derived field it reads, a field a template reads off a row (see
+  `build_sync_constants/2`). Every function is read but Elixir's and Hologram's, which never name
+  the app's model, and the generated functions of entity types and Ecto schemas
+  (`__relationships__/0`, `__schema__/1` and the like), which name every relationship and field
+  their module declares. Kept whole, not narrowed to the names the model declares now: a model
+  change derives again without listing the pages again. A function many pages reach is read once.
+
+  The functions a page reaches through protocol implementations (see `put_impl_mfas/2`) are read the
+  same way, since they run in the browser too. The modules they count as naming are the ones they
+  spell, not the ones they reach, and an implementation doesn't name the type it's written for: a
+  `to_string` matching `%AuditLog{}` doesn't make a type only server code names sync. A query
+  written in one piece in such a function does name its root, its own type included. The
+  implementations of the types a page holds only through rows are read by `fold_held_impls/5`.
+
+  Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_kept_page_reach_4/README.md
+  """
+  @spec build_kept_page_reach([{module, page_reach}], [module], PLT.t(), PLT.t()) :: %{
+          module => kept_page_reach
+        }
+  def build_kept_page_reach(reach_by_page, permission_checking_pages, module_info_plt, ir_plt) do
+    checking_pages = MapSet.new(permission_checking_pages)
+    read_by_mfa = read_by_mfa(reach_by_page, module_info_plt, ir_plt)
+    read_of = &Map.get(read_by_mfa, &1, %{atoms: MapSet.new(), chains: [], names: MapSet.new()})
+
+    Map.new(reach_by_page, fn {page_module, reach} ->
+      impl_mfas = Map.get(reach, :impl_mfas, [])
+      impl_reads = Enum.map(impl_mfas, read_of)
+      reads = Enum.map(reach.mfas, read_of) ++ impl_reads
+
+      modules =
+        reach
+        |> list_reached_modules()
+        |> MapSet.new()
+        |> MapSet.union(impl_named_modules(impl_reads))
+
+      impl_modules = MapSet.new(impl_mfas, fn {module, _function, _arity} -> module end)
+
+      components =
+        modules
+        |> MapSet.union(impl_modules)
+        |> reached_components(module_info_plt)
+        |> Enum.concat([page_module])
+
+      atoms = Enum.reduce(reads, MapSet.new(), &MapSet.union(&2, &1.atoms))
+
+      query_chains =
+        reads
+        |> Enum.flat_map(& &1.chains)
+        |> Enum.uniq()
+
+      kept_reach = %{
+        atoms: atoms,
+        checks_permissions?: MapSet.member?(checking_pages, page_module),
+        impl_modules: impl_modules,
+        modules: modules,
+        query_chains: query_chains,
+        reads_session_user?: Enum.any?(components, &reads_session_user?/1)
+      }
+
+      {page_module, kept_reach}
+    end)
+  end
+
+  @doc """
+  Returns what the data layer reads of each given list of MFAs a walk of protocol implementations
+  listed (see `CallGraph.list_page_impl_mfas/5`), by the rules `build_kept_page_reach/4` reads a
+  page's implementations with: the modules they name are the ones they spell, minus an
+  implementation's own type, plus the roots of the queries they write in one piece.
+
+  Give it the call graph BEFORE manually ported MFAs are removed, which says which of the MFAs call
+  a permission function (see `pages_checking_permissions_in_impls/2`).
+  """
+  @spec read_impl_mfas(%{key => [mfa]}, CallGraph.t(), PLT.t()) :: %{key => impl_read}
+        when key: term
+  def read_impl_mfas(mfas_by_key, _call_graph, _ir_plt) when mfas_by_key == %{}, do: %{}
+
+  def read_impl_mfas(mfas_by_key, call_graph, ir_plt) do
+    module_info_plt = CallGraph.module_info_plt(call_graph)
+    callers = CallGraph.list_callers(call_graph, @permission_mfas)
+
+    read_by_mfa =
+      mfas_by_key
+      |> Enum.map(fn {key, mfas} -> {key, %{mfas: mfas}} end)
+      |> read_by_mfa(module_info_plt, ir_plt)
+
+    Map.new(mfas_by_key, fn {key, mfas} ->
+      reads =
+        mfas
+        |> Enum.map(&Map.get(read_by_mfa, &1))
+        |> Enum.reject(&is_nil/1)
+
+      names = impl_named_modules(reads)
+
+      components =
+        mfas
+        |> MapSet.new(fn {module, _function, _arity} -> module end)
+        |> MapSet.union(names)
+        |> reached_components(module_info_plt)
+
+      read = %{
+        atoms: Enum.reduce(reads, MapSet.new(), &MapSet.union(&2, &1.atoms)),
+        checks_permissions?: Enum.any?(mfas, &MapSet.member?(callers, &1)),
+        names: names,
+        query_chains:
+          reads
+          |> Enum.flat_map(& &1.chains)
+          |> Enum.uniq(),
+        reads_session_user?: Enum.any?(components, &reads_session_user?/1)
+      }
+
+      {key, read}
+    end)
+  end
+
+  @doc """
+  Folds into each page's kept reach what the protocol implementations of the types it holds through
+  rows read, so that the synced types, the page types, the permission check and the query check
+  count that code like the page's own. Returns the folded reach and the walks it took.
+
+  A page holds the types its code reaches by name, a relationship's target included, which the
+  page's own walk of the implementations doesn't count (see `CallGraph.list_page_impl_mfas/5`). So
+  the page is walked again with them as extra types, by the same rules: an implementation is
+  entered per protocol function the code reaches, and only for a type the page can hold. A type
+  only rules read isn't held: no code reads its rows by a name the build sees, and rules run with no
+  protocol dispatch. Nor is a type no session may read, since no row of it reaches a browser. The
+  structs a held row's fields are count as held too (see `list_row_types/1`), so an implementation
+  an app writes for `Date` is read like one for an entity type.
+
+  What an implementation names can bring more types, whose implementations can name more, so it
+  repeats until no page's held types change. Each read goes onto the page's reach as given, so a
+  reach kept from before folding holds no name of an implementation or relationship since removed.
+
+  A walk among the given kept ones, by page and held types, is reused.
+
+  Give it the graph without the manually ported functions, as `CallGraph.list_page_impl_mfas/5`
+  asks, and the call graph before they are removed (see `read_impl_mfas/3`).
+  """
+  @spec fold_held_impls(
+          %{module => kept_page_reach},
+          held_impl_walks,
+          CallGraph.t(),
+          CallGraph.t(),
+          PLT.t()
+        ) :: {%{module => kept_page_reach}, held_impl_walks}
+  def fold_held_impls(reach_by_page, kept_walks, split_graph, call_graph, ir_plt) do
+    module_info_plt = CallGraph.module_info_plt(call_graph)
+
+    analyses = PLT.start()
+
+    try do
+      CallGraph.with_shared_graph(split_graph, fn read_graph ->
+        context = %{
+          analyses: analyses,
+          call_graph: call_graph,
+          ir_plt: ir_plt,
+          kept_walks: kept_walks,
+          module_info_plt: module_info_plt,
+          read_graph: read_graph,
+          seeds: CallGraph.page_impl_seeds(read_graph.(), module_info_plt)
+        }
+
+        fold_held_impl_rounds(reach_by_page, reach_by_page, %{}, context)
+      end)
+    after
+      PLT.stop(analyses)
+    end
+  end
+
+  @doc """
+  Raises Hologram.CompileError when a query a page's client code writes in one piece is one no
+  browser may run (see `Hologram.Compiler.QueryChains.validate!/2`), from what the data layer keeps
+  of each page's reach (see `build_kept_page_reach/4`). Every page's queries are checked, kept ones
+  included, since what a query may ask for moves with the data model; a query many pages reach is
+  checked once.
+  """
+  @spec validate_query_chains!(%{module => kept_page_reach}, PLT.t() | nil) :: :ok
+  def validate_query_chains!(reach_by_page, module_info_plt) do
+    reach_by_page
+    |> Enum.flat_map(fn {_page_module, reach} -> reach.query_chains end)
+    |> Enum.uniq()
+    |> Enum.sort_by(fn chain -> chain.mfa end)
+    |> Enum.each(&QueryChains.validate!(&1, module_info_plt))
+  end
+
+  @doc """
   Builds the IR of the given modules that the IR PLT does not hold yet, and returns the PLT. The compile task
-  calls it for the modules it is about to read, once the call graph says which they are.
+  calls it for the modules it is about to read, once the call graph says which they are. When the PLT holds
+  every given module, it returns the PLT without reading the code path.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_missing_ir!_2/README.md
   """
   @spec build_missing_ir!(PLT.t(), [module]) :: PLT.t()
   def build_missing_ir!(ir_plt, modules) do
-    missing_modules = Enum.reject(modules, &PLT.member?(ir_plt, &1))
-    build_ir_plt(plt: ir_plt, modules: missing_modules)
+    # Asked before building: build_ir_plt/1 scans the code path for consolidated beams first, which
+    # costs more than reading a module's IR from the PLT.
+    case Enum.reject(modules, &PLT.member?(ir_plt, &1)) do
+      [] -> ir_plt
+      missing_modules -> build_ir_plt(plt: ir_plt, modules: missing_modules)
+    end
   end
 
   @doc """
@@ -461,6 +1152,33 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
+  Builds the page types PLT, where the keys are page modules and the values are the synced types a
+  session on each page fills first (see the `:page_types` of `build_sync_constants/2`), and returns
+  it with the path to dump it at.
+  """
+  @spec build_page_types_plt(%{module => list(module)}, T.opts()) :: {PLT.t(), T.file_path()}
+  def build_page_types_plt(page_types, opts) do
+    plt = PLT.start(items: Map.to_list(page_types), supervisor: opts[:supervisor])
+    dump_path = Path.join([opts[:build_dir], Reflection.page_types_plt_dump_file_name()])
+
+    {plt, dump_path}
+  end
+
+  @doc """
+  Builds the queries PLT, whose items are what a running app reads of the data layer - the derived
+  fields' definitions, the entity types sync sends rows of and those of them it sends only the rows
+  queries read, and whether a page checks permissions on the client - and returns it with the path
+  to dump it at.
+  """
+  @spec build_queries_plt(%{atom => any}, T.opts()) :: {PLT.t(), T.file_path()}
+  def build_queries_plt(queries, opts) do
+    plt = PLT.start(items: Map.to_list(queries), supervisor: opts[:supervisor])
+    dump_path = Path.join([opts[:build_dir], Reflection.queries_plt_dump_file_name()])
+
+    {plt, dump_path}
+  end
+
+  @doc """
   Builds JavaScript code for the given Hologram page.
 
   The page's reachable MFAs are given (see `CallGraph.list_page_mfas/5`), so that a caller building
@@ -520,7 +1238,10 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Builds Hologram runtime JavaScript source code.
+  Builds Hologram runtime JavaScript source code. A build that ships the data layer sets the
+  client's data layer constants in the data model bundle (see `build_data_model_js/1`), so the
+  runtime script carries none of the app's data model and a data model edit leaves it as it is. A
+  build that does not sets them to null here, and loads no data model bundle.
 
   The script starts the runtime once it has run. It waits for no page script: the runtime mounts
   the page when the scripts the page needs have announced themselves (see
@@ -534,6 +1255,10 @@ defmodule Hologram.Compiler do
       each module is asked, which reads the BEAM of a module that is not loaded (default: none).
     * `:module_metadata` - the stack trace metadata of modules, as `build_module_metadata/1` returns
       it; the modules it does not hold are read from the loaded modules (default: none).
+    * `:subsystems` - the keys of the optional runtime subsystems the build ships (see
+      `optional_runtime_subsystems/0`), each rendered as an import, a handle the runtime reads it
+      through and the clause heads of the functions it ports (required). Raises `ArgumentError` for
+      a key that is not an optional runtime subsystem.
   """
   @spec build_runtime_js(
           list(mfa),
@@ -545,6 +1270,22 @@ defmodule Hologram.Compiler do
         ) :: String.t()
   def build_runtime_js(runtime_mfas, ir_plt, encode_plt, async_mfas, app_versions, opts) do
     js_dir = Keyword.fetch!(opts, :js_dir)
+    subsystem_keys = Keyword.fetch!(opts, :subsystems)
+    subsystems = Enum.map(subsystem_keys, &fetch_optional_runtime_subsystem!/1)
+
+    # Set here only by a build without the data layer, so that the runtime does not wait for a data
+    # model bundle (see defineDataModel() in assets/js/hologram.mjs).
+    sync_constants_js =
+      if :data_layer in subsystem_keys, do: "", else: "\n\nglobalThis.Hologram.sync = null;"
+
+    runtime_import_statements =
+      subsystems
+      |> Enum.map(&{&1.class, &1.file})
+      |> Enum.concat(@runtime_imports)
+      |> Enum.sort()
+      |> Enum.map_join("\n", fn {class, file} ->
+        ~s/import #{class} from "#{js_dir}\/#{file}";/
+      end)
 
     %{imports: imports, bindings: bindings} =
       aggregate_js_imports(runtime_mfas, ir_plt, opts[:module_info_plt])
@@ -579,28 +1320,24 @@ defmodule Hologram.Compiler do
 
     manually_ported_clause_heads =
       ir_plt
-      |> render_manually_ported_clause_heads()
+      |> render_manually_ported_clause_heads(subsystems)
+      |> render_block()
+
+    subsystem_handles =
+      subsystems
+      |> Enum.map_join("\n", &"Hologram.#{&1.handle} = #{&1.class};")
       |> render_block()
 
     """
     "use strict";
 
-    import Bitstring from "#{js_dir}/bitstring.mjs";
-    import ERTS from "#{js_dir}/erts.mjs";
-    import Hologram from "#{js_dir}/hologram.mjs";
-    import HologramBoxedError from "#{js_dir}/errors/boxed_error.mjs";
-    import HologramInterpreterError from "#{js_dir}/errors/interpreter_error.mjs";
-    import Interpreter from "#{js_dir}/interpreter.mjs";
-    import MemoryStorage from "#{js_dir}/memory_storage.mjs";
-    import PerformanceTimer from "#{js_dir}/performance_timer.mjs";
-    import Type from "#{js_dir}/type.mjs";
-    import Utils from "#{js_dir}/utils.mjs";#{import_statements}
+    #{runtime_import_statements}#{import_statements}
 
     const startTime = PerformanceTimer.start();
 
-    globalThis.Hologram.config = #{client_config()};
+    globalThis.Hologram.config = #{client_config()};#{sync_constants_js}
 
-    ERTS.appVersions = #{render_app_versions(app_versions)};#{module_metadata_registration}#{js_bindings_registration_call}#{erlang_function_defs}#{elixir_function_defs}#{manually_ported_clause_heads}
+    ERTS.appVersions = #{render_app_versions(app_versions)};#{module_metadata_registration}#{js_bindings_registration_call}#{erlang_function_defs}#{elixir_function_defs}#{manually_ported_clause_heads}#{subsystem_handles}
 
     Hologram.run();
 
@@ -621,7 +1358,7 @@ defmodule Hologram.Compiler do
   are split into as few groups as the command line allows, at most 8191 characters each, which is
   well under the limit of Windows.
 
-  Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/compiler/bundle_2/README.md
+  Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/bundle_2/README.md
   """
   @spec bundle(list({module | String.t() | nil, T.file_path(), String.t()}), T.opts()) ::
           list(map)
@@ -963,9 +1700,10 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Creates runtime bundle entry file.
+  Creates runtime bundle entry file. Requires the `:subsystems` option: the keys of the optional
+  runtime subsystems to render.
 
-  Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/create_runtime_entry_file_5/README.md
+  Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/create_runtime_entry_file_6/README.md
   """
   @spec create_runtime_entry_file(
           list(mfa),
@@ -980,9 +1718,39 @@ defmodule Hologram.Compiler do
     |> build_runtime_js(ir_plt, encode_plt, async_mfas, app_versions,
       js_dir: opts[:js_dir],
       module_info_plt: opts[:module_info_plt],
-      module_metadata: opts[:module_metadata]
+      module_metadata: opts[:module_metadata],
+      subsystems: Keyword.fetch!(opts, :subsystems)
     )
     |> create_entry_file("runtime", opts[:tmp_dir])
+  end
+
+  @doc """
+  Returns the data model bundle a build with the given runtime subsystems serves from the given
+  static dir: its JavaScript source, built from the given statement (see `build_data_model_js/1`),
+  and the path it goes to, `data-model-<hash>.js` named by the hash of its content like every
+  bundle. `nil` when the subsystems leave out the data layer: the runtime script sets the client's
+  data layer constants to null itself then, and the page loads no data model bundle.
+
+  Asked of the subsystems rather than of the statement, so that the runtime script and the data
+  model bundle are decided by one fact: a kept statement can be older than the subsystems.
+
+  Raises when the bundle is bigger than the `:max_bundle_size` config value, on every compile,
+  whether or not its file is written: a bundle an earlier compile left in place still fails.
+  """
+  @spec data_model_bundle(String.t(), [atom], T.file_path()) ::
+          %{js: String.t(), static_bundle_path: T.file_path()} | nil
+  def data_model_bundle(sync_constants_js, subsystems, static_dir) do
+    if :data_layer in subsystems do
+      js = build_data_model_js(sync_constants_js)
+
+      if Application.get_env(:hologram, :max_bundle_size) do
+        ensure_bundle_size_within_limit!(@data_model_bundle_name, byte_size(js))
+      end
+
+      file_name = "#{@data_model_bundle_name}-#{data_model_bundle_digest(js)}.js"
+
+      %{js: js, static_bundle_path: Path.join(static_dir, file_name)}
+    end
   end
 
   @doc """
@@ -1006,9 +1774,9 @@ defmodule Hologram.Compiler do
 
   @doc """
   Deletes the IR of the given modules from the IR PLT and returns the PLT. The compile task calls it
-  with the removed and edited modules of a compile: a removed module's IR is not read again, and an
-  edited module's is built again from its new beam, with `build_missing_ir!/2`, by whatever reads it
-  in this compile or a later one.
+  with the removed and edited modules of a compile, and the modules that depend on a changed entity
+  type's struct: a removed module's IR is not read again, and another module's is built again from its
+  beam, with `build_missing_ir!/2`, by whatever reads it in this compile or a later one.
   """
   @spec delete_module_ir(PLT.t(), [module]) :: PLT.t()
   def delete_module_ir(ir_plt, modules) do
@@ -1128,7 +1896,7 @@ defmodule Hologram.Compiler do
   Returns the chunks to bundle, by signature, with the size of each chunk given:
 
     * `:chunks` - the given MFAs by signature (see `group_mfas_by_signature/1`) with the small
-      chunks folded into others (see `fold_small_chunks/2`).
+      chunks folded into others (see `fold_small_chunks/3`).
 
     * `:sizes` - the size of each given chunk, keyed by its MFAs: the size of its definitions as
       rendered, which holds the Erlang functions and the protocol dispatchers too, so the encode
@@ -1138,7 +1906,8 @@ defmodule Hologram.Compiler do
   chunk whose functions are the ones it was sized with, and whose modules were not edited since.
   The other chunks are sized: the IR their functions need is built into the IR PLT, the functions
   are encoded into the encode PLT (`encode_reachable_functions/5`) and each chunk is rendered
-  once. Takes the options `create_chunk_entry_files/5` takes, plus `:sizes`.
+  once. Takes the options `create_chunk_entry_files/5` takes, plus `:sizes` and `:held_types`, which
+  `fold_small_chunks/3` takes.
   """
   @spec fold_chunks(%{MapSet.t(module) => [mfa]}, PLT.t(), PLT.t(), MapSet.t(mfa), T.opts()) ::
           %{chunks: %{MapSet.t(module) => [mfa]}, sizes: %{[mfa] => non_neg_integer}}
@@ -1170,7 +1939,9 @@ defmodule Hologram.Compiler do
     size_by_signature =
       Map.new(mfas_by_signature, fn {signature, mfas} -> {signature, sizes[mfas]} end)
 
-    %{chunks: fold_small_chunks(mfas_by_signature, size_by_signature), sizes: sizes}
+    held_types = opts[:held_types] || MapSet.new()
+
+    %{chunks: fold_small_chunks(mfas_by_signature, size_by_signature, held_types), sizes: sizes}
   end
 
   @doc """
@@ -1183,6 +1954,11 @@ defmodule Hologram.Compiler do
 
   The smallest chunks are folded first, and a chunk that grew to the bound by what was folded into
   it stays.
+
+  A chunk whose signature holds one of the given held types is the one every page preloads (see
+  `merge_held_chunks/2`), so nothing is folded into it: a small chunk of an unrelated type would
+  load on every page. It's never folded away either, since a signature holding all of its types
+  would hold a held type, and so be that chunk.
 
   ## Examples
 
@@ -1202,15 +1978,16 @@ defmodule Hologram.Compiler do
   """
   @spec fold_small_chunks(
           %{MapSet.t(module) => [mfa]},
-          %{MapSet.t(module) => non_neg_integer}
+          %{MapSet.t(module) => non_neg_integer},
+          MapSet.t(module)
         ) :: %{MapSet.t(module) => [mfa]}
-  def fold_small_chunks(mfas_by_signature, size_by_signature) do
+  def fold_small_chunks(mfas_by_signature, size_by_signature, held_types \\ MapSet.new()) do
     {folded_mfas_by_signature, _sizes} =
       size_by_signature
       |> Enum.filter(fn {_signature, size} -> size < @chunk_fold_bound end)
       |> Enum.sort_by(fn {signature, size} -> {size, Enum.sort(signature)} end)
       |> Enum.reduce({mfas_by_signature, size_by_signature}, fn {signature, _size}, acc ->
-        fold_small_chunk(signature, acc)
+        fold_small_chunk(signature, acc, held_types)
       end)
 
     folded_mfas_by_signature
@@ -1286,12 +2063,140 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
+  Merges every chunk whose signature holds one of the given held types into one chunk, keyed by the
+  union of their signatures, with its MFAs sorted. Every page preloads it, so that the
+  implementations of the types a synced row can hold are there before any code reads a row, in one
+  file however many types there are. A struct type that shares a helper with a held type is in the
+  merged signature, so its lookup still gets that helper. Each MFA stays in one chunk. With no
+  held type, or no chunk holding one, the chunks are returned as they are.
+
+  ## Examples
+
+      iex> merge_held_chunks(
+      ...>   %{
+      ...>     MapSet.new([Date]) => [{String.Chars.Date, :to_string, 1}],
+      ...>     MapSet.new([Date, Time]) => [{Calendar.ISO, :zero_pad, 2}],
+      ...>     MapSet.new([Version]) => [{Version, :__struct__, 0}]
+      ...>   },
+      ...>   MapSet.new([Date])
+      ...> )
+      %{
+        MapSet.new([Date, Time]) => [
+          {Calendar.ISO, :zero_pad, 2},
+          {String.Chars.Date, :to_string, 1}
+        ],
+        MapSet.new([Version]) => [{Version, :__struct__, 0}]
+      }
+  """
+  @spec merge_held_chunks(%{MapSet.t(module) => [mfa]}, MapSet.t(module)) ::
+          %{MapSet.t(module) => [mfa]}
+  def merge_held_chunks(mfas_by_signature, held_types) do
+    {held_chunks, other_chunks} =
+      Map.split_with(mfas_by_signature, fn {signature, _mfas} ->
+        not MapSet.disjoint?(signature, held_types)
+      end)
+
+    if held_chunks == %{} do
+      mfas_by_signature
+    else
+      signature =
+        held_chunks
+        |> Map.keys()
+        |> Enum.reduce(&MapSet.union/2)
+
+      mfas =
+        held_chunks
+        |> Map.values()
+        |> Enum.concat()
+        |> Enum.sort()
+
+      Map.put(other_chunks, signature, mfas)
+    end
+  end
+
+  @doc """
+  Returns the struct types a synced row of the given entity types can hold: the entity types, the
+  structs their fields are in the browser, for the attributes a browser gets, the system attributes
+  and the derived fields, and the structs every row holds, its metadata and the stand-ins for a
+  field it wasn't given. A server-only attribute's value never reaches a browser.
+  """
+  @spec list_row_types(Enumerable.t(module)) :: MapSet.t(module)
+  def list_row_types(entity_types) do
+    entity_types
+    |> Enum.flat_map(&[&1 | @row_struct_types ++ field_struct_types(&1)])
+    |> MapSet.new()
+  end
+
+  @doc """
+  Returns the struct types with an implementation of a client protocol, given the chunks' entry
+  vertices by type (see `CallGraph.list_chunk_entries/2`): the ones with an entry other than their
+  own struct functions.
+  """
+  @spec list_impl_types(%{module => [CallGraph.vertex()]}) :: MapSet.t(module)
+  def list_impl_types(entries_by_type) do
+    for {type, entries} <- entries_by_type,
+        Enum.any?(entries, &(not match?({^type, :__struct__, _arity}, &1))),
+        into: MapSet.new() do
+      type
+    end
+  end
+
+  @doc """
   Returns the path of the gzip copy of the bundle at the given path: the bundle's path with `.gz`
   appended.
   """
   @spec gzip_path(T.file_path()) :: T.file_path()
   def gzip_path(bundle_path) do
     bundle_path <> ".gz"
+  end
+
+  @doc """
+  Returns the given module's IR as the client may have it, with no default of a server-only attribute:
+
+    * the struct an entity type's `__struct__/0` and `__struct__/1` build holds `%ServerOnly{}` in
+      each server-only attribute.
+    * the defaults that an `Inspect` implementation derived with `optional:` for an entity type
+      compares the fields with hold it too. A hand-written implementation that looks a default up
+      with the same code counts as derived.
+    * a struct literal of an entity type, which Elixir expands into every field with its default, is
+      left without the server-only attributes that hold their default, and the type's `__struct__/1`
+      fills them in. An attribute that `@enforce_keys` lists holds `%ServerOnly{}` instead, since
+      `__struct__/1` raises without it. A map literal of the whole struct, like the value of a module
+      attribute, becomes such a call, and one with other keys than the struct's holds `%ServerOnly{}`
+      too. An attribute set to another value keeps it.
+    * a pattern that spells every field of an entity type's struct, like a module attribute in a
+      clause head, holds `%ServerOnly{}` in place of the defaults. A pattern of some of the fields stays
+      as it is, with the values the code spells.
+    * a function clause changed in its head or its guards loses its blame, whose texts spell the
+      defaults.
+
+  The server runs the modules themselves, so a struct built there holds the declared default.
+
+  What is hidden of each entity type is kept in the given PLT, for the other modules of a build.
+  Without one it is looked up each time.
+  """
+  @spec hide_server_only_defaults(IR.ModuleDefinition.t(), PLT.t() | nil) ::
+          IR.ModuleDefinition.t()
+  def hide_server_only_defaults(module_def, hidden_values_plt \\ nil)
+
+  # The grant type declares no server-only attribute, and listing its attributes reads the compiled
+  # data model, which the IR can be built without.
+  def hide_server_only_defaults(
+        %IR.ModuleDefinition{module: %IR.AtomType{value: RoleGrant}} = module_def,
+        _hidden_values_plt
+      ) do
+    module_def
+  end
+
+  def hide_server_only_defaults(%IR.ModuleDefinition{} = module_def, hidden_values_plt) do
+    new_module_def =
+      if Enum.any?(module_def.body.expressions, &entity_marker?/1) do
+        hide_entity_struct_defaults(module_def)
+      else
+        hide_derived_inspect_defaults(module_def, hidden_values_plt)
+      end
+
+    hide_struct_literal_defaults(new_module_def, hidden_values_plt)
   end
 
   @doc """
@@ -1422,6 +2327,48 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
+  Lists, for each page, what its client code reaches: the MFAs reachable from it (see
+  `CallGraph.list_page_mfas/5`) and the struct types it names (see
+  `CallGraph.list_page_chunk_types/4`), which the MFAs do not show, since a type's struct functions
+  ship in its chunks rather than in the page's bundle. Both are listed one task per page, through
+  the reader of a graph shared with the page tasks (see `CallGraph.with_shared_graph/2`) and the
+  server callback analyses they compute, for this call. With no page, the graph is not read. The
+  code a page reaches through protocol implementations is added by `put_impl_mfas/2`.
+
+  What the data layer derives per page reads it: what the data layer keeps of the page's reach (see
+  `build_kept_page_reach/4`) and whether the page checks permissions (see
+  `pages_checking_permissions/1`).
+
+  Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/list_reach_by_page_2/README.md
+  """
+  @spec list_reach_by_page([module], CallGraph.t()) :: [{module, page_reach}]
+  def list_reach_by_page([], _call_graph), do: []
+
+  def list_reach_by_page(page_modules, call_graph) do
+    module_info_plt = CallGraph.module_info_plt(call_graph)
+    analyses = PLT.start()
+
+    try do
+      CallGraph.with_shared_graph(call_graph, fn read_graph ->
+        # The tasks get the reader, which captures only the shared graph's key (see
+        # list_mfas_by_page/5).
+        TaskUtils.map_concurrently(page_modules, fn page_module ->
+          graph = read_graph.()
+
+          reach = %{
+            mfas: CallGraph.list_page_mfas(graph, page_module, analyses, module_info_plt),
+            types: CallGraph.list_page_chunk_types(graph, page_module, analyses, module_info_plt)
+          }
+
+          {page_module, reach}
+        end)
+      end)
+    after
+      PLT.stop(analyses)
+    end
+  end
+
+  @doc """
   Lists, for each page, the MFAs reachable from it (see `CallGraph.list_page_mfas/5`), one task per
   page, through the reader of a shared graph (see `CallGraph.with_shared_graph/2`) and the PLT of
   server callback analyses, which the pages fill as they go: a caller listing pages in rounds, as the
@@ -1471,6 +2418,34 @@ defmodule Hologram.Compiler do
   @spec list_pages(PLT.t()) :: list(module)
   def list_pages(module_info_plt) do
     list_modules_where(module_info_plt, :page?)
+  end
+
+  @doc """
+  Returns the shapes of the queries the modules recorded in the given module info PLT write on an
+  entity type (see `Hologram.Query.Shape`), by module. A module recording none is left out.
+  """
+  @spec list_query_shapes(PLT.t()) :: %{module => list(Shape.t())}
+  def list_query_shapes(module_info_plt) do
+    for {module, info} <- PLT.get_all(module_info_plt),
+        shapes = Map.get(info, :query_shapes, []),
+        shapes != [],
+        into: %{},
+        do: {module, shapes}
+  end
+
+  @doc """
+  Returns the shapes of the queries the given modules write on an entity type, by module, read
+  from the given module info PLT (see `list_query_shapes/1`). A module recording none, or one the
+  PLT doesn't hold, is left out.
+  """
+  @spec list_query_shapes(PLT.t(), list(module)) :: %{module => list(Shape.t())}
+  def list_query_shapes(module_info_plt, modules) do
+    for module <- modules,
+        {:ok, info} <- [PLT.get(module_info_plt, module)],
+        shapes = Map.get(info, :query_shapes, []),
+        shapes != [],
+        into: %{},
+        do: {module, shapes}
   end
 
   @doc """
@@ -1633,6 +2608,254 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
+  Returns what the client's data layer is compiled with, derived from what the data layer keeps of
+  each page's reach (see `build_kept_page_reach/4`). Nothing is walked here, beyond the rules every
+  entity type declares, which the policy digest is taken over.
+
+  `:entity_types` are the types a client can ever hold or mention - every entity type the pages'
+  client code mentions, the ones it reaches from them by the names it spells (see `:synced_types`),
+  and the user entity type when a page reads the session user from the context, which the client
+  answers from its database. A client
+  constructs and validates entities as well as reading them, and a type it constructs is one it
+  has to be told the declarations of. A type neither named nor mentioned is left out, which is what
+  keeps an app's other tables out of a file every page load serves.
+
+  When the given module info PLT records a user entity type, the grant type joins the entity
+  types: a client holds grant rows, and a row of a type the model does not name cannot be read back
+  at all. No browser code names that type - `can?/3` reads it inside the framework - so it is
+  added here rather than derived.
+
+  Every entity type declaring a policy or a role joins them too, with every type those types' rules
+  read through relationships and every type the derived fields holding rows and the inverses of all
+  of these lead to, whether or not a page checks permissions. A check's argument is whatever a
+  template passes - a constructed struct as often as a queried row, `can?(user, :create, %Task{})`
+  being the ordinary spelling of a create check - so which types get checked is not derivable from
+  the queries. Shipping every such type's rules and roles is what lets the client answer every
+  check the way the server would - a role check validates and expands the role from the type's
+  own declarations, rules or none. What is left out is exactly the types declaring neither and
+  led to by none, which is what lets the client read an ABSENT entry as the server's own default
+  deny. And every build ships them, rather than only one whose pages check, so that any tab of a
+  browser can hand its rules to a tab built with other ones (see `render_rules/1`).
+
+  `:role_modules` are the project's global role modules: a client asking whether a user holds a
+  global role needs every one of them to refuse an unknown one and to expand the one asked about.
+
+  `:user_entity` is the project's user entity type, which a client answers the session user's
+  row from (see `Hologram.Template.Renderer`'s `{Hologram, :user}` context), or nil when the model
+  designates none or the client doesn't hold the type. A user entity type declaring no rule is
+  one nobody may read, so no row of it ever reaches a client, and the model leaves it out unless a
+  page reaches it or reads the session user.
+
+  `:data_model_digest` is the digest of the project's data model, of every entity type and global
+  role the module info PLT records, whatever the pages reach. It is nil when the PLT records no
+  entity type: the application declares no data model.
+
+  `:policy_digest` is the digest of the rules of those same entity types (see
+  `Hologram.Policy.digest/1`), nil with the data model digest. A client greets with it, and a server
+  running other rules sends it the ones it enforces.
+
+  `:synced_types` are the entity types sync sends rows of, sorted by name: the types the pages'
+  client code mentions, those it reaches from them by the names it spells (a relationship it
+  includes or a path goes through, a derived field it reads), and the user type when a page reads
+  the session user, as
+  for `:entity_types` - kept syncing whichever of its rows the read rules let the user hold - and,
+  when the build checks permissions on the client (see `permission_checking?/1`), the types every
+  rule of those types reads through relationships, with the grant type when the model has one. Read
+  rules count too, since the browser decides them in `can?`. They are followed one step: client code
+  checks only rows of types it queries or mentions, and a rule's chains already follow its
+  delegations. A chain's types stop before its first type no session may read (see
+  `Hologram.Policy.readable_prefix/2`), since no client gets a row of it, nor any row reached
+  through it. Code in a protocol implementation the page can dispatch to counts as client code,
+  that of a type it holds through rows once `fold_held_impls/5` has folded it into the given reach,
+  but an implementation doesn't name the type it's written for (see `build_kept_page_reach/4`). A type
+  only server code names, like an audit log, is left out, rules or not, and never reaches a browser.
+  A name the code only builds at run time names nothing here, and a derived query reading such a
+  type is refused on its render (see
+  `Hologram.Template.Renderer`). The server reads the list (see
+  `Hologram.DB.QueryCache.synced_types/0`). The client is told it, refusing a query that reads
+  another type the same way (see `build_sync_constants_js/1`), and names it when it greets, so a
+  server running a newer model can tell which types a tab built with this one reads.
+
+  `:lazy_types` are those of the synced types declared `sync_mode: :lazy` (see `Hologram.Entity`),
+  sorted by name: sync sends a browser only the rows of such a type its queries read, never the
+  whole type. They stay among the synced types, so a query reading one is not refused. The server
+  reads them (see `Hologram.DB.QueryCache.lazy_types/0`), and the client is told them and names
+  them when it greets, so a server whose build syncs a type the other way tells it to reload.
+
+  `:page_types` are each page's share of those, sorted by name: the types its own client code
+  reaches the same way, with the user type when it reads the session user, and the types its rules
+  read and the grant type when it checks permissions on the client. A session fills them first, so
+  the page the client opened is answered before the rest of the app's rows arrive (see
+  `Hologram.Sync.PageTypes`).
+
+  Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_sync_constants_2/README.md
+  """
+  @spec build_sync_constants(%{module => kept_page_reach}, PLT.t()) :: sync_constants
+  def build_sync_constants(reach_by_page, module_info_plt) do
+    # One listing, from the module info PLT, for the mentions, the checked set and the data model
+    # digest.
+    all_entity_types = Reflection.list_entities(module_info_plt)
+    role_modules = Reflection.list_roles(module_info_plt)
+
+    # A page mentions an entity type however it spells the mention: `%Task{}` compiles to a call
+    # to `Task.__struct__/1`, `Task.new(...)` calls an MFA of `Task`, and `Entity.new(Task, ...)`
+    # hands the module over as a value. All three reach the module itself, because the call graph
+    # links every module it reaches to its own `__struct__/0` and `__struct__/1` whenever the
+    # module has a struct (`CallGraph.maybe_add_struct_call_graph_edges/2`). Every entity type has
+    # one, so every spelling lands among the struct types the page names (its MFAs leave the
+    # struct functions out, which ship in the type's chunks), and telling a mention apart from a
+    # call would answer nothing this does not. Each page's modules are asked about the entity types
+    # rather than joined into one set: a page reaches far more modules than there are entity types.
+    #
+    # From the types a page mentions, the ones its code reaches through them by name: what a type
+    # leads to by a relationship or a derived field whose name the page's code spells as an atom
+    # (see build_kept_page_reach/4) - an include, a path, a quantifier's set, a derived field it
+    # reads, a field a template reads off a row - again from those, until nothing new is named. Per
+    # page, since a name means something only on the types that page reaches.
+    #
+    # A page reading the session user from the context reads its row though nothing names the
+    # type, so the names are followed from it too.
+    user_entity = Reflection.user_entity(module_info_plt)
+
+    {reached_by_page, _named_by} =
+      Enum.map_reduce(reach_by_page, %{}, fn {page_module, reach}, named_by ->
+        start_types =
+          all_entity_types
+          |> Enum.filter(&MapSet.member?(reach.modules, &1))
+          |> MapSet.new()
+          |> put_page_user_type(user_entity, reach)
+
+        {page_types, named_by} =
+          named_entity_types(start_types, start_types, reach.atoms, named_by)
+
+        {{page_module, page_types}, named_by}
+      end)
+
+    named_entity_types =
+      Enum.reduce(reached_by_page, MapSet.new(), fn {_page_module, page_types}, types ->
+        MapSet.union(types, page_types)
+      end)
+
+    # A page reading the session user from the context answers it from the browser's database on
+    # every render, so the user type is reached like a type a query reads - kept syncing whichever
+    # of its rows the read rules let the user hold - though nothing names it.
+    reached_entity_types = put_session_user_type(named_entity_types, user_entity, reach_by_page)
+
+    # Rules and roles are baked for every type declaring a rule or a role, reached or not, and for
+    # the types those lead to - the set a server hands a client built with other rules (see
+    # render_rules/1), so a tab of this build can hand a tab of another the same entries the server
+    # would. Trimming them to the reached types would save at most about 0.5 KB gzipped on the
+    # feature test app, and a type that reaches the client as data the compiler cannot see would be
+    # denied there while the server allows it.
+    entity_types =
+      reached_entity_types
+      |> MapSet.union(checked_entity_types(all_entity_types))
+      |> put_grant_type(all_entity_types)
+      |> rules_entity_types()
+
+    # What each type's rules read, worked out once for the build and every checking page.
+    rule_types =
+      if permission_checking?(reach_by_page),
+        do: Map.new(reached_entity_types, &{&1, rule_entity_types(&1)}),
+        else: %{}
+
+    page_types =
+      Map.new(reached_by_page, fn {page_module, types} ->
+        checks_permissions? = reach_by_page[page_module].checks_permissions?
+        {page_module, synced_types(types, entity_types, checks_permissions?, rule_types)}
+      end)
+
+    synced_types =
+      synced_types(
+        reached_entity_types,
+        entity_types,
+        permission_checking?(reach_by_page),
+        rule_types
+      )
+
+    lazy_entity_types =
+      module_info_plt
+      |> PLT.keys(%{lazy_entity?: true})
+      |> MapSet.new()
+
+    %{
+      data_model_digest: data_model_digest(all_entity_types, role_modules),
+      entity_types: entity_types,
+      lazy_types: Enum.filter(synced_types, &MapSet.member?(lazy_entity_types, &1)),
+      page_types: page_types,
+      policy_digest: policy_digest(all_entity_types),
+      role_modules: role_modules,
+      synced_types: synced_types,
+      user_entity: if(MapSet.member?(entity_types, user_entity), do: user_entity)
+    }
+  end
+
+  @doc """
+  Builds the JavaScript statement that sets the client's data layer constants,
+  `globalThis.Hologram.sync`, from the given sync constants (see `build_sync_constants/2`): the
+  global roles with the role modules carrying each, the model of the entity types the client holds,
+  the digest of the project's data model, the digest of the rules it was rendered with, the sync
+  protocol version, the entity types sync sends rows of - which a query the browser answers may
+  only read - those of them sync sends only the rows of the queries reading them, and the user
+  entity type.
+
+  The statement goes into the data model bundle (see `build_data_model_js/1`), which the build
+  writes next to the runtime bundle, so a data model edit leaves the runtime bundle as it is. The
+  constants say what the bundles were built against, said by a bundle itself. They have to be baked
+  in rather than handed over at page render: the check these answer is whether a client's JAVASCRIPT
+  is stale, and a value the current server puts in the page would always agree with the current
+  server.
+
+  `null` when the APPLICATION declares no entity type - the sync constants carry no data model
+  digest then (see `build_sync_constants/2`) - which is the fact `application.ex` gates the database
+  children on and `Handshake.check/1` refuses sync by. The three answer alike on purpose: the
+  bundle claims a data layer exactly when the server has one. Null rather than nothing, so a
+  client reads one unambiguous value instead of probing for a missing global - and rather than
+  `{}`, which is truthy, so every "does this bundle sync?" check would pass on a bundle that never
+  syncs. Such a build ships no data layer, so the runtime script sets the null itself (see
+  `build_runtime_js/6`) and no data model bundle is written.
+
+  This is NOT the same as the build's own `:entity_types` being empty, which says only that no
+  page reaches a query, no type declares a rule or a role, and the model has no user entity type. Such an app HAS a database
+  and will answer a greeting, so its bundle keeps saying so: the client greets, its session
+  syncs no type, and its model is empty because nothing syncs yet - not because nothing
+  can.
+
+  The model is rendered from what the entity types declare when this is called, which is why the
+  compile task keeps the statement with the data layer it derived, and builds the constants and
+  the statement together: the rules the model renders are the ones the policy digest was taken over
+  only while nothing between the two moved them.
+
+  Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_sync_constants_js_1/README.md
+  """
+  @spec build_sync_constants_js(sync_constants) :: String.t()
+  def build_sync_constants_js(sync_constants) do
+    if sync_constants.data_model_digest == nil do
+      ~s/globalThis.Hologram.sync = null;/
+    else
+      model = render_entity_model(sync_constants.entity_types)
+
+      expanded_roles = render_global_expanded_roles(sync_constants.role_modules)
+
+      policy_digest = Jason.encode!(sync_constants.policy_digest)
+
+      synced_types =
+        sync_constants.synced_types
+        |> Enum.map(&Codec.encode_enum_value/1)
+        |> Jason.encode!()
+
+      lazy_types =
+        sync_constants.lazy_types
+        |> Enum.map(&Codec.encode_enum_value/1)
+        |> Jason.encode!()
+
+      user_entity = render_user_entity(sync_constants.user_entity)
+
+      ~s/globalThis.Hologram.sync = {dataModelDigest: "#{sync_constants.data_model_digest}", expandedRoles: #{expanded_roles}, lazyTypes: #{lazy_types}, model: #{model}, policyDigest: #{policy_digest}, protocolVersion: #{Frame.protocol_version()}, syncedTypes: #{synced_types}, userEntity: #{user_entity}};/
+    end
+  end
+
+  @doc """
   Returns `{pages_to_rebuild, kept_pages}`: the pages this compile must rebuild, which it lists with
   their batches (see `list_mfas_by_page/5`), and the pages whose kept bundle it can reuse, each with
   its state.
@@ -1697,11 +2920,12 @@ defmodule Hologram.Compiler do
   @doc """
   Brings the module info PLT of the last finished compile in this VM in line with the beams now, in
   place, and returns what changed: the module digests diff (as `diff_module_info_plts/2` returns it,
-  each list sorted) and whether any entry changed at all (an entry whose mtime moved but whose
-  digest did not is changed, but no edit).
+  each list sorted), whether any entry changed at all (an entry whose mtime moved but whose digest
+  did not is changed, but no edit), and the entries the call replaced or removed, by module, with
+  `nil` for a module it added (see `restore_module_infos/2`).
 
   A module the compiler reported since the last compile (`compiled_modules`, see
-  `Hologram.Compiler.Tracer.take/1`) is read, whatever its entry says. Any other beam is checked
+  `Hologram.Compiler.Tracer.peek/1`) is read, whatever its entry says. Any other beam is checked
   against its entry's mtime and size, as in `build_module_info_plt!/3`, with `dumped_at` the mtime of
   the module info dump on disk when the last compile finished, and read when they moved or when the
   beam is not older than that dump by a second: another OS process compiling the project, or a new
@@ -1719,7 +2943,7 @@ defmodule Hologram.Compiler do
           MapSet.t(module),
           list({module, charlist}),
           MapSet.t(module)
-        ) :: {map, boolean}
+        ) :: {map, boolean, %{module => map | nil}}
   def patch_module_info_plt!(plt, dumped_at, editable_modules, editable_beams, compiled_modules) do
     beam_results =
       TaskUtils.map_concurrently(editable_beams, fn {module, beam_path} ->
@@ -1742,7 +2966,12 @@ defmodule Hologram.Compiler do
       removed_modules: list_results(results, :removed)
     }
 
-    {diff, Enum.any?(results, &(&1 != :kept))}
+    previous_infos =
+      for {_kind, module, old_info} <- results, into: %{} do
+        {module, old_info}
+      end
+
+    {diff, previous_infos != %{}, previous_infos}
   end
 
   @doc """
@@ -1791,6 +3020,107 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
+  Removes the data model bundles in the given static dir, each with its gzip copy, except the one
+  at the given path, if any, and returns whether it removed any file. A data model bundle is found
+  by scanning the static dir rather than through a registry, so a replaced one must go before the
+  asset path registry next scans it, or the scan can pick it over its successor.
+  """
+  @spec remove_data_model_bundles(T.file_path(), T.file_path() | nil) :: boolean
+  def remove_data_model_bundles(static_dir, kept_bundle_path \\ nil) do
+    kept_paths =
+      if kept_bundle_path, do: [kept_bundle_path, gzip_path(kept_bundle_path)], else: []
+
+    # Listed rather than matched with Path.wildcard/1, which would read glob characters in the
+    # static dir's own path, a project dir named like "[work]" say, as a pattern and match nothing.
+    removed_paths =
+      static_dir
+      |> File.ls!()
+      |> Enum.filter(&String.starts_with?(&1, "#{@data_model_bundle_name}-"))
+      |> Enum.map(&Path.join(static_dir, &1))
+      |> Enum.reject(&(&1 in kept_paths))
+
+    Enum.each(removed_paths, &File.rm/1)
+
+    removed_paths != []
+  end
+
+  @doc """
+  Renders, as a JSON object keyed by label, the client's model entry of every entity type a build
+  bakes whatever the pages reach, out of the given ones - those declaring a rule or a role, the
+  types their rules read through relationships, and the grant store when the model has one - and of
+  every type the derived fields and inverses of those entries lead to, each the way that build
+  bakes it, but for the terms among its defaults and constraints, which are serialized (see
+  `Hologram.Runtime.Serializer`) where the data model bundle spells them as JavaScript.
+
+  What a server sends a client whose bundle was built with other rules but the same model, so it
+  answers permission checks the way the server does without reloading. A whole entry rather than
+  its rules alone, because rules a deploy added can read a type the client's bundle never held, and
+  a derived field it redefined can lead to one. A type left out of the checked ones declares no
+  rule and no role, which is the server's own default deny.
+  """
+  @spec render_rules(list(module)) :: String.t()
+  def render_rules(entity_types) do
+    entity_types
+    |> checked_entity_types()
+    |> put_grant_type(entity_types)
+    |> rules_entity_types()
+    |> Enum.sort()
+    |> Enum.map(fn entity_type ->
+      entry =
+        entity_type
+        |> entity_model_members(&Serializer.serialize!/1)
+        |> render_json_object()
+
+      {Codec.encode_enum_value(entity_type), entry}
+    end)
+    |> render_json_object()
+  end
+
+  @doc """
+  Resolves the definition of every derived field of the given entity types: natively when the
+  field's function calls no query builder (see
+  `Hologram.Entity.Derived.resolve/2`), and by walking its IR, from the given IR PLT, when it does
+  (see `Hologram.Compiler.QueryExtractor.derived_definition/3`).
+
+  Raises Hologram.CompileError, located at the field's declaration or where the walk stood, when a
+  definition cannot be built.
+  """
+  @spec resolve_derived_definitions([module], PLT.t()) :: derived_definitions
+  def resolve_derived_definitions(entity_types, ir_plt) do
+    resolved =
+      for entity_type <- Enum.sort(entity_types),
+          {name, _type, _opts} <- entity_type.__derived__() do
+        resolve_derived_definition(entity_type, name, ir_plt)
+      end
+
+    read_modules =
+      resolved
+      |> Enum.flat_map(fn {_key, _definition, field_read_modules} -> field_read_modules end)
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    %{
+      definitions:
+        Map.new(resolved, fn {key, definition, _read_modules} -> {key, definition} end),
+      read_modules: read_modules
+    }
+  end
+
+  @doc """
+  Puts back the entries a `patch_module_info_plt!/5` call replaced or removed in the given module
+  info PLT, and deletes the ones it added: the PLT is as it was before that call.
+  """
+  @spec restore_module_infos(PLT.t(), %{module => map | nil}) :: PLT.t()
+  def restore_module_infos(module_info_plt, previous_infos) do
+    Enum.each(previous_infos, fn
+      {module, nil} -> PLT.delete(module_info_plt, module)
+      {module, info} -> PLT.put(module_info_plt, module, info)
+    end)
+
+    module_info_plt
+  end
+
+  @doc """
   Whether the runtime bundle must be rebuilt because its inputs differ from the ones the kept runtime
   state was built from: its MFAs, the JS import modules it registers (which every page bundle leaves
   out) and the application versions it carries. True when there is no kept state.
@@ -1834,6 +3164,70 @@ defmodule Hologram.Compiler do
       module: module_def_ir.module,
       body: %IR.Block{expressions: function_defs}
     }
+  end
+
+  @doc """
+  Refuses an entity operation the build asks about that is neither a framework operation nor a
+  name some allow line carries, or returns :ok.
+
+  Every literal ask `operation_asks/3` reads is judged against the build's whole vocabulary - the
+  framework's operations, those of job types alone only when one of the given entity types is a job
+  type, and every name an allow line on any of the given entity types carries - because the entity
+  argument's type is not known at the ask. A role tuple's role has to be one
+  some entity type declares, and every field an `{:update, field}` or `{:update, fields}` tuple
+  names a field some entity type's update sets (`Hologram.Policy.update_fields/1`). A computed
+  operation passes here and is judged at run time, by `Hologram.Policy.validate_operation!/2` and
+  its client twin, which know the type.
+
+  Raises Hologram.CompileError naming the ask's function and line, the operation, and what the
+  build does declare - so a typo or a renamed operation fails the build at the line that asks,
+  rather than answering no forever as if the rules had been consulted.
+
+  The opts go to `operation_asks/3`: with `:modules`, only the asks of those modules' callers are
+  judged.
+
+  Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/validate_operations!_4/README.md
+  """
+  @spec validate_operations!(list(module), CallGraph.t(), PLT.t(), T.opts()) :: :ok
+  def validate_operations!(entity_types, call_graph, ir_plt, opts \\ []) do
+    # Seeded with the framework's own rather than left to the types to carry: every type's
+    # operations include them, but an app with NO entity type contributes nothing at all, and the
+    # framework's own asks (Diff.carried/2 asks :read) are in every build's call graph.
+    vocabulary =
+      entity_types
+      |> Enum.flat_map(&Policy.operations/1)
+      |> Enum.concat(Policy.framework_operations())
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    # Taken type by type, since an operation of job types alone can be a name on any other type.
+    carried_names =
+      entity_types
+      |> Enum.flat_map(&(Policy.operations(&1) -- Policy.framework_operations(&1)))
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    role_names =
+      entity_types
+      |> Enum.flat_map(&Keyword.keys(&1.__roles__()))
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    field_names =
+      entity_types
+      |> Enum.flat_map(&Policy.update_fields/1)
+      |> MapSet.new()
+
+    declared = %{
+      carried_names: carried_names,
+      field_names: field_names,
+      role_names: role_names,
+      vocabulary: vocabulary
+    }
+
+    call_graph
+    |> operation_asks(ir_plt, opts)
+    |> Enum.each(&validate_operation_ask!(&1, declared))
   end
 
   @doc """
@@ -1908,6 +3302,405 @@ defmodule Hologram.Compiler do
       {module, used_modules}
     end)
   end
+
+  @doc """
+  Writes the given data model bundle (see `data_model_bundle/3`) with its gzip copy, unless both are
+  on disk already, and returns whether it wrote them. The bundles it replaces stay: the asset path
+  registry names one of them until the compile tells it to reload, so the compile task removes them
+  then (see `remove_data_model_bundles/2`).
+
+  The gzip copy goes first, and each file is written under a temporary name and renamed, so that a
+  served bundle always has its gzip copy and is never half written.
+  """
+  @spec write_data_model_bundle!(%{js: String.t(), static_bundle_path: T.file_path()}) :: boolean
+  def write_data_model_bundle!(%{js: js, static_bundle_path: bundle_path}) do
+    gzip_path = gzip_path(bundle_path)
+    written? = not (File.exists?(bundle_path) and File.exists?(gzip_path))
+
+    if written? do
+      FileUtils.write_atomically!(gzip_path, :zlib.gzip(js))
+      FileUtils.write_atomically!(bundle_path, js)
+    end
+
+    written?
+  end
+
+  defp ask_location(%{mfa: {module, function, arity}, line: nil}) do
+    "#{inspect(module)}.#{function}/#{arity}"
+  end
+
+  defp ask_location(%{line: line} = ask) do
+    "#{ask_location(%{ask | line: nil})} (line #{line})"
+  end
+
+  defp caller_operation_asks({module, function, arity} = mfa, ir_plt) do
+    case PLT.get(ir_plt, module) do
+      {:ok, %IR.ModuleDefinition{body: %IR.Block{expressions: expressions}}} ->
+        expressions
+        |> Enum.filter(&match?(%IR.FunctionDefinition{name: ^function, arity: ^arity}, &1))
+        |> Enum.flat_map(&collect_operation_asks(&1.clause.body, mfa, []))
+        |> Enum.reverse()
+
+      _fallback ->
+        []
+    end
+  end
+
+  # A call of one of the asks records the operation it names and is walked into as well - the
+  # args of one call can hold another. Everything else is walked the way collect_component_usages
+  # walks: lists, maps (structs included), tuples, and nothing else.
+  defp collect_operation_asks(
+         %IR.RemoteFunctionCall{
+           module: %IR.AtomType{value: module},
+           function: function,
+           args: args,
+           line: line
+         } = call,
+         mfa,
+         acc
+       ) do
+    case Map.fetch(@operation_asks, {module, function, length(args)}) do
+      {:ok, position} ->
+        operation =
+          args
+          |> Enum.at(position)
+          |> literal_operation()
+
+        collect_operation_asks(args, mfa, [%{line: line, mfa: mfa, operation: operation} | acc])
+
+      :error ->
+        collect_operation_asks(Map.from_struct(call), mfa, acc)
+    end
+  end
+
+  defp collect_operation_asks(list, mfa, acc) when is_list(list) do
+    Enum.reduce(list, acc, &collect_operation_asks(&1, mfa, &2))
+  end
+
+  defp collect_operation_asks(map, mfa, acc) when is_map(map) do
+    map
+    |> Map.to_list()
+    |> Enum.reduce(acc, fn {key, value}, key_acc ->
+      collect_operation_asks(value, mfa, collect_operation_asks(key, mfa, key_acc))
+    end)
+  end
+
+  defp collect_operation_asks(tuple, mfa, acc) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> Enum.reduce(acc, &collect_operation_asks(&1, mfa, &2))
+  end
+
+  defp collect_operation_asks(_ir, _mfa, acc), do: acc
+
+  # What each MFA the given pages reach writes, keyed by MFA: the atom literals it spells, the
+  # modules it spells, and the query chains it writes (see Hologram.Compiler.QueryChains) - for every
+  # function but Elixir's and Hologram's (see build_kept_page_reach/4), each read once however many
+  # pages reach it. The IR of their modules is built into the PLT first, in one go. Module aliases
+  # are kept apart from the atoms: they name modules, and no relationship or derived field. An
+  # implementation's own type is left out of its modules.
+  defp read_by_mfa(reach_by_page, module_info_plt, ir_plt) do
+    lib_dirs = lib_dirs()
+
+    mfas_by_module =
+      reach_by_page
+      |> Enum.flat_map(fn {_page_module, reach} ->
+        reach.mfas ++ Map.get(reach, :impl_mfas, [])
+      end)
+      |> Enum.uniq()
+      |> Enum.group_by(fn {module, _function, _arity} -> module end)
+      |> Enum.filter(fn {module, _mfas} ->
+        PLT.member?(module_info_plt, module) and app_module?(module, lib_dirs, module_info_plt)
+      end)
+
+    build_missing_ir!(ir_plt, Enum.map(mfas_by_module, fn {module, _mfas} -> module end))
+
+    mfas_by_module
+    |> Enum.flat_map(fn {module, module_mfas} ->
+      funs = module_funs(ir_plt, module)
+      own_type = implementation_type(module, module_info_plt)
+
+      # An entity type's and an Ecto schema's generated functions name every relationship, field
+      # and derived field they declare. A component's or a page's hold what the app wrote, its prop
+      # and state defaults among them, so they are read like the rest of its code. A protocol's and
+      # an implementation's dispatch functions are generated whole, and spell every implementing
+      # type and their own option and error keys.
+      declares_model? =
+        Reflection.entity?(module, module_info_plt) or
+          Reflection.ecto_schema?(module, module_info_plt)
+
+      module_mfas
+      |> Enum.reject(fn {_module, function, _arity} = mfa ->
+        (declares_model? and generated?(function)) or
+          CallGraph.protocol_metadata_mfa?(mfa, module_info_plt)
+      end)
+      |> Enum.map(fn {_module, function, arity} = mfa ->
+        {_visibility, clauses} = Map.get(funs, {function, arity}, {:public, []})
+
+        {mfa, read_function(clauses, mfa, own_type)}
+      end)
+    end)
+    |> Map.new()
+  end
+
+  # What the given function's clauses write: see read_by_mfa/3.
+  defp read_function(clauses, mfa, own_type) do
+    spelled = collect_atoms(clauses, MapSet.new())
+
+    %{
+      atoms: MapSet.reject(spelled, &Reflection.alias?/1),
+      chains: QueryChains.collect(clauses, mfa),
+      names: MapSet.filter(spelled, &(Reflection.alias?(&1) and &1 != own_type))
+    }
+  end
+
+  # The struct type the given module implements a protocol for, or nil for any other module.
+  defp implementation_type(module, module_info_plt) do
+    case PLT.get(module_info_plt, module) do
+      {:ok, %{protocol_implementation?: true} = info} ->
+        Map.get(info, :implementation_for) || module.__impl__(:for)
+
+      _fallback ->
+        nil
+    end
+  end
+
+  # The modules what a page reaches through implementations names: the ones those functions spell,
+  # and the roots of the queries they write in one piece.
+  defp impl_named_modules(impl_reads) do
+    Enum.reduce(impl_reads, MapSet.new(), fn read, acc ->
+      read.chains
+      |> MapSet.new(& &1.root)
+      |> MapSet.union(read.names)
+      |> MapSet.union(acc)
+    end)
+  end
+
+  # The functions of the given module the IR PLT holds, by name and arity, or none for a module it
+  # doesn't hold.
+  defp module_funs(ir_plt, module) do
+    case PLT.get(ir_plt, module) do
+      {:ok, ir} ->
+        ir
+        |> IR.aggregate_module_funs()
+        |> Map.new()
+
+      :error ->
+        %{}
+    end
+  end
+
+  # Every atom literal in the given IR - lists, maps (structs included) and tuples walked, as
+  # collect_operation_asks walks them.
+  defp collect_atoms(%IR.AtomType{value: value}, acc), do: MapSet.put(acc, value)
+
+  defp collect_atoms(list, acc) when is_list(list), do: Enum.reduce(list, acc, &collect_atoms/2)
+
+  defp collect_atoms(map, acc) when is_map(map) do
+    map
+    |> Map.values()
+    |> collect_atoms(acc)
+  end
+
+  defp collect_atoms(tuple, acc) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> collect_atoms(acc)
+  end
+
+  defp collect_atoms(_ir, acc), do: acc
+
+  # Walks the pages whose held types are new, and puts what each walk read on the page's reach as
+  # given to fold_held_impls/5, until no page's held types change. A later walk of a page holds more
+  # types, so what it read covers the earlier ones.
+  defp fold_held_impl_rounds(base_reach, reach, walks, context) do
+    to_walk =
+      for {page_module, types} <- held_types_by_page(reach, context.module_info_plt),
+          MapSet.size(types) > 0,
+          not is_map_key(Map.get(walks, page_module, %{}), types) do
+        {page_module, types}
+      end
+
+    if to_walk == [] do
+      {reach, walks}
+    else
+      new_walks = walk_held_impls(to_walk, context)
+
+      new_reach =
+        Enum.reduce(new_walks, reach, fn {page_module, _types, walk}, acc ->
+          Map.put(acc, page_module, put_impl_read(walk.read, base_reach[page_module]))
+        end)
+
+      all_walks =
+        Enum.reduce(new_walks, walks, fn {page_module, types, walk}, acc ->
+          Map.update(acc, page_module, %{types => walk}, &Map.put(&1, types, walk))
+        end)
+
+      fold_held_impl_rounds(base_reach, new_reach, all_walks, context)
+    end
+  end
+
+  # The types each page can hold through rows: the ones it reaches by name, without the ones only
+  # rules read and the ones no session may read, of which no row reaches a browser, and the structs
+  # those rows' fields are.
+  defp held_types_by_page(reach_by_page, module_info_plt) do
+    %{page_types: page_types} =
+      reach_by_page
+      |> Map.new(fn {page_module, reach} ->
+        {page_module, %{reach | checks_permissions?: false}}
+      end)
+      |> build_sync_constants(module_info_plt)
+
+    Map.new(reach_by_page, fn {page_module, _reach} ->
+      types =
+        page_types
+        |> Map.get(page_module, [])
+        |> Enum.filter(&Policy.readable_type?/1)
+        |> list_row_types()
+
+      {page_module, types}
+    end)
+  end
+
+  # The walk of each given page with its held types as extra types: a kept one, or one taken now.
+  defp walk_held_impls(to_walk, context) do
+    {kept, missing} =
+      Enum.split_with(to_walk, fn {page_module, types} ->
+        context.kept_walks
+        |> Map.get(page_module, %{})
+        |> is_map_key(types)
+      end)
+
+    mfas_by_key =
+      missing
+      |> TaskUtils.map_concurrently(fn {page_module, types} = key ->
+        seeds = %{context.seeds | types: MapSet.union(context.seeds.types, types)}
+
+        mfas =
+          CallGraph.list_page_impl_mfas(
+            context.read_graph.(),
+            page_module,
+            context.analyses,
+            context.module_info_plt,
+            seeds
+          )
+
+        {key, mfas}
+      end)
+      |> Map.new()
+
+    reads = read_impl_mfas(mfas_by_key, context.call_graph, context.ir_plt)
+
+    new_walks =
+      Enum.map(mfas_by_key, fn {{page_module, types} = key, mfas} ->
+        read = Map.fetch!(reads, key)
+
+        modules =
+          mfas
+          |> MapSet.new(fn {module, _function, _arity} -> module end)
+          |> MapSet.union(read.names)
+
+        {page_module, types, %{modules: modules, read: read}}
+      end)
+
+    kept_walks =
+      Enum.map(kept, fn {page_module, types} ->
+        {page_module, types, context.kept_walks[page_module][types]}
+      end)
+
+    kept_walks ++ new_walks
+  end
+
+  # The IR of the callers the module info PLT holds, built into the IR PLT when it lacks it. A graph
+  # without a module info PLT (a test's) has nothing to build from, and the IR PLT is read as it is.
+  defp build_caller_ir!(_callers, nil, _ir_plt), do: :ok
+
+  defp build_caller_ir!(callers, module_info_plt, ir_plt) do
+    callers
+    |> Enum.map(fn {module, _function, _arity} -> module end)
+    |> Enum.uniq()
+    |> Enum.filter(&PLT.member?(module_info_plt, &1))
+    |> then(&build_missing_ir!(ir_plt, &1))
+  end
+
+  # The type of each row a chain of relationships from a row of the given type passes through, its
+  # end included.
+  defp chain_types(entity_type, chain) do
+    for length <- 1..length(chain)//1,
+        do: Entity.path_target(entity_type, Enum.take(chain, length))
+  end
+
+  # The types the rows an edge names are of: a related row's, a set's rows, and for pairs both the
+  # type storing them and the rows they put into the set, the type the chain leads to - and every
+  # row the chain passes through, which a client follows it through.
+  defp edge_entity_types(checked_type, {:set_edges, chain, entity_type, _relationship_names}) do
+    [entity_type | chain_types(checked_type, chain)]
+  end
+
+  defp edge_entity_types(checked_type, {kind, chain, entity_type, _names})
+       when kind in [:relationship_attributes, :relationship_grants, :set_attributes],
+       do: [entity_type | chain_types(checked_type, chain)]
+
+  defp edge_entity_types(_checked_type, _edge), do: []
+
+  # Whether the given role reference, as {:to, reference}, or delegation, as {:via, via}, of a rule
+  # is one the client can't decide, which it answers as unknown, leaving the rule to the server's
+  # verdict on the operation.
+  defp deciding_item?(item, {entity_type, operation}) do
+    Policy.deciding_quantifier?(entity_type, operation, item)
+  end
+
+  # The needs of the given term under the read rules of a signed-in session and of an anonymous one.
+  defp policied_needs(term, mapping) do
+    rules =
+      term.entity
+      |> Policy.build()
+      |> Map.get(:read, [])
+
+    Enum.flat_map([false, true], fn anonymous? ->
+      IndexPlan.needs(term, mapping, %{anonymous?: anonymous?, rules: rules})
+    end)
+  end
+
+  defp resolve_derived_definition(entity_type, name, ir_plt) do
+    if name in entity_type.__derived_builder_calls__() do
+      {definition, read_modules} = QueryExtractor.derived_definition(entity_type, name, ir_plt)
+
+      {{entity_type, name}, definition, read_modules}
+    else
+      {{entity_type, name}, Derived.resolve(entity_type, name), []}
+    end
+  end
+
+  # The callers among the given modules, or every caller when no modules are given.
+  defp scope_callers(callers, nil), do: callers
+
+  defp scope_callers(callers, modules) do
+    module_set = MapSet.new(modules)
+    Enum.filter(callers, fn {module, _function, _arity} -> MapSet.member?(module_set, module) end)
+  end
+
+  # A literal atom, a literal {name, role} tuple of atoms, or a literal {:update, fields} tuple
+  # whose list holds only atoms is read; anything else is computed. A list is read only under
+  # :update - can? refuses one naming roles whatever it holds, so a role list is left to it.
+  defp literal_operation(%IR.AtomType{value: operation}), do: operation
+
+  defp literal_operation(%IR.TupleType{
+         data: [%IR.AtomType{value: name}, %IR.AtomType{value: role_name}]
+       }),
+       do: {name, role_name}
+
+  defp literal_operation(%IR.TupleType{
+         data: [%IR.AtomType{value: :update}, %IR.ListType{data: field_irs}]
+       }) do
+    if Enum.all?(field_irs, &match?(%IR.AtomType{}, &1)) do
+      {:update, Enum.map(field_irs, & &1.value)}
+    else
+      {:dynamic}
+    end
+  end
+
+  defp literal_operation(_ir), do: {:dynamic}
 
   # One branch of a block renders, so an atom ref counts as often as the branch that renders it the
   # most times. The other branches' refs still name refs the page can render, so they stay for the
@@ -2174,6 +3967,16 @@ defmodule Hologram.Compiler do
           "in #{Reflection.module_name(module)}'s template"
   end
 
+  # A cover-compiled module (coverage runs) is loaded from instrumented code, but its beam still
+  # lives on disk in the code path. Its path is returned rather than its binary, so the module is
+  # read, stat-ed and digested as any other.
+  defp cover_compiled_beam_path(module) do
+    case :code.get_object_code(module) do
+      {^module, _binary, beam_path} -> beam_path
+      :error -> nil
+    end
+  end
+
   defp counted_atom_ref?(occurrence), do: occurrence.counted? and occurrence.part_count == 0
 
   defp create_entry_file(js, entry_name, tmp_dir) do
@@ -2274,6 +4077,17 @@ defmodule Hologram.Compiler do
       end
     end)
   end
+
+  # Whether a struct literal of the given module has to give the given field.
+  defp enforced_key?(module, name) do
+    :struct
+    |> module.__info__()
+    |> Enum.any?(&(&1.field == name and &1.required))
+  end
+
+  defp entity_marker?(%IR.FunctionDefinition{name: :__is_hologram_entity__, arity: 0}), do: true
+
+  defp entity_marker?(_expression), do: false
 
   # The arguments esbuild is run with for the given entry points, each given as `<name>=<path>`: a
   # bundle and its source map per entry point, named `<name>-<hash>`, in the given output dir, and
@@ -2412,6 +4226,16 @@ defmodule Hologram.Compiler do
     end
   end
 
+  defp fetch_optional_runtime_subsystem!(key) do
+    case Keyword.fetch(@optional_runtime_subsystems, key) do
+      {:ok, subsystem} ->
+        subsystem
+
+      :error ->
+        raise ArgumentError, "unknown optional runtime subsystem: #{inspect(key)}"
+    end
+  end
+
   # The IR PLT answers for every module it holds, so a module the compiler knows never costs a
   # code path lookup here, however many MFAs of it the list has.
   defp filter_elixir_mfas(mfas, ir_plt) do
@@ -2445,9 +4269,9 @@ defmodule Hologram.Compiler do
 
   # Merges the chunk of the given signature into its target (see fold_target/2), when it is still
   # under the bound with what was folded into it and has one.
-  defp fold_small_chunk(signature, {mfas_by_signature, size_by_signature} = acc) do
+  defp fold_small_chunk(signature, {mfas_by_signature, size_by_signature} = acc, held_types) do
     size = Map.fetch!(size_by_signature, signature)
-    target = fold_target(signature, Map.keys(mfas_by_signature))
+    target = fold_target(signature, Map.keys(mfas_by_signature), held_types)
 
     if size < @chunk_fold_bound and target do
       {mfas, remaining_mfas_by_signature} = Map.pop!(mfas_by_signature, signature)
@@ -2464,11 +4288,26 @@ defmodule Hologram.Compiler do
   end
 
   # The signature a small chunk is folded into: its strict superset with the fewest types, the
-  # first by its sorted types among several. Nil when no signature is a strict superset.
-  defp fold_target(signature, signatures) do
+  # first by its sorted types among several, leaving out the chunk every page preloads. Nil when
+  # no signature is left.
+  defp fold_target(signature, signatures, held_types) do
     signatures
-    |> Enum.filter(&(&1 != signature and MapSet.subset?(signature, &1)))
+    |> Enum.filter(fn candidate ->
+      candidate != signature and MapSet.subset?(signature, candidate) and
+        MapSet.disjoint?(candidate, held_types)
+    end)
     |> Enum.min_by(&{MapSet.size(&1), Enum.sort(&1)}, fn -> nil end)
+  end
+
+  defp field_struct_types(entity_type) do
+    server_only_names = Entity.server_only_attribute_names(entity_type)
+
+    entity_type.__attributes__()
+    |> Enum.reject(fn {name, _type, _opts} -> name in server_only_names end)
+    |> Enum.concat(entity_type.__system_attributes__())
+    |> Enum.concat(entity_type.__derived__())
+    |> Enum.map(fn {_name, type, _opts} -> @field_struct_types[type] end)
+    |> Enum.reject(&is_nil/1)
   end
 
   defp function_encoded?(encode_plt, module, {function, arity}) do
@@ -2509,7 +4348,258 @@ defmodule Hologram.Compiler do
   end
 
   defp has_spread?(props) do
-    Enum.any?(props, &match?(%IR.TupleType{data: [%IR.AtomType{value: :spread}, _expr]}, &1))
+    Enum.any?(
+      props,
+      &match?(%IR.TupleType{data: [%IR.AtomType{value: :spread}, _expr | _prop_reads]}, &1)
+    )
+  end
+
+  # What is left of a pair of a __struct__/1 call that holds a hidden default, see hide_struct_pairs/3.
+  defp hidden_pair(key, sentinel, module) do
+    if enforced_key?(module, key.value), do: [%IR.TupleType{data: [key, sentinel]}], else: []
+  end
+
+  # What the client gets in place of the given value of the given struct field: the sentinel when the
+  # value is the default it stands in for (see hidden_values/2), or the value itself.
+  defp hidden_value(%IR.AtomType{value: name}, value, hidden_values) do
+    with {default, sentinel} <- hidden_values[name],
+         true <- sort_map_pairs(value) === default do
+      sentinel
+    else
+      _other_value -> value
+    end
+  end
+
+  defp hidden_value(_key, value, _hidden_values), do: value
+
+  # What the client may not have of the given module's struct: the {default, sentinel} pair of IR of
+  # each server-only attribute, by attribute name. Empty for any module but an entity type.
+  defp hidden_values(module, nil), do: list_hidden_values(module)
+
+  defp hidden_values(module, hidden_values_plt) do
+    case PLT.get(hidden_values_plt, module) do
+      {:ok, hidden_values} ->
+        hidden_values
+
+      :error ->
+        hidden_values = list_hidden_values(module)
+        PLT.put(hidden_values_plt, module, hidden_values)
+
+        hidden_values
+    end
+  end
+
+  # Nothing tells a derived implementation from a hand-written one but the shape of the code, see
+  # put_inspect_defaults/2.
+  defp hide_derived_inspect_defaults(%IR.ModuleDefinition{} = module_def, hidden_values_plt) do
+    if entity_type = inspect_target(module_def) do
+      hidden_values = hidden_values(entity_type, hidden_values_plt)
+      expressions = put_inspect_defaults(module_def.body.expressions, hidden_values)
+
+      %{module_def | body: %{module_def.body | expressions: expressions}}
+    else
+      module_def
+    end
+  end
+
+  defp hide_entity_struct_defaults(%IR.ModuleDefinition{} = module_def) do
+    module = module_def.module.value
+
+    sentinels = server_only_sentinels(module)
+
+    expressions =
+      Enum.map(module_def.body.expressions, fn
+        %IR.FunctionDefinition{name: :__struct__, arity: arity} = fun_def when arity in [0, 1] ->
+          put_struct_values(fun_def, module, sentinels)
+
+        expression ->
+          expression
+      end)
+
+    %{module_def | body: %{module_def.body | expressions: expressions}}
+  end
+
+  # Hides the server-only defaults in the struct literals of the given IR, and in its patterns that spell
+  # a whole struct.
+  defp hide_struct_literal_defaults(%leaf{} = ir, _plt)
+       when leaf in [IR.AtomType, IR.IntegerType, IR.StringType, IR.Variable] do
+    ir
+  end
+
+  defp hide_struct_literal_defaults(
+         %IR.RemoteFunctionCall{
+           module: %IR.AtomType{value: module},
+           function: :__struct__,
+           args: [%IR.ListType{data: pairs}]
+         } = call,
+         plt
+       ) do
+    new_pairs =
+      pairs
+      |> hide_struct_pairs(module, hidden_values(module, plt))
+      |> hide_struct_literal_defaults(plt)
+
+    %{call | args: [%IR.ListType{data: new_pairs}]}
+  end
+
+  # A whole struct becomes a call, so that code the compiler runs at build time gets the defaults from the
+  # type's __struct__/1. Anything else the code or a module attribute spells holds the sentinels.
+  defp hide_struct_literal_defaults(%IR.MapType{data: data} = map_type, plt) do
+    {module, hidden_values} = struct_hidden_values(data, plt)
+    new_data = put_hidden_values(data, hidden_values)
+
+    if new_data != data and whole_struct?(data, module) do
+      pairs =
+        for {key, value} <- data, key != @struct_key_ir, do: %IR.TupleType{data: [key, value]}
+
+      hide_struct_literal_defaults(
+        %IR.RemoteFunctionCall{
+          module: %IR.AtomType{value: module},
+          function: :__struct__,
+          args: [%IR.ListType{data: pairs}]
+        },
+        plt
+      )
+    else
+      %{map_type | data: hide_struct_literal_defaults(new_data, plt)}
+    end
+  end
+
+  # The blame holds the source of the params and the guards as Elixir expanded them, the struct's
+  # defaults included, so it goes when one of them holds a hidden default.
+  defp hide_struct_literal_defaults(%IR.FunctionClause{} = clause, plt) do
+    guards = hide_struct_literal_defaults(clause.guards, plt)
+    params = hide_struct_pattern_defaults(clause.params, plt)
+
+    blame = if guards == clause.guards and params == clause.params, do: clause.blame
+
+    %{
+      clause
+      | blame: blame,
+        body: hide_struct_literal_defaults(clause.body, plt),
+        guards: guards,
+        params: params
+    }
+  end
+
+  defp hide_struct_literal_defaults(%IR.Clause{} = clause, plt) do
+    %{
+      clause
+      | body: hide_struct_literal_defaults(clause.body, plt),
+        guards: hide_struct_literal_defaults(clause.guards, plt),
+        match: hide_struct_pattern_defaults(clause.match, plt)
+    }
+  end
+
+  defp hide_struct_literal_defaults(%IR.TryCatchClause{} = clause, plt) do
+    %{
+      clause
+      | body: hide_struct_literal_defaults(clause.body, plt),
+        guards: hide_struct_literal_defaults(clause.guards, plt),
+        kind: hide_struct_pattern_defaults(clause.kind, plt),
+        value: hide_struct_pattern_defaults(clause.value, plt)
+    }
+  end
+
+  defp hide_struct_literal_defaults(%IR.WithMatchClause{} = clause, plt) do
+    %{
+      clause
+      | expression: hide_struct_literal_defaults(clause.expression, plt),
+        guards: hide_struct_literal_defaults(clause.guards, plt),
+        match: hide_struct_pattern_defaults(clause.match, plt)
+    }
+  end
+
+  defp hide_struct_literal_defaults(%IR.MatchOperator{} = match, plt) do
+    %{
+      match
+      | left: hide_struct_pattern_defaults(match.left, plt),
+        right: hide_struct_literal_defaults(match.right, plt)
+    }
+  end
+
+  defp hide_struct_literal_defaults(list, plt) when is_list(list) do
+    Enum.map(list, &hide_struct_literal_defaults(&1, plt))
+  end
+
+  defp hide_struct_literal_defaults(map, plt) when is_map(map) do
+    :maps.map(fn _key, value -> hide_struct_literal_defaults(value, plt) end, map)
+  end
+
+  defp hide_struct_literal_defaults(tuple, plt) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> hide_struct_literal_defaults(plt)
+    |> List.to_tuple()
+  end
+
+  defp hide_struct_literal_defaults(ir, _plt), do: ir
+
+  # A pattern can't hold a call, and the browser's structs hold the sentinels, so a pattern of a whole
+  # struct gets them. One that spells some of the fields is what the developer wrote.
+  defp hide_struct_pattern_defaults(%IR.MapType{data: data} = map_type, plt) do
+    {module, hidden_values} = struct_hidden_values(data, plt)
+    new_data = put_hidden_values(data, hidden_values)
+
+    visible_data =
+      if new_data != data and whole_struct?(data, module), do: new_data, else: data
+
+    %{map_type | data: hide_struct_pattern_defaults(visible_data, plt)}
+  end
+
+  defp hide_struct_pattern_defaults(list, plt) when is_list(list) do
+    Enum.map(list, &hide_struct_pattern_defaults(&1, plt))
+  end
+
+  defp hide_struct_pattern_defaults(map, plt) when is_map(map) do
+    :maps.map(fn _key, value -> hide_struct_pattern_defaults(value, plt) end, map)
+  end
+
+  defp hide_struct_pattern_defaults(tuple, plt) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> hide_struct_pattern_defaults(plt)
+    |> List.to_tuple()
+  end
+
+  defp hide_struct_pattern_defaults(ir, _plt), do: ir
+
+  # The given pairs of a __struct__/1 call of the given module without the hidden defaults, or with the
+  # sentinel in place of one that the call has to give.
+  defp hide_struct_pairs(pairs, module, hidden_values) do
+    Enum.flat_map(pairs, fn
+      %IR.TupleType{data: [key, value]} ->
+        case hidden_value(key, value, hidden_values) do
+          ^value -> [%IR.TupleType{data: [key, value]}]
+          sentinel -> hidden_pair(key, sentinel, module)
+        end
+
+      pair ->
+        [pair]
+    end)
+  end
+
+  # What the given expressions' __impl__/1 returns for the given key, or nil when they define none.
+  defp impl_value(expressions, key) do
+    Enum.find_value(expressions, fn
+      %IR.FunctionDefinition{
+        name: :__impl__,
+        arity: 1,
+        clause: %IR.FunctionClause{
+          params: [%IR.AtomType{value: ^key}],
+          body: %IR.Block{expressions: [%IR.AtomType{value: value}]}
+        }
+      } ->
+        value
+
+      _expression ->
+        nil
+    end)
+  end
+
+  # The module the given module implements Inspect for, or nil when it isn't an implementation of it.
+  defp inspect_target(%IR.ModuleDefinition{body: %IR.Block{expressions: expressions}}) do
+    if impl_value(expressions, :protocol) == Inspect, do: impl_value(expressions, :for)
   end
 
   # Only props whose value is known without running anything are judged. The comparison needs no
@@ -2602,6 +4692,24 @@ defmodule Hologram.Compiler do
     |> Enum.map(&Path.expand(&1, cwd))
     |> Enum.reject(fn path -> Enum.any?(left_out_dirs, &(Path.relative_to(path, &1) != path)) end)
     |> fingerprint_js_inputs(started_at)
+  end
+
+  # See hidden_values/2. The grant type is left out for the reason hide_server_only_defaults/2 gives.
+  defp list_hidden_values(RoleGrant), do: %{}
+
+  defp list_hidden_values(module) do
+    if Reflection.entity?(module) do
+      sentinels = server_only_sentinels(module)
+
+      for {name, _type, opts} <- module.__attributes__(),
+          sentinel = sentinels[name],
+          into: %{} do
+        default_ir = IR.for_term!(opts[:default])
+        {name, {sort_map_pairs(default_ir), sentinel}}
+      end
+    else
+      %{}
+    end
   end
 
   # Hologram's own modules that the module info PLT holds, with their digests, sorted: the modules of
@@ -2700,32 +4808,46 @@ defmodule Hologram.Compiler do
   defp list_results(results, kind) do
     results
     |> Enum.flat_map(fn
-      {^kind, module} -> [module]
+      {^kind, module, _old_info} -> [module]
       _other -> []
     end)
     |> Enum.sort()
   end
 
+  # The hash a data model bundle is named by: 8 characters of the base32 alphabet, like the hash
+  # esbuild names the other bundles by, which is what the asset path registry reads a bundle's hash
+  # as.
+  defp data_model_bundle_digest(js) do
+    :sha256
+    |> :crypto.hash(js)
+    |> Base.encode32()
+    |> binary_part(0, 8)
+  end
+
   defp maybe_ensure_bundle_within_size_limit!("chunk", _entry_name, _bundle_path), do: :ok
 
   defp maybe_ensure_bundle_within_size_limit!(_bundle_name, entry_name, bundle_path) do
-    max_bundle_size = Application.get_env(:hologram, :max_bundle_size)
+    if Application.get_env(:hologram, :max_bundle_size) do
+      ensure_bundle_size_within_limit!(entry_name, File.stat!(bundle_path).size)
+    end
+  end
 
-    if max_bundle_size do
-      bundle_size = File.stat!(bundle_path).size
+  # Raises when the given size of the named bundle is over the :max_bundle_size config value, which
+  # must be set.
+  defp ensure_bundle_size_within_limit!(entry_name, bundle_size) do
+    max_bundle_size = Application.fetch_env!(:hologram, :max_bundle_size)
 
-      if bundle_size > max_bundle_size do
-        raise RuntimeError,
-          message: """
-          Generated JavaScript bundle '#{entry_name}' is #{bundle_size} bytes, which exceeds the configured maximum of #{max_bundle_size} bytes.
+    if bundle_size > max_bundle_size do
+      raise RuntimeError,
+        message: """
+        Generated JavaScript bundle '#{entry_name}' is #{bundle_size} bytes, which exceeds the configured maximum of #{max_bundle_size} bytes.
 
-          This limit acts as an early warning system to surface abnormally large bundles before they reach your app (e.g., accidentally pulling in too many modules or dependencies).
+        This limit acts as an early warning system to surface abnormally large bundles before they reach your app (e.g., accidentally pulling in too many modules or dependencies).
 
-          You can change this limit by setting the [:hologram, :max_bundle_size] config value (in bytes). For example:
+        You can change this limit by setting the [:hologram, :max_bundle_size] config value (in bytes). For example:
 
-              config :hologram, max_bundle_size: 2 * 1024 * 1024\
-          """
-      end
+            config :hologram, max_bundle_size: 2 * 1024 * 1024\
+        """
     end
   end
 
@@ -2761,6 +4883,14 @@ defmodule Hologram.Compiler do
     else
       function_defs
     end
+  end
+
+  # The modules a page reaches: those of its MFAs, and the struct types it names, each once.
+  defp list_reached_modules(%{mfas: mfas, types: types}) do
+    mfas
+    |> Enum.map(fn {module, _function, _arity} -> module end)
+    |> Enum.concat(types)
+    |> Enum.uniq()
   end
 
   # The ref an element's $ref attribute names, when its name is a literal: an atom on its own, or
@@ -2846,6 +4976,16 @@ defmodule Hologram.Compiler do
     |> Enum.map(fn {name, _type, _opts} -> name end)
   end
 
+  # The digest of the data model the given entity type and global role modules declare, or nil
+  # for a project that declares no entity type and so has no data model.
+  defp data_model_digest([], _role_modules), do: nil
+
+  defp data_model_digest(entity_types, role_modules) do
+    entity_types
+    |> Model.from_modules(role_modules)
+    |> Model.digest()
+  end
+
   # The application Reflection.list_module_applications/0 names for the module: the first loaded
   # application, in the same order, whose modules list it.
   defp module_application(module) do
@@ -2928,12 +5068,30 @@ defmodule Hologram.Compiler do
     put_compared_module_info(plt, module, old_info, new_info)
   end
 
+  # The digest of the rules of the given entity types, or nil for a project that declares no entity
+  # type, the way its data model digest is.
+  defp policy_digest([]), do: nil
+
+  defp policy_digest(entity_types), do: Policy.digest(entity_types)
+
+  # The grant store, when the given entity types of a data model hold it - which they do exactly
+  # when it designates a user entity type.
+  defp put_grant_type(entity_types, all_entity_types) do
+    if RoleGrant in all_entity_types do
+      MapSet.put(entity_types, RoleGrant)
+    else
+      entity_types
+    end
+  end
+
   # $-prefixed entries are the framework's own ($key, event bindings), never something the author
   # declared with prop/3, so they are not props as far as a usage is concerned.
   defp prop_entries(props) do
     props
     |> Enum.flat_map(fn
-      %IR.TupleType{data: [%IR.StringType{value: name}, %IR.ListType{data: value_dom}]} ->
+      %IR.TupleType{
+        data: [%IR.StringType{value: name}, %IR.ListType{data: value_dom} | _prop_reads]
+      } ->
         [{name, static_prop_value(value_dom)}]
 
       _entry ->
@@ -2941,6 +5099,46 @@ defmodule Hologram.Compiler do
     end)
     |> Enum.reject(fn {name, _value} -> String.starts_with?(name, "$") end)
   end
+
+  # The given map literal pairs with the sentinels in place of the hidden defaults.
+  defp put_hidden_values(data, hidden_values) do
+    Enum.map(data, fn {key, value} -> {key, hidden_value(key, value, hidden_values)} end)
+  end
+
+  # Puts the sentinels in the defaults found in the given IR of an Inspect implementation. A derived
+  # implementation looks a default up with `case %{name: default} do %{^field => default} -> ...`, so
+  # only a literal map that a case matches with a pinned key is changed, where it holds the default a
+  # sentinel stands in for (see hidden_values/2).
+  defp put_inspect_defaults(
+         %IR.Case{
+           condition: %IR.MapType{data: data},
+           clauses: [
+             %IR.Clause{match: %IR.MapType{data: [{%IR.PinOperator{}, _value}]}} | _clauses
+           ]
+         } = ir_case,
+         hidden_values
+       ) do
+    new_data = put_hidden_values(data, hidden_values)
+
+    %{ir_case | condition: %IR.MapType{data: new_data}}
+  end
+
+  defp put_inspect_defaults(list, hidden_values) when is_list(list) do
+    Enum.map(list, &put_inspect_defaults(&1, hidden_values))
+  end
+
+  defp put_inspect_defaults(map, hidden_values) when is_map(map) do
+    :maps.map(fn _key, value -> put_inspect_defaults(value, hidden_values) end, map)
+  end
+
+  defp put_inspect_defaults(tuple, hidden_values) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> put_inspect_defaults(hidden_values)
+    |> List.to_tuple()
+  end
+
+  defp put_inspect_defaults(ir, _hidden_values), do: ir
 
   defp put_recursion_loop(ref, usages, loop) do
     if Enum.any?(usages, &render_together?(&1, ref)), do: put_ref_loop(ref, loop), else: ref
@@ -2950,6 +5148,39 @@ defmodule Hologram.Compiler do
   defp put_ref_loop(%{loop: nil} = occurrence, loop), do: %{occurrence | loop: loop}
 
   defp put_ref_loop(occurrence, _loop), do: occurrence
+
+  # Puts the given values, as IR by field name, in every literal of the given module's struct found
+  # in the given IR. Where the literal sits in a generated function depends on the Elixir version, so
+  # lists, maps (structs included) and tuples are walked, but not the values of a literal found.
+  defp put_struct_values(%IR.MapType{data: data} = map_type, module, values) do
+    struct_pair = {%IR.AtomType{value: :__struct__}, %IR.AtomType{value: module}}
+
+    new_data =
+      if struct_pair in data do
+        Enum.map(data, fn {key, value} -> {key, struct_value(key, value, values)} end)
+      else
+        put_struct_values(data, module, values)
+      end
+
+    %{map_type | data: new_data}
+  end
+
+  defp put_struct_values(list, module, values) when is_list(list) do
+    Enum.map(list, &put_struct_values(&1, module, values))
+  end
+
+  defp put_struct_values(map, module, values) when is_map(map) do
+    :maps.map(fn _key, value -> put_struct_values(value, module, values) end, map)
+  end
+
+  defp put_struct_values(tuple, module, values) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> put_struct_values(module, values)
+    |> List.to_tuple()
+  end
+
+  defp put_struct_values(ir, _module, _values), do: ir
 
   defp ref_loop_text({:for, module}),
     do: "for each item of a {%for} in the template of #{inspect(module)}"
@@ -3048,6 +5279,14 @@ defmodule Hologram.Compiler do
     end
   end
 
+  # The placeholder each server-only attribute of the given entity type holds in the browser, as IR by
+  # attribute name.
+  defp server_only_sentinels(entity_type) do
+    entity_type
+    |> Entity.server_only_attribute_names()
+    |> Map.new(&{&1, IR.for_term!(%ServerOnly{__meta__: %{field: &1}})})
+  end
+
   # Mirrors evaluate_prop_value/1 in the renderer: a lone expression yields its term as it is, and
   # anything else is rendered to a string. So a value is known here only when the expression is a
   # literal, or when the value is text with nothing interpolated into it.
@@ -3057,6 +5296,23 @@ defmodule Hologram.Compiler do
   end
 
   defp shared_prefix_length(_first, _second), do: 0
+
+  # The given literal's IR with the pairs of each map in it sorted. The order a literal of a map or a
+  # struct (like a date) lists its pairs in differs between the beam and the IR of the same term.
+  defp sort_map_pairs(%IR.MapType{data: data}) do
+    sorted_data =
+      data
+      |> Enum.map(fn {key, value} -> {sort_map_pairs(key), sort_map_pairs(value)} end)
+      |> Enum.sort()
+
+    %IR.MapType{data: sorted_data}
+  end
+
+  defp sort_map_pairs(%{data: data} = ir) when is_list(data) do
+    %{ir | data: Enum.map(data, &sort_map_pairs/1)}
+  end
+
+  defp sort_map_pairs(ir), do: ir
 
   defp static_prop_value([
          %IR.TupleType{data: [%IR.AtomType{value: :expression}, %IR.TupleType{data: [expr]}]}
@@ -3080,15 +5336,94 @@ defmodule Hologram.Compiler do
 
   defp static_prop_value(_value_dom), do: :unknown
 
+  # The type of the struct the given map literal pairs spell, whole or not, and what is hidden of it (see
+  # hidden_values/2). Nil and nothing for any other map.
+  defp struct_hidden_values(data, plt) do
+    case List.keyfind(data, @struct_key_ir, 0) do
+      {_key, %IR.AtomType{value: module}} -> {module, hidden_values(module, plt)}
+      _fallback -> {nil, %{}}
+    end
+  end
+
+  defp struct_value(%IR.AtomType{value: name}, value, values), do: Map.get(values, name, value)
+
+  defp struct_value(_key, value, _values), do: value
+
+  # The entity types sync sends rows of (see build_sync_constants/2), for the build or one page: the
+  # reached ones, and where permissions are checked on the client, the types their rules read rows of through
+  # relationships and the grant type. A chain's types stop before its first type no session may
+  # read (see `Hologram.Policy.readable_prefix/2`): no client gets such a row, nor any row reached
+  # through it. Kept to the types of the client's model: a row of a type the model does not name
+  # cannot be read back. What that drops is a type declaring no rule, like one a read rule
+  # delegates to, whose rows no one may read anyway, and the grant type when the model designates
+  # no user entity type, which has no grant store.
+  defp synced_types(reached_entity_types, model_entity_types, checks_permissions?, rule_types) do
+    types =
+      if checks_permissions? do
+        reached_entity_types
+        |> Enum.flat_map(&Map.fetch!(rule_types, &1))
+        |> MapSet.new()
+        |> MapSet.union(reached_entity_types)
+        |> MapSet.put(RoleGrant)
+      else
+        reached_entity_types
+      end
+
+    types
+    |> MapSet.intersection(model_entity_types)
+    |> Enum.sort()
+  end
+
+  # The types the given type's rules read through relationships, each chain up to its first type no
+  # session may read.
+  defp rule_entity_types(entity_type) do
+    entity_type
+    |> Policy.related_chains()
+    |> Enum.flat_map(&chain_types(entity_type, Policy.readable_prefix(entity_type, &1)))
+  end
+
+  # The types a permission check can ask about: those declaring a rule, and those
+  # declaring a role, since a role check validates and expands the role from the type's own
+  # declarations - and every type those rules read rows of through relationships. RoleGrant's
+  # policy is framework-supplied rather than declared, so its empty __policies__ does not exclude
+  # it - it joins by name beside this set.
+  defp checked_entity_types(all_entity_types) do
+    checked_types =
+      all_entity_types
+      |> Enum.filter(&(&1.__policies__() != [] or &1.__roles__() != []))
+      |> MapSet.new()
+
+    MapSet.union(checked_types, related_checked_entity_types(checked_types))
+  end
+
+  # The type of the rows the given derived field declaration holds, if it holds rows.
+  defp derived_row_types({_name, [target], _opts}), do: [target]
+
+  defp derived_row_types({_name, type, _opts}) do
+    if Reflection.alias?(type), do: [type], else: []
+  end
+
+  # The types the derived fields holding rows and the inverses of the given entity type lead to.
+  defp led_to_entity_types(entity_type) do
+    derived_targets = Enum.flat_map(entity_type.__derived__(), &derived_row_types/1)
+
+    inverse_targets =
+      Enum.map(entity_type.__inverse_relationships__(), fn {name, _type, _opts} ->
+        Entity.inverse_relationship(entity_type, name).target
+      end)
+
+    derived_targets ++ inverse_targets
+  end
+
   # Read gives nil: not an Elixir module.
-  # Puts the new entry in place of the old one and says what that was: an addition, an edit (another
-  # digest), a touch (the same digest, another mtime or size), a removal (a beam that no longer reads
-  # as an Elixir module, or none), or nothing.
+  # Puts the new entry in place of the old one and says what that was, with the module and the old
+  # entry: an addition, an edit (another digest), a touch (the same digest, another mtime or size), a
+  # removal (a beam that no longer reads as an Elixir module, or none), or nothing.
   defp put_compared_module_info(_plt, _module, nil, nil), do: :kept
 
-  defp put_compared_module_info(plt, module, _old_info, nil) do
+  defp put_compared_module_info(plt, module, old_info, nil) do
     PLT.delete(plt, module)
-    {:removed, module}
+    {:removed, module, old_info}
   end
 
   defp put_compared_module_info(_plt, _module, info, info), do: :kept
@@ -3097,9 +5432,9 @@ defmodule Hologram.Compiler do
     PLT.put(plt, module, new_info)
 
     cond do
-      old_info == nil -> {:added, module}
-      old_info.digest != new_info.digest -> {:edited, module}
-      true -> {:touched, module}
+      old_info == nil -> {:added, module, nil}
+      old_info.digest != new_info.digest -> {:edited, module, old_info}
+      true -> {:touched, module, old_info}
     end
   end
 
@@ -3140,6 +5475,47 @@ defmodule Hologram.Compiler do
          |> File.read() do
       {:ok, token} -> token
       {:error, _reason} -> nil
+    end
+  end
+
+  # The types a checked rule reads rows of through relationships - a path in a condition, the chain
+  # of a delegation or of a grant reference, the set of a quantifier - whose model a client needs to
+  # follow them, whether or not they declare a rule or a role of their own. The dependency edges
+  # name every one, a set's rows by the chain its pairs are named with when the condition reads
+  # nothing on them. They leave out what only a condition on the row after a change walks.
+  defp related_checked_entity_types(checked_types) do
+    edge_types =
+      checked_types
+      |> Enum.to_list()
+      |> Edges.derive()
+      |> Enum.flat_map(fn {{checked_type, _operation}, edges} ->
+        Enum.flat_map(edges, &edge_entity_types(checked_type, &1))
+      end)
+
+    new_row_types =
+      Enum.flat_map(checked_types, fn checked_type ->
+        checked_type
+        |> Policy.new_row_chains()
+        |> Enum.flat_map(&chain_types(checked_type, &1))
+      end)
+
+    MapSet.new(edge_types ++ new_row_types)
+  end
+
+  # The given entity types with every type their derived fields holding rows and their inverses
+  # lead to, and those types' own in turn: a client boxing a row of one reads the type's entry.
+  defp rules_entity_types(entity_types) do
+    led_to =
+      entity_types
+      |> Enum.flat_map(&led_to_entity_types/1)
+      |> MapSet.new()
+
+    if MapSet.subset?(led_to, entity_types) do
+      entity_types
+    else
+      entity_types
+      |> MapSet.union(led_to)
+      |> rules_entity_types()
     end
   end
 
@@ -3222,6 +5598,1074 @@ defmodule Hologram.Compiler do
     end
   end
 
+  # What the client judges a written value by, so that a browser answers what the server answers.
+  # Only the attributes holding at least one of these options are named, and each carries the
+  # options the validator applies to it: those its declaration wrote, plus the defaults the
+  # declaration leaves in place, such as a text attribute's min_length of 1 (see
+  # Validator.effective_opts/2). A server-only attribute is left out whatever it declares: the
+  # client is sent no value of it to judge.
+  #
+  # The inner keys are the option names as Elixir spells them (min_length, not minLength) rather
+  # than in the camelCase of their neighbours, because they are also the words a violation is
+  # reported in - one spelling, written by the build and read back in the answer.
+  #
+  # The terms among them - a bound, a pattern's options - are written by the given function: as
+  # JavaScript for the data model bundle, and serialized for a sync frame, which carries JSON.
+  defp render_constraints(entity_type, encode_term) do
+    max_bytes = Validator.unique_string_max_bytes(entity_type)
+    server_only_names = Entity.server_only_attribute_names(entity_type)
+
+    entity_type.__attributes__()
+    |> Enum.map(fn {name, type, opts} -> {name, type, Validator.effective_opts(type, opts)} end)
+    |> Enum.filter(fn {name, _type, opts} ->
+      name not in server_only_names and
+        (Map.has_key?(max_bytes, name) or
+           Enum.any?(@baked_constraint_opts, &Keyword.has_key?(opts, &1)))
+    end)
+    |> Enum.map(fn {name, _type, opts} ->
+      {Atom.to_string(name),
+       render_attribute_constraints(opts, Map.get(max_bytes, name), encode_term)}
+    end)
+    |> render_json_object()
+  end
+
+  # max_bytes is no declaration option: it is the bound the attribute's unique indexes put on a
+  # string, which the server works out from the whole type - a key declared with unique shares
+  # one index entry among its fields - so the client is handed the answer, not the rule.
+  defp render_attribute_constraints(opts, max_bytes, encode_term) do
+    opts_entries =
+      Enum.flat_map(@baked_constraint_opts, fn key ->
+        case Keyword.fetch(opts, key) do
+          {:ok, value} ->
+            [{Atom.to_string(key), render_constraint_value(key, value, encode_term)}]
+
+          :error ->
+            []
+        end
+      end)
+
+    derived = if max_bytes, do: [{"max_bytes", Integer.to_string(max_bytes)}], else: []
+
+    render_json_object(opts_entries ++ derived)
+  end
+
+  # A bound travels as the ENCODED TERM its literal becomes, for the reason a default does: a
+  # violation names the bound the declaration wrote, and a float attribute takes both `max: 5` and
+  # `max: 5.0`, which the wire spells alike.
+  defp render_constraint_value(key, value, encode_term) when key in [:max, :min] do
+    encode_term.(value)
+  end
+
+  # A pattern travels as its source and its options rather than as a compiled one: a compiled
+  # pattern exists only inside the runtime that compiled it, and the encoded form of a Regex is a
+  # struct wrapping a :re.import/1 CALL, which this line sits above in the data model bundle. The
+  # client compiles it once instead, which is what the import would have done anyway.
+  #
+  # The options travel as an ENCODED TERM rather than as their names, because not all of them are
+  # names: ~r/x/s reads back as [:dotall, {:newline, :anycrlf}], and a tuple has no name to write.
+  # Model.normalize_value/1 keeps the same list whole for the same reason.
+  defp render_constraint_value(:format, value, encode_term) do
+    opts =
+      value
+      |> Regex.opts()
+      |> encode_term.()
+
+    source =
+      value
+      |> Regex.source()
+      |> Jason.encode!()
+
+    render_json_object([{"opts", opts}, {"source", source}])
+  end
+
+  # A range travels as its three parts, the step included - `in: 0..100//5` admits 5 and refuses
+  # 7, so a client told only the ends would answer differently from the server.
+  defp render_constraint_value(:in, value, _encode_term) do
+    render_json_object([
+      {"first", render_range_part(value.first)},
+      {"last", render_range_part(value.last)},
+      {"step", render_range_part(value.step)}
+    ])
+  end
+
+  defp render_constraint_value(_key, value, _encode_term), do: Jason.encode!(value)
+
+  defp render_range_part(integer) do
+    integer
+    |> Codec.encode_wire(:integer)
+    |> Jason.encode!()
+  end
+
+  # A value of a compiled rule or derived field. These travel as JSON, in a frame as well as in the
+  # bundle, and nothing beside a literal says it's an integer the way a row's attribute does - so
+  # one a JavaScript number can't hold exactly is marked, and Model reads it back as a BigInt.
+  defp render_wire_value(value, :integer) when is_integer(value) do
+    case Codec.encode_wire(value, :integer) do
+      text when is_binary(text) -> render_json_object([{"$integer", Jason.encode!(text)}])
+      number -> Jason.encode!(number)
+    end
+  end
+
+  defp render_wire_value(value, type) do
+    value
+    |> Codec.encode_json(type)
+    |> Jason.encode!()
+  end
+
+  # A set's declared order, spelled the way a term spells one - each entry a name and a direction.
+  defp render_declared_order(target, sort) do
+    target
+    |> Stage.sort(sort)
+    |> Map.fetch!(:sort)
+    |> Enum.map(fn {key, direction} -> [Atom.to_string(key), Atom.to_string(direction)] end)
+  end
+
+  # A default travels as the ENCODED TERM the declared literal becomes in transpiled code, rather
+  # than as the way the wire spells the same value: the client applies it to a struct field, and a
+  # struct field holds the literal the developer wrote. The two are not interchangeable - a float
+  # attribute takes both `default: 5` and `default: 5.0`, which the wire spells alike and the term
+  # encoder keeps apart, and a struct built on the client has to hold the one that was declared.
+  #
+  # Only the attributes declaring one are named - an attribute with no default has nothing to
+  # apply, and the reader fills its field the way an absent value is filled anyway. A server-only
+  # attribute is left out whatever it declares: its default is one of its values, and the client is
+  # sent none of them.
+  defp render_defaults(entity_type, encode_term) do
+    server_only_names = Entity.server_only_attribute_names(entity_type)
+
+    entity_type.__attributes__()
+    |> Enum.filter(fn {name, _type, opts} ->
+      Keyword.has_key?(opts, :default) and name not in server_only_names
+    end)
+    |> Enum.map(fn {name, _type, opts} ->
+      default =
+        opts
+        |> Keyword.fetch!(:default)
+        |> encode_term.()
+
+      {Atom.to_string(name), default}
+    end)
+    |> render_json_object()
+  end
+
+  # A type's derived fields, each with what it holds - a value of its declared type, an enum's labels
+  # in their declared order, or one row or a set of rows of an entity type - and its definition in
+  # the shapes the query kernel reads: a filter's clauses, and a query as the term stage.mjs builds,
+  # with the owning type and the chain its rows are read from. A value is spelled the way the wire
+  # spells it, by the type of what it stands for.
+  defp render_derived(entity_type) do
+    entity_type.__derived__()
+    |> Enum.map(fn {name, type, opts} ->
+      definition = Derived.definition(entity_type, name)
+
+      {Atom.to_string(name), render_derived_field(entity_type, definition, type, opts)}
+    end)
+    |> render_json_object()
+  end
+
+  defp render_derived_clause({:or, alternatives}, types) do
+    alternatives_js =
+      alternatives
+      |> Enum.map_join(",", &render_derived_clauses(&1, types))
+      |> then(&"[#{&1}]")
+
+    render_json_object([{"or", alternatives_js}])
+  end
+
+  defp render_derived_clause({quantifier, {source, clauses}}, types)
+       when quantifier in [:all, :any, :none] do
+    related_type = Policy.quantified_type(source, types)
+
+    quantifier_js =
+      quantifier
+      |> Atom.to_string()
+      |> Jason.encode!()
+
+    render_json_object([
+      {"filter", render_derived_clauses(clauses, [related_type | types])},
+      {"quantifier", quantifier_js},
+      {"source", render_derived_name(source)}
+    ])
+  end
+
+  defp render_derived_clause({name, operator, operand}, types) do
+    operator_js =
+      operator
+      |> Atom.to_string()
+      |> Jason.encode!()
+
+    operand_js = render_derived_operand(operand, name_type(name, types))
+
+    "[#{render_derived_name(name)},#{operator_js},#{operand_js}]"
+  end
+
+  defp render_derived_clauses(clauses, types) do
+    clauses
+    |> Enum.map_join(",", &render_derived_clause(&1, types))
+    |> then(&"[#{&1}]")
+  end
+
+  defp render_derived_definition({:concat, operands}, entity_type, _type) do
+    operands_js =
+      operands
+      |> Enum.map_join(",", &render_derived_definition(&1, entity_type, :string))
+      |> then(&"[#{&1}]")
+
+    render_json_object([{"concat", operands_js}])
+  end
+
+  defp render_derived_definition({:condition, clauses}, entity_type, _type) do
+    render_json_object([{"condition", render_derived_clauses(clauses, [entity_type])}])
+  end
+
+  defp render_derived_definition({:if, clauses, then_value, else_value}, entity_type, type) do
+    render_json_object([
+      {"else", render_derived_definition(else_value, entity_type, type)},
+      {"if", render_derived_clauses(clauses, [entity_type])},
+      {"then", render_derived_definition(then_value, entity_type, type)}
+    ])
+  end
+
+  defp render_derived_definition({:name, name}, _entity_type, _type) do
+    render_json_object([{"name", render_derived_name(name)}])
+  end
+
+  defp render_derived_definition({:query, term}, entity_type, _type) do
+    render_json_object([{"query", render_derived_term(term, [term.entity, entity_type])}])
+  end
+
+  # An integer a float field holds is rendered as the float the server reads it as, because the two
+  # runtimes round an integer past 64 bits differently.
+  defp render_derived_definition({:value, value}, _entity_type, type) do
+    value_js =
+      value
+      |> Ordering.widened(type)
+      |> render_wire_value(type)
+
+    render_json_object([{"value", value_js}])
+  end
+
+  defp render_derived_field(entity_type, definition, [row_type], _opts) do
+    render_json_object([
+      {"definition", render_derived_definition(definition, entity_type, nil)},
+      {"entity", render_entity_type_label(row_type)},
+      {"kind", ~s("set")}
+    ])
+  end
+
+  defp render_derived_field(entity_type, definition, type, opts) do
+    if Reflection.alias?(type) do
+      render_json_object([
+        {"definition", render_derived_definition(definition, entity_type, nil)},
+        {"entity", render_entity_type_label(type)},
+        {"kind", ~s("one")}
+      ])
+    else
+      values =
+        if type == :enum do
+          opts
+          |> Keyword.fetch!(:values)
+          |> Enum.map(&Codec.encode(&1, :enum))
+        end
+
+      render_json_object([
+        {"definition", render_derived_definition(definition, entity_type, type)},
+        {"kind", ~s("scalar")},
+        {"type", Jason.encode!(type)},
+        {"values", Jason.encode!(values)}
+      ])
+    end
+  end
+
+  defp render_derived_include(include) do
+    include
+    |> Enum.map(fn
+      {name, nil} -> {Atom.to_string(name), "null"}
+      {name, sub_term} -> {Atom.to_string(name), render_derived_term(sub_term, [sub_term.entity])}
+    end)
+    |> render_json_object()
+  end
+
+  # A name as the kernel spells it: an attribute's name, a path's or a chain's names in order, or a
+  # name of a row above with how many quantifiers out it lies.
+  defp render_derived_name({:outer, levels, name}) do
+    render_json_object([
+      {"name", render_derived_name(name)},
+      {"outer", Integer.to_string(levels)}
+    ])
+  end
+
+  defp render_derived_name(name), do: render_policy_name(name)
+
+  defp render_derived_operand({:attribute, other}, _type) do
+    render_json_object([{"attribute", render_derived_name(other)}])
+  end
+
+  defp render_derived_operand(values, type) when is_list(values) do
+    values
+    |> Enum.map_join(",", &render_derived_operand(&1, type))
+    |> then(&"[#{&1}]")
+  end
+
+  defp render_derived_operand(value, type), do: render_wire_value(value, type)
+
+  # A term as stage.mjs builds one, with the owning type and the chain from its row when it is a
+  # derived field's query.
+  defp render_derived_term(term, types) do
+    sort =
+      Enum.map(term.sort, fn {key, direction} ->
+        [Atom.to_string(key), Atom.to_string(direction)]
+      end)
+
+    source_members =
+      case term.source do
+        nil ->
+          []
+
+        {owner_type, chain} ->
+          source_js =
+            render_json_object([
+              {"chain", render_policy_name(chain)},
+              {"owner", render_entity_type_label(owner_type)}
+            ])
+
+          [{"source", source_js}]
+      end
+
+    cardinality_js =
+      term.cardinality
+      |> Atom.to_string()
+      |> Jason.encode!()
+
+    render_json_object([
+      {"cardinality", cardinality_js},
+      {"entity", render_entity_type_label(term.entity)},
+      {"filter", render_derived_clauses(term.filter, types)},
+      {"include", render_derived_include(term.include)},
+      {"skip", render_wire_value(term.skip, :integer)},
+      {"sort", Jason.encode!(sort)},
+      {"take", render_wire_value(term.take, :integer)}
+      | source_members
+    ])
+  end
+
+  # What a client needs to read its own rows, and to build one: a value's type is not recoverable
+  # from the value itself - a date, an enum, an id and a uuid all arrive as strings - so reading
+  # one back means knowing the attribute it belongs to, which is what this says. Building one means
+  # knowing what the declaration fills in for an attribute nobody set, which is what the defaults
+  # say, but for a server-only attribute, whose default stays on the server.
+  #
+  # It rides with the bundle rather than with the entity modules, for two reasons. A module says
+  # this through functions nothing calls statically, so nothing keeps them: the caller names them
+  # on a module it is handed, an edge no call graph can see. And a module travels in its PAGE's
+  # bundle, while the database holds every type the app syncs - a row of a type the current page
+  # never mentions still has to be read.
+  #
+  # Server-only attributes are named here, without their values: what the client holds of one is the
+  # knowledge that it exists and is not for it, which is what lets a read of that field say so
+  # rather than answer nil.
+  #
+  # An enum attribute's declared value list travels too, spelled the way the rows spell their
+  # values: the order a list declares IS the type's order, and ordering by an enum attribute
+  # sorts by a value's position in it - which the client can only follow if it is told the list.
+  defp render_entity_model(entity_types) do
+    entity_types
+    |> Enum.map(&{Codec.encode_enum_value(&1), render_entity_model_entry(&1)})
+    |> render_json_object()
+  end
+
+  defp render_entity_model_entry(entity_type) do
+    entity_type
+    |> entity_model_members(&Encoder.encode_term!/1)
+    |> render_json_object()
+  end
+
+  # The members of the client's model entry of the given entity type, each rendered, by name, the
+  # terms among the defaults and constraints written by the given function.
+  defp entity_model_members(entity_type, encode_term) do
+    attributes =
+      entity_type.__attributes__()
+      |> Enum.concat(entity_type.__system_attributes__())
+      |> Enum.map(fn {name, type, _opts} -> {Atom.to_string(name), Jason.encode!(type)} end)
+      |> render_json_object()
+
+    server_only =
+      entity_type
+      |> Entity.server_only_attribute_names()
+      |> Enum.sort()
+      |> Jason.encode!()
+
+    [
+      {"attributes", attributes},
+      {"constraints", render_constraints(entity_type, encode_term)},
+      {"creatorRoles", render_creator_roles(entity_type)},
+      {"defaults", render_defaults(entity_type, encode_term)},
+      {"derived", render_derived(entity_type)},
+      {"enumValues", render_enum_values(entity_type)},
+      {"expandedRoles", render_expanded_roles(entity_type)},
+      {"frameworkFields", render_framework_fields(entity_type)},
+      {"inverses", render_inverses(entity_type)},
+      {"operations", render_operations(entity_type)},
+      {"policy", render_policy(entity_type)},
+      {"relationships", render_relationships(entity_type)},
+      {"roles", render_roles(entity_type)},
+      {"serverOnly", server_only},
+      {"verdicts", render_verdicts(entity_type)}
+    ] ++ render_update_names(entity_type)
+  end
+
+  # The names update lines carry, which a check of one specific change can ask. Left out for a type
+  # with none.
+  defp render_update_names(entity_type) do
+    case Policy.update_names(entity_type) do
+      [] -> []
+      names -> [{"updateNames", Jason.encode!(names)}]
+    end
+  end
+
+  # A type with no enum attributes carries an empty object rather than nothing at all - the reader
+  # fetches the field without asking whether it is there.
+  defp render_enum_values(entity_type) do
+    entity_type.__attributes__()
+    |> Enum.filter(fn {_name, type, _opts} -> type == :enum end)
+    |> Enum.map(fn {name, _type, opts} ->
+      values =
+        opts
+        |> Keyword.fetch!(:values)
+        |> Enum.map(&Codec.encode(&1, :enum))
+        |> Jason.encode!()
+
+      {Atom.to_string(name), values}
+    end)
+    |> render_json_object()
+  end
+
+  # What carries each of the type's roles - the role itself and every role whose extends chain
+  # reaches it, which is the set a role check reads grant rows for. Expanded here rather than in
+  # the browser, the way the baked rules are, so the two tiers expand from one definition.
+  defp render_expanded_roles(entity_type) do
+    entity_type.__roles__()
+    |> Enum.map(fn {name, _opts} ->
+      expanded =
+        entity_type
+        |> Entity.expand_role(name)
+        |> Enum.map(&Atom.to_string/1)
+        |> Jason.encode!()
+
+      {Atom.to_string(name), expanded}
+    end)
+    |> render_json_object()
+  end
+
+  # The fields of a job that the framework owns and nobody else writes - the ones construction
+  # refuses by name, so that a client refuses them for the same reason and in the same words.
+  #
+  # They travel in the order the refusal walks rather than sorted, because a construction naming
+  # two of them reports the FIRST, and a client reporting the other would answer a question the
+  # server was never asked. Every other entity type carries an empty list, which is what makes
+  # this a fact about the type rather than a rule the reader has to know jobs by.
+  defp render_framework_fields(entity_type) do
+    names = if Reflection.job?(entity_type), do: Job.framework_field_names(), else: []
+
+    names
+    |> Enum.map(&Atom.to_string/1)
+    |> Jason.encode!()
+  end
+
+  # The global roles the client can be asked about, each with the role modules carrying it,
+  # spelled the way the grant store spells a role module. The keys are the defined global roles,
+  # which is what a refusal of an unknown one lists.
+  defp render_global_expanded_roles(role_modules) do
+    role_modules
+    |> Enum.map(fn role_module ->
+      expanded =
+        role_module
+        |> Policy.expand_global_role(role_modules)
+        |> Enum.map(&Codec.encode_enum_value/1)
+        |> Jason.encode!()
+
+      {Codec.encode_enum_value(role_module), expanded}
+    end)
+    |> render_json_object()
+  end
+
+  # The operations a type can be asked about, framework ones included - the client's copy of
+  # Policy.operations/1, so validateOperation in assets/js/model.mjs refuses what
+  # Policy.validate_operation!/2 refuses without a second hand-ported list.
+  defp render_operations(entity_type) do
+    entity_type
+    |> Policy.operations()
+    |> Enum.map(&Atom.to_string/1)
+    |> Jason.encode!()
+  end
+
+  # Keys are written in sorted order rather than the order a map hands them over in - that one
+  # follows the atom table, which follows what the build happened to load first, and the bundle
+  # this text ends up in is addressed by its content.
+  defp render_json_object(members) do
+    members
+    |> Enum.sort_by(fn {key, _value} -> key end)
+    |> Enum.map_join(",", fn {key, value} -> ~s/#{Jason.encode!(key)}:#{value}/ end)
+    |> then(&"{#{&1}}")
+  end
+
+  # An inverse is spelled apart from the stored relationships, because nothing on its row stores
+  # the reference: it reverses a relationship of the related type - read off the related rows'
+  # reference field when that one is a to-one, a to-many's facts otherwise - in its declared order,
+  # spelled the way a query term spells an order, so normalizing a term in the browser applies it
+  # the way the server does.
+  defp render_inverses(entity_type) do
+    entity_type.__inverse_relationships__()
+    |> Enum.map(fn {name, _type, _opts} ->
+      inverse = Entity.inverse_relationship(entity_type, name)
+      sort = render_declared_order(inverse.target, inverse.sort)
+
+      type =
+        inverse.target
+        |> Codec.encode_enum_value()
+        |> Jason.encode!()
+
+      forward =
+        inverse.forward
+        |> Atom.to_string()
+        |> Jason.encode!()
+
+      entry =
+        render_json_object([
+          {"forward", forward},
+          {"reference", Jason.encode!(inverse.reference?)},
+          {"sort", Jason.encode!(sort)},
+          {"toMany", Jason.encode!(inverse.to_many?)},
+          {"type", type}
+        ])
+
+      {Atom.to_string(name), entry}
+    end)
+    |> render_json_object()
+  end
+
+  # A to-many is spelled apart from a to-one because they are read apart: a to-many is assembled
+  # from the relationship facts, a to-one is followed through the reference field the row carries.
+  #
+  # Optionality rides with both, though only a to-one is judged by it: a row missing the reference
+  # field of a required to-one is a row the write refuses, which is an answer the client owes as
+  # much as the server does.
+  defp render_relationships(entity_type) do
+    entity_type.__relationships__()
+    |> Enum.map(fn {name, type, opts} ->
+      {Atom.to_string(name), render_relationship(type, opts)}
+    end)
+    |> render_json_object()
+  end
+
+  # A to-many carries the order its declaration names, the way an inverse set does.
+  defp render_relationship([target], opts) do
+    sort = render_declared_order(target, Keyword.get(opts, :sort, []))
+    fields = render_relationship_fields(target, true, opts)
+
+    render_json_object([{"sort", Jason.encode!(sort)} | fields])
+  end
+
+  defp render_relationship(target, opts) do
+    target
+    |> render_relationship_fields(false, opts)
+    |> render_json_object()
+  end
+
+  defp render_relationship_fields(target, to_many?, opts) do
+    type =
+      target
+      |> Codec.encode_enum_value()
+      |> Jason.encode!()
+
+    [
+      {"optional", Jason.encode!(Keyword.get(opts, :optional) == true)},
+      {"toMany", Jason.encode!(to_many?)},
+      {"type", type}
+    ]
+  end
+
+  # The rules a client evaluates permissions by, spelled the way the rows it evaluates them
+  # against are spelled: a predicate value travels as the wire spells it, so a date compares with
+  # a date rather than with the way Elixir happens to print one.
+  #
+  # It rides in the type's own model entry rather than in a map of its own: it is keyed by entity
+  # type, the ingest and read paths already fetch the entry, and every type named here is one the
+  # model names anyway.
+  #
+  # A per-role grant lifecycle operation and a field of an update are keyed the way the client
+  # spells them when asking -
+  # Policy.operation_key/1 here and operationKey in assets/js/elixir/hologram/auth.mjs are a
+  # hand-ported pair, so the two must agree.
+  defp render_policy(entity_type) do
+    entity_type
+    |> Policy.build()
+    |> Enum.map(fn {operation, rules} ->
+      {Policy.operation_key(operation), render_policy_rules(entity_type, operation, rules)}
+    end)
+    |> render_json_object()
+  end
+
+  # The server's verdicts a client answers an operation by when the rows it holds leave the answer
+  # open, by operation key as the policy is: each one's verdict key, which the row's $verdicts holds
+  # it under, and the types its rules read, whose unanswered writes by the client make it stale
+  # (see Policy.verdict_operations/1 and Policy.operation_reads/2).
+  defp render_verdicts(entity_type) do
+    entity_type
+    |> Policy.verdict_operations()
+    |> Enum.map(fn {key, operation} ->
+      reads_js =
+        entity_type
+        |> Policy.operation_reads(operation)
+        |> Enum.map_join(",", &render_entity_type_label/1)
+        |> then(&"[#{&1}]")
+
+      entry_js = render_json_object([{"reads", reads_js}, {"verdict", Jason.encode!(key)}])
+
+      {Policy.operation_key(operation), entry_js}
+    end)
+    |> render_json_object()
+  end
+
+  defp render_policy_rules(entity_type, operation, rules) do
+    rules
+    |> Enum.map_join(",", &render_policy_rule(entity_type, operation, &1))
+    |> then(&"[#{&1}]")
+  end
+
+  defp render_policy_rule(entity_type, operation, rule) do
+    verdict_context = {entity_type, operation}
+
+    render_json_object(
+      render_policy_exact(entity_type, rule) ++
+        [
+          {"predicates",
+           render_policy_predicates(
+             [entity_type],
+             Policy.masked_predicates([entity_type], rule.predicates)
+           )},
+          {"to", render_policy_references(entity_type, rule.to, verdict_context)},
+          {"via", render_policy_delegation(rule.via, verdict_context)}
+        ]
+    )
+  end
+
+  # The clauses a rule reading the row after the change holds as written, which only a check of one
+  # specific change reads. They're read with that row one level above the rule's own.
+  defp render_policy_exact(entity_type, %{exact: %{predicates: predicates}}) do
+    types = [entity_type, entity_type]
+
+    predicates_js = render_policy_predicates(types, Policy.masked_predicates(types, predicates))
+
+    [{"new", render_json_object([{"predicates", predicates_js}])}]
+  end
+
+  defp render_policy_exact(_entity_type, _rule), do: []
+
+  # Triples, the same shape the client's query filters take - name, operator, value - so one
+  # reader spells both. The types are those of the rows the clauses are read on, nearest first: the
+  # rule's own row alone outside any quantifier. The predicates come masked (see
+  # Policy.masked_predicates/2): what a browser may not see stands as :server_only, the marker a
+  # client answers as unknown, so the bundle and the public digests hide the same parts.
+  defp render_policy_predicates(types, predicates) do
+    predicates
+    |> Enum.map_join(",", &render_policy_clause(types, &1))
+    |> then(&"[#{&1}]")
+  end
+
+  # A disjunction is an object beside the triple arrays, holding its alternatives - the shape the
+  # query kernel's filters take, so one reader tells the two apart by whether a clause is an array.
+  defp render_policy_clause(types, {:or, alternatives}) do
+    alternatives_js =
+      alternatives
+      |> Enum.map_join(",", &render_policy_predicates(types, &1))
+      |> then(&"[#{&1}]")
+
+    render_json_object([{"or", alternatives_js}])
+  end
+
+  # A part a client may not see - a predicate reading a server-only attribute, whose value no
+  # client holds, or a quantifier over a derived set, whose rows it never holds - is a marker the
+  # client answers as unknown, and what it compares stays off the bundle.
+  defp render_policy_clause(_types, :server_only), do: render_json_object([{"server", "true"}])
+
+  # A quantifier is an object too, in the shape the kernel's filters take it: the set its source
+  # leads to, read on the row it is about or on one above it, and the condition each of the set's
+  # rows is matched with, read on that row with the rows above it. A deciding one renders the same,
+  # its predicates reading a server-only attribute each the marker: the rows the client holds of its
+  # set decide what one row can and leave the rest unknown.
+  defp render_policy_clause(types, {quantifier, {source, clauses}})
+       when quantifier in [:all, :any, :none] do
+    related_type = Policy.quantified_type(source, types)
+
+    quantifier_js =
+      quantifier
+      |> Atom.to_string()
+      |> Jason.encode!()
+
+    members = [
+      {"filter", render_policy_predicates([related_type | types], clauses)},
+      {"quantifier", quantifier_js},
+      {"source", render_derived_name(source)}
+    ]
+
+    render_json_object(members)
+  end
+
+  # A role asked of the row after the change: the chain to the row it's held on, that row's type and
+  # the roles that count, spelled as a role reference through a chain is.
+  defp render_policy_clause([entity_type | _types_above], {:has_role, {role_names, chain}}) do
+    members = [
+      render_policy_name(chain),
+      render_entity_type_label(Entity.path_target(entity_type, chain)),
+      render_policy_roles(role_names)
+    ]
+
+    render_json_object([{"hasRole", "[#{Enum.join(members, ",")}]"}])
+  end
+
+  # Whether the rule is checked for a user - an object like a disjunction, which reads no row.
+  defp render_policy_clause(_types, {:logged_in}), do: render_json_object([{"loggedIn", "true"}])
+
+  # An operation asked of the row the row after the change leads to, spelled as a delegation is.
+  defp render_policy_clause(_types, {:can, {operation, chain}}) do
+    operation_js =
+      operation
+      |> Policy.operation_key()
+      |> Jason.encode!()
+
+    render_json_object([{"can", "[#{operation_js},#{render_policy_name(chain)}]"}])
+  end
+
+  # A predicate is its triple: one reading a row of a type no client holds reads it as unknown
+  # unless an empty reference on its path reads no row.
+  defp render_policy_clause(types, {_name, _operator, _value} = clause),
+    do: render_policy_triple(types, clause)
+
+  defp render_policy_triple(types, {name, operator, value}) do
+    name_js = render_derived_name(name)
+
+    operator_js =
+      operator
+      |> Atom.to_string()
+      |> Jason.encode!()
+
+    ~s/[#{name_js},#{operator_js},#{render_policy_value(types, name, value)}]/
+  end
+
+  # The acting user's own id, named rather than carried: the client binds it when it evaluates the
+  # rule.
+  defp render_policy_value(_types, _name, {:actor}) do
+    render_json_object([{"actor", "true"}])
+  end
+
+  # Another attribute of the row, of the row a path leads to, or of a row above inside a
+  # quantifier, named rather than carried: the client reads it at evaluation, the way the query
+  # kernel reads an attribute operand.
+  defp render_policy_value(_types, _name, {:attribute, other}) do
+    render_json_object([{"attribute", render_derived_name(other)}])
+  end
+
+  defp render_policy_value(types, name, values) when is_list(values) do
+    values
+    |> Enum.map_join(",", &render_policy_value(types, name, &1))
+    |> then(&"[#{&1}]")
+  end
+
+  # A value is spelled by the type of the attribute it is compared with, on the row that attribute
+  # is read on.
+  defp render_policy_value(types, name, value) do
+    render_wire_value(value, name_type(name, types))
+  end
+
+  # A grant reference names WHERE a role must be held: on the entity itself, on its whole type,
+  # on a related entity, on the entity a grant row names or its whole type, or nowhere at all (a
+  # global role). The verdict context is the rule's type and operation.
+  defp render_policy_references(_entity_type, nil, _verdict_context), do: "null"
+
+  defp render_policy_references(entity_type, references, verdict_context) do
+    references
+    |> Enum.map_join(",", &render_policy_reference(entity_type, &1, verdict_context))
+    |> then(&"[#{&1}]")
+  end
+
+  defp render_policy_reference(_entity_type, {:own, role_names}, _verdict_context) do
+    render_policy_reference_entry("own", [render_policy_roles(role_names)])
+  end
+
+  defp render_policy_reference(_entity_type, {:global, role_modules}, _verdict_context) do
+    render_policy_reference_entry("global", [render_policy_roles(role_modules)])
+  end
+
+  # The chain a role is held through, spelled the way a delegation spells its chain. A deciding one
+  # - in a read rule, one reading a row of a type no client holds - carries a fifth element, true,
+  # and the client answers it as unknown.
+  defp render_policy_reference(
+         entity_type,
+         {:rel, relationship_names, role_names} = reference,
+         verdict_context
+       ) do
+    target_type = Entity.path_target(entity_type, relationship_names)
+
+    verdict_entries = if deciding_item?({:to, reference}, verdict_context), do: ["true"], else: []
+
+    render_policy_reference_entry(
+      "rel",
+      [
+        render_policy_name(relationship_names),
+        render_entity_type_label(target_type),
+        render_policy_roles(role_names)
+      ] ++ verdict_entries
+    )
+  end
+
+  defp render_policy_reference(_entity_type, {kind, target_type, role_names}, _verdict_context) do
+    render_policy_reference_entry(Atom.to_string(kind), [
+      render_entity_type_label(target_type),
+      render_policy_roles(role_names)
+    ])
+  end
+
+  defp render_policy_reference_entry(kind, members) do
+    [Jason.encode!(kind) | members]
+    |> Enum.join(",")
+    |> then(&"[#{&1}]")
+  end
+
+  defp render_policy_roles(role_names) do
+    role_names
+    |> Enum.map_join(",", fn role_name ->
+      role_name
+      |> Codec.encode_enum_value()
+      |> Jason.encode!()
+    end)
+    |> then(&"[#{&1}]")
+  end
+
+  # Operation first, as the server's tuple holds it - the array shape grant references bake as. A
+  # deciding one - in a read rule, one whose chain passes a row of a type no client holds - carries
+  # a third element, true, and the client answers it as unknown.
+  defp render_policy_delegation(nil, _verdict_context), do: "null"
+
+  defp render_policy_delegation({operation, relationship_names} = via, verdict_context) do
+    operation_js =
+      operation
+      |> Policy.operation_key()
+      |> Jason.encode!()
+
+    verdict_js = if deciding_item?({:via, via}, verdict_context), do: ",true", else: ""
+
+    "[#{operation_js},#{render_policy_name(relationship_names)}#{verdict_js}]"
+  end
+
+  # An attribute as its name, and a path or the chain of a delegation or a grant reference as the
+  # array of its names - the spelling the query kernel reads a filter's path by.
+  defp render_policy_name(path) when is_list(path) do
+    path
+    |> Enum.map(&Atom.to_string/1)
+    |> Jason.encode!()
+  end
+
+  defp render_policy_name(name) do
+    name
+    |> Atom.to_string()
+    |> Jason.encode!()
+  end
+
+  # The client writes a creator's grants itself when it creates a row, so it has to be told which
+  # of the type's roles those are.
+  defp render_creator_roles(entity_type) do
+    entity_type.__roles__()
+    |> Enum.filter(fn {_name, opts} -> Keyword.get(opts, :granted_to) == :creator end)
+    |> Enum.map(fn {name, _opts} -> Atom.to_string(name) end)
+    |> Enum.sort()
+    |> Jason.encode!()
+  end
+
+  # The name a grant row spells this type by - what its entity_type column holds, which is the
+  # type's own name. A reference carries it spelled out rather than as a lookup into the model, so
+  # that it may name a type the client never syncs: a role held on an admin-only type can gate a
+  # synced type's rules, and the model would have nothing to look up.
+  defp render_entity_type_label(entity_type) do
+    entity_type
+    |> Codec.encode_enum_value()
+    |> Jason.encode!()
+  end
+
+  # The names a grant on this type may carry, so the browser can refuse an undeclared role with
+  # the server's own sentence before anything is sent.
+  defp render_roles(entity_type) do
+    entity_type.__roles__()
+    |> Enum.map(fn {name, _opts} -> Atom.to_string(name) end)
+    |> Enum.sort()
+    |> Jason.encode!()
+  end
+
+  # The given entity types and every one they lead to by a name among the given atoms, to a
+  # fixpoint (see build_sync_constants/2), with what each name was found to lead to so far. Each
+  # round follows the names of the types the round before added only.
+  defp named_entity_types(entity_types, added_types, atoms, named_by) do
+    {named, named_by} =
+      Enum.reduce(added_types, {MapSet.new(), named_by}, fn entity_type, {acc, named_by} ->
+        {types, named_by} = named_by(entity_type, atoms, named_by)
+
+        {MapSet.union(acc, types), named_by}
+      end)
+
+    new_types = MapSet.difference(named, entity_types)
+
+    if MapSet.size(new_types) == 0 do
+      {entity_types, named_by}
+    else
+      named_entity_types(MapSet.union(entity_types, new_types), new_types, atoms, named_by)
+    end
+  end
+
+  # The types the given entity type leads to by a relationship, an inverse or a derived field whose
+  # name is among the given atoms: what including the name reads, as a query reads it (see
+  # Hologram.Query.Window.entity_types/1) - a relationship's rows, a derived field's and the ones its
+  # definition is computed from. What a name leads to is worked out once and kept by type and name.
+  defp named_by(entity_type, atoms, named_by) do
+    derived_names = Enum.map(entity_type.__derived__(), fn {name, _type, _opts} -> name end)
+
+    entity_type
+    |> Entity.includable_names()
+    |> Enum.concat(derived_names)
+    |> Enum.uniq()
+    |> Enum.filter(&MapSet.member?(atoms, &1))
+    |> Enum.reduce({MapSet.new(), named_by}, fn name, {acc, named_by} ->
+      named_by =
+        Map.put_new_lazy(named_by, {entity_type, name}, fn ->
+          entity_type
+          |> Stage.include(name)
+          |> Stage.normalize()
+          |> Window.entity_types()
+        end)
+
+      {MapSet.union(acc, MapSet.new(Map.fetch!(named_by, {entity_type, name}))), named_by}
+    end)
+  end
+
+  # Whether the given module's code is read - neither Elixir's, whose applications live under the
+  # given directory, nor Hologram's, whose test fixtures stand in for an app's modules. Told by the
+  # module's name and where its code is rather than by the application holding it, which need not
+  # be loaded while the app compiles. Asked only of a module the module info PLT records, which is
+  # an Elixir module: nothing here reads its BEAM file.
+  defp app_module?(module, lib_dirs, module_info_plt) do
+    name = Atom.to_string(module)
+
+    cond do
+      String.starts_with?(name, "Elixir.Hologram.Test.") -> true
+      String.starts_with?(name, "Elixir.Hologram.") -> false
+      hologram_impl?(module, lib_dirs.hologram, module_info_plt) -> false
+      true -> not loaded_from?(module, lib_dirs.elixir)
+    end
+  end
+
+  # Whether the module is an implementation Hologram ships for one of its own types, like
+  # Inspect.Hologram.Entity.Metadata, whose name starts with the protocol's. One an app writes for
+  # such a type is the app's code, and lives in the app's build dir.
+  defp hologram_impl?(module, hologram_lib_dir, module_info_plt) do
+    type_name =
+      module
+      |> implementation_type(module_info_plt)
+      |> Atom.to_string()
+
+    String.starts_with?(type_name, "Elixir.Hologram.") and
+      not String.starts_with?(type_name, "Elixir.Hologram.Test.") and
+      loaded_from?(module, hologram_lib_dir)
+  end
+
+  defp lib_dirs do
+    hologram_lib_dir =
+      :hologram
+      |> :code.lib_dir()
+      |> to_string()
+
+    %{elixir: elixir_lib_dir(), hologram: hologram_lib_dir <> "/"}
+  end
+
+  # The directory Elixir's own applications are installed under, elixir, eex, ex_unit, iex, logger
+  # and mix side by side.
+  defp elixir_lib_dir do
+    :elixir
+    |> :code.lib_dir()
+    |> to_string()
+    |> Path.dirname()
+  end
+
+  # A function the compiler generates into a module, named like __relationships__ or __schema__.
+  defp generated?(function) do
+    name = Atom.to_string(function)
+
+    String.starts_with?(name, "__") and String.ends_with?(name, "__")
+  end
+
+  defp loaded_from?(module, dir) do
+    case beam_path(module) do
+      path when is_list(path) ->
+        path
+        |> to_string()
+        |> String.starts_with?(dir)
+
+      _missing ->
+        false
+    end
+  end
+
+  # Where the module's BEAM file is, for a cover-compiled module too, which :code.which/1 gives no
+  # path for.
+  defp beam_path(module) do
+    case :code.which(module) do
+      :cover_compiled -> :code.where_is_file(~c"#{module}.beam")
+      path -> path
+    end
+  end
+
+  # The type of what a clause's name reads, for spelling the values it is compared with: an
+  # attribute's, a derived field's declared one, or an entity id for a reference field - the
+  # fallback the query stages make. An outer name is read on the row that many levels out, a path on
+  # the row the path leads to.
+  defp name_type({:outer, levels, name}, types) do
+    name_type(name, [Enum.at(types, levels)])
+  end
+
+  defp name_type(path, [entity_type | _types_above]) when is_list(path) do
+    {relationship_names, [name]} = Enum.split(path, -1)
+
+    name_type(name, [Entity.path_target(entity_type, relationship_names)])
+  end
+
+  defp name_type(name, [entity_type | _types_above]) do
+    declaration =
+      entity_type.__attributes__()
+      |> Enum.concat(entity_type.__system_attributes__())
+      |> Enum.concat(entity_type.__derived__())
+      |> List.keyfind(name, 0)
+
+    case declaration do
+      {_name, type, _opts} when is_atom(type) -> type
+      _other -> :id
+    end
+  end
+
+  # The components among the given modules, as the module info PLT records them: a module it does
+  # not hold (an Erlang module, a dependency's) is no component of the build.
+  defp reached_components(modules, module_info_plt) do
+    Enum.filter(modules, fn module ->
+      match?({:ok, %{component?: true}}, PLT.get(module_info_plt, module))
+    end)
+  end
+
+  # A page module defines no props, so it never reads anything from the context through one. What
+  # this decides also puts the user type among the synced types (see `build_sync_constants/2`).
+  defp reads_session_user?(module) do
+    Reflection.has_function?(module, :__props__, 0) and
+      Enum.any?(module.__props__(), fn {_name, _type, opts} ->
+        opts[:from_context] == {Hologram, :user}
+      end)
+  end
+
   # Functions are listed by module, then function name, then arity. The module order is the
   # sort below; the order within a module comes from IR.aggregate_module_funs/1 on the protocol
   # path and from the sort in render_module_function_defs/7 on the cached one.
@@ -3251,9 +6695,21 @@ defmodule Hologram.Compiler do
 
   # A manually ported function's clauses aren't encoded, so its raise sites have
   # no attempted clauses to report. Their heads are registered separately, from
-  # the IR of the Elixir function the port stands in for.
-  defp render_manually_ported_clause_heads(ir_plt) do
+  # the IR of the Elixir function the port stands in for. The heads of the ports
+  # an optional subsystem defines are registered only when it ships, since
+  # without it those ports are never defined.
+  defp render_manually_ported_clause_heads(ir_plt, subsystems) do
+    shipped_modules = Enum.flat_map(subsystems, & &1.ported_modules)
+
+    optional_modules =
+      Enum.flat_map(@optional_runtime_subsystems, fn {_key, subsystem} ->
+        subsystem.ported_modules
+      end)
+
     CallGraph.manually_ported_elixir_mfas()
+    |> Enum.reject(fn {module, _function, _arity} ->
+      module in optional_modules and module not in shipped_modules
+    end)
     |> Enum.map(fn {module, function, _arity} -> {module, function} end)
     |> Enum.uniq()
     |> Enum.sort()
@@ -3341,22 +6797,23 @@ defmodule Hologram.Compiler do
     globalThis.Hologram.pendingScripts.push({
       digest: new URL(document.currentScript.src).pathname.match(/-([^-]+)\\.js$/)[1],
       define: (deps) => {
-        const {
-          Bitstring,
-          ERTS,
-          ElementRefRegistry,
-          HologramBoxedError,
-          HologramInterpreterError,
-          Interpreter,
-          MemoryStorage,
-          Type,
-          Utils,
-        } = deps;#{defs}
+        #{render_script_deps(4)}#{defs}
       },
     });
 
     document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));\
     """
+  end
+
+  # The statement a script's define function takes the runtime's classes from its deps with, its
+  # lines after the first indented by the given number of spaces: the first one goes where the
+  # caller puts it.
+  defp render_script_deps(indent) do
+    padding = String.duplicate(" ", indent)
+
+    names = Enum.map_join(@script_deps, fn name -> "#{padding}  #{name},\n" end)
+
+    String.trim_leading("#{padding}const {\n#{names}#{padding}} = deps;")
   end
 
   # What a script holding the given MFAs is made of besides its wrapper: the import statements of
@@ -3403,6 +6860,15 @@ defmodule Hologram.Compiler do
     }
   end
 
+  # Spelled as the model's keys are, the way a query term names its entity type.
+  defp render_user_entity(nil), do: "null"
+
+  defp render_user_entity(user_entity) do
+    user_entity
+    |> Codec.encode_enum_value()
+    |> Jason.encode!()
+  end
+
   defp render_erlang_function_defs(mfas, ir_plt, erlang_js_dir) do
     mfas
     |> filter_erlang_mfas(ir_plt)
@@ -3443,7 +6909,7 @@ defmodule Hologram.Compiler do
   # purges its modules, a protocol the compiler calls in that window is loaded from its own beam
   # again and stays so, and :code.which/1 then names that beam: another digest, mtime and size
   # than the consolidated beam every other compile reads, so every page reaching the protocol
-  # would be rebuilt.
+  # would be rebuilt. A cover-compiled module is read from the beam its object code names.
   defp resolve_beam_source(module, consolidated_beams, umbrella?) do
     consolidated_beams[module] || resolve_beam_source(module, umbrella?)
   end
@@ -3467,10 +6933,10 @@ defmodule Hologram.Compiler do
   defp resolve_beam_source(module, true), do: Reflection.beam_source(module)
 
   defp resolve_beam_source(module, false) do
-    beam_path = :code.which(module)
-
-    if beam_path != :non_existing do
-      beam_path
+    case :code.which(module) do
+      :non_existing -> nil
+      :cover_compiled -> cover_compiled_beam_path(module)
+      beam_path -> beam_path
     end
   end
 
@@ -3532,6 +6998,124 @@ defmodule Hologram.Compiler do
     end
 
     started_at
+  end
+
+  defp carried_names_description([]), do: "no allow line in this build carries a name"
+
+  defp carried_names_description([name]),
+    do: "the name this build's allow lines carry is #{inspect(name)}"
+
+  defp carried_names_description(names),
+    do: "the names this build's allow lines carry are #{spoken_names(names)}"
+
+  defp declared_roles_description([]), do: "no entity type declares a role"
+
+  defp declared_roles_description(role_names) do
+    "declared roles are: #{Enum.map_join(role_names, ", ", &inspect/1)}"
+  end
+
+  defp put_impl_read(read, reach) do
+    %{
+      reach
+      | atoms: MapSet.union(reach.atoms, read.atoms),
+        checks_permissions?: reach.checks_permissions? or read.checks_permissions?,
+        modules: MapSet.union(reach.modules, read.names),
+        query_chains: Enum.uniq(reach.query_chains ++ read.query_chains),
+        reads_session_user?: reach.reads_session_user? or read.reads_session_user?
+    }
+  end
+
+  defp put_page_user_type(entity_types, user_entity, %{reads_session_user?: true})
+       when user_entity != nil do
+    MapSet.put(entity_types, user_entity)
+  end
+
+  defp put_page_user_type(entity_types, _user_entity, _reach), do: entity_types
+
+  defp put_session_user_type(entity_types, nil, _reach_by_page), do: entity_types
+
+  defp put_session_user_type(entity_types, user_entity, reach_by_page) do
+    if Enum.any?(reach_by_page, fn {_page_module, reach} -> reach.reads_session_user? end) do
+      MapSet.put(entity_types, user_entity)
+    else
+      entity_types
+    end
+  end
+
+  defp server_only_mfa_message(page_module, {module, function, arity}) do
+    "page #{inspect(page_module)} reaches #{inspect(module)}.#{function}/#{arity} in its client " <>
+      "code - the SQL surface runs only on the server, so the browser could not answer it. Call " <>
+      "it from a command or a job instead, and send the client what it needs through an action."
+  end
+
+  # ":a", ":a and :b", ":a, :b and :c" - the spoken form, for a message listing a few names
+  defp spoken_names([name]), do: inspect(name)
+
+  defp spoken_names(names) do
+    {init, [last]} = Enum.split(names, -1)
+
+    "#{Enum.map_join(init, ", ", &inspect/1)} and #{inspect(last)}"
+  end
+
+  defp validate_operation_ask!(%{operation: {:dynamic}}, _declared), do: :ok
+
+  defp validate_operation_ask!(%{operation: operation} = ask, declared)
+       when is_atom(operation) do
+    if operation in declared.vocabulary do
+      :ok
+    else
+      raise Hologram.CompileError,
+        message:
+          "unknown operation #{inspect(operation)} in #{ask_location(ask)} - it is neither a framework operation nor a name an allow line carries; #{carried_names_description(declared.carried_names)}"
+    end
+  end
+
+  # The two names a role tuple may carry - Policy's own @role_operations, which a per-type check
+  # there reads and this build-wide one mirrors.
+  defp validate_operation_ask!(
+         %{operation: {name, role_name} = operation} = ask,
+         %{role_names: role_names}
+       )
+       when name in [:grant_role, :revoke_role] do
+    if role_name in role_names do
+      :ok
+    else
+      raise Hologram.CompileError,
+        message:
+          "unknown role #{inspect(role_name)} in #{inspect(operation)} in #{ask_location(ask)} - #{declared_roles_description(role_names)}"
+    end
+  end
+
+  defp validate_operation_ask!(%{operation: {:update, []} = operation} = ask, _declared) do
+    raise Hologram.CompileError,
+      message:
+        "unknown operation #{inspect(operation)} in #{ask_location(ask)} - {:update, fields} names at least one field"
+  end
+
+  defp validate_operation_ask!(
+         %{operation: {:update, field_names} = operation} = ask,
+         %{field_names: declared_field_names}
+       )
+       when is_atom(field_names) or is_list(field_names) do
+    # Not List.wrap/1 or Enum.find/2: both take a field named nil for no field at all, while the
+    # run-time check judges it like any other name.
+    field_names = if is_list(field_names), do: field_names, else: [field_names]
+
+    case Enum.reject(field_names, &MapSet.member?(declared_field_names, &1)) do
+      [] ->
+        :ok
+
+      [field_name | _later_names] ->
+        raise Hologram.CompileError,
+          message:
+            "unknown field #{inspect(field_name)} in #{inspect(operation)} in #{ask_location(ask)} - no entity type has a field an update sets by that name"
+    end
+  end
+
+  defp validate_operation_ask!(%{operation: operation} = ask, _declared) do
+    raise Hologram.CompileError,
+      message:
+        "unknown operation #{inspect(operation)} in #{ask_location(ask)} - the operation tuples are {:grant_role, role}, {:revoke_role, role}, {:update, field} and {:update, fields}"
   end
 
   defp template_ref_components({:component, module}), do: [module]
@@ -3717,5 +7301,15 @@ defmodule Hologram.Compiler do
       validate_ref_part_counts(name, occurrences, root_label)
       validate_atom_ref(name, Enum.filter(occurrences, &(&1.part_count == 0)), root_label)
     end)
+  end
+
+  # Whether the given map literal pairs spell all the fields of the given module's struct and nothing
+  # else.
+  defp whole_struct?(data, module) do
+    keys = Enum.map(data, fn {key, _value} -> key end)
+    fields = Map.keys(module.__struct__())
+    field_keys = Enum.map(fields, &%IR.AtomType{value: &1})
+
+    Enum.sort(keys) == Enum.sort(field_keys)
   end
 end

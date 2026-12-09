@@ -63,11 +63,11 @@ Run Time
 
   <tr>
     <td style="white-space: nowrap">remove_runtime_mfas!/2</td>
-    <td style="white-space: nowrap; text-align: right">45.93 K</td>
-    <td style="white-space: nowrap; text-align: right">21.77 &micro;s</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;5.64%</td>
-    <td style="white-space: nowrap; text-align: right">21.54 &micro;s</td>
-    <td style="white-space: nowrap; text-align: right">29.63 &micro;s</td>
+    <td style="white-space: nowrap; text-align: right">19.13</td>
+    <td style="white-space: nowrap; text-align: right">52.27 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;3.52%</td>
+    <td style="white-space: nowrap; text-align: right">51.82 ms</td>
+    <td style="white-space: nowrap; text-align: right">63.21 ms</td>
   </tr>
 
 </table>

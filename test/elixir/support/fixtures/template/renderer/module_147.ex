@@ -1,10 +1,14 @@
 defmodule Hologram.Test.Fixtures.Template.Renderer.Module147 do
   use Hologram.Component
 
-  alias Hologram.Test.Fixtures.Template.Renderer.Module148
+  prop :name, :string
+
+  state :suffix, :string, default: "!"
+
+  derived :shout, :string, fn name, suffix -> name <> suffix end
 
   @impl Component
   def template do
-    ~HOLO"<Module148><div><svg><slot /></svg></div></Module148>"
+    ~HOLO"{@shout}"
   end
 end

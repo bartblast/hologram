@@ -115,19 +115,17 @@ describe("DragEvent", () => {
     assert.isTrue(DragEvent.isDefaultAllowed);
   });
 
-  describe("buildOperationParam()", () => {
+  describe("buildEventParam()", () => {
     const folderPath = "/$hologram/drops/dummy_uuid";
 
-    let randomUUIDStub;
+    let uuidv7Stub;
 
     beforeEach(() => {
-      randomUUIDStub = sinon
-        .stub(Utils, "randomUUID")
-        .callsFake(() => "dummy_uuid");
+      uuidv7Stub = sinon.stub(Utils, "uuidv7").callsFake(() => "dummy_uuid");
     });
 
     afterEach(() => {
-      randomUUIDStub.restore();
+      uuidv7Stub.restore();
       DroppedFileRegistry.entries = new Map();
     });
 
@@ -137,7 +135,7 @@ describe("DragEvent", () => {
         effectAllowed: "move",
       });
 
-      const result = DragEvent.buildOperationParam(
+      const result = DragEvent.buildEventParam(
         buildEvent("dragstart", dataTransfer),
       );
 
@@ -164,7 +162,7 @@ describe("DragEvent", () => {
         effectAllowed: "move",
       });
 
-      const result = DragEvent.buildOperationParam(
+      const result = DragEvent.buildEventParam(
         buildEvent("drop", dataTransfer),
       );
 
@@ -193,7 +191,7 @@ describe("DragEvent", () => {
           data: {"text/plain": "Buy milk"},
         });
 
-        const result = DragEvent.buildOperationParam(
+        const result = DragEvent.buildEventParam(
           buildEvent(type, dataTransfer),
         );
 
@@ -221,7 +219,7 @@ describe("DragEvent", () => {
         types: ["text/plain", "Files"],
       });
 
-      const result = DragEvent.buildOperationParam(
+      const result = DragEvent.buildEventParam(
         buildEvent("drop", dataTransfer),
       );
 
@@ -257,7 +255,7 @@ describe("DragEvent", () => {
           event ??
           buildEvent("drop", buildDataTransfer({items, types: ["Files"]}));
 
-        return DragEvent.buildOperationParam(dropEvent);
+        return DragEvent.buildEventParam(dropEvent);
       }
 
       function expectedFiles(paths) {
@@ -342,8 +340,8 @@ describe("DragEvent", () => {
       });
 
       it("gives each file a folder of its own, so files with the same name stay apart", () => {
-        randomUUIDStub.onFirstCall().returns("uuid_1");
-        randomUUIDStub.onSecondCall().returns("uuid_2");
+        uuidv7Stub.onFirstCall().returns("uuid_1");
+        uuidv7Stub.onSecondCall().returns("uuid_2");
 
         const firstFile = {name: "notes.txt"};
         const secondFile = {name: "notes.txt"};
@@ -368,8 +366,8 @@ describe("DragEvent", () => {
       });
 
       it("gives every binding of one drop the same files", () => {
-        randomUUIDStub.onFirstCall().returns("uuid_1");
-        randomUUIDStub.onSecondCall().returns("uuid_2");
+        uuidv7Stub.onFirstCall().returns("uuid_1");
+        uuidv7Stub.onSecondCall().returns("uuid_2");
 
         const file = {name: "notes.txt"};
 
@@ -400,7 +398,7 @@ describe("DragEvent", () => {
         it(`carries no files on ${type}`, () => {
           const getAsFile = sinon.spy();
 
-          const result = DragEvent.buildOperationParam(
+          const result = DragEvent.buildEventParam(
             buildEvent(
               type,
               buildDataTransfer({
@@ -425,7 +423,7 @@ describe("DragEvent", () => {
         data: {"application/x-hologram": "hologram"},
       });
 
-      const result = DragEvent.buildOperationParam(
+      const result = DragEvent.buildEventParam(
         buildEvent("drop", dataTransfer),
       );
 
@@ -433,14 +431,14 @@ describe("DragEvent", () => {
     });
 
     it("reads an event with no DataTransfer as a drag with nothing on it", () => {
-      const result = DragEvent.buildOperationParam(buildEvent("drop", null));
+      const result = DragEvent.buildEventParam(buildEvent("drop", null));
 
       assert.deepStrictEqual(result, buildExpected());
     });
 
     for (const dropEffect of ["copy", "link", "move", "none"]) {
       it(`reads the ${dropEffect} drop effect`, () => {
-        const result = DragEvent.buildOperationParam(
+        const result = DragEvent.buildEventParam(
           buildEvent("dragover", buildDataTransfer({dropEffect})),
         );
 
@@ -460,7 +458,7 @@ describe("DragEvent", () => {
       ["uninitialized", true, true, true],
     ]) {
       it(`reads the ${effectAllowed} allowed effects`, () => {
-        const result = DragEvent.buildOperationParam(
+        const result = DragEvent.buildEventParam(
           buildEvent("dragover", buildDataTransfer({effectAllowed})),
         );
 
@@ -473,7 +471,7 @@ describe("DragEvent", () => {
     }
 
     it("reads an allowed effects value no browser reports, like an Object.prototype key, as every effect", () => {
-      const result = DragEvent.buildOperationParam(
+      const result = DragEvent.buildEventParam(
         buildEvent("dragover", buildDataTransfer({effectAllowed: "toString"})),
       );
 

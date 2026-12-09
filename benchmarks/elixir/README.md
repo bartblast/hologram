@@ -1,12 +1,12 @@
 # Elixir Benchmarks
 
-Last run: 2026-09-17 12:01:09 UTC
+Last run: 2026-10-11 23:08:28 UTC
 
 ## Summary
 
-Total benchmarks: 37
+Total benchmarks: 46
 
-Successful: 37\
+Successful: 46\
 Warnings: 0\
 Failed: 0
 
@@ -16,7 +16,7 @@ Failed: 0
 
 ```
 Name             ips        average  deviation         median         99th %
-IR PLT          1.81      551.54 ms     ±3.17%      552.08 ms      581.32 ms
+IR PLT          1.48      675.67 ms    ±10.27%      645.65 ms      844.92 ms
 ```
 
 
@@ -24,7 +24,7 @@ IR PLT          1.81      551.54 ms     ±3.17%      552.08 ms      581.32 ms
 
 ```
 Name                           ips        average  deviation         median         99th %
-build_app_versions/1         17.86       55.98 ms     ±2.32%       55.63 ms       63.77 ms
+build_app_versions/1         14.40       69.47 ms     ±1.86%       69.16 ms       79.84 ms
 ```
 
 
@@ -32,7 +32,7 @@ build_app_versions/1         17.86       55.98 ms     ±2.32%       55.63 ms    
 
 ```
 Name                         ips        average  deviation         median         99th %
-build_call_graph/1          1.78      562.33 ms     ±6.51%      550.33 ms      649.67 ms
+build_call_graph/1          1.40      712.53 ms     ±4.91%      719.47 ms      746.02 ms
 ```
 
 
@@ -40,7 +40,28 @@ build_call_graph/1          1.78      562.33 ms     ±6.51%      550.33 ms      
 
 ```
 Name                     ips        average  deviation         median         99th %
-build_ir_plt/0          1.03      968.84 ms     ±4.77%      950.83 ms     1059.61 ms
+build_ir_plt/0          1.37      728.76 ms     ±1.47%      727.00 ms      754.24 ms
+```
+
+
+### ✅ compiler » build_kept_page_reach_4
+
+```
+Name                              ips        average  deviation         median         99th %
+build_kept_page_reach/4        565.97        1.77 ms    ±11.77%        1.72 ms        2.41 ms
+```
+
+
+### ✅ compiler » build_missing_ir!_2
+
+```
+Name                      ips        average  deviation         median         99th %
+nothing missing        7.90 K       0.127 ms     ±3.22%       0.126 ms       0.140 ms
+all missing         0.00156 K      640.21 ms     ±3.49%      633.59 ms      708.84 ms
+
+Comparison: 
+nothing missing        7.90 K
+all missing         0.00156 K - 5054.65x slower +640.08 ms
 ```
 
 
@@ -48,12 +69,12 @@ build_ir_plt/0          1.03      968.84 ms     ±4.77%      950.83 ms     1059.
 
 ```
 Name                                                          ips        average  deviation         median         99th %
-previous dump, nothing changed (every entry reused)          9.15      109.29 ms     ±5.11%      107.88 ms      126.94 ms
-no previous dump (every beam read)                           5.68      176.17 ms     ±4.96%      173.87 ms      210.96 ms
+previous dump, nothing changed (every entry reused)         10.31       96.97 ms     ±2.24%       96.49 ms      107.17 ms
+no previous dump (every beam read)                           5.29      189.00 ms     ±2.36%      188.35 ms      210.23 ms
 
 Comparison: 
-previous dump, nothing changed (every entry reused)          9.15
-no previous dump (every beam read)                           5.68 - 1.61x slower +66.88 ms
+previous dump, nothing changed (every entry reused)         10.31
+no previous dump (every beam read)                           5.29 - 1.95x slower +92.03 ms
 ```
 
 
@@ -61,7 +82,7 @@ no previous dump (every beam read)                           5.68 - 1.61x slower
 
 ```
 Name                              ips        average  deviation         median         99th %
-build_module_metadata/1        345.77        2.89 ms    ±10.43%        2.84 ms        3.76 ms
+build_module_metadata/1        372.80        2.68 ms    ±10.54%        2.55 ms        3.60 ms
 ```
 
 
@@ -69,7 +90,23 @@ build_module_metadata/1        345.77        2.89 ms    ±10.43%        2.84 ms 
 
 ```
 Name                      ips        average  deviation         median         99th %
-build_page_js/5        214.18        4.67 ms    ±12.03%        4.55 ms        5.57 ms
+build_page_js/5        233.59        4.28 ms    ±12.15%        4.30 ms        5.32 ms
+```
+
+
+### ✅ compiler » build_sync_constants_2
+
+```
+Name                             ips        average  deviation         median         99th %
+build_sync_constants/2        2.17 K      460.90 μs     ±8.88%      454.92 μs      549.11 μs
+```
+
+
+### ✅ compiler » build_sync_constants_js_1
+
+```
+Name                                ips        average  deviation         median         99th %
+build_sync_constants_js/1          2.38      420.59 ms     ±2.90%      420.75 ms      444.66 ms
 ```
 
 
@@ -77,7 +114,7 @@ build_page_js/5        214.18        4.67 ms    ±12.03%        4.55 ms        5
 
 ```
 Name               ips        average  deviation         median         99th %
-bundle/2          3.19      313.84 ms     ±5.52%      316.81 ms      335.77 ms
+bundle/2          2.74      364.74 ms     ±1.90%      362.61 ms      382.42 ms
 ```
 
 
@@ -85,7 +122,7 @@ bundle/2          3.19      313.84 ms     ±5.52%      316.81 ms      335.77 ms
 
 ```
 Name              ips        average  deviation         median         99th %
-clone/1         37.21       26.87 ms    ±15.21%       24.03 ms       33.87 ms
+clone/1         30.66       32.61 ms    ±13.90%       29.58 ms       40.45 ms
 ```
 
 
@@ -93,14 +130,29 @@ clone/1         37.21       26.87 ms    ±15.21%       24.03 ms       33.87 ms
 
 ```
 Name                                               ips        average  deviation         median         99th %
-dump dir exists, dump file exists                17.27       57.89 ms     ±4.36%       57.10 ms       75.79 ms
-dump dir doesn't exists                          17.22       58.06 ms     ±4.14%       57.47 ms       74.25 ms
-dump dir exists, dump file doesn't exist         17.20       58.14 ms     ±4.19%       57.47 ms       75.62 ms
+dump dir doesn't exists                          14.00       71.44 ms     ±7.50%       69.94 ms      105.19 ms
+dump dir exists, dump file exists                13.82       72.37 ms     ±8.08%       70.57 ms      110.78 ms
+dump dir exists, dump file doesn't exist         13.80       72.47 ms    ±15.80%       69.42 ms      156.60 ms
 
 Comparison: 
-dump dir exists, dump file exists                17.27
-dump dir doesn't exists                          17.22 - 1.00x slower +0.172 ms
-dump dir exists, dump file doesn't exist         17.20 - 1.00x slower +0.25 ms
+dump dir doesn't exists                          14.00
+dump dir exists, dump file exists                13.82 - 1.01x slower +0.94 ms
+dump dir exists, dump file doesn't exist         13.80 - 1.01x slower +1.04 ms
+```
+
+
+### ✅ compiler » call_graph » list_modules_reaching_2
+
+```
+Name                    ips        average  deviation         median         99th %
+1 leaf module       1140.45        0.88 ms     ±5.89%        0.86 ms        1.10 ms
+1 core module        828.84        1.21 ms    ±12.95%        1.13 ms        1.77 ms
+10 modules            10.47       95.49 ms     ±3.59%       94.43 ms      113.20 ms
+
+Comparison: 
+1 leaf module       1140.45
+1 core module        828.84 - 1.38x slower +0.33 ms
+10 modules            10.47 - 108.90x slower +94.61 ms
 ```
 
 
@@ -108,7 +160,7 @@ dump dir exists, dump file doesn't exist         17.20 - 1.00x slower +0.25 ms
 
 ```
 Name                       ips        average  deviation         median         99th %
-list_page_mfas/4        570.04        1.75 ms     ±7.29%        1.74 ms        1.88 ms
+list_page_mfas/4        611.53        1.64 ms    ±19.59%        1.58 ms        2.13 ms
 ```
 
 
@@ -116,7 +168,7 @@ list_page_mfas/4        570.04        1.75 ms     ±7.29%        1.74 ms        
 
 ```
 Name                          ips        average  deviation         median         99th %
-list_runtime_mfas/1         42.80       23.37 ms    ±18.60%       25.17 ms       29.31 ms
+list_runtime_mfas/1        308.21        3.24 ms    ±11.32%        3.13 ms        4.11 ms
 ```
 
 
@@ -124,32 +176,32 @@ list_runtime_mfas/1         42.80       23.37 ms    ±18.60%       25.17 ms     
 
 ```
 Name                                         ips        average  deviation         median         99th %
-no module changes                       22751.01      0.0440 ms    ±11.70%      0.0424 ms      0.0564 ms
-1 module removed                          132.79        7.53 ms    ±59.80%        5.07 ms       19.63 ms
-1 module added                            115.04        8.69 ms     ±9.10%        8.48 ms       10.84 ms
-1 module edited                            57.83       17.29 ms    ±28.62%       14.55 ms       29.34 ms
-1 added, 1 removed, 1 edited               47.67       20.98 ms    ±22.31%       19.18 ms       33.60 ms
-3 added, 3 removed, 3 edited               31.92       31.33 ms    ±16.46%       33.33 ms       39.20 ms
-10 added, 10 removed, 10 edited            11.57       86.46 ms     ±7.03%       85.39 ms       98.43 ms
-1% added, 1% removed, 1% edited             9.98      100.21 ms     ±7.06%       97.71 ms      112.14 ms
-100% modules added                          3.63      275.69 ms     ±9.13%      272.34 ms      329.95 ms
-100% modules removed                        0.76     1307.56 ms     ±0.46%     1305.27 ms     1319.59 ms
-33% added, 33% removed, 34% edited          0.68     1472.22 ms     ±0.43%     1472.37 ms     1482.58 ms
-100% modules edited                         0.20     4939.73 ms     ±0.14%     4939.73 ms     4944.58 ms
+no module changes                       17733.43      0.0564 ms    ±21.76%      0.0513 ms      0.0919 ms
+1 module added                          10980.55      0.0911 ms    ±12.24%      0.0884 ms       0.119 ms
+1 module removed                           91.52       10.93 ms    ±96.67%        4.12 ms       27.26 ms
+1 module edited                            82.97       12.05 ms    ±76.76%        6.90 ms       29.56 ms
+1 added, 1 removed, 1 edited               78.18       12.79 ms    ±65.49%        9.01 ms       33.07 ms
+3 added, 3 removed, 3 edited               44.10       22.67 ms    ±43.10%       17.50 ms       41.41 ms
+10 added, 10 removed, 10 edited            18.58       53.83 ms    ±17.12%       50.19 ms       71.67 ms
+1% added, 1% removed, 1% edited             9.25      108.09 ms     ±9.95%      101.86 ms      126.58 ms
+100% modules added                          5.31      188.48 ms     ±5.70%      187.78 ms      218.36 ms
+100% modules removed                        0.52     1917.03 ms     ±1.44%     1912.47 ms     1957.76 ms
+33% added, 33% removed, 34% edited          0.51     1954.29 ms     ±0.73%     1958.86 ms     1970.03 ms
+100% modules edited                        0.147     6779.83 ms     ±0.65%     6779.83 ms     6811.00 ms
 
 Comparison: 
-no module changes                       22751.01
-1 module removed                          132.79 - 171.33x slower +7.49 ms
-1 module added                            115.04 - 197.77x slower +8.65 ms
-1 module edited                            57.83 - 393.40x slower +17.25 ms
-1 added, 1 removed, 1 edited               47.67 - 477.24x slower +20.93 ms
-3 added, 3 removed, 3 edited               31.92 - 712.83x slower +31.29 ms
-10 added, 10 removed, 10 edited            11.57 - 1967.00x slower +86.41 ms
-1% added, 1% removed, 1% edited             9.98 - 2279.91x slower +100.17 ms
-100% modules added                          3.63 - 6272.27x slower +275.65 ms
-100% modules removed                        0.76 - 29748.28x slower +1307.51 ms
-33% added, 33% removed, 34% edited          0.68 - 33494.40x slower +1472.17 ms
-100% modules edited                         0.20 - 112383.91x slower +4939.69 ms
+no module changes                       17733.43
+1 module added                          10980.55 - 1.61x slower +0.0347 ms
+1 module removed                           91.52 - 193.76x slower +10.87 ms
+1 module edited                            82.97 - 213.73x slower +12.00 ms
+1 added, 1 removed, 1 edited               78.18 - 226.82x slower +12.73 ms
+3 added, 3 removed, 3 edited               44.10 - 402.10x slower +22.62 ms
+10 added, 10 removed, 10 edited            18.58 - 954.58x slower +53.77 ms
+1% added, 1% removed, 1% edited             9.25 - 1916.86x slower +108.04 ms
+100% modules added                          5.31 - 3342.33x slower +188.42 ms
+100% modules removed                        0.52 - 33995.56x slower +1916.98 ms
+33% added, 33% removed, 34% edited          0.51 - 34656.31x slower +1954.24 ms
+100% modules edited                        0.147 - 120229.58x slower +6779.77 ms
 ```
 
 
@@ -157,7 +209,7 @@ no module changes                       22751.01
 
 ```
 Name                                    ips        average  deviation         median         99th %
-remove_manually_ported_mfas/1        1.37 M      729.21 ns    ±50.83%         667 ns     2441.36 ns
+remove_manually_ported_mfas/1         73.80       13.55 ms     ±2.07%       13.42 ms       14.40 ms
 ```
 
 
@@ -165,7 +217,7 @@ remove_manually_ported_mfas/1        1.37 M      729.21 ns    ±50.83%         6
 
 ```
 Name                             ips        average  deviation         median         99th %
-remove_runtime_mfas!/2       45.93 K       21.77 μs     ±5.64%       21.54 μs       29.63 μs
+remove_runtime_mfas!/2         19.13       52.27 ms     ±3.52%       51.82 ms       63.21 ms
 ```
 
 
@@ -173,20 +225,20 @@ remove_runtime_mfas!/2       45.93 K       21.77 μs     ±5.64%       21.54 μs
 
 ```
 Name                  ips        average  deviation         median         99th %
-1 vertex        1223.41 K        0.82 μs    ±45.44%        0.75 μs        2.80 μs
-2 vertices      1021.14 K        0.98 μs    ±37.39%        0.92 μs        2.97 μs
-4 vertices       951.39 K        1.05 μs    ±29.82%           1 μs        2.69 μs
-8 vertices       818.56 K        1.22 μs    ±19.47%        1.21 μs        2.13 μs
-16 vertices      645.65 K        1.55 μs    ±18.91%        1.50 μs        2.65 μs
-32 vertices      377.95 K        2.65 μs    ±17.06%        2.54 μs        4.96 μs
+1 vertex          39.83 K       25.10 μs   ±120.06%       22.73 μs      194.09 μs
+2 vertices        35.25 K       28.37 μs   ±114.93%       26.92 μs       54.81 μs
+4 vertices        29.82 K       33.54 μs    ±24.33%       33.25 μs       67.55 μs
+8 vertices        19.52 K       51.23 μs    ±16.54%       51.13 μs       81.53 μs
+16 vertices       10.44 K       95.80 μs    ±11.33%       94.75 μs      123.90 μs
+32 vertices        3.24 K      308.58 μs    ±27.35%      294.75 μs      400.79 μs
 
 Comparison: 
-1 vertex        1223.41 K
-2 vertices      1021.14 K - 1.20x slower +0.162 μs
-4 vertices       951.39 K - 1.29x slower +0.23 μs
-8 vertices       818.56 K - 1.49x slower +0.40 μs
-16 vertices      645.65 K - 1.89x slower +0.73 μs
-32 vertices      377.95 K - 3.24x slower +1.83 μs
+1 vertex          39.83 K
+2 vertices        35.25 K - 1.13x slower +3.26 μs
+4 vertices        29.82 K - 1.34x slower +8.43 μs
+8 vertices        19.52 K - 2.04x slower +26.13 μs
+16 vertices       10.44 K - 3.82x slower +70.69 μs
+32 vertices        3.24 K - 12.29x slower +283.48 μs
 ```
 
 
@@ -194,15 +246,15 @@ Comparison:
 
 ```
 Name                                                ips        average  deviation         median         99th %
-server_callback_analysis_by_templatable/3        6.73 K      148.57 μs    ±13.37%         146 μs      170.33 μs
+server_callback_analysis_by_templatable/3        8.67 K      115.31 μs   ±132.71%      105.04 μs      240.41 μs
 ```
 
 
-### ✅ compiler » create_page_entry_files_7
+### ✅ compiler » create_page_entry_files_6
 
 ```
 Name                                ips        average  deviation         median         99th %
-create_page_entry_files/7          1.20      836.37 ms     ±3.82%      833.46 ms      905.31 ms
+create_page_entry_files/6          5.01      199.73 ms     ±5.64%      199.33 ms      219.27 ms
 ```
 
 
@@ -210,7 +262,7 @@ create_page_entry_files/7          1.20      836.37 ms     ±3.82%      833.46 m
 
 ```
 Name                                  ips        average  deviation         median         99th %
-create_runtime_entry_file/6          9.25      108.12 ms     ±5.79%      107.22 ms      137.40 ms
+create_runtime_entry_file/6          7.44      134.38 ms    ±13.61%      127.08 ms      220.30 ms
 ```
 
 
@@ -218,32 +270,32 @@ create_runtime_entry_file/6          9.25      108.12 ms     ±5.79%      107.22
 
 ```
 Name                                         ips        average  deviation         median         99th %
-100% modules removed                     1858.32        0.54 ms    ±18.03%        0.62 ms        0.65 ms
-100% modules added                       1616.13        0.62 ms    ±19.50%        0.71 ms        0.86 ms
-33% added, 33% removed, 34% edited       1273.18        0.79 ms     ±3.12%        0.78 ms        0.85 ms
-3 added, 3 removed, 3 edited              826.25        1.21 ms     ±4.05%        1.20 ms        1.32 ms
-no module changes                         822.59        1.22 ms     ±4.25%        1.21 ms        1.46 ms
-1 added, 1 removed, 1 edited              820.39        1.22 ms     ±4.48%        1.21 ms        1.33 ms
-1 module added                            816.52        1.22 ms     ±4.06%        1.22 ms        1.45 ms
-1 module edited                           812.37        1.23 ms     ±7.74%        1.22 ms        1.41 ms
-1% added, 1% removed, 1% edited           774.03        1.29 ms     ±5.43%        1.31 ms        1.51 ms
-1 module removed                          768.55        1.30 ms     ±5.94%        1.31 ms        1.51 ms
-10 added, 10 removed, 10 edited           764.02        1.31 ms     ±5.49%        1.33 ms        1.48 ms
-100% modules edited                       717.28        1.39 ms     ±4.42%        1.41 ms        1.57 ms
+100% modules removed                     1532.49        0.65 ms     ±4.04%        0.65 ms        0.74 ms
+100% modules added                       1359.06        0.74 ms     ±2.62%        0.73 ms        0.79 ms
+33% added, 33% removed, 34% edited        918.95        1.09 ms    ±26.79%        1.15 ms        1.59 ms
+1% added, 1% removed, 1% edited           688.64        1.45 ms     ±1.61%        1.45 ms        1.52 ms
+1 module edited                           687.58        1.45 ms     ±2.81%        1.45 ms        1.62 ms
+10 added, 10 removed, 10 edited           687.54        1.45 ms     ±2.38%        1.45 ms        1.56 ms
+1 module added                            687.53        1.45 ms     ±3.04%        1.45 ms        1.64 ms
+1 added, 1 removed, 1 edited              683.78        1.46 ms     ±3.87%        1.45 ms        1.77 ms
+no module changes                         681.88        1.47 ms     ±5.09%        1.45 ms        1.83 ms
+3 added, 3 removed, 3 edited              677.59        1.48 ms     ±5.01%        1.45 ms        1.84 ms
+1 module removed                          664.84        1.50 ms     ±5.65%        1.48 ms        1.86 ms
+100% modules edited                       663.85        1.51 ms     ±6.75%        1.47 ms        1.96 ms
 
 Comparison: 
-100% modules removed                     1858.32
-100% modules added                       1616.13 - 1.15x slower +0.0806 ms
-33% added, 33% removed, 34% edited       1273.18 - 1.46x slower +0.25 ms
-3 added, 3 removed, 3 edited              826.25 - 2.25x slower +0.67 ms
-no module changes                         822.59 - 2.26x slower +0.68 ms
-1 added, 1 removed, 1 edited              820.39 - 2.27x slower +0.68 ms
-1 module added                            816.52 - 2.28x slower +0.69 ms
-1 module edited                           812.37 - 2.29x slower +0.69 ms
-1% added, 1% removed, 1% edited           774.03 - 2.40x slower +0.75 ms
-1 module removed                          768.55 - 2.42x slower +0.76 ms
-10 added, 10 removed, 10 edited           764.02 - 2.43x slower +0.77 ms
-100% modules edited                       717.28 - 2.59x slower +0.86 ms
+100% modules removed                     1532.49
+100% modules added                       1359.06 - 1.13x slower +0.0833 ms
+33% added, 33% removed, 34% edited        918.95 - 1.67x slower +0.44 ms
+1% added, 1% removed, 1% edited           688.64 - 2.23x slower +0.80 ms
+1 module edited                           687.58 - 2.23x slower +0.80 ms
+10 added, 10 removed, 10 edited           687.54 - 2.23x slower +0.80 ms
+1 module added                            687.53 - 2.23x slower +0.80 ms
+1 added, 1 removed, 1 edited              683.78 - 2.24x slower +0.81 ms
+no module changes                         681.88 - 2.25x slower +0.81 ms
+3 added, 3 removed, 3 edited              677.59 - 2.26x slower +0.82 ms
+1 module removed                          664.84 - 2.31x slower +0.85 ms
+100% modules edited                       663.85 - 2.31x slower +0.85 ms
 ```
 
 
@@ -251,7 +303,7 @@ no module changes                         822.59 - 2.26x slower +0.68 ms
 
 ```
 Name                                   ips        average  deviation         median         99th %
-encode_reachable_functions/5         57.65       17.35 ms     ±5.26%       17.06 ms       19.72 ms
+encode_reachable_functions/5         50.59       19.77 ms     ±6.44%       19.53 ms       24.89 ms
 ```
 
 
@@ -259,22 +311,30 @@ encode_reachable_functions/5         57.65       17.35 ms     ±5.26%       17.0
 
 ```
 Name                                     ips        average  deviation         median         99th %
-10 KB of text                       12393.06      0.0807 ms    ±10.55%      0.0748 ms       0.108 ms
-200 KB binary that is not text       2754.18        0.36 ms     ±2.40%        0.36 ms        0.38 ms
-80 KB of text                        1530.09        0.65 ms     ±3.93%        0.65 ms        0.71 ms
-256 KB of non-ASCII text              680.12        1.47 ms     ±1.98%        1.47 ms        1.54 ms
-160 KB of text                        623.51        1.60 ms     ±1.37%        1.60 ms        1.67 ms
-320 KB of text                        319.21        3.13 ms     ±3.63%        3.11 ms        3.47 ms
-640 KB of text                        146.78        6.81 ms     ±2.72%        6.84 ms        7.18 ms
+10 KB of text                       12272.69      0.0815 ms    ±11.11%      0.0769 ms       0.109 ms
+200 KB binary that is not text       2656.65        0.38 ms     ±8.84%        0.36 ms        0.47 ms
+80 KB of text                        1524.40        0.66 ms     ±2.12%        0.65 ms        0.71 ms
+256 KB of non-ASCII text              680.95        1.47 ms     ±0.85%        1.47 ms        1.51 ms
+160 KB of text                        610.33        1.64 ms    ±28.48%        1.62 ms        1.77 ms
+320 KB of text                        323.23        3.09 ms     ±1.00%        3.09 ms        3.18 ms
+640 KB of text                        144.64        6.91 ms     ±2.55%        6.93 ms        7.39 ms
 
 Comparison: 
-10 KB of text                       12393.06
-200 KB binary that is not text       2754.18 - 4.50x slower +0.28 ms
-80 KB of text                        1530.09 - 8.10x slower +0.57 ms
-256 KB of non-ASCII text              680.12 - 18.22x slower +1.39 ms
-160 KB of text                        623.51 - 19.88x slower +1.52 ms
-320 KB of text                        319.21 - 38.82x slower +3.05 ms
-640 KB of text                        146.78 - 84.43x slower +6.73 ms
+10 KB of text                       12272.69
+200 KB binary that is not text       2656.65 - 4.62x slower +0.29 ms
+80 KB of text                        1524.40 - 8.05x slower +0.57 ms
+256 KB of non-ASCII text              680.95 - 18.02x slower +1.39 ms
+160 KB of text                        610.33 - 20.11x slower +1.56 ms
+320 KB of text                        323.23 - 37.97x slower +3.01 ms
+640 KB of text                        144.64 - 84.85x slower +6.83 ms
+```
+
+
+### ✅ compiler » list_reach_by_page_2
+
+```
+Name                           ips        average  deviation         median         99th %
+list_reach_by_page/2         25.76       38.81 ms     ±6.52%       39.21 ms       50.95 ms
 ```
 
 
@@ -282,12 +342,25 @@ Comparison:
 
 ```
 Name              ips        average  deviation         median         99th %
-no load       64.12 K      0.0156 ms    ±53.27%      0.0140 ms      0.0345 ms
-do load        0.31 K        3.26 ms     ±2.99%        3.24 ms        3.62 ms
+no load       71.88 K      0.0139 ms    ±45.46%      0.0134 ms      0.0237 ms
+do load        0.22 K        4.54 ms     ±7.61%        4.49 ms        5.25 ms
 
 Comparison: 
-no load       64.12 K
-do load        0.31 K - 208.97x slower +3.24 ms
+no load       71.88 K
+do load        0.22 K - 326.65x slower +4.53 ms
+```
+
+
+### ✅ compiler » validate_operations!_4
+
+```
+Name                      ips        average  deviation         median         99th %
+one edited page        161.27        6.20 ms     ±1.66%        6.15 ms        6.45 ms
+every caller           154.19        6.49 ms     ±6.27%        6.40 ms        7.11 ms
+
+Comparison: 
+one edited page        161.27
+every caller           154.19 - 1.05x slower +0.29 ms
 ```
 
 
@@ -295,20 +368,30 @@ do load        0.31 K - 208.97x slower +3.24 ms
 
 ```
 Name                              ips        average  deviation         median         99th %
-validate_page_modules/2       64.75 K       15.44 μs    ±57.83%       14.42 μs       48.75 μs
+validate_page_modules/2       55.47 K       18.03 μs    ±37.66%       17.21 μs       36.88 μs
 ```
 
 
 ### ✅ mix » tasks » compile » hologram
 
 ```
-Name                ips        average  deviation         median         99th %
-has cache          0.51         1.96 s     ±9.24%         1.87 s         2.31 s
-no cache          0.185         5.39 s     ±3.78%         5.39 s         5.54 s
+Name                                            ips        average  deviation         median         99th %
+nothing changed, Hologram off               1630.68        0.61 ms    ±17.30%        0.58 ms        1.11 ms
+nothing changed, new VM                      106.00        9.43 ms     ±5.02%        9.26 ms       11.20 ms
+a module changed, Hologram off                26.23       38.13 ms    ±18.58%       35.24 ms       63.59 ms
+a module no page uses edited, same VM         13.16       75.98 ms     ±6.38%       75.22 ms      111.53 ms
+nothing changed, same VM                      12.90       77.51 ms     ±6.04%       75.85 ms       99.62 ms
+one page edited, same VM                       3.52      284.13 ms     ±1.91%      283.39 ms      304.71 ms
+cold                                           0.39     2592.58 ms     ±1.20%     2589.86 ms     2631.87 ms
 
 Comparison: 
-has cache          0.51
-no cache          0.185 - 2.75x slower +3.43 s
+nothing changed, Hologram off               1630.68
+nothing changed, new VM                      106.00 - 15.38x slower +8.82 ms
+a module changed, Hologram off                26.23 - 62.17x slower +37.51 ms
+a module no page uses edited, same VM         13.16 - 123.89x slower +75.36 ms
+nothing changed, same VM                      12.90 - 126.39x slower +76.90 ms
+one page edited, same VM                       3.52 - 463.32x slower +283.51 ms
+cold                                           0.39 - 4227.67x slower +2591.97 ms
 ```
 
 
@@ -316,16 +399,16 @@ no cache          0.185 - 2.75x slower +3.43 s
 
 ```
 Name                       ips        average  deviation         median         99th %
-is not atom           130.58 M        7.66 ns  ±5356.03%        8.30 ns       16.60 ns
-is Erlang module       10.28 M       97.31 ns ±10578.02%          42 ns         125 ns
-is atom                10.25 M       97.52 ns ±10613.67%          42 ns         125 ns
-is Elixir module      0.0113 M    88420.67 ns   ±137.18%       79500 ns   198527.72 ns
+is not atom           143.59 M        6.96 ns  ±4875.60%        8.30 ns        8.40 ns
+is atom                10.21 M       97.94 ns  ±9981.77%          42 ns          84 ns
+is Erlang module       10.18 M       98.19 ns  ±9780.08%          42 ns          84 ns
+is Elixir module      0.0111 M    89838.99 ns    ±99.08%       83625 ns   154416.31 ns
 
 Comparison: 
-is not atom           130.58 M
-is Erlang module       10.28 M - 12.71x slower +89.65 ns
-is atom                10.25 M - 12.73x slower +89.86 ns
-is Elixir module      0.0113 M - 11545.87x slower +88413.01 ns
+is not atom           143.59 M
+is atom                10.21 M - 14.06x slower +90.98 ns
+is Erlang module       10.18 M - 14.10x slower +91.23 ns
+is Elixir module      0.0111 M - 12900.35x slower +89832.02 ns
 ```
 
 
@@ -333,16 +416,16 @@ is Elixir module      0.0113 M - 11545.87x slower +88413.01 ns
 
 ```
 Name                       ips        average  deviation         median         99th %
-is not atom            24.13 M      0.0414 μs    ±34.67%      0.0420 μs      0.0420 μs
-is Erlang module        2.11 M        0.47 μs  ±1818.67%        0.42 μs        0.58 μs
-is atom               0.0561 M       17.82 μs   ±128.48%       15.54 μs       38.50 μs
-is Elixir module     0.00915 M      109.33 μs    ±58.77%      103.25 μs      182.46 μs
+is not atom           138.11 M     0.00724 μs  ±4812.54%     0.00830 μs     0.00840 μs
+is Erlang module        2.21 M        0.45 μs  ±1032.02%        0.42 μs        0.46 μs
+is atom               0.0626 M       15.96 μs    ±32.44%       15.75 μs       20.96 μs
+is Elixir module     0.00866 M      115.49 μs    ±34.91%      104.75 μs      231.24 μs
 
 Comparison: 
-is not atom            24.13 M
-is Erlang module        2.11 M - 11.46x slower +0.43 μs
-is atom               0.0561 M - 429.95x slower +17.77 μs
-is Elixir module     0.00915 M - 2638.54x slower +109.29 μs
+is not atom           138.11 M
+is Erlang module        2.21 M - 62.37x slower +0.44 μs
+is atom               0.0626 M - 2204.82x slower +15.96 μs
+is Elixir module     0.00866 M - 15951.03x slower +115.48 μs
 ```
 
 
@@ -350,7 +433,7 @@ is Elixir module     0.00915 M - 2638.54x slower +109.29 μs
 
 ```
 Name                      ips        average  deviation         median         99th %
-has_function?/3        3.84 M      260.61 ns  ±3400.29%         208 ns         292 ns
+has_function?/3        3.76 M      265.81 ns  ±3220.77%         208 ns         250 ns
 ```
 
 
@@ -358,7 +441,7 @@ has_function?/3        3.84 M      260.61 ns  ±3400.29%         208 ns         
 
 ```
 Name                    ips        average  deviation         median         99th %
-has_struct?/1        3.36 K      297.41 μs   ±245.63%      278.54 μs      438.82 μs
+has_struct?/1        3.31 K      302.29 μs    ±27.58%      289.54 μs      455.19 μs
 ```
 
 
@@ -366,7 +449,7 @@ has_struct?/1        3.36 K      297.41 μs   ±245.63%      278.54 μs      438
 
 ```
 Name                        ips        average  deviation         median         99th %
-list_components/0          1.56      640.28 ms    ±16.28%      595.18 ms     1007.60 ms
+list_components/0         10.66       93.78 ms     ±4.30%       92.73 ms      117.24 ms
 ```
 
 
@@ -374,7 +457,15 @@ list_components/0          1.56      640.28 ms    ±16.28%      595.18 ms     10
 
 ```
 Name                            ips        average  deviation         median         99th %
-list_elixir_modules/0          4.19      238.81 ms     ±6.60%      231.56 ms      272.41 ms
+list_elixir_modules/0         10.78       92.78 ms     ±3.06%       92.22 ms      114.01 ms
+```
+
+
+### ✅ reflection » list_entities_0
+
+```
+Name                      ips        average  deviation         median         99th %
+list_entities/0          2.32      431.44 ms     ±3.90%      422.19 ms      479.38 ms
 ```
 
 
@@ -382,7 +473,7 @@ list_elixir_modules/0          4.19      238.81 ms     ±6.60%      231.56 ms   
 
 ```
 Name                   ips        average  deviation         median         99th %
-list_pages/0          1.34      744.16 ms    ±20.88%      695.32 ms     1247.34 ms
+list_pages/0         10.68       93.60 ms     ±3.60%       93.03 ms      114.03 ms
 ```
 
 
@@ -390,15 +481,15 @@ list_pages/0          1.34      744.16 ms    ±20.88%      695.32 ms     1247.34
 
 ```
 Name                       ips        average  deviation         median         99th %
-is not atom           107.17 M     0.00933 μs ±20676.60%     0.00830 μs      0.0167 μs
-is Erlang module        3.78 M        0.26 μs  ±2594.29%        0.21 μs        0.33 μs
-is Elixir module      0.0514 M       19.46 μs    ±41.84%       16.96 μs       45.83 μs
-is atom               0.0504 M       19.82 μs    ±72.83%       16.54 μs       45.04 μs
+is not atom           143.77 M     0.00696 μs  ±4875.63%     0.00830 μs     0.00840 μs
+is Erlang module        4.04 M        0.25 μs  ±2754.98%        0.21 μs        0.38 μs
+is atom               0.0636 M       15.71 μs    ±39.24%       15.50 μs       20.46 μs
+is Elixir module      0.0562 M       17.79 μs    ±67.65%       15.33 μs       34.79 μs
 
 Comparison: 
-is not atom           107.17 M
-is Erlang module        3.78 M - 28.36x slower +0.26 μs
-is Elixir module      0.0514 M - 2085.22x slower +19.45 μs
-is atom               0.0504 M - 2124.31x slower +19.81 μs
+is not atom           143.77 M
+is Erlang module        4.04 M - 35.59x slower +0.24 μs
+is atom               0.0636 M - 2259.18x slower +15.71 μs
+is Elixir module      0.0562 M - 2557.52x slower +17.78 μs
 ```
 

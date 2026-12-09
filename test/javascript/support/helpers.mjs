@@ -2,11 +2,15 @@
 
 import {assert} from "../../../assets/node_modules/chai/index.js";
 
+import Batches from "../../../assets/js/batches.mjs";
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import ComponentRegistry from "../../../assets/js/component_registry.mjs";
+import Config from "../../../assets/js/config.mjs";
+import DataLayer from "../../../assets/js/data_layer.mjs";
 import Elixir_Code from "../../../assets/js/elixir/code.mjs";
 import Elixir_Exception from "../../../assets/js/elixir/exception.mjs";
 import Elixir_FunctionClauseError from "../../../assets/js/elixir/function_clause_error.mjs";
+import Elixir_Hologram_Query_Stage from "../../../assets/js/elixir/hologram/query/stage.mjs";
 import Elixir_Kernel from "../../../assets/js/elixir/kernel.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Binary from "../../../assets/js/erlang/binary.mjs";
@@ -29,6 +33,7 @@ import Erlang_Re from "../../../assets/js/erlang/re.mjs";
 import Erlang_Sets from "../../../assets/js/erlang/sets.mjs";
 import Erlang_Unicode from "../../../assets/js/erlang/unicode.mjs";
 import Erlang_Uri_String from "../../../assets/js/erlang/uri_string.mjs";
+import Hologram from "../../../assets/js/hologram.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
@@ -49,13 +54,46 @@ export * as sinon from "../../../assets/node_modules/sinon/pkg/sinon-esm.js";
 export {h as vnode} from "../../../assets/js/vendor/snabbdom/build/index.js";
 
 export const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 // What a boxed error names itself: the exception module and what it says about
 // itself. Its message carries the whole report a browser prints for an error
 // nobody caught, so the two parts are put back together here.
 export function boxedErrorMessage(error) {
   return `(${error.type}) ${error.text}`;
+}
+
+// Asserts that the call raises when its writes take the running batch one byte over the limit, leaving
+// the batch as it was, and goes through when they take it exactly to the limit.
+export function assertBatchLimit(callable) {
+  const {writes} = Batches.current();
+  const before = [...writes];
+  const maxBatchSize = Config.maxBatchSize;
+
+  callable();
+  const size = Buffer.byteLength(JSON.stringify(writes));
+  const count = writes.length;
+  writes.length = before.length;
+
+  try {
+    Config.maxBatchSize = size - 1;
+
+    assertBoxedError(
+      callable,
+      "Hologram.BatchTooLargeError",
+      `this action's writes are too big to send: ${size} bytes, and the limit is ${size - 1} bytes - make them in smaller actions`,
+    );
+
+    assert.deepStrictEqual(writes, before);
+
+    Config.maxBatchSize = size;
+    callable();
+
+    assert.isAbove(count, before.length);
+    assert.equal(writes.length, count);
+  } finally {
+    Config.maxBatchSize = maxBatchSize;
+  }
 }
 
 export function assertBoxedError(
@@ -1285,6 +1323,18 @@ export function inspectJs(term) {
   return term;
 }
 
+// The given query with the given relationship included, its sub-term narrowed by the given function
+// over the plain term - a sub-term built directly, as an executor may receive one, which an include
+// written in a query never builds.
+export function narrowedInclude(query, name, narrow) {
+  const term = Elixir_Hologram_Query_Stage["include/2"](query, Type.atom(name));
+
+  return {
+    ...term,
+    include: {...term.include, [name]: narrow(term.include[name])},
+  };
+}
+
 export function putAction(component, action) {
   return Erlang_Maps["put/3"](Type.atom("next_action"), action, component);
 }
@@ -1319,6 +1369,16 @@ export function putState(component, state) {
   return Erlang_Maps["put/3"](Type.atom("state"), newState, component);
 }
 
+export function refuteBoxedStrictEqual(left, right) {
+  if (Interpreter.isStrictlyEqual(left, right)) {
+    const inspectLeft = Interpreter.inspect(left);
+    const inspectRight = Interpreter.inspect(right);
+    const failMessage = `expected (boxed) ${inspectLeft} to not strictly equal (boxed) ${inspectRight}`;
+
+    assert.fail(failMessage);
+  }
+}
+
 export function registerWebApis() {
   const {window} = new JSDOM("", {url: "http://localhost"});
 
@@ -1336,6 +1396,11 @@ export function registerWebApis() {
   globalThis.history = window.history;
   globalThis.sessionStorage = window.sessionStorage;
   globalThis.WebSocket = window.WebSocket;
+}
+
+// Hands the data layer to the runtime, as the runtime entry file of an app with a data model does.
+export function setDataLayer() {
+  Hologram.dataLayer = DataLayer;
 }
 
 // Waits for asynchronous operations scheduled with setTimeout(..., 0) to complete.

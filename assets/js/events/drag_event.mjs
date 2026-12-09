@@ -42,8 +42,8 @@ export default class DragEvent {
   static PLACEHOLDER_TYPE = "application/x-hologram";
 
   // Deps: [:maps.merge/2]
-  static buildOperationParam(event) {
-    const mouseEventDetails = MouseEvent.buildOperationParam(event);
+  static buildEventParam(event) {
+    const mouseEventDetails = MouseEvent.buildEventParam(event);
 
     const dragEventDetails = Type.map([
       [Type.atom("data_transfer"), $.#buildDataTransfer(event)],
@@ -187,7 +187,7 @@ export default class DragEvent {
           return null;
         }
 
-        const path = `/$hologram/drops/${Utils.randomUUID()}/${value.name}`;
+        const path = `/$hologram/drops/${Utils.uuidv7()}/${value.name}`;
 
         DroppedFileRegistry.put(path, value);
 

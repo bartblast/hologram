@@ -20,20 +20,23 @@ defmodule Hologram.FrameworkTest do
 
   @tmp_dir Reflection.tmp_dir()
 
+  # The call graph takes seconds to build, and far longer on a busy machine, so every build is here:
+  # a test's setup and body share its 60 s limit, while setup_all has none.
   setup_all do
-    [stdlib_deps: elixir_stdlib_erlang_deps(@macro_deps)]
+    [
+      stdlib_call_graph: build_stdlib_call_graph(@macro_deps),
+      stdlib_call_graph_without_macro_deps: build_stdlib_call_graph(%{}),
+      stdlib_deps: elixir_stdlib_erlang_deps(@macro_deps),
+      stdlib_deps_without_macro_deps: elixir_stdlib_erlang_deps(%{})
+    ]
   end
 
   describe "build_stdlib_call_graph/1" do
-    setup do
-      [result: build_stdlib_call_graph(@macro_deps)]
-    end
-
-    test "returns a Digraph struct", %{result: result} do
+    test "returns a Digraph struct", %{stdlib_call_graph: result} do
       assert %Digraph{} = result
     end
 
-    test "graph contains Elixir stdlib functions as vertices", %{result: result} do
+    test "graph contains Elixir stdlib functions as vertices", %{stdlib_call_graph: result} do
       # Check some known Elixir stdlib functions are vertices
       assert Map.has_key?(result.vertices, {Kernel, :hd, 1})
       assert Map.has_key?(result.vertices, {Kernel, :+, 2})
@@ -41,14 +44,14 @@ defmodule Hologram.FrameworkTest do
       assert Map.has_key?(result.vertices, {String, :length, 1})
     end
 
-    test "graph contains Erlang functions as vertices", %{result: result} do
+    test "graph contains Erlang functions as vertices", %{stdlib_call_graph: result} do
       # Check some known Erlang functions are vertices
       assert Map.has_key?(result.vertices, {:erlang, :hd, 1})
       assert Map.has_key?(result.vertices, {:erlang, :+, 2})
       assert Map.has_key?(result.vertices, {:erlang, :tl, 1})
     end
 
-    test "includes edges from macro dependencies", %{result: result} do
+    test "includes edges from macro dependencies", %{stdlib_call_graph: result} do
       # Verify Kernel.and/2 -> :erlang.error/1 edge exists
       # (from macro_deps: {Kernel, :and, 2} => [{:erlang, :error, 1}])
       kernel_and_targets = Map.get(result.outgoing_edges, {Kernel, :and, 2}, %{})
@@ -64,9 +67,9 @@ defmodule Hologram.FrameworkTest do
       assert Map.has_key?(integer_is_even_targets, {Kernel, :is_integer, 1})
     end
 
-    test "works with empty macro dependencies" do
-      result = build_stdlib_call_graph(%{})
-
+    test "works with empty macro dependencies", %{
+      stdlib_call_graph_without_macro_deps: result
+    } do
       assert %Digraph{} = result
 
       assert map_size(result.vertices) > 0,
@@ -77,7 +80,7 @@ defmodule Hologram.FrameworkTest do
       refute Map.has_key?(kernel_and_targets, {:erlang, :error, 1})
     end
 
-    test "removes manually ported Elixir MFAs from graph", %{result: result} do
+    test "removes manually ported Elixir MFAs from graph", %{stdlib_call_graph: result} do
       # Get list of manually ported Elixir functions that should be removed
       manually_ported = CallGraph.manually_ported_elixir_mfas()
 
@@ -89,7 +92,7 @@ defmodule Hologram.FrameworkTest do
       end
     end
 
-    test "graph only includes Elixir stdlib modules", %{result: result} do
+    test "graph only includes Elixir stdlib modules", %{stdlib_call_graph: result} do
       # Filter to only Elixir module vertices (exclude Erlang vertices and non-module vertices)
       elixir_module_vertices =
         result.vertices
@@ -108,7 +111,7 @@ defmodule Hologram.FrameworkTest do
       end
     end
 
-    test "macro dependencies create transitive edges in graph", %{result: result} do
+    test "macro dependencies create transitive edges in graph", %{stdlib_call_graph: result} do
       # Integer.is_even/1 depends on Kernel.and/2 (via macro_deps)
       # Kernel.and/2 depends on :erlang.error/1 (via macro_deps)
       # So Integer.is_even/1 should transitively reach :erlang.error/1
@@ -1384,9 +1387,9 @@ defmodule Hologram.FrameworkTest do
       assert {:erlang, :error, 1} in integer_is_even_deps
     end
 
-    test "does not inject macro dependencies into call graph when macro_deps is empty" do
-      result = elixir_stdlib_erlang_deps(%{})
-
+    test "does not inject macro dependencies into call graph when macro_deps is empty", %{
+      stdlib_deps_without_macro_deps: result
+    } do
       kernel_and_deps = result[Kernel][{:and, 2}]
       refute {:erlang, :error, 1} in kernel_and_deps
 

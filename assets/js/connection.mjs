@@ -26,6 +26,10 @@ export default class Connection {
   static WEBSOCKET_PATH = "/hologram/websocket";
 
   static connectionTimer = null;
+
+  // Resolvers of the promises whenConnected() gave out while the socket wasn't open.
+  static connectionWaiters = new Set();
+
   static pendingRequests = new Map();
   static pingTimer = null;
   static pongTimer = null;
@@ -176,6 +180,12 @@ export default class Connection {
     $.clearConnectionTimer();
 
     $.startPing();
+
+    for (const onOpen of $.connectionWaiters) {
+      onOpen();
+    }
+
+    $.connectionWaiters.clear();
   }
 
   static isConnected() {
@@ -226,7 +236,7 @@ export default class Connection {
     {onSuccess, onError, onTimeout, timeout = $.REQUEST_TIMEOUT} = {},
   ) {
     return new Promise((resolve, reject) => {
-      const correlationId = Utils.randomUUID();
+      const correlationId = Utils.uuidv7();
 
       const timerId = setTimeout(() => {
         $.pendingRequests.delete(correlationId);
@@ -278,6 +288,28 @@ export default class Connection {
         $.sendPing();
       }
     }, $.PING_INTERVAL);
+  }
+
+  // Answers true once the socket is open, or false when it doesn't open in time. Only waits for it:
+  // opening it is up to connect().
+  static whenConnected(timeoutMs) {
+    if ($.isConnected()) {
+      return Promise.resolve(true);
+    }
+
+    return new Promise((resolve) => {
+      const onOpen = () => {
+        clearTimeout(timerId);
+        resolve(true);
+      };
+
+      const timerId = setTimeout(() => {
+        $.connectionWaiters.delete(onOpen);
+        resolve(false);
+      }, timeoutMs);
+
+      $.connectionWaiters.add(onOpen);
+    });
   }
 }
 

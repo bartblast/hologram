@@ -63,11 +63,11 @@ Run Time
 
   <tr>
     <td style="white-space: nowrap">bundle/2</td>
-    <td style="white-space: nowrap; text-align: right">3.19</td>
-    <td style="white-space: nowrap; text-align: right">313.84 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;5.52%</td>
-    <td style="white-space: nowrap; text-align: right">316.81 ms</td>
-    <td style="white-space: nowrap; text-align: right">335.77 ms</td>
+    <td style="white-space: nowrap; text-align: right">2.74</td>
+    <td style="white-space: nowrap; text-align: right">364.74 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;1.90%</td>
+    <td style="white-space: nowrap; text-align: right">362.61 ms</td>
+    <td style="white-space: nowrap; text-align: right">382.42 ms</td>
   </tr>
 
 </table>

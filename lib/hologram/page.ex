@@ -3,6 +3,7 @@ defmodule Hologram.Page do
   alias Hologram.Commons.Types, as: T
   alias Hologram.Compiler.AST
   alias Hologram.Component
+  alias Hologram.Entity.Validator
   alias Hologram.Page
   alias Hologram.Reflection
   alias Hologram.Router.Helpers, as: RouterHelpers
@@ -55,7 +56,7 @@ defmodule Hologram.Page do
 
     state_clause = Component.build_state_clause()
 
-    [template_clause, params_clause, state_clause]
+    [template_clause, params_clause, state_clause | Component.Derived.reflection(env)]
   end
 
   @doc """
@@ -72,8 +73,15 @@ defmodule Hologram.Page do
 
         use Hologram.Middleware.Builder
 
+        import Hologram.Auth, only: [can?: 3, can?: 4, has_role?: 2, has_role?: 3]
+        import Hologram.Entity, only: [included?: 1, server_only?: 1]
+
         import Hologram.Component,
-          only: unquote([state: 2, state: 3] ++ Hologram.Component.__helper_imports__())
+          only:
+            unquote(
+              [derived: 3, ready?: 1, ready?: 2, state: 2, state: 3] ++
+                Hologram.Component.__helper_imports__()
+            )
 
         import Hologram.Page, only: unquote(macros)
         import Hologram.Router.Helpers, only: [asset_path: 1, page_path: 1, page_path: 2]
@@ -107,7 +115,8 @@ defmodule Hologram.Page do
       end,
       Component.maybe_register_colocated_template_markup(template_path),
       Page.register_params_accumulator(),
-      Component.register_state_accumulator()
+      Component.register_state_accumulator(),
+      Component.Derived.register_accumulator()
     ]
   end
 
@@ -211,6 +220,21 @@ defmodule Hologram.Page do
   defp cast_param(:float, value, name, page_module) do
     raise Hologram.ParamError,
       message: cast_error_msg(name, value, :float, page_module) <> @invalid_type_reason
+  end
+
+  # Only the 22-character entity id form passes, the same check an :id attribute makes, so a page
+  # never reads an entity by a value no entity id can have.
+  defp cast_param(:id, value, name, page_module) when is_binary(value) do
+    if Validator.attribute_value_valid?(value, :id) do
+      value
+    else
+      raise Hologram.ParamError, message: cast_error_msg(name, value, :id, page_module)
+    end
+  end
+
+  defp cast_param(:id, value, name, page_module) do
+    raise Hologram.ParamError,
+      message: cast_error_msg(name, value, :id, page_module) <> @invalid_type_reason
   end
 
   defp cast_param(:integer, value, _name, _page_module) when is_integer(value) do
@@ -457,6 +481,10 @@ defmodule Hologram.Page do
   defp param_default_fits_type?(nil, _type), do: true
   defp param_default_fits_type?(default, :atom), do: is_atom(default)
   defp param_default_fits_type?(default, :float), do: is_float(default)
+
+  defp param_default_fits_type?(default, :id),
+    do: is_binary(default) and Validator.attribute_value_valid?(default, :id)
+
   defp param_default_fits_type?(default, :integer), do: is_integer(default)
 
   defp param_default_fits_type?(default, :string),

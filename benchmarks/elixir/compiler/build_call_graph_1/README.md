@@ -63,11 +63,11 @@ Run Time
 
   <tr>
     <td style="white-space: nowrap">build_call_graph/1</td>
-    <td style="white-space: nowrap; text-align: right">1.78</td>
-    <td style="white-space: nowrap; text-align: right">562.33 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;6.51%</td>
-    <td style="white-space: nowrap; text-align: right">550.33 ms</td>
-    <td style="white-space: nowrap; text-align: right">649.67 ms</td>
+    <td style="white-space: nowrap; text-align: right">1.40</td>
+    <td style="white-space: nowrap; text-align: right">712.53 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;4.91%</td>
+    <td style="white-space: nowrap; text-align: right">719.47 ms</td>
+    <td style="white-space: nowrap; text-align: right">746.02 ms</td>
   </tr>
 
 </table>

@@ -10,8 +10,10 @@ defmodule Hologram.Test.Stubs do
   alias Hologram.Commons.ETS
   alias Hologram.Commons.FileUtils
   alias Hologram.Commons.PLT
+  alias Hologram.DB.QueryCache
   alias Hologram.Reflection
   alias Hologram.Router.PageModuleResolver
+  alias Hologram.Sync.PageTypes, as: SyncPageTypes
 
   # The name `mix phx.digest` gives a copy of an empty file, so that a fixture copy holds the content
   # of the empty file at its key, as a copy the asset path registry serves does.
@@ -111,8 +113,69 @@ defmodule Hologram.Test.Stubs do
     :ok
   end
 
+  def setup_query_cache(stub, start_link \\ true) do
+    stub_with(QueryCacheMock, stub)
+
+    :persistent_term.erase(stub.persistent_term_key())
+
+    dump_query_cache(stub)
+
+    if start_link do
+      QueryCache.start_link([])
+    end
+
+    :ok
+  end
+
+  @doc """
+  Writes the query cache dump the given stub reads, holding no derived definitions, whether a page
+  checks permissions on the client, the given synced types, every entity type unless a test names
+  the ones that sync, and the given lazy types, those of the synced types declared lazy unless a
+  test names them - the compile task's artifact, for a chosen build.
+  """
+  @spec dump_query_cache(module, boolean, list(module), list(module) | nil) :: :ok
+  def dump_query_cache(
+        stub,
+        permission_checking? \\ false,
+        synced_types \\ Reflection.list_entities(),
+        lazy_types \\ nil
+      ) do
+    dump_path = stub.dump_path()
+
+    File.rm(dump_path)
+
+    PLT.start()
+    |> PLT.put(
+      derived: %{},
+      lazy_types: lazy_types || Enum.filter(synced_types, &Reflection.lazy_entity?/1),
+      permission_checking?: permission_checking?,
+      synced_types: synced_types
+    )
+    |> PLT.dump(dump_path)
+
+    :ok
+  end
+
   def setup_server(stub) do
     stub_with(ServerMock, stub)
+    :ok
+  end
+
+  def setup_sync_page_types(stub, start_link \\ true) do
+    stub_with(SyncPageTypesMock, stub)
+
+    setup_sync_page_types_dump(stub)
+
+    ets_table_name = stub.ets_table_name()
+
+    if ETS.table_exists?(ets_table_name) do
+      ETS.delete(ets_table_name)
+    end
+
+    if start_link do
+      SyncPageTypes.start_link([])
+    end
+
     :ok
   end
 
@@ -242,6 +305,56 @@ defmodule Hologram.Test.Stubs do
       end
 
       alias alias!(unquote(random_module).PageModuleResolverStub)
+    end
+  end
+
+  defmacro use_module_stub(:query_cache) do
+    random_module = random_module()
+
+    quote do
+      defmodule alias!(unquote(random_module).QueryCacheStub) do
+        @behaviour QueryCache
+
+        def dump_path do
+          Path.join([
+            Reflection.tmp_dir(),
+            "tests",
+            "stubs",
+            "query_cache",
+            "dump_path_0",
+            "#{unquote(random_string())}.plt"
+          ])
+        end
+
+        def persistent_term_key, do: unquote(random_atom())
+      end
+
+      alias alias!(unquote(random_module).QueryCacheStub)
+    end
+  end
+
+  defmacro use_module_stub(:sync_page_types) do
+    random_module = random_module()
+
+    quote do
+      defmodule alias!(unquote(random_module).SyncPageTypesStub) do
+        @behaviour SyncPageTypes
+
+        def dump_path do
+          Path.join([
+            Reflection.tmp_dir(),
+            "tests",
+            "stubs",
+            "sync_page_types",
+            "dump_path_0",
+            "#{unquote(random_string())}.plt"
+          ])
+        end
+
+        def ets_table_name, do: unquote(random_atom())
+      end
+
+      alias alias!(unquote(random_module).SyncPageTypesStub)
     end
   end
 
@@ -378,6 +491,19 @@ defmodule Hologram.Test.Stubs do
     plt = PLT.start(items: items)
     PLT.dump(plt, dump_path)
     PLT.stop(plt)
+
+    :ok
+  end
+
+  defp setup_sync_page_types_dump(stub) do
+    dump_path = stub.dump_path()
+
+    File.rm(dump_path)
+
+    PLT.start()
+    |> PLT.put(:page_a, [:type_a1, :type_a2])
+    |> PLT.put(:page_b, [])
+    |> PLT.dump(dump_path)
 
     :ok
   end

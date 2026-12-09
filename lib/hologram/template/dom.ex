@@ -48,7 +48,12 @@ defmodule Hologram.Template.DOM do
   # transpiler turns such a name into a wildcard that binds nothing.
   @loop_item_var :holo_loop_item
 
-  @type attribute :: {String.t(), t} | {:spread, {any}}
+  # The prop tuples with a third element hold what Hologram.Template.PropReads records.
+  @type attribute ::
+          {String.t(), t}
+          | {String.t(), t, prop_reads}
+          | {:spread, {any}}
+          | {:spread, {any}, prop_reads}
 
   # 'dom_node' name used instead of 'node" because type node/0 is a built-in type and it cannot be redefined.
   @type dom_node ::
@@ -60,6 +65,8 @@ defmodule Hologram.Template.DOM do
           | {:page, module, list(attribute), []}
           | {:public_comment, t}
           | {:text, String.t()}
+
+  @type prop_reads :: :all | list(atom)
 
   @type t :: dom_node | list(dom_node())
 

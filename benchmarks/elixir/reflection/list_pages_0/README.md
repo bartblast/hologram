@@ -63,11 +63,11 @@ Run Time
 
   <tr>
     <td style="white-space: nowrap">list_pages/0</td>
-    <td style="white-space: nowrap; text-align: right">10.18</td>
-    <td style="white-space: nowrap; text-align: right">98.27 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;43.54%</td>
-    <td style="white-space: nowrap; text-align: right">88.66 ms</td>
-    <td style="white-space: nowrap; text-align: right">483.22 ms</td>
+    <td style="white-space: nowrap; text-align: right">10.68</td>
+    <td style="white-space: nowrap; text-align: right">93.60 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;3.60%</td>
+    <td style="white-space: nowrap; text-align: right">93.03 ms</td>
+    <td style="white-space: nowrap; text-align: right">114.03 ms</td>
   </tr>
 
 </table>

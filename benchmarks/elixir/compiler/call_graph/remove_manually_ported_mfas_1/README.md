@@ -63,11 +63,11 @@ Run Time
 
   <tr>
     <td style="white-space: nowrap">remove_manually_ported_mfas/1</td>
-    <td style="white-space: nowrap; text-align: right">1.37 M</td>
-    <td style="white-space: nowrap; text-align: right">729.21 ns</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;50.83%</td>
-    <td style="white-space: nowrap; text-align: right">667 ns</td>
-    <td style="white-space: nowrap; text-align: right">2441.36 ns</td>
+    <td style="white-space: nowrap; text-align: right">73.80</td>
+    <td style="white-space: nowrap; text-align: right">13.55 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;2.07%</td>
+    <td style="white-space: nowrap; text-align: right">13.42 ms</td>
+    <td style="white-space: nowrap; text-align: right">14.40 ms</td>
   </tr>
 
 </table>

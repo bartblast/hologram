@@ -1,0 +1,1493 @@
+defmodule Hologram.DB.SchemaReconciler do
+  @moduledoc false
+
+  require Logger
+
+  alias Hologram.DB.Codec
+  alias Hologram.DB.Config
+  alias Hologram.DB.Connection
+  alias Hologram.DB.DDL
+  alias Hologram.DB.IndexPlan
+  alias Hologram.DB.Introspection
+  alias Hologram.DB.Mapper
+  alias Hologram.DB.ModelHistory
+  alias Hologram.DB.Oplog
+  alias Hologram.DB.Preflight
+  alias Hologram.DB.Schema
+  alias Hologram.DB.SortKey
+  alias Hologram.DB.TableLock
+
+  # Fixed application-defined key for pg_advisory_xact_lock - serializes concurrent
+  # reconciliations from multiple VMs against one database (the second waits, then
+  # introspects the converged state and gets an empty diff). The value is frozen
+  # forever: a different key breaks mutual exclusion across Hologram versions, so it
+  # must survive any code move or rename. Provenance (for uniqueness, not for
+  # re-derivation): first 8 bytes of md5("hologram_schema_reconciliation") as a
+  # signed int64.
+  @advisory_lock_key 4_787_000_136_577_093_832
+
+  # The ops the schema diff's pairing pass emits - a recognised rename, applied ahead of the
+  # rest of the run.
+  @rename_ops [:rename_enum_type, :rename_index, :rename_table]
+
+  # Adds the labels of the given entity types that the enum of the oplog's entity_type column doesn't
+  # have yet. Nothing removes or renames one, since the rows of a type that was renamed or deleted
+  # keep its old name.
+  #
+  # PostgreSQL refuses a label used in the transaction that added it, so this has to commit before
+  # anything writes a row with one. Two nodes can add the same label at once: the second waits for the
+  # first and then finds it there.
+  @doc false
+  @spec add_oplog_entity_types(list(module)) :: :ok
+  def add_oplog_entity_types(entity_types) do
+    entity_types
+    |> missing_oplog_entity_types()
+    |> Enum.map(fn label ->
+      ~s(ALTER TYPE "#{Mapper.system_schema()}"."oplog_entity_type_$enum" ) <>
+        "ADD VALUE IF NOT EXISTS #{literal(label)}"
+    end)
+    |> execute_statements()
+  end
+
+  @doc """
+  Fills every derived companion column the given ops add - a sort key or a search key - from the
+  companion's source column, one row at a time in the caller's transaction. The companion of a
+  nil value is nil. Ops adding no companion are passed over. Returns :ok.
+  """
+  @spec backfill_companions!(list(%{atom => any}), %{module => %{atom => any}}) :: :ok
+  def backfill_companions!(ops, mapping) do
+    ops
+    |> Enum.filter(&match?(%{op: :add_column}, &1))
+    |> Enum.each(&backfill_op!(&1, mapping))
+  end
+
+  @doc """
+  Raises when the connected database's encoding isn't UTF8, returns :ok otherwise.
+
+  Hologram writes its text as UTF-8, and a server whose database has another encoding doesn't read
+  it as that, so what it does with the text, like its length, its case or a pattern match, comes out
+  wrong. An encoding can't change after the database is created, so only a claim checks it.
+  """
+  @spec check_encoding!() :: :ok
+  def check_encoding! do
+    {:ok, %{rows: [[encoding]]}} = Connection.query("SHOW server_encoding")
+
+    if encoding != "UTF8" do
+      raise "the configured database's encoding is #{encoding} - Hologram needs a UTF8 " <>
+              "database, and a database's encoding can't change after it's created - create a " <>
+              "UTF8 database and point the config at it"
+    end
+
+    :ok
+  end
+
+  @doc """
+  Raises when the given marker's hologram_system layout is newer than the running Hologram's - a
+  database a later release claimed or upgraded, booted by an earlier one, whose code would read
+  and write tables it doesn't know. Returns :ok otherwise. The running version follows the
+  context (see system_schema_version/1).
+  """
+  @spec check_system_schema_version!(%{atom => any}, %{atom => any}) :: :ok
+  def check_system_schema_version!(marker, context) do
+    known_version = system_schema_version(context)
+
+    if marker.system_schema_version > known_version do
+      raise "the configured database's system tables are at layout version " <>
+              "#{marker.system_schema_version}, from a newer Hologram - this Hologram knows " <>
+              "layout versions up to #{known_version} - upgrade Hologram or point the config " <>
+              "at another database"
+    end
+
+    :ok
+  end
+
+  @doc """
+  Creates the control-plane bookkeeping tables in the hologram_system schema. The oplog can name the
+  given entity types from the start, in the same transaction too, which a type added later by
+  add_oplog_entity_types/1 can't be.
+  """
+  @spec create_system_tables(list(module)) :: :ok
+  def create_system_tables(entity_types \\ []) do
+    entity_types
+    |> system_statements()
+    |> execute_statements()
+  end
+
+  @doc """
+  Ensures the connected database is managed by schema reconciliation, claiming it when
+  virgin - runs in the caller's transaction.
+
+  A database containing neither Hologram schema is virgin (other schemas may exist -
+  claiming touches nothing outside the two Hologram schemas): both schemas, the
+  bookkeeping tables, and the marker are created, and :claimed is returned. A database
+  whose marker matches the given context (:otp_app and :env) returns :managed. Every other state
+  raises with a specific message: a virgin database whose encoding isn't UTF8 (see
+  check_encoding!/0), Hologram schemas without a marker, a marker belonging to another app or env,
+  a database managed by migrations, or system tables at a newer layout than the running one (see
+  system_schema_version/1, which reads the context's optional :system_upgrades). A database with
+  only one of the two schemas raises as having no marker once a marker left in it passes the app,
+  env and managed-by checks. It never upgrades the system tables of a database it finds managed -
+  that is upgrade_system_tables!/1, which reconcile/1 runs next in the same transaction.
+  """
+  @spec ensure_managed!(%{atom => any}) :: :claimed | :managed
+  def ensure_managed!(context) do
+    data_schema = Mapper.data_schema()
+    system_schema = Mapper.system_schema()
+
+    case hologram_schemas() do
+      [] -> claim(context)
+      [^data_schema, ^system_schema] -> check_marker!(context)
+      _partial -> check_partial!(context)
+    end
+  end
+
+  @doc """
+  Logs one info line per given system table layout version, the versions
+  upgrade_system_tables!/1 returned - called once its transaction has committed, so a line never
+  names an upgrade that rolled back. Returns :ok.
+  """
+  @spec log_system_upgrades(list(pos_integer)) :: :ok
+  def log_system_upgrades(versions) do
+    Enum.each(versions, fn version ->
+      Logger.info("Hologram: upgraded the system tables to layout version #{version}")
+    end)
+  end
+
+  # The labels of the given entity types that the enum of the oplog's entity_type column doesn't have
+  # yet, sorted.
+  @doc false
+  @spec missing_oplog_entity_types(list(module)) :: list(String.t())
+  def missing_oplog_entity_types(entity_types) do
+    {:ok, %{rows: rows}} =
+      Connection.query("""
+      SELECT "enumlabel" FROM pg_catalog.pg_enum
+      WHERE "enumtypid" =
+        '"#{Mapper.system_schema()}"."oplog_entity_type_$enum"'::pg_catalog.regtype
+      """)
+
+    existing = List.flatten(rows)
+
+    entity_types
+    |> oplog_entity_type_labels()
+    |> Enum.reject(&(&1 in existing))
+  end
+
+  @doc """
+  Returns the upgrade steps above the layout the connected database's marker records, in order -
+  the ones upgrade_system_tables!/1 would run. The steps follow the context (see
+  system_schema_version/1). The marker has to exist.
+  """
+  @spec pending_system_upgrades(%{atom => any}) :: list({pos_integer, list(String.t())})
+  def pending_system_upgrades(context) do
+    stored_version = read_marker().system_schema_version
+
+    context
+    |> system_upgrades()
+    |> Enum.filter(fn {version, _statements} -> version > stored_version end)
+  end
+
+  @doc """
+  Returns the managed-database marker, or nil when the marker table is missing or holds none - what
+  a database with Hologram schemas a partial restore left reads as, where read_marker/0 would fail.
+  """
+  @spec existing_marker() :: %{atom => any} | nil
+  def existing_marker do
+    if marker_table_exists?(), do: read_marker()
+  end
+
+  @doc """
+  Returns the managed-database marker, or nil when none has been written.
+
+  The marker is a map with :otp_app, :env, and :managed_by (the guard facts, as
+  strings) plus :system_schema_version (the layout version of the hologram_system tables).
+  """
+  @spec read_marker() :: %{atom => any} | nil
+  def read_marker do
+    statement = """
+    SELECT "otp_app", "env", "managed_by", "system_schema_version"
+    FROM "#{Mapper.system_schema()}"."database"
+    """
+
+    {:ok, %{rows: rows}} = Connection.query(statement)
+
+    case rows do
+      [] ->
+        nil
+
+      [[otp_app, env, managed_by, system_schema_version]] ->
+        %{
+          otp_app: otp_app,
+          env: env,
+          managed_by: managed_by,
+          system_schema_version: system_schema_version
+        }
+    end
+  end
+
+  @doc """
+  Converges the database schema to the given mapping and returns %{status:, ops:} -
+  status is :claimed (virgin database) or :managed, ops are the applied change ops
+  (empty when the schema already matched).
+
+  The whole run is one crash-atomic transaction serialized by an advisory lock: guard
+  check (claiming when virgin), upgrade the system tables to the running layout (see
+  upgrade_system_tables!/1), add the mapping's entity types to the oplog's enum of them (see
+  add_oplog_entity_types/1), introspect the actual schema, project the target from
+  the mapping, diff, alien check (dropping or renaming an object the registry does not know
+  fails loudly - hologram_data is model-managed, and the renames the diff recognised are
+  checked and registered first, so the changes are checked by the names they leave), lock the
+  tables the ops change (see `Hologram.DB.TableLock`), apply the renames and introspect again, pre-flight data validation
+  (transformations the existing rows cannot follow fail with the ways out before the DDL that
+  would apply them runs), render and apply the DDL, and update the registry of reconciled schema
+  objects from the changes. After the transaction commits, each system table upgrade, each
+  destructive action and each join table rename is logged as one concise line, and the data model
+  the context carries is recorded (see `Hologram.DB.ModelHistory`). The context carries :mapping
+  plus the guard facts (:otp_app, :env), and optionally :plan, the indexes the model leaves to `Hologram.DB.IndexPlan` -
+  the target holds them beside the model's own, and they go through the same diff, alien check and
+  registry. Without one, the plan is the framework's own lookups'. It may also carry :model, the
+  term of the data model the mapping is derived from, without which none is recorded, together with
+  :hologram_version, the version the model is recorded under, and :system_upgrades, steps in place
+  of system_schema_upgrades/0's (see system_schema_version/1).
+
+  Type changes and their checks convert in UTC, with ISO dates and exact float text, whatever the
+  session's settings are (see Hologram.DB.Config.conversion_statement/0). Those are set for the
+  transaction only, and a server refusing them raises: converting by unknown settings can lose
+  data.
+  """
+  @spec reconcile(%{atom => any}) :: %{atom => any}
+  def reconcile(context) do
+    {:ok, {result, upgraded}} =
+      Connection.transaction(fn ->
+        # READ COMMITTED whatever the database's default: a stronger level reads from a snapshot
+        # older than the table locks, and would miss what was written just before them.
+        {:ok, _result} = Connection.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+
+        {:ok, _result} =
+          Connection.query("SELECT pg_advisory_xact_lock($1)", [@advisory_lock_key])
+
+        {:ok, _result} = Connection.query(Config.conversion_statement(), [true])
+
+        status = ensure_managed!(context)
+        {ops, upgraded} = converge!(context)
+
+        {%{status: status, ops: ops}, upgraded}
+      end)
+
+    log_system_upgrades(upgraded)
+    log_notable_ops(result.ops, context.mapping)
+
+    record_model(context)
+
+    result
+  end
+
+  @doc """
+  Returns the registry of reconciled schema objects as a set of {kind, table_name, name} tuples -
+  kind is one of :table, :column, :constraint, :index, or :enum, and table_name is the table the
+  object is on (nil for a table and an enum, which are on none).
+  """
+  @spec registry() :: MapSet.t()
+  def registry do
+    statement = """
+    SELECT "kind", "table_name", "name"
+    FROM "#{Mapper.system_schema()}"."reconciled_schema_object"
+    """
+
+    {:ok, %{rows: rows}} = Connection.query(statement)
+
+    MapSet.new(rows, fn [kind, table_name, name] ->
+      {String.to_existing_atom(kind), table_name, name}
+    end)
+  end
+
+  @doc """
+  Returns the hologram_system layout steps, in order, as {version, statements} - each step's
+  version is the layout its statements produce, and the last one's is the running layout (see
+  system_schema_version/1).
+
+  Empty until a release after the data layer's first one changes a system table. Layout 1 is what
+  the first release ships, and no database before it is carried forward: until then a change goes
+  into the bookkeeping DDL alone, and a database claimed earlier is dropped and claimed again.
+
+  After it, a release that changes the system tables adds one step, numbered one above the last,
+  so the versions run 2, 3 and on. Step N brings layout N - 1 to N, and the same change goes into
+  the bookkeeping DDL, so a claim builds the latest layout directly. The statements run in the
+  boot's transaction (see upgrade_system_tables!/1), so none of them can be CONCURRENTLY, and a
+  step's locks hold until the boot commits. And the marker table, with every column read_marker/0
+  selects, stays readable at every layout in both directions: the marker is read before any step
+  runs, and an earlier release reads it to refuse a newer layout.
+
+  A step needn't keep the previous release's code working: old and new nodes serving one database
+  at once isn't supported yet (#1627), so the previous release's nodes are stopped before this
+  one boots. Once it is, steps have to be additive: new tables, and new columns that are nullable
+  or have a default.
+  """
+  @spec system_schema_upgrades() :: list({pos_integer, list(String.t())})
+  def system_schema_upgrades, do: []
+
+  @doc """
+  Returns the running layout version of the hologram_system tables: the last upgrade step's
+  version, or 1 when there is none. The steps are the context's :system_upgrades when it carries
+  one - a test's, standing in for a later release's - and system_schema_upgrades/0's otherwise.
+
+  Every marker stores the version its database's tables are at, so a database states which layout
+  it has: the alternative is introspecting the tables, which only works while the differences show
+  in the catalog. An integer rather than the package version, so the check is a monotonic
+  comparison, and a release that changes no system table leaves it alone. Derived from the steps
+  rather than held beside them, so the two can't disagree.
+  """
+  @spec system_schema_version(%{atom => any}) :: pos_integer
+  def system_schema_version(context) do
+    last_step =
+      context
+      |> system_upgrades()
+      |> List.last()
+
+    case last_step do
+      nil -> 1
+      {version, _statements} -> version
+    end
+  end
+
+  @doc """
+  Applies the given change ops to the registry of reconciled schema objects, in the caller's
+  transaction.
+
+  Create and add ops register the objects they produce (a created table registers
+  itself, its columns, and its primary key constraint) - drop ops deregister them (a
+  dropped table takes everything on it) - a constraint, index or enum type rename
+  updates the registered name, and a table rename updates the table's own row and the
+  table name in the rows of everything on it. Ops that change an object without changing
+  its identity (column alterations, enum value changes, rebuilds) leave the registry
+  untouched.
+  Registration is idempotent - stale rows from out-of-contract edits never fail it.
+  """
+  @spec update_registry(list(%{atom => any})) :: :ok
+  def update_registry(ops) do
+    Enum.each(ops, &record_op/1)
+  end
+
+  @doc """
+  Carries the connected database's hologram_system tables to the running layout, in the caller's
+  transaction: runs each pending step's statements in order (see pending_system_upgrades/1) and
+  records the step's version in the marker. Returns the versions applied, for
+  log_system_upgrades/1 once the transaction commits - empty for a database at the running
+  layout. A statement the database refuses raises, naming the step's version, and the caller's
+  transaction rolls the whole upgrade back.
+
+  The caller holds a lock no other boot can hold beside it - reconcile/1's advisory lock, the
+  migrator's migration lock - so a node that saw a pending step before the lock finds it done
+  inside, and no step runs twice.
+  """
+  @spec upgrade_system_tables!(%{atom => any}) :: list(pos_integer)
+  def upgrade_system_tables!(context) do
+    statement = ~s(UPDATE "#{Mapper.system_schema()}"."database" SET "system_schema_version" = $1)
+
+    context
+    |> pending_system_upgrades()
+    |> Enum.map(fn {version, statements} ->
+      Enum.each(statements, &execute_upgrade_statement!(&1, version))
+      {:ok, _result} = Connection.query(statement, [version])
+
+      version
+    end)
+  end
+
+  @doc """
+  Writes the given marker as the single row of the managed-database marker table,
+  replacing any previous row.
+
+  The marker's system_schema_version is the layout the database has, so only a claim, which
+  builds the tables at the running layout, writes one here - an upgrade step records its own
+  (see upgrade_system_tables!/1), and a reconciliation writes nothing else to the marker.
+  """
+  @spec write_marker(%{atom => any}) :: :ok
+  def write_marker(marker) do
+    system_schema = Mapper.system_schema()
+
+    {:ok, _result} = Connection.query(~s(DELETE FROM "#{system_schema}"."database"))
+
+    insert_statement = """
+    INSERT INTO "#{system_schema}"."database"
+      ("otp_app", "env", "managed_by", "system_schema_version")
+    VALUES ($1, $2, $3, $4)
+    """
+
+    params = [
+      marker.otp_app,
+      marker.env,
+      marker.managed_by,
+      marker.system_schema_version
+    ]
+
+    {:ok, _result} = Connection.query(insert_statement, params)
+
+    :ok
+  end
+
+  # A required add with a declared default applies as add-nullable, parameterized fill,
+  # then tighten - so existing rows receive the default and the DDL never carries values.
+  defp apply_op(%{op: :add_column} = op, mapping) do
+    case op_fill(op, mapping) do
+      :none ->
+        execute_statements(DDL.statements(op))
+
+      {:ok, encoded_value} ->
+        nullable_definition = %{op.definition | null: true}
+        execute_statements(DDL.statements(%{op | definition: nullable_definition}))
+        fill_column(op.table, op.column, encoded_value)
+
+        tighten_op = %{
+          op: :alter_column,
+          table: op.table,
+          column: op.column,
+          before: nullable_definition,
+          after: op.definition
+        }
+
+        execute_statements(DDL.statements(tighten_op))
+    end
+  end
+
+  # Pure null-tightening with a declared default fills the NULLs first - a combined
+  # type change never fills (the default holds a new-type value, the column still has
+  # the old type), so pre-flight lets only NULL-free combined changes through.
+  defp apply_op(%{op: :alter_column} = op, mapping) do
+    # A type change can convert two values to one, so it asks about the unique indexes
+    # standing over the column right before it applies.
+    Preflight.check_cast!(op)
+
+    case op_fill(op, mapping) do
+      :none ->
+        :ok
+
+      # Asked before the fill: under a unique index that stands, a fill making rows repeat a
+      # key would fail in PostgreSQL.
+      {:ok, encoded_value} ->
+        Preflight.check_fill!(mapping, op.table, op.column, encoded_value)
+        fill_column(op.table, op.column, encoded_value)
+
+        # The filled rows held no value, so their companions are NULL too - and a string's
+        # equality reads its sort key, so a row left without one would match no `==`.
+        mapping
+        |> companion_ops(op.table, op.column)
+        |> Enum.each(&backfill_op!(&1, mapping))
+    end
+
+    execute_statements(DDL.statements(op))
+  end
+
+  # Asked again here, with the run's added columns in place: one filled with its default, or one
+  # left NULL in every row, can make rows repeat a key the preflight could not ask about. A
+  # tightening fill is asked about before it runs (see Preflight.check_fill!/4).
+  defp apply_op(%{op: :create_index, unique: true} = op, _mapping) do
+    Preflight.check_unique_index!(op)
+
+    execute_statements(DDL.statements(op))
+  end
+
+  defp apply_op(op, _mapping), do: execute_statements(DDL.statements(op))
+
+  # The indexes the model leaves to the plan, which the context carries (see
+  # Hologram.DB.reconciliation_context/0) - or, for a context built without one, as the tests
+  # build theirs, the ones the framework's own lookups need.
+  defp index_plan(%{plan: plan}), do: plan
+
+  defp index_plan(context), do: IndexPlan.framework_plan(context.mapping)
+
+  defp apply_ops(ops, mapping) do
+    Enum.each(ops, &apply_op(&1, mapping))
+  end
+
+  # An update slipping between the read and the companion write would get its fresh companion
+  # value overwritten from the stale read. The table locks of reconcile/1 and of the migrator keep
+  # it out, and the row locks do so without them.
+  # sobelow_skip ["SQL.Query"]
+  defp backfill_companion!(table, companion_name, source_name, derive) do
+    select_sql =
+      ~s(SELECT "id", #{Mapper.quote_identifier(source_name)} FROM #{qualified_table(table)} FOR UPDATE)
+
+    update_sql =
+      ~s(UPDATE #{qualified_table(table)} SET #{Mapper.quote_identifier(companion_name)} = $1 WHERE "id" = $2)
+
+    {:ok, %{rows: rows}} = Connection.query(select_sql, [])
+
+    Enum.each(rows, fn
+      [_id, nil] ->
+        :ok
+
+      [id, value] ->
+        {:ok, _result} = Connection.query(update_sql, [derive.(value), id])
+    end)
+  end
+
+  defp backfill_op!(op, mapping) do
+    {_entity_type, entity_mapping} =
+      Enum.find(mapping, fn {_entity_type, table_mapping} -> table_mapping.table == op.table end)
+
+    column = Enum.find(entity_mapping.columns, &(&1.name == op.column))
+
+    case column do
+      %{source: {kind, attribute_name}} when kind in [:search_key, :sort_key] ->
+        source_column =
+          Enum.find(entity_mapping.columns, &(&1.source == {:attribute, attribute_name}))
+
+        derive = if kind == :sort_key, do: &SortKey.compute/1, else: &SortKey.search_key/1
+
+        backfill_companion!(entity_mapping.table, column.name, source_column.name, derive)
+
+      _other_column ->
+        :ok
+    end
+  end
+
+  defp check_alien!(%{op: :drop_column} = op, registry) do
+    if {:column, op.table, op.column} not in registry do
+      raise_alien!(~s(column "#{op.column}" on table "#{op.table}"))
+    end
+  end
+
+  defp check_alien!(%{op: :drop_enum_type} = op, registry) do
+    if {:enum, nil, op.enum_type} not in registry do
+      raise_alien!(~s(enum type "#{op.enum_type}"))
+    end
+  end
+
+  defp check_alien!(%{op: :drop_foreign_key} = op, registry) do
+    if {:constraint, op.table, op.constraint} not in registry do
+      raise_alien!(~s(constraint "#{op.constraint}" on table "#{op.table}"))
+    end
+  end
+
+  defp check_alien!(%{op: :drop_index} = op, registry) do
+    index = op.index
+
+    if not Enum.any?(registry, &match?({:index, _table_name, ^index}, &1)) do
+      raise_alien!(~s(index "#{op.index}"))
+    end
+  end
+
+  defp check_alien!(%{op: :drop_table} = op, registry) do
+    if {:table, nil, op.table} not in registry do
+      raise_alien!(~s(table "#{op.table}"))
+    end
+  end
+
+  # Renaming an object the registry doesn't know would adopt it under a derived name - an index,
+  # a join-shaped table or an enum type made by hand that the model happens to match - so it
+  # raises as its drop would.
+  defp check_alien!(%{op: :rename_enum_type} = op, registry) do
+    check_alien!(%{op: :drop_enum_type, enum_type: op.from}, registry)
+  end
+
+  defp check_alien!(%{op: :rename_index} = op, registry) do
+    check_alien!(%{op: :drop_index, index: op.from}, registry)
+  end
+
+  defp check_alien!(%{op: :rename_table} = op, registry) do
+    check_alien!(%{op: :drop_table, table: op.from}, registry)
+  end
+
+  defp check_alien!(_op, _registry), do: :ok
+
+  defp check_aliens!(ops, registry) do
+    Enum.each(ops, &check_alien!(&1, registry))
+  end
+
+  defp check_guard_facts!(marker, context) do
+    cond do
+      marker.otp_app != context.otp_app ->
+        raise "the configured database belongs to app \"#{marker.otp_app}\" - " <>
+                "the current app is \"#{context.otp_app}\" - " <>
+                "point the config at the right database"
+
+      marker.env != context.env ->
+        raise "the configured database belongs to the \"#{marker.env}\" env - " <>
+                "the current env is \"#{context.env}\" - " <>
+                "the config points at another env's database"
+
+      marker.managed_by != "reconciliation" ->
+        raise "the configured database is managed by #{marker.managed_by} - " <>
+                "schema reconciliation never touches it"
+
+      true ->
+        :ok
+    end
+  end
+
+  defp check_marker!(context) do
+    marker = existing_marker()
+
+    if marker == nil do
+      raise_not_managed!()
+    end
+
+    check_guard_facts!(marker, context)
+    check_system_schema_version!(marker, context)
+
+    :managed
+  end
+
+  # A marker left beside one Hologram schema still says whose database it is, so a marker of
+  # another app, env or mechanism is refused as that.
+  @spec check_partial!(%{atom => any}) :: no_return
+  defp check_partial!(context) do
+    marker = existing_marker()
+
+    if marker != nil do
+      check_guard_facts!(marker, context)
+    end
+
+    raise_not_managed!()
+  end
+
+  defp claim(context) do
+    check_encoding!()
+
+    {:ok, _result} = Connection.query(~s(CREATE SCHEMA "#{Mapper.system_schema()}"))
+    {:ok, _result} = Connection.query(~s(CREATE SCHEMA "#{Mapper.data_schema()}"))
+
+    context
+    |> Map.get(:mapping, %{})
+    |> Map.keys()
+    |> create_system_tables()
+
+    write_marker(%{
+      otp_app: context.otp_app,
+      env: context.env,
+      managed_by: "reconciliation",
+      system_schema_version: system_schema_version(context)
+    })
+
+    :claimed
+  end
+
+  # Every companion of the given column, as ops naming them.
+  defp companion_ops(mapping, table, column_name) do
+    {_entity_type, %{columns: columns}} =
+      Enum.find(mapping, fn {_entity_type, table_mapping} -> table_mapping.table == table end)
+
+    case Enum.find(columns, &(&1.name == column_name)) do
+      %{source: {:attribute, name}} ->
+        for %{source: {_kind, ^name}} = column <- columns, Mapper.derived?(column) do
+          %{table: table, column: column.name}
+        end
+
+      _other_column ->
+        []
+    end
+  end
+
+  # Everything past the guard: upgrade the system tables, then converge hologram_data to the
+  # mapping. Returns the applied ops and the system table versions upgraded to.
+  defp converge!(context) do
+    upgraded = upgrade_system_tables!(context)
+
+    # This transaction writes no oplog row, so the labels are committed before they're used.
+    context.mapping
+    |> Map.keys()
+    |> add_oplog_entity_types()
+
+    actual = Introspection.schema()
+    target = Schema.from_mapping(context.mapping, index_plan(context))
+
+    {renames, changes} =
+      actual
+      |> Schema.diff(target)
+      |> Enum.split_with(&(&1.op in @rename_ops))
+
+    # The renames register before the changes' alien check and apply before the preflight, so both
+    # see what the renames leave - the changes name objects by their target names. A refusal still
+    # rolls the renames back.
+    check_aliens!(renames, registry())
+    update_registry(renames)
+    check_aliens!(changes, registry())
+
+    # After the alien checks, so a table the run refuses to touch is never locked, and before the
+    # renames, whose own locks a further one would be waited for under.
+    lock_tables!(renames, changes, actual, context.mapping)
+
+    apply_ops(renames, context.mapping)
+
+    renamed = if renames == [], do: actual, else: Introspection.schema()
+
+    Preflight.run!(changes, renamed, context.mapping)
+
+    apply_ops(changes, context.mapping)
+
+    # A companion this run adds is filled AFTER every op has applied, not at its own add: the
+    # diff applies add_column before alter_column, so a source column being cast to text in the
+    # same run still holds its old type when its companion lands.
+    backfill_companions!(changes, context.mapping)
+
+    update_registry(changes)
+
+    {renames ++ changes, upgraded}
+  end
+
+  defp deregister(kind, table_name, name) do
+    statement = """
+    DELETE FROM "#{Mapper.system_schema()}"."reconciled_schema_object"
+    WHERE "kind" = $1 AND "table_name" IS NOT DISTINCT FROM $2 AND "name" = $3
+    """
+
+    {:ok, _result} = Connection.query(statement, [Atom.to_string(kind), table_name, name])
+
+    :ok
+  end
+
+  defp execute_statements(statements) do
+    Enum.each(statements, fn statement ->
+      {:ok, _result} = Connection.query(statement)
+    end)
+  end
+
+  defp execute_upgrade_statement!(statement, version) do
+    case Connection.query(statement) do
+      {:ok, _result} ->
+        :ok
+
+      {:error, error} ->
+        raise "upgrading the system tables to layout version #{version} failed - " <>
+                Exception.message(error)
+    end
+  end
+
+  defp fill_column(table, column, encoded_value) do
+    fill_statement = DDL.fill_statement(table, column)
+
+    {:ok, _result} = Connection.query(fill_statement, [encoded_value])
+  end
+
+  defp hologram_schemas do
+    statement = """
+    SELECT nspname
+    FROM pg_catalog.pg_namespace
+    WHERE nspname IN ('#{Mapper.data_schema()}', '#{Mapper.system_schema()}')
+    ORDER BY nspname
+    """
+
+    {:ok, %{rows: rows}} = Connection.query(statement)
+
+    Enum.map(rows, fn [name] -> name end)
+  end
+
+  defp literal(value), do: "'" <> String.replace(value, "'", "''") <> "'"
+
+  # Every table the run's ops change, before the first of them: what the preflight and the fills
+  # read then holds until the commit. The companions filled after the ops are an op of their own
+  # here.
+  defp lock_tables!(renames, changes, actual, mapping) do
+    added_columns = Enum.filter(changes, &match?(%{op: :add_column}, &1))
+    fill_op = %{op: :fill_companions, columns: added_columns, mapping: mapping}
+
+    changes
+    |> Enum.flat_map(&with_fills(&1, mapping))
+    |> then(&Enum.concat([renames, &1, [fill_op]]))
+    |> TableLock.plan(actual)
+    |> TableLock.lock!()
+  end
+
+  defp log_notable_op(%{op: :drop_column} = op, _mapping) do
+    Logger.warning(
+      ~s(Hologram: schema reconciliation dropped column "#{op.column}" on table "#{op.table}")
+    )
+  end
+
+  defp log_notable_op(%{op: :drop_enum_type} = op, _mapping) do
+    Logger.warning(~s(Hologram: schema reconciliation dropped enum type "#{op.enum_type}"))
+  end
+
+  defp log_notable_op(%{op: :drop_table} = op, _mapping) do
+    Logger.warning(~s(Hologram: schema reconciliation dropped table "#{op.table}"))
+  end
+
+  defp log_notable_op(%{op: :rebuild_enum_type} = op, _mapping) do
+    Logger.warning(~s(Hologram: schema reconciliation rebuilt enum type "#{op.enum_type}"))
+  end
+
+  # A join table rename is a guess - the pairing can't tell a renamed relationship from one
+  # deleted and another added between the same two tables - so it is logged like the drops,
+  # naming the relationship that now holds the links.
+  defp log_notable_op(%{op: :rename_table} = op, mapping) do
+    {entity_type, relationship} =
+      Enum.find_value(mapping, fn {entity_type, entity_mapping} ->
+        Enum.find_value(entity_mapping.join_tables, fn join_table ->
+          join_table.name == op.to && {entity_type, join_table.relationship}
+        end)
+      end)
+
+    Logger.warning(
+      ~s(Hologram: schema reconciliation renamed join table "#{op.from}" to "#{op.to}", ) <>
+        "keeping its links. If relationship #{inspect(relationship)} of #{inspect(entity_type)} " <>
+        "is a new relationship, not a rename, delete its links or reset the database"
+    )
+  end
+
+  defp log_notable_op(_op, _mapping), do: :ok
+
+  defp log_notable_ops(ops, mapping) do
+    Enum.each(ops, &log_notable_op(&1, mapping))
+  end
+
+  defp marker_table_exists? do
+    statement = """
+    SELECT 1
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = '#{Mapper.system_schema()}' AND c.relname = 'database' AND c.relkind = 'r'
+    """
+
+    {:ok, %{rows: rows}} = Connection.query(statement)
+
+    rows != []
+  end
+
+  # The encoded declared default the given op fills rows with, or :none.
+  defp op_fill(%{op: :add_column, definition: %{null: false}} = op, mapping) do
+    Preflight.fill_value(mapping, op.table, op.column)
+  end
+
+  defp op_fill(
+         %{
+           op: :alter_column,
+           before: %{null: true, type: type},
+           after: %{null: false, type: type}
+         } =
+           op,
+         mapping
+       ) do
+    Preflight.fill_value(mapping, op.table, op.column)
+  end
+
+  defp op_fill(_op, _mapping), do: :none
+
+  defp oplog_entity_type_labels(entity_types) do
+    entity_types
+    |> Enum.map(&Codec.encode_enum_value/1)
+    |> Enum.sort()
+  end
+
+  defp raise_alien!(description) do
+    raise "unknown #{description} in the #{Mapper.data_schema()} schema - " <>
+            "this schema is derived from the data model - " <>
+            "move the object to another schema or remove it"
+  end
+
+  @spec raise_not_managed!() :: no_return
+  defp raise_not_managed! do
+    raise "the configured database contains Hologram schemas but no managed-database " <>
+            "marker - it is not managed by schema reconciliation - drop the " <>
+            ~s("#{Mapper.system_schema()}" and "#{Mapper.data_schema()}" schemas or point the config ) <>
+            "at another database"
+  end
+
+  defp qualified_table(table) do
+    ~s("#{Mapper.data_schema()}".#{Mapper.quote_identifier(table)})
+  end
+
+  # A run that changes no schema records too: a model can change without its schema changing.
+  #
+  # Runs after the run's transaction, which holds the locks of its DDL until it ends: recording
+  # waits for a writer that is recording the same model, and that writer can need a table locked
+  # there, so the two would deadlock. A write landing in between records the model itself (see
+  # Hologram.DB.Oplog.append/1).
+  defp record_model(%{model: model} = context) do
+    ModelHistory.record_model(model, context.hologram_version)
+  end
+
+  defp record_model(_context), do: :ok
+
+  defp record_op(%{op: :add_column} = op), do: register(:column, op.table, op.column)
+
+  defp record_op(%{op: :add_enum_value}), do: :ok
+
+  defp record_op(%{op: :add_foreign_key} = op), do: register(:constraint, op.table, op.constraint)
+
+  defp record_op(%{op: :alter_column}), do: :ok
+
+  defp record_op(%{op: :create_enum_type} = op), do: register(:enum, nil, op.enum_type)
+
+  defp record_op(%{op: :create_index} = op), do: register(:index, op.table, op.index)
+
+  defp record_op(%{op: :create_table} = op) do
+    register(:table, nil, op.table)
+
+    op.columns
+    |> Map.keys()
+    |> Enum.each(&register(:column, op.table, &1))
+
+    register(:constraint, op.table, op.primary_key.constraint)
+  end
+
+  defp record_op(%{op: :drop_column} = op), do: deregister(:column, op.table, op.column)
+
+  defp record_op(%{op: :drop_enum_type} = op), do: deregister(:enum, nil, op.enum_type)
+
+  defp record_op(%{op: :drop_foreign_key} = op) do
+    deregister(:constraint, op.table, op.constraint)
+  end
+
+  defp record_op(%{op: :drop_index} = op) do
+    statement = """
+    DELETE FROM "#{Mapper.system_schema()}"."reconciled_schema_object"
+    WHERE "kind" = 'index' AND "name" = $1
+    """
+
+    {:ok, _result} = Connection.query(statement, [op.index])
+
+    :ok
+  end
+
+  defp record_op(%{op: :drop_table} = op) do
+    statement = """
+    DELETE FROM "#{Mapper.system_schema()}"."reconciled_schema_object"
+    WHERE ("kind" = 'table' AND "name" = $1) OR "table_name" = $1
+    """
+
+    {:ok, _result} = Connection.query(statement, [op.table])
+
+    :ok
+  end
+
+  defp record_op(%{op: :rebuild_enum_type}), do: :ok
+
+  # Registered again rather than updated, so a stale row under the new name doesn't fail it. Only
+  # when the registry had it under the old name: no alien check comes before this rename.
+  defp record_op(%{op: :rename_constraint} = op) do
+    statement = """
+    DELETE FROM "#{Mapper.system_schema()}"."reconciled_schema_object"
+    WHERE "kind" = 'constraint' AND "table_name" = $1 AND "name" = $2
+    """
+
+    {:ok, %{num_rows: deleted_count}} = Connection.query(statement, [op.table, op.from])
+
+    if deleted_count > 0, do: register(:constraint, op.table, op.to), else: :ok
+  end
+
+  # A stale row under the new name goes first, so registration stays idempotent.
+  defp record_op(%{op: :rename_enum_type} = op) do
+    statement = """
+    DELETE FROM "#{Mapper.system_schema()}"."reconciled_schema_object"
+    WHERE "kind" = 'enum' AND "name" IN ($1, $2)
+    """
+
+    {:ok, _result} = Connection.query(statement, [op.from, op.to])
+
+    register(:enum, nil, op.to)
+  end
+
+  defp record_op(%{op: :rename_enum_value}), do: :ok
+
+  # By name alone, the way the alien check found it and a drop deregisters it: index names are
+  # unique in the data schema, whatever table a row states. Every row under either name goes,
+  # stale ones included, and the index registers again under its new name and table - so
+  # registration stays idempotent.
+  defp record_op(%{op: :rename_index} = op) do
+    statement = """
+    DELETE FROM "#{Mapper.system_schema()}"."reconciled_schema_object"
+    WHERE "kind" = 'index' AND "name" IN ($1, $2)
+    """
+
+    {:ok, _result} = Connection.query(statement, [op.from, op.to])
+
+    register(:index, op.table, op.to)
+  end
+
+  # The table's own row, and the table name in the rows of everything on it - its columns,
+  # constraints and indexes move with it. Stale rows under the new name go first, so registration
+  # stays idempotent.
+  defp record_op(%{op: :rename_table} = op) do
+    system_schema = Mapper.system_schema()
+
+    stale_statement = """
+    DELETE FROM "#{system_schema}"."reconciled_schema_object"
+    WHERE ("kind" = 'table' AND "name" = $1) OR "table_name" = $1
+    """
+
+    table_statement = """
+    UPDATE "#{system_schema}"."reconciled_schema_object"
+    SET "name" = $1
+    WHERE "kind" = 'table' AND "name" = $2
+    """
+
+    table_name_statement = """
+    UPDATE "#{system_schema}"."reconciled_schema_object"
+    SET "table_name" = $1
+    WHERE "table_name" = $2
+    """
+
+    {:ok, _result} = Connection.query(stale_statement, [op.to])
+    {:ok, _result} = Connection.query(table_statement, [op.to, op.from])
+    {:ok, _result} = Connection.query(table_name_statement, [op.to, op.from])
+
+    :ok
+  end
+
+  defp register(kind, table_name, name) do
+    statement = """
+    INSERT INTO "#{Mapper.system_schema()}"."reconciled_schema_object"
+      ("kind", "table_name", "name")
+    VALUES ($1, $2, $3)
+    ON CONFLICT DO NOTHING
+    """
+
+    {:ok, _result} = Connection.query(statement, [Atom.to_string(kind), table_name, name])
+
+    :ok
+  end
+
+  # Control-plane bookkeeping DDL - static and framework-owned, never model-derived. A change to
+  # it takes an upgrade step once the data layer has shipped, and none before - see
+  # system_schema_upgrades/0.
+  #
+  # The database table is the managed-database marker (single row, written by write_marker/1 at
+  # the claim) - the reconciled_schema_object table is the registry of the objects schema
+  # reconciliation created, each with the table it is on, which a table and an enum don't have -
+  # the migration table records the applied migration versions - the data_model table keeps the
+  # definition of each data model under its digest (see `Hologram.DB.ModelHistory`) -
+  # the oplog table records the effect each write had, written in the writing transaction and read
+  # by the dispatcher -
+  # the write_batch table records each batch of client writes the server ANSWERED, by the
+  # replica that sent it and that replica's sequence number, and by the batch's own id. Either key
+  # stops a second record, and the id is what answers a batch arriving twice, under whichever
+  # replica. The table also keeps a refused batch's writes as they arrived, since its rows reached
+  # no log.
+  #
+  # The rejected_writes column is filled for a refused batch only. A batch that LANDED has its rows
+  # in the oplog under the same replica and number, so keeping them here would keep every write
+  # twice - a refused batch's rows are nowhere else, which is what this column is for. A refused
+  # batch's claim rolls back with its transaction, and its row is written afterwards, on its own
+  # statement.
+  #
+  # The oplog is read in seq order, up to the serial every save at or below has ended at (see
+  # `Hologram.Sync.FinalLimit`), so a row whose transaction is still open is never passed. The
+  # transaction_id column, defaulted to the writing transaction's own id, and server_written_at
+  # tell an entry from a later one given the same seq after the server lost the first's commit.
+  #
+  # The oplog's written_at and server_written_at have no default: the app server gives them, so
+  # server_written_at is the time the row itself got from the change. The writer's time is never moved
+  # to match the row's updated_at, which keeps the later time.
+  #
+  # The migration table's seq is the order the files ran in, which differs from version when an older
+  # file is merged late. It only goes up, since files run one at a time under the migration lock, and
+  # it can have gaps, since a number taken by a transaction that didn't commit isn't used again. What
+  # runs next is still decided by version.
+  #
+  # The data_model table's id can have gaps too: a rolled back transaction leaves one, and so do two
+  # nodes recording the same new model at once, which each take a number while only one row is kept.
+  #
+  # The marker's local_database_rebuild columns count the rebuilds of the browsers' local databases
+  # and hold whether the last boot had the option on (see `Hologram.Sync.Rebuild`).
+  #
+  # The oplog's new_data column holds what a change wrote, and old_data what it replaced or removed.
+  # An update has only its changed to-one references in old_data, which is what points sync at the
+  # rows a move took a row away from, so it's NULL for an update that changed none. An update a
+  # migration made by dropping fields is the exception: its new_data is empty and its old_data holds
+  # the values the dropped fields held. So is one a migration made by filling fields, whose old_data
+  # holds only the references it knows were nil: of to-ones the migration added, or filled only
+  # where they held nil.
+  #
+  # The oplog's replica_id and write_batch_seq columns name the batch of client writes that wrote the
+  # row, by the replica_id and seq of its write_batch row. Both are NULL for a change made outside a
+  # batch. The batch's own id must never get into the oplog: for a batch with no actor it's the only
+  # proof that a resend is its sender's.
+  #
+  # The oplog's job_type, job_id and job_attempt columns name the job whose code wrote the row, and
+  # which attempt of it (see `Hologram.Job.Ref`). All three are NULL for any other change, like
+  # Hologram's own update claiming a job or recording how its run ended.
+  #
+  # The oplog's authority column says how the write got through access control (see
+  # `Hologram.DB.Authority`). It has no default, so a write that names none fails. Its type and the
+  # op column's are enums for the same reason as the type of the marker's managed_by column, below.
+  #
+  # The oplog's entity_type column has an enum of the entity types the app has had, jobs and the role
+  # grants' included, and job_type has the same one. It only grows (see add_oplog_entity_types/1),
+  # since the rows of a type that was renamed or deleted keep its old name.
+  #
+  # The oplog's data_model_id is the id of a data_model row. No foreign key ties it, or another table's
+  # data_model_digest, to the data_model table: checking one locks the model's row, the same row for
+  # every write of the fleet.
+  #
+  # A unique index on the constant true keeps its table at one row, since every row has the same
+  # value in it. Its name has no middle part: names follow <table>_<columns>_$uidx, and it covers no
+  # column.
+  #
+  # The marker's managed_by column has a fixed set of values, so its type is an enum, named
+  # <table>_<column>_$enum as in entity tables, and PostgreSQL refuses any other value. A later
+  # value is added with ALTER TYPE ... ADD VALUE. An upgrade step can run that, but nothing can use
+  # the new value until the boot's transaction commits.
+  #
+  # The draft table holds the migration draft the dev database last applied, app/migrations/draft.ex:
+  # its ops whole, the text of its file and the digest of the model it left. It has one row at most,
+  # replaced each time more of the draft applies. Unlike the migration table it has no version, and
+  # it's dev's alone: the build refuses a draft anywhere else.
+  #
+  # The database, draft and reconciled_schema_object tables have no primary key: the first two have
+  # one row, and a key can't cover the third's table_name, which can be NULL. With a publication for
+  # all tables, PostgreSQL refuses updates and deletes on a table it can't identify the rows of, so
+  # the three have the replica identity FULL, which identifies a row by all its columns. The table of the sync token
+  # renewed on write loss has no key either and needs none of this: it's unlogged, so it's never
+  # published.
+  #
+  # Every environment gets the same tables, and which of them a database uses follows
+  # from how it is managed: reconciliation writes the registry and never the migration
+  # table, the migration applier the other way around. One schema everywhere keeps
+  # existence checks and the framework's own system-table evolution uniform.
+  defp system_statements(entity_types) do
+    system_schema = Mapper.system_schema()
+
+    entity_type_labels =
+      entity_types
+      |> oplog_entity_type_labels()
+      |> Enum.map_join(", ", &literal/1)
+
+    [
+      """
+      CREATE TYPE "#{system_schema}"."database_managed_by_$enum"
+      AS ENUM ('migrations', 'reconciliation')
+      """,
+      """
+      CREATE TABLE "#{system_schema}"."database" (
+        "otp_app" text NOT NULL,
+        "env" text NOT NULL,
+        "managed_by" "#{system_schema}"."database_managed_by_$enum" NOT NULL,
+        "system_schema_version" integer NOT NULL,
+        "local_database_rebuild_seq" integer NOT NULL DEFAULT 0,
+        "local_database_rebuild_enabled" boolean NOT NULL DEFAULT false
+      )
+      """,
+      # Loading a data-only dump into a database that's already set up would add a second row, and
+      # then there are two answers to whose database it is.
+      """
+      CREATE UNIQUE INDEX "database_$uidx" ON "#{system_schema}"."database" ((true))
+      """,
+      """
+      ALTER TABLE "#{system_schema}"."database" REPLICA IDENTITY FULL
+      """,
+      """
+      CREATE SEQUENCE "#{system_schema}"."migration_seq_$seq" AS integer
+      """,
+      """
+      CREATE TABLE "#{system_schema}"."migration" (
+        "version" bigint NOT NULL,
+        "seq" integer NOT NULL
+          DEFAULT pg_catalog.nextval('"#{system_schema}"."migration_seq_$seq"'::pg_catalog.regclass),
+        "applied_at" timestamptz NOT NULL,
+        "hologram_version" text NOT NULL,
+        "source_code" text,
+        "ops" jsonb NOT NULL,
+        "data_model_digest" bytea NOT NULL,
+        CONSTRAINT "migration_$pk" PRIMARY KEY ("version"),
+        CONSTRAINT "migration_seq_$uidx" UNIQUE ("seq")
+      )
+      """,
+      """
+      ALTER SEQUENCE "#{system_schema}"."migration_seq_$seq"
+      OWNED BY "#{system_schema}"."migration"."seq"
+      """,
+      """
+      CREATE TABLE "#{system_schema}"."draft" (
+        "ops" jsonb NOT NULL,
+        "source_code" text,
+        "applied_at" timestamptz NOT NULL,
+        "hologram_version" text NOT NULL,
+        "data_model_digest" bytea NOT NULL
+      )
+      """,
+      """
+      CREATE UNIQUE INDEX "draft_$uidx" ON "#{system_schema}"."draft" ((true))
+      """,
+      """
+      ALTER TABLE "#{system_schema}"."draft" REPLICA IDENTITY FULL
+      """,
+      """
+      CREATE SEQUENCE "#{system_schema}"."data_model_id_$seq" AS integer
+      """,
+      """
+      CREATE TABLE "#{system_schema}"."data_model" (
+        "id" integer NOT NULL
+          DEFAULT pg_catalog.nextval('"#{system_schema}"."data_model_id_$seq"'::pg_catalog.regclass),
+        "digest" bytea NOT NULL,
+        "recorded_at" timestamptz NOT NULL,
+        "hologram_version" text NOT NULL,
+        "definition" jsonb NOT NULL,
+        CONSTRAINT "data_model_$pk" PRIMARY KEY ("id"),
+        CONSTRAINT "data_model_digest_$uidx" UNIQUE ("digest")
+      )
+      """,
+      """
+      ALTER SEQUENCE "#{system_schema}"."data_model_id_$seq"
+      OWNED BY "#{system_schema}"."data_model"."id"
+      """,
+      # In the database, for whoever reads the table without this code.
+      """
+      COMMENT ON COLUMN "#{system_schema}"."data_model"."digest" IS
+      'Calculated from the Elixir value of the data model, not from the JSON in definition, so hashing definition does not give it.'
+      """,
+      """
+      CREATE TYPE "#{system_schema}"."oplog_op_$enum"
+      AS ENUM ('create', 'update', 'delete', 'add_relationship', 'delete_relationship')
+      """,
+      """
+      CREATE TYPE "#{system_schema}"."oplog_authority_$enum"
+      AS ENUM ('rules', 'trust', 'outside_session', 'creator_grant', 'migration', 'framework')
+      """,
+      """
+      CREATE TYPE "#{system_schema}"."oplog_entity_type_$enum" AS ENUM (#{entity_type_labels})
+      """,
+      """
+      CREATE SEQUENCE "#{system_schema}"."oplog_seq_$seq"
+      """,
+      # Every serial comes from here, so no save can hold one without holding the lock (see
+      # `Hologram.DB.Oplog.serial_lock_key/0`). The lock is taken per serial because a rolled back
+      # savepoint gives it up. A function call rather than a subquery, so that an update waiting
+      # for a row's lock takes its serial again once it holds it.
+      """
+      CREATE FUNCTION "#{system_schema}"."next_oplog_seq"() RETURNS bigint
+      LANGUAGE plpgsql VOLATILE AS $body$
+      BEGIN
+        PERFORM pg_catalog.pg_advisory_xact_lock_shared((#{Oplog.serial_lock_key()})::bigint);
+        RETURN pg_catalog.nextval('"#{system_schema}"."oplog_seq_$seq"'::pg_catalog.regclass);
+      END
+      $body$
+      """,
+      """
+      CREATE TABLE "#{system_schema}"."oplog" (
+        "seq" bigint NOT NULL DEFAULT "#{system_schema}"."next_oplog_seq"(),
+        "transaction_id" xid8 NOT NULL DEFAULT pg_current_xact_id(),
+        "written_at" timestamptz NOT NULL,
+        "server_written_at" timestamptz NOT NULL,
+        "actor_id" uuid,
+        "replica_id" uuid,
+        "write_batch_seq" bigint,
+        "job_type" "#{system_schema}"."oplog_entity_type_$enum",
+        "job_id" uuid,
+        "job_attempt" integer,
+        "authority" "#{system_schema}"."oplog_authority_$enum" NOT NULL,
+        "data_model_id" integer NOT NULL,
+        "op" "#{system_schema}"."oplog_op_$enum" NOT NULL,
+        "entity_type" "#{system_schema}"."oplog_entity_type_$enum" NOT NULL,
+        "entity_id" uuid NOT NULL,
+        "new_data" jsonb,
+        "old_data" jsonb,
+        CONSTRAINT "oplog_$pk" PRIMARY KEY ("seq"),
+        CONSTRAINT "oplog_write_batch_$check"
+          CHECK (num_nulls("replica_id", "write_batch_seq") IN (0, 2)),
+        CONSTRAINT "oplog_job_$check"
+          CHECK (num_nulls("job_type", "job_id", "job_attempt") IN (0, 3))
+      )
+      """,
+      """
+      ALTER SEQUENCE "#{system_schema}"."oplog_seq_$seq" OWNED BY "#{system_schema}"."oplog"."seq"
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."transaction_id" IS
+      'PostgreSQL''s ID of the transaction that wrote the row. It can repeat after a restore on another PostgreSQL server.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."written_at" IS
+      'When the writer made the change. The browser''s time for a change made there, also when it was offline, and the app server''s time for any other change and for cancelling a job.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."server_written_at" IS
+      'When the server made the change, by the app server''s clock.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."replica_id" IS
+      'The replica whose write batch made the change, as in write_batch. Empty for a change made outside a batch.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."write_batch_seq" IS
+      'The batch''s number among its replica''s batches, which is seq in write_batch. Empty for a change made outside a batch.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."job_type" IS
+      'The type of the job whose code made the change. Empty for a change made outside a job''s code, like Hologram''s own update when a job starts or ends.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."job_id" IS
+      'The ID of the job whose code made the change. Empty when job_type is.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."job_attempt" IS
+      'Which attempt of the job made the change, 1 for the first. Two attempts can overlap. Empty when job_type is.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."new_data" IS
+      'What the change wrote. All fields the app declared for a create, the changed fields for an update (none for one a migration made by dropping fields), relationship and target_id for an add_relationship. Empty for a delete and a delete_relationship. The entity''s ID and times are left out.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."oplog"."old_data" IS
+      'What the change replaced or removed. All fields the app declared and the entity''s four times for a delete, the old values of the changed references for an update that changed any (for an update a migration made by filling fields, only the ones of to-ones it added or filled only where they held nil, which were nil), the values the dropped fields held for an update a migration made by dropping fields, relationship and target_id for a delete_relationship. Empty for a create and an add_relationship. The entity''s ID is left out.'
+      """,
+      # One row, which all nodes share, holding one of the sync tokens (see
+      # `Hologram.DB.Oplog.sync_tokens_digest/0`). It's renewed when PostgreSQL may have lost
+      # writes: after a crash, on a promoted standby, after a physical backup of a running server is
+      # restored, or when Hologram finds a loss itself (see
+      # `Hologram.DB.Oplog.rotate_sync_tokens_digest/1`). Hologram can't always tell whether writes
+      # were lost, so it's also renewed when none were. A clean restart keeps it, and so does
+      # restoring a physical backup of a cleanly stopped server, which starts with no recovery.
+      # Refreshing the view below by hand is what changes the digest then.
+      #
+      # Unlogged for what that does to it: PostgreSQL empties it after recovery from a crash, and a
+      # promoted standby holds it empty. Seeded here, so a first round has nothing to write.
+      """
+      CREATE UNLOGGED TABLE "#{system_schema}"."sync_token_renewed_on_write_loss" (
+        "value" uuid NOT NULL DEFAULT gen_random_uuid()
+      )
+      """,
+      """
+      CREATE UNIQUE INDEX "sync_token_renewed_on_write_loss_$uidx"
+      ON "#{system_schema}"."sync_token_renewed_on_write_loss" ((true))
+      """,
+      """
+      INSERT INTO "#{system_schema}"."sync_token_renewed_on_write_loss" DEFAULT VALUES
+      """,
+      # One row holding another of the sync tokens (see `Hologram.DB.Oplog.sync_tokens_digest/0`).
+      # It's renewed when a dump is restored, and not by a crash or the other restores, which the
+      # one above is for.
+      #
+      # A materialized view for what a dump does with it: it carries the query and not the row, and
+      # the restore runs the query again.
+      """
+      CREATE MATERIALIZED VIEW "#{system_schema}"."sync_token_renewed_on_dump_restore"
+      AS SELECT gen_random_uuid() AS "value"
+      """,
+      """
+      CREATE TYPE "#{system_schema}"."write_batch_status_$enum" AS ENUM ('confirmed', 'rejected')
+      """,
+      # A batch that isn't rejected has no rejection columns. A rejected one has a reason and none of
+      # a confirmed one's columns, and its write index and its writes can be empty.
+      """
+      CREATE TABLE "#{system_schema}"."write_batch" (
+        "id" uuid NOT NULL,
+        "processed_at" timestamptz NOT NULL,
+        "actor_id" uuid,
+        "replica_id" uuid NOT NULL,
+        "seq" bigint NOT NULL,
+        "data_model_digest" bytea NOT NULL,
+        "status" "#{system_schema}"."write_batch_status_$enum",
+        "translation" jsonb,
+        "untranslated_values" jsonb,
+        "overridden_values" jsonb,
+        "replacement_values" jsonb,
+        "rejection_write_index" integer,
+        "rejection_reason" text,
+        "rejected_writes" jsonb,
+        CONSTRAINT "write_batch_$pk" PRIMARY KEY ("id"),
+        CONSTRAINT "write_batch_replica_id_seq_$uidx" UNIQUE ("replica_id", "seq"),
+        CONSTRAINT "write_batch_status_$check" CHECK (
+          CASE WHEN "status" = 'rejected'
+            THEN "rejection_reason" IS NOT NULL
+              AND num_nonnulls("translation", "untranslated_values", "overridden_values", "replacement_values") = 0
+            ELSE num_nonnulls("rejection_write_index", "rejection_reason", "rejected_writes") = 0
+          END
+        )
+      )
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."id" IS
+      'The batch''s ID, the same when another replica sends the batch again.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."processed_at" IS
+      'When the server processed the batch, by the app server''s clock.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."actor_id" IS
+      'The user who sent the batch. Empty for a visitor, and for a user whose ID isn''t an entity ID.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."replica_id" IS
+      'The replica that sent the batch, which is one browser''s copy of the data.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."seq" IS
+      'The batch''s number among its replica''s batches, which is the order the replica sends them in.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."data_model_digest" IS
+      'The data model the batch was made under, which can be older than the server''s.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."status" IS
+      'confirmed or rejected. Empty only inside the transaction that applies the batch.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."translation" IS
+      'How a batch from an older data model was rewritten for the current one.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."untranslated_values" IS
+      'Values of a batch from an older data model that weren''t saved, because the current data model has no place for them.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."overridden_values" IS
+      'Values that weren''t saved because the database kept what it had. For a delete that lost to a newer edit, the entity''s fields, with empty values unless it''s a role grant.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."replacement_values" IS
+      'What the browser puts in place of its own values.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."rejection_write_index" IS
+      'The position of the write the batch was rejected for. Empty when the reason is about the whole batch.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."rejection_reason" IS
+      'Why the batch was rejected.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."rejected_writes" IS
+      'The writes of a rejected batch as they arrived, without the rest of the message.'
+      """,
+      """
+      CREATE TYPE "#{system_schema}"."reconciled_schema_object_kind_$enum"
+      AS ENUM ('column', 'constraint', 'enum', 'index', 'table')
+      """,
+      """
+      CREATE TABLE "#{system_schema}"."reconciled_schema_object" (
+        "kind" "#{system_schema}"."reconciled_schema_object_kind_$enum" NOT NULL,
+        "table_name" text,
+        "name" text NOT NULL,
+        CONSTRAINT "reconciled_schema_object_kind_table_name_name_$uidx"
+          UNIQUE NULLS NOT DISTINCT ("kind", "table_name", "name"),
+        CONSTRAINT "reconciled_schema_object_table_name_$check"
+          CHECK (("table_name" IS NULL) = ("kind" IN ('table', 'enum')))
+      )
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."reconciled_schema_object"."table_name" IS
+      'The table a column, a constraint or an index is on. Empty for a table and for an enum.'
+      """,
+      """
+      ALTER TABLE "#{system_schema}"."reconciled_schema_object" REPLICA IDENTITY FULL
+      """
+    ]
+  end
+
+  defp system_upgrades(context) do
+    Map.get(context, :system_upgrades, system_schema_upgrades())
+  end
+
+  # The given op as TableLock.plan/2 takes it: marked with the default it fills rows with, and for a
+  # tightening followed by the companions its fill writes.
+  defp with_fills(op, mapping) do
+    case {op_fill(op, mapping), op} do
+      {:none, op} ->
+        [op]
+
+      {{:ok, value}, %{op: :add_column}} ->
+        [Map.put(op, :backfill, value)]
+
+      {{:ok, value}, %{op: :alter_column}} ->
+        companions = companion_ops(mapping, op.table, op.column)
+
+        [
+          Map.put(op, :fill, value),
+          %{op: :fill_companions, columns: companions, mapping: mapping}
+        ]
+    end
+  end
+end

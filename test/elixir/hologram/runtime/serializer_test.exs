@@ -3,9 +3,14 @@ defmodule Hologram.Runtime.SerializerTest do
   import Hologram.Runtime.Serializer
 
   alias Hologram.Compiler.Encoder
+  alias Hologram.Entity
   alias Hologram.Runtime.Deserializer
+  alias Hologram.Test.Fixtures.Entity.Module15
 
   @delimiter Deserializer.delimiter()
+
+  # A module no code declares.
+  @missing_module Hologram.Test.SerializerMissing
 
   defp captured_function(value), do: value
 
@@ -16,6 +21,18 @@ defmodule Hologram.Runtime.SerializerTest do
     json
     |> Jason.decode!()
     |> sort_map_entries()
+  end
+
+  defp round_trip_through_storage(term) do
+    term
+    |> serialize_for_storage!()
+    |> Deserializer.deserialize_stored()
+  end
+
+  # Unlike ===, the external representation tells -0.0 from 0.0 on every OTP release.
+  defp same?(term_1, term_2) do
+    :erlang.term_to_binary(term_1, [:deterministic, minor_version: 2]) ==
+      :erlang.term_to_binary(term_2, [:deterministic, minor_version: 2])
   end
 
   defp sort_map_entries(%{"t" => "m", "d" => entries}) do
@@ -87,6 +104,17 @@ defmodule Hologram.Runtime.SerializerTest do
 
     test "bitstring, UTF-8 encoded surrogate" do
       assert serialize!(<<0xED, 0xA0, 0x80>>) == ~s'[4,"b0eda080"]'
+    end
+
+    # Read back by the server's own deserializer, the term is the entity as the client may see it.
+    test "entity struct, its server-only attribute values replaced by the sentinel" do
+      entity = Entity.new(Module15, label: "Report", secret_note: "note_secret", token: "tok_A1")
+      serialized = serialize!(entity)
+
+      assert Deserializer.deserialize(serialized) == Entity.strip_server_only(entity)
+
+      refute String.contains?(serialized, "note_secret")
+      refute String.contains?(serialized, "tok_A1")
     end
 
     test "float" do
@@ -172,7 +200,7 @@ defmodule Hologram.Runtime.SerializerTest do
 
       {node_str, creation, id_words} =
         re_pattern_ref
-        |> :erlang.term_to_binary()
+        |> :erlang.term_to_binary(minor_version: 2)
         |> Encoder.parse_reference_binary()
 
       serialized_re_pattern_ref = %{
@@ -277,6 +305,203 @@ defmodule Hologram.Runtime.SerializerTest do
       assert_error ArgumentError, "term contains an improper list", fn ->
         serialize!([1, 2 | 3])
       end
+    end
+  end
+
+  describe "serialize_for_storage!/1" do
+    test "puts the version at the front" do
+      assert serialize_for_storage!(:abc) == ~s'[4,"aabc"]'
+    end
+
+    test "entity struct, its server-only attribute values kept" do
+      entity = Entity.new(Module15, label: "Report", secret_note: "note_secret", token: "tok_A1")
+
+      assert round_trip_through_storage(entity) == entity
+    end
+
+    test "string with a NUL" do
+      assert serialize_for_storage!("a\0b") == ~s'[4,"b0610062"]'
+    end
+
+    test "Regex struct" do
+      assert serialize_for_storage!([~r/ab/i]) ==
+               ~s'[4,{"t":"l","d":[{"t":"t","d":["aregex","sab",{"t":"l","d":["acaseless"]}]}]}]'
+    end
+
+    test "date" do
+      json = serialize_for_storage!(~D[2026-08-13])
+
+      assert decode_sorting_map_entries(json) == [
+               4,
+               %{
+                 "t" => "m",
+                 "d" => [
+                   ["a__struct__", "aElixir.Date"],
+                   ["acalendar", "aElixir.Calendar.ISO"],
+                   ["aday", "i13"],
+                   ["amonth", "i8"],
+                   ["ayear", "i2026"]
+                 ]
+               }
+             ]
+    end
+
+    test "function capture, its module named the same way whether it exists or not" do
+      assert serialize_for_storage!(&Calendar.ISO.parse_date/2) ==
+               ~s'[4,"c:Elixir.Calendar.ISO#{@delimiter}parse_date#{@delimiter}2"]'
+
+      assert serialize_for_storage!(Function.capture(@missing_module, :run, 2)) ==
+               ~s'[4,"c:Elixir.Hologram.Test.SerializerMissing#{@delimiter}run#{@delimiter}2"]'
+    end
+
+    test "terms that can't be stored" do
+      for term <- [
+            self(),
+            hd(Port.list()),
+            make_ref(),
+            fn value -> value end,
+            &captured_function/1,
+            :"a\0b",
+            Function.capture(:"a\0b", :run, 1),
+            Function.capture(:lists, :"a\0b", 1),
+            Function.capture(:"a\x7Fb", :run, 1),
+            Function.capture(:lists, :"a\x7Fb", 1)
+          ],
+          nesting_term <- [term, %{a: [{term}]}, %{term => 1}] do
+        assert_error ArgumentError, "can't encode #{inspect(term)}", fn ->
+          serialize_for_storage!(nesting_term)
+        end
+      end
+    end
+
+    test "improper list" do
+      for term <- [[1, 2 | 3], %{a: [1 | 2]}] do
+        assert_error ArgumentError, "can't encode an improper list", fn ->
+          serialize_for_storage!(term)
+        end
+      end
+    end
+  end
+
+  describe "serialize_for_storage!/1, read back through the server deserializer" do
+    test "atoms" do
+      term = [nil, true, false, :title, :"with space", :"", :zażółć, Module15, @missing_module]
+
+      assert round_trip_through_storage(term) === term
+    end
+
+    test "numbers" do
+      integers = [0, -1, 9_223_372_036_854_775_808, 10 ** 2_000, -(10 ** 2_000)]
+      floats = [0.0, -0.0, 1.0, -2.5, 0.1, 1.0e20, 1.0e-7, 1.0e308, 5.0e-324]
+      term = integers ++ floats
+
+      assert same?(round_trip_through_storage(term), term)
+    end
+
+    test "strings and bitstrings" do
+      strings = ["", "zażółć 🚀", ~s'"quoted" \\ back', "a\nb\t\e", "\u2028", @delimiter]
+
+      bitstrings = [
+        "a\0b",
+        <<0>>,
+        <<255, 254>>,
+        "abc" <> <<0xC3>>,
+        <<0xED, 0xA0, 0x80>>,
+        <<5::size(3)>>
+      ]
+
+      term = strings ++ bitstrings
+
+      assert round_trip_through_storage(term) === term
+    end
+
+    test "lists and tuples" do
+      term = [[], [title: "x", done: false], ~c"abc", [[], [[]]], {}, {:a, "b", {1.5, nil}}]
+
+      assert round_trip_through_storage(term) === term
+    end
+
+    test "maps" do
+      term = [
+        %{},
+        %{a: 1, b: %{c: [2]}},
+        %{"a" => 1, :a => 2},
+        %{{1, 2} => %{[] => nil}},
+        %{1 => :integer, 1.0 => :float}
+      ]
+
+      assert round_trip_through_storage(term) === term
+    end
+
+    test "dates and times" do
+      term = [
+        ~D[0000-01-01],
+        ~D[-0044-03-15],
+        Date.new!(10_000, 1, 1),
+        %{~D[2026-08-13] | calendar: Hologram.Test.OtherCalendar},
+        ~T[10:11:12],
+        ~T[10:11:12.120],
+        %{~T[10:11:12] | microsecond: {123_456, 3}},
+        ~N[2026-08-13 10:11:12.120],
+        ~U[2026-08-13 10:11:12.123456Z],
+        %{
+          ~U[2026-08-13 10:11:12Z]
+          | std_offset: 3_600,
+            time_zone: "Europe/Warsaw",
+            utc_offset: 3_600,
+            zone_abbr: "CEST"
+        }
+      ]
+
+      assert round_trip_through_storage(term) === term
+    end
+
+    test "structs" do
+      term = [
+        1..10//3,
+        MapSet.new([1, :a]),
+        URI.parse("https://hologram.page"),
+        %{__struct__: @missing_module, b: [1.0], a: {:x, "y"}},
+        %{__struct__: "Task"}
+      ]
+
+      assert round_trip_through_storage(term) === term
+    end
+
+    test "function captures" do
+      term = [
+        &String.upcase/1,
+        &:lists.sort/1,
+        Function.capture(@missing_module, :run?, 0),
+        Function.capture(nil, :run, 0)
+      ]
+
+      assert round_trip_through_storage(term) === term
+    end
+
+    test "Regex struct, as the tuple the data model keeps of one" do
+      op = %{op: :add_attribute, opts: [format: ~r/^a\.b$/i]}
+
+      assert round_trip_through_storage(op) === %{
+               op: :add_attribute,
+               opts: [format: {:regex, "^a\\.b$", [:caseless]}]
+             }
+    end
+
+    test "data that looks like the format's own" do
+      term = [
+        "aabc",
+        "b0ff",
+        "i1",
+        "sabc",
+        :aabc,
+        %{"t" => "m", "d" => []},
+        %{"t" => "l", "d" => ["i1"]},
+        [4, "aabc"],
+        {:regex, "@", []}
+      ]
+
+      assert round_trip_through_storage(term) === term
     end
   end
 end

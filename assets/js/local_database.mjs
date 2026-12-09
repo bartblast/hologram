@@ -1,0 +1,2413 @@
+"use strict";
+
+// The client's entity database: one plain table per entity type plus to-many relationship
+// facts, holding rows exactly as the wire spells them - plain JSON values, sort keys beside
+// them. Boxed terms are built only at the query result boundary, never stored here.
+//
+// The pot is flat. An entity reached through another entity's include lives in its own table
+// like any other, and a to-many relationship is a fact pairing two ids - assembling includes is
+// the reader's job, at read time. What the database holds is decided by the server, row by row:
+// there is no client-side eviction, a row leaves when the server says it is no longer this
+// client's to hold.
+
+import Model from "./model.mjs";
+import Overlay from "./overlay.mjs";
+
+// What joins a type and an id into one carried-mark key. A NUL cannot occur in either half, so
+// the two can never be told apart wrongly - and it is spelled as an escape rather than written
+// into the file as a raw byte, which is what used to make git call this source binary and every
+// grep over it come back empty.
+const SEPARATOR = "\u0000";
+
+// How many carried counts are kept. They last until the client can count for itself, so a tab that
+// visits pages and never hears a marker would otherwise keep one for every query it was handed.
+const CARRIED_COUNTS_LIMIT = 1000;
+
+// How much text their keys may add up to, since a key spells a whole query and every value in it.
+const CARRIED_COUNT_KEYS_LENGTH_LIMIT = 4_000_000;
+
+// How much of that text one page snapshot may save, since a snapshot that doesn't fit in session
+// storage on unload is lost whole.
+const SAVED_COUNT_KEYS_LENGTH_LIMIT = 256_000;
+
+// How much text the last ready answers one page snapshot saves may add up to, for the same reason.
+const SAVED_ANSWERS_LENGTH_LIMIT = 256_000;
+
+// What a put spells a row the client's own batch created with, beside its data (see
+// Hologram.Sync.Frame.put_entity/3).
+const OWN = "$own";
+
+// What a page's row spells the numbers its render hid with, beside its data, because they weren't
+// final under the render's limit (see LocalDatabase.carryNumbers).
+const WAITING = "$waiting";
+
+// The numbers that place a row in the server's order, which a row holds only once they are final.
+const SEQUENCE_FIELDS = ["server_created_seq", "server_updated_seq"];
+
+// What the point the carried rows were rendered at is once no single one can be told, because a
+// page came without a readable one or without its digest of the sync tokens, or pages came with
+// different digests.
+const UNKNOWN = Symbol("unknown");
+
+export default class LocalDatabase {
+  // Who the client is, the session's user id as exact text from the server - null for a visitor.
+  // It only tells owners apart: it names whose rows and queued writes this database holds, and is
+  // never an id to look up. It arrives with the page rather than with the rows, and a resync does
+  // not clear it: what the client may see can change without anyone becoming someone else.
+  static get actorKey() {
+    return LocalDatabase.#actorKey;
+  }
+
+  static set actorKey(actorKey) {
+    if (
+      LocalDatabase.isActorKeySet &&
+      (actorKey ?? null) !== (LocalDatabase.#actorKey ?? null)
+    ) {
+      LocalDatabase.actorKeyChanges += 1;
+    }
+
+    LocalDatabase.#actorKey = actorKey;
+    LocalDatabase.isActorKeySet = true;
+  }
+
+  // How many times the user above changed. A user who signs out and back in is the same id again,
+  // and this tells the two apart: what was read in between was somebody else's. The first page
+  // saying who the client is isn't a change: nothing was read for anyone before it.
+  static actorKeyChanges = 0;
+
+  // Made public to make tests easier
+  //
+  // Whether the user above was ever set, which is when changes of it start counting. A reset leaves
+  // it, like the user.
+  static isActorKeySet = false;
+
+  // The same user as the data layer reads them - the id of a user entity, or null for a visitor and
+  // for a user id no user entity can have, like an app's own serial id. The rules, the grants and
+  // the session user ask about this one, the way the server's data layer does; who owns the rows
+  // and the queued writes is the id above, which keeps two such users of one browser apart.
+  static actorEntityId = null;
+
+  // The entity types each count in syncCounts reads, under the same key - which types this client
+  // has to hold every row of before it counts for itself.
+  static syncCountTypes = {};
+
+  // What the renders that handed pages over counted, keyed by the field and the query each ran -
+  // held across page visits, so a page Back or Forward returns to finds its number, until this
+  // client's own database is complete enough to count for itself.
+  static syncCounts = {};
+
+  // The identity period the held counts were carried in (see IdentityTracker).
+  static syncCountsPeriod = null;
+
+  static #actorKey = null;
+
+  // The lowest point the pages filed since the last restore or reset were rendered at, as a BigInt:
+  // the final limit their renders read under (see Hologram.Template.Renderer). UNKNOWN once any of
+  // them came without a readable one or named no digest of the sync tokens, or two of them named
+  // different ones, and null while none was noted. The lowest, since `restore` judges every held
+  // row by one comparison and the oldest render is the one that can be behind. Points worked out
+  // under different digests have no order.
+  static #carriedPoint = null;
+
+  // The lowest rebuild seq the pages noted with the point above were rendered under (see
+  // Hologram.Sync.Rebuild), and null while none was noted. The lowest for the same reason.
+  static #carriedRebuildSeq = null;
+
+  // The digest of the sync tokens the point above was worked out under. It can be another than the
+  // one held (see #syncTokensDigest), which a page naming another doesn't change (see
+  // DataLayer.ingestMountData).
+  static #carriedSyncTokensDigest = null;
+
+  // type -> relationship -> source id -> Set of target ids
+  static #facts = {};
+
+  // How many times anything was filed here, which lets a reader of every id skip reading them again
+  // (see `filings`). A reset leaves it: a reset adds no id, and whatever is filed after one moves it.
+  static #filings = 0;
+
+  // How many times anything was taken out of here, for `changes`. A reset counts too.
+  static #removals = 0;
+
+  // The rows held on an earlier word of the server's - a page render's, or a stream's from before
+  // a resync - until this fill confirms them. What is still here when the fill declares itself
+  // complete was never the client's to hold, or is no longer: a grant revoked between a render
+  // and a connect, or a row deleted while the browser was away.
+  static #carried = new Set();
+
+  // The rows an answer filed while a fill was on its way, each with the number of the batch that
+  // created them. Each is carried until a frame delivers it or the fill ends, so nothing stores it
+  // before then. The type's marker takes away the ones whose batch the fill read and left out (see
+  // #settlePromoted). The rest wait here, out of the marker's sweep, until the marker ending the
+  // fill.
+  static #promotedSeqs = new Map();
+
+  // Whether the server has declared everything complete, and the entity types it has declared
+  // complete before that - until a type is, the database answers a query over it with part of the
+  // truth and its readers must not treat it as the whole.
+  static #syncedAll = false;
+
+  static #syncedTypes = new Set();
+
+  // The bundle's lazy types (Hologram.sync.lazyTypes) as a set, with the list it was made from.
+  static #lazy = {list: null, set: new Set()};
+
+  // The lazy queries this tab knows of, by key (the spelling of the query, see
+  // QuerySpelling.spell), each with its state. A query reading a lazy type can't be answered from
+  // whatever rows of the type are held, since the client holds only the rows its queries loaded.
+  // A carried query is one a page's render answered in full: the rows it read came with the page,
+  // so they are the whole answer until the query's own subscription is ready. Each holds the ids
+  // of the rows it was answered with, in order (rootIds), or null for a count, and the number of the
+  // last of this client's own batches the server read that answer with (appliedSeq), or null for none
+  // or one that isn't known.
+  //
+  // The rows whose place in the answer this client's own batches changed past that are kept with it
+  // (own, the id of each with the set of the batches that changed it): the ids know nothing
+  // of them. They outlive the overlay, since a batch's answer and its rows can come before the ids read
+  // with it do. A row goes once ids read with all its batches come, or they are let go of unconfirmed.
+  // All the batches those places were told with are kept beside them the same way (ownBatches), since
+  // one that changed no place can have made or deleted a row another's change is judged by.
+  //
+  // Not stored and not part of the identity's rows: a refill keeps it, since the rows the render
+  // carried stay held, and a reset wipes it with them.
+  static #queries = new Map();
+
+  // The last ready answer of each derived field reading a lazy type, by the field's slot (see
+  // DataLayer.answerDerivedQuery): the key of the query it answered and that query's term, with
+  // the ids of the rows it answered with (rootIds), or the number for a count. A field whose
+  // current query isn't ready shows it, read over the held rows of those ids, so a row deleted
+  // since leaves it. Wiped by a reset with the rows and by a page mount, kept by a refill. A page
+  // restored from its snapshot starts with the ones the snapshot saved.
+  static #answers = new Map();
+
+  // The ones of a page being restored from its snapshot, until it mounts and they take the place of
+  // the left page's. Null with none being restored. Wiped as #answers is.
+  static #restoredAnswers = null;
+
+  // The numbers the server counted for the lazy count queries this tab subscribes to, by key. Each
+  // is kept current over the stream, so it comes before one a page's render carried (syncCounts).
+  static #liveCounts = new Map();
+
+  // The rows of lazy types held since before a refill (see #carried), which are presented to the
+  // session with no number. Their numbers can have been taken under another digest of the sync
+  // tokens than the current one, and an equal number under that one would have the session take an
+  // old row for the current one. So can a row's values be wrong under the number that is current,
+  // when the refill is a rebuild (see Hologram.Sync.Rebuild). A row a page brought that can have
+  // been rendered before the rebuild this client did, or is to do, is one of them for the same
+  // reason: the fill never sends a lazy type, so only the session takes such a row away.
+  static #refilled = new Set();
+
+  // type -> relationship -> source id -> Set of the ids its stored set names and the set held here
+  // doesn't: a set a page filed is kept in a tab that leads from the store when the store isn't
+  // past the page's render (see `restore`), and the stored one stays as it was. A pair a cut stream
+  // left there would come back on a later page load, so a drop naming one takes it out of the
+  // stored set too (see `takeStoredFactRemovals`). Only the pair: the holder held here can be older
+  // than the stored one, so it isn't written over it.
+  static #storedOnlyFacts = {};
+
+  // What the last frame took out of stored sets, each `{id, relationship, targetIds, type}`, until
+  // the tab storing that frame takes it.
+  static #storedFactRemovals = [];
+
+  // What has been marked complete since this client last changed identity, which a refill doesn't
+  // take back. A number saved before the client counted a query for itself is behind what it
+  // counted, even while a refill has it waiting to count again. Giving up a place counts as
+  // everything marked, since the server hands one out only for a whole pot, and a document that
+  // resumed from a stored place may have heard no marker yet.
+  static #everSyncedAll = false;
+
+  static #everSyncedTypes = new Set();
+
+  // type -> id -> row
+  static #tables = {};
+
+  // How far every number the client holds is final: it holds every row it may read whose number is
+  // at or below it, so a row numbered above it can still be followed by one numbered below, which
+  // would sort ahead of it. The highest the server told, whichever node told it - each works out
+  // its own - until the digest of the sync tokens changes (see `forgetFinal`).
+  static #finalSeq = null;
+
+  // type -> number: how far a fill's marker made the numbers of its type final, while the fill
+  // that sent it runs. The marker carries the fill's one point, but only for its own type: the
+  // rows of a type still to come arrive in no number order, so until its marker a number at or
+  // below the point can still be followed by a lower one. The marker ending the fill makes the
+  // point every type's, and anything that resets or replaces the final point drops them (see
+  // #dropTypeFinals).
+  static #typeFinalSeqs = {};
+
+  // The digest of the sync tokens the final points and the numbers the rows hold were taken under,
+  // or null while it isn't known. A number compares only with a point taken under the same digest:
+  // under another one the server may give the same numbers to other saves. Changed in one place
+  // (see adoptSyncTokensDigest).
+  static #syncTokensDigest = null;
+
+  // type -> id -> {numbers: {field: number}, shown?: {field: number}, own: boolean} - each number
+  // a row came with above the final point, or a page's render hid from a row it carried (see
+  // carryNumbers), held back from the row until the point reaches it. The row holds the number it
+  // had before, final, or null when it had none, so a number a reader finds is always final and no
+  // reader has to ask. Shown is the numbers a page carried above the point: final on the server, so
+  // a list orders the row by them (see orderingKey), and kept only beside the page's version of the
+  // row (see holdNumbers and putStored). Own is whether the row's own batch created it, kept while
+  // its created number waits: until then it is this client's own unnumbered row.
+  static #waiting = {};
+
+  static addFact(type, relationship, sourceId, targetId) {
+    LocalDatabase.#filings += 1;
+    LocalDatabase.#targetIds(type, relationship, sourceId).add(targetId);
+  }
+
+  // The three below answer what the SERVER last said, with no pending write folded in. Ingest
+  // asks these: a frame is a statement about the server's row, so deciding whether the client
+  // holds one has to be asked of the server's copy - a row that exists only as a write this
+  // client has not sent yet is not a row the server can be talking about.
+  static baseRow(type, id) {
+    return LocalDatabase.#tables[type]?.[id] ?? null;
+  }
+
+  static baseTable(type) {
+    return LocalDatabase.#tables[type] ?? {};
+  }
+
+  static baseTargetIds(type, relationship, sourceId) {
+    return LocalDatabase.#facts[type]?.[relationship]?.[sourceId] ?? new Set();
+  }
+
+  // Every held row goes back to awaiting the server's word, because a whole fill is about to say
+  // which of them are still this client's. The rows and their facts STAY - the screen goes on
+  // showing them and an action can still read and write them - and the marker ending the fill
+  // takes away whatever it never delivered, through the same sweep that takes away the rows a
+  // page carried and the stream never vouched for.
+  //
+  // The completeness marks go, because nothing is complete again until a marker says so. A carried
+  // count stays: it's the only number the client has for a query it can't count yet, and the first
+  // greeting of a page load comes here right after the page filed its counts. Like the rows kept
+  // above, it can be behind what the user may now read, until the marker of the last type it
+  // reads. Counting sooner would count a table still being filled or swept. One the client has
+  // been counting itself goes, while the marks still say which those are. Kept past them, it would
+  // come back as a number the rows have moved on from.
+  static beginRefill({hadPlace = false} = {}) {
+    if (hadPlace) {
+      LocalDatabase.#everSyncedAll = true;
+    }
+
+    for (const [type, table] of Object.entries(LocalDatabase.#tables)) {
+      for (const id of Object.keys(table)) {
+        LocalDatabase.markCarried(type, id);
+
+        if (LocalDatabase.isLazyType(type)) {
+          LocalDatabase.markRefilled(type, id);
+        }
+      }
+    }
+
+    // A row answered before this fill's session began is in everything the fill reads, so every
+    // marker covers it and it needs no number of its own. An answer can overtake a resync frame,
+    // and then the marker may take away a row its session is about to judge. The session hands it
+    // back after the fill when its user may read it.
+    LocalDatabase.#promotedSeqs = new Map();
+
+    LocalDatabase.#dropCountable();
+    LocalDatabase.#dropTypeFinals();
+    LocalDatabase.#syncedAll = false;
+    LocalDatabase.#syncedTypes = new Set();
+  }
+
+  // Files the counts a page visit carried beside the ones earlier visits did. A number for a query
+  // the client can already count is no use, so it isn't kept, and neither is one held from before
+  // its types were marked. The oldest go when there are too many, but never the ones given here:
+  // they are the numbers of the page being mounted.
+  static carryCounts(counts, countTypes) {
+    LocalDatabase.#dropCountable();
+
+    for (const [key, count] of Object.entries(counts)) {
+      LocalDatabase.#fileCount(key, count, countTypes[key]);
+    }
+
+    LocalDatabase.#trimCounts(new Set(Object.keys(counts)));
+  }
+
+  // Marks the given lazy queries carried, the ones a page's render answered in full, given as
+  // key -> the ids of the rows the render answered it with, in order, or null for a count. A live
+  // count from before goes, since the render's is the newer.
+  static carryQueries(queries) {
+    for (const [key, rootIds] of Object.entries(queries)) {
+      LocalDatabase.#liveCounts.delete(key);
+
+      LocalDatabase.#queries.set(key, {
+        appliedSeq: null,
+        own: LocalDatabase.#queries.get(key)?.own ?? new Map(),
+        ownBatches: LocalDatabase.#queries.get(key)?.ownBatches ?? new Set(),
+        rootIds: rootIds ?? null,
+        state: "carried",
+      });
+    }
+  }
+
+  // Forgets the lazy query under the given key and its answer.
+  static dropQuery(key) {
+    LocalDatabase.#dropCounts(key);
+    LocalDatabase.#queries.delete(key);
+  }
+
+  // The live count of the lazy query under the given key, or null when there is none.
+  static liveCount(key) {
+    return LocalDatabase.#liveCounts.get(key) ?? null;
+  }
+
+  // Takes the number the server counted for the lazy query under the given key.
+  static putLiveCount(key, count) {
+    LocalDatabase.#liveCounts.set(key, count);
+  }
+
+  // Marks the given lazy query stale: the server no longer answers it, so its answer isn't kept
+  // current from here on.
+  static staleQuery(key) {
+    LocalDatabase.#dropCounts(key);
+
+    LocalDatabase.#queries.set(key, {
+      appliedSeq: null,
+      own: LocalDatabase.#queries.get(key)?.own ?? new Map(),
+      ownBatches: LocalDatabase.#queries.get(key)?.ownBatches ?? new Set(),
+      rootIds: LocalDatabase.queryRootIds(key),
+      state: "stale",
+    });
+  }
+
+  // Notes the rows whose places in the answer to the lazy query under the given key this client's own
+  // batches changed (see #queries), given as id -> the batches that changed the row's, and all the
+  // batches they were told with.
+  static noteOwnRows(key, changes, told = []) {
+    const {own, ownBatches} = LocalDatabase.#queries.get(key);
+
+    for (const batch of told) {
+      ownBatches.add(batch);
+    }
+
+    for (const [id, batches] of changes) {
+      own.set(id, new Set([...(own.get(id) ?? []), ...batches]));
+    }
+  }
+
+  // The ids of the rows whose place in the answer to the lazy query under the given key this client's
+  // own batches changed, where the query's root ids don't cover it (see #queries).
+  static queryOwnIds(key) {
+    const own = LocalDatabase.#queries.get(key)?.own ?? new Map();
+
+    return new Set(
+      [...own.keys()].filter((id) =>
+        [...own.get(id)].some(LocalDatabase.#stands),
+      ),
+    );
+  }
+
+  // The batches the rows' places were told with, the ones that changed none of them among them.
+  static queryOwnBatches(key) {
+    const batches = LocalDatabase.#queries.get(key)?.ownBatches ?? [];
+
+    return [...batches].filter(LocalDatabase.#stands);
+  }
+
+  // What noteOwnRows was last told from for the answer of the given lazy query, as noteOwnBasis took
+  // it, or null when it wasn't since the answer came.
+  static ownBasis(key) {
+    return LocalDatabase.#queries.get(key)?.ownBasis ?? null;
+  }
+
+  static noteOwnBasis(key, basis) {
+    LocalDatabase.#queries.get(key).ownBasis = basis;
+  }
+
+  // Marks the given lazy query ready: the server read it with this client's own batches up to the
+  // given number, or null for none, and it was answered with the rows of the given ids, in order.
+  static readyQuery(key, rootIds, appliedSeq) {
+    const query = LocalDatabase.#queries.get(key);
+
+    LocalDatabase.#queries.set(key, {
+      appliedSeq,
+      own: LocalDatabase.#uncoveredOwn(query?.own ?? new Map(), appliedSeq),
+      ownBatches: LocalDatabase.#uncovered(query?.ownBatches ?? [], appliedSeq),
+      rootIds,
+      state: "ready",
+    });
+  }
+
+  // This client's own pending batches holding a write of any of the given types that the root ids of
+  // the lazy query under the given key don't cover, in the order they were made.
+  static uncoveredBatches(key, types) {
+    const appliedSeq = LocalDatabase.queryAppliedSeq(key);
+
+    return Overlay.batchesOf(types).filter(
+      (batch) => !LocalDatabase.#covers(appliedSeq, batch),
+    );
+  }
+
+  // The last ready answer kept for the given field slot, or null (see #answers).
+  static keptAnswer(slot) {
+    return LocalDatabase.#answers.get(slot) ?? null;
+  }
+
+  // Keeps the given ready answer as the given field slot's last one (see #answers).
+  static keepAnswer(slot, answer) {
+    LocalDatabase.#answers.set(slot, answer);
+  }
+
+  // The ids of the rows the lazy query under the given key was answered with, in order, or null
+  // when they aren't known.
+  static queryRootIds(key) {
+    return LocalDatabase.#queries.get(key)?.rootIds ?? null;
+  }
+
+  // The number of the last of this client's own batches the server read the lazy query under the
+  // given key with, or null for none or one that isn't known.
+  static queryAppliedSeq(key) {
+    return LocalDatabase.#queries.get(key)?.appliedSeq ?? null;
+  }
+
+  // Whether the lazy query under the given key is answered by its root ids (see #queries).
+  static isQueryAnswered(key) {
+    return ["carried", "ready"].includes(LocalDatabase.queryState(key));
+  }
+
+  // The state of the lazy query under the given key, or null for one this tab knows nothing of.
+  static queryState(key) {
+    return LocalDatabase.#queries.get(key)?.state ?? null;
+  }
+
+  // The last ready answers of the page on screen, or of the one being restored, as [slot, answer],
+  // the form a page snapshot stores them in (see #answers). One that doesn't fit is left out.
+  static answerEntries() {
+    const answers = LocalDatabase.#restoredAnswers ?? LocalDatabase.#answers;
+    let length = 0;
+
+    return [...answers].filter(([slot, answer]) => {
+      const answerLength = LocalDatabase.#answerLength(slot, answer);
+
+      if (length + answerLength > SAVED_ANSWERS_LENGTH_LIMIT) {
+        return false;
+      }
+
+      length += answerLength;
+
+      return true;
+    });
+  }
+
+  // The given carried counts that are still held and that the client can't count yet, as
+  // [key, number, types or null], the form a page snapshot stores them in. Not the ones that read a
+  // lazy type, which come back as the last ready answers of their fields (see answerEntries): one
+  // brought back as carried would pass for an answer to the query as it stands.
+  static countEntries(keys) {
+    const entries = [];
+    let length = 0;
+
+    for (const key of keys) {
+      if (
+        !Object.hasOwn(LocalDatabase.syncCounts, key) ||
+        LocalDatabase.#readsLazyType(LocalDatabase.syncCountTypes[key]) ||
+        LocalDatabase.countsLocally(key)
+      ) {
+        continue;
+      }
+
+      length += key.length;
+
+      if (length > SAVED_COUNT_KEYS_LENGTH_LIMIT) {
+        break;
+      }
+
+      entries.push([
+        key,
+        LocalDatabase.syncCounts[key],
+        LocalDatabase.syncCountTypes[key] ?? null,
+      ]);
+    }
+
+    return entries;
+  }
+
+  // Whether the client counts the query under the given key for itself: it holds every row of each
+  // type the query reads, or everything, and none of them is lazy. A count carried with no types
+  // waits for everything, and never counts locally while the bundle declares a lazy type.
+  static countsLocally(key) {
+    return LocalDatabase.#isCountable(LocalDatabase.syncCountTypes[key]);
+  }
+
+  static deleteFact(type, relationship, sourceId, targetId) {
+    LocalDatabase.#removals += 1;
+
+    LocalDatabase.#facts[type]?.[relationship]?.[sourceId]?.delete(targetId);
+  }
+
+  // Drops the last ready answer kept for the given field slot (see #answers).
+  static dropAnswer(slot) {
+    LocalDatabase.#answers.delete(slot);
+  }
+
+  // Drops the last ready answers kept for any but the given field slots (see #answers).
+  static keepAnswersOf(slots) {
+    for (const slot of LocalDatabase.#answers.keys()) {
+      if (!slots.has(slot)) {
+        LocalDatabase.#answers.delete(slot);
+      }
+    }
+  }
+
+  // Drops every last ready answer kept, and the ones of a page being restored (see #answers).
+  static dropAnswers() {
+    LocalDatabase.#answers = new Map();
+    LocalDatabase.#restoredAnswers = null;
+  }
+
+  // A page is being restored, with the last ready answers its snapshot saved, in the form
+  // answerEntries gives them. They are kept aside until the page mounts (see mountAnswers).
+  static restoreAnswers(entries) {
+    LocalDatabase.#restoredAnswers = new Map(entries);
+  }
+
+  // The page being restored mounts: its last ready answers take the place of the left page's.
+  static mountAnswers() {
+    LocalDatabase.#answers = LocalDatabase.#restoredAnswers ?? new Map();
+    LocalDatabase.#restoredAnswers = null;
+  }
+
+  // A number counted for one user must never answer for another.
+  static dropCounts() {
+    LocalDatabase.syncCountTypes = {};
+    LocalDatabase.syncCounts = {};
+  }
+
+  // Files the counts a page snapshot saved, in the form countEntries gives them. A number already
+  // held stays. It's usually from a later render, and when it isn't, both are old server counts
+  // that end at the same marker. Each is filed as the newest either way, since they are the numbers
+  // of the page being restored.
+  static restoreCountEntries(entries) {
+    LocalDatabase.#dropCountable();
+
+    for (const [key, count, types] of entries) {
+      const isHeld = Object.hasOwn(LocalDatabase.syncCounts, key);
+
+      if (!isHeld && LocalDatabase.#wasCountable(types ?? undefined)) {
+        continue;
+      }
+
+      LocalDatabase.#fileCount(
+        key,
+        isHeld ? LocalDatabase.syncCounts[key] : count,
+        isHeld ? LocalDatabase.syncCountTypes[key] : (types ?? undefined),
+      );
+    }
+
+    LocalDatabase.#trimCounts(new Set(entries.map(([key]) => key)));
+  }
+
+  // Every pair filed under a held row that names one of the given rows of the given type: in a
+  // to-many of that type, and in an inverse of a to-many whose source is of that type. Answers the
+  // key of every row the stream vouched for whose set lost one, which storing keeps.
+  //
+  // Given `writeHolders: false`, for ids the client no longer holds a row of or never did, it answers
+  // none and queues each pair to be taken out of the stored set alone (see
+  // `takeStoredFactRemovals`). The holder held here can come from a page older than its stored
+  // record, and such a pair is no reason to write it over that record.
+  //
+  // The pairs of `kept`, as holder type -> relationship -> holder id -> a list of target ids, stay,
+  // in the stored sets too.
+  static deleteFactsNaming(type, ids, {kept = {}, writeHolders = true} = {}) {
+    if (ids.size === 0) {
+      return [];
+    }
+
+    const written = [];
+
+    for (const [holderType, names] of LocalDatabase.#setsNaming(type)) {
+      for (const holderId of Object.keys(LocalDatabase.baseTable(holderType))) {
+        let changed = false;
+
+        // Read through the set rather than through the dropped ids, which can be many more than
+        // a set holds.
+        for (const name of names) {
+          const keptIds = new Set(kept[holderType]?.[name]?.[holderId]);
+
+          const isDropped = (targetId) =>
+            ids.has(targetId) && !keptIds.has(targetId);
+
+          const named = Array.from(
+            LocalDatabase.baseTargetIds(holderType, name, holderId),
+          ).filter(isDropped);
+
+          for (const targetId of named) {
+            LocalDatabase.deleteFact(holderType, name, holderId, targetId);
+            changed = true;
+          }
+
+          LocalDatabase.#queueStoredRemoval(
+            holderType,
+            name,
+            holderId,
+            isDropped,
+            writeHolders ? [] : named,
+          );
+        }
+
+        // A row a page carried is never stored, so one whose set changed isn't written either.
+        if (
+          writeHolders &&
+          changed &&
+          !LocalDatabase.#carried.has(`${holderType}${SEPARATOR}${holderId}`)
+        ) {
+          written.push(`${holderType} ${holderId}`);
+        }
+      }
+    }
+
+    return written;
+  }
+
+  // A row leaving takes its relationship facts with it - the pairs it was the source of say
+  // nothing once there is no row to read them from.
+  static deleteRow(type, id) {
+    LocalDatabase.#removals += 1;
+
+    const table = LocalDatabase.#tables[type];
+
+    if (table) {
+      delete table[id];
+    }
+
+    delete LocalDatabase.#waiting[type]?.[id];
+
+    const typeFacts = LocalDatabase.#facts[type];
+
+    if (typeFacts) {
+      for (const relationship of Object.keys(typeFacts)) {
+        delete typeFacts[relationship][id];
+      }
+    }
+
+    for (const relationshipFacts of Object.values(
+      LocalDatabase.#storedOnlyFacts[type] ?? {},
+    )) {
+      delete relationshipFacts[id];
+    }
+  }
+
+  // The given row a page carried as the base files it: a copy with every number above the final
+  // point replaced by null, as a stream row's is (see holdNumbers). The render showed only numbers
+  // final on the server, so each is kept beside the row as shown, and a list orders the row by it
+  // while the field reads as not final here (see orderingKey).
+  //
+  // The numbers the render hid, because they weren't final under its limit, come beside the row's
+  // data as `$waiting`, which doesn't reach the row. Each is its version's own number, held back
+  // like a stream row's: filed when the point here reaches it - the render's node was behind this
+  // one - and otherwise waiting beside the row until it does, so a reload whose stored place is
+  // past the number still gets it.
+  //
+  // A held row takes none of the page's numbers, shown or hidden: its values aren't the page's
+  // version, a number of which filed under them would pass comparisons their own fails, and the
+  // stream brings their own.
+  //
+  // The digest of the sync tokens is the one the page named, or the message a user row came with
+  // (see DataLayer.followIdentity). The numbers taken under another digest than the one held say
+  // nothing here, so the row keeps neither kind, and a row the stream sends comes with its own. Nor
+  // do the hidden numbers of a page naming no digest, while one is held. Its shown ones stay, since
+  // a page naming no digest shows numbers only in a test sandbox, where every number is final.
+  static carryNumbers(type, row, syncTokensDigest = null) {
+    const filed = Object.assign({}, row);
+
+    delete filed[OWN];
+    delete filed[WAITING];
+
+    if (LocalDatabase.baseRow(type, row.id) !== null) {
+      return filed;
+    }
+
+    if (
+      syncTokensDigest !== null &&
+      syncTokensDigest !== LocalDatabase.#syncTokensDigest
+    ) {
+      return LocalDatabase.#withoutNumbers(filed);
+    }
+
+    for (const field of SEQUENCE_FIELDS) {
+      if (
+        !Object.hasOwn(row, field) ||
+        LocalDatabase.#isFinal(type, row[field])
+      ) {
+        continue;
+      }
+
+      filed[field] = null;
+
+      LocalDatabase.#show(type, row.id, field, row[field]);
+    }
+
+    if (syncTokensDigest === LocalDatabase.#syncTokensDigest) {
+      LocalDatabase.#holdHidden(type, row.id, row[WAITING] ?? {}, filed);
+    }
+
+    LocalDatabase.#settleEntry(type, row.id);
+
+    return filed;
+  }
+
+  // Makes the given digest of the sync tokens the one the final points and the numbers the rows
+  // hold were taken under. What was said under another digest is forgotten (see forgetFinal), and
+  // so is a point held while no digest was known.
+  //
+  // With no digest known and no point held, only the numbers waiting beside the rows go, and the
+  // own flags with them: they were taken under a digest not known, so a point taken under this one
+  // can't say whether they are final. The numbers held as shown stay, whatever brought them.
+  // Keeping a page's is safe, since a page naming no digest shows numbers only in a test sandbox,
+  // where every number is final. The same goes for a user row. A stored record's come once the
+  // digest stored with them is adopted (see restore and Tabs.#takeStore), and that doesn't vouch
+  // for the ones of a store naming no digest.
+  //
+  // Null or undefined names no digest, so nothing is adopted.
+  static adoptSyncTokensDigest(syncTokensDigest) {
+    if (
+      syncTokensDigest === null ||
+      syncTokensDigest === undefined ||
+      syncTokensDigest === LocalDatabase.#syncTokensDigest
+    ) {
+      return;
+    }
+
+    if (
+      LocalDatabase.#syncTokensDigest === null &&
+      LocalDatabase.#finalSeq === null &&
+      Object.keys(LocalDatabase.#typeFinalSeqs).length === 0
+    ) {
+      LocalDatabase.#dropHidden();
+    } else {
+      LocalDatabase.forgetFinal();
+    }
+
+    LocalDatabase.#syncTokensDigest = syncTokensDigest;
+  }
+
+  // How far the numbers the client holds are final, or null when it was told nothing yet.
+  static finalSeq() {
+    return LocalDatabase.#finalSeq;
+  }
+
+  // Forgets the digest of the sync tokens, how far the numbers are final, the numbers waiting for
+  // it and the numbers the rows hold: the digest they were taken under is no longer the server's,
+  // and under another one the server may give the same numbers to other saves, so none of them says
+  // anything about the numbers that follow. A row kept its number in place of one that waits, and a
+  // stored waiting number is taken up only over an older one, so a number taken under the old
+  // digest left in a row would stay there past the refill. A wrong number or point would stay the
+  // same way, so a rebuild forgets them too. Each row goes on a copy, since readers hold the rows
+  // they were handed.
+  static forgetFinal() {
+    LocalDatabase.#finalSeq = null;
+    LocalDatabase.#syncTokensDigest = null;
+    LocalDatabase.#dropTypeFinals();
+    LocalDatabase.#waiting = {};
+
+    for (const [type, table] of Object.entries(LocalDatabase.#tables)) {
+      for (const row of Object.values(table)) {
+        const numbered = SEQUENCE_FIELDS.filter(
+          (field) => (row[field] ?? null) !== null,
+        );
+
+        if (numbered.length > 0) {
+          const copy = Object.assign({}, row);
+
+          for (const field of numbered) {
+            copy[field] = null;
+          }
+
+          LocalDatabase.putRow(type, copy);
+        }
+      }
+    }
+  }
+
+  // Forgets the verdicts every held row carries: they were, or can have been, worked out under rules
+  // the server no longer enforces, and rules that differ only in what the browser never sees name
+  // their verdicts by the same keys. Or they can be among what a rebuild repairs. A row the fill
+  // sends again brings the new ones with it, and until then its operations answer as for a row that
+  // came with none. Each row goes on a copy, since readers hold the rows they were handed.
+  static forgetVerdicts() {
+    for (const [type, table] of Object.entries(LocalDatabase.#tables)) {
+      for (const row of Object.values(table)) {
+        if (Object.hasOwn(row, "$verdicts")) {
+          const copy = Object.assign({}, row);
+
+          delete copy.$verdicts;
+
+          LocalDatabase.putRow(type, copy);
+        }
+      }
+    }
+  }
+
+  // The given row an answer to a batch carried as the base files it (see holdNumbers), with its
+  // numbers only where the answer named the digest of the sync tokens held here,
+  // `syncTokensDigest`, or neither is known. The numbers taken under another digest say nothing
+  // here, and reading them as taken under this one could call one final. A row the stream sends
+  // comes with its own.
+  static holdAnsweredNumbers(type, row, syncTokensDigest) {
+    return LocalDatabase.holdNumbers(
+      type,
+      syncTokensDigest === LocalDatabase.#syncTokensDigest
+        ? row
+        : LocalDatabase.#withoutNumbers(row),
+    );
+  }
+
+  // The given row or patch as the base files it, a copy with every number above the final point
+  // held back: the copy carries the number the row already holds in its place, or null, and the
+  // number waits beside the row (see #waiting). A number at or below the point is filed as it
+  // came, leaving one waiting for the same field to wait: a waiting number is above the point, so
+  // it is the newer of the two, which a delivery sent again from an older place can put second.
+  // The own flag doesn't reach the row. A number a page showed goes when the item names another for
+  // its field: the item's values are another version than the page's, whose number it isn't.
+  static holdNumbers(type, item) {
+    const filed = Object.assign({}, item);
+
+    delete filed[OWN];
+    delete filed[WAITING];
+
+    const held = LocalDatabase.baseRow(type, item.id);
+    const entry = LocalDatabase.#waitingEntry(type, item.id);
+
+    for (const field of SEQUENCE_FIELDS) {
+      if (!Object.hasOwn(item, field)) {
+        continue;
+      }
+
+      if (!LocalDatabase.#isFinal(type, item[field])) {
+        entry.numbers[field] = item[field];
+        filed[field] = held?.[field] ?? null;
+      }
+    }
+
+    for (const [field, number] of Object.entries(entry.shown ?? {})) {
+      if (
+        Object.hasOwn(item, field) &&
+        !LocalDatabase.#sameNumber(item[field], number)
+      ) {
+        delete entry.shown[field];
+      }
+    }
+
+    entry.own ||= item[OWN] === true;
+
+    LocalDatabase.#settleEntry(type, item.id);
+
+    return filed;
+  }
+
+  // Moves the final point up to the given one, and files every waiting number it now reaches into
+  // its row. A point at or below the one held moves nothing: another node can be behind this one.
+  static raiseFinal(finalSeq) {
+    if (
+      finalSeq === null ||
+      finalSeq === undefined ||
+      (LocalDatabase.#finalSeq !== null &&
+        BigInt(finalSeq) <= BigInt(LocalDatabase.#finalSeq))
+    ) {
+      return;
+    }
+
+    LocalDatabase.#finalSeq = finalSeq;
+
+    LocalDatabase.#fileFinal();
+  }
+
+  // Moves the final point of each given type up to the given one, for the rest of the fill whose
+  // marker named them, and files every waiting number of theirs it now reaches. A point the one
+  // held for everything reaches adds nothing.
+  static raiseTypeFinal(types, finalSeq) {
+    if (finalSeq === null || finalSeq === undefined) {
+      return;
+    }
+
+    for (const type of types) {
+      if (!LocalDatabase.#isFinal(type, finalSeq)) {
+        LocalDatabase.#typeFinalSeqs[type] = finalSeq;
+      }
+    }
+
+    LocalDatabase.#fileFinal();
+  }
+
+  // Whether the field is one of the numbers a save is given, which a list orders by the rule in
+  // orderingKey.
+  static isSequenceField(name) {
+    return SEQUENCE_FIELDS.includes(name);
+  }
+
+  // Where a row stands in a list ordered by one of its numbers, as `[rank, number]`, lowest first:
+  // 0 for a number final here or one a page showed, 1 for no number known, 2 for a row this
+  // client's own batch created, ordered among its kind by the number it waits for, and 3 for a row
+  // the server has not saved yet. A row whose number isn't final here goes at the newest end, since
+  // its number is above every final one, and so does this client's own work, which is newer still.
+  static orderingKey(type, row, field) {
+    const value = row[field] ?? null;
+    const entry = LocalDatabase.#waiting[type]?.[row.id];
+    const shown = entry?.shown?.[field];
+
+    if (
+      shown !== undefined &&
+      (value === null || BigInt(shown) > BigInt(value))
+    ) {
+      return [0, LocalDatabase.#readNumber(shown)];
+    }
+
+    if (value !== null) {
+      return [0, value];
+    }
+
+    if (entry?.own) {
+      return [
+        2,
+        LocalDatabase.#readNumber(
+          entry.numbers[field] ?? entry.numbers.server_created_seq,
+        ),
+      ];
+    }
+
+    return [(row.server_created_at ?? null) === null ? 3 : 1, null];
+  }
+
+  // The numbers the given row waits for, as `{numbers, own}` with the ones a page showed as
+  // `shown`, or null when it waits for none.
+  static waitingNumbers(type, id) {
+    return LocalDatabase.#waiting[type]?.[id] ?? null;
+  }
+
+  // Answers a number that moves whenever a row or a pair is filed, so a caller holding what it read
+  // of every id can tell whether reading them again could find a new one.
+  static filings() {
+    return LocalDatabase.#filings;
+  }
+
+  // Answers a value that differs whenever a row or a pair was filed or taken out since, so a caller
+  // that worked something out from the rows can tell whether they still stand.
+  static changes() {
+    return `${LocalDatabase.#filings} ${LocalDatabase.#removals}`;
+  }
+
+  // Every READ passes through the overlay, so what a query, a policy check or an action sees is
+  // the row as this client last left it - its own unsent writes folded over what the server sent.
+  // With nothing pending each of these hands back exactly what the base one does, same object
+  // included.
+  static getRow(type, id) {
+    return Overlay.foldRow(type, id, LocalDatabase.baseRow(type, id));
+  }
+
+  static getTable(type) {
+    return Overlay.foldTable(type, LocalDatabase.baseTable(type));
+  }
+
+  static getTargetIds(type, relationship, sourceId) {
+    return Overlay.foldTargetIds(
+      type,
+      relationship,
+      sourceId,
+      LocalDatabase.baseTargetIds(type, relationship, sourceId),
+    );
+  }
+
+  // Whether a target set has been FILED for the triple, which is not the same as its holding
+  // something. A row states the whole set of a relationship it names, empty sets included, so
+  // "filed and empty" is a fact about the world and "never filed" is the absence of one - and the
+  // absence is what a stored set may still speak for. `baseTargetIds` cannot tell them apart,
+  // answering an empty set for both.
+  static hasFacts(type, relationship, sourceId) {
+    return LocalDatabase.#facts[type]?.[relationship]?.[sourceId] !== undefined;
+  }
+
+  // The ids of the given type the client holds a row of, or finds in a set of a row it holds, here
+  // or in that set's stored copy. A set can name a row that never arrived or has already left: a
+  // stream cut inside a batch or a catch-up leaves such a pair, and only a drop by hash or a keep
+  // list can reach it afterwards, since the server doesn't know the client has it.
+  static heldOrNamedIds(type) {
+    const ids = new Set(Object.keys(LocalDatabase.baseTable(type)));
+
+    for (const [holderType, names] of LocalDatabase.#setsNaming(type)) {
+      for (const holderId of Object.keys(LocalDatabase.baseTable(holderType))) {
+        for (const name of names) {
+          for (const targetId of LocalDatabase.baseTargetIds(
+            holderType,
+            name,
+            holderId,
+          )) {
+            ids.add(targetId);
+          }
+
+          const storedOnly =
+            LocalDatabase.#storedOnlyFacts[holderType]?.[name]?.[holderId];
+
+          for (const targetId of storedOnly ?? []) {
+            ids.add(targetId);
+          }
+        }
+      }
+    }
+
+    return ids;
+  }
+
+  // The types the bundle declares lazy.
+  static lazyTypes() {
+    return [...LocalDatabase.#lazyTypes()];
+  }
+
+  // The digest of the sync tokens the numbers held were taken under, or null while it isn't known.
+  static syncTokensDigest() {
+    return LocalDatabase.#syncTokensDigest;
+  }
+
+  static isAllSynced() {
+    return LocalDatabase.#syncedAll;
+  }
+
+  // Whether the bundle declares the given entity type lazy (`sync_mode: :lazy`). No marker makes
+  // such a type whole: the client holds only the rows its queries loaded, so a sweep or a count
+  // over it would take part of the type for all of it.
+  static isLazyType(type) {
+    return LocalDatabase.#lazyTypes().has(type);
+  }
+
+  static isTypeSynced(type) {
+    return (
+      !LocalDatabase.isLazyType(type) &&
+      (LocalDatabase.#syncedAll || LocalDatabase.#syncedTypes.has(type))
+    );
+  }
+
+  // Whether the given entity type has been marked complete since this client last changed identity. A
+  // refill doesn't take that back, since it keeps the rows held.
+  static wasTypeSynced(type) {
+    return (
+      !LocalDatabase.isLazyType(type) &&
+      (LocalDatabase.#everSyncedAll || LocalDatabase.#everSyncedTypes.has(type))
+    );
+  }
+
+  // Whether the given types are the ones the bundle declares lazy.
+  static declaresLazyTypes(types) {
+    const declared = LocalDatabase.#lazyTypes();
+    const given = new Set(types);
+
+    return (
+      given.size === declared.size &&
+      [...given].every((type) => declared.has(type))
+    );
+  }
+
+  // Whether the bundle declares any entity type lazy.
+  static hasLazyTypes() {
+    return LocalDatabase.#lazyTypes().size > 0;
+  }
+
+  // Everything marked complete so far, as one value: whether all of it is, and which types are.
+  //
+  // Nothing stores it: completeness is declared by a marker on a STREAM, so a database read back at
+  // a page load has been told nothing about it and starts with none, however much it holds. Which is
+  // why it can be asked for whole - the answer is only ever what this run of the client has been
+  // told.
+  static syncedState() {
+    return {
+      all: LocalDatabase.#syncedAll,
+      types: Array.from(LocalDatabase.#syncedTypes),
+    };
+  }
+
+  static carriedEntries() {
+    return Array.from(LocalDatabase.#carried, (entry) =>
+      entry.split(SEPARATOR),
+    );
+  }
+
+  // Whether the given row is held only on an earlier word of the server's (see #carried).
+  static isCarried(type, id) {
+    return LocalDatabase.#carried.has(`${type}${SEPARATOR}${id}`);
+  }
+
+  // Whether the given row is presented to the session with no number (see #refilled).
+  static isRefilled(type, id) {
+    return LocalDatabase.#refilled.has(`${type}${SEPARATOR}${id}`);
+  }
+
+  // The held rows of lazy types, as a list of [type, id].
+  static lazyRows() {
+    return [...LocalDatabase.#lazyTypes()].flatMap((type) =>
+      Object.keys(LocalDatabase.baseTable(type)).map((id) => [type, id]),
+    );
+  }
+
+  // Those of them held on an earlier word of the server's than its session's (see #carried).
+  static carriedLazyRows() {
+    return LocalDatabase.carriedEntries().filter(
+      ([type, id]) =>
+        LocalDatabase.isLazyType(type) &&
+        LocalDatabase.baseRow(type, id) !== null,
+    );
+  }
+
+  // The number of the version of the given row this client holds, as its digits, for the session to
+  // compare with the current one, or null when it isn't known. It's the number its last update was
+  // given, or its creation for a row never updated: the highest one known, which can still be
+  // waiting beside the row (see #waiting). Not for one whose values can be wrong under the number
+  // they came with (see #refilled).
+  static presentedSeq(type, id) {
+    if (LocalDatabase.isRefilled(type, id)) {
+      return null;
+    }
+
+    const row = LocalDatabase.baseRow(type, id);
+    const entry = LocalDatabase.#waiting[type]?.[id];
+
+    for (const field of ["server_updated_seq", "server_created_seq"]) {
+      const numbers = [
+        row?.[field],
+        entry?.numbers[field],
+        entry?.shown?.[field],
+      ]
+        .filter((number) => number !== null && number !== undefined)
+        .map((number) => BigInt(number));
+
+      if (numbers.length > 0) {
+        return String(numbers.reduce((a, b) => (a > b ? a : b)));
+      }
+    }
+
+    return null;
+  }
+
+  static markCarried(type, id) {
+    LocalDatabase.#carried.add(`${type}${SEPARATOR}${id}`);
+  }
+
+  // A row an answer filed while a fill is on its way, with the number of its batch. Nothing is
+  // known yet of whether its user may read it, so it is carried and not stored. If its type's
+  // marker is still to come and the fill read the batch without sending the row, the marker takes
+  // it away. Otherwise its session judges it.
+  static markPromoted(type, id, seq) {
+    LocalDatabase.#promotedSeqs.set(`${type}${SEPARATOR}${id}`, seq);
+    LocalDatabase.markCarried(type, id);
+  }
+
+  // Marks every row of a lazy type held only on an earlier word of the server's refilled.
+  static markCarriedRefilled() {
+    for (const [type, id] of LocalDatabase.carriedLazyRows()) {
+      LocalDatabase.markRefilled(type, id);
+    }
+  }
+
+  // A row to present with no number, in this tab or in the one that handed it over (see #refilled).
+  static markRefilled(type, id) {
+    LocalDatabase.#refilled.add(`${type}${SEPARATOR}${id}`);
+  }
+
+  static unmarkCarried(type, id) {
+    LocalDatabase.#carried.delete(`${type}${SEPARATOR}${id}`);
+    LocalDatabase.#refilled.delete(`${type}${SEPARATOR}${id}`);
+  }
+
+  // The whole-pot marker is what makes a carried row's absence mean something: the fill is
+  // complete at "all" by definition, so a row still held only because a page carried it is one
+  // the server never sent - a grant revoked between that render and this connect leaves exactly
+  // that. Dropped here rather than left to be read, which is the discard the resync path makes.
+  //
+  // Only the first time: a row a page carried since is one the stream has yet to deliver, or to be
+  // told about, and a mark told again - a tab of the group posting its state on every join - is no
+  // new word about it.
+  static markAllSynced() {
+    LocalDatabase.#dropTypeFinals();
+
+    if (LocalDatabase.#syncedAll) {
+      return;
+    }
+
+    LocalDatabase.#syncedAll = true;
+    LocalDatabase.#everSyncedAll = true;
+
+    // A row still recorded is one its session will judge, or one of a type sync doesn't send. It
+    // stays as the answer filed it. A lazy one stays carried: its batch can be one the session
+    // started past, with no fill of the type to have read it, so it is presented to the session.
+    for (const key of LocalDatabase.#promotedSeqs.keys()) {
+      if (!LocalDatabase.isLazyType(key.slice(0, key.indexOf(SEPARATOR)))) {
+        LocalDatabase.#carried.delete(key);
+      }
+    }
+
+    LocalDatabase.#promotedSeqs = new Map();
+
+    // This marker also ends a catch-up, whose store was never cleared, so a pair naming a swept row
+    // can be stored. Only the pair leaves it, as for a row dropped by id (see Deltas.apply).
+    //
+    // A lazy row is left: the fill never sends a lazy type, so its absence says nothing.
+    const swept = LocalDatabase.#sweepCarried(
+      (type) => !LocalDatabase.isLazyType(type),
+    );
+
+    for (const [type, ids] of swept) {
+      LocalDatabase.deleteFactsNaming(type, ids, {writeHolders: false});
+    }
+  }
+
+  // A type's marker says the same of that type's rows: the fill sends every row of a type the
+  // client may see before it, so a row of the type still held only because a page carried it, or
+  // from before a refill, is one the server did not send. Swept here for the same reason, and
+  // before anything counts over the type: a count would otherwise include a row deleted while the
+  // browser was away.
+  //
+  // Only for a type marked for the first time, for the same reason the whole pot's is swept once.
+  // Never for a lazy type, which the fill never sends.
+  //
+  // `appliedSeq` is how far this client's batches are in what the fill read of the types, which
+  // settles the rows answers filed meanwhile (see #settlePromoted). A row taken away leaves the
+  // sets naming it too. Answers the keys of the rows the stream vouched for whose sets lost one,
+  // which storing keeps.
+  static markTypesSynced(types, appliedSeq = null) {
+    const marked = new Set(
+      types.filter(
+        (type) =>
+          !LocalDatabase.#syncedTypes.has(type) &&
+          !LocalDatabase.isLazyType(type),
+      ),
+    );
+
+    for (const type of marked) {
+      LocalDatabase.#syncedTypes.add(type);
+      LocalDatabase.#everSyncedTypes.add(type);
+    }
+
+    LocalDatabase.#settlePromoted(marked, appliedSeq);
+
+    const written = new Set();
+
+    if (LocalDatabase.#syncedAll) {
+      return written;
+    }
+
+    const swept = LocalDatabase.#sweepCarried(
+      (type, id) =>
+        marked.has(type) &&
+        !LocalDatabase.#promotedSeqs.has(`${type}${SEPARATOR}${id}`),
+    );
+
+    for (const [type, ids] of swept) {
+      for (const key of LocalDatabase.deleteFactsNaming(type, ids)) {
+        written.add(key);
+      }
+    }
+
+    return written;
+  }
+
+  static putRow(type, row) {
+    LocalDatabase.#filings += 1;
+
+    let table = LocalDatabase.#tables[type];
+
+    if (!table) {
+      table = {};
+      LocalDatabase.#tables[type] = table;
+    }
+
+    table[row.id] = row;
+  }
+
+  // What one frame's rows look like on their way to durable storage: a record per row, holding the
+  // row exactly as the base holds it - plain values, sort keys, $revisions - with the target ids of
+  // its to-many relationships beside it.
+  //
+  // The facts ride WITH their source row rather than in a place of their own, because that is how
+  // they are keyed here: a row leaving takes them with it, and an edge names the row whose
+  // relationships changed. So one row is one record, and one change is one write. A to-one is not
+  // among them - it lives in the row itself, as a reference field.
+  //
+  // A key the base no longer holds answers a record with no row, which is what a frame that
+  // deleted or unsynced one leaves behind. Deciding what to do about that is the reader's.
+  //
+  // The numbers a row waits for ride beside it as `waiting`, so the next page load holds them back
+  // the way this one does (see `restore`).
+  static records(rowKeys) {
+    return Array.from(rowKeys, (rowKey) => {
+      const separator = rowKey.indexOf(" ");
+      const type = rowKey.slice(0, separator);
+      const id = rowKey.slice(separator + 1);
+      const row = LocalDatabase.baseRow(type, id);
+
+      if (row === null) {
+        return {id, row: null, type};
+      }
+
+      const record = {
+        facts: LocalDatabase.#toManyFacts(type, id),
+        id,
+        row,
+        type,
+      };
+      const waiting = LocalDatabase.waitingNumbers(type, id);
+
+      return waiting === null
+        ? record
+        : {...record, waiting: LocalDatabase.#copyEntry(waiting)};
+    });
+  }
+
+  // The rows the STREAM vouched for, each keyed "<type> <id>" the way a frame names one - so the
+  // answer is what `records` takes, and a whole database can be written down the way one frame's
+  // rows are.
+  //
+  // A carried row is left out, which is the same rule durable storage already follows a frame at a
+  // time: a page's rows are the server's word for one render, every visit carries them again, and
+  // a row held only because a page carried it is one a completeness marker may yet take away.
+  static vouchedRowKeys() {
+    const rowKeys = new Set();
+
+    for (const [type, table] of Object.entries(LocalDatabase.#tables)) {
+      for (const id of Object.keys(table)) {
+        if (!LocalDatabase.#carried.has(`${type}${SEPARATOR}${id}`)) {
+          rowKeys.add(`${type} ${id}`);
+        }
+      }
+    }
+
+    return rowKeys;
+  }
+
+  // Answers what the last frame took out of stored sets, for the tab storing it, and forgets it. A
+  // tab that doesn't store frames never takes it, so each frame starts by discarding what the one
+  // before left: kept, it could take out a pair a later frame told again.
+  static takeStoredFactRemovals() {
+    const removals = LocalDatabase.#storedFactRemovals;
+
+    LocalDatabase.#storedFactRemovals = [];
+
+    return removals;
+  }
+
+  // The whole current target set for one (source, relationship) - the snapshot statement a row's
+  // id list carries, replacing whatever pairs were held before.
+  static replaceFacts(type, relationship, sourceId, targetIds) {
+    LocalDatabase.#filings += 1;
+
+    delete LocalDatabase.#storedOnlyFacts[type]?.[relationship]?.[sourceId];
+
+    const targets = LocalDatabase.#targetIds(type, relationship, sourceId);
+
+    targets.clear();
+
+    for (const targetId of targetIds) {
+      targets.add(targetId);
+    }
+  }
+
+  // Notes the point a page's render read at, as the server sent it: a string of digits, which can
+  // be past what a JavaScript Number holds, the digest of the sync tokens it was worked out under,
+  // and the rebuild seq of the node that rendered it, 0 for a page naming none. Any other point or
+  // digest, none included, leaves the point unknown until the next restore or reset, and so does a
+  // page naming another digest than one noted before it.
+  static noteCarriedPoint(point, syncTokensDigest, rebuildSeq = 0) {
+    if (LocalDatabase.#carriedPoint === UNKNOWN) {
+      return;
+    }
+
+    const isFirst = LocalDatabase.#carriedPoint === null;
+
+    if (
+      typeof point !== "string" ||
+      !/^\d+$/.test(point) ||
+      typeof syncTokensDigest !== "string" ||
+      (!isFirst && syncTokensDigest !== LocalDatabase.#carriedSyncTokensDigest)
+    ) {
+      LocalDatabase.#carriedPoint = UNKNOWN;
+      return;
+    }
+
+    const noted = BigInt(point);
+
+    if (isFirst || noted < LocalDatabase.#carriedPoint) {
+      LocalDatabase.#carriedPoint = noted;
+      LocalDatabase.#carriedSyncTokensDigest = syncTokensDigest;
+    }
+
+    if (isFirst || rebuildSeq < LocalDatabase.#carriedRebuildSeq) {
+      LocalDatabase.#carriedRebuildSeq = rebuildSeq;
+    }
+  }
+
+  // The number of the last rebuild done by a client standing at the given place, the cursor's
+  // seventh field (see Hologram.Sync.Cursor). 0 for a cursor naming none, and for no place.
+  static rebuildSeqOf(cursor) {
+    const field = String(cursor ?? "").split(".")[6] ?? "";
+
+    return /^\d+$/.test(field) ? Number(field) : 0;
+  }
+
+  // Fills the database with what a previous page load left in durable storage, given with the final
+  // point and the place written down with it, whether this tab leads from that place (see
+  // Tabs.leadsFromStore), and the digest of the sync tokens the stored numbers were taken under.
+  //
+  // That digest is adopted before any stored row or point is taken, so the stored numbers are read
+  // by the point taken under their own digest, and those of rows a page naming another digest
+  // brought go (see adoptSyncTokensDigest).
+  //
+  // A row only the store holds is filed as stored. A row held already is one a page carried, and
+  // which of the two copies stays depends on what the tab is told after this. A copy is safe to
+  // keep when every change it lacks reaches the tab again. The stored record always is: it
+  // holds every frame up to the stored place, and what follows comes from the server to a leader,
+  // and as frames to a follower. A follower joins before it reads the store, and a frame is posted
+  // only once it is stored, so each is in what it read or held for it (see DataLayer.boot). The
+  // page's copy can lack changes the store holds, and is safe only when those come again:
+  //
+  // - a tab that leads from the stored place greets the server from it, and the server reads again
+  //   every row that moved after it. Every save numbered at or below the point the page's render
+  //   read at had ended when the render read, so the page lacks only changes numbered above the
+  //   point. When the stored place isn't past the point, those all moved after the place and come
+  //   again.
+  // - a tab that follows is told only what the leader hears after it joined, and the store's place
+  //   can lag the rows it holds, since a frame can carry a row read later than the place it names.
+  //   Nothing has to bring back what the page lacks then. The same goes for a tab handed the lead
+  //   while it was starting: it replays what it held first, and greets from where that left it.
+  //
+  // So a tab that leads from the stored place takes the stored record of a held row whole - values,
+  // numbers and every stored set - when the store is past the page: the place's seq, which leads
+  // the cursor (see Hologram.Sync.Cursor), is above the lowest noted point, either side can't be
+  // read, nothing was noted, or the two aren't known to be taken under the same digest of the sync
+  // tokens. Any other tab always does. A set the page stated and the store has none for stays. The
+  // user row a follow files is read outside any render, so the follow notes it as unknown (see
+  // DataLayer.followIdentity). Keeping the store is always safe, keeping the page isn't. The stored
+  // copy can be older than the page's when the render also saw saves the store doesn't hold yet,
+  // and the screen shows its values until the stream or the leader's frames bring them.
+  //
+  // It also takes the stored record when the place's rebuild seq is above the lowest one noted (see
+  // rebuildSeqOf), whatever the points say. The page can have been rendered by the code the rebuild
+  // repairs, which can have got a row wrong that no change after the place will bring again.
+  //
+  // A row only such a page holds is swept when its type's marker comes, except one of a lazy type,
+  // which the fill never sends. So those are marked refilled, in any tab, also when what the pages
+  // noted isn't known and the place names a rebuild.
+  //
+  // Seqs of different logs have no order, and nothing here says which of the two logs is newer. If
+  // it's the store's, the server takes the stored place and sends only what moved after it, so a
+  // page's copy would stay as it is. If it's the page's, the server refuses the place and the
+  // refill replaces the rows.
+  //
+  // Otherwise the page's row wins on its values, and a stored set fills only a relationship the
+  // page filed none for: a page's row states the target sets of the relationships its query
+  // included and stays silent about the rest, and a set nobody has filed is one the stored record
+  // may speak for. The page's row then takes no stored number, waiting, shown or in the stored row:
+  // its numbers go with its values, and the page carried every number of that version it knew,
+  // including the ones its render hid (see carryNumbers). A stored number can be another
+  // version's, which filed under the page's would pass comparisons the page's own number fails.
+  // Only the stored own flag comes across, which lasts only while a created number the page hid
+  // waits above the restored point (see #settleEntry).
+  //
+  // Either way a held row is unmarked as carried, because holding a stored record for it IS the
+  // evidence the stream vouched for it on an earlier load. Left marked, it would be swept the
+  // moment the server declares the pot complete - and a resuming client is told only what changed
+  // while it was away, so nothing would resend it.
+  //
+  // A stored row can hold a number the stored point doesn't reach, which goes back beside it (see
+  // #holdStoredAbove). The noted point is used up: the rows filed from here on aren't judged by it.
+  static restore(
+    records,
+    finalSeq = null,
+    cursor = null,
+    leadsFromStore = false,
+    syncTokensDigest = null,
+  ) {
+    const ahead =
+      !leadsFromStore || LocalDatabase.#isStoreAhead(cursor, syncTokensDigest);
+    const rebuiltSince = LocalDatabase.#isRebuiltSincePages(cursor);
+
+    LocalDatabase.#carriedPoint = null;
+    LocalDatabase.#carriedRebuildSeq = null;
+    LocalDatabase.#carriedSyncTokensDigest = null;
+    LocalDatabase.adoptSyncTokensDigest(syncTokensDigest);
+    LocalDatabase.raiseFinal(finalSeq);
+
+    for (const record of records) {
+      // A snapshot of a gone row is never written down, and the shape allows one, so it is passed
+      // over rather than filed as a row with nothing in it.
+      if (record.row === null) {
+        continue;
+      }
+
+      const {facts, id, row, type} = record;
+
+      const held = LocalDatabase.baseRow(type, id) !== null;
+
+      if (held && ahead) {
+        LocalDatabase.putStored(type, row, record.waiting);
+        LocalDatabase.unmarkCarried(type, id);
+
+        for (const [relationship, targetIds] of Object.entries(facts)) {
+          LocalDatabase.replaceFacts(type, relationship, id, targetIds);
+        }
+
+        continue;
+      }
+
+      if (held) {
+        LocalDatabase.unmarkCarried(type, id);
+        LocalDatabase.#takeOwn(type, id, record.waiting);
+      } else {
+        LocalDatabase.putRow(type, row);
+        LocalDatabase.#takeWaiting(type, id, record.waiting);
+        LocalDatabase.#holdStoredAbove(type, id);
+      }
+
+      for (const [relationship, targetIds] of Object.entries(facts)) {
+        if (!LocalDatabase.hasFacts(type, relationship, id)) {
+          LocalDatabase.replaceFacts(type, relationship, id, targetIds);
+        } else {
+          LocalDatabase.#noteStoredOnly(type, relationship, id, targetIds);
+        }
+      }
+    }
+
+    if (rebuiltSince) {
+      LocalDatabase.markCarriedRefilled();
+    }
+
+    LocalDatabase.#fileFinal();
+  }
+
+  // The given store records without the rows of the given types and the pairs naming them, which
+  // is what a page load leaves of the rows a type stored before the bundle declared it lazy (see
+  // Durability.restore): the fill no longer sends the type, so nothing would ever sweep them, nor
+  // the pairs, which the fill no longer keeps current either. Answers the records kept, the
+  // [type, id] of each one taken away, and the kept records that lost a pair, to store again.
+  static withoutStoredTypes(records, types) {
+    if (types.size === 0) {
+      return {kept: records, removed: [], rewritten: []};
+    }
+
+    const naming = new Map();
+
+    for (const type of types) {
+      for (const [holderType, names] of LocalDatabase.#setsNaming(type)) {
+        if (!naming.has(holderType)) {
+          naming.set(holderType, new Set());
+        }
+
+        for (const name of names) {
+          naming.get(holderType).add(name);
+        }
+      }
+    }
+
+    const kept = [];
+    const removed = [];
+    const rewritten = [];
+
+    for (const record of records) {
+      if (types.has(record.type)) {
+        removed.push([record.type, record.id]);
+
+        continue;
+      }
+
+      const names = naming.get(record.type);
+      const facts = record.facts ?? {};
+
+      if (
+        names === undefined ||
+        !Object.keys(facts).some((name) => names.has(name))
+      ) {
+        kept.push(record);
+
+        continue;
+      }
+
+      const copy = Object.assign({}, record, {
+        facts: Object.fromEntries(
+          Object.entries(facts).filter(([name]) => !names.has(name)),
+        ),
+      });
+
+      kept.push(copy);
+      rewritten.push(copy);
+    }
+
+    return {kept, removed, rewritten};
+  }
+
+  // Files a row the store holds as the store holds it, over anything held under its id, with the
+  // numbers the store says it waits for - what a tab taking up the store's place does with each of
+  // its rows (see Tabs.#takeStore), after `takeStoredFinal`, and `restore` with each one that goes
+  // over a held row, after `raiseFinal`. A number this tab's page showed stays when the store's
+  // version has it too, in the row or waiting: it is final on the server, so a list keeps ordering
+  // the row by it. Any other is another version's, and goes. They are the ones held beside the row
+  // now, and the given ones, which `shownNumbers` took before the row was dropped. The numbers the
+  // page's render hid go with the page's row, since they are its version's, and the store's row
+  // brings its own. A number the store's point doesn't reach goes back beside the row, as `restore`
+  // does with it.
+  static putStored(type, row, waiting, shown = {}) {
+    const kept = Object.entries(
+      Object.assign({}, LocalDatabase.#waiting[type]?.[row.id]?.shown),
+    )
+      .concat(Object.entries(shown))
+      .filter(([field, number]) =>
+        [row[field], waiting?.numbers?.[field]].some((own) =>
+          LocalDatabase.#sameNumber(own, number),
+        ),
+      );
+
+    LocalDatabase.putRow(type, row);
+
+    delete LocalDatabase.#waiting[type]?.[row.id];
+
+    for (const [field, number] of kept) {
+      LocalDatabase.#show(type, row.id, field, number);
+    }
+
+    LocalDatabase.#takeWaiting(type, row.id, waiting);
+    LocalDatabase.#holdStoredAbove(type, row.id);
+
+    // Only this row's numbers can have changed, and a take-up puts every stored row this way, so
+    // settling the whole waiting list here would cost rows times entries.
+    const entry = LocalDatabase.#waiting[type]?.[row.id];
+
+    if (entry !== undefined) {
+      LocalDatabase.#fileEntry(type, row.id, entry);
+    }
+  }
+
+  // The numbers a page showed for each row, keyed "<type> <id>" as vouchedRowKeys are, for a tab
+  // about to drop the rows it holds and take up the store's (see putStored).
+  static shownNumbers() {
+    const shown = new Map();
+
+    for (const [type, entries] of Object.entries(LocalDatabase.#waiting)) {
+      for (const [id, entry] of Object.entries(entries)) {
+        if (entry.shown !== undefined) {
+          shown.set(`${type} ${id}`, Object.assign({}, entry.shown));
+        }
+      }
+    }
+
+    return shown;
+  }
+
+  // Takes up the final point the store holds, in place of the one held: the rows held from now on
+  // are the store's, and its point is the one written down with them. Its digest of the sync tokens
+  // is adopted before this, when the store names one (see Tabs.#takeStore). A row only a page
+  // carried stays, and a number of its filed under a higher point than the store's moves back
+  // beside it as shown, so a number in a row is still final by that point. It is one the row held
+  // itself, so it is no newer than the row's values, and it goes again when a stored row without it
+  // replaces the row (see putStored).
+  static takeStoredFinal(finalSeq) {
+    LocalDatabase.#finalSeq = finalSeq ?? null;
+    LocalDatabase.#dropTypeFinals();
+
+    for (const [type, id] of LocalDatabase.carriedEntries()) {
+      const held = LocalDatabase.baseRow(type, id);
+
+      if (held === null) {
+        continue;
+      }
+
+      const above = SEQUENCE_FIELDS.filter(
+        (field) =>
+          (held[field] ?? null) !== null &&
+          !LocalDatabase.#isFinal(type, held[field]),
+      );
+
+      if (above.length === 0) {
+        continue;
+      }
+
+      const row = Object.assign({}, held);
+
+      for (const field of above) {
+        LocalDatabase.#show(type, id, field, held[field]);
+        row[field] = null;
+      }
+
+      LocalDatabase.putRow(type, row);
+    }
+
+    // A number the page showed can be final under the store's point: the stored rows put after
+    // this settle only themselves (see putStored).
+    LocalDatabase.#fileFinal();
+  }
+
+  // The overlay is deliberately NOT reset here. This runs on a resync, which replaces what the
+  // SERVER said - and what this client has written and not yet sent is not the server's to take
+  // away. Overlay.reset() exists for the callers that do mean it.
+  static reset() {
+    LocalDatabase.dropCounts();
+    LocalDatabase.syncCountsPeriod = null;
+    LocalDatabase.#everSyncedAll = false;
+    LocalDatabase.#everSyncedTypes = new Set();
+    LocalDatabase.#carried = new Set();
+    LocalDatabase.#answers = new Map();
+    LocalDatabase.#carriedPoint = null;
+    LocalDatabase.#carriedRebuildSeq = null;
+    LocalDatabase.#carriedSyncTokensDigest = null;
+    LocalDatabase.#facts = {};
+    LocalDatabase.#finalSeq = null;
+    LocalDatabase.#liveCounts = new Map();
+    LocalDatabase.#promotedSeqs = new Map();
+    LocalDatabase.#queries = new Map();
+    LocalDatabase.#refilled = new Set();
+    LocalDatabase.#removals += 1;
+    LocalDatabase.#restoredAnswers = null;
+    LocalDatabase.#storedFactRemovals = [];
+    LocalDatabase.#storedOnlyFacts = {};
+    LocalDatabase.#syncTokensDigest = null;
+    LocalDatabase.#syncedAll = false;
+    LocalDatabase.#syncedTypes = new Set();
+    LocalDatabase.#tables = {};
+    LocalDatabase.#typeFinalSeqs = {};
+    LocalDatabase.#waiting = {};
+  }
+
+  // About how much text the given last ready answer takes in a page snapshot: its slot, its key, its
+  // term, which spells about as long as the key, and its ids.
+  static #answerLength(slot, {key, rootIds = []}) {
+    return rootIds.reduce(
+      (length, id) => length + String(id).length,
+      slot.length + key.length * 2,
+    );
+  }
+
+  // Whether the given stored place, taken under the given digest of the sync tokens, can be past
+  // the point the held rows were rendered at, which it is unless both read, both were taken under
+  // one digest, the place's rebuild seq isn't above the one the rows were rendered under and its
+  // seq is at or below the point. A seq that isn't all digits, an empty one included, reads as
+  // unknown rather than as a number, and a store naming no digest matches none.
+  static #isStoreAhead(cursor, syncTokensDigest) {
+    const point = LocalDatabase.#carriedPoint;
+
+    if (
+      typeof point !== "bigint" ||
+      typeof cursor !== "string" ||
+      syncTokensDigest !== LocalDatabase.#carriedSyncTokensDigest
+    ) {
+      return true;
+    }
+
+    if (LocalDatabase.#isRebuiltSincePages(cursor)) {
+      return true;
+    }
+
+    const seq = cursor.split(".", 1)[0];
+
+    return !/^\d+$/.test(seq) || BigInt(seq) > point;
+  }
+
+  // Whether a client standing at the given place did a rebuild since the oldest of the held pages was
+  // rendered, as far as it's known. A rebuild seq is noted only beside a point that reads, so with
+  // the point unknown the pages can be of any rebuild.
+  static #isRebuiltSincePages(cursor) {
+    const seq = LocalDatabase.rebuildSeqOf(cursor);
+
+    return (
+      seq > 0 &&
+      (typeof LocalDatabase.#carriedPoint !== "bigint" ||
+        seq > LocalDatabase.#carriedRebuildSeq)
+    );
+  }
+
+  static #copyEntry(entry) {
+    const copy = {numbers: Object.assign({}, entry.numbers), own: entry.own};
+
+    if (entry.shown !== undefined) {
+      copy.shown = Object.assign({}, entry.shown);
+    }
+
+    return copy;
+  }
+
+  // Whether the server had applied the given batch when it had applied this client's own batches up to
+  // the given number. A batch with no number has not been sent.
+  static #covers(appliedSeq, batch) {
+    return (
+      Number.isInteger(appliedSeq) &&
+      batch.seq !== null &&
+      batch.seq <= appliedSeq
+    );
+  }
+
+  // Whether what the given batch wrote can show: it is pending, or confirmed and in the base rows.
+  static #stands(batch) {
+    return batch.promoted || Overlay.holds(batch);
+  }
+
+  // The given batches without the ones the given number covers and the ones whose writes don't show.
+  static #uncovered(batches, appliedSeq) {
+    return new Set(
+      [...batches].filter(
+        (batch) =>
+          LocalDatabase.#stands(batch) &&
+          !LocalDatabase.#covers(appliedSeq, batch),
+      ),
+    );
+  }
+
+  // The given own rows (see #queries) without the batches the given number covers and the ones whose
+  // writes don't show, and without the rows left with none.
+  static #uncoveredOwn(own, appliedSeq) {
+    const left = new Map();
+
+    for (const [id, batches] of own) {
+      const uncovered = LocalDatabase.#uncovered(batches, appliedSeq);
+
+      if (uncovered.size > 0) {
+        left.set(id, uncovered);
+      }
+    }
+
+    return left;
+  }
+
+  // The points a fill's markers gave their types go once the fill is over, or another starts: the
+  // marker ending it makes its point everyone's, and a fill begun again says nothing of a type until
+  // its own marker.
+  static #dropTypeFinals() {
+    LocalDatabase.#typeFinalSeqs = {};
+  }
+
+  // The numbers waiting beside the rows go, and the ones a page showed stay.
+  static #dropHidden() {
+    for (const [type, entries] of Object.entries(LocalDatabase.#waiting)) {
+      for (const [id, entry] of Object.entries(entries)) {
+        entry.numbers = {};
+
+        LocalDatabase.#settleEntry(type, id);
+      }
+    }
+  }
+
+  static #dropCountable() {
+    for (const key of Object.keys(LocalDatabase.syncCounts)) {
+      if (LocalDatabase.countsLocally(key)) {
+        LocalDatabase.#forgetCount(key);
+      }
+    }
+  }
+
+  // Deleted first, so that a number filed again counts as the newest.
+  static #fileCount(key, count, types) {
+    LocalDatabase.#forgetCount(key);
+
+    if (LocalDatabase.#isCountable(types)) {
+      return;
+    }
+
+    LocalDatabase.syncCounts[key] = count;
+
+    if (types !== undefined) {
+      LocalDatabase.syncCountTypes[key] = types;
+    }
+  }
+
+  static #forgetCount(key) {
+    delete LocalDatabase.syncCounts[key];
+    delete LocalDatabase.syncCountTypes[key];
+  }
+
+  // A count reading a lazy type is never countable: the client holds only part of the type.
+  static #isCountable(types) {
+    return (
+      !LocalDatabase.#readsLazyType(types) &&
+      (LocalDatabase.#syncedAll ||
+        (types !== undefined &&
+          types.every((type) => LocalDatabase.#syncedTypes.has(type))))
+    );
+  }
+
+  static #lazyTypes() {
+    const list = globalThis.Hologram.sync?.lazyTypes ?? null;
+
+    if (LocalDatabase.#lazy.list !== list) {
+      LocalDatabase.#lazy = {list, set: new Set(list ?? [])};
+    }
+
+    return LocalDatabase.#lazy.set;
+  }
+
+  // A count with no types, which a snapshot of an earlier build can hold, may read one.
+  static #readsLazyType(types) {
+    if (types === undefined || types === null) {
+      return LocalDatabase.hasLazyTypes();
+    }
+
+    return types.some((type) => LocalDatabase.isLazyType(type));
+  }
+
+  // The numbers of the lazy count query under the given key, its live one and the ones pages carried,
+  // which answer in its place. They are spelled after the module and the field (see
+  // DataLayer.#carriedCount).
+  static #dropCounts(key) {
+    LocalDatabase.#liveCounts.delete(key);
+
+    for (const carriedKey of Object.keys(LocalDatabase.syncCounts)) {
+      if (carriedKey.endsWith(`/${key}`)) {
+        LocalDatabase.#forgetCount(carriedKey);
+      }
+    }
+  }
+
+  // Oldest first, which is the order the keys are in. The kept ones were filed last, so the walk
+  // ends at the first of them.
+  static #trimCounts(kept) {
+    const keys = Object.keys(LocalDatabase.syncCounts);
+
+    let excess = keys.length - CARRIED_COUNTS_LIMIT;
+    let length = keys.reduce((sum, key) => sum + key.length, 0);
+
+    for (const key of keys) {
+      if (
+        kept.has(key) ||
+        (excess <= 0 && length <= CARRIED_COUNT_KEYS_LENGTH_LIMIT)
+      ) {
+        return;
+      }
+
+      LocalDatabase.#forgetCount(key);
+
+      excess -= 1;
+      length -= key.length;
+    }
+  }
+
+  static #wasCountable(types) {
+    return (
+      !LocalDatabase.#readsLazyType(types) &&
+      (LocalDatabase.#everSyncedAll ||
+        (types !== undefined && types.every(LocalDatabase.wasTypeSynced)))
+    );
+  }
+
+  // Queues the given ids taken out of a set here, and the dropped ones only its stored copy names, to
+  // be taken out of the stored set when the frame is stored.
+  static #queueStoredRemoval(
+    type,
+    relationship,
+    sourceId,
+    isDropped,
+    removedIds,
+  ) {
+    const storedOnly =
+      LocalDatabase.#storedOnlyFacts[type]?.[relationship]?.[sourceId];
+
+    const storedOnlyIds = Array.from(storedOnly ?? []).filter(isDropped);
+
+    for (const id of storedOnlyIds) {
+      storedOnly.delete(id);
+    }
+
+    const targetIds = removedIds.concat(storedOnlyIds);
+
+    if (targetIds.length === 0) {
+      return;
+    }
+
+    LocalDatabase.#storedFactRemovals.push({
+      id: sourceId,
+      relationship,
+      targetIds,
+      type,
+    });
+  }
+
+  static #noteStoredOnly(type, relationship, sourceId, storedIds) {
+    const held = LocalDatabase.baseTargetIds(type, relationship, sourceId);
+    const storedOnly = storedIds.filter((id) => !held.has(id));
+
+    if (storedOnly.length === 0) {
+      return;
+    }
+
+    LocalDatabase.#filings += 1;
+
+    const typeFacts = (LocalDatabase.#storedOnlyFacts[type] ??= {});
+    const relationshipFacts = (typeFacts[relationship] ??= {});
+
+    relationshipFacts[sourceId] = new Set(storedOnly);
+  }
+
+  // The sets that can name a row of the given type, as `[holder type, names]`: its to-manys pointing
+  // at the type, and its inverses of a to-many whose source is of the type.
+  static #setsNaming(type) {
+    const sets = [];
+
+    for (const holderType of Object.keys(
+      globalThis.Hologram.sync?.model ?? {},
+    )) {
+      const relationships = Object.entries(
+        Model.relationships(holderType) ?? {},
+      )
+        .filter(
+          ([_name, relationship]) =>
+            relationship.toMany && relationship.type === type,
+        )
+        .map(([name]) => name);
+
+      const inverses = Object.entries(Model.inverses(holderType) ?? {})
+        .filter(
+          ([_name, inverse]) => !inverse.reference && inverse.type === type,
+        )
+        .map(([name]) => name);
+
+      const names = relationships.concat(inverses);
+
+      if (names.length > 0) {
+        sets.push([holderType, names]);
+      }
+    }
+
+    return sets;
+  }
+
+  // What a marker makes of the rows answers filed while the given types were being filled. One
+  // whose batch is at or below the number was in what the fill read, so unless a frame delivered
+  // it, the row is gone or its user may not read it. It stops being recorded, and the marker's
+  // sweep takes it if it is still carried. One above the number committed after the read, so its
+  // session judges it, and a marker naming no number makes no claim. Those stay recorded.
+  static #settlePromoted(types, appliedSeq) {
+    if (!Number.isInteger(appliedSeq)) {
+      return;
+    }
+
+    for (const [key, seq] of LocalDatabase.#promotedSeqs) {
+      const type = key.slice(0, key.indexOf(SEPARATOR));
+
+      if (types.has(type) && seq <= appliedSeq) {
+        LocalDatabase.#promotedSeqs.delete(key);
+      }
+    }
+  }
+
+  // The carried rows the given test picks, taken away and unmarked. Answers their ids, per type.
+  static #sweepCarried(picks) {
+    const swept = new Map();
+
+    for (const [type, id] of LocalDatabase.carriedEntries()) {
+      if (picks(type, id)) {
+        LocalDatabase.deleteRow(type, id);
+        LocalDatabase.unmarkCarried(type, id);
+
+        if (!swept.has(type)) {
+          swept.set(type, new Set());
+        }
+
+        swept.get(type).add(id);
+      }
+    }
+
+    return swept;
+  }
+
+  // Files every waiting or shown number at or below the final point into its row, the higher of
+  // the two when both are, on a copy of the row, since readers hold the rows they were handed. A
+  // shown number is a page's number of the version the row holds (see holdNumbers and putStored),
+  // or one the row held itself (see takeStoredFinal), so filing it puts no newer version's number
+  // on the row's values. It can be filed while a newer one waits: it is final, and older than what
+  // waits.
+  static #fileFinal() {
+    for (const [type, entries] of Object.entries(LocalDatabase.#waiting)) {
+      for (const [id, entry] of Object.entries(entries)) {
+        LocalDatabase.#fileEntry(type, id, entry);
+      }
+    }
+  }
+
+  // Files one row's waiting or shown numbers at or below the final point, as #fileFinal does for
+  // every row.
+  static #fileEntry(type, id, entry) {
+    const held = LocalDatabase.baseRow(type, id);
+
+    if (held === null) {
+      return;
+    }
+
+    let row = null;
+
+    for (const field of SEQUENCE_FIELDS) {
+      let filed = null;
+
+      for (const numbers of [entry.numbers, entry.shown ?? {}]) {
+        const number = numbers[field];
+
+        if (number !== undefined && LocalDatabase.#isFinal(type, number)) {
+          delete numbers[field];
+
+          if (filed === null || BigInt(number) > BigInt(filed)) {
+            filed = number;
+          }
+        }
+      }
+
+      const current = held[field] ?? null;
+
+      if (
+        filed !== null &&
+        (current === null || BigInt(filed) > BigInt(current))
+      ) {
+        row ??= Object.assign({}, held);
+        row[field] = filed;
+      }
+    }
+
+    if (row !== null) {
+      LocalDatabase.putRow(type, Model.readIntegers(type, row));
+    }
+
+    LocalDatabase.#settleEntry(type, id);
+  }
+
+  // Moves each number a stored row holds above the point back beside it, unless a newer one waits
+  // there already. A frame naming no place is stored with its rows filed under the point held then,
+  // while the point stored stays the one written with the last place (see Durability.persistFrame).
+  // Kept in the row, such a number would be one a reader finds while an older one stored beside
+  // another row still waits, and a count from it would never take that older one in.
+  static #holdStoredAbove(type, id) {
+    const held = LocalDatabase.baseRow(type, id);
+
+    const above = SEQUENCE_FIELDS.filter(
+      (field) =>
+        (held[field] ?? null) !== null &&
+        !LocalDatabase.#isFinal(type, held[field]),
+    );
+
+    if (above.length === 0) {
+      return;
+    }
+
+    const row = Object.assign({}, held);
+    const entry = LocalDatabase.#waitingEntry(type, id);
+
+    for (const field of above) {
+      const waiting = entry.numbers[field];
+
+      if (waiting === undefined || BigInt(waiting) < BigInt(held[field])) {
+        entry.numbers[field] = held[field];
+      }
+
+      row[field] = null;
+    }
+
+    LocalDatabase.putRow(type, row);
+  }
+
+  // Files each number a page's render hid into the given copy of a row not held yet when the point
+  // reaches it, and holds the rest back beside the row, in place of any waiting for the field: the
+  // page's is the number of the version it carries. Kept as the wire spelled them, as holdNumbers
+  // keeps a stream row's.
+  static #holdHidden(type, id, hidden, filed) {
+    for (const field of SEQUENCE_FIELDS) {
+      const number = hidden[field] ?? null;
+
+      if (number === null) {
+        continue;
+      }
+
+      if (LocalDatabase.#isFinal(type, number)) {
+        filed[field] = number;
+        continue;
+      }
+
+      LocalDatabase.#waitingEntry(type, id).numbers[field] = number;
+    }
+  }
+
+  // A waiting number as the wire spelled it, which is a string past 2^53.
+  static #readNumber(number) {
+    return typeof number === "string" ? BigInt(number) : (number ?? null);
+  }
+
+  // Whether two numbers are the same one, either as the wire spelled it, and neither missing.
+  static #sameNumber(a, b) {
+    return (
+      a !== null &&
+      a !== undefined &&
+      b !== null &&
+      b !== undefined &&
+      BigInt(a) === BigInt(b)
+    );
+  }
+
+  // Whether a number of the given type is final here: at or below the point every type has, or the
+  // one its type's marker gave it in the fill running now.
+  static #isFinal(type, number) {
+    if (number === null || number === undefined) {
+      return true;
+    }
+
+    return [
+      LocalDatabase.#finalSeq,
+      LocalDatabase.#typeFinalSeqs[type] ?? null,
+    ].some((point) => point !== null && BigInt(number) <= BigInt(point));
+  }
+
+  // A row whose created number is final is numbered, so it is no longer anybody's own, and an entry
+  // waiting for nothing goes.
+  static #settleEntry(type, id) {
+    const entries = LocalDatabase.#waiting[type];
+    const entry = entries?.[id];
+
+    if (entry === undefined) {
+      return;
+    }
+
+    if (!Object.hasOwn(entry.numbers, "server_created_seq")) {
+      entry.own = false;
+    }
+
+    if (entry.shown !== undefined && Object.keys(entry.shown).length === 0) {
+      delete entry.shown;
+    }
+
+    if (Object.keys(entry.numbers).length === 0 && entry.shown === undefined) {
+      delete entries[id];
+    }
+  }
+
+  // Keeps a number a page showed beside the row, unless one it showed before is newer. Only a row's
+  // own version's number is shown (see carryNumbers).
+  static #show(type, id, field, number) {
+    const entry = LocalDatabase.#waitingEntry(type, id);
+    const shown = entry.shown?.[field];
+
+    if (shown === undefined || BigInt(number) > BigInt(shown)) {
+      entry.shown ??= {};
+      entry.shown[field] = number;
+    }
+  }
+
+  // Takes the stored numbers a row the store filled waits for, each only when the row holds an
+  // older one for the field, or none, and no page showed one for it at least as new: that one is
+  // the version the row holds, and an older version's number filed under it would pass comparisons
+  // its own fails.
+  static #takeWaiting(type, id, stored) {
+    if (stored === undefined || stored === null) {
+      return;
+    }
+
+    const row = LocalDatabase.baseRow(type, id);
+    const entry = LocalDatabase.#waitingEntry(type, id);
+
+    for (const [field, number] of Object.entries(stored.numbers)) {
+      const held = row[field];
+      const shown = entry.shown?.[field];
+
+      if (
+        (held === null ||
+          held === undefined ||
+          BigInt(held) < BigInt(number)) &&
+        (shown === undefined || BigInt(shown) < BigInt(number))
+      ) {
+        entry.numbers[field] = number;
+      }
+    }
+
+    for (const [field, number] of Object.entries(stored.shown ?? {})) {
+      const held = row[field];
+
+      if (
+        held === null ||
+        held === undefined ||
+        BigInt(held) < BigInt(number)
+      ) {
+        LocalDatabase.#show(type, id, field, number);
+      }
+    }
+
+    entry.own ||= stored.own === true;
+
+    LocalDatabase.#settleEntry(type, id);
+  }
+
+  // Takes the stored own flag into a row the page brought: the row is this client's own while the
+  // created number the page hid waits, and the page can't say whose batch created it. With no
+  // created number waiting the flag is dropped again (see #settleEntry).
+  static #takeOwn(type, id, stored) {
+    if (stored?.own !== true) {
+      return;
+    }
+
+    LocalDatabase.#waitingEntry(type, id).own = true;
+    LocalDatabase.#settleEntry(type, id);
+  }
+
+  static #waitingEntry(type, id) {
+    let entries = LocalDatabase.#waiting[type];
+
+    if (!entries) {
+      entries = {};
+      LocalDatabase.#waiting[type] = entries;
+    }
+
+    entries[id] ??= {numbers: {}, own: false};
+
+    return entries[id];
+  }
+
+  // The facts a row is filed with: its to-many relationships', and its inverses' of a to-many.
+  //
+  // A relationship nothing has FILED a set for is left out, rather than written down as empty.
+  // `baseTargetIds` answers an empty set for both, so storing what it returns would turn "nobody
+  // has said" into "the server said none" - an assertion nobody made, which `restore` would then
+  // act on by filing it. The two are told apart by `hasFacts`, and the whole point of that
+  // distinction is lost if the snapshot flattens it.
+  static #toManyFacts(type, id) {
+    const facts = {};
+
+    const factNames = Object.entries(Model.relationships(type))
+      .filter(([_name, relationship]) => relationship.toMany)
+      .concat(
+        Object.entries(Model.inverses(type)).filter(
+          ([_name, inverse]) => !inverse.reference,
+        ),
+      )
+      .map(([name]) => name);
+
+    for (const name of factNames) {
+      if (LocalDatabase.hasFacts(type, name, id)) {
+        facts[name] = Array.from(LocalDatabase.baseTargetIds(type, name, id));
+      }
+    }
+
+    return facts;
+  }
+
+  static #targetIds(type, relationship, sourceId) {
+    let typeFacts = LocalDatabase.#facts[type];
+
+    if (!typeFacts) {
+      typeFacts = {};
+      LocalDatabase.#facts[type] = typeFacts;
+    }
+
+    let relationshipFacts = typeFacts[relationship];
+
+    if (!relationshipFacts) {
+      relationshipFacts = {};
+      typeFacts[relationship] = relationshipFacts;
+    }
+
+    let targets = relationshipFacts[sourceId];
+
+    if (!targets) {
+      targets = new Set();
+      relationshipFacts[sourceId] = targets;
+    }
+
+    return targets;
+  }
+
+  // A copy of the given row with its numbers replaced by null.
+  static #withoutNumbers(row) {
+    const numberless = Object.assign({}, row);
+
+    for (const field of SEQUENCE_FIELDS) {
+      if (Object.hasOwn(row, field)) {
+        numberless[field] = null;
+      }
+    }
+
+    return numberless;
+  }
+}
