@@ -60,6 +60,7 @@ defmodule Hologram.Migration.RowEffects do
   @type expr :: tuple
 
   @type table_effects :: %{
+          optional(:refused_keys) => list(table_key),
           columns: %{String.t() => expr},
           entity_type: module | nil,
           members: %{String.t() => atom},
@@ -68,7 +69,7 @@ defmodule Hologram.Migration.RowEffects do
           row_sets: list(tuple)
         }
 
-  @type table_key :: String.t() | {String.t(), non_neg_integer}
+  @type table_key :: String.t() | {String.t(), non_neg_integer} | {String.t(), :dropped}
 
   @type t :: %{table_key => table_effects}
 
@@ -158,19 +159,20 @@ defmodule Hologram.Migration.RowEffects do
   mapping, the tables the renders create that a create backfill makes rows in and the join tables
   a widened to-one moves rows into, keyed by their names in the model the renders leave. The columns
   are the attribute and to-one reference columns of that model's mapping, and a join table's
-  target_id.
+  target_id. A table the renders drop, which the migrator checks the ops before the drop over, is
+  kept as `{table, :dropped}`, by its name when dropped, with no columns, when a render refused a
+  column over it or required a value in it, with its entity type and, as `:refused_keys`, the
+  table and groups a render refused a column over, by the names they had when dropped.
   """
   @spec of(list(list(%{atom => any})), %{atom => any}) :: t
   def of(renders, model) do
-    term =
-      model
-      |> Mapper.derive_from_model!()
-      |> Schema.from_mapping()
+    mapping = Mapper.derive_from_model!(model)
+    term = Schema.from_mapping(mapping)
 
     {state, post_model} =
       renders
       |> Enum.with_index()
-      |> Enum.reduce({initial_state(term), model}, fn {ops, index}, {state, current} ->
+      |> Enum.reduce({initial_state(term, mapping), model}, fn {ops, index}, {state, current} ->
         render = Renderer.render(ops, current, validate_filled_adds: index == 0)
         state = Enum.reduce(render.transactional ++ render.tail, state, &interpret_with_groups/2)
 
@@ -261,14 +263,25 @@ defmodule Hologram.Migration.RowEffects do
   end
 
   # The tables and groups dev held no row of: the ones it refused a column over, and the ones whose
-  # rows were made from one of those.
+  # rows were made from one of those, a dropped one by the name it had when they were made. That
+  # name isn't skipped itself: a table the draft makes under it later holds rows of its own.
   defp empty_keys(dev) do
     refused = for {key, %{refused: [_first | _rest]}} <- dev, into: MapSet.new(), do: key
+
+    dropped =
+      for {_key, %{refused_keys: keys}} <- dev,
+          key <- keys,
+          not MapSet.member?(refused, key),
+          into: MapSet.new(),
+          do: key
 
     sources =
       for {key, %{row_sets: [row_set | _rest]}} <- dev, into: %{}, do: {key, source(row_set)}
 
-    add_made_from_empty(refused, sources)
+    refused
+    |> MapSet.union(dropped)
+    |> add_made_from_empty(sources)
+    |> MapSet.difference(dropped)
   end
 
   defp add_made_from_empty(empty, sources) do
@@ -454,7 +467,14 @@ defmodule Hologram.Migration.RowEffects do
     end)
   end
 
-  defp initial_state(term) do
+  # A table names its entity type from the start, for the refusals kept when it's dropped.
+  defp initial_state(term, mapping) do
+    entity_types =
+      for {entity_type, entry} <- mapping,
+          {table, _members} <- [{entry.table, nil} | join_members(entry)],
+          into: %{},
+          do: {table, entity_type}
+
     tables =
       Map.new(term.tables, fn {table, definition} ->
         columns =
@@ -462,7 +482,7 @@ defmodule Hologram.Migration.RowEffects do
             {column, {:orig, table, column, type}}
           end)
 
-        {table, new_table(columns, definition.columns)}
+        {table, %{new_table(columns, definition.columns) | entity_type: entity_types[table]}}
       end)
 
     # The columns NOT NULL at the start can't be nil, nor can a value a tightening required.
@@ -476,6 +496,7 @@ defmodule Hologram.Migration.RowEffects do
     # renders create are kept, by their column definitions, until rows are made in them.
     %{
       created: MapSet.new(),
+      dropped: %{},
       enum_types: term.enum_types,
       non_nil: non_nil,
       start_enum_types: term.enum_types,
@@ -496,22 +517,25 @@ defmodule Hologram.Migration.RowEffects do
   end
 
   # An entity's table and the join tables of its to-manys, whose target_id column holds the
-  # relationship, each with its groups.
+  # relationship, each with its groups, and the refusals of the tables dropped.
   defp effects(state, mapping) do
-    for {entity_type, entry} <- mapping,
-        {table, members} <- [{entry.table, entity_members(entry)} | join_members(entry)],
-        key <- [table | group_keys(state, table)],
-        %{} = table_effects <- [state.tables[key]],
-        into: %{} do
-      {key,
-       table_effects
-       |> Map.delete(:types)
-       |> Map.merge(%{
-         columns: Map.take(table_effects.columns, Map.keys(members)),
-         entity_type: entity_type,
-         members: members
-       })}
-    end
+    kept =
+      for {entity_type, entry} <- mapping,
+          {table, members} <- [{entry.table, entity_members(entry)} | join_members(entry)],
+          key <- [table | group_keys(state, table)],
+          %{} = table_effects <- [state.tables[key]],
+          into: %{} do
+        {key,
+         table_effects
+         |> Map.delete(:types)
+         |> Map.merge(%{
+           columns: Map.take(table_effects.columns, Map.keys(members)),
+           entity_type: entity_type,
+           members: members
+         })}
+      end
+
+    Map.merge(kept, state.dropped)
   end
 
   defp entity_members(entry),
@@ -575,11 +599,16 @@ defmodule Hologram.Migration.RowEffects do
     %{state | created: MapSet.put(state.created, op.table)}
   end
 
+  # The migrator checks the ops before a table's drop over the rows it holds then, so the refusals
+  # of a dropped table and its groups are kept, under the table's name and :dropped.
   defp interpret(%{op: :drop_table} = op, state) do
+    keys = [op.table | group_keys(state, op.table)]
+
     %{
       state
       | created: MapSet.delete(state.created, op.table),
-        tables: Map.drop(state.tables, [op.table | group_keys(state, op.table)])
+        dropped: keep_refusals(state, op.table, keys),
+        tables: Map.drop(state.tables, keys)
     }
   end
 
@@ -743,11 +772,13 @@ defmodule Hologram.Migration.RowEffects do
   # The join table the draft creates takes a row for each row whose reference isn't nil, holding the
   # reference's value. For a group's rows, it takes a group of its own.
   defp interpret(%{op: :widen_to_many} = op, state) do
-    with %{columns: columns, types: types} <- state.tables[op.table],
+    with %{columns: columns, types: types} = owner <- state.tables[op.table],
          {:ok, reference} <- Map.fetch(columns, op.column),
          {:ok, key} <- join_key(state, op) do
-      join_table =
+      join_table = %{
         new_table(%{"target_id" => reference}, %{"target_id" => %{type: types[op.column]}})
+        | entity_type: owner.entity_type
+      }
 
       join_table =
         if refused?(reference), do: %{join_table | refused: ["target_id"]}, else: join_table
@@ -782,6 +813,41 @@ defmodule Hologram.Migration.RowEffects do
 
   defp interpret_with_groups(op, state), do: interpret(op, state)
 
+  defp keep_refusals(state, table, keys) do
+    dropped = Enum.flat_map(keys, &List.wrap(state.tables[&1]))
+    refused = Enum.flat_map(dropped, & &1.refused)
+    required = Enum.flat_map(dropped, & &1.required)
+
+    refused_keys =
+      for key <- keys, match?(%{refused: [_first | _rest]}, state.tables[key]), do: key
+
+    if refused == [] and required == [] do
+      state.dropped
+    else
+      entity_type = Enum.find_value(dropped, & &1.entity_type)
+
+      Map.update(
+        state.dropped,
+        {table, :dropped},
+        %{
+          columns: %{},
+          entity_type: entity_type,
+          members: %{},
+          refused: Enum.sort(Enum.uniq(refused)),
+          refused_keys: refused_keys,
+          required: Enum.uniq(required),
+          row_sets: []
+        },
+        &%{
+          &1
+          | refused: Enum.sort(Enum.uniq(&1.refused ++ refused)),
+            refused_keys: Enum.uniq(&1.refused_keys ++ refused_keys),
+            required: Enum.uniq(&1.required ++ required)
+        }
+      )
+    end
+  end
+
   # The rows made in a table the draft creates are its rows, and in a table tracked already a group.
   defp put_created_rows(state, op, inputs) do
     target = op.entry.table
@@ -812,7 +878,8 @@ defmodule Hologram.Migration.RowEffects do
 
     %{
       new_table(Map.merge(nils, given), definitions)
-      | row_sets: [{:create_rows, which_rows(op), inputs}]
+      | entity_type: op.fill_target,
+        row_sets: [{:create_rows, which_rows(op), inputs}]
     }
   end
 

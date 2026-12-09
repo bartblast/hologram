@@ -884,6 +884,68 @@ defmodule Hologram.Migration.RowEffectsTest do
       assert RowEffects.differences(dev, production) == []
     end
 
+    test "rows created from a table dev refused a column over are left out once it's dropped" do
+      {dev, production} =
+        effects(
+          [
+            ~s(update_entity_type MyApp.Address do
+                 add_attribute :city, :string, optional: true
+               end),
+            ~s(update_entity_type MyApp.Address do
+                 update_attribute :city, optional: false
+               end),
+            ~s{update_entity_type MyApp.Address do
+                 update_attribute :city, default: "Rome"
+                 add_relationship :place, MyApp.Place, optional: true, backfill: create(name: city)
+               end},
+            ~s(update_entity_type MyApp.Address do
+                 delete_relationship :place
+               end
+
+               delete_entity_type MyApp.Address)
+          ],
+          @places_base
+        )
+
+      assert %{refused: ["city"]} = dev[{"my_app_address", :dropped}]
+      assert Map.has_key?(dev, {"my_app_place", 0})
+      assert RowEffects.differences(dev, production) == []
+    end
+
+    test "a table the draft creates and drops names its entity type with its refusals" do
+      {dev, production} =
+        effects([
+          ~s{create_entity_type MyApp.Place do
+               add_attribute :name, :string
+             end
+
+             update_entity_type MyApp.Address do
+               add_relationship :place, MyApp.Place, optional: true, backfill: create(name: street)
+             end
+
+             update_entity_type MyApp.Place do
+               add_attribute :kind, :string, default: "city"
+             end},
+          ~s{update_entity_type MyApp.Place do
+               update_attribute :kind, default: nil
+               rename_attribute :kind, :sort
+             end
+
+             update_entity_type MyApp.Address do
+               delete_relationship :place
+             end
+
+             delete_entity_type MyApp.Place}
+        ])
+
+      assert [
+               %{
+                 entity_type: MyApp.Place,
+                 production: {:refused, {"my_app_place", :dropped}, "sort"}
+               }
+             ] = RowEffects.differences(dev, production)
+    end
+
     test "a default of rows created in a table the draft creates changed in two later runs differs" do
       {dev, production} =
         effects([
@@ -1237,6 +1299,51 @@ defmodule Hologram.Migration.RowEffectsTest do
                  production: {:refused, "my_app_address", "remark"}
                }
              ] = RowEffects.differences(dev, production)
+    end
+
+    test "keeps a column production refuses over a table a later line drops" do
+      {dev, production} =
+        effects([
+          ~s(update_entity_type MyApp.Address do
+               add_attribute :city, :string, default: "Rome"
+             end),
+          ~s(update_entity_type MyApp.Address do
+               update_attribute :city, default: nil
+               rename_attribute :city, :town
+             end
+
+             delete_entity_type MyApp.Address)
+        ])
+
+      assert [
+               %{
+                 column: "town",
+                 entity_type: MyApp.Address,
+                 member: nil,
+                 production: {:refused, {"my_app_address", :dropped}, "town"}
+               }
+             ] = RowEffects.differences(dev, production)
+    end
+
+    test "skips a table a later line drops when dev refused a column over it too" do
+      {dev, production} =
+        effects([
+          ~s(update_entity_type MyApp.Address do
+               add_attribute :city, :string, optional: true
+             end),
+          ~s(update_entity_type MyApp.Address do
+               update_attribute :city, optional: false
+             end),
+          ~s(update_entity_type MyApp.Address do
+               rename_attribute :city, :town
+             end
+
+             delete_entity_type MyApp.Address)
+        ])
+
+      assert %{refused: ["town"]} = dev[{"my_app_address", :dropped}]
+      assert %{refused: ["town"]} = production[{"my_app_address", :dropped}]
+      assert RowEffects.differences(dev, production) == []
     end
 
     test "names a column only production refuses" do

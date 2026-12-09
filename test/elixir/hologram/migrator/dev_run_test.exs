@@ -1492,6 +1492,44 @@ defmodule Hologram.Migrator.DevRunTest do
       end)
     end
 
+    test "fails when production would refuse rows over a column of a table a later line drops",
+         %{model: model, scratch: scratch} do
+      opts = opts!("production_refuses_rows_dropped")
+      path = draft_path(opts)
+
+      route(scratch, fn ->
+        apply_first_run(opts, city_draft_text(opts), model)
+
+        text = """
+        defmodule #{inspect(opts[:namespace])}.Draft do
+          use Hologram.Migration
+
+          update_entity_type MyApp.Task do
+            add_attribute :city, :string, default: "Rome"
+            update_attribute :city, default: nil
+            rename_attribute :city, :town
+          end
+
+          delete_entity_type MyApp.Task
+        end
+        """
+
+        File.write!(path, text)
+        draft = Generator.compile_draft(path)
+
+        assert {:failed, reason} =
+                 run([@create], draft, model_after(draft.ops), @context, opts)
+
+        assert reason =~
+                 "the finalized migration would refuse MyApp.Task rows that existed before the " <>
+                   ~s(draft, over the "town" column values the dev database gave them: )
+
+        assert length(Migrator.draft_row().ops) == 1
+        assert cities() == ["Rome"]
+        assert read_draft(opts) == text
+      end)
+    end
+
     test "fails, saying how to go on, when no backfill keeps the rows the runs gave them", %{
       scratch: scratch
     } do
