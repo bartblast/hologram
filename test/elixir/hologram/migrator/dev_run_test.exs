@@ -123,18 +123,22 @@ defmodule Hologram.Migrator.DevRunTest do
   # The given draft text with an update_entity_type block on MyApp.Task holding the given line
   # appended to its module.
   defp append_block(text, line) do
-    String.replace(text, ~r/\nend\n\z/, """
+    String.replace(
+      text,
+      ~r/\nend\n\z/,
+      normalize_newlines("""
 
-      update_entity_type MyApp.Task do
-        #{line}
+        update_entity_type MyApp.Task do
+          #{line}
+        end
       end
-    end
-    """)
+      """)
+    )
   end
 
   # The draft text of a required city on MyApp.Task, filled by its default.
   defp city_draft_text(opts) do
-    """
+    normalize_newlines("""
     defmodule #{inspect(opts[:namespace])}.Draft do
       use Hologram.Migration
 
@@ -142,7 +146,7 @@ defmodule Hologram.Migrator.DevRunTest do
         add_attribute :city, :string, default: "Rome"
       end
     end
-    """
+    """)
   end
 
   defp cities do
@@ -161,7 +165,7 @@ defmodule Hologram.Migrator.DevRunTest do
 
   # A draft of MyApp.Task updated by the given body.
   defp task_draft_text(opts, body) do
-    """
+    normalize_newlines("""
     defmodule #{inspect(opts[:namespace])}.Draft do
       use Hologram.Migration
 
@@ -169,7 +173,7 @@ defmodule Hologram.Migrator.DevRunTest do
     #{body}
       end
     end
-    """
+    """)
   end
 
   # The dev database applying the draft of the given text in a run of its own, past a task that
@@ -336,10 +340,12 @@ defmodule Hologram.Migrator.DevRunTest do
 
   defp draft_path(opts), do: Path.join(opts[:dir], "draft.ex")
 
+  # The test file's heredocs hold CRLF line breaks where it's checked out with them, while the
+  # generator writes LF ones.
   defp write_draft(opts, text) do
     opts
     |> draft_path()
-    |> File.write!(text)
+    |> File.write!(normalize_newlines(text))
   end
 
   # A draft of the given ops whose file holds the text it compiled from.
