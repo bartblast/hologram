@@ -86,7 +86,10 @@ defmodule Hologram.Migration.RowEffectsTest do
       |> Rows.migrate(MyApp.Address, row)
     end)
   rescue
-    RuntimeError -> :refused
+    error in RuntimeError ->
+      if error.message =~ "nothing fills it",
+        do: :refused,
+        else: reraise(error, __STACKTRACE__)
   end
 
   defp assert_same(runs, row \\ @row) do
