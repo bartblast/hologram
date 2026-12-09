@@ -8,9 +8,8 @@ defmodule HologramFeatureTests.Components.BackBeforeRuntimeLayout do
   # A test arms the inline script through `sessionStorage` and reloads the page with the script
   # below it held back. The browser runs the rest of the document, the runtime's inline script
   # first, only when the held script has arrived, so the Back is done by then. The driver runs no
-  # command while the document loads, so the script is what presses Back. It also records, by the
-  # time the document is left, whether a page was mounted in it and whether the runtime's inline
-  # script found the Back done already, rather than heard its popstate.
+  # command while the document loads, so the script is what presses Back. It also marks the
+  # document it runs in, which a reload would take the mark away with.
   def template do
     ~HOLO"""
     <!DOCTYPE html>
@@ -28,18 +27,7 @@ defmodule HologramFeatureTests.Components.BackBeforeRuntimeLayout do
               }
 
               sessionStorage.removeItem("history_url_back_before_runtime");
-
-              addEventListener("pagehide", () => {
-                sessionStorage.setItem(
-                  "history_url_back_before_runtime_found",
-                  globalThis.Hologram?._entryMismatch === true
-                );
-
-                sessionStorage.setItem(
-                  "history_url_back_before_runtime_mounted",
-                  (globalThis.Hologram?.mountedPage ?? null) !== null
-                );
-              });
+              globalThis.__thisPageLoad = "held";
 
               history.back();
             })();
