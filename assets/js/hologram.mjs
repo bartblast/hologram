@@ -2052,6 +2052,14 @@ export default class Hologram {
     };
   }
 
+  // Drops the entry listed under the given key, if any (see untaggedEntries), and returns null, as
+  // #findUntaggedEntry does for an entry it drops.
+  static #dropUntaggedEntry(entryKey) {
+    $.#removeUntaggedEntry(entryKey);
+
+    return null;
+  }
+
   // The listed entry the tab left untagged under the given key (see untaggedEntries), when its path
   // is still the given one, the path of the entry with that key. A navigation that replaces the
   // entry, as location.replace does, keeps its key for another page, and an entry listed under
@@ -2540,10 +2548,9 @@ export default class Hologram {
   // Gives the document's page its history id, from the entry the document was loaded for (see
   // takeOverPopstates).
   static initHistoryId(documentEntry) {
-    const untaggedEntry = $.#findUntaggedEntry(
-      documentEntry.key,
-      documentEntry.pathname,
-    );
+    const untaggedEntry = $.#isLoadOfExistingEntry()
+      ? $.#findUntaggedEntry(documentEntry.key, documentEntry.pathname)
+      : $.#dropUntaggedEntry(documentEntry.key);
 
     if (untaggedEntry !== null) {
       // The entry an earlier document left untagged (see untaggedEntries). The page takes the id
@@ -2774,6 +2781,18 @@ export default class Hologram {
   // entries the earlier page pushed. A browser that keeps no record of it answers no, and so does
   // the reload an earlier document made for a press found by address (see #reloadEntry): the press
   // was handled, and a change of address since is one a script made.
+  // Whether the document was loaded for an entry the tab already had, by a reload or by Back or
+  // Forward, rather than by a navigation, which makes a new entry or replaces one. A replacement,
+  // as location.replace makes, keeps the entry's key, and even its path when only the query string
+  // changes, but its document is another page, so it takes no id listed for the entry (see
+  // untaggedEntries). Where the browser keeps no record of how the document was loaded, it is
+  // taken for a navigation.
+  static #isLoadOfExistingEntry() {
+    const type = $.#navigationTiming()?.type;
+
+    return type === "reload" || type === "back_forward";
+  }
+
   static #isLoadFromHistory() {
     if ($.#isNotedReload) {
       return false;

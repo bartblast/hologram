@@ -7535,10 +7535,19 @@ describe("Hologram", () => {
   });
 
   describe("initHistoryId()", () => {
-    let consoleErrorStub, fetchStub, originalHistoryId, reloadStub;
+    let consoleErrorStub,
+      fetchStub,
+      getEntriesByTypeStub,
+      originalHistoryId,
+      reloadStub;
 
     beforeEach(() => {
       originalHistoryId = Hologram.historyId;
+
+      // A reload of the entry, unless a test says otherwise.
+      getEntriesByTypeStub = sinon.stub(performance, "getEntriesByType");
+      stubNavigationType("reload");
+
       consoleErrorStub = sinon.stub(console, "error");
       fetchStub = sinon.stub(Client, "fetchPageDigest");
       reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
@@ -7546,6 +7555,7 @@ describe("Hologram", () => {
     });
 
     afterEach(() => {
+      getEntriesByTypeStub.restore();
       reloadStub.restore();
       fetchStub.restore();
       consoleErrorStub.restore();
@@ -7585,6 +7595,9 @@ describe("Hologram", () => {
     const stubCurrentEntry = (key) => {
       globalThis.navigation = {currentEntry: {key: key}};
     };
+
+    const stubNavigationType = (type) =>
+      getEntriesByTypeStub.withArgs("navigation").returns([{type}]);
 
     it("takes the id of the entry the document was loaded for", () => {
       stubCurrentEntry("key-init-document");
@@ -7705,6 +7718,33 @@ describe("Hologram", () => {
           path: window.location.pathname,
         },
       });
+    });
+
+    it("takes the id an earlier document gave the page of a listed entry when the document was loaded by Back or Forward", () => {
+      stubNavigationType("back_forward");
+      listEntry("history-init-page-6");
+      stubCurrentEntry("key-init-document");
+
+      Hologram.initHistoryId(documentEntry());
+
+      assert.equal(Hologram.historyId, "history-init-page-6");
+      assert.equal(history.state, "history-init-page-6");
+      assert.isNull(storedList());
+    });
+
+    // A navigation that replaced the entry, as location.replace does, kept its key and its path for
+    // another page, like the same path with another query string.
+    it("drops a listed entry with the same path when a navigation replaced it with the document", () => {
+      stubNavigationType("navigate");
+      listEntry("history-init-page-7");
+      stubCurrentEntry("key-init-document");
+
+      Hologram.initHistoryId(documentEntry());
+
+      assert.match(Hologram.historyId, /^hologram-/);
+      assert.equal(history.state, Hologram.historyId);
+      assert.equal(Hologram.untaggedEntries.size, 0);
+      assert.isNull(storedList());
     });
 
     // A navigation that replaced the entry, as location.replace does, kept its key for another
