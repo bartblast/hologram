@@ -2388,6 +2388,63 @@ describe("LocalDatabase", () => {
       assert.deepEqual(LocalDatabase.carriedEntries(), []);
     });
 
+    // The record describes only the copy the answer filed, so a copy a page carries once that one
+    // is gone is swept like any other.
+    describe("drops a copy a page carried after the delivered answer copy was deleted", () => {
+      beforeEach(() => {
+        promoted(5);
+
+        LocalDatabase.unmarkCarried(TASK, "t1");
+        LocalDatabase.deleteRow(TASK, "t1");
+        LocalDatabase.putRow(TASK, {id: "t1", title: "carried"});
+        LocalDatabase.markCarried(TASK, "t1");
+      });
+
+      it("at a marker naming no number", () => {
+        LocalDatabase.markTypesSynced([TASK], null);
+
+        assert.isNull(LocalDatabase.baseRow(TASK, "t1"));
+        assert.deepEqual(LocalDatabase.carriedEntries(), []);
+      });
+
+      it("at a marker below the answer's batch", () => {
+        LocalDatabase.markTypesSynced([TASK], 4);
+
+        assert.isNull(LocalDatabase.baseRow(TASK, "t1"));
+        assert.deepEqual(LocalDatabase.carriedEntries(), []);
+      });
+
+      it("at the marker for everything", () => {
+        LocalDatabase.markAllSynced();
+
+        assert.isNull(LocalDatabase.baseRow(TASK, "t1"));
+        assert.deepEqual(LocalDatabase.carriedEntries(), []);
+      });
+    });
+
+    it("drops a copy a page carried after the answer copy was deleted before any delivery", () => {
+      promoted(5);
+
+      LocalDatabase.deleteRow(TASK, "t1");
+      LocalDatabase.putRow(TASK, {id: "t1", title: "carried"});
+      LocalDatabase.markCarried(TASK, "t1");
+      LocalDatabase.markTypesSynced([TASK], null);
+
+      assert.isNull(LocalDatabase.baseRow(TASK, "t1"));
+      assert.deepEqual(LocalDatabase.carriedEntries(), []);
+    });
+
+    it("drops a delivered answer copy carried again", () => {
+      promoted(5);
+
+      LocalDatabase.unmarkCarried(TASK, "t1");
+      LocalDatabase.markCarried(TASK, "t1");
+      LocalDatabase.markTypesSynced([TASK], null);
+
+      assert.isNull(LocalDatabase.baseRow(TASK, "t1"));
+      assert.deepEqual(LocalDatabase.carriedEntries(), []);
+    });
+
     it("keeps the row at a marker of an older node, which names no number at all", () => {
       promoted(3);
 

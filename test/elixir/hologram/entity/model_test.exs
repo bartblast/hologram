@@ -208,7 +208,7 @@ defmodule Hologram.Entity.ModelTest do
 
   describe "current/0" do
     setup do
-      on_exit(&reset_caches/0)
+      on_exit(&reset_model_caches/0)
 
       reset_caches()
     end
@@ -3694,7 +3694,7 @@ defmodule Hologram.Entity.ModelTest do
 
   describe "identified/0" do
     setup do
-      on_exit(&reset_caches/0)
+      on_exit(&reset_model_caches/0)
 
       reset_caches()
     end
@@ -3750,7 +3750,7 @@ defmodule Hologram.Entity.ModelTest do
 
   describe "put_facts/3" do
     setup do
-      on_exit(&reset_caches/0)
+      on_exit(&reset_model_caches/0)
 
       reset_caches()
     end
@@ -3954,7 +3954,7 @@ defmodule Hologram.Entity.ModelTest do
     end
 
     test "says a build declaring no entity type has no data model" do
-      on_exit(&reset_caches/0)
+      on_exit(&reset_model_caches/0)
 
       put_facts([], [], nil)
 
