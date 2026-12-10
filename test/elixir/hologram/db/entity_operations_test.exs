@@ -2130,7 +2130,11 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert entity.id == created.id
       assert entity.created_at == created.created_at
       assert entity.updated_at == updated.updated_at
-      assert entity.__meta__ == %Metadata{revisions: %{a: revision, b: revision, c: revision}}
+
+      assert entity.__meta__ == %Metadata{
+               revisions: %{a: revision, b: revision, c: revision},
+               stamp: revision
+             }
     end
 
     test "reads a to-one reference back" do

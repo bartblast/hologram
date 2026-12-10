@@ -197,7 +197,9 @@ defmodule Hologram.DB.EntityOperations do
   # The row of the given type and id as the newest delete with a seq above the given one removed it,
   # for a row that is gone: its fields, and its created_at and updated_at as it last held them. Every
   # settable field's revision is the delete's stamp, so once restore/1 puts the row back, an edit made
-  # before the delete loses against it and one made after it wins, whatever order they arrive in.
+  # before the delete loses against it and one made after it wins, whatever order they arrive in. The
+  # metadata's stamp is the delete's too, for a caller to weigh an edit of a type with no settable
+  # fields against it.
   # Nil when the row stands, when no delete sits above the seq, when the newest was written under
   # another model or by a batch of the given replica, whose writer knew the row was gone, or when a
   # value it kept doesn't read back as its field's type.
@@ -218,7 +220,7 @@ defmodule Hologram.DB.EntityOperations do
 
       struct!(
         entity_type,
-        Map.merge(fields, %{id: id, __meta__: %Metadata{revisions: revisions}})
+        Map.merge(fields, %{id: id, __meta__: %Metadata{revisions: revisions, stamp: revision}})
       )
     else
       _not_deleted -> nil

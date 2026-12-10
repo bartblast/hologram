@@ -186,6 +186,28 @@ defmodule Hologram.WriteBatch do
     end
   end
 
+  defp apply_edges(write, followers, index, batch) do
+    edges =
+      [Write.edge_op(write)]
+      |> Map.new()
+      |> Map.merge(edge_ops(followers))
+
+    write.entity_type
+    |> edge_targets(edges)
+    |> restore_targets(batch)
+
+    result =
+      write
+      |> Write.to_entity()
+      |> put_edges(edges)
+      |> Writer.update(edge_stamp: write.stamp)
+
+    case result do
+      :ok -> {%{}, nil}
+      {:error, violations} -> Connection.rollback({:rejected, index, violations})
+    end
+  end
+
   defp apply_revocation(write, row) do
     case Merge.resolve_delete(write.base_revisions, write.stamp, row.__meta__.revisions) do
       :delete ->
@@ -310,6 +332,30 @@ defmodule Hologram.WriteBatch do
     end
   end
 
+  defp apply_update(write, row, followers, index, batch) do
+    edges = edge_ops(followers)
+
+    {changes, lost} =
+      Merge.resolve(write.new_data, write.base_revisions, write.stamp, row.__meta__.revisions)
+
+    restore_targets(
+      to_one_targets(write.entity_type, write.entity_id, changes) ++
+        edge_targets(write.entity_type, edges),
+      batch
+    )
+
+    amounts = Map.new(write.attribute_ops, fn {name, {:increment, amount}} -> {name, amount} end)
+
+    unjudged = Writer.check_update!(row, write.new_data, amounts, edges, write.stamp)
+    check_values(write, index)
+
+    apply_changes(write, changes, edges, index)
+
+    # A column whose stated value no rule could judge doesn't come back: what stands in it was
+    # never shown to be this user's to read.
+    {lost_values(write, lost), replacement_columns(lost -- unjudged)}
+  end
+
   # Each clause answers what the write LOST - nothing, or the values a newer edit kept it from
   # setting - and what of the row to answer in their place: nothing, the columns it lost, the ones a
   # cancel is about, or the whole row. The answer itself is read off the row once the batch is done,
@@ -365,28 +411,10 @@ defmodule Hologram.WriteBatch do
   # write leaves its row pointing at: one deleted after the writer's copy comes back before anything
   # reads it.
   defp apply_write(%Write{op: :update} = write, followers, index, batch) do
-    row = lock_row(write, index)
-    edges = edge_ops(followers)
-
-    {changes, lost} =
-      Merge.resolve(write.new_data, write.base_revisions, write.stamp, row.__meta__.revisions)
-
-    restore_targets(
-      to_one_targets(write.entity_type, write.entity_id, changes) ++
-        edge_targets(write.entity_type, edges),
-      batch
-    )
-
-    amounts = Map.new(write.attribute_ops, fn {name, {:increment, amount}} -> {name, amount} end)
-
-    unjudged = Writer.check_update!(row, write.new_data, amounts, edges, write.stamp)
-    check_values(write, index)
-
-    apply_changes(write, changes, edges, index)
-
-    # A column whose stated value no rule could judge doesn't come back: what stands in it was
-    # never shown to be this user's to read.
-    {lost_values(write, lost), replacement_columns(lost -- unjudged)}
+    case lock_row(write, index, batch) do
+      :dropped -> {%{}, nil}
+      row -> apply_update(write, row, followers, index, batch)
+    end
   end
 
   # A revocation is judged against the grant as the store holds it, locked for the batch: the
@@ -452,26 +480,9 @@ defmodule Hologram.WriteBatch do
   # stamp is the others' too.
   defp apply_write(%Write{op: op} = write, followers, index, batch)
        when op in [:add_relationship, :delete_relationship] do
-    lock_row(write, index)
-
-    edges =
-      [Write.edge_op(write)]
-      |> Map.new()
-      |> Map.merge(edge_ops(followers))
-
-    write.entity_type
-    |> edge_targets(edges)
-    |> restore_targets(batch)
-
-    result =
-      write
-      |> Write.to_entity()
-      |> put_edges(edges)
-      |> Writer.update(edge_stamp: write.stamp)
-
-    case result do
-      :ok -> {%{}, nil}
-      {:error, violations} -> Connection.rollback({:rejected, index, violations})
+    case lock_row(write, index, batch) do
+      :dropped -> {%{}, nil}
+      _row -> apply_edges(write, followers, index, batch)
     end
   end
 
@@ -755,10 +766,28 @@ defmodule Hologram.WriteBatch do
     recorded_answer(batch, raw, actor_id) || {:ok, answer}
   end
 
-  defp lock_row(write, index) do
+  # The row an update or an edge write acts on, locked for the batch. One deleted after the writer's
+  # copy, by someone else, comes back like a row a write points at (see restore_targets/2) when the
+  # write is newer than the delete, and the write applies to it. When the delete is the newer, the
+  # write loses to it the way it loses to a newer edit: :dropped, and the batch goes on. A row that
+  # can't come back - and one this writer's own replica deleted, which it knew was gone - refuses
+  # the write as before.
+  defp lock_row(write, index, batch) do
     case EntityOperations.get(write.entity_type, write.entity_id, lock: :update) do
-      nil -> Connection.rollback({:rejected, index, :entity_not_found})
+      nil -> restore_written(write, index, batch)
       row -> row
+    end
+  end
+
+  # Weighed only once the row would come back, so a write the delete beats is dropped quietly only
+  # where a newer one would have restored it, and anything else answers as a row that isn't there.
+  defp restore_written(%Write{entity_id: id, entity_type: entity_type} = write, index, batch) do
+    with copy_seq when copy_seq != nil <- copy_seq(batch.copy),
+         {:ok, _row} <- restore_deleted({entity_type, id}, copy_seq, [], write.stamp) do
+      EntityOperations.get(entity_type, id, lock: :update)
+    else
+      {:error, :older_than_delete} -> :dropped
+      _not_restored -> Connection.rollback({:rejected, index, :entity_not_found})
     end
   end
 
@@ -1650,8 +1679,8 @@ defmodule Hologram.WriteBatch do
   # target that can't come back, a row the user may not read - leaves nothing behind, and the write
   # is refused as before, for a target that isn't there. Neither does a job, whose framework fields
   # would come back and could have it run again, nor a user, whose deleted account would be one to
-  # sign in to again. A row's to-many edges don't come back: their targets may be gone. Nothing is asked of a batch that
-  # names no copy, and the copy is placed only once a target is found gone.
+  # sign in to again. A row's to-many edges don't come back: their targets may be gone. Nothing is
+  # asked of a batch that names no copy, and the copy is placed only once a target is found gone.
   defp restore_targets([], _batch), do: :ok
 
   defp restore_targets(_targets, %{copy: nil}), do: :ok
@@ -1672,8 +1701,9 @@ defmodule Hologram.WriteBatch do
     do: EntityOperations.get(entity_type, id, lock: :key_share) == nil
 
   # The given ones are the rows whose restore led here, so a chain that leads back to one of them
-  # ends rather than going round.
-  defp restore_deleted({entity_type, id} = target, copy_seq, restoring) do
+  # ends rather than going round. Given the stamp of a write of the row itself, the row stays only
+  # when the write is newer than its delete: an older one is answered as such, with nothing restored.
+  defp restore_deleted({entity_type, id} = target, copy_seq, restoring, stamp \\ nil) do
     Connection.transaction(fn ->
       %{replica_id: replica_id} = Ref.get()
 
@@ -1683,13 +1713,20 @@ defmodule Hologram.WriteBatch do
            %{} = entity <- EntityOperations.deleted_since(entity_type, id, copy_seq, replica_id),
            :ok <- restore_chain(entity, copy_seq, [target | restoring]),
            {:ok, row} <- EntityOperations.restore(entity),
-           true <- Auth.can?(Context.actor_user_id(), :read, row) do
+           true <- Auth.can?(Context.actor_user_id(), :read, row),
+           :newer <- weigh_against_delete(stamp, entity) do
         row
       else
+        :older_than_delete -> Connection.rollback(:older_than_delete)
         _not_restored -> Connection.rollback(:not_restored)
       end
     end)
   end
+
+  defp weigh_against_delete(nil, _entity), do: :newer
+
+  defp weigh_against_delete(stamp, entity),
+    do: if(stamp > entity.__meta__.stamp, do: :newer, else: :older_than_delete)
 
   defp restore_chain(%entity_type{id: id} = entity, copy_seq, restoring) do
     entity_type

@@ -4366,6 +4366,135 @@ defmodule Hologram.WriteBatchTest do
                rejected(0, %{project_id: [:not_found]})
     end
 
+    test "brings back a row deleted after the copy that an update newer than the delete edits" do
+      project = create_project()
+      task = create_task(project)
+      copy = copy_cursor()
+      deleted_stamp = stamp_above(task)
+      :ok = EntityOperations.delete(Todo, task.id, stamp: deleted_stamp)
+
+      write =
+        update_write(Todo, task.id, %{"title" => "edited"},
+          base_revisions: base_revisions(task),
+          stamp: deleted_stamp + 1
+        )
+
+      assert {:ok, %{"status" => "confirmed", "overridden_values" => overridden_values}} =
+               run(envelope([write], copy: copy), server())
+
+      assert overridden_values == %{}
+
+      project_id = project.id
+
+      assert %Todo{project_id: ^project_id, title: "edited"} =
+               EntityOperations.get(Todo, task.id)
+    end
+
+    test "drops an update of a row deleted after the copy that the delete is newer than" do
+      project = create_project()
+      task = create_task(project)
+      copy = copy_cursor()
+      deleted_stamp = stamp_above(task)
+      :ok = EntityOperations.delete(Todo, task.id, stamp: deleted_stamp)
+
+      writes = [
+        update_write(Todo, task.id, %{"title" => "edited"},
+          base_revisions: base_revisions(task),
+          stamp: deleted_stamp
+        ),
+        update_write(Project, project.id, %{"name" => "renamed"},
+          base_revisions: base_revisions(project),
+          stamp: stamp_above(project)
+        )
+      ]
+
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes, copy: copy), server())
+
+      assert EntityOperations.get(Todo, task.id) == nil
+      assert %Project{name: "renamed"} = EntityOperations.get(Project, project.id)
+    end
+
+    test "brings back a row deleted after the copy that an edge write newer than the delete edits" do
+      board =
+        %{name: "kept"}
+        |> Board.new()
+        |> DB.create!()
+
+      project = create_project()
+      copy = copy_cursor()
+      deleted_stamp = stamp_above(board)
+      :ok = EntityOperations.delete(Board, board.id, stamp: deleted_stamp)
+
+      write =
+        edge_write("add_relationship", Board, board.id, "projects", project.id,
+          stamp: deleted_stamp + 1
+        )
+
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope([write], copy: copy), server())
+
+      assert %Board{name: "kept"} = EntityOperations.get(Board, board.id)
+      assert count_edges(Board, :projects, board.id, project.id) == 1
+    end
+
+    test "drops an edge write of a row deleted after the copy that the delete is newer than" do
+      board = DB.create!(Board.new())
+      project = create_project()
+      copy = copy_cursor()
+      deleted_stamp = stamp_above(board)
+      :ok = EntityOperations.delete(Board, board.id, stamp: deleted_stamp)
+
+      writes = [
+        edge_write("add_relationship", Board, board.id, "projects", project.id,
+          stamp: deleted_stamp
+        ),
+        update_write(Project, project.id, %{"name" => "renamed"},
+          base_revisions: base_revisions(project),
+          stamp: stamp_above(project)
+        )
+      ]
+
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes, copy: copy), server())
+
+      assert EntityOperations.get(Board, board.id) == nil
+      assert %Project{name: "renamed"} = EntityOperations.get(Project, project.id)
+    end
+
+    test "refuses an update of a row an earlier batch of the writer's replica deleted after the copy" do
+      task = create_task(create_project())
+      replica_id = UUID.uuid4()
+      copy = copy_cursor()
+      deleted_stamp = stamp_above(task)
+      delete = seen_delete(task, deleted_stamp)
+
+      assert {:ok, %{"status" => "confirmed"}} =
+               run(envelope([delete], replica_id: replica_id, copy: copy), server())
+
+      update =
+        update_write(Todo, task.id, %{"title" => "edited"},
+          base_revisions: base_revisions(task),
+          stamp: deleted_stamp + 1
+        )
+
+      assert run(envelope([update], replica_id: replica_id, seq: 2, copy: copy), server()) ==
+               rejected(0, :entity_not_found)
+
+      assert EntityOperations.get(Todo, task.id) == nil
+    end
+
+    test "refuses an update of a row deleted since when the batch names no copy" do
+      task = create_task(create_project())
+      deleted_stamp = stamp_above(task)
+      :ok = EntityOperations.delete(Todo, task.id, stamp: deleted_stamp)
+
+      write =
+        update_write(Todo, task.id, %{"title" => "edited"},
+          base_revisions: base_revisions(task),
+          stamp: deleted_stamp + 1
+        )
+
+      assert run(envelope([write]), server()) == rejected(0, :entity_not_found)
+    end
+
     test "keeps a batch the evaluator refused, with what it carried and the answer it got" do
       user = create_user("refused@example.com")
       replica_id = UUID.uuid4()
