@@ -98,6 +98,9 @@ export default class Sse {
   // Sets the deadline of the last handshake started, null when it's over (see limitHandshake).
   static #limitPending = null;
 
+  // The callers of reattach() still waiting to hear whether a stream opened (see reattach).
+  static #openWaiters = [];
+
   // Exponential backoff with ±RECONNECT_JITTER noise. Mirrors the established
   // pattern in `Hologram.Connection` so consecutive SSE reconnect failures
   // don't hammer the handshake endpoint.
@@ -474,6 +477,8 @@ export default class Sse {
         GlobalRegistry.set("sseConnected?", true);
         $.armHeartbeatWatchdog();
 
+        $.#settleOpenWaiters(true);
+
         // The one signal that actually means the network is worth trying again (see
         // DataLayer.streamOpened).
         Hologram.dataLayer?.streamOpened();
@@ -507,6 +512,13 @@ export default class Sse {
       if ($.#limitPending === limit) {
         $.#limitPending = null;
       }
+
+      // A connect another one overtook leaves the waiters to it. One that ends with no stream ends
+      // the wait: whatever opens one next, a retry after a backoff or a follow once the server says
+      // who the tab is, comes later than a caller can be kept waiting for.
+      if (!isStale() && !$.hasStream()) {
+        $.#settleOpenWaiters(false);
+      }
     }
   }
 
@@ -516,6 +528,7 @@ export default class Sse {
     Logger.debug(`SSE stream lost: ${reason}`);
 
     $.closeStream();
+    $.#settleOpenWaiters(false);
     $.scheduleReconnect();
   }
 
@@ -564,6 +577,27 @@ export default class Sse {
     $.runId++;
 
     return $.connect();
+  }
+
+  // Opens the stream again under the session the browser holds now, and answers whether it opened,
+  // for a tab whose browser moved to another session: the server attaches the tab's instance under
+  // the session of the stream's request before it answers the 200 that opens it, so once it has
+  // opened, a command the server checks against that session can go. A connect that replaces this
+  // one, like the data layer's own reconnect as it follows the identity, is waited for in its
+  // place. The answer is false once the connects end with no stream: the page was left, a
+  // handshake was refused or failed, opened nothing, or the stream died before it opened. There's
+  // no deadline of its own, since a stream that neither opens nor dies holds up the page's realtime
+  // work anyway.
+  //
+  // A page that hasn't asked for the stream yet, or has been left, has none to open again.
+  static reattach() {
+    if (!$.isStarted || $.isSuspended) return Promise.resolve(false);
+
+    const opened = new Promise((resolve) => $.#openWaiters.push(resolve));
+
+    $.reconnect();
+
+    return opened;
   }
 
   // Reopens the stream on a page the browser brought back from its back/forward cache, where
@@ -631,6 +665,7 @@ export default class Sse {
     $.reloadDeferrals = 0;
 
     $.closeStream();
+    $.#settleOpenWaiters(false);
   }
 
   // Leaves any receipt added while the handshake was under way, which it didn't present - one
@@ -650,6 +685,13 @@ export default class Sse {
         App.subscriptionReceiptRegistry.entries.delete(key);
       }
     }
+  }
+
+  static #settleOpenWaiters(opened) {
+    const waiters = $.#openWaiters;
+    $.#openWaiters = [];
+
+    for (const resolve of waiters) resolve(opened);
   }
 
   // The identity the receipts were issued for. Before any page or handshake has said, the

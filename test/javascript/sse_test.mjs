@@ -779,6 +779,208 @@ describe("Sse", () => {
     });
   });
 
+  describe("reattach()", () => {
+    let clock;
+
+    // What the promise has answered so far, without waiting for it.
+    const watch = (promise) => {
+      const state = {isSettled: false, opened: undefined};
+
+      promise.then((opened) => {
+        state.isSettled = true;
+        state.opened = opened;
+      });
+
+      return state;
+    };
+
+    // Each stream its own object, so a test can tell which one opened.
+    const streams = [];
+
+    beforeEach(async () => {
+      clock = sinon.useFakeTimers();
+
+      sinon.stub(Logger, "debug");
+      sinon.stub(Math, "random").returns(0.5);
+
+      streams.length = 0;
+
+      globalThis.EventSource = sinon.stub().callsFake(() => {
+        const stream = {
+          ...mockEventSource,
+          close: sinon.spy(function () {
+            this.readyState = 2;
+          }),
+          listeners: {},
+          readyState: 0,
+        };
+
+        streams.push(stream);
+
+        return stream;
+      });
+
+      globalThis.EventSource.CLOSED = 2;
+
+      stubHandshakeResponse();
+
+      Sse.start();
+      await clock.tickAsync(0);
+      streams[0].onopen({});
+    });
+
+    // Settles any waiter a failed assertion left, so none answers into the next test.
+    afterEach(() => {
+      Sse.suspend();
+      clock.restore();
+    });
+
+    it("closes the stream and opens a new one", async () => {
+      Sse.reattach();
+      await clock.tickAsync(0);
+
+      sinon.assert.calledOnce(streams[0].close);
+      assert.equal(streams.length, 2);
+    });
+
+    it("answers true once the new stream opens", async () => {
+      const reattaching = watch(Sse.reattach());
+      await clock.tickAsync(0);
+
+      assert.isFalse(reattaching.isSettled);
+
+      streams[1].onopen({});
+      await clock.tickAsync(0);
+
+      assert.isTrue(reattaching.opened);
+    });
+
+    // The data layer reconnects as it follows the identity, and the stream that counts is the one
+    // that replaced the reattach's.
+    it("waits for the stream of a connect that replaced its own handshake", async () => {
+      let answerFirst;
+
+      fetchStub.onSecondCall().returns(
+        new Promise((resolve) => {
+          answerFirst = resolve;
+        }),
+      );
+
+      const reattaching = watch(Sse.reattach());
+
+      Sse.reconnect();
+      await clock.tickAsync(0);
+
+      answerFirst(await fetchStub.firstCall.returnValue);
+      await clock.tickAsync(0);
+
+      assert.isFalse(reattaching.isSettled);
+      assert.equal(streams.length, 2);
+
+      streams[1].onopen({});
+      await clock.tickAsync(0);
+
+      assert.isTrue(reattaching.opened);
+    });
+
+    it("waits for the stream of a connect that replaced its own stream", async () => {
+      const reattaching = watch(Sse.reattach());
+      await clock.tickAsync(0);
+
+      Sse.reconnect();
+      await clock.tickAsync(0);
+
+      assert.isFalse(reattaching.isSettled);
+      sinon.assert.calledOnce(streams[1].close);
+
+      streams[2].onopen({});
+      await clock.tickAsync(0);
+
+      assert.isTrue(reattaching.opened);
+    });
+
+    it("answers false when the handshake is refused", async () => {
+      stubHandshakeResponse({ok: false, status: 503});
+
+      const opened = await Sse.reattach();
+
+      assert.isFalse(opened);
+    });
+
+    it("answers false when the handshake throws", async () => {
+      fetchStub.rejects(new Error("network down"));
+
+      const opened = await Sse.reattach();
+
+      assert.isFalse(opened);
+    });
+
+    it("answers false when the stream dies before it opens", async () => {
+      const reattaching = watch(Sse.reattach());
+      await clock.tickAsync(0);
+
+      streams[1].onerror({type: "error"});
+      await clock.tickAsync(0);
+
+      assert.isFalse(reattaching.opened);
+    });
+
+    // A cookie behind the identity the tab follows: the follow opens a stream later, once the
+    // server says who the tab is.
+    it("answers false when the data layer's handshake opens nothing", async () => {
+      setDataLayer();
+
+      sinon.stub(DataLayer, "takeHandshake").returns(false);
+
+      const opened = await Sse.reattach();
+
+      assert.isFalse(opened);
+      assert.equal(streams.length, 1);
+    });
+
+    it("answers false when the page is left before the stream opens", async () => {
+      const reattaching = watch(Sse.reattach());
+      await clock.tickAsync(0);
+
+      Sse.suspend();
+      await clock.tickAsync(0);
+
+      assert.isFalse(reattaching.opened);
+    });
+
+    it("answers false at once on a page that has been left", async () => {
+      Sse.suspend();
+
+      const opened = await Sse.reattach();
+
+      assert.isFalse(opened);
+      assert.equal(fetchStub.callCount, 1);
+    });
+
+    it("answers false at once, opening nothing, before the page asked for the stream", async () => {
+      Sse.suspend();
+      Sse.isSuspended = false;
+      Sse.isStarted = false;
+
+      const opened = await Sse.reattach();
+
+      assert.isFalse(opened);
+      assert.equal(fetchStub.callCount, 1);
+    });
+
+    it("answers every caller waiting when the stream opens", async () => {
+      const first = watch(Sse.reattach());
+      const second = watch(Sse.reattach());
+      await clock.tickAsync(0);
+
+      streams.at(-1).onopen({});
+      await clock.tickAsync(0);
+
+      assert.isTrue(first.opened);
+      assert.isTrue(second.opened);
+    });
+  });
+
   describe("computeReconnectDelay()", () => {
     beforeEach(() => {
       sinon.stub(Math, "random").returns(0.5);
