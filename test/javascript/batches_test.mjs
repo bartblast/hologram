@@ -2605,15 +2605,15 @@ describe("Batches", () => {
         );
       });
 
-      // A batch queued under a higher limit, before the app lowered it: the server refuses it too.
-      it("asks for no more than the limit allows when the request is bigger", async () => {
+      // A batch made under a higher limit, before the app lowered it: the server refuses it too.
+      it("says no proxy setting lets through a request over the server's limit", async () => {
         sendStub.onFirstCall().resolves(tooLarge(9_000_000));
 
         await Batches.flush();
 
-        sinon.assert.calledOnceWithMatch(
+        sinon.assert.calledOnceWithExactly(
           warning,
-          "its request was 9000000 bytes. Let request bodies of at least 8064000 bytes through",
+          "Hologram: batch 1 was refused as too big: its request was 9000000 bytes, more than the 8064000 the server accepts. It was made under a higher max_write_batch_size, so no proxy setting lets it through.",
         );
       });
 
