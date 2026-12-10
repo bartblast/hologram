@@ -1084,6 +1084,145 @@ describe("Client", () => {
       assert.equal(IdentityTracker.tag, "2.tag-2");
       sinon.assert.calledOnce(Hologram.dataLayer.catchUpIdentity);
     });
+
+    it("sends the seal of the user the page acts for", async () => {
+      globalThis.Hologram.pageUserSeal = "seal-1";
+
+      await Client.sendSyncOps("my_token", REQUEST, OPS);
+
+      assert.deepStrictEqual(fetching.firstCall.args[1].headers, {
+        "Content-Type": "application/json",
+        "X-Csrf-Token": "test-csrf-token-123",
+        "X-Hologram-User-Seal": "seal-1",
+      });
+    });
+
+    describe("refused after the browser moved to another session", () => {
+      let reattachStub, reloadStub;
+
+      beforeEach(() => {
+        globalThis.Hologram.pageUserSeal = "seal-1";
+        reattachStub = sinon.stub(Sse, "reattach").resolves(true);
+        reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
+      });
+
+      it("reattaches the stream, takes the session's token and answers null, so that it's asked again", async () => {
+        fetching.resolves(
+          new Response(null, {
+            headers: {"hologram-csrf-token": "token-2"},
+            status: 403,
+          }),
+        );
+
+        assert.isNull(await Client.sendSyncOps("my_token", REQUEST, OPS));
+
+        sinon.assert.calledOnce(reattachStub);
+        sinon.assert.calledOnce(fetching);
+        assert.equal(globalThis.Hologram.csrfToken, "token-2");
+        sinon.assert.notCalled(reloadStub);
+      });
+
+      it("answers null only once the stream has reattached", async () => {
+        let reattached;
+
+        reattachStub.returns(new Promise((resolve) => (reattached = resolve)));
+
+        fetching.resolves(
+          new Response(null, {
+            headers: {"hologram-csrf-token": "token-2"},
+            status: 403,
+          }),
+        );
+
+        let answered = false;
+
+        const answering = Client.sendSyncOps("my_token", REQUEST, OPS).then(
+          (status) => {
+            answered = true;
+            return status;
+          },
+        );
+
+        await waitForEventLoop();
+        assert.isFalse(answered);
+
+        reattached(true);
+        assert.isNull(await answering);
+      });
+
+      it("takes in the refusal's identity before it recovers", async () => {
+        IdentityTracker.init("1.tag-1");
+
+        fetching.resolves(
+          new Response(null, {
+            headers: {
+              "hologram-csrf-token": "token-2",
+              [IdentityTracker.HEADER]: "2.tag-2",
+            },
+            status: 403,
+          }),
+        );
+
+        await Client.sendSyncOps("my_token", REQUEST, OPS);
+
+        assert.equal(IdentityTracker.tag, "2.tag-2");
+        sinon.assert.calledOnce(Hologram.dataLayer.catchUpIdentity);
+
+        assert.isTrue(
+          Hologram.dataLayer.catchUpIdentity.firstCall.calledBefore(
+            reattachStub.firstCall,
+          ),
+        );
+      });
+
+      it("reloads the page and answers null when the browser moved to another user", async () => {
+        fetching.resolves(
+          new Response(null, {
+            headers: {"hologram-user-changed": "true"},
+            status: 403,
+          }),
+        );
+
+        assert.isNull(await Client.sendSyncOps("my_token", REQUEST, OPS));
+
+        sinon.assert.calledOnce(reloadStub);
+        sinon.assert.notCalled(reattachStub);
+        assert.equal(globalThis.Hologram.csrfToken, "test-csrf-token-123");
+      });
+
+      it("answers the status of a refusal with no token to recover with", async () => {
+        fetching.resolves(new Response(null, {status: 403}));
+
+        assert.equal(await Client.sendSyncOps("my_token", REQUEST, OPS), 403);
+
+        sinon.assert.notCalled(reattachStub);
+        sinon.assert.notCalled(reloadStub);
+      });
+
+      it("doesn't reattach again when another recovery took a token since it was sent", async () => {
+        let reattached;
+
+        reattachStub.returns(new Promise((resolve) => (reattached = resolve)));
+
+        fetching.resolves(
+          new Response(null, {
+            headers: {"hologram-csrf-token": "token-2"},
+            status: 403,
+          }),
+        );
+
+        const first = Client.sendSyncOps("my_token", REQUEST, OPS);
+        const second = Client.sendSyncOps("my_token", REQUEST, OPS);
+        await waitForEventLoop();
+
+        reattached(true);
+
+        assert.isNull(await first);
+        assert.isNull(await second);
+        sinon.assert.calledOnce(reattachStub);
+        assert.equal(globalThis.Hologram.csrfToken, "token-2");
+      });
+    });
   });
 
   describe("sendCommand()", () => {

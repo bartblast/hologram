@@ -369,15 +369,31 @@ export default class Client {
   // answers over the stream, unless it took one replacing it: `number` is the request's own, and
   // `replaces` the numbers of the ones it replaces. Answers the status of the reply, or null when
   // none came.
+  //
+  // A request the CSRF check refused because the browser moved to another session of the same user
+  // moves the tab onto that session as a refused command does (see #recoverToken), and answers null,
+  // so that LazyQueries asks again: the stream reattached under the session starts a sync session
+  // of its own, which is asked for everything. One whose browser moved to another user reloads the
+  // page, and answers null too.
   static async sendSyncOps(token, {number, replaces}, ops) {
     const controller = new AbortController();
 
+    // Read when sent, so that a refusal is recovered from only while the tab still holds it.
+    const sentToken = globalThis.Hologram.csrfToken;
+
+    const headers = {
+      "Content-Type": "application/json",
+      "X-Csrf-Token": sentToken,
+    };
+
+    // The user the page on screen acts for, which a refusal by the CSRF check is answered by.
+    if (globalThis.Hologram.pageUserSeal) {
+      headers["X-Hologram-User-Seal"] = globalThis.Hologram.pageUserSeal;
+    }
+
     const opts = {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Csrf-Token": globalThis.Hologram.csrfToken,
-      },
+      headers,
       body: Utils.stringifyWellFormed({
         instance_id: App.instanceId,
         number,
@@ -394,13 +410,22 @@ export default class Client {
     );
 
     let identity = null;
+    let refusal = null;
 
     try {
       const response = await fetch("/hologram/sync", opts);
 
       identity = $.observeIdentity(response);
 
-      return response.status;
+      if (response.ok) {
+        return response.status;
+      }
+
+      refusal = $.#readRefusal(response, sentToken, identity);
+
+      if (refusal === null) {
+        return response.status;
+      }
     } catch {
       return null;
     } finally {
@@ -410,6 +435,12 @@ export default class Client {
         $.catchUpIdentity(identity);
       }
     }
+
+    if (refusal !== $.#RELOADING) {
+      await $.#recoverToken(refusal);
+    }
+
+    return null;
   }
 
   static whenConnected(timeoutMs) {

@@ -844,16 +844,17 @@ defmodule Hologram.Controller do
   """
   @spec handle_sync_request(sync_conn()) :: Plug.Conn.t()
   def handle_sync_request(initial_conn) do
+    initialized_conn = PlugConnUtils.init_conn(initial_conn)
+
     # Every reply names the identity, as a write request's does.
     conn =
-      initial_conn
-      |> PlugConnUtils.init_conn()
+      initialized_conn
       |> Session.init()
       |> put_identity_tag_header()
 
     cond do
       not validate_csrf_token(conn) ->
-        forbid(conn, "CSRF token validation failed")
+        refuse_csrf(conn, Session.get_session_id(initialized_conn) != nil)
 
       SyncRequest.too_big?(conn.body_params) ->
         send_text(conn, 413, "Content Too Large")
