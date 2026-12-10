@@ -1067,7 +1067,9 @@ defmodule Hologram.Migration.RendererTest do
       assert %{transactional: _transactional} = render(ops, pre_model)
     end
 
-    test "refuses a user entity type change apart from its grant deletes" do
+    # The grant delete applies above the cut, so the store is empty when the change below it
+    # re-points the store's references.
+    test "accepts a user entity type change below the cut its grant deletes sit above" do
       pre_model =
         model(%{
           UserEntity => %{},
@@ -1081,13 +1083,13 @@ defmodule Hologram.Migration.RendererTest do
         %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 9}
       ]
 
+      assert %{transactional: _transactional} = render(ops, pre_model)
+
+      reversed = [Enum.at(ops, 2), Enum.at(ops, 1), Enum.at(ops, 0)]
+
       assert_raise Hologram.CompileError, ~r/apply apart from the ops around them/, fn ->
-        render(ops, pre_model)
+        render(reversed, pre_model)
       end
-
-      moved = [Enum.at(ops, 0), Enum.at(ops, 2), Enum.at(ops, 1)]
-
-      assert %{transactional: _transactional} = render(moved, pre_model)
     end
 
     test "refuses a computed add above the delete of the to-one holding its column", %{
@@ -1114,9 +1116,9 @@ defmodule Hologram.Migration.RendererTest do
         })
 
       ops = [
-        %{op: :delete_role_grants, line: 5},
+        %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 5},
         computed(:copy, {:name, [:seats]}, [optional: true], 7),
-        %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 9},
+        %{op: :delete_role_grants, line: 9},
         computed(:other, {:name, [:seats]}, [optional: true], 11)
       ]
 
@@ -5258,6 +5260,51 @@ defmodule Hologram.Migration.RendererTest do
       result = render(ops, pre)
 
       assert {:b, MyApp.B, [optional: true]} in result.post_model.entity_types[MyApp.A].relationships
+    end
+
+    # Each grant delete renders first in its chunk, so one in an earlier chunk has emptied the
+    # store before a later chunk moves its references onto the new user entity type.
+    test "applies a user entity type change whose grant delete the file puts above a rename" do
+      pre =
+        model(%{
+          MyApp.Member => %{},
+          MyApp.Task => %{attributes: [{:title, :string, []}]},
+          UserEntity => %{}
+        })
+
+      ops = [
+        %{op: :delete_role_grants, line: 3},
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :title, to: :name, line: 4},
+        %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 5}
+      ]
+
+      result = render(ops, pre)
+      kinds = op_kinds(result.transactional)
+
+      assert hd(kinds) == :delete_role_grants
+      assert :add_foreign_key in kinds
+      assert result.post_model.user_entity_type == MyApp.Member
+    end
+
+    test "applies a user entity type delete whose grant delete the file puts above a rename" do
+      pre =
+        model(%{
+          MyApp.Task => %{attributes: [{:title, :string, []}]},
+          UserEntity => %{}
+        })
+
+      ops = [
+        %{op: :delete_role_grants, line: 3},
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :title, to: :name, line: 4},
+        %{op: :delete_entity_type, entity_type: UserEntity, line: 5}
+      ]
+
+      result = render(ops, pre)
+      kinds = op_kinds(result.transactional)
+
+      assert hd(kinds) == :delete_role_grants
+      assert :drop_foreign_key in kinds
+      assert result.post_model.user_entity_type == nil
     end
 
     # Each chunk applies on its own, so a grant delete in a later chunk would render after

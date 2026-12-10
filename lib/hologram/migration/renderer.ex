@@ -112,7 +112,8 @@ defmodule Hologram.Migration.Renderer do
   def render(logical_ops, pre_model, fold_opts \\ []) do
     # The file is checked whole here, once: whether a required attribute's entity type was
     # created before it reads the whole file, and a chunk folded below cannot see the ones
-    # before it, so the chunks skip that check. They keep the fold's others, which hold per chunk.
+    # before it, so the chunks skip that check. They keep the fold's others, which hold per chunk,
+    # a chunk counting the grant deletes of the chunks above it, which apply before it.
     # The required to-one cycle check runs once, on the model the file leaves, below.
     _validated_model = Model.fold(pre_model, logical_ops, fold_opts)
 
@@ -786,7 +787,7 @@ defmodule Hologram.Migration.Renderer do
     end
   end
 
-  defp render_chunk([%{op: :update_relationship} = first | _rest] = chunk, model) do
+  defp render_chunk([%{op: :update_relationship} = first | _rest] = chunk, model, grants_deleted?) do
     cond do
       # An op can state the target a relationship has, which retargets nothing. A backfill sits in
       # a chunk of its own, so it fills even when its op states one. A chunk of other changes can
@@ -802,16 +803,19 @@ defmodule Hologram.Migration.Renderer do
         render_computed_tightening(first, model)
 
       true ->
-        render_plain_chunk(chunk, model)
+        render_plain_chunk(chunk, model, grants_deleted?)
     end
   end
 
-  defp render_chunk([%{op: kind} = op] = chunk, model)
+  defp render_chunk([%{op: kind} = op] = chunk, model, grants_deleted?)
        when kind in [:add_attribute, :add_relationship] do
-    if computed?(op), do: render_computed_add(op, model), else: render_plain_chunk(chunk, model)
+    if computed?(op),
+      do: render_computed_add(op, model),
+      else: render_plain_chunk(chunk, model, grants_deleted?)
   end
 
-  defp render_chunk([%{op: kind} | _rest] = chunk, model) when kind in @rename_ops do
+  defp render_chunk([%{op: kind} | _rest] = chunk, model, _grants_deleted?)
+       when kind in @rename_ops do
     Enum.reduce(chunk, {[], model}, fn op, {acc, current_model} ->
       next_model = Model.fold(current_model, [op])
 
@@ -819,23 +823,33 @@ defmodule Hologram.Migration.Renderer do
     end)
   end
 
-  defp render_chunk([%{op: :update_attribute} = op] = chunk, model) do
+  defp render_chunk([%{op: :update_attribute} = op] = chunk, model, grants_deleted?) do
     if computed?(op),
       do: render_computed_tightening(op, model),
-      else: render_plain_chunk(chunk, model)
+      else: render_plain_chunk(chunk, model, grants_deleted?)
   end
 
-  defp render_chunk(chunk, model), do: render_plain_chunk(chunk, model)
+  defp render_chunk(chunk, model, grants_deleted?),
+    do: render_plain_chunk(chunk, model, grants_deleted?)
 
   defp render_chunks(chunks, pre_model) do
     validate_cuts!(chunks, pre_model)
 
-    Enum.reduce(chunks, {[], pre_model}, fn {_cut, chunk}, {acc, model} ->
-      {ops, next_model} = render_chunk(chunk, model)
+    {physical_ops, post_model, _grants_deleted?} =
+      Enum.reduce(chunks, {[], pre_model, false}, fn {_cut, chunk},
+                                                     {acc, model, grants_deleted?} ->
+        {ops, next_model} = render_chunk(chunk, model, grants_deleted?)
 
-      {acc ++ mark_tightenings(ops, chunk, model, next_model), next_model}
-    end)
+        {acc ++ mark_tightenings(ops, chunk, model, next_model), next_model,
+         grants_deleted? or deletes_grants?(chunk)}
+      end)
+
+    {physical_ops, post_model}
   end
+
+  # Each grant delete renders first in its chunk, so a later chunk's user entity type change
+  # re-points the store's foreign keys over the rows it already emptied.
+  defp deletes_grants?(chunk), do: Enum.any?(chunk, &(&1.op == :delete_role_grants))
 
   # A tightening nothing fills is refused over rows holding nil, naming what the member can take.
   defp mark_tightenings(ops, chunk, model, next_model) do
@@ -1178,8 +1192,10 @@ defmodule Hologram.Migration.Renderer do
   # model ops, and the rename chunks pair those from the mapping - pairing by definition could
   # turn a relationship deleted and another added in one plain chunk into a rename the file
   # never stated.
-  defp render_plain_chunk(chunk, model) do
-    next_model = Model.fold(model, chunk, validate_filled_adds: false)
+  defp render_plain_chunk(chunk, model, grants_deleted?) do
+    next_model =
+      Model.fold(model, chunk, validate_filled_adds: false, grants_deleted: grants_deleted?)
+
     next_mapping = derive_mapping(next_model)
     pre_mapping = derive_mapping(model)
     pre_term = Schema.from_mapping(pre_mapping)
@@ -1203,7 +1219,7 @@ defmodule Hologram.Migration.Renderer do
   # accompanies re-points the store's foreign keys, and the new keys validate against the
   # rows still standing: emptying the store after them is emptying it too late.
   defp prepend_grant_deletes(physical_ops, chunk) do
-    if Enum.any?(chunk, &(&1.op == :delete_role_grants)) do
+    if deletes_grants?(chunk) do
       [%{op: :delete_role_grants, table: Mapper.table_name(RoleGrant)} | physical_ops]
     else
       physical_ops
@@ -2107,13 +2123,13 @@ defmodule Hologram.Migration.Renderer do
 
       chunks
       |> Enum.with_index()
-      |> Enum.reduce(pre_model, fn {{_cut, chunk}, index}, model ->
+      |> Enum.reduce({pre_model, false}, fn {{_cut, chunk}, index}, {model, grants_deleted?} ->
         created_later = created_after(chunks, index)
-        next_model = fold_apart(model, chunk, cuts, created_later)
+        next_model = fold_apart(model, chunk, cuts, created_later, grants_deleted?)
 
         validate_targets_standing!(next_model, created_later, cuts)
 
-        next_model
+        {next_model, grants_deleted? or deletes_grants?(chunk)}
       end)
     end
   end
@@ -2126,8 +2142,9 @@ defmodule Hologram.Migration.Renderer do
 
   defp cut?(chunks), do: Enum.any?(chunks, fn {cut, _chunk} -> cut end)
 
-  defp fold_apart(model, chunk, cuts, created_later) do
-    next_model = Model.fold(model, chunk, validate_filled_adds: false)
+  defp fold_apart(model, chunk, cuts, created_later, grants_deleted?) do
+    next_model =
+      Model.fold(model, chunk, validate_filled_adds: false, grants_deleted: grants_deleted?)
 
     _mapping = derive_mapping(next_model)
 
