@@ -5245,6 +5245,33 @@ describe("Durability", () => {
         assert.deepStrictEqual(await readMeta("lazyTypes"), []);
       });
 
+      // The set written over it would have the next load take the place as a whole pot, over rows
+      // stored while the type was lazy.
+      it("drops the place stored while a type that turned eager was lazy", async () => {
+        globalThis.Hologram.sync.lazyTypes = [];
+
+        await seedWithProduct({lazyTypes: [PRODUCT]});
+        await Durability.open();
+        await Durability.load();
+
+        const resumed = Durability.restore(true);
+
+        assert.equal(resumed.cursor, "place-1");
+        assert.isFalse(resumed.placeIsWhole);
+        assert.isUndefined(await readMeta("cursor"));
+      });
+
+      it("keeps the place when a type only turned lazy", async () => {
+        await seedWithProduct({lazyTypes: []});
+        await Durability.open();
+        await Durability.load();
+
+        Durability.restore(true);
+
+        assert.deepStrictEqual(await readMeta("lazyTypes"), [PRODUCT]);
+        assert.equal(await readMeta("cursor"), "place-1");
+      });
+
       // A follower writes nothing; the leader of the group writes the set.
       it("drops the rows in a follower without writing the store", async () => {
         await seedWithProduct();

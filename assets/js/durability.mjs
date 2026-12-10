@@ -2354,6 +2354,13 @@ export default class Durability {
 
       meta.put(LocalDatabase.lazyTypes(), "lazyTypes");
 
+      // A place taken while a type now eager was lazy is no whole pot for this bundle, and the set
+      // written above would have the next load call it one (see SyncStream.placeIsWhole). It goes,
+      // which loses nothing: the server answers a place of other lazy types with a refill.
+      if (storedLazyTypes.some((type) => !LocalDatabase.isLazyType(type))) {
+        meta.delete("cursor");
+      }
+
       if (turnedLazy.size === 0) {
         return;
       }
