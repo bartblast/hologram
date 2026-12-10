@@ -9463,15 +9463,9 @@ See the Database Setup documentation for the details.
 
 How the server keeps browsers in sync. The keys:
 
+- `max_write_batch_size` - how many bytes the writes of one action may take, counted as the JSON the browser sends, 8,000,000 by default.
 - `pool_size` - how many database connections each server opens for first loads and catch-ups, 4 by default.
 - `rebuild_local_databases` - whether every browser downloads its data again, `false` by default.
-- `max_write_batch_size` - how many bytes the writes of one action may take, counted as the JSON the browser sends, 8,000,000 by default.
-
-```elixir
-config :hologram, :sync, pool_size: 4
-```
-
-See the Sync and Offline documentation for the details.
 
 `max_write_batch_size` sets the limit in the browser and on the server. A write that would take an action's batch past it raises a `Hologram.WriteBatchTooLargeError`, and the server refuses a request with more writes than that. The default is the same as the default length of Phoenix's `Plug.Parsers`, and like that one, it can be raised. It takes any positive integer, and any other value raises an `ArgumentError`.
 
@@ -9482,6 +9476,12 @@ config :hologram, :sync, max_write_batch_size: 984_576
 Lower it when a proxy in front of the app refuses bigger requests. A request carries up to 64,000 bytes besides the writes, so set it that much below the proxy's limit, like 984,576 for nginx's default of 1 MB. Lowering it also refuses the batches browsers queued above the new limit before the change. A higher limit lets one write request take more of the server's memory while the server reads it.
 
 Unlike the other `:sync` settings, `max_write_batch_size` belongs in `config/config.exs`, not `config/runtime.exs`. Compiling puts it into the runtime bundle, where the browser checks batches against it. When the server reads a different value, the app refuses to start with an error that names both. See One Action, One Batch in the Writing Data documentation and Offline Writes and Retries in the Sync and Offline documentation.
+
+```elixir
+config :hologram, :sync, pool_size: 4
+```
+
+See the Sync and Offline documentation for the details.
 
 #### Environment Variables
 
