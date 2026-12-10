@@ -19,9 +19,9 @@ config :hologram,
     trusted_types: ["default"]
   ]
 
-# Lower than the server's own limit, so a write over it is refused in the browser only if the
-# setting reached the bundles. Only the write queue page's "Create oversized" writes this much.
-config :hologram, max_write_batch_size: 2_000_000
+# Lower than the default, so a write over it is refused in the browser only if the setting reached
+# the bundles. Only the write queue page's "Create oversized" writes this much.
+config :hologram, :sync, max_write_batch_size: 2_000_000
 
 config :logger, :console,
   format: "$time $metadata[$level] $message\n",

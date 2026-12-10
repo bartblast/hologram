@@ -184,12 +184,12 @@ defmodule HologramFeatureTests.WriteQueueTest do
 
     assert [%Todo{title: "gamma"}] = await_server_todos(1)
 
-    # The bytes to let through are the app's :max_write_batch_size plus the 64,000 the request adds
-    # around the writes, since the refused request itself was smaller than that.
+    # The bytes to let through are the app's max_write_batch_size under :sync plus the 64,000 the
+    # request adds around the writes.
     assert [warning] = script_result(session, "return globalThis.__tooLargeWarnings;")
 
     assert warning =~
-             ~r"^Hologram: batch 1 was refused as too big: its request was \d+ bytes\. Let request bodies of at least 2064000 bytes through to /hologram/write, or lower :max_write_batch_size\.$"
+             ~r"^Hologram: batch 1 was refused as too big: its request was \d+ bytes\. Let request bodies of at least 2064000 bytes through to /hologram/write, or lower max_write_batch_size under :sync\.$"
   end
 
   # The action's only write is over the limit, so nothing of it is kept: no row, and no batch to send.
