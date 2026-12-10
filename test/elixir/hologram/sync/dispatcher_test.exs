@@ -667,6 +667,134 @@ defmodule Hologram.Sync.DispatcherTest do
     end
   end
 
+  # The run the test's transaction reads in, which the sandbox's rounds count.
+  defp current_run do
+    {_entry, run} = Oplog.entry_at(0)
+
+    run
+  end
+
+  describe "the place published as final" do
+    test "keeps the first limit's place, with the round's run, before publishing it" do
+      {seq, _transaction_id, _at} = place = seed(200, @entity_id)
+      test_pid = self()
+      read_edge = start_read_edge!()
+
+      publish = fn value, _sync_tokens_digest ->
+        send(test_pid, {:published, value, ReadEdge.final(read_edge)})
+      end
+
+      dispatcher = start_dispatcher!(publish: publish, read_edge: read_edge)
+
+      assert_receive {:published, ^seq, final}, 1_000
+      assert final == {place, current_run()}
+      assert :sys.get_state(dispatcher).final_kept == final
+
+      settle(dispatcher)
+    end
+
+    test "keeps the start place it starts at" do
+      seed(200, @entity_id)
+      place = seed(201, @entity_id)
+      read_edge = start_read_edge!()
+
+      dispatcher =
+        start_dispatcher!(
+          advance: sandbox_advance(running: ["a"]),
+          read_edge: read_edge,
+          start_place: start_place_at(place)
+        )
+
+      assert :sys.get_state(dispatcher).cursor == place
+      assert ReadEdge.final(read_edge) == {place, current_run()}
+
+      settle(dispatcher)
+    end
+
+    test "keeps the place each round moves to, and puts nothing when a round doesn't raise it" do
+      place = seed(200, @entity_id)
+      read_edge = start_read_edge!()
+
+      dispatcher = start_dispatcher!(cursor: place, read_edge: read_edge)
+
+      wake(dispatcher)
+
+      assert :sys.get_state(dispatcher).final_kept == {place, nil}
+      assert ReadEdge.final(read_edge) == nil
+
+      next = seed(201, @entity_id)
+      wake(dispatcher)
+
+      assert_receive {:dispatched, [%{transaction_id: 201}], ^place}, 1_000
+      assert :sys.get_state(dispatcher).final_kept == {next, current_run()}
+      assert ReadEdge.final(read_edge) == {next, current_run()}
+
+      settle(dispatcher)
+    end
+
+    # A dispatcher that published its limit and died before it put its edge leaves the final above
+    # the edge, and the one replacing it keeps it rather than lowering it to the edge.
+    test "keeps a final above the edge it resumes from" do
+      {seq, _transaction_id, at} = first = seed(200, @entity_id)
+      final = {{seq + 9, 300, at}, current_run()}
+      read_edge = start_read_edge!({first, Oplog.sync_tokens_digest()})
+      :ok = ReadEdge.put_final(read_edge, final)
+
+      dispatcher = start_dispatcher!(published: fn -> seq + 9 end, read_edge: read_edge)
+
+      wake(dispatcher)
+
+      assert :sys.get_state(dispatcher).final_kept == final
+      assert ReadEdge.final(read_edge) == final
+
+      settle(dispatcher)
+    end
+
+    test "keeps a round's limit above its place before publishing it" do
+      place = seed(200, @entity_id)
+      test_pid = self()
+      read_edge = start_read_edge!()
+
+      publish = fn value, _sync_tokens_digest ->
+        send(test_pid, {:published, value, ReadEdge.final(read_edge)})
+      end
+
+      dispatcher = start_dispatcher!(cursor: place, publish: publish, read_edge: read_edge)
+      :sys.get_state(dispatcher)
+
+      {seq, _transaction_id, _at} = next = seed(201, @entity_id)
+      wake(dispatcher)
+
+      assert_receive {:published, ^seq, final}, 1_000
+      assert final == {next, current_run()}
+
+      settle(dispatcher)
+    end
+
+    # The place it begins again at is below the one kept before the loss, which it keeps all the
+    # same.
+    test "forgets it once a loss is found, then keeps the place it begins again at" do
+      {seq, transaction_id, server_written_at} = place = seed(200, @entity_id)
+      test_pid = self()
+      read_edge = start_read_edge!()
+
+      on_loss = fn -> send(test_pid, {:lost, ReadEdge.final(read_edge)}) end
+
+      dispatcher =
+        start_dispatcher!(
+          cursor: {seq + 5, transaction_id, server_written_at},
+          on_loss: on_loss,
+          read_edge: read_edge
+        )
+
+      assert_receive {:lost, nil}, 1_000
+      assert :sys.get_state(dispatcher).cursor == place
+      assert ReadEdge.final(read_edge) == {place, current_run()}
+
+      settle(dispatcher)
+    end
+  end
+
   describe "handle :wake" do
     # The place is what a frame built from this batch may claim a client has reached: replaying
     # from it re-reads the whole batch, and never less.

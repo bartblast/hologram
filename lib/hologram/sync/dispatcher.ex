@@ -108,8 +108,9 @@ defmodule Hologram.Sync.Dispatcher do
 
   `:read_edge` names a `Hologram.Sync.ReadEdge` process keeping how far the log has been read,
   which is what a dispatcher put there before this one started resumes from - a restart that began
-  at the edge as it stands would skip the effects the last one was reading. It is optional: without
-  one the edge lives in this process alone, and dies with it.
+  at the edge as it stands would skip the effects the last one was reading. Beside the edge it keeps
+  the highest place this dispatcher has published as final, or is about to, with the server run it
+  was read in. It is optional: without one the edge lives in this process alone, and dies with it.
 
   `:publish` is called with the seq every number at or below which is final, and the digest of the
   sync tokens it was worked out under (see `Hologram.DB.Oplog.sync_tokens_digest/0`), each time the
@@ -152,6 +153,10 @@ defmodule Hologram.Sync.Dispatcher do
     state = %{
       advance: Keyword.get(opts, :advance, &FinalLimit.advance/1),
       cursor: Keyword.get(opts, :cursor),
+      # The highest place published as final, or about to be, with the server run it was read in,
+      # or nil before the first: the one last put in the read edge, or noted without one (see
+      # `keep_final/2`). Never below the place.
+      final_kept: nil,
       handler: Keyword.fetch!(opts, :handler),
       limit: FinalLimit.new(),
       notifications: Keyword.get(opts, :notifications),
@@ -205,7 +210,13 @@ defmodule Hologram.Sync.Dispatcher do
     # loss clears the edge before it publishes 0, so no loss was found since a place resumed was
     # put. Nothing to resume from leaves no number final until the first round's start place or
     # limit.
-    resumed = publish_resumed(%{state | cursor: cursor, sync_tokens_digest: sync_tokens_digest})
+    resumed =
+      publish_resumed(%{
+        state
+        | cursor: cursor,
+          final_kept: resumed_final(state, cursor),
+          sync_tokens_digest: sync_tokens_digest
+      })
 
     {:noreply, resume(resumed)}
   end
@@ -337,6 +348,7 @@ defmodule Hologram.Sync.Dispatcher do
     %{
       state
       | cursor: nil,
+        final_kept: nil,
         limit: FinalLimit.new(),
         sent_through: nil,
         sync_tokens_digest: nil,
@@ -355,6 +367,25 @@ defmodule Hologram.Sync.Dispatcher do
       )
 
       state
+  end
+
+  # Put before the edge, and before a limit above the place kept is published, so the read edge
+  # never holds an edge above it, nor this node a published limit above it. With the round's run:
+  # only a counted round moves the place, so the place was read in that run. A place not above the
+  # one kept puts nothing, so a round that doesn't raise the limit makes no call.
+  defp keep_final(
+         %{final_kept: {{kept_seq, _transaction_id, _at}, _run}} = state,
+         {seq, _place_transaction_id, _place_at}
+       )
+       when seq <= kept_seq,
+       do: state
+
+  defp keep_final(state, place) do
+    final = {place, FinalLimit.run(state.limit)}
+
+    if state.read_edge, do: ReadEdge.put_final(state.read_edge, final)
+
+    %{state | final_kept: final}
   end
 
   # Two answers, both of them yes: the channel is registered either way, and `:eventually` only
@@ -381,11 +412,13 @@ defmodule Hologram.Sync.Dispatcher do
   # one that crashed is gone, and its replacement resuming at the edge would leave every session on
   # this node holding a place past effects none of them was sent.
   defp move_to(state, place) do
-    if state.read_edge, do: ReadEdge.put(state.read_edge, {place, state.sync_tokens_digest})
+    kept = keep_final(state, place)
+
+    if kept.read_edge, do: ReadEdge.put(kept.read_edge, {place, kept.sync_tokens_digest})
 
     {seq, _transaction_id, _at} = place
 
-    %{publish_above(state, seq) | cursor: place}
+    %{publish_above(kept, seq) | cursor: place}
   end
 
   # The seqs sent are taken out of the ranges not sent, and the ones skipped above the highest sent
@@ -445,6 +478,7 @@ defmodule Hologram.Sync.Dispatcher do
     final_seq = max(limit_seq, cursor_seq)
 
     state
+    |> keep_final(max_place(state.cursor, limit_place))
     |> publish_above(final_seq)
     |> hand_on(limit_place, final_seq)
   end
@@ -543,6 +577,26 @@ defmodule Hologram.Sync.Dispatcher do
   defp remembered(nil), do: {nil, nil}
 
   defp remembered(read_edge), do: ReadEdge.get(read_edge) || {nil, nil}
+
+  # A final kept counts only beside an edge, and at or above it: a dispatcher killed between its
+  # first final put and its first edge put leaves a final with no edge. Without one, the place
+  # itself is the highest final, and no run is named as having read it. A `:cursor` given leaves
+  # the read edge's final aside, as it does the edge. With no place, the first one kept overwrites
+  # whatever the read edge holds.
+  defp resumed_final(_state, nil), do: nil
+
+  defp resumed_final(
+         %{cursor: nil, read_edge: read_edge},
+         {cursor_seq, _transaction_id, _at} = cursor
+       )
+       when read_edge != nil do
+    case ReadEdge.final(read_edge) do
+      {{seq, _final_transaction_id, _final_at}, _run} = final when seq >= cursor_seq -> final
+      _none_or_below -> {cursor, nil}
+    end
+  end
+
+  defp resumed_final(_state, cursor), do: {cursor, nil}
 
   defp run_sync_tokens_digest(limit) do
     case FinalLimit.run(limit) do
