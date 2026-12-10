@@ -98,7 +98,7 @@ function appendWrites(batch, oneOrMany) {
 
   if (refusedSize !== null) {
     Interpreter.raiseError(
-      "Hologram.BatchTooLargeError",
+      "Hologram.WriteBatchTooLargeError",
       `this action's writes are too big to send: ${refusedSize} bytes, and the limit is ${Config.maxBatchSize} bytes - make them in smaller actions`,
     );
   }

@@ -2,7 +2,7 @@ defmodule HologramFeatureTests.WriteQueuePage do
   use Hologram.Page
   use Hologram.DB
 
-  alias Hologram.BatchTooLargeError
+  alias Hologram.WriteBatchTooLargeError
   alias HologramFeatureTests.Components.ActionWrites.Todos
   alias HologramFeatureTests.Entities.Todo
   alias HologramFeatureTests.Entities.User
@@ -86,7 +86,7 @@ defmodule HologramFeatureTests.WriteQueuePage do
 
     put_state(component, :result, "created_oversized")
   rescue
-    error in BatchTooLargeError ->
+    error in WriteBatchTooLargeError ->
       put_state(component, :result, error.message)
   end
 
