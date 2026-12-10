@@ -256,8 +256,9 @@ defmodule Hologram.Sync.Dispatcher do
   # the server lost commits when the limit lost the entry it stood on, or came out below the place
   # read up to, and the digest is rotated here.
   #
-  # Pruning has to keep the entry the limit stands on and the log's newest entry, or a limit losing
-  # its entry or coming out below the place would read as a loss and send every client everything.
+  # Pruning has to keep the entry the limit stands on, the entry a dispatcher started from until its
+  # first limit comes (no limit picked it) and the log's newest entry, or a limit losing its entry or
+  # coming out below the place would read as a loss and send every client everything.
   defp check_loss(state, before) do
     run_sync_tokens_digest = run_sync_tokens_digest(state.limit)
     sync_tokens_digest = state.sync_tokens_digest || run_sync_tokens_digest
