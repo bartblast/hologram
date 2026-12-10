@@ -41,6 +41,7 @@ defmodule Hologram.WriteBatchTest do
   alias Hologram.Test.Fixtures.Policy.Module58, as: ChangedProject
   alias Hologram.Test.Fixtures.Policy.Module59, as: ChangedTask
   alias Hologram.Test.Fixtures.WriteBatch.Module1, as: WriteBatchModule1
+  alias Hologram.Test.Fixtures.WriteBatch.Module12, as: WriteBatchModule12
   alias Hologram.Test.Fixtures.WriteBatch.Module14, as: Project
   alias Hologram.Test.Fixtures.WriteBatch.Module15, as: Todo
   alias Hologram.Test.Fixtures.WriteBatch.Module16, as: Subtask
@@ -218,8 +219,10 @@ defmodule Hologram.WriteBatchTest do
     delete_write(entity_type, row.id, base_revisions: base_revisions(row), stamp: stamp)
   end
 
-  defp create_project do
-    DB.create!(Project.new())
+  defp create_project(values \\ %{}) do
+    values
+    |> Project.new()
+    |> DB.create!()
   end
 
   defp create_task(project) do
@@ -4048,6 +4051,319 @@ defmodule Hologram.WriteBatchTest do
 
       assert run(envelope([seen_delete(project, stamp_above(project))], copy: copy), server()) ==
                rejected(0, {:referenced_by, %{entity_type: Todo, relationship: :project}})
+    end
+
+    test "brings back a row deleted after the copy that a create points at, as it was" do
+      project = create_project(%{name: "kept"})
+      copy = copy_cursor()
+      :ok = EntityOperations.delete(Project, project.id)
+      task_id = Entity.generate_id()
+
+      write = create_write(Todo, task_id, %{"project_id" => project.id})
+
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope([write], copy: copy), server())
+
+      restored = EntityOperations.get(Project, project.id)
+
+      assert %Project{name: "kept"} = restored
+      assert restored.created_at == project.created_at
+      assert restored.updated_at == project.updated_at
+
+      project_id = project.id
+
+      assert %Todo{project_id: ^project_id} = EntityOperations.get(Todo, task_id)
+    end
+
+    test "brings back a row deleted after the copy that an update points its row at" do
+      project = create_project()
+      other_project = create_project()
+      task = create_task(project)
+      copy = copy_cursor()
+      :ok = EntityOperations.delete(Project, other_project.id)
+
+      write =
+        update_write(Todo, task.id, %{"project_id" => other_project.id},
+          base_revisions: base_revisions(task),
+          stamp: stamp_above(task)
+        )
+
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope([write], copy: copy), server())
+
+      assert EntityOperations.get(Project, other_project.id)
+
+      other_project_id = other_project.id
+
+      assert %Todo{project_id: ^other_project_id} = EntityOperations.get(Todo, task.id)
+    end
+
+    test "brings back nothing for a reference an update sets and loses" do
+      project = create_project()
+      other_project = create_project()
+      task = create_task(project)
+      copy = copy_cursor()
+      :ok = EntityOperations.delete(Project, other_project.id)
+      stamp = stamp_above(task)
+
+      :ok = EntityOperations.update(Todo, task.id, %{title: "edited"}, stamp: stamp + 1_000)
+
+      :ok =
+        EntityOperations.update(Todo, task.id, %{project_id: project.id}, stamp: stamp + 1_000)
+
+      write =
+        update_write(Todo, task.id, %{"project_id" => other_project.id},
+          base_revisions: base_revisions(task),
+          stamp: stamp
+        )
+
+      assert {:ok, %{"status" => "confirmed", "overridden_values" => %{"0" => _lost}}} =
+               run(envelope([write], copy: copy), server())
+
+      assert EntityOperations.get(Project, other_project.id) == nil
+
+      project_id = project.id
+
+      assert %Todo{project_id: ^project_id} = EntityOperations.get(Todo, task.id)
+    end
+
+    test "brings back rows deleted after the copy that a call's edges point at" do
+      board = DB.create!(Board.new())
+      project_1 = create_project()
+      project_2 = create_project()
+      copy = copy_cursor()
+      :ok = EntityOperations.delete(Project, project_1.id)
+      :ok = EntityOperations.delete(Project, project_2.id)
+      stamp = stamp_above(board)
+
+      writes = [
+        edge_write("add_relationship", Board, board.id, "projects", project_1.id, stamp: stamp),
+        same_call(
+          edge_write("add_relationship", Board, board.id, "projects", project_2.id, stamp: stamp)
+        )
+      ]
+
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes, copy: copy), server())
+
+      assert EntityOperations.get(Project, project_1.id)
+      assert EntityOperations.get(Project, project_2.id)
+      assert count_edges(Board, :projects, board.id, project_1.id) == 1
+      assert count_edges(Board, :projects, board.id, project_2.id) == 1
+    end
+
+    test "brings back a row deleted after the copy that an edge of an update's call points at" do
+      board = DB.create!(Board.new())
+      project = create_project()
+      copy = copy_cursor()
+      :ok = EntityOperations.delete(Project, project.id)
+      stamp = stamp_above(board)
+
+      writes = [
+        update_write(Board, board.id, %{"name" => "renamed"},
+          base_revisions: base_revisions(board),
+          stamp: stamp
+        ),
+        same_call(
+          edge_write("add_relationship", Board, board.id, "projects", project.id, stamp: stamp)
+        )
+      ]
+
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes, copy: copy), server())
+
+      assert EntityOperations.get(Project, project.id)
+      assert count_edges(Board, :projects, board.id, project.id) == 1
+    end
+
+    test "brings back the rows deleted after the copy that a row it brings back points at" do
+      project = create_project()
+      task = create_task(project)
+      copy = copy_cursor()
+      :ok = EntityOperations.delete(Todo, task.id)
+      :ok = EntityOperations.delete(Project, project.id)
+      subtask_id = Entity.generate_id()
+
+      write = create_write(Subtask, subtask_id, %{"task_id" => task.id})
+
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope([write], copy: copy), server())
+
+      project_id = project.id
+
+      assert EntityOperations.get(Project, project.id)
+      assert %Todo{project_id: ^project_id} = EntityOperations.get(Todo, task.id)
+      assert EntityOperations.get(Subtask, subtask_id)
+    end
+
+    test "brings back nothing of a chain one of whose rows can't come back" do
+      project = create_project(%{code: "taken"})
+      task = create_task(project)
+      copy = copy_cursor()
+      :ok = EntityOperations.delete(Todo, task.id)
+      :ok = EntityOperations.delete(Project, project.id)
+      create_project(%{code: "taken"})
+
+      write = create_write(Subtask, Entity.generate_id(), %{"task_id" => task.id})
+
+      assert run(envelope([write], copy: copy), server()) == rejected(0, %{task_id: [:not_found]})
+
+      assert EntityOperations.get(Todo, task.id) == nil
+      assert EntityOperations.get(Project, project.id) == nil
+    end
+
+    test "brings back a row deleted after the copy by another replica of the same user" do
+      user = create_user("other-replica@example.com")
+      project = create_project()
+      copy = copy_cursor()
+
+      assert {:ok, %{"status" => "confirmed"}} =
+               run(
+                 envelope([seen_delete(project, stamp_above(project))], copy: copy),
+                 server(user.id)
+               )
+
+      task_id = Entity.generate_id()
+      write = create_write(Todo, task_id, %{"project_id" => project.id})
+
+      assert {:ok, %{"status" => "confirmed"}} =
+               run(envelope([write], copy: copy), server(user.id))
+
+      assert EntityOperations.get(Project, project.id)
+      assert EntityOperations.get(Todo, task_id)
+    end
+
+    test "refuses a create pointing at a row an earlier write of the batch deleted" do
+      project = create_project()
+      copy = copy_cursor()
+
+      writes = [
+        seen_delete(project, stamp_above(project)),
+        create_write(Todo, Entity.generate_id(), %{"project_id" => project.id})
+      ]
+
+      assert run(envelope(writes, copy: copy), server()) ==
+               rejected(1, %{project_id: [:not_found]})
+    end
+
+    test "refuses a create pointing at a row an earlier batch of the writer's replica deleted after the copy" do
+      project = create_project()
+      replica_id = UUID.uuid4()
+      copy = copy_cursor()
+      delete = seen_delete(project, stamp_above(project))
+
+      assert {:ok, %{"status" => "confirmed"}} =
+               run(envelope([delete], replica_id: replica_id, copy: copy), server())
+
+      create = create_write(Todo, Entity.generate_id(), %{"project_id" => project.id})
+
+      assert run(envelope([create], replica_id: replica_id, seq: 2, copy: copy), server()) ==
+               rejected(0, %{project_id: [:not_found]})
+
+      assert EntityOperations.get(Project, project.id) == nil
+    end
+
+    test "brings back nothing of a chain a row of which the writer's replica deleted" do
+      project = create_project()
+      task = create_task(project)
+      replica_id = UUID.uuid4()
+      copy = copy_cursor()
+      :ok = EntityOperations.delete(Todo, task.id)
+      delete = seen_delete(project, stamp_above(project))
+
+      assert {:ok, %{"status" => "confirmed"}} =
+               run(envelope([delete], replica_id: replica_id, copy: copy), server())
+
+      create = create_write(Subtask, Entity.generate_id(), %{"task_id" => task.id})
+
+      assert run(envelope([create], replica_id: replica_id, seq: 2, copy: copy), server()) ==
+               rejected(0, %{task_id: [:not_found]})
+
+      assert EntityOperations.get(Todo, task.id) == nil
+    end
+
+    test "refuses a create pointing at a user deleted after the copy" do
+      user = create_user("deleted-keeper@example.com")
+      copy = copy_cursor()
+      :ok = EntityOperations.delete(Module14, user.id)
+
+      write = create_write(WriteBatchModule12, Entity.generate_id(), %{"keeper_id" => user.id})
+
+      assert run(envelope([write], copy: copy), server(user.id)) ==
+               rejected(0, %{keeper_id: [:not_found]})
+
+      assert EntityOperations.get(Module14, user.id) == nil
+    end
+
+    test "refuses a create pointing at a row deleted at or before the copy" do
+      project = create_project()
+      :ok = EntityOperations.delete(Project, project.id)
+      copy = copy_cursor()
+
+      write = create_write(Todo, Entity.generate_id(), %{"project_id" => project.id})
+
+      assert run(envelope([write], copy: copy), server()) ==
+               rejected(0, %{project_id: [:not_found]})
+    end
+
+    test "refuses a create pointing at a row deleted after the copy under another model" do
+      project = create_project()
+      copy = copy_cursor()
+      :ok = EntityOperations.delete(Project, project.id)
+
+      {:ok, %Postgrex.Result{num_rows: 1}} =
+        Connection.query(
+          ~s|UPDATE "hologram_system"."oplog" SET "data_model_id" = 0 | <>
+            ~s|WHERE "entity_id" = $1 AND "op" = 'delete'|,
+          [Codec.encode(project.id, :id)]
+        )
+
+      write = create_write(Todo, Entity.generate_id(), %{"project_id" => project.id})
+
+      assert run(envelope([write], copy: copy), server()) ==
+               rejected(0, %{project_id: [:not_found]})
+    end
+
+    test "refuses a create pointing at a row deleted after the copy whose unique value was taken since" do
+      project = create_project(%{code: "taken"})
+      copy = copy_cursor()
+      :ok = EntityOperations.delete(Project, project.id)
+      create_project(%{code: "taken"})
+
+      write = create_write(Todo, Entity.generate_id(), %{"project_id" => project.id})
+
+      assert run(envelope([write], copy: copy), server()) ==
+               rejected(0, %{project_id: [:not_found]})
+
+      assert EntityOperations.get(Project, project.id) == nil
+    end
+
+    test "refuses a create pointing at a row deleted after the copy that the writer may not read" do
+      project = create_project(%{hidden: true})
+      copy = copy_cursor()
+      :ok = EntityOperations.delete(Project, project.id)
+
+      write = create_write(Todo, Entity.generate_id(), %{"project_id" => project.id})
+
+      assert run(envelope([write], copy: copy), server()) ==
+               rejected(0, %{project_id: [:not_found]})
+
+      assert EntityOperations.get(Project, project.id) == nil
+    end
+
+    test "refuses a create pointing at a row deleted since when the batch names no copy" do
+      project = create_project()
+      :ok = EntityOperations.delete(Project, project.id)
+
+      write = create_write(Todo, Entity.generate_id(), %{"project_id" => project.id})
+
+      assert run(envelope([write]), server()) == rejected(0, %{project_id: [:not_found]})
+    end
+
+    test "refuses a create pointing at a row deleted since when the copy is of another log" do
+      project = create_project()
+      copy = copy_cursor("0123456789abcdef0123456789abcdef")
+      :ok = EntityOperations.delete(Project, project.id)
+
+      write = create_write(Todo, Entity.generate_id(), %{"project_id" => project.id})
+
+      assert run(envelope([write], copy: copy), server()) ==
+               rejected(0, %{project_id: [:not_found]})
     end
 
     test "keeps a batch the evaluator refused, with what it carried and the answer it got" do

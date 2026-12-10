@@ -334,8 +334,12 @@ defmodule Hologram.WriteBatch do
     apply_grant(write, index, batch.created, 1)
   end
 
-  defp apply_write(%Write{op: :create} = write, _followers, index, _batch) do
+  defp apply_write(%Write{op: :create} = write, _followers, index, batch) do
     revisions = made_revisions(write)
+
+    write.entity_type
+    |> to_one_targets(write.entity_id, write.new_data)
+    |> restore_targets(batch)
 
     result =
       write
@@ -357,18 +361,26 @@ defmodule Hologram.WriteBatch do
   # The write is judged before the merge, by every field its call names - its own and its
   # followers' edges: whether it is refused must not turn on which of its values lose to another
   # writer's, and a write whose every value loses still answers with the columns it lost to, and
-  # still applies its call's edges.
-  defp apply_write(%Write{op: :update} = write, followers, index, _batch) do
+  # still applies its call's edges. The merge is worked out first only to know which targets the
+  # write leaves its row pointing at: one deleted after the writer's copy comes back before anything
+  # reads it.
+  defp apply_write(%Write{op: :update} = write, followers, index, batch) do
     row = lock_row(write, index)
     edges = edge_ops(followers)
+
+    {changes, lost} =
+      Merge.resolve(write.new_data, write.base_revisions, write.stamp, row.__meta__.revisions)
+
+    restore_targets(
+      to_one_targets(write.entity_type, write.entity_id, changes) ++
+        edge_targets(write.entity_type, edges),
+      batch
+    )
 
     amounts = Map.new(write.attribute_ops, fn {name, {:increment, amount}} -> {name, amount} end)
 
     unjudged = Writer.check_update!(row, write.new_data, amounts, edges, write.stamp)
     check_values(write, index)
-
-    {changes, lost} =
-      Merge.resolve(write.new_data, write.base_revisions, write.stamp, row.__meta__.revisions)
 
     apply_changes(write, changes, edges, index)
 
@@ -438,14 +450,23 @@ defmodule Hologram.WriteBatch do
   # An edge leading its call carries the call's other edges with it, so they are judged together
   # against the row before any of them lands. The browser stamps a call once, so the leading edge's
   # stamp is the others' too.
-  defp apply_write(%Write{op: op} = write, followers, index, _batch)
+  defp apply_write(%Write{op: op} = write, followers, index, batch)
        when op in [:add_relationship, :delete_relationship] do
     lock_row(write, index)
+
+    edges =
+      [Write.edge_op(write)]
+      |> Map.new()
+      |> Map.merge(edge_ops(followers))
+
+    write.entity_type
+    |> edge_targets(edges)
+    |> restore_targets(batch)
 
     result =
       write
       |> Write.to_entity()
-      |> put_edges(edge_ops(followers))
+      |> put_edges(edges)
       |> Writer.update(edge_stamp: write.stamp)
 
     case result do
@@ -1618,6 +1639,88 @@ defmodule Hologram.WriteBatch do
     else
       _no_place -> nil
     end
+  end
+
+  # A write pointing at a row deleted after its writer's copy brings the row back, as the delete
+  # left it, before anything reads it: the writer still held it, so the write is no mistake, and
+  # refusing it would lose the write. Each comes back in a savepoint of its own with the rows it
+  # points at that were deleted after the copy too, and only when the acting user may read it once
+  # it's back. A row that can't come back - deleted at or before the copy, under another model or
+  # by a batch of the writer's own replica, which knew it was gone, a unique value taken since, a
+  # target that can't come back, a row the user may not read - leaves nothing behind, and the write
+  # is refused as before, for a target that isn't there. Neither does a job, whose framework fields
+  # would come back and could have it run again, nor a user, whose deleted account would be one to
+  # sign in to again. A row's to-many edges don't come back: their targets may be gone. Nothing is asked of a batch that
+  # names no copy, and the copy is placed only once a target is found gone.
+  defp restore_targets([], _batch), do: :ok
+
+  defp restore_targets(_targets, %{copy: nil}), do: :ok
+
+  defp restore_targets(targets, batch) do
+    absent = Enum.filter(targets, &absent?/1)
+
+    with [_target | _rest] <- absent,
+         copy_seq when copy_seq != nil <- copy_seq(batch.copy) do
+      Enum.each(absent, &restore_deleted(&1, copy_seq, []))
+    end
+
+    :ok
+  end
+
+  # Read like the writer reads a target, so a row found stays until the batch ends.
+  defp absent?({entity_type, id}),
+    do: EntityOperations.get(entity_type, id, lock: :key_share) == nil
+
+  # The given ones are the rows whose restore led here, so a chain that leads back to one of them
+  # ends rather than going round.
+  defp restore_deleted({entity_type, id} = target, copy_seq, restoring) do
+    Connection.transaction(fn ->
+      %{replica_id: replica_id} = Ref.get()
+
+      with false <-
+             Reflection.job?(entity_type) or Reflection.user_entity?(entity_type) or
+               target in restoring,
+           %{} = entity <- EntityOperations.deleted_since(entity_type, id, copy_seq, replica_id),
+           :ok <- restore_chain(entity, copy_seq, [target | restoring]),
+           {:ok, row} <- EntityOperations.restore(entity),
+           true <- Auth.can?(Context.actor_user_id(), :read, row) do
+        row
+      else
+        _not_restored -> Connection.rollback(:not_restored)
+      end
+    end)
+  end
+
+  defp restore_chain(%entity_type{id: id} = entity, copy_seq, restoring) do
+    entity_type
+    |> to_one_targets(id, Map.from_struct(entity))
+    |> Enum.filter(&absent?/1)
+    |> Enum.reduce_while(:ok, fn target, :ok ->
+      case restore_deleted(target, copy_seq, restoring) do
+        {:ok, _row} -> {:cont, :ok}
+        {:error, _reason} -> {:halt, :error}
+      end
+    end)
+  end
+
+  # The rows the given values point at through to-one references, one of the row's own type with
+  # its id aside: the row isn't there yet when it's being created. An id that isn't one is left to
+  # the writer, which refuses it.
+  defp to_one_targets(entity_type, own_id, values) do
+    for {name, target_type, _opts} <- entity_type.__relationships__(),
+        not is_list(target_type),
+        target_id = Map.get(values, String.to_existing_atom("#{name}_id")),
+        target_id != nil,
+        not (target_type == entity_type and target_id == own_id),
+        Validator.attribute_value_valid?(target_id, :id),
+        do: {target_type, target_id}
+  end
+
+  # The rows the given edges add links to.
+  defp edge_targets(entity_type, edges) do
+    for {{relationship, target_id}, :add} <- edges,
+        Validator.attribute_value_valid?(target_id, :id),
+        do: {Entity.related_type(entity_type, relationship), target_id}
   end
 
   # Every column the row holds a revision of, which is every column a delete would have taken.

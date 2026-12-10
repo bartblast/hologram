@@ -199,13 +199,14 @@ defmodule Hologram.DB.EntityOperations do
   # settable field's revision is the delete's stamp, so once restore/1 puts the row back, an edit made
   # before the delete loses against it and one made after it wins, whatever order they arrive in.
   # Nil when the row stands, when no delete sits above the seq, when the newest was written under
-  # another model, or when a value it kept doesn't read back as its field's type.
+  # another model or by a batch of the given replica, whose writer knew the row was gone, or when a
+  # value it kept doesn't read back as its field's type.
   @doc false
-  @spec deleted_since(module, String.t(), non_neg_integer) :: struct | nil
-  def deleted_since(entity_type, id, seq) do
+  @spec deleted_since(module, String.t(), non_neg_integer, String.t()) :: struct | nil
+  def deleted_since(entity_type, id, seq, replica_id) do
     with nil <- get(entity_type, id),
          %{old_data: old_data, written_at: deleted_at} <-
-           Oplog.last_delete_after(entity_type, id, seq, Model.digest()),
+           Oplog.last_delete_after(entity_type, id, seq, Model.digest(), replica_id),
          {:ok, fields} <- decode_deleted(entity_type, old_data) do
       revision = DateTime.to_unix(deleted_at, :microsecond)
 
@@ -224,7 +225,7 @@ defmodule Hologram.DB.EntityOperations do
     end
   end
 
-  # Puts a row deleted_since/3 returned back, under its id, with the values, the created_at and
+  # Puts a row deleted_since/4 returned back, under its id, with the values, the created_at and
   # updated_at and the revisions it carries, and new server times and numbers. The log records a
   # create written at its updated_at, its last edit. No creator grants: the roles granted on the
   # row when it was created were never revoked, so they hold again.

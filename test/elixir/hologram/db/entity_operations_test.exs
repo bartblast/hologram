@@ -48,6 +48,9 @@ defmodule Hologram.DB.EntityOperationsTest do
 
   @key_range 4_294_967_296
 
+  # The replica a lookup is made for, which wrote none of the deletes it finds.
+  @replica_id "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e11"
+
   # The advisory locks the calling session holds on sets, by mode, under the keys they are named by.
   defp advisory_locks do
     statement = """
@@ -2100,7 +2103,7 @@ defmodule Hologram.DB.EntityOperationsTest do
     end
   end
 
-  describe "deleted_since/3" do
+  describe "deleted_since/4" do
     test "returns the row as the newest delete above the seq removed it" do
       {:ok, created} =
         %{a: true, b: 7, c: "first"}
@@ -2121,7 +2124,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       revision = DateTime.to_unix(deleted_at, :microsecond)
 
-      entity = deleted_since(Module2, created.id, seq)
+      entity = deleted_since(Module2, created.id, seq, @replica_id)
 
       assert %Module2{a: true, b: 7, c: "edited"} = entity
       assert entity.id == created.id
@@ -2140,7 +2143,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       :ok = delete(Module3, created.id)
 
-      assert %Module3{c_id: c_id, b_id: nil} = deleted_since(Module3, created.id, 0)
+      assert %Module3{c_id: c_id, b_id: nil} = deleted_since(Module3, created.id, 0, @replica_id)
       assert c_id == target.id
     end
 
@@ -2148,7 +2151,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       {:ok, created} = create(Module2.new(%{c: "gone"}))
       :ok = delete(Module2, created.id)
 
-      assert deleted_since(Module2, created.id, Oplog.last_serial()) == nil
+      assert deleted_since(Module2, created.id, Oplog.last_serial(), @replica_id) == nil
     end
 
     test "returns nothing for a row created again since its delete" do
@@ -2156,7 +2159,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       :ok = delete(Module2, created.id)
       {:ok, _again} = create(Module2.new(%{id: created.id, c: "back"}))
 
-      assert deleted_since(Module2, created.id, 0) == nil
+      assert deleted_since(Module2, created.id, 0, @replica_id) == nil
     end
 
     test "returns nothing when the newest delete was written under another model" do
@@ -2170,7 +2173,7 @@ defmodule Hologram.DB.EntityOperationsTest do
           [Codec.encode(created.id, :id)]
         )
 
-      assert deleted_since(Module2, created.id, 0) == nil
+      assert deleted_since(Module2, created.id, 0, @replica_id) == nil
     end
 
     test "returns nothing when a value the delete kept doesn't read back as its field's type" do
@@ -2184,7 +2187,7 @@ defmodule Hologram.DB.EntityOperationsTest do
           [Codec.encode(created.id, :id)]
         )
 
-      assert deleted_since(Module2, created.id, 0) == nil
+      assert deleted_since(Module2, created.id, 0, @replica_id) == nil
     end
   end
 
@@ -2381,7 +2384,7 @@ defmodule Hologram.DB.EntityOperationsTest do
     defp delete_and_read_back(entity_type, id) do
       :ok = delete(entity_type, id)
 
-      deleted_since(entity_type, id, 0)
+      deleted_since(entity_type, id, 0, @replica_id)
     end
 
     test "puts the row back with its values, times and revisions" do

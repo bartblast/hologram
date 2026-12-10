@@ -5,6 +5,8 @@ defmodule Hologram.Test.Fixtures.WriteBatch.Module17 do
 
   alias Hologram.Test.Fixtures.WriteBatch.Module14
 
+  attribute :name, :string, optional: true
+
   relationship :projects, [Module14]
 
   allow :create

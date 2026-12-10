@@ -974,7 +974,7 @@ defmodule Hologram.DB.OplogTest do
     end
   end
 
-  describe "last_delete_after/4" do
+  describe "last_delete_after/5" do
     defp seed_delete(transaction_id, entity_id, columns) do
       model_id = ModelHistory.model_id(Model.digest())
 
@@ -1000,7 +1000,7 @@ defmodule Hologram.DB.OplogTest do
       seed_delete(204, @target_id, %{old_data: %{c: "other row"}})
       seed(205, "delete", "Hologram.Test.Fixtures.Entity.Module14", @entity_id)
 
-      assert last_delete_after(Module2, @entity_id, seq, Model.digest()) == %{
+      assert last_delete_after(Module2, @entity_id, seq, Model.digest(), @replica_id_1) == %{
                old_data: %{"c" => "newest"},
                seq: newest_seq,
                written_at: @written_at
@@ -1011,7 +1011,7 @@ defmodule Hologram.DB.OplogTest do
       seed_delete(200, @entity_id, %{old_data: %{c: "below"}})
       seq = seed_delete(201, @entity_id, %{old_data: %{c: "at"}})
 
-      assert last_delete_after(Module2, @entity_id, seq, Model.digest()) == nil
+      assert last_delete_after(Module2, @entity_id, seq, Model.digest(), @replica_id_1) == nil
     end
 
     test "returns nothing when the newest delete was written under another model" do
@@ -1019,13 +1019,42 @@ defmodule Hologram.DB.OplogTest do
 
       seed(201, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{data_model_id: 0})
 
-      assert last_delete_after(Module2, @entity_id, 0, Model.digest()) == nil
+      assert last_delete_after(Module2, @entity_id, 0, Model.digest(), @replica_id_1) == nil
+    end
+
+    test "returns nothing when a batch of the given replica wrote the newest delete" do
+      seed_delete(200, @entity_id, %{
+        old_data: %{c: "older"},
+        replica_id: @replica_id_2,
+        write_batch_seq: 1
+      })
+
+      seed_delete(201, @entity_id, %{
+        old_data: %{c: "own"},
+        replica_id: @replica_id_1,
+        write_batch_seq: 1
+      })
+
+      assert last_delete_after(Module2, @entity_id, 0, Model.digest(), @replica_id_1) == nil
+    end
+
+    test "returns a delete another replica wrote" do
+      seq =
+        seed_delete(200, @entity_id, %{
+          old_data: %{c: "theirs"},
+          replica_id: @replica_id_2,
+          write_batch_seq: 1
+        })
+
+      assert %{seq: ^seq} =
+               last_delete_after(Module2, @entity_id, 0, Model.digest(), @replica_id_1)
     end
 
     test "returns nothing of a type the log can't hold" do
       seed_delete(200, @entity_id, %{old_data: %{c: "gone"}})
 
-      assert last_delete_after(MyApp.NeverCompiled, @entity_id, 0, Model.digest()) == nil
+      assert last_delete_after(MyApp.NeverCompiled, @entity_id, 0, Model.digest(), @replica_id_1) ==
+               nil
     end
   end
 
