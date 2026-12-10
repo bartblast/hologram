@@ -127,11 +127,7 @@ export default class IdentityTracker {
       return $.SUPERSEDED;
     }
 
-    const period = $.observe(tag);
-
-    $.#recordSeal(period, response.headers.get($.SEAL_HEADER));
-
-    return period;
+    return $.takeResponse(response);
   }
 
   // The seal of the user the given period's responses were made for, or null while none of them
@@ -139,6 +135,17 @@ export default class IdentityTracker {
   // own arrives.
   static sealOf(period) {
     return $.#seals.get(period) ?? null;
+  }
+
+  // Takes in the tag a response carried even when it isn't newer than the current one, for a
+  // response known to name the identity the browser's session holds now, and answers the period the
+  // response belongs to. The response's user seal, when it carries one, is recorded for that period.
+  static takeResponse(response) {
+    const period = $.observe(response.headers.get($.HEADER));
+
+    $.#recordSeal(period, response.headers.get($.SEAL_HEADER));
+
+    return period;
   }
 
   // The tag to stamp state with that was produced in the given period: the identity's while the

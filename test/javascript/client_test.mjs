@@ -1312,6 +1312,26 @@ describe("Client", () => {
       );
     });
 
+    it("takes in the identity of a refusal no newer than what the client knows and recovers without waiting for it to settle", async () => {
+      IdentityTracker.init("2.tag-2");
+
+      sinon.stub(Client, "settleIdentity").returns(new Promise(() => {}));
+
+      const outcome = await Client.takeRefusal(
+        refused({
+          "hologram-csrf-token": "token-2",
+          [IdentityTracker.HEADER]: "1.tag-1",
+        }),
+        "token-1",
+        true,
+      );
+
+      assert.equal(outcome, "resend");
+      assert.equal(IdentityTracker.tag, "1.tag-1");
+      sinon.assert.calledOnce(Hologram.dataLayer.catchUpIdentity);
+      sinon.assert.calledOnce(reattachStub);
+    });
+
     it("reloads the page and answers reloading when the browser moved to another user", async () => {
       const outcome = await Client.takeRefusal(
         refused({"hologram-user-changed": "true"}),
@@ -1857,35 +1877,68 @@ describe("Client", () => {
         sinon.assert.calledTwice(fetchStub);
       });
 
-      // Until the tracker holds the session's tag, the handshake and the reply would be turned away.
-      it("waits for the identity to settle before reattaching, for a refusal no newer than what the client knows", async () => {
+      // The server made the token for the session the browser holds, so the refusal names its
+      // identity. Until the tracker holds that tag, the handshake and the reply would be turned away.
+      it("takes the identity of a refusal no newer than what the client knows without waiting for it to settle", async () => {
+        const originalDataLayer = Hologram.dataLayer;
+        const catchingUp = sinon.spy();
+
+        Hologram.dataLayer = {
+          catchUpIdentity: catchingUp,
+          commandIdentity: () => null,
+        };
+
+        try {
+          IdentityTracker.observe("2.tag-2");
+
+          // Never answers: the recovery doesn't wait for it.
+          const settleStub = sinon
+            .stub(Client, "settleIdentity")
+            .returns(new Promise(() => {}));
+
+          fetchStub = sinon.stub(globalThis, "fetch");
+
+          fetchStub.onFirstCall().resolves(
+            sameUser("token-2", {
+              [IdentityTracker.HEADER]: "1.tag-1",
+              [IdentityTracker.SEAL_HEADER]: "seal-2",
+            }),
+          );
+
+          fetchStub.onSecondCall().resolves(accepted());
+
+          await Client.sendCommand(command);
+
+          sinon.assert.calledOnceWithExactly(settleStub, "1.tag-1");
+          assert.equal(IdentityTracker.tag, "1.tag-1");
+          assert.equal(
+            IdentityTracker.sealOf(IdentityTracker.period),
+            "seal-2",
+          );
+
+          sinon.assert.calledOnce(reattachStub);
+          sinon.assert.calledTwice(fetchStub);
+          sinon.assert.calledTwice(catchingUp);
+          sinon.assert.calledOnce(schedulePushedActionStub);
+        } finally {
+          Hologram.dataLayer = originalDataLayer;
+        }
+      });
+
+      it("waits for the identity of a refusal no newer than what the client knows to settle when the refusal carries no token", async () => {
         IdentityTracker.observe("2.tag-2");
 
-        let settled;
+        sinon.stub(Client, "settleIdentity").returns(new Promise(() => {}));
 
-        const settleStub = sinon
-          .stub(Client, "settleIdentity")
-          .returns(new Promise((resolve) => (settled = resolve)));
+        fetchStub = sinon
+          .stub(globalThis, "fetch")
+          .resolves(refused({[IdentityTracker.HEADER]: "1.tag-1"}));
 
-        fetchStub = sinon.stub(globalThis, "fetch");
+        const error = await sendFailure(Client.sendCommand(command));
 
-        fetchStub
-          .onFirstCall()
-          .resolves(sameUser("token-2", {"hologram-identity-tag": "1.tag-1"}));
-
-        fetchStub.onSecondCall().resolves(accepted());
-
-        const sending = Client.sendCommand(command);
-        await waitForEventLoop();
-
-        sinon.assert.calledOnceWithExactly(settleStub, "1.tag-1");
+        assert.equal(error.message, "command failed: 403");
+        assert.equal(IdentityTracker.tag, "2.tag-2");
         sinon.assert.notCalled(reattachStub);
-
-        settled();
-        await sending;
-
-        sinon.assert.calledOnce(reattachStub);
-        sinon.assert.calledTwice(fetchStub);
       });
 
       it("reloads the page when the browser moved to another user", async () => {
@@ -2056,7 +2109,7 @@ describe("Client", () => {
       });
 
       // Its reply would otherwise be turned away as made for another identity.
-      it("waits for its own refusal's identity to settle when another recovery took a token since it was sent", async () => {
+      it("takes its own refusal's identity when another recovery took a token since it was sent", async () => {
         let refuseSecond;
 
         fetchStub = sinon.stub(globalThis, "fetch");
@@ -2076,20 +2129,13 @@ describe("Client", () => {
 
         IdentityTracker.observe("3.tag-3");
 
-        let settled;
-
-        sinon
-          .stub(Client, "settleIdentity")
-          .returns(new Promise((resolve) => (settled = resolve)));
+        // Never answers: the command isn't held back by it.
+        sinon.stub(Client, "settleIdentity").returns(new Promise(() => {}));
 
         refuseSecond(sameUser("token-3", {"hologram-identity-tag": "2.tag-2"}));
-        await waitForEventLoop();
-
-        assert.equal(fetchStub.callCount, 3);
-
-        settled();
         await second;
 
+        assert.equal(IdentityTracker.tag, "2.tag-2");
         assert.equal(fetchStub.callCount, 4);
       });
 

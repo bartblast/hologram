@@ -403,6 +403,45 @@ describe("IdentityTracker", () => {
     });
   });
 
+  describe("takeResponse()", () => {
+    beforeEach(() => {
+      IdentityTracker.init("5.tag", "seal-1");
+    });
+
+    for (const [name, tag] of [
+      ["an older", "4.other"],
+      ["a tied", "5.other"],
+      ["a newer", "6.other"],
+    ]) {
+      it(`takes in ${name} tag and starts a period with the response's seal`, () => {
+        const documentPeriod = IdentityTracker.period;
+
+        const period = IdentityTracker.takeResponse({
+          headers: new Headers({
+            "hologram-identity-tag": tag,
+            "hologram-user-seal": "seal-2",
+          }),
+        });
+
+        assert.equal(IdentityTracker.tag, tag);
+        assert.equal(period, IdentityTracker.period);
+        assert.notEqual(period, documentPeriod);
+        assert.equal(IdentityTracker.sealOf(period), "seal-2");
+      });
+    }
+
+    it("answers the current period for a response naming no tag", () => {
+      const period = IdentityTracker.period;
+
+      assert.equal(
+        IdentityTracker.takeResponse({headers: new Headers()}),
+        period,
+      );
+
+      assert.equal(IdentityTracker.tag, "5.tag");
+    });
+  });
+
   describe("tagFor()", () => {
     it("is the tag of the identity while the period lasts", () => {
       assert.equal(IdentityTracker.tagFor(IdentityTracker.period), "1.tag-1");

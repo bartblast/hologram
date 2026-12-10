@@ -626,8 +626,18 @@ export default class Client {
 
   // Reads what a refused command's reply says to do about it: #RELOADING once the page is reloading,
   // the browser having moved to another user, a refusal to recover from (see #recoverToken) when
-  // it moved to another session of the same user, and null for any other refusal.
-  static #readRefusal(response, sentToken, {settling}) {
+  // it moved to another session of the same user, and null for any other refusal. Takes what
+  // observeIdentity answered for the reply.
+  //
+  // A refusal to recover from names the identity the browser's session holds now, the server
+  // having made the token for the session the request's cookie carried. Its tag is taken in even
+  // when it reads as no newer than the tab's, which the session the browser kept gives when it
+  // started before the tab's own, rather than waiting for the server to be asked: until the tracker
+  // holds that tag, the stream's handshake and the reply of the command sent again are turned away
+  // as made for another identity. The answer of the settlement already under way names the same
+  // tag. The identity observeIdentity answered is updated to match, so that the stream catches up
+  // with it at once (see catchUpIdentity).
+  static #readRefusal(response, sentToken, identity) {
     if (response.status !== 403) {
       return null;
     }
@@ -640,7 +650,20 @@ export default class Client {
 
     const token = response.headers.get("hologram-csrf-token");
 
-    return token === null ? null : {sentToken, settling, token};
+    if (token === null) {
+      return null;
+    }
+
+    if (identity.period === IdentityTracker.SUPERSEDED) {
+      identity.period = IdentityTracker.takeResponse(response);
+      identity.settling = null;
+
+      IdentityBroadcast.confirm(response.headers.get(IdentityTracker.HEADER), {
+        moved: true,
+      });
+    }
+
+    return {sentToken, token};
   }
 
   // Moves the tab onto the session the browser holds now, for a request the CSRF check refused
@@ -652,24 +675,16 @@ export default class Client {
   // check and waits here.
   // Refusals that overlap share one recovery: one that finds the token changed since its command
   // was sent, another recovery having taken it, goes straight to sending again.
-  //
-  // A reply no newer than what the client knows, which the session the browser kept can give when
-  // its identity is older than the one the tab had, is settled first: until the tracker holds the
-  // session's tag, the stream's handshake and the reply of the command sent again are turned away
-  // as made for another identity.
-  static async #recoverToken({sentToken, settling, token}) {
+  static async #recoverToken({sentToken, token}) {
     while ($.#recovery !== null) {
       await $.#recovery;
     }
 
     if (globalThis.Hologram.csrfToken !== sentToken) {
-      await settling;
-
       return;
     }
 
     $.#recovery = (async () => {
-      await settling;
       await Sse.reattach();
 
       globalThis.Hologram.csrfToken = token;
