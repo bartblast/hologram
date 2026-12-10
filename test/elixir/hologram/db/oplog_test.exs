@@ -502,6 +502,62 @@ defmodule Hologram.DB.OplogTest do
     end
   end
 
+  describe "committed_after/1" do
+    # The ranges between the given seq and the last of the given entries that hold none of them.
+    # Tests running at once take serials too, so they can widen the ranges this test made.
+    defp ranges_without(seq, entries) do
+      (seq + 1)..List.last(entries)
+      |> Enum.reject(&(&1 in entries))
+      |> Enum.chunk_while(
+        [],
+        fn
+          serial, [] -> {:cont, [serial]}
+          serial, [last | _rest] = run when serial == last + 1 -> {:cont, [serial | run]}
+          serial, run -> {:cont, {List.last(run), hd(run)}, [serial]}
+        end,
+        fn
+          [] -> {:cont, []}
+          run -> {:cont, {List.last(run), hd(run)}, []}
+        end
+      )
+    end
+
+    test "returns the given seq and no ranges when nothing was committed above it" do
+      seq = last_serial()
+
+      assert committed_after(seq) == {seq, []}
+    end
+
+    test "returns the highest committed seq above the given one and the ranges no entry holds" do
+      start = seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      next_seqs(1)
+      second = seed(201, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      third = seed(202, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      next_seqs(2)
+      fourth = seed(203, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+
+      entries = [second, third, fourth]
+
+      assert {^fourth, ranges} = committed_after(start)
+      assert ranges == ranges_without(start, entries)
+      assert length(ranges) >= 2
+
+      assert committed_after(second) == {fourth, ranges_without(second, [third, fourth])}
+      assert committed_after(third) == {fourth, ranges_without(third, [fourth])}
+    end
+
+    test "returns the range between the given seq and the first entry above it" do
+      start = last_serial()
+      [gap_first, _gap_last] = next_seqs(2)
+      seq = seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+
+      assert {^seq, [{first, last}]} = committed_after(start)
+      assert first == start + 1
+      assert first <= gap_first
+      assert last == seq - 1
+    end
+  end
+
   describe "replica_seqs_after/2" do
     test "returns each replica's highest batch with an entry above the given seq" do
       entity_id = Hologram.Entity.generate_id()

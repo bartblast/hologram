@@ -486,6 +486,39 @@ defmodule Hologram.DB.Oplog do
   end
 
   @doc """
+  Returns what a reader starting at the given seq has to name as sent so far for `read_unsent/2` to
+  hand over only what commits later: the highest committed seq above it, or the given seq when
+  there's none, and the ranges of seqs between the two no committed entry holds, each a
+  `{first, last}` pair, inclusive, in seq order. Those are the serials of saves still running, or of
+  ones that rolled back.
+
+  Reads only the seqs, so a tail written while a save held the start back costs a scan of the log's
+  key and none of the payloads.
+  """
+  @spec committed_after(non_neg_integer) ::
+          {non_neg_integer, list({pos_integer, pos_integer})}
+  def committed_after(seq) do
+    statement = """
+    SELECT max("seq"),
+           coalesce(array_agg("seq" + 1 ORDER BY "seq") FILTER (WHERE "next" > "seq" + 1), '{}'),
+           coalesce(array_agg("next" - 1 ORDER BY "seq") FILTER (WHERE "next" > "seq" + 1), '{}')
+    FROM (
+      SELECT "seq", lead("seq") OVER (ORDER BY "seq") AS "next"
+      FROM (
+        SELECT $1::bigint AS "seq"
+        UNION ALL
+        SELECT "seq" FROM "#{Mapper.system_schema()}"."oplog" WHERE "seq" > $1
+      ) AS "committed"
+    ) AS "steps"
+    """
+
+    {:ok, %Postgrex.Result{rows: [[sent_through, firsts, lasts]]}} =
+      Connection.query(statement, [seq])
+
+    {sent_through, Enum.zip(firsts, lasts)}
+  end
+
+  @doc """
   Returns, for each replica with a batch with an effect above the given seq or in one of the given
   ranges of seqs below it, the highest sequence number among those batches - what a read after a
   batch of effects can hold of each replica's writes beyond the batch, given what was sent: every
