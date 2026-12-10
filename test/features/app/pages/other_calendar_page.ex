@@ -30,9 +30,10 @@ defmodule HologramFeatureTests.OtherCalendarPage do
     """
   end
 
-  # Each question runs in the browser, about a value in a calendar other than Calendar.ISO. The
-  # calendar module doesn't exist, since neither tier asks it: the server refuses these values
-  # before it would, so the rule reads the stored nil.
+  # Each question runs in the browser, about a value in a calendar other than Calendar.ISO, which
+  # the server refuses too, so the rule reads the stored nil. The server refuses the malformed date
+  # and the time without asking their calendar, and asks it about the well-formed date, then
+  # refuses that since no date column holds it.
   def action(:ask_malformed_date, _params, component) do
     ask(component, "malformed_date",
       due: %Date{calendar: HologramFeatureTests.OtherCalendar, year: 2026, month: 6.5, day: 1}

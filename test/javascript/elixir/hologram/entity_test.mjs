@@ -9,7 +9,7 @@ import {
 
 import Bitstring from "../../../../assets/js/bitstring.mjs";
 import Elixir_Hologram_Entity, {
-  datetimeAsksCalendar,
+  datetimeServerMayAccept,
   defineStructFunctions,
   typeValid,
 } from "../../../../assets/js/elixir/hologram/entity.mjs";
@@ -1001,14 +1001,7 @@ describe("Elixir_Hologram_Entity", () => {
     });
   });
 
-  // Mirrors the corresponding describes of test/elixir/hologram/entity_test.exs, plus the cases
-  // that file leaves to validator_test.exs - one per admitted attribute type, since the type
-  // check is the port's own rather than a delegation.
-  //
-  // The constraint checks are NOT here. The cases needing them - a value outside a bound, a
-  // string of the wrong length, several reasons accumulating on one field - land with the next
-  // commit, which is what turns valueErrors from a type check into the full fold.
-  describe("datetimeAsksCalendar()", () => {
+  describe("datetimeServerMayAccept()", () => {
     const withField = (struct, name, value) => {
       const key = Type.encodeMapKey(Type.atom(name));
 
@@ -1029,31 +1022,38 @@ describe("Elixir_Hologram_Entity", () => {
     const datetime = boxedDateTime(2026, 7, 17);
 
     it("is true for a well-formed datetime", () => {
-      assert.isTrue(datetimeAsksCalendar(datetime));
+      assert.isTrue(datetimeServerMayAccept(datetime));
     });
 
     it("is true for a datetime in another calendar", () => {
       assert.isTrue(
-        datetimeAsksCalendar(
+        datetimeServerMayAccept(
           withField(datetime, "calendar", Type.alias("MyApp.OtherCalendar")),
         ),
       );
     });
 
-    it("doesn't read the offsets, which the server's clause head doesn't name", () => {
-      for (const name of ["std_offset", "utc_offset"]) {
-        assert.isTrue(datetimeAsksCalendar(without(datetime, name)));
+    it("doesn't read the zone, which neither of the server's clause heads names", () => {
+      for (const name of ["time_zone", "zone_abbr"]) {
+        assert.isTrue(datetimeServerMayAccept(without(datetime, name)), name);
+      }
+    });
 
-        assert.isTrue(
-          datetimeAsksCalendar(withField(datetime, name, Type.float(0.5))),
+    it("is false when an offset is dropped or isn't an integer", () => {
+      for (const name of ["std_offset", "utc_offset"]) {
+        assert.isFalse(datetimeServerMayAccept(without(datetime, name)), name);
+
+        assert.isFalse(
+          datetimeServerMayAccept(withField(datetime, name, Type.float(0.5))),
+          name,
         );
       }
     });
 
     it("is false for a value that isn't a datetime", () => {
-      assert.isFalse(datetimeAsksCalendar(boxedDate(2026, 7, 17)));
+      assert.isFalse(datetimeServerMayAccept(boxedDate(2026, 7, 17)));
 
-      assert.isFalse(datetimeAsksCalendar(without(datetime, "__struct__")));
+      assert.isFalse(datetimeServerMayAccept(without(datetime, "__struct__")));
     });
 
     it("is false for a datetime with a field the clause head names dropped", () => {
@@ -1067,14 +1067,14 @@ describe("Elixir_Hologram_Entity", () => {
         "second",
         "year",
       ]) {
-        assert.isFalse(datetimeAsksCalendar(without(datetime, name)), name);
+        assert.isFalse(datetimeServerMayAccept(without(datetime, name)), name);
       }
     });
 
     it("is false for a datetime with a field that isn't an integer", () => {
       for (const name of ["day", "hour", "minute", "month", "second", "year"]) {
         assert.isFalse(
-          datetimeAsksCalendar(withField(datetime, name, Type.float(1.0))),
+          datetimeServerMayAccept(withField(datetime, name, Type.float(1.0))),
           name,
         );
       }
@@ -1089,12 +1089,21 @@ describe("Elixir_Hologram_Entity", () => {
         Type.tuple([Type.integer(0), Type.float(6.0)]),
       ]) {
         assert.isFalse(
-          datetimeAsksCalendar(withField(datetime, "microsecond", microsecond)),
+          datetimeServerMayAccept(
+            withField(datetime, "microsecond", microsecond),
+          ),
         );
       }
     });
   });
 
+  // Mirrors the corresponding describes of test/elixir/hologram/entity_test.exs, plus the cases
+  // that file leaves to validator_test.exs - one per admitted attribute type, since the type
+  // check is the port's own rather than a delegation.
+  //
+  // The constraint checks are NOT here. The cases needing them - a value outside a bound, a
+  // string of the wrong length, several reasons accumulating on one field - land with the next
+  // commit, which is what turns valueErrors from a type check into the full fold.
   describe("typeValid() - what the server can store", () => {
     const withField = (struct, name, value) => {
       const key = Type.encodeMapKey(Type.atom(name));

@@ -4091,6 +4091,21 @@ describe("Elixir_Hologram_Auth", () => {
         );
       });
 
+      // Exact math moves year 300_000_000 back to 2027 with this offset, so the server accepts it.
+      it("doesn't read a datetime with an offset past what a number holds as the stored value", () => {
+        defineUpdate("update:held_at", newIs("held_at", "==", null));
+
+        const farDatetime = datetimeWith({
+          utc_offset: Type.integer(9_467_021_632_780_800n),
+          year: Type.integer(300_000_000),
+        });
+
+        assert.deepStrictEqual(
+          asks(update, {held_at: farDatetime}),
+          Type.boolean(false),
+        );
+      });
+
       it("reads a datetime with a year past what a number holds and a field that isn't an integer as the stored value", () => {
         defineUpdate("update:held_at", newIs("held_at", "==", null));
 
@@ -4181,7 +4196,7 @@ describe("Elixir_Hologram_Auth", () => {
         );
       });
 
-      it("doesn't read a datetime in another calendar with no UTC offset as the stored value", () => {
+      it("reads a datetime in another calendar with no UTC offset as the stored value", () => {
         defineUpdate("update:held_at", newIs("held_at", "==", null));
 
         const otherDatetime = datetimeWith({
@@ -4191,11 +4206,11 @@ describe("Elixir_Hologram_Auth", () => {
 
         assert.deepStrictEqual(
           asks(update, {held_at: otherDatetime}),
-          Type.boolean(false),
+          Type.boolean(true),
         );
       });
 
-      it("doesn't read a datetime in another calendar with a UTC offset that isn't an integer as the stored value", () => {
+      it("reads a datetime in another calendar with a UTC offset that isn't an integer as the stored value", () => {
         defineUpdate("update:held_at", newIs("held_at", "==", null));
 
         const otherDatetime = datetimeWith({
@@ -4205,7 +4220,7 @@ describe("Elixir_Hologram_Auth", () => {
 
         assert.deepStrictEqual(
           asks(update, {held_at: otherDatetime}),
-          Type.boolean(false),
+          Type.boolean(true),
         );
       });
 

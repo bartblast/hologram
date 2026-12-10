@@ -8,7 +8,7 @@ import {
   isServerOnlySentinel,
   validateChangeNames,
 } from "./db.mjs";
-import Elixir_Hologram_Entity, {datetimeAsksCalendar} from "./entity.mjs";
+import Elixir_Hologram_Entity, {datetimeServerMayAccept} from "./entity.mjs";
 import Interpreter from "../../interpreter.mjs";
 import LocalDatabase from "../../local_database.mjs";
 import Model from "../../model.mjs";
@@ -1845,12 +1845,13 @@ function unheldReferences(entityType, entity, changes) {
 
 // Whether a datetime is in a calendar other than ISO, which the server asks about the value and
 // this client can't, so neither its validation nor its comparison speaks for the server's. Only a
-// datetime the server's check asks its calendar about can be accepted there in another calendar:
-// a date or a time in one is refused on both tiers, and so is a datetime that doesn't get that far.
+// datetime the server's check can accept may be accepted there in another calendar: a date or a
+// time in one is refused on both tiers whatever its calendar answers, and so is a datetime that
+// fails the check's clause heads.
 function hasOtherCalendar(value, type) {
   return (
     type === "datetime" &&
-    datetimeAsksCalendar(value) &&
+    datetimeServerMayAccept(value) &&
     !Interpreter.isStrictlyEqual(
       value.data[Type.encodeMapKey(Type.atom("calendar"))][1],
       Type.alias("Calendar.ISO"),
@@ -1858,16 +1859,21 @@ function hasOtherCalendar(value, type) {
   );
 }
 
-// Whether a datetime's year is past what a number holds exactly, so the browser's validator can
-// refuse a datetime the server accepts: only an offset can bring such an instant back into the
-// range a column holds, the browser refuses that offset, and the server reaches it only for a
-// datetime its check asks the calendar about. A date with such a year is refused on both tiers.
-function hasInexactYear(value, type) {
+// Whether a datetime's year or an offset is an integer past what a number holds exactly, so the
+// browser's validator can refuse a datetime the server accepts: the server works the instant out
+// exactly, and an offset that large can bring a far year back into the range a column holds, while
+// the browser refuses such an offset. Any year past about 2.85e8 needs one, and so does a year past
+// what a number holds. The server reaches the instant only for a datetime its check can accept;
+// a date with such a year is refused on both tiers.
+function hasInexactInstant(value, type) {
   return (
     type === "datetime" &&
-    datetimeAsksCalendar(value) &&
-    !Number.isSafeInteger(
-      Number(value.data[Type.encodeMapKey(Type.atom("year"))][1].value),
+    datetimeServerMayAccept(value) &&
+    ["year", "std_offset", "utc_offset"].some(
+      (name) =>
+        !Number.isSafeInteger(
+          Number(value.data[Type.encodeMapKey(Type.atom(name))][1].value),
+        ),
     )
   );
 }
@@ -1945,7 +1951,7 @@ function rowAfterChange(entityType, entity, changes) {
           ([name, value]) =>
             serverOnly.has(name) ||
             hasOtherCalendar(value, attributes[name]) ||
-            hasInexactYear(value, attributes[name]) ||
+            hasInexactInstant(value, attributes[name]) ||
             (!surelyInvalid.has(name) &&
               isUnjudgedValue(entityType, name, value)),
         )
