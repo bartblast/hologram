@@ -2182,6 +2182,30 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert {^version, %{data_layer: ^data_layer}} = load_compile_state_dump(opts)
     end
 
+    # A compile in another VM stopped with the marker written and its call graph dump on disk. This
+    # VM's graph did not change, but the dump is not its own, so it is written again.
+    test "a compile that finds the marker writes the call graph again", %{opts: opts} do
+      run(opts)
+
+      call_graph_dump_path = Path.join(opts[:build_dir], Reflection.call_graph_dump_file_name())
+      CallGraph.dump(CallGraph.start(), call_graph_dump_path)
+
+      before_picture_marker_path =
+        Path.join(opts[:build_dir], Reflection.before_picture_pending_file_name())
+
+      File.write!(before_picture_marker_path, "")
+
+      fake_edit(@unreached_module)
+      run(opts)
+
+      test_call_graph(opts)
+      refute File.exists?(before_picture_marker_path)
+
+      refute opts[:build_dir]
+             |> Path.join(Reflection.data_layer_pending_file_name())
+             |> File.exists?()
+    end
+
     # Whose data layer dumps can describe another build than the one this VM kept.
     test "a kept data layer is derived again when another VM rewrote the module info dump", %{
       opts: opts
