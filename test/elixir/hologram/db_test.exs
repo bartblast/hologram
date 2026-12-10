@@ -358,7 +358,7 @@ defmodule Hologram.DBTest do
       mapping = mapping()
 
       on_exit(fn ->
-        Model.reset_caches()
+        reset_model_caches()
         :persistent_term.put(mapping_key(), mapping)
       end)
 
@@ -563,7 +563,7 @@ defmodule Hologram.DBTest do
       mapping = mapping()
 
       on_exit(fn ->
-        Model.reset_caches()
+        reset_model_caches()
         :persistent_term.put(mapping_key(), mapping)
       end)
 
