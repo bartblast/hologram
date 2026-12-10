@@ -110,6 +110,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   require Logger
 
   alias Hologram.Auth.RoleGrant
+  alias Hologram.Commons.FileUtils
   alias Hologram.Commons.PLT
   alias Hologram.Commons.SystemUtils
   alias Hologram.Commons.TaskUtils
@@ -3140,7 +3141,7 @@ defmodule Mix.Tasks.Compile.Hologram do
     path = Path.join(build_dir, Reflection.max_write_batch_size_file_name())
 
     if File.read(path) != {:ok, content} do
-      File.write!(path, content)
+      FileUtils.write_atomically!(path, content)
     end
   end
 
