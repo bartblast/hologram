@@ -656,7 +656,8 @@ defmodule Hologram.Sync.Dispatcher do
   end
 
   # A counted round that leaves the dispatcher with nowhere to start from leaves every session on
-  # the node waiting. Warned of once per stretch, naming the saves the first limit waits for.
+  # the node waiting. Warned of once per stretch, naming the saves the first limit waits for. With
+  # none, the start place is what holds it back.
   defp watch_unstarted(%{cursor: nil} = state) do
     now = System.monotonic_time(:millisecond)
 
@@ -668,16 +669,10 @@ defmodule Hologram.Sync.Dispatcher do
         state
 
       since when now - since >= @unstarted_warning_ms ->
-        holders =
-          state.limit
-          |> FinalLimit.holders()
-          |> Enum.sort()
-          |> Enum.join(", ")
-
-        Logger.warning(
-          "Hologram: sync on this node hasn't started for over a minute, waiting for these " <>
-            "saves to end: #{holders}. See pg_locks and pg_stat_activity."
-        )
+        state.limit
+        |> FinalLimit.holders()
+        |> Enum.sort()
+        |> warn_unstarted()
 
         %{state | unstarted_since: :warned}
 
@@ -687,4 +682,18 @@ defmodule Hologram.Sync.Dispatcher do
   end
 
   defp watch_unstarted(state), do: %{state | unstarted_since: nil}
+
+  defp warn_unstarted([]) do
+    Logger.warning(
+      "Hologram: sync on this node hasn't started for over a minute: the start place read keeps " <>
+        "failing or naming another server run. See the debug log."
+    )
+  end
+
+  defp warn_unstarted(holders) do
+    Logger.warning(
+      "Hologram: sync on this node hasn't started for over a minute, waiting for these saves " <>
+        "to end: #{Enum.join(holders, ", ")}. See pg_locks and pg_stat_activity."
+    )
+  end
 end

@@ -1506,6 +1506,29 @@ defmodule Hologram.Sync.DispatcherTest do
       settle(dispatcher)
     end
 
+    test "warns naming no saves when none hold it back" do
+      # A counted round with no limit and no saves to wait for, as when the start place read keeps
+      # failing or naming another server run.
+      dispatcher = start_dispatcher!(advance: fn limit -> %{limit | counted: true} end)
+
+      log =
+        capture_log(fn ->
+          since = System.monotonic_time(:millisecond) - @unstarted_warning_ms
+          :sys.replace_state(dispatcher, &%{&1 | unstarted_since: since})
+
+          wake(dispatcher)
+          :sys.get_state(dispatcher)
+        end)
+
+      assert log =~
+               "sync on this node hasn't started for over a minute: the start place read keeps " <>
+                 "failing or naming another server run. See the debug log."
+
+      refute log =~ "waiting for these saves"
+
+      settle(dispatcher)
+    end
+
     test "warns once while the same stretch lasts" do
       dispatcher = start_dispatcher!(advance: sandbox_advance(running: ["3/123"]))
 
