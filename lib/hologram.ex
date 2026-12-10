@@ -1,5 +1,6 @@
 defmodule Hologram do
   alias Hologram.Reflection
+  alias Hologram.WriteBatch
 
   @build_env_key {__MODULE__, :build_env}
 
@@ -105,6 +106,40 @@ defmodule Hologram do
       release?() -> release_env()
       mix_project?() -> mix_project_env()
       true -> standalone_env()
+    end
+  end
+
+  @doc """
+  Returns how many bytes the JSON of the writes one action makes may take.
+
+  Controlled by the `:max_write_batch_size` application environment key, which
+  defaults to 8,000,000, the most the server accepts and the same as the
+  default length of Phoenix's `Plug.Parsers`:
+
+      config :hologram, max_write_batch_size: 1_000_000
+
+  An action whose writes would take more than this raises
+  `Hologram.WriteBatchTooLargeError`. Setting it lower fits the batches the
+  browser sends to a proxy in front of the app that refuses bigger requests.
+  The limit counts the JSON of the writes, and a request carries up to 64,000
+  bytes more, so the proxy has to let through requests that much bigger.
+
+  The value must be an integer from 1 to 8,000,000, otherwise this raises
+  `ArgumentError`. The bundles get the value at compile time, so changing it
+  requires recompiling them.
+  """
+  @spec max_write_batch_size() :: pos_integer
+  def max_write_batch_size do
+    max_size = WriteBatch.Body.max_batch_size()
+
+    case Application.get_env(:hologram, :max_write_batch_size, max_size) do
+      size when is_integer(size) and size in 1..max_size//1 ->
+        size
+
+      size ->
+        raise ArgumentError,
+              "the :max_write_batch_size config of :hologram must be an integer from 1 to " <>
+                "#{max_size}, got: #{inspect(size)}"
     end
   end
 

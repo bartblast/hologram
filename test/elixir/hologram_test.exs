@@ -359,6 +359,54 @@ defmodule HologramTest do
     end
   end
 
+  describe "max_write_batch_size/0" do
+    setup do
+      on_exit(fn -> Application.delete_env(:hologram, :max_write_batch_size) end)
+
+      :ok
+    end
+
+    test "defaults to the most the server accepts when the config key is not set" do
+      Application.delete_env(:hologram, :max_write_batch_size)
+
+      assert max_write_batch_size() == 8_000_000
+    end
+
+    test "is the configured value" do
+      Application.put_env(:hologram, :max_write_batch_size, 1_000_000)
+
+      assert max_write_batch_size() == 1_000_000
+    end
+
+    test "accepts the bounds" do
+      Application.put_env(:hologram, :max_write_batch_size, 1)
+      assert max_write_batch_size() == 1
+
+      Application.put_env(:hologram, :max_write_batch_size, 8_000_000)
+      assert max_write_batch_size() == 8_000_000
+    end
+
+    test "raises for a value over the most the server accepts" do
+      Application.put_env(:hologram, :max_write_batch_size, 8_000_001)
+
+      assert_raise ArgumentError,
+                   "the :max_write_batch_size config of :hologram must be an integer from 1 to 8000000, got: 8000001",
+                   fn -> max_write_batch_size() end
+    end
+
+    test "raises for zero" do
+      Application.put_env(:hologram, :max_write_batch_size, 0)
+
+      assert_raise ArgumentError, ~r/got: 0$/, fn -> max_write_batch_size() end
+    end
+
+    test "raises for a value that isn't an integer" do
+      Application.put_env(:hologram, :max_write_batch_size, "1000000")
+
+      assert_raise ArgumentError, ~r/got: "1000000"$/, fn -> max_write_batch_size() end
+    end
+  end
+
   describe "mix_project?/0" do
     test "is true in a Mix project" do
       assert mix_project?()

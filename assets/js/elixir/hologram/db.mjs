@@ -92,14 +92,14 @@ function currentBatch(verb) {
 }
 
 // Adds the writes of one call to the batch, or raises having added none of them when they would take
-// it over the size the server accepts. The action can rescue that and go on with a smaller write.
+// it over the batch limit. The action can rescue that and go on with a smaller write.
 function appendWrites(batch, oneOrMany) {
   const refusedSize = batch.append(oneOrMany);
 
   if (refusedSize !== null) {
     Interpreter.raiseError(
       "Hologram.WriteBatchTooLargeError",
-      `this action's writes are too big to send: ${refusedSize} bytes, and the limit is ${Config.maxBatchSize} bytes - make them in smaller actions`,
+      `this action's writes are too big to send: ${refusedSize} bytes, and the limit is ${Config.batchLimit()} bytes - make them in smaller actions`,
     );
   }
 }

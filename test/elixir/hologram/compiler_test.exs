@@ -5719,7 +5719,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "globalThis.Hologram.config = {errorOverlay: true, liveReload: true, stacktraces: true};"
+               "globalThis.Hologram.config = {errorOverlay: true, liveReload: true, maxBatchSize: 8000000, stacktraces: true};"
              )
     end
 
@@ -5744,7 +5744,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "globalThis.Hologram.config = {errorOverlay: false, liveReload: true, stacktraces: false};"
+               "globalThis.Hologram.config = {errorOverlay: false, liveReload: true, maxBatchSize: 8000000, stacktraces: false};"
              )
     end
 
@@ -5889,7 +5889,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "globalThis.Hologram.config = {errorOverlay: false, liveReload: true, stacktraces: true};"
+               "globalThis.Hologram.config = {errorOverlay: false, liveReload: true, maxBatchSize: 8000000, stacktraces: true};"
              )
     end
 
@@ -7188,6 +7188,7 @@ defmodule Hologram.CompilerTest do
       on_exit(fn ->
         Application.delete_env(:hologram, :client_error_overlay)
         Application.delete_env(:hologram, :client_stacktraces)
+        Application.delete_env(:hologram, :max_write_batch_size)
 
         if hologram_env,
           do: System.put_env("HOLOGRAM_ENV", hologram_env),
@@ -7195,12 +7196,13 @@ defmodule Hologram.CompilerTest do
       end)
     end
 
-    test "names the error overlay, live reload and client stack traces settings" do
+    test "names the error overlay, live reload, write batch limit and client stack traces settings" do
       Application.put_env(:hologram, :client_error_overlay, true)
       Application.put_env(:hologram, :client_stacktraces, false)
       System.put_env("HOLOGRAM_ENV", "test")
 
-      assert client_config() == "{errorOverlay: true, liveReload: true, stacktraces: false}"
+      assert client_config() ==
+               "{errorOverlay: true, liveReload: true, maxBatchSize: 8000000, stacktraces: false}"
     end
 
     test "moves with the error overlay setting" do
@@ -7211,6 +7213,12 @@ defmodule Hologram.CompilerTest do
 
       assert client_config() != overlay_on
       assert client_config() =~ "errorOverlay: false"
+    end
+
+    test "carries the write batch limit the app set" do
+      Application.put_env(:hologram, :max_write_batch_size, 1_000_000)
+
+      assert client_config() =~ "maxBatchSize: 1000000"
     end
 
     test "turns live reload off outside dev and test" do
