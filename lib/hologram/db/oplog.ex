@@ -649,6 +649,56 @@ defmodule Hologram.DB.Oplog do
   end
 
   @doc """
+  Returns the ids of the rows of the given entity type that an edge of the given relationship to the
+  given target was added from with a seq above the given one, by a write that came from no batch of
+  the given replica - a server write or another replica's batch.
+
+  Read for a delete of the target its edges refuse, to tell the edges added since a place from the
+  ones a writer at that place could have seen. The log is read from the place up, through its key.
+  """
+  @spec edge_sources_after(module, atom, String.t(), non_neg_integer, String.t()) ::
+          MapSet.t(String.t())
+  def edge_sources_after(entity_type, relationship, target_id, seq, replica_id) do
+    statement = """
+    SELECT DISTINCT "entity_id"
+    FROM "#{Mapper.system_schema()}"."oplog"
+    WHERE "seq" > $1 AND "op" = 'add_relationship' AND "entity_type"::text = $2
+      AND "new_data" @> $3::jsonb AND "replica_id" IS DISTINCT FROM $4::uuid
+    """
+
+    params = [
+      seq,
+      Codec.encode_enum_value(entity_type),
+      %{"relationship" => relationship, "target_id" => target_id},
+      Codec.encode(replica_id, :uuid)
+    ]
+
+    {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, params)
+
+    MapSet.new(rows, fn [entity_id] -> Codec.decode(entity_id, :id) end)
+  end
+
+  @doc """
+  Returns which of the given seqs name an entry written by a batch of the given replica. A row's
+  `server_updated_seq` names the entry of its last write, so this tells the rows a replica wrote last
+  from the ones someone else did.
+  """
+  @spec replica_seqs(list(pos_integer), String.t()) :: MapSet.t(pos_integer)
+  def replica_seqs(seqs, replica_id) do
+    statement = """
+    SELECT "seq"
+    FROM "#{Mapper.system_schema()}"."oplog"
+    WHERE "seq" = ANY($1::bigint[]) AND "replica_id" = $2::uuid
+    """
+
+    params = [seqs, Codec.encode(replica_id, :uuid)]
+
+    {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, params)
+
+    MapSet.new(rows, fn [seq] -> seq end)
+  end
+
+  @doc """
   Returns every committed effect with a seq above `sent_through` or in one of the given ranges of
   seqs, each a `{first, last}` pair, inclusive, in seq order. A reader sending effects as they
   commit names what it has sent so far: the highest seq it sent, and the seqs below it it hasn't

@@ -288,6 +288,52 @@ defmodule Hologram.DB.EntityOperations do
     Enum.reject(columns, &Mapper.derived?/1)
   end
 
+  # Every row that points at the row with the given id now, over every relationship of every type
+  # whose target is the given type: a to-one by its reference, with the seq of the row's last write
+  # (see `Hologram.DB.Oplog`), and a to-many by an edge, which has no seq of its own. What can refuse
+  # the row's delete, all of it rather than the first the database names.
+  @doc false
+  @spec referrers(module, String.t()) ::
+          list(
+            {:reference, module, atom, String.t(), pos_integer | nil}
+            | {:edge, module, atom, String.t()}
+          )
+  # sobelow_skip ["SQL.Query"]
+  def referrers(entity_type, id) do
+    validate_id!(id)
+
+    mapping = DB.mapping()
+    %{table: table} = Map.fetch!(mapping, entity_type)
+    encoded_id = Codec.encode(id, :id)
+
+    mapping
+    |> Enum.sort_by(fn {referrer_type, _entry} -> inspect(referrer_type) end)
+    |> Enum.flat_map(fn {referrer_type, entry} ->
+      references =
+        for %{references: ^table, source: {:relationship, relationship}} = column <-
+              entry.columns,
+            [referrer_id, seq] <-
+              referrer_rows(
+                ~s|SELECT "id", "server_updated_seq" FROM #{qualified_table(entry.table)} | <>
+                  ~s|WHERE #{Mapper.quote_identifier(column.name)} = $1 ORDER BY "id"|,
+                encoded_id
+              ),
+            do: {:reference, referrer_type, relationship, Codec.decode(referrer_id, :id), seq}
+
+      edges =
+        for %{target_table: ^table} = join_table <- entry.join_tables,
+            [source_id] <-
+              referrer_rows(
+                ~s|SELECT "source_id" FROM #{qualified_table(join_table.name)} | <>
+                  ~s|WHERE "target_id" = $1 ORDER BY "source_id"|,
+                encoded_id
+              ),
+            do: {:edge, referrer_type, join_table.relationship, Codec.decode(source_id, :id)}
+
+      references ++ edges
+    end)
+  end
+
   # The rows of a set relationship of the row with the given id, as stored and in id order: an
   # inverse of a to-one by the reference its rows hold, a to-many by its join table, an inverse of a
   # to-many by the join table of the relationship it reverses, read the other way. With lock: :share
@@ -1313,6 +1359,13 @@ defmodule Hologram.DB.EntityOperations do
     for {name, _value} <- sorted_changes,
         match?({:relationship, _name}, columns_by_field[name].source),
         do: name
+  end
+
+  defp referrer_rows(statement, encoded_id) do
+    case Connection.query(statement, [encoded_id]) do
+      {:ok, %Postgrex.Result{rows: rows}} -> rows
+      {:error, error} -> raise error
+    end
   end
 
   defp reference_taken?(table, columns, relationship_name, target_id, id) do

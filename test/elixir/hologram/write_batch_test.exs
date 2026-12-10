@@ -11,6 +11,7 @@ defmodule Hologram.WriteBatchTest do
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
   alias Hologram.DB.Mapper
+  alias Hologram.DB.Oplog
   alias Hologram.Entity
   alias Hologram.Entity.Metadata
   alias Hologram.Entity.Model
@@ -18,6 +19,7 @@ defmodule Hologram.WriteBatchTest do
   alias Hologram.Job
   alias Hologram.Runtime.Serializer
   alias Hologram.Server
+  alias Hologram.Sync.Cursor
   alias Hologram.Sync.FinalSeq
   alias Hologram.Test.Fixtures.Entity.Module1
   alias Hologram.Test.Fixtures.Entity.Module14
@@ -39,6 +41,10 @@ defmodule Hologram.WriteBatchTest do
   alias Hologram.Test.Fixtures.Policy.Module58, as: ChangedProject
   alias Hologram.Test.Fixtures.Policy.Module59, as: ChangedTask
   alias Hologram.Test.Fixtures.WriteBatch.Module1, as: WriteBatchModule1
+  alias Hologram.Test.Fixtures.WriteBatch.Module14, as: Project
+  alias Hologram.Test.Fixtures.WriteBatch.Module15, as: Todo
+  alias Hologram.Test.Fixtures.WriteBatch.Module16, as: Subtask
+  alias Hologram.Test.Fixtures.WriteBatch.Module17, as: Board
   alias Hologram.Test.Fixtures.WriteBatch.Module2, as: WriteBatchModule2
   alias Hologram.Test.Fixtures.WriteBatch.Module3, as: WriteBatchModule3
   alias Hologram.Test.Fixtures.WriteBatch.Module4, as: WriteBatchModule4
@@ -181,7 +187,7 @@ defmodule Hologram.WriteBatchTest do
   end
 
   defp envelope(writes, opts \\ []) do
-    %{
+    raw = %{
       "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
       "replica_id" => Keyword.get(opts, :replica_id, UUID.uuid4()),
@@ -189,6 +195,37 @@ defmodule Hologram.WriteBatchTest do
       "seq" => Keyword.get(opts, :seq, 1),
       "writes" => writes
     }
+
+    case Keyword.fetch(opts, :copy) do
+      {:ok, copy} -> Map.put(raw, "copy", copy)
+      :error -> raw
+    end
+  end
+
+  # The cursor of a client whose copy stands at the log's last entry, under the given digest of the
+  # sync tokens.
+  defp copy_cursor(sync_tokens_digest \\ Oplog.sync_tokens_digest()) do
+    last_serial = Oplog.last_serial()
+    {entry, _run} = Oplog.last_entry_through(last_serial)
+
+    entry
+    |> Oplog.place()
+    |> Cursor.encode(sync_tokens_digest, "0", "0", 0)
+  end
+
+  # A delete of the given row by a client that holds it as it stands, with the given stamp.
+  defp seen_delete(%entity_type{} = row, stamp) do
+    delete_write(entity_type, row.id, base_revisions: base_revisions(row), stamp: stamp)
+  end
+
+  defp create_project do
+    DB.create!(Project.new())
+  end
+
+  defp create_task(project) do
+    %{project_id: project.id}
+    |> Todo.new()
+    |> DB.create!()
   end
 
   # The data of a Module53 create whose keys the given values leave unique, as keyed/2 fills them.
@@ -3698,6 +3735,182 @@ defmodule Hologram.WriteBatchTest do
 
       assert run(envelope([write]), server()) ==
                rejected(0, {:referenced_by, %{entity_type: WriteBatchModule3, relationship: :b}})
+    end
+
+    test "drops a delete only rows deleted in the batch and lost refuse, and deletes the rest" do
+      project = create_project()
+      task_1 = create_task(project)
+      task_2 = create_task(project)
+      copy = copy_cursor()
+
+      stamp =
+        [project, task_1, task_2]
+        |> Enum.map(&stamp_above/1)
+        |> Enum.max()
+
+      # Edited by another writer after the deleter's copy, so the delete of it loses, and the
+      # project it points at stays with it.
+      :ok = EntityOperations.update(Todo, task_1.id, %{title: "edited"}, stamp: stamp + 1_000)
+
+      writes = [
+        seen_delete(task_1, stamp),
+        seen_delete(task_2, stamp),
+        seen_delete(project, stamp)
+      ]
+
+      project_id = project.id
+      task_1_id = task_1.id
+
+      assert {:ok,
+              %{
+                "status" => "confirmed",
+                "replacement_values" => %{
+                  "0" => %{"id" => ^task_1_id, "title" => "edited"},
+                  "2" => %{"id" => ^project_id}
+                }
+              }} = run(envelope(writes, copy: copy), server())
+
+      assert %{title: "edited"} = EntityOperations.get(Todo, task_1.id)
+      assert EntityOperations.get(Todo, task_2.id) == nil
+      assert EntityOperations.get(Project, project.id)
+    end
+
+    test "drops a whole chain of deletes a row added after the copy refuses" do
+      project = create_project()
+      task = create_task(project)
+
+      subtask_1 =
+        %{task_id: task.id}
+        |> Subtask.new()
+        |> DB.create!()
+
+      copy = copy_cursor()
+
+      subtask_2 =
+        %{task_id: task.id}
+        |> Subtask.new()
+        |> DB.create!()
+
+      stamp =
+        [project, task, subtask_1]
+        |> Enum.map(&stamp_above/1)
+        |> Enum.max()
+
+      writes = [
+        seen_delete(subtask_1, stamp),
+        seen_delete(task, stamp),
+        seen_delete(project, stamp)
+      ]
+
+      assert {:ok, %{"status" => "confirmed", "replacement_values" => replacement_values}} =
+               run(envelope(writes, copy: copy), server())
+
+      assert Map.keys(replacement_values) == ["1", "2"]
+
+      assert EntityOperations.get(Subtask, subtask_1.id) == nil
+      assert EntityOperations.get(Subtask, subtask_2.id)
+      assert EntityOperations.get(Todo, task.id)
+      assert EntityOperations.get(Project, project.id)
+    end
+
+    test "drops a delete a row pointed at the row after the copy refuses" do
+      project = create_project()
+      copy = copy_cursor()
+      create_task(project)
+
+      project_id = project.id
+
+      assert {:ok,
+              %{"status" => "confirmed", "replacement_values" => %{"0" => %{"id" => ^project_id}}}} =
+               run(envelope([seen_delete(project, stamp_above(project))], copy: copy), server())
+
+      assert EntityOperations.get(Project, project.id)
+    end
+
+    test "drops a delete an edge added to the row after the copy refuses" do
+      project = create_project()
+      board = DB.create!(Board.new())
+      copy = copy_cursor()
+      :ok = EntityOperations.add_relationship(Board, board.id, :projects, project.id)
+
+      project_id = project.id
+
+      assert {:ok,
+              %{"status" => "confirmed", "replacement_values" => %{"0" => %{"id" => ^project_id}}}} =
+               run(envelope([seen_delete(project, stamp_above(project))], copy: copy), server())
+
+      assert EntityOperations.get(Project, project.id)
+    end
+
+    test "refuses a delete a row the writer's copy held refuses" do
+      project = create_project()
+      create_task(project)
+      copy = copy_cursor()
+
+      assert run(envelope([seen_delete(project, stamp_above(project))], copy: copy), server()) ==
+               rejected(0, {:referenced_by, %{entity_type: Todo, relationship: :project}})
+    end
+
+    test "refuses a delete an edge the writer's copy held refuses" do
+      project = create_project()
+      board = DB.create!(Board.new())
+      :ok = EntityOperations.add_relationship(Board, board.id, :projects, project.id)
+      copy = copy_cursor()
+
+      assert run(envelope([seen_delete(project, stamp_above(project))], copy: copy), server()) ==
+               rejected(0, {:referenced_by, %{entity_type: Board, relationship: :projects}})
+    end
+
+    test "refuses a delete a row the writer's replica pointed at the row in an earlier batch refuses" do
+      project = create_project()
+      replica_id = UUID.uuid4()
+      copy = copy_cursor()
+      create = create_write(Todo, Entity.generate_id(), %{"project_id" => project.id})
+
+      assert {:ok, %{"status" => "confirmed"}} =
+               run(envelope([create], replica_id: replica_id, copy: copy), server())
+
+      delete = seen_delete(project, stamp_above(project))
+
+      assert run(envelope([delete], replica_id: replica_id, seq: 2, copy: copy), server()) ==
+               rejected(0, {:referenced_by, %{entity_type: Todo, relationship: :project}})
+    end
+
+    test "refuses a delete rows the batch itself pointed at the row refuse" do
+      project = create_project()
+      other_project = create_project()
+      task = create_task(other_project)
+      copy = copy_cursor()
+      stamp = stamp_above(task)
+
+      writes = [
+        create_write(Todo, Entity.generate_id(), %{"project_id" => project.id}, stamp: stamp),
+        update_write(Todo, task.id, %{"project_id" => project.id},
+          base_revisions: base_revisions(task),
+          stamp: stamp
+        ),
+        seen_delete(project, max(stamp, stamp_above(project)))
+      ]
+
+      assert run(envelope(writes, copy: copy), server()) ==
+               rejected(2, {:referenced_by, %{entity_type: Todo, relationship: :project}})
+    end
+
+    test "refuses a delete a row pointed at the row later refuses when the batch names no copy" do
+      project = create_project()
+      create_task(project)
+
+      assert run(envelope([seen_delete(project, stamp_above(project))]), server()) ==
+               rejected(0, {:referenced_by, %{entity_type: Todo, relationship: :project}})
+    end
+
+    test "refuses a delete a row pointed at the row later refuses when the copy is of another log" do
+      project = create_project()
+      copy = copy_cursor("0123456789abcdef0123456789abcdef")
+      create_task(project)
+
+      assert run(envelope([seen_delete(project, stamp_above(project))], copy: copy), server()) ==
+               rejected(0, {:referenced_by, %{entity_type: Todo, relationship: :project}})
     end
 
     test "keeps a batch the evaluator refused, with what it carried and the answer it got" do
