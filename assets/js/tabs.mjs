@@ -160,9 +160,9 @@ export default class Tabs {
   //
   // And a tab that is not ready holds no place it can greet the server from: what it held is
   // dropped as it leaves, and a tab reading the store again was doing so because its place was in
-  // doubt. So it greets from nowhere, and is filled again. Dropped as given up, since it was a
-  // whole pot (see SyncStream.giveUpPlace), unless the tab is parting over other lazy types, which
-  // has cleared it already (see #partOverLazyTypes).
+  // doubt. So it greets from nowhere, and is filled again. Dropped as given up, which says it held a
+  // whole pot when the place was one (see SyncStream.giveUpPlace). A tab parting over other lazy
+  // types dropped it as it stopped being ready (see #partOverLazyTypes).
   //
   // `asFollower` is for a tab that led and leaves the identity and the queue to the next one (see
   // stepDown).
@@ -477,11 +477,14 @@ export default class Tabs {
       // leader's messages arrive in order, so the state that settles it includes the marker.
       //
       // A marker or a stop from a tab that declares other types lazy is passed over too. The state
-      // that follows takes this tab out of the group (see #takeState).
+      // that follows takes this tab out of the group (see #takeState). Any other frame from it, or
+      // from a tab of an earlier build, which names no types, is applied, but its rows can be
+      // partial here, so the place it leaves isn't a whole pot (see SyncStream.placeIsWhole).
       case "frame":
         if (
           SyncStream.isFollowedStartOver(message.event, message.frame) ||
-          Tabs.#isOfOtherLazyTypes(message)
+          ((message.event === "synced" || message.event === "sync_reload") &&
+            Tabs.#isOfOtherLazyTypes(message))
         ) {
           return;
         }
@@ -492,7 +495,11 @@ export default class Tabs {
           return;
         }
 
-        SyncStream.receiveFrame(message.event, message.frame);
+        SyncStream.receiveFrame(
+          message.event,
+          message.frame,
+          Tabs.#namesOwnLazyTypes(message),
+        );
 
         // A frame nothing was stored for names no write, and neither does one from a tab of an
         // earlier build.
@@ -985,9 +992,10 @@ export default class Tabs {
         // Or it can name none, which this tab cannot tell from the tab that was leading having
         // cleared it to start over and closed before saying so. Whatever emptied it, the rows this
         // tab holds are not what the store vouches for, and it starts over. So it does when the
-        // store says other lazy types than its bundle's - but then the place it held was over
-        // those lazy types, no whole pot for this bundle, so it's dropped plainly rather than
-        // given up (see #startOver).
+        // store says other lazy types than its bundle's. Those are the lazy types of whichever tab
+        // wrote it last, which needn't be those of this tab's place, but a tab of them led over
+        // this store, and the rows this tab took from it can be partial here. So the place is
+        // dropped plainly rather than given up (see #startOver), which errs on the safe side.
         //
         // A stream the page opens while this decides is not served sync (see Tabs.takingLead): a
         // frame stored now would land on a store about to be cleared, with a place.
@@ -1074,18 +1082,14 @@ export default class Tabs {
   // confirms the ones this browser may still see and the marker ending it takes away the rest,
   // which is the same answer arriving without a gap in the middle of it.
   //
-  // A place the tab still holds is given up here, which says it held a whole pot (see
-  // SyncStream.giveUpPlace).
+  // A place the tab still holds is given up here, which says it held a whole pot when the place was
+  // one (see SyncStream.giveUpPlace).
   static #startOver() {
     SyncStream.giveUpPlace();
     LocalDatabase.beginRefill();
     Durability.clear();
 
-    Tabs.post({
-      event: "sync_resync",
-      frame: {reason: "no place to resume from"},
-      kind: "frame",
-    });
+    SyncStream.tell("sync_resync", {reason: "no place to resume from"});
   }
 
   // The identity the last of the given messages that is the group's state names, taken up - for a
@@ -1173,8 +1177,11 @@ export default class Tabs {
       return;
     }
 
+    // A whole pot only from a tab known to declare this bundle's lazy types (see
+    // SyncStream.placeIsWhole).
     if (SyncStream.syncCursor === null && message.cursor !== null) {
       SyncStream.syncCursor = message.cursor;
+      SyncStream.placeIsWhole = Tabs.#namesOwnLazyTypes(message);
     }
 
     // How far the numbers are final comes with the place, since it is a claim about the same rows -
@@ -1307,8 +1314,8 @@ export default class Tabs {
     // Unless the group handed it the lead meanwhile. Leaving would let go of the lock, and with no
     // tab waiting for it nobody would send the queue - its own writes among it - until a page
     // load. So it takes the lead from nowhere instead: the place it holds is given up (see
-    // SyncStream.giveUpPlace), and the lead starts over (see #lead), which asks the server for everything and sends the queue under the group's
-    // identity.
+    // SyncStream.giveUpPlace), and the lead starts over (see #lead), which asks the server for
+    // everything and sends the queue under the group's identity.
     //
     // A store that belongs to somebody else is left the same way, lead or not. One store serves
     // every user of the browser, each in a group of their own, and another user's tab filled it
@@ -1406,6 +1413,7 @@ export default class Tabs {
 
           Durability.writeId = base.writeId;
           SyncStream.syncCursor = base.cursor;
+          SyncStream.placeIsWhole = base.placeIsWhole;
           SyncStream.scheduleRender();
         }
 
@@ -1433,6 +1441,15 @@ export default class Tabs {
     return (
       message.lazyTypes !== undefined &&
       !LocalDatabase.declaresLazyTypes(message.lazyTypes)
+    );
+  }
+
+  // Whether the message is known to come from a tab that declares the same types lazy as this one,
+  // which one of an earlier build, naming none, isn't.
+  static #namesOwnLazyTypes(message) {
+    return (
+      message.lazyTypes !== undefined &&
+      LocalDatabase.declaresLazyTypes(message.lazyTypes)
     );
   }
 
@@ -1490,8 +1507,12 @@ export default class Tabs {
   //
   // The place goes plainly, not given up either way (see SyncStream.giveUpPlace): it was over the
   // other lazy types, under which a type this bundle syncs whole can be partial.
+  //
+  // Dropped before the wait for the writes, so a tab dissolved meanwhile, over a store that fails,
+  // has no place left to give up (see dissolve).
   static async #partOverLazyTypes() {
     Tabs.#ready = false;
+    SyncStream.syncCursor = null;
 
     const token = Tabs.#token;
 
@@ -1500,8 +1521,6 @@ export default class Tabs {
     if (Tabs.#token !== token) {
       return;
     }
-
-    SyncStream.syncCursor = null;
 
     if (!Tabs.#leadWhenReady) {
       Tabs.#leaveStore();

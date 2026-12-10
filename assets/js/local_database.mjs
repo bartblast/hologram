@@ -214,8 +214,8 @@ export default class LocalDatabase {
   // counted, even while a refill has it waiting to count again. Giving up a place counts as
   // everything marked, since the server hands one out only for a whole pot, and a document that
   // resumed from a stored place may have heard no marker yet (see noteHeldPlace). That holds on
-  // every path that drops a place, which is why it's noted where the place goes, not by the refill
-  // that can follow later.
+  // every path that drops a whole pot's place, which is why it's noted where the place goes, not by
+  // the refill that can follow later.
   static #everSyncedAll = false;
 
   static #everSyncedTypes = new Set();
@@ -1309,8 +1309,8 @@ export default class LocalDatabase {
   // The client gives up a place it held. The server hands one out only for a whole pot, so the
   // client has held everything it may see, which keeps a saved number it doesn't hold from being
   // taken over the one it counted (see #everSyncedAll). Only a place over this bundle's own lazy
-  // types: over others a type this bundle syncs whole can be partial, so the caller drops such a
-  // place without saying so.
+  // types: over others a type this bundle syncs whole can be partial, so such a place is dropped
+  // without saying so (see SyncStream.giveUpPlace).
   static noteHeldPlace() {
     LocalDatabase.#everSyncedAll = true;
   }
