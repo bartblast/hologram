@@ -35,9 +35,9 @@ defmodule HologramFeatureTests.SyncTest do
   # says moved. Idempotent by design, and never a reason for the frame a test is waiting on to
   # arrive first - so a test names what it is waiting for rather than taking the next one.
   #
-  # The wait is the suite's own limit: a live change is sent only once every transaction older
-  # than it has ended, anywhere on the database server, and then at the dispatcher's next round,
-  # which can be its 5-second poll (#1878).
+  # The wait is the suite's own limit: a live change is sent only once every Hologram save on the
+  # app's database holding a lower serial has ended, and then at the dispatcher's next round, which
+  # can be its 5-second poll (#1878).
   defp await_deltas_carrying(client, text) do
     await_deltas_carrying(client, text, System.monotonic_time(:millisecond) + @max_wait_time)
   end
@@ -70,6 +70,7 @@ defmodule HologramFeatureTests.SyncTest do
       |> Keyword.put_new(:cookie_path, "/policies")
       |> Keyword.put_new(:page, "HologramFeatureTests.PoliciesPage")
 
+    settle_log_before_connect()
     client = SyncClient.connect(http_url(), opts)
 
     on_exit(fn -> SyncClient.close(client) end)
@@ -129,16 +130,14 @@ defmodule HologramFeatureTests.SyncTest do
     drain_initial_sync(filling_client)
   end
 
-  # The log is settled before the client connects, here and in the two features below: a create
-  # the server hasn't read yet goes out with the update, and a frame built from both carries the whole
-  # row, not a patch (see `await_log_settled/0`).
+  # The first connect waits for the server to read the log, which this and the two features below
+  # lean on: a create the server hasn't read yet goes out with the update, and a frame built from
+  # both carries the whole row, not a patch (see `await_log_settled/0`).
   feature "delivers a change as a patch carrying the fresh value", %{session: _session} do
     document =
       %{public: true, title: "before_patch"}
       |> Document.new()
       |> DB.create!()
-
-    await_log_settled()
 
     client = drain_initial_sync(connect())
 
@@ -161,8 +160,6 @@ defmodule HologramFeatureTests.SyncTest do
       %{public: true, title: "before_revision_patch"}
       |> Document.new()
       |> DB.create!()
-
-    await_log_settled()
 
     client = drain_initial_sync(connect())
 
@@ -203,8 +200,6 @@ defmodule HologramFeatureTests.SyncTest do
     %{folder_id: folder.id, public: true, title: "reaches_the_folder"}
     |> Document.new()
     |> DB.create!()
-
-    await_log_settled()
 
     client = drain_initial_sync(connect())
 
@@ -369,16 +364,14 @@ defmodule HologramFeatureTests.SyncTest do
   # handed over then is a claim it could not honour. Hence the write before it leaves: it is there
   # to produce a frame after the store is complete, which is the first frame carrying a place.
   #
-  # The log is settled before the client connects, here and in the three features below this one.
-  # A place is taken from the oldest transaction still running, when the session starts and again
-  # when a batch is read, so without the wait the place this client leaves with can be below the
-  # row it was filled with (see `await_log_settled/0`).
+  # The first connect waits for the server to read the log, which this and the three features below
+  # this one lean on. A session starts at the node's read edge, which the dispatcher moves after
+  # it reads a commit, so without the wait the place this client leaves with can be below the row
+  # it was filled with (see `await_log_settled/0`).
   feature "tells a returning client only what moved while it was away", %{session: _session} do
     %{public: true, title: "held_across_the_gap"}
     |> Document.new()
     |> DB.create!()
-
-    await_log_settled()
 
     filled_client = drain_initial_sync(connect())
 
@@ -426,8 +419,6 @@ defmodule HologramFeatureTests.SyncTest do
       %{folder_id: folder.id, public: false, title: "held_through_its_folder"}
       |> Document.new()
       |> DB.create!()
-
-    await_log_settled()
 
     # Awaited BEFORE draining, since drain_initial_sync/1 passes over the deltas frames and drops
     # them - the fill's own content can be read here and nowhere after. Its arrival is what proves
@@ -488,8 +479,6 @@ defmodule HologramFeatureTests.SyncTest do
     |> Document.new()
     |> DB.create!()
 
-    await_log_settled()
-
     # The anchor is the positive artifact beside the negative one: this is the frame the document
     # WOULD have travelled in, so its absence there is the client never having held it - which is
     # what makes the put_entity below a row being revealed rather than one being sent again.
@@ -539,8 +528,6 @@ defmodule HologramFeatureTests.SyncTest do
       %{body: "labelled_while_away", position: 0}
       |> Message.new()
       |> DB.create!()
-
-    await_log_settled()
 
     filled_client = drain_initial_sync(connect())
 
