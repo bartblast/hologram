@@ -12,7 +12,11 @@ defmodule Hologram.WriteBatch.Body do
   @max_batch_size 8_000_000
 
   # Room for the rest of the envelope (the ids, the token and the data model digest, a few KB).
-  @max_body_size @max_batch_size + 64_000
+  # IMPORTANT: Config.batchEnvelopeSize in assets/js/config.mjs is the hand-ported twin, pinned on
+  # both tiers - always update both together.
+  @envelope_size 64_000
+
+  @max_body_size @max_batch_size + @envelope_size
 
   # How much more than the limit is read and thrown away, so that the client gets the refusal rather
   # than a connection reset under its upload, which it would take for being offline.
@@ -25,6 +29,12 @@ defmodule Hologram.WriteBatch.Body do
   # The web server hands over a piece this short with more to come only when it timed out waiting
   # for the rest of the piece (Bandit over HTTP/2 does, where others raise or keep waiting).
   @min_piece_size 1_000
+
+  @doc """
+  Returns how many bytes a write request may take on top of the JSON of its batch's writes.
+  """
+  @spec envelope_size() :: pos_integer
+  def envelope_size, do: @envelope_size
 
   @doc """
   Returns how many bytes the JSON of a batch's writes may take.

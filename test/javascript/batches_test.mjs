@@ -2544,17 +2544,19 @@ describe("Batches", () => {
     });
 
     describe("a batch too big to be sent", () => {
-      const tooLarge = () => ({
+      const tooLarge = (requestSize = 1_200_000) => ({
         rejection_reason: Serializer.serialize(Type.atom("batch_too_large")),
         rejection_write_index: null,
+        request_size: requestSize,
         status: "rejected",
       });
 
-      let forgetting, posting;
+      let forgetting, posting, warning;
 
       beforeEach(() => {
         forgetting = sinon.stub(Durability, "forgetBatch");
         posting = sinon.stub(Tabs, "post");
+        warning = sinon.stub(console, "warn");
 
         sendStub.onFirstCall().resolves(tooLarge());
         sendStub.onSecondCall().resolves(confirmed());
@@ -2576,6 +2578,54 @@ describe("Batches", () => {
             seq: 1,
           },
         ]);
+      });
+
+      it("says in the console what a proxy has to let through", async () => {
+        await Batches.flush();
+
+        sinon.assert.calledOnceWithExactly(
+          warning,
+          "Hologram: batch 1 was refused as too big: its request was 1200000 bytes. Let request bodies of at least 8064000 bytes through to /hologram/write, or lower :max_write_batch_size.",
+        );
+      });
+
+      // The biggest request is the app's limit and the envelope.
+      it("counts the batch limit the app set", async () => {
+        globalThis.Hologram.config.maxBatchSize = 2_000_000;
+
+        try {
+          await Batches.flush();
+        } finally {
+          delete globalThis.Hologram.config.maxBatchSize;
+        }
+
+        sinon.assert.calledOnceWithMatch(
+          warning,
+          "Let request bodies of at least 2064000 bytes through",
+        );
+      });
+
+      // A batch queued under a higher limit, before the app lowered it.
+      it("asks for the request's size when it is bigger than the limit allows", async () => {
+        sendStub.onFirstCall().resolves(tooLarge(9_000_000));
+
+        await Batches.flush();
+
+        sinon.assert.calledOnceWithMatch(
+          warning,
+          "its request was 9000000 bytes. Let request bodies of at least 9000000 bytes through",
+        );
+      });
+
+      // Another tab of the browser, the one whose action made the batch among them, is told the
+      // answer the sending tab got.
+      it("says so in a tab told the answer", () => {
+        Batches.settle(1, tooLarge());
+
+        sinon.assert.calledOnceWithMatch(
+          warning,
+          "Hologram: batch 1 was refused as too big",
+        );
       });
 
       it("lets the batch behind it go", async () => {

@@ -41,6 +41,13 @@ defmodule Hologram.WriteBatch.BodyTest do
   defp scripted_conn(results), do: %Plug.Conn{adapter: {ScriptedAdapter, {results, 0}}}
 
   # IMPORTANT!
+  # The same size is pinned by "batchEnvelopeSize" in test/javascript/config_test.mjs.
+  # Always update both together.
+  test "envelope_size/0" do
+    assert envelope_size() == 64_000
+  end
+
+  # IMPORTANT!
   # The same limit is pinned by "maxBatchSize" in test/javascript/config_test.mjs.
   # Always update both together.
   test "max_batch_size/0" do

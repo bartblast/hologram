@@ -1,6 +1,14 @@
 "use strict";
 
 export default class Config {
+  // How many bytes a write request may take on the server on top of the JSON of its batch's writes,
+  // for the ids, the token and the data model digest.
+  // IMPORTANT: @envelope_size in Hologram.WriteBatch.Body is the hand-ported twin, pinned on both
+  // tiers - always update both together ("envelope_size/0" in
+  // test/elixir/hologram/write_batch/body_test.exs, "batchEnvelopeSize" in
+  // test/javascript/config_test.mjs).
+  static batchEnvelopeSize = 64_000;
+
   static clientFetchTimeoutMs = 3000;
   static fetchPageTimeoutMs = 3000;
 

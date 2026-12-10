@@ -72,7 +72,9 @@ export default class Writes {
   //
   // A 413 is answered as a rejection of the whole batch, with the reason :batch_too_large, since the
   // same bytes would be refused again on every resend. Its body is not read, since it can be a proxy's
-  // (with a limit lower than the server's), and so a page of its own.
+  // (with a limit lower than the server's), and so a page of its own. The answer also carries
+  // request_size, the bytes the request took, for the console line that says what a proxy has to let
+  // through (see Batches.warnTooLarge).
   //
   // The third is not a rejection and must never be treated as one: a 403 says the identity was
   // refused before the writes were read, and a network failure says nothing was read at all. What
@@ -134,6 +136,7 @@ export default class Writes {
         return {
           rejection_reason: Serializer.serialize(Type.atom("batch_too_large")),
           rejection_write_index: null,
+          request_size: body.byteLength,
           status: "rejected",
         };
       }

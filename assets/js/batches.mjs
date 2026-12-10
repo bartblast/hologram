@@ -2,6 +2,7 @@
 
 import Batch from "./batch.mjs";
 import Clock from "./clock.mjs";
+import Config from "./config.mjs";
 import Deserializer from "./deserializer.mjs";
 import Durability from "./durability.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
@@ -1015,6 +1016,21 @@ export default class Batches {
     Batches.rejected.push(batch);
   }
 
+  // Says in the console what to change when a batch was refused as too big (a 413): how big its
+  // request was, and how big a body a proxy in front of the server has to let through - the larger of
+  // that request and the biggest one the app's batch limit allows - or that the limit has to go down.
+  // Nothing about the batch being kept or dropped, so the line holds whatever became of it.
+  static warnTooLarge(seq, answer) {
+    const allowedSize = Math.max(
+      answer.request_size,
+      Config.batchLimit() + Config.batchEnvelopeSize,
+    );
+
+    console.warn(
+      `Hologram: batch ${seq} was refused as too big: its request was ${answer.request_size} bytes. Let request bodies of at least ${allowedSize} bytes through to /hologram/write, or lower :max_write_batch_size.`,
+    );
+  }
+
   // The batch is in the overlay from the moment it opens, so a write is readable on the next line
   // of the action that made it.
   // How long the oldest unsent batch has been waiting, named by its sequence number - null when no
@@ -1504,10 +1520,17 @@ export default class Batches {
   // and what is left is the reason, on the batch, for the queue surface to show. The row carries
   // nothing: a rejected create has no row left to carry a state, and a rejected update's row is
   // the server's again.
+  //
+  // Every tab that holds the batch says so in the console when it was too big, the one whose
+  // action made it included, since that one isn't always the one that sent it.
   static #reject(batch, answer) {
     Overlay.remove(batch);
 
     Batches.listRejected(batch, answer);
+
+    if (Batches.refusalAtom(answer) === "batch_too_large") {
+      Batches.warnTooLarge(batch.seq, answer);
+    }
   }
 
   // The one wake-up that needs nothing to happen. The stream is up, so no reconnect is coming, and
