@@ -1186,8 +1186,8 @@ export default class LocalDatabase {
   // A row an answer filed while a fill is on its way, with the number of its batch. Nothing is
   // known yet of whether its user may read it, so it is carried and not stored. If its type's
   // marker is still to come and the fill read the batch without sending the row, the marker takes
-  // it away. Otherwise its session judges it. The record lasts until this copy is delivered or
-  // deleted, its type's marker settles it, or the fill ends.
+  // it away. Otherwise its session judges it. The record lasts until this copy is delivered,
+  // vouched for or deleted, its type's marker settles it, or the fill ends.
   static markPromoted(type, id, seq) {
     LocalDatabase.#promotedSeqs.set(`${type}${SEPARATOR}${id}`, seq);
     LocalDatabase.markCarried(type, id);
@@ -1205,8 +1205,8 @@ export default class LocalDatabase {
     LocalDatabase.#refilled.add(`${type}${SEPARATOR}${id}`);
   }
 
-  // A row no longer carried has been vouched for, so an answer's record of it has nothing left to
-  // spare from a sweep (see #promotedSeqs).
+  // A row no longer carried has been vouched for or is gone, so an answer's record of it has
+  // nothing left to spare from a sweep (see #promotedSeqs).
   static unmarkCarried(type, id) {
     const key = `${type}${SEPARATOR}${id}`;
 
