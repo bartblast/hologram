@@ -537,7 +537,9 @@ defmodule Hologram.Controller do
   `Hologram.Migrator.Dev.run/0`), and answers with what happened as JSON (see
   `dev_database_run_reply/2`). Dev only: the router answers 404 elsewhere.
 
-  Answers 403 when the CSRF token doesn't check out, before running anything. Waits for the data
+  Answers 403 when the CSRF token doesn't check out, before running anything, as a refused command
+  is answered: a tab whose browser moved to another session of the same user gets that session's
+  token, and one whose browser moved to another user is told the user changed. Waits for the data
   model a live reload holds first (see `Hologram.LiveReload.await_model/0`), runs in the request
   process, then has the tabs told what the dev database's status now says (see
   `Hologram.LiveReload.database_status_changed/0`), a failed run's too, which can store a
@@ -560,7 +562,8 @@ defmodule Hologram.Controller do
       |> send_json(dev_database_run_reply(result, Dev.stored_status()))
       |> Plug.Conn.halt()
     else
-      forbid(conn, "CSRF token validation failed")
+      # The run starts no session, so the request's own session is the one it leaves.
+      refuse_csrf(conn, Session.get_session_id(conn) != nil)
     end
   end
 

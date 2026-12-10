@@ -69,7 +69,7 @@ describe("DatabaseNotice", () => {
 
   describe("mount()", () => {
     it("covers the page with the notice", () => {
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       assert.equal(notice().parentNode, doc.body);
       assert.equal(notice().style.position, "fixed");
@@ -78,7 +78,7 @@ describe("DatabaseNotice", () => {
     });
 
     it("says the dev database doesn't match and how to bring it in step", () => {
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       assert.equal(
         notice().querySelector("h1").textContent,
@@ -99,7 +99,7 @@ describe("DatabaseNotice", () => {
     });
 
     it("has the run button", () => {
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       assert.equal(label().textContent, "Run it here");
       assert.isFalse(button().disabled);
@@ -109,7 +109,7 @@ describe("DatabaseNotice", () => {
     });
 
     it("has the footer", () => {
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       assert.include(
         notice().textContent,
@@ -121,7 +121,7 @@ describe("DatabaseNotice", () => {
       doc.body.innerHTML = "<input id='field'><div id='content'></div>";
       doc.getElementById("field").focus();
 
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       assert.isTrue(doc.getElementById("field").hasAttribute("inert"));
       assert.isTrue(doc.getElementById("content").hasAttribute("inert"));
@@ -131,7 +131,7 @@ describe("DatabaseNotice", () => {
     });
 
     it("makes elements added to the body while it shows inert", async () => {
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       const added = doc.createElement("button");
       doc.body.appendChild(added);
@@ -143,7 +143,7 @@ describe("DatabaseNotice", () => {
     });
 
     it("stays above elements added to the body while it shows, keeping the focus", async () => {
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
       button().focus();
 
       const overlay = doc.createElement("div");
@@ -157,7 +157,7 @@ describe("DatabaseNotice", () => {
     });
 
     it("leaves a compilation error overlay added while it shows above it and not inert", async () => {
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
       button().focus();
 
       const overlay = doc.createElement("div");
@@ -183,7 +183,7 @@ describe("DatabaseNotice", () => {
 
       const overlay = doc.getElementById("hologram-live-reload-error-overlay");
 
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
       await Promise.resolve();
 
       const children = [...doc.body.children];
@@ -200,7 +200,7 @@ describe("DatabaseNotice", () => {
       doc.addEventListener("keydown", pageListener);
       doc.defaultView.addEventListener("keyup", pageListener);
 
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       for (const type of ["keydown", "keyup"]) {
         notice().dispatchEvent(
@@ -218,7 +218,7 @@ describe("DatabaseNotice", () => {
       doc.addEventListener("click", pageListener, true);
       doc.addEventListener("click", pageListener);
 
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       notice().querySelector("h1").click();
       await clickAndSettle();
@@ -233,7 +233,7 @@ describe("DatabaseNotice", () => {
       doc.addEventListener("click", pageListener, true);
       doc.addEventListener("keydown", pageListener);
 
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       const overlay = doc.createElement("div");
       overlay.id = "hologram-live-reload-error-overlay";
@@ -257,7 +257,7 @@ describe("DatabaseNotice", () => {
       doc.addEventListener("click", pageListener, true);
       doc.addEventListener("keydown", pageListener);
 
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       const content = doc.getElementById("content");
 
@@ -271,14 +271,14 @@ describe("DatabaseNotice", () => {
     });
 
     it("shows no result before a run", () => {
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       assert.equal(resultLine().textContent, "");
     });
 
     // The result line sits out of the flow, so nothing moves when it appears.
     it("places the result line out of the flow", () => {
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       assert.equal(resultLine().style.position, "absolute");
     });
@@ -286,7 +286,7 @@ describe("DatabaseNotice", () => {
     // A window too narrow for the line wraps it, so its end, which can be a command, stays
     // readable.
     it("wraps the result line at the window's width", () => {
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       assert.equal(resultLine().style.width, "max-content");
       assert.equal(resultLine().style.maxWidth, "calc(100vw - 32px)");
@@ -296,8 +296,8 @@ describe("DatabaseNotice", () => {
 
     // A mismatch the server tells again, as to a stream that reconnected, keeps the one notice.
     it("shows one notice when mounted again", () => {
-      DatabaseNotice.mount(doc, "token");
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       assert.equal(
         doc.querySelectorAll("#hologram-database-notice-overlay").length,
@@ -308,7 +308,7 @@ describe("DatabaseNotice", () => {
 
   describe("hover", () => {
     it("lightens the button while the pointer is over it", () => {
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       button().dispatchEvent(new doc.defaultView.Event("mouseenter"));
 
@@ -322,7 +322,7 @@ describe("DatabaseNotice", () => {
 
   describe("run", () => {
     it("asks the dev server for a run with the CSRF token", async () => {
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       await clickAndSettle();
 
@@ -344,7 +344,7 @@ describe("DatabaseNotice", () => {
           }),
       );
 
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       button().click();
       await clock.tickAsync(0);
@@ -366,7 +366,7 @@ describe("DatabaseNotice", () => {
     it("ignores a click while a run is out", async () => {
       fetchStub.callsFake(() => new Promise(() => {}));
 
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       button().click();
       await clock.tickAsync(0);
@@ -379,7 +379,7 @@ describe("DatabaseNotice", () => {
 
     it("says it's done, hides the button and reloads", async () => {
       stubServer({runReply: {result: "done"}});
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       await clickAndSettle();
 
@@ -395,7 +395,7 @@ describe("DatabaseNotice", () => {
 
     it("says the code changed while it ran, with the button to run again, without reloading", async () => {
       stubServer({runReply: {result: "changed"}});
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       await clickAndSettle();
 
@@ -418,7 +418,7 @@ describe("DatabaseNotice", () => {
         },
       });
 
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       await clickAndSettle();
 
@@ -445,7 +445,7 @@ describe("DatabaseNotice", () => {
         },
       });
 
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       await clickAndSettle();
 
@@ -462,7 +462,7 @@ describe("DatabaseNotice", () => {
       const reason = "x".repeat(80);
 
       stubServer({runReply: {result: "failed", reason}});
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       await clickAndSettle();
 
@@ -471,7 +471,7 @@ describe("DatabaseNotice", () => {
 
     it("points to the terminal for a longer failure reason", async () => {
       stubServer({runReply: {result: "failed", reason: "x".repeat(81)}});
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       await clickAndSettle();
 
@@ -490,7 +490,7 @@ describe("DatabaseNotice", () => {
 
     it("points to a reset, keeping the button, when the dev database ran a different draft or migrations", async () => {
       stubServer({runReply: {result: "out_of_step"}});
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       await clickAndSettle();
 
@@ -511,7 +511,7 @@ describe("DatabaseNotice", () => {
 
     it("points to a reset, keeping the button, when the dev database was built from the data model", async () => {
       stubServer({runReply: {result: "rebuild_needed"}});
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       await clickAndSettle();
 
@@ -529,7 +529,7 @@ describe("DatabaseNotice", () => {
         jsonResponse({}, {ok: false, status: 403}),
       );
 
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       await clickAndSettle();
 
@@ -546,7 +546,7 @@ describe("DatabaseNotice", () => {
         throw new TypeError("Failed to fetch");
       });
 
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       await clickAndSettle();
 
@@ -558,7 +558,7 @@ describe("DatabaseNotice", () => {
 
     it("replaces an earlier result", async () => {
       stubServer({runReply: {result: "failed", reason: "first"}});
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       await clickAndSettle();
 
@@ -568,11 +568,364 @@ describe("DatabaseNotice", () => {
 
       assert.equal(resultLine().textContent, "It failed: second");
     });
+
+    it("sends the token the session holds when the run is sent", async () => {
+      let token = "token-1";
+
+      DatabaseNotice.mount(doc, {csrfToken: () => token});
+
+      token = "token-2";
+
+      await clickAndSettle();
+
+      assert.deepEqual(runCalls()[0].args[1].headers, {
+        "X-Csrf-Token": "token-2",
+      });
+    });
+
+    it("sends the seal of the user the page acts for", async () => {
+      DatabaseNotice.mount(doc, {
+        csrfToken: () => "token",
+        userSeal: () => "seal-1",
+      });
+
+      await clickAndSettle();
+
+      assert.deepEqual(runCalls()[0].args[1].headers, {
+        "X-Csrf-Token": "token",
+        "X-Hologram-User-Seal": "seal-1",
+      });
+    });
+
+    it("sends no seal when the page has none", async () => {
+      DatabaseNotice.mount(doc, {
+        csrfToken: () => "token",
+        userSeal: () => null,
+      });
+
+      await clickAndSettle();
+
+      assert.deepEqual(runCalls()[0].args[1].headers, {
+        "X-Csrf-Token": "token",
+      });
+    });
+
+    describe("refused by the CSRF check", () => {
+      let refusal;
+      let replies;
+      let takeRefusal;
+      let token;
+
+      const mountOverPage = () =>
+        DatabaseNotice.mount(doc, {
+          csrfToken: () => token,
+          userSeal: () => "seal-1",
+          takeRefusal,
+        });
+
+      beforeEach(() => {
+        token = "token-1";
+        refusal = jsonResponse({}, {ok: false, status: 403});
+
+        // The run requests' replies, in order, and then the last one again.
+        replies = [refusal, jsonResponse({result: "done"})];
+
+        fetchStub.callsFake(async (_path, opts = {}) =>
+          opts.method === "POST"
+            ? replies.length > 1
+              ? replies.shift()
+              : replies[0]
+            : jsonResponse({in_step: false}),
+        );
+
+        takeRefusal = sinon.fake(async () => {
+          token = "token-2";
+          return "resend";
+        });
+      });
+
+      it("takes the refusal in and sends the run once more with the token it recovered", async () => {
+        mountOverPage();
+
+        await clickAndSettle();
+
+        sinon.assert.calledOnceWithExactly(
+          takeRefusal,
+          refusal,
+          "token-1",
+          true,
+        );
+        assert.equal(runCalls().length, 2);
+
+        assert.deepEqual(runCalls()[1].args[1].headers, {
+          "X-Csrf-Token": "token-2",
+          "X-Hologram-User-Seal": "seal-1",
+        });
+
+        assert.equal(
+          resultLine().textContent,
+          "Done. The draft is updated and applied to the dev database.",
+        );
+        sinon.assert.calledOnce(reloadSpy);
+      });
+
+      it("sends the run once more only after the refusal is taken in", async () => {
+        let recovered;
+
+        takeRefusal = sinon.fake(
+          () => new Promise((resolve) => (recovered = resolve)),
+        );
+
+        mountOverPage();
+
+        await clickAndSettle();
+
+        assert.equal(runCalls().length, 1);
+
+        recovered("resend");
+        await clock.tickAsync(0);
+
+        assert.equal(runCalls().length, 2);
+      });
+
+      it("fails when the run sent once more is refused too, without recovering again", async () => {
+        replies = [refusal];
+
+        takeRefusal = sinon.fake(async (_response, _sentToken, mayRecover) => {
+          token = "token-2";
+          return mayRecover ? "resend" : "failed";
+        });
+
+        mountOverPage();
+
+        await clickAndSettle();
+
+        assert.equal(runCalls().length, 2);
+        sinon.assert.calledTwice(takeRefusal);
+        sinon.assert.calledWithExactly(
+          takeRefusal.secondCall,
+          refusal,
+          "token-2",
+          false,
+        );
+
+        assert.equal(
+          resultLine().textContent,
+          "It failed: the dev server answered 403.",
+        );
+
+        assert.equal(label().textContent, "Run it again");
+      });
+
+      it("fails when the refusal can't be recovered from", async () => {
+        takeRefusal = sinon.fake.resolves("failed");
+
+        mountOverPage();
+
+        await clickAndSettle();
+
+        assert.equal(runCalls().length, 1);
+
+        assert.equal(
+          resultLine().textContent,
+          "It failed: the dev server answered 403.",
+        );
+      });
+
+      it("waits for the page to reload under the spinner when the browser moved to another user", async () => {
+        takeRefusal = sinon.fake.resolves("reloading");
+
+        mountOverPage();
+
+        await clickAndSettle();
+
+        assert.equal(runCalls().length, 1);
+        assert.equal(resultLine().textContent, "");
+        assert.isTrue(button().disabled);
+        assert.equal(spinner().style.display, "block");
+
+        await clock.tickAsync(5_000);
+
+        assert.equal(statusCalls().length, 0);
+        sinon.assert.notCalled(reloadSpy);
+      });
+
+      it("takes no refusal of another status in", async () => {
+        replies = [jsonResponse({}, {ok: false, status: 500})];
+
+        mountOverPage();
+
+        await clickAndSettle();
+
+        sinon.assert.notCalled(takeRefusal);
+
+        assert.equal(
+          resultLine().textContent,
+          "It failed: the dev server answered 500.",
+        );
+      });
+    });
+  });
+
+  describe("documentSession()", () => {
+    let slot;
+
+    const refused = (headers = {}) =>
+      new Response(null, {headers, status: 403});
+
+    const mountDocument = () =>
+      DatabaseNotice.mount(doc, DatabaseNotice.documentSession(slot));
+
+    beforeEach(() => {
+      slot = doc.createElement("div");
+      slot.dataset.csrfToken = "token-1";
+      slot.dataset.userSeal = "seal-1";
+      doc.body.appendChild(slot);
+    });
+
+    it("gives the slot's token and seal", () => {
+      const session = DatabaseNotice.documentSession(slot);
+
+      assert.equal(session.csrfToken(), "token-1");
+      assert.equal(session.userSeal(), "seal-1");
+    });
+
+    it("gives no seal when the slot carries none", () => {
+      delete slot.dataset.userSeal;
+
+      assert.isNull(DatabaseNotice.documentSession(slot).userSeal());
+    });
+
+    it("takes the session's token from a refusal and answers resend", async () => {
+      const session = DatabaseNotice.documentSession(slot);
+
+      const outcome = await session.takeRefusal(
+        refused({"hologram-csrf-token": "token-2"}),
+        "token-1",
+        true,
+      );
+
+      assert.equal(outcome, "resend");
+      assert.equal(session.csrfToken(), "token-2");
+      sinon.assert.notCalled(reloadSpy);
+    });
+
+    it("reloads and answers reloading when the browser moved to another user", async () => {
+      const session = DatabaseNotice.documentSession(slot);
+
+      const outcome = await session.takeRefusal(
+        refused({"hologram-user-changed": "true"}),
+        "token-1",
+        true,
+      );
+
+      assert.equal(outcome, "reloading");
+      sinon.assert.calledOnce(reloadSpy);
+      assert.equal(session.csrfToken(), "token-1");
+    });
+
+    it("answers failed for a refusal with no token", async () => {
+      const session = DatabaseNotice.documentSession(slot);
+
+      assert.equal(
+        await session.takeRefusal(refused(), "token-1", true),
+        "failed",
+      );
+
+      assert.equal(session.csrfToken(), "token-1");
+    });
+
+    it("answers failed without taking the token for the refusal of a run sent again", async () => {
+      const session = DatabaseNotice.documentSession(slot);
+
+      const outcome = await session.takeRefusal(
+        refused({"hologram-csrf-token": "token-3"}),
+        "token-2",
+        false,
+      );
+
+      assert.equal(outcome, "failed");
+      assert.equal(session.csrfToken(), "token-1");
+    });
+
+    it("sends a refused run once more with the session's token and the slot's seal", async () => {
+      const replies = [
+        refused({"hologram-csrf-token": "token-2"}),
+        jsonResponse({result: "done"}),
+      ];
+
+      fetchStub.callsFake(async (_path, opts = {}) =>
+        opts.method === "POST"
+          ? replies.shift()
+          : jsonResponse({in_step: false}),
+      );
+
+      mountDocument();
+
+      await clickAndSettle();
+
+      assert.equal(runCalls().length, 2);
+
+      assert.deepEqual(runCalls()[0].args[1].headers, {
+        "X-Csrf-Token": "token-1",
+        "X-Hologram-User-Seal": "seal-1",
+      });
+
+      assert.deepEqual(runCalls()[1].args[1].headers, {
+        "X-Csrf-Token": "token-2",
+        "X-Hologram-User-Seal": "seal-1",
+      });
+
+      assert.equal(
+        resultLine().textContent,
+        "Done. The draft is updated and applied to the dev database.",
+      );
+    });
+
+    it("fails when the run sent once more is refused too", async () => {
+      fetchStub.callsFake(async (_path, opts = {}) =>
+        opts.method === "POST"
+          ? refused({"hologram-csrf-token": "token-2"})
+          : jsonResponse({in_step: false}),
+      );
+
+      mountDocument();
+
+      await clickAndSettle();
+
+      assert.equal(runCalls().length, 2);
+
+      assert.equal(
+        resultLine().textContent,
+        "It failed: the dev server answered 403.",
+      );
+    });
+
+    it("reloads once, under the spinner, when a run finds the browser moved to another user", async () => {
+      fetchStub.callsFake(async (_path, opts = {}) =>
+        opts.method === "POST"
+          ? refused({"hologram-user-changed": "true"})
+          : jsonResponse({in_step: false}),
+      );
+
+      mountDocument();
+
+      await clickAndSettle();
+
+      assert.equal(runCalls().length, 1);
+      sinon.assert.calledOnce(reloadSpy);
+      assert.equal(spinner().style.display, "block");
+
+      await clock.tickAsync(5_000);
+
+      assert.equal(statusCalls().length, 0);
+      sinon.assert.calledOnce(reloadSpy);
+    });
   });
 
   describe("polling", () => {
     it("asks for the status every second", async () => {
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       await clock.tickAsync(999);
 
@@ -591,7 +944,7 @@ describe("DatabaseNotice", () => {
 
     // A run in the terminal brings the dev database in step too.
     it("reloads once the dev database is in step, and stops", async () => {
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       await clock.tickAsync(1_000);
 
@@ -611,7 +964,7 @@ describe("DatabaseNotice", () => {
         throw new TypeError("Failed to fetch");
       });
 
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       await clock.tickAsync(1_000);
 
@@ -627,7 +980,7 @@ describe("DatabaseNotice", () => {
         jsonResponse({}, {ok: false, status: 404}),
       );
 
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       await clock.tickAsync(1_000);
 
@@ -648,7 +1001,7 @@ describe("DatabaseNotice", () => {
           : jsonResponse({in_step: true}),
       );
 
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       button().click();
 
@@ -673,7 +1026,7 @@ describe("DatabaseNotice", () => {
           }),
       );
 
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       await clock.tickAsync(1_000);
 
@@ -699,7 +1052,7 @@ describe("DatabaseNotice", () => {
     });
 
     it("stops once the notice is out of the document", async () => {
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       notice().remove();
 
@@ -710,7 +1063,7 @@ describe("DatabaseNotice", () => {
 
     it("reloads once when the run is done and a poll finds the dev database in step", async () => {
       stubServer({inStep: true, runReply: {result: "done"}});
-      DatabaseNotice.mount(doc, "token");
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
 
       await clickAndSettle();
       await clock.tickAsync(3_000);

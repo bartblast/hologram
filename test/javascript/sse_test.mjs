@@ -11,6 +11,7 @@ import {
 
 import App from "../../assets/js/app.mjs";
 import Batches from "../../assets/js/batches.mjs";
+import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Config from "../../assets/js/config.mjs";
 import DataLayer from "../../assets/js/data_layer.mjs";
@@ -3121,23 +3122,68 @@ describe("Sse", () => {
   });
 
   describe("database_mismatch event", () => {
-    it("shows the dev database notice over the page, with the page's CSRF token", async () => {
+    it("shows the dev database notice over the page, with the page's token and seal as they are when read", async () => {
       stubHandshakeResponse();
       const mountStub = sinon.stub(DatabaseNotice, "mount");
       sinon.stub(LiveReload, "hideErrorOverlay");
 
       const originalCsrfToken = globalThis.Hologram.csrfToken;
+      const originalPageUserSeal = globalThis.Hologram.pageUserSeal;
+
       globalThis.Hologram.csrfToken = "page-token";
+      globalThis.Hologram.pageUserSeal = "page-seal";
 
       try {
         await Sse.connect();
 
         Sse.eventSource.listeners.database_mismatch({data: ""});
 
-        sinon.assert.calledOnceWithExactly(mountStub, document, "page-token");
+        sinon.assert.calledOnce(mountStub);
+
+        const [doc, session] = mountStub.firstCall.args;
+
+        assert.strictEqual(doc, document);
+        assert.equal(session.csrfToken(), "page-token");
+        assert.equal(session.userSeal(), "page-seal");
+
+        globalThis.Hologram.csrfToken = "token-2";
+        globalThis.Hologram.pageUserSeal = "seal-2";
+
+        assert.equal(session.csrfToken(), "token-2");
+        assert.equal(session.userSeal(), "seal-2");
       } finally {
         globalThis.Hologram.csrfToken = originalCsrfToken;
+        globalThis.Hologram.pageUserSeal = originalPageUserSeal;
       }
+    });
+
+    it("has the client take in a refusal of the notice's run", async () => {
+      stubHandshakeResponse();
+      const mountStub = sinon.stub(DatabaseNotice, "mount");
+      sinon.stub(LiveReload, "hideErrorOverlay");
+
+      const takeRefusalStub = sinon
+        .stub(Client, "takeRefusal")
+        .resolves("resend");
+
+      await Sse.connect();
+
+      Sse.eventSource.listeners.database_mismatch({data: ""});
+
+      const [, session] = mountStub.firstCall.args;
+      const response = new Response(null, {status: 403});
+
+      assert.equal(
+        await session.takeRefusal(response, "token-1", true),
+        "resend",
+      );
+
+      sinon.assert.calledOnceWithExactly(
+        takeRefusalStub,
+        response,
+        "token-1",
+        true,
+      );
     });
 
     // It comes in place of a compiled event, so a compilation error the code no longer has goes,

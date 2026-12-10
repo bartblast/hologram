@@ -443,6 +443,40 @@ export default class Client {
     return null;
   }
 
+  // Takes in the reply to a request sent from outside the client with the given CSRF token, which
+  // the server refused, as the dev database notice's run is, the way a refused command's reply is
+  // taken in. Answers "resend" once the tab has moved onto the session the browser holds now, the
+  // CSRF check having refused the request because the browser moved to it, so that the request may
+  // go once more with the tab's token, "reloading" when the browser moved to another user and the
+  // page reloads, and "failed" for any other refusal. Only the first refusal of a request may
+  // recover: mayRecover is false for the reply to one sent again, which answers "failed" unless it
+  // reloads.
+  static async takeRefusal(response, sentToken, mayRecover) {
+    let identity = null;
+    let refusal = null;
+
+    try {
+      identity = $.observeIdentity(response);
+      refusal = $.#readRefusal(response, sentToken, identity);
+    } finally {
+      if (identity !== null) {
+        $.catchUpIdentity(identity);
+      }
+    }
+
+    if (refusal === $.#RELOADING) {
+      return "reloading";
+    }
+
+    if (refusal === null || !mayRecover) {
+      return "failed";
+    }
+
+    await $.#recoverToken(refusal);
+
+    return "resend";
+  }
+
   static whenConnected(timeoutMs) {
     return Connection.whenConnected(timeoutMs);
   }
@@ -608,12 +642,13 @@ export default class Client {
     return token === null ? null : {sentToken, settling, token};
   }
 
-  // Moves the tab onto the session the browser holds now, for a command the CSRF check refused
-  // because the browser moved to it (see sendCommand): reattaches the stream, which the server
-  // attaches the tab's instance under, then takes the session's token, so that the command sent
-  // again passes the instance check too. The token is taken last: a command sent with it before the
-  // instance is attached would pass the CSRF check and fail the instance check, which isn't
-  // recovered from, while one sent with the old token is refused by the CSRF check and waits here.
+  // Moves the tab onto the session the browser holds now, for a request the CSRF check refused
+  // because the browser moved to it (see sendCommand, sendSyncOps and takeRefusal): reattaches the
+  // stream, which the server attaches the tab's instance under, then takes the session's token, so
+  // that the command sent again passes the instance check too. The token is taken last: a command
+  // sent with it before the instance is attached would pass the CSRF check and fail the instance
+  // check, which isn't recovered from, while one sent with the old token is refused by the CSRF
+  // check and waits here.
   // Refusals that overlap share one recovery: one that finds the token changed since its command
   // was sent, another recovery having taken it, goes straight to sending again.
   //

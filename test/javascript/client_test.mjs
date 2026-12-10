@@ -1225,6 +1225,162 @@ describe("Client", () => {
     });
   });
 
+  describe("takeRefusal()", () => {
+    let originalDataLayer, originalHologram, reattachStub, reloadStub;
+
+    const refused = (headers = {}, status = 403) =>
+      new Response(null, {headers, status});
+
+    beforeEach(() => {
+      originalHologram = globalThis.Hologram;
+      globalThis.Hologram = {csrfToken: "token-1", pageUserSeal: "seal-1"};
+
+      originalDataLayer = Hologram.dataLayer;
+      Hologram.dataLayer = {catchUpIdentity: sinon.spy()};
+
+      reattachStub = sinon.stub(Sse, "reattach").resolves(true);
+      reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
+    });
+
+    afterEach(() => {
+      sinon.restore();
+
+      globalThis.Hologram = originalHologram;
+      Hologram.dataLayer = originalDataLayer;
+
+      IdentityTracker.documentPeriod = null;
+      IdentityTracker.period = null;
+      IdentityTracker.periods = new Set();
+      IdentityTracker.tag = null;
+    });
+
+    it("reattaches the stream, takes the session's token and answers resend", async () => {
+      const outcome = await Client.takeRefusal(
+        refused({"hologram-csrf-token": "token-2"}),
+        "token-1",
+        true,
+      );
+
+      assert.equal(outcome, "resend");
+      sinon.assert.calledOnce(reattachStub);
+      assert.equal(globalThis.Hologram.csrfToken, "token-2");
+      sinon.assert.notCalled(reloadStub);
+    });
+
+    it("answers resend only once the stream has reattached", async () => {
+      let reattached;
+
+      reattachStub.returns(new Promise((resolve) => (reattached = resolve)));
+
+      let answered = false;
+
+      const answering = Client.takeRefusal(
+        refused({"hologram-csrf-token": "token-2"}),
+        "token-1",
+        true,
+      ).then((outcome) => {
+        answered = true;
+        return outcome;
+      });
+
+      await waitForEventLoop();
+      assert.isFalse(answered);
+
+      reattached(true);
+      assert.equal(await answering, "resend");
+    });
+
+    it("takes in the refusal's identity before it recovers", async () => {
+      IdentityTracker.init("1.tag-1");
+
+      await Client.takeRefusal(
+        refused({
+          "hologram-csrf-token": "token-2",
+          [IdentityTracker.HEADER]: "2.tag-2",
+        }),
+        "token-1",
+        true,
+      );
+
+      assert.equal(IdentityTracker.tag, "2.tag-2");
+      sinon.assert.calledOnce(Hologram.dataLayer.catchUpIdentity);
+
+      assert.isTrue(
+        Hologram.dataLayer.catchUpIdentity.firstCall.calledBefore(
+          reattachStub.firstCall,
+        ),
+      );
+    });
+
+    it("reloads the page and answers reloading when the browser moved to another user", async () => {
+      const outcome = await Client.takeRefusal(
+        refused({"hologram-user-changed": "true"}),
+        "token-1",
+        true,
+      );
+
+      assert.equal(outcome, "reloading");
+      sinon.assert.calledOnce(reloadStub);
+      sinon.assert.notCalled(reattachStub);
+      assert.equal(globalThis.Hologram.csrfToken, "token-1");
+    });
+
+    it("reloads the page when a request sent again finds the browser moved to another user", async () => {
+      const outcome = await Client.takeRefusal(
+        refused({"hologram-user-changed": "true"}),
+        "token-2",
+        false,
+      );
+
+      assert.equal(outcome, "reloading");
+      sinon.assert.calledOnce(reloadStub);
+    });
+
+    it("answers failed for a refusal with no token to recover with", async () => {
+      const outcome = await Client.takeRefusal(refused(), "token-1", true);
+
+      assert.equal(outcome, "failed");
+      sinon.assert.notCalled(reattachStub);
+      sinon.assert.notCalled(reloadStub);
+    });
+
+    it("answers failed for a refusal with another status", async () => {
+      const outcome = await Client.takeRefusal(
+        refused({"hologram-csrf-token": "token-2"}, 500),
+        "token-1",
+        true,
+      );
+
+      assert.equal(outcome, "failed");
+      sinon.assert.notCalled(reattachStub);
+    });
+
+    it("answers failed without recovering for the refusal of a request sent again", async () => {
+      const outcome = await Client.takeRefusal(
+        refused({"hologram-csrf-token": "token-3"}),
+        "token-2",
+        false,
+      );
+
+      assert.equal(outcome, "failed");
+      sinon.assert.notCalled(reattachStub);
+      assert.equal(globalThis.Hologram.csrfToken, "token-1");
+    });
+
+    it("answers resend without reattaching when another recovery took a token since it was sent", async () => {
+      globalThis.Hologram.csrfToken = "token-2";
+
+      const outcome = await Client.takeRefusal(
+        refused({"hologram-csrf-token": "token-2"}),
+        "token-1",
+        true,
+      );
+
+      assert.equal(outcome, "resend");
+      sinon.assert.notCalled(reattachStub);
+    });
+  });
+
   describe("sendCommand()", () => {
     // A reply field holds a term the way the server sends it: serialized, and already parsed along
     // with the rest of the reply.

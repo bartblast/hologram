@@ -1,6 +1,7 @@
 "use strict";
 
 import App from "./app.mjs";
+import Client from "./client.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Config from "./config.mjs";
 import DatabaseNotice from "./database_notice.mjs";
@@ -439,7 +440,12 @@ export default class Sse {
       // compiled event, so the compilation error overlay goes too.
       $.eventSource.addEventListener("database_mismatch", () => {
         LiveReload.hideErrorOverlay();
-        DatabaseNotice.mount(document, globalThis.Hologram.csrfToken);
+        DatabaseNotice.mount(document, {
+          csrfToken: () => globalThis.Hologram.csrfToken,
+          userSeal: () => globalThis.Hologram.pageUserSeal,
+          takeRefusal: (response, sentToken, mayRecover) =>
+            Client.takeRefusal(response, sentToken, mayRecover),
+        });
       });
 
       $.eventSource.addEventListener("css_changed", (event) => {

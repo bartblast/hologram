@@ -7,6 +7,7 @@ defmodule Hologram.Migrator.DevNoticeTest do
 
   alias Hologram.Migrator.Dev
   alias Hologram.Runtime.CSRFProtection
+  alias Hologram.Runtime.Session
 
   setup do
     original_env = System.get_env("HOLOGRAM_ENV")
@@ -65,24 +66,24 @@ defmodule Hologram.Migrator.DevNoticeTest do
     end
   end
 
-  describe "document/2" do
-    test "carries the CSRF token on the notice's slot, escaped" do
-      assert document(~s(a"b<c), "abc") =~
-               ~s(<div id="hologram-database-notice" data-csrf-token="a&quot;b&lt;c"></div>)
+  describe "document/3" do
+    test "carries the CSRF token and the user seal on the notice's slot, escaped" do
+      assert document(~s(a"b<c), ~s(d"e<f), "abc") =~
+               ~s(<div id="hologram-database-notice" data-csrf-token="a&quot;b&lt;c" data-user-seal="d&quot;e&lt;f"></div>)
     end
 
     test "stamps the nonce on the script" do
-      assert document("token", "abc") =~ ~s(<script type="module" nonce="abc">)
+      assert document("token", "seal", "abc") =~ ~s(<script type="module" nonce="abc">)
     end
 
     # The document's template has CRLF line breaks where the library is checked out with them.
-    test "inlines the notice's module and mounts it with the slot's token" do
-      html = normalize_newlines(document("token", "abc"))
+    test "inlines the notice's module and mounts it with what the slot carries" do
+      html = normalize_newlines(document("token", "seal", "abc"))
 
       assert html =~ "export default class DatabaseNotice"
 
       assert html =~
-               ~s|DatabaseNotice.mount(\n  document,\n  document.getElementById("hologram-database-notice").dataset.csrfToken,\n);|
+               ~s|DatabaseNotice.mount(\n  document,\n  DatabaseNotice.documentSession(document.getElementById("hologram-database-notice")),\n);|
     end
   end
 
@@ -116,6 +117,42 @@ defmodule Hologram.Migrator.DevNoticeTest do
 
       assert CSRFProtection.validate_token(session_token, masked_token)
       assert Plug.Conn.get_session(conn, "hologram_session_id")
+    end
+
+    test "carries the seal of the user the session it sets up holds" do
+      conn =
+        :get
+        |> Plug.Test.conn("/")
+        |> Plug.Test.init_test_session(%{hologram_user_id: 7})
+        |> send_document()
+
+      [seal] = Regex.run(~r/data-user-seal="([^"]+)"/, conn.resp_body, capture: :all_but_first)
+
+      assert Session.compare_user_seal(conn, seal) == :same_user
+
+      other_user_conn =
+        :get
+        |> Plug.Test.conn("/")
+        |> Plug.Test.init_test_session(%{hologram_user_id: 8})
+
+      assert Session.compare_user_seal(other_user_conn, seal) == :other_user
+    end
+
+    # Two tabs loaded at once with no cookie each start a session of their own, of the same user.
+    test "carries a seal that names the same user for a session another document set up" do
+      [first_conn, second_conn] =
+        for _tab <- 1..2 do
+          :get
+          |> Plug.Test.conn("/")
+          |> Plug.Test.init_test_session(%{})
+          |> send_document()
+        end
+
+      [seal] =
+        Regex.run(~r/data-user-seal="([^"]+)"/, first_conn.resp_body, capture: :all_but_first)
+
+      assert Session.get_session_id(first_conn) != Session.get_session_id(second_conn)
+      assert Session.compare_user_seal(second_conn, seal) == :same_user
     end
 
     # A policy that runs the app's pages can still block an inline script, as this one does.

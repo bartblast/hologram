@@ -58,9 +58,16 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 
 export default class DatabaseNotice {
   // Shows the notice in the given document, unless it is up already, and polls the dev server until
-  // the dev database is in step, which a run in the terminal also brings. The given CSRF token goes
-  // with the run request.
-  static mount(doc, csrfToken) {
+  // the dev database is in step, which a run in the terminal also brings.
+  //
+  // The session is what the run request goes with: csrfToken() gives the CSRF token, read when the
+  // request is sent, since a page's runtime can take another one while the notice shows. Over a
+  // page, userSeal() gives the seal of the user the page acts for, and takeRefusal(response,
+  // sentToken, mayRecover) takes in a refusal the way the runtime takes in a refused command's (see
+  // Client.takeRefusal): the run is sent once more when it answers "resend", and the notice waits
+  // for the page to reload when it answers "reloading". The notice document has its own (see
+  // documentSession).
+  static mount(doc, session) {
     if (doc.getElementById(ID) !== null) return;
 
     // runCount counts the runs started, so a poll can tell one started while it waited.
@@ -197,7 +204,13 @@ export default class DatabaseNotice {
       state.runCount += 1;
       setRunning(true);
 
-      const reply = await $.#run(csrfToken);
+      const reply = await $.#run(session);
+
+      // The browser moved to another user, so the page reloads, under the spinner.
+      if (reply === null) {
+        state.isReloading = true;
+        return;
+      }
 
       setRunning(false);
 
@@ -313,6 +326,35 @@ export default class DatabaseNotice {
     };
 
     setTimeout(poll, POLL_INTERVAL_MS);
+  }
+
+  // Returns the session a run request from the notice document goes with (see mount), from what the
+  // given slot carries: the CSRF token and the seal of the user the document was answered for.
+  // Another tab loading at the same time can leave the browser on another session, which the run's
+  // token doesn't check out against: for the same user, the refusal carries that session's token,
+  // which the run is sent once more with; for another user, the document reloads. The document has
+  // no stream to move onto the session, unlike a page under the notice.
+  static documentSession(slot) {
+    let csrfToken = slot.dataset.csrfToken;
+
+    return {
+      csrfToken: () => csrfToken,
+      userSeal: () => slot.dataset.userSeal || null,
+      takeRefusal: async (response, _sentToken, mayRecover) => {
+        if (response.headers.get("hologram-user-changed") === "true") {
+          window.location.reload();
+          return "reloading";
+        }
+
+        const token = response.headers.get("hologram-csrf-token");
+
+        if (token === null || !mayRecover) return "failed";
+
+        csrfToken = token;
+
+        return "resend";
+      },
+    };
   }
 
   // Returns the result line's parts for the given reply to a run request, and whether the button
@@ -508,16 +550,44 @@ export default class DatabaseNotice {
     }
   }
 
-  // Asks the dev server for a generator run and returns its reply, or a failure saying why there is
-  // none.
-  static async #run(csrfToken) {
+  // Asks the dev server for a generator run and returns its reply, a failure saying why there is
+  // none, or null when the page reloads. A run the CSRF check refused because the browser moved
+  // to another session of the same user is sent once more, once the page has moved onto it (see
+  // mount).
+  static async #run(session) {
     try {
-      const response = await fetch(PATH, {
-        method: "POST",
-        cache: "no-store",
-        credentials: "same-origin",
-        headers: {"X-Csrf-Token": csrfToken},
-      });
+      let response = null;
+
+      for (const mayRecover of [true, false]) {
+        const sentToken = session.csrfToken();
+        const headers = {"X-Csrf-Token": sentToken};
+        const userSeal = session.userSeal?.();
+
+        if (userSeal) {
+          headers["X-Hologram-User-Seal"] = userSeal;
+        }
+
+        response = await fetch(PATH, {
+          method: "POST",
+          cache: "no-store",
+          credentials: "same-origin",
+          headers,
+        });
+
+        if (response.status !== 403 || session.takeRefusal === undefined) {
+          break;
+        }
+
+        const outcome = await session.takeRefusal(
+          response,
+          sentToken,
+          mayRecover,
+        );
+
+        if (outcome === "reloading") return null;
+
+        if (outcome !== "resend") break;
+      }
 
       if (!response.ok) {
         return {
