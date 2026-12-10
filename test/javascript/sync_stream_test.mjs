@@ -1007,8 +1007,8 @@ describe("SyncStream", () => {
       assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 42});
     });
 
-    // The rows of a tab of other lazy types can be partial here, whichever place it was over.
-    it("files a saved count after a relayed resync from a tab not known to declare this bundle's lazy types", () => {
+    // A start-over brings no rows, so the place it gives up is as whole as it was.
+    it("skips a saved count after a relayed resync from a tab not known to declare this bundle's lazy types that gave up a whole place", () => {
       SyncStream.syncCursor = "Nzc4LjA";
       SyncStream.placeIsWhole = true;
 
@@ -1016,7 +1016,7 @@ describe("SyncStream", () => {
 
       LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
 
-      assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 42});
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {});
     });
 
     it("files a saved count after a resync that gave up a place a relayed frame of other lazy types named", () => {
