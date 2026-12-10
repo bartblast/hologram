@@ -1243,12 +1243,33 @@ defmodule Hologram.DB.SchemaReconciler do
       # `Hologram.DB.Oplog.serial_lock_key/0`). The lock is taken per serial because a rolled back
       # savepoint gives it up. A function call rather than a subquery, so that an update waiting
       # for a row's lock takes its serial again once it holds it.
+      #
+      # The first serial also takes the lowest-serial lock, keyed by that serial (see
+      # `Hologram.DB.Oplog.lowest_serial_in_flight/0`), and marks the transaction as holding it in a
+      # transaction-local setting, so later serials cost one read of it. A rolled back savepoint
+      # undoes the lock and the mark together, so the next serial takes it again, and a released
+      # one hands both to its parent: every serial a running save can still commit is at or above
+      # its lowest-serial lock. An unset setting reads as NULL, and as '' once set on the connection
+      # and undone, by a rolled back savepoint or the end of an earlier transaction.
       """
       CREATE FUNCTION "#{system_schema}"."next_oplog_seq"() RETURNS bigint
       LANGUAGE plpgsql VOLATILE AS $body$
+      DECLARE
+        next_serial bigint;
       BEGIN
         PERFORM pg_catalog.pg_advisory_xact_lock_shared((#{Oplog.serial_lock_key()})::bigint);
-        RETURN pg_catalog.nextval('"#{system_schema}"."oplog_seq_$seq"'::pg_catalog.regclass);
+        next_serial := pg_catalog.nextval('"#{system_schema}"."oplog_seq_$seq"'::pg_catalog.regclass);
+
+        IF pg_catalog.current_setting('hologram.lowest_serial', true) IS DISTINCT FROM 'locked'
+           AND next_serial < (#{Oplog.lowest_serial_lock_capacity()})::bigint THEN
+          PERFORM pg_catalog.pg_advisory_xact_lock_shared(
+            (#{Oplog.lowest_serial_lock_base()})::bigint | next_serial
+          );
+
+          PERFORM pg_catalog.set_config('hologram.lowest_serial', 'locked', true);
+        END IF;
+
+        RETURN next_serial;
       END
       $body$
       """,
