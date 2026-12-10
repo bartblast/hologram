@@ -112,7 +112,8 @@ defmodule Hologram.Migration.Renderer do
   def render(logical_ops, pre_model, fold_opts \\ []) do
     # The file is checked whole here, once: whether a required attribute's entity type was
     # created before it reads the whole file, and a chunk folded below cannot see the ones
-    # before it, so the chunks skip that check. They keep the others, which hold per chunk.
+    # before it, so the chunks skip that check. They keep the fold's others, which hold per chunk.
+    # The required to-one cycle check runs once, on the model the file leaves, below.
     _validated_model = Model.fold(pre_model, logical_ops, fold_opts)
 
     # Judged here rather than in the fold, which every boot runs over the applied history: a rule
@@ -125,6 +126,12 @@ defmodule Hologram.Migration.Renderer do
       |> chunks()
 
     {physical_ops, post_model} = render_chunks(chunks, pre_model)
+
+    # Only the model the file leaves has to be free of required to-one cycles: no row can be
+    # inserted into one. A cycle between chunks blocks nothing, since the file's NOT NULL foreign
+    # keys apply to empty tables or to columns its backfills fill, and it breaks the cycle before
+    # it ends.
+    _mapping = Mapper.derive_from_model!(post_model)
 
     Check.validate_enum_uses!(physical_ops, cut?(chunks))
 
@@ -834,7 +841,7 @@ defmodule Hologram.Migration.Renderer do
   defp mark_tightenings(ops, chunk, model, next_model) do
     if Enum.any?(ops, &unfilled_tightening?/1) do
       # The chunk's start, where a column being altered stands: a later op of the chunk can drop it.
-      mapping = Mapper.derive_from_model!(model)
+      mapping = derive_mapping(model)
 
       type_changes = type_changes(chunk, model)
 
@@ -947,7 +954,7 @@ defmodule Hologram.Migration.Renderer do
   # replaced.
   defp render_computed_add(op, model) do
     next_model = Model.fold(model, [op], validate_filled_adds: false)
-    next_mapping = Mapper.derive_from_model!(next_model)
+    next_mapping = derive_mapping(next_model)
     entry = Map.fetch!(next_mapping, op.entity_type)
     column = member_column(entry, op)
 
@@ -997,7 +1004,7 @@ defmodule Hologram.Migration.Renderer do
   # refused a member already required, so the diff always holds the tightening.
   defp render_computed_tightening(op, model) do
     next_model = Model.fold(model, [op], validate_filled_adds: false)
-    next_mapping = Mapper.derive_from_model!(next_model)
+    next_mapping = derive_mapping(next_model)
     entry = Map.fetch!(next_mapping, op.entity_type)
     table = entry.table
     column = member_column(entry, op).name
@@ -1173,8 +1180,8 @@ defmodule Hologram.Migration.Renderer do
   # never stated.
   defp render_plain_chunk(chunk, model) do
     next_model = Model.fold(model, chunk, validate_filled_adds: false)
-    next_mapping = Mapper.derive_from_model!(next_model)
-    pre_mapping = Mapper.derive_from_model!(model)
+    next_mapping = derive_mapping(next_model)
+    pre_mapping = derive_mapping(model)
     pre_term = Schema.from_mapping(pre_mapping)
     cleared_term = without_recreated(pre_term, chunk, pre_mapping, next_mapping)
     type_changes = type_changes(chunk, model)
@@ -1266,13 +1273,13 @@ defmodule Hologram.Migration.Renderer do
       |> Schema.diff(term(post_model), renames: false)
 
     {drops, creates} = Enum.split_with(physical_ops, &(&1.op in @drop_ops))
-    mapping = Mapper.derive_from_model!(pre_model)
+    mapping = derive_mapping(pre_model)
     entity_mapping = Map.fetch!(mapping, op.entity_type)
     column = Enum.find(entity_mapping.columns, &(&1.source == {:relationship, op.name}))
 
     join_table =
       post_model
-      |> Mapper.derive_from_model!()
+      |> derive_mapping()
       |> Map.fetch!(op.entity_type)
       |> Map.fetch!(:join_tables)
       |> Enum.find(&(&1.relationship == op.name))
@@ -1288,8 +1295,8 @@ defmodule Hologram.Migration.Renderer do
   end
 
   defp rename_ops_for(op, pre_model, post_model) do
-    pre_mapping = Mapper.derive_from_model!(pre_model)
-    post_mapping = Mapper.derive_from_model!(post_model)
+    pre_mapping = derive_mapping(pre_model)
+    post_mapping = derive_mapping(post_model)
 
     entity_ops =
       Enum.flat_map(pre_mapping, fn {entity_type, pre_entity} ->
@@ -2021,9 +2028,13 @@ defmodule Hologram.Migration.Renderer do
     end)
   end
 
+  # Every model derived here is where the file or one of its chunks starts or ends. Only the end of
+  # the file needs to be free of required to-one cycles, which render/3 checks.
+  defp derive_mapping(model), do: Mapper.derive_from_model!(model, validate_cycles: false)
+
   defp term(model) do
     model
-    |> Mapper.derive_from_model!()
+    |> derive_mapping()
     |> Schema.from_mapping()
   end
 
@@ -2118,7 +2129,7 @@ defmodule Hologram.Migration.Renderer do
   defp fold_apart(model, chunk, cuts, created_later) do
     next_model = Model.fold(model, chunk, validate_filled_adds: false)
 
-    _mapping = Mapper.derive_from_model!(next_model)
+    _mapping = derive_mapping(next_model)
 
     next_model
   rescue

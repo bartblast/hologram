@@ -29,6 +29,36 @@ defmodule Hologram.Migration.RendererTest do
 
   defp op_kinds(ops), do: Enum.map(ops, & &1.op)
 
+  # Two entity types created with required to-ones onto each other, then a rename starting a chunk.
+  defp cycle_ops(later_ops \\ []) do
+    [
+      %{op: :create_entity_type, entity_type: MyApp.A, line: 3},
+      %{
+        op: :add_attribute,
+        entity_type: MyApp.A,
+        name: :title,
+        type: :string,
+        opts: [optional: true],
+        line: 4
+      },
+      %{op: :create_entity_type, entity_type: MyApp.B, line: 5},
+      %{op: :add_relationship, entity_type: MyApp.A, name: :b, type: MyApp.B, opts: [], line: 6},
+      %{op: :add_relationship, entity_type: MyApp.B, name: :a, type: MyApp.A, opts: [], line: 7},
+      %{op: :rename_attribute, entity_type: MyApp.A, from: :title, to: :name, line: 8}
+      | later_ops
+    ]
+  end
+
+  defp cycle_break_op do
+    %{
+      op: :update_relationship,
+      entity_type: MyApp.A,
+      name: :b,
+      changes: [optional: true],
+      line: 10
+    }
+  end
+
   describe "render/2, judging a file's backfills" do
     setup do
       [pre_model: model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})]
@@ -5189,6 +5219,45 @@ defmodule Hologram.Migration.RendererTest do
           "one, or optional: true to leave them empty"
 
       assert_error Hologram.CompileError, expected_msg, fn -> render(ops, pre) end
+    end
+
+    # The cycle check guards rows that could never be inserted, so only the model the file leaves
+    # needs it: the tables closing this cycle are new and empty, and the file breaks it.
+    test "applies a file whose required to-one cycle stands only between renames" do
+      ops = cycle_ops([cycle_break_op()])
+
+      result = render(ops, model(%{}))
+
+      assert {:b, MyApp.B, [optional: true]} in result.post_model.entity_types[MyApp.A].relationships
+
+      expected_msg =
+        normalize_newlines("""
+        cyclic required to-one relationships - no row in such a cycle can ever be created, mark at least one relationship in each cycle as optional: true:
+          * MyApp.A (relationship :b) -> MyApp.B (relationship :a) -> MyApp.A\
+        """)
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        render(cycle_ops(), model(%{}))
+      end
+    end
+
+    test "applies a file whose required to-one cycle stands only above a computed add" do
+      pre = model(%{MyApp.Task => %{attributes: [{:seats, :integer, []}]}})
+
+      computed_add = %{
+        op: :add_attribute,
+        entity_type: MyApp.Task,
+        name: :copy,
+        type: :integer,
+        opts: [optional: true, backfill: %Value{term: {:name, [:seats]}}],
+        line: 9
+      }
+
+      ops = cycle_ops([computed_add, cycle_break_op()])
+
+      result = render(ops, pre)
+
+      assert {:b, MyApp.B, [optional: true]} in result.post_model.entity_types[MyApp.A].relationships
     end
 
     # Each chunk applies on its own, so a grant delete in a later chunk would render after
