@@ -748,7 +748,7 @@ defmodule Hologram.DB.MapperTest do
     end
   end
 
-  describe "derive_from_model!/1" do
+  describe "derive_from_model!/2" do
     # Four join tables in two colliding pairs, one line each.
     test "reports two colliding join table pairs" do
       r = String.duplicate("r", 37)
@@ -1276,6 +1276,33 @@ defmodule Hologram.DB.MapperTest do
       assert entity_type_column.enum_values == [
                "Nonexistent.Entities.NameFillingTheEnumLabelToItsVeryLastByteAb"
              ]
+    end
+
+    test "derives a model with a required to-one cycle when told not to check cycles" do
+      model = %{
+        Model.empty()
+        | entity_types: %{
+            MyApp.A => %{
+              attributes: [],
+              relationships: [{:b, MyApp.B, []}],
+              roles: [],
+              uniques: []
+            },
+            MyApp.B => %{
+              attributes: [],
+              relationships: [{:a, MyApp.A, []}],
+              roles: [],
+              uniques: []
+            }
+          },
+          roles: [],
+          user_entity_type: nil
+      }
+
+      mapping = derive_from_model!(model, validate_cycles: false)
+
+      assert %{table: "my_app_a"} = mapping[MyApp.A]
+      assert %{table: "my_app_b"} = mapping[MyApp.B]
     end
   end
 
