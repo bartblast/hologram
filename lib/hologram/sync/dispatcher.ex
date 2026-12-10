@@ -27,6 +27,12 @@ defmodule Hologram.Sync.Dispatcher do
   # abandoned holds the lock until someone commits or rolls it back by hand.
   @prepared_warning_ms :timer.minutes(1)
 
+  # How long sync on this node can go without a place before the dispatcher says so. A start place
+  # comes in the first round unless a save holds the serial lock without its lowest-serial lock (see
+  # `Hologram.Sync.FinalLimit`): an old definition of the serial function, or a lock taken by hand.
+  # Then sessions wait for the first limit, which waits for that save to end.
+  @unstarted_warning_ms :timer.minutes(1)
+
   # How long the log can go unread when the announcements stop arriving - a listener whose
   # connection died, or a pooler that drops them. It bounds nothing while they do arrive, since
   # each one is read immediately, and a round over an unchanged log is two cheap reads. Policy,
@@ -173,7 +179,9 @@ defmodule Hologram.Sync.Dispatcher do
       # `{first, last}` ranges in order (see `Hologram.DB.Oplog.read_unsent/2`).
       sent_through: nil,
       start_place: Keyword.get(opts, :start_place, &FinalLimit.start_place/0),
-      unsent: []
+      unsent: [],
+      # When rounds began finding nowhere to start from, or :warned once that was said.
+      unstarted_since: nil
     }
 
     {:ok, state, {:continue, :start_listening}}
@@ -290,6 +298,7 @@ defmodule Hologram.Sync.Dispatcher do
         if advanced.pending_rotation == nil and FinalLimit.counted?(advanced.limit) do
           advanced
           |> read_to(FinalLimit.place(advanced.limit))
+          |> watch_unstarted()
           |> schedule_recheck()
         else
           schedule_recheck(advanced)
@@ -645,4 +654,37 @@ defmodule Hologram.Sync.Dispatcher do
         state
     end
   end
+
+  # A counted round that leaves the dispatcher with nowhere to start from leaves every session on
+  # the node waiting. Warned of once per stretch, naming the saves the first limit waits for.
+  defp watch_unstarted(%{cursor: nil} = state) do
+    now = System.monotonic_time(:millisecond)
+
+    case state.unstarted_since do
+      nil ->
+        %{state | unstarted_since: now}
+
+      :warned ->
+        state
+
+      since when now - since >= @unstarted_warning_ms ->
+        holders =
+          state.limit
+          |> FinalLimit.holders()
+          |> Enum.sort()
+          |> Enum.join(", ")
+
+        Logger.warning(
+          "Hologram: sync on this node hasn't started for over a minute, waiting for these " <>
+            "saves to end: #{holders}. See pg_locks and pg_stat_activity."
+        )
+
+        %{state | unstarted_since: :warned}
+
+      _since ->
+        state
+    end
+  end
+
+  defp watch_unstarted(state), do: %{state | unstarted_since: nil}
 end

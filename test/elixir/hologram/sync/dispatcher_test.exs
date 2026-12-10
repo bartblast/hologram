@@ -28,6 +28,10 @@ defmodule Hologram.Sync.DispatcherTest do
   # back before the dispatcher says so.
   @prepared_warning_ms :timer.minutes(1) + 1_000
 
+  # A minute ago and a moment more, which is how long sync on a node has to go without a place
+  # before the dispatcher says so.
+  @unstarted_warning_ms :timer.minutes(1) + 1_000
+
   # Brings the poll interval within reach and hands over the first poll, whose handler is what arms
   # a timer at the new interval.
   defp arm_polling(dispatcher) do
@@ -1476,6 +1480,93 @@ defmodule Hologram.Sync.DispatcherTest do
       dispatcher = start_dispatcher!(advance: sandbox_advance(running: ["3/123"]))
 
       assert :sys.get_state(dispatcher).prepared_since == nil
+
+      settle(dispatcher)
+    end
+  end
+
+  describe "sync not started" do
+    test "warns when it hasn't started for over a minute, naming the saves it waits for" do
+      dispatcher = start_dispatcher!(advance: sandbox_advance(running: ["4/56", "3/123"]))
+
+      # A recheck can run as soon as the state is backdated, so the capture starts first.
+      log =
+        capture_log(fn ->
+          since = System.monotonic_time(:millisecond) - @unstarted_warning_ms
+          :sys.replace_state(dispatcher, &%{&1 | unstarted_since: since})
+
+          wake(dispatcher)
+          :sys.get_state(dispatcher)
+        end)
+
+      assert log =~
+               "sync on this node hasn't started for over a minute, waiting for these saves " <>
+                 "to end: 3/123, 4/56."
+
+      settle(dispatcher)
+    end
+
+    test "warns once while the same stretch lasts" do
+      dispatcher = start_dispatcher!(advance: sandbox_advance(running: ["3/123"]))
+
+      first_log =
+        capture_log(fn ->
+          since = System.monotonic_time(:millisecond) - @unstarted_warning_ms
+          :sys.replace_state(dispatcher, &%{&1 | unstarted_since: since})
+
+          wake(dispatcher)
+          :sys.get_state(dispatcher)
+        end)
+
+      log =
+        capture_log(fn ->
+          wake(dispatcher)
+          :sys.get_state(dispatcher)
+        end)
+
+      assert first_log =~ "hasn't started"
+      refute log =~ "hasn't started"
+
+      settle(dispatcher)
+    end
+
+    test "doesn't warn while it has gone without a place for less than a minute" do
+      dispatcher = start_dispatcher!(advance: sandbox_advance(running: ["3/123"]))
+
+      log =
+        capture_log(fn ->
+          wake(dispatcher)
+          :sys.get_state(dispatcher)
+        end)
+
+      refute log =~ "hasn't started"
+      assert is_integer(:sys.get_state(dispatcher).unstarted_since)
+
+      settle(dispatcher)
+    end
+
+    test "doesn't warn once it has a place" do
+      place = seed(200, @entity_id)
+      dispatcher = start_dispatcher!(advance: sandbox_advance(running: ["3/123"]))
+
+      log =
+        capture_log(fn ->
+          since = System.monotonic_time(:millisecond) - @unstarted_warning_ms
+
+          :sys.replace_state(
+            dispatcher,
+            &%{&1 | start_place: start_place_at(place), unstarted_since: since}
+          )
+
+          wake(dispatcher)
+          :sys.get_state(dispatcher)
+        end)
+
+      refute log =~ "hasn't started"
+
+      state = :sys.get_state(dispatcher)
+      assert state.cursor == place
+      assert state.unstarted_since == nil
 
       settle(dispatcher)
     end
