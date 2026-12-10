@@ -75,7 +75,11 @@ Hologram.Test.Helpers.put_derived_definitions([
 # suite's own below. Mix merges the two again once this file has run.
 excluded_tags = ExUnit.configuration()[:exclude]
 
-ExUnit.start(exclude: exclude_opts)
+# A session or other process a test waits on often reads the database before it sends, which
+# takes a few ms on an idle machine and can pass 100 ms, assert_receive's default, on a busy one.
+# assert_receive returns as soon as the message arrives, so passing tests don't wait longer, and
+# refute_receive keeps its own 100 ms.
+ExUnit.start(exclude: exclude_opts, assert_receive_timeout: 1_000)
 
 # The library's own project declares no application callback, so nothing else starts the spawn
 # mark for the run, and a session marks the processes it starts whether or not a run has a
