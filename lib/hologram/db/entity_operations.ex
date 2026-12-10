@@ -289,15 +289,10 @@ defmodule Hologram.DB.EntityOperations do
   end
 
   # Every row that points at the row with the given id now, over every relationship of every type
-  # whose target is the given type: a to-one by its reference, with the seq of the row's last write
-  # (see `Hologram.DB.Oplog`), and a to-many by an edge, which has no seq of its own. What can refuse
+  # whose target is the given type: a to-one by its reference, a to-many by an edge. What can refuse
   # the row's delete, all of it rather than the first the database names.
   @doc false
-  @spec referrers(module, String.t()) ::
-          list(
-            {:reference, module, atom, String.t(), pos_integer | nil}
-            | {:edge, module, atom, String.t()}
-          )
+  @spec referrers(module, String.t()) :: list({:reference | :edge, module, atom, String.t()})
   # sobelow_skip ["SQL.Query"]
   def referrers(entity_type, id) do
     validate_id!(id)
@@ -312,13 +307,13 @@ defmodule Hologram.DB.EntityOperations do
       references =
         for %{references: ^table, source: {:relationship, relationship}} = column <-
               entry.columns,
-            [referrer_id, seq] <-
+            [referrer_id] <-
               referrer_rows(
-                ~s|SELECT "id", "server_updated_seq" FROM #{qualified_table(entry.table)} | <>
+                ~s|SELECT "id" FROM #{qualified_table(entry.table)} | <>
                   ~s|WHERE #{Mapper.quote_identifier(column.name)} = $1 ORDER BY "id"|,
                 encoded_id
               ),
-            do: {:reference, referrer_type, relationship, Codec.decode(referrer_id, :id), seq}
+            do: {:reference, referrer_type, relationship, Codec.decode(referrer_id, :id)}
 
       edges =
         for %{target_table: ^table} = join_table <- entry.join_tables,

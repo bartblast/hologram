@@ -649,53 +649,57 @@ defmodule Hologram.DB.Oplog do
   end
 
   @doc """
-  Returns the ids of the rows of the given entity type that an edge of the given relationship to the
-  given target was added from with a seq above the given one, by a write that came from no batch of
-  the given replica - a server write or another replica's batch.
+  Returns, for each of the given references to the row with the given id, the replica whose batch
+  last set it with a seq above the given one - nil for a server write - keyed by the reference. A
+  reference set at or below the seq only is left out.
 
-  Read for a delete of the target its edges refuse, to tell the edges added since a place from the
-  ones a writer at that place could have seen. The log is read from the place up, through its key.
+  A reference is `{:reference, entity_type, relationship, id}` for a to-one, set by a create or an
+  update of the row with that id whose new data holds the row's id in the relationship's field, and
+  `{:edge, entity_type, relationship, id}` for an edge, set by an `:add_relationship` from that row.
+
+  Read for a delete of the row its references refuse, to tell the references set since a place from
+  the ones a writer at that place could have seen. One statement for all of them, reading the log
+  from the place up, through its key.
   """
-  @spec edge_sources_after(module, atom, String.t(), non_neg_integer, String.t()) ::
-          MapSet.t(String.t())
-  def edge_sources_after(entity_type, relationship, target_id, seq, replica_id) do
+  @spec reference_writers_after(
+          list({:reference | :edge, module, atom, String.t()}),
+          String.t(),
+          non_neg_integer
+        ) :: %{{:reference | :edge, module, atom, String.t()} => String.t() | nil}
+  def reference_writers_after([], _target_id, _seq), do: %{}
+
+  def reference_writers_after(references, target_id, seq) do
+    # Compared as text, so a type the column's enum doesn't have matches nothing instead of raising.
     statement = """
-    SELECT DISTINCT "entity_id"
-    FROM "#{Mapper.system_schema()}"."oplog"
-    WHERE "seq" > $1 AND "op" = 'add_relationship' AND "entity_type"::text = $2
-      AND "new_data" @> $3::jsonb AND "replica_id" IS DISTINCT FROM $4::uuid
+    SELECT DISTINCT ON (r."index") r."index", o."replica_id"
+    FROM unnest($1::text[], $2::uuid[], $3::jsonb[], $4::boolean[])
+      WITH ORDINALITY AS r("entity_type", "entity_id", "data", "edge", "index")
+    JOIN "#{Mapper.system_schema()}"."oplog" AS o
+      ON o."seq" > $5 AND o."entity_type"::text = r."entity_type" AND o."entity_id" = r."entity_id"
+        AND o."new_data" @> r."data"
+        AND CASE WHEN r."edge" THEN o."op" = 'add_relationship'
+          ELSE o."op" IN ('create', 'update') END
+    ORDER BY r."index", o."seq" DESC
     """
 
     params = [
-      seq,
-      Codec.encode_enum_value(entity_type),
-      %{"relationship" => relationship, "target_id" => target_id},
-      Codec.encode(replica_id, :uuid)
+      Enum.map(references, fn {_kind, type, _relationship, _id} ->
+        Codec.encode_enum_value(type)
+      end),
+      Enum.map(references, fn {_kind, _type, _relationship, id} -> Codec.encode(id, :id) end),
+      Enum.map(references, &reference_data(&1, target_id)),
+      Enum.map(references, fn {kind, _type, _relationship, _id} -> kind == :edge end),
+      seq
     ]
 
     {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, params)
 
-    MapSet.new(rows, fn [entity_id] -> Codec.decode(entity_id, :id) end)
-  end
+    # A row with thousands of edges has thousands of references, each found by its index.
+    by_index = List.to_tuple(references)
 
-  @doc """
-  Returns which of the given seqs name an entry written by a batch of the given replica. A row's
-  `server_updated_seq` names the entry of its last write, so this tells the rows a replica wrote last
-  from the ones someone else did.
-  """
-  @spec replica_seqs(list(pos_integer), String.t()) :: MapSet.t(pos_integer)
-  def replica_seqs(seqs, replica_id) do
-    statement = """
-    SELECT "seq"
-    FROM "#{Mapper.system_schema()}"."oplog"
-    WHERE "seq" = ANY($1::bigint[]) AND "replica_id" = $2::uuid
-    """
-
-    params = [seqs, Codec.encode(replica_id, :uuid)]
-
-    {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, params)
-
-    MapSet.new(rows, fn [seq] -> seq end)
+    Map.new(rows, fn [index, replica_id] ->
+      {elem(by_index, index - 1), Codec.decode(replica_id, :uuid)}
+    end)
   end
 
   @doc """
@@ -938,6 +942,14 @@ defmodule Hologram.DB.Oplog do
     Connection.query!("SELECT pg_notify($1, '')", [@channel])
 
     :ok
+  end
+
+  defp reference_data({:reference, _type, relationship, _id}, target_id) do
+    %{"#{relationship}_id" => target_id}
+  end
+
+  defp reference_data({:edge, _type, relationship, _id}, target_id) do
+    %{"relationship" => relationship, "target_id" => target_id}
   end
 
   defp pair(%{relationship: relationship, target_id: target_id}) do

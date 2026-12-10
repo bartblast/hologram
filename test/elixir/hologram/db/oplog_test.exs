@@ -974,6 +974,123 @@ defmodule Hologram.DB.OplogTest do
     end
   end
 
+  describe "reference_writers_after/3" do
+    test "returns nothing for no references" do
+      assert reference_writers_after([], @target_id, 0) == %{}
+    end
+
+    test "returns the replica of the newest entry above the seq that set each reference" do
+      reference = {:reference, Module2, :c, Hologram.Entity.generate_id()}
+      {:reference, _type, _relationship, referrer_id} = reference
+      edge = {:edge, Module2, :d, Hologram.Entity.generate_id()}
+      {:edge, _type, _relationship, edge_source_id} = edge
+
+      seq =
+        seed(
+          200,
+          "update",
+          "Hologram.Test.Fixtures.Entity.Module2",
+          Hologram.Entity.generate_id()
+        )
+
+      seed(201, "create", "Hologram.Test.Fixtures.Entity.Module2", referrer_id, %{
+        new_data: %{c_id: @target_id},
+        replica_id: @replica_id_2,
+        write_batch_seq: 1
+      })
+
+      seed(202, "update", "Hologram.Test.Fixtures.Entity.Module2", referrer_id, %{
+        new_data: %{c_id: @target_id},
+        replica_id: @replica_id_1,
+        write_batch_seq: 1
+      })
+
+      # Newer, but it sets another field, so it isn't what pointed the row at the target.
+      seed(203, "update", "Hologram.Test.Fixtures.Entity.Module2", referrer_id, %{
+        new_data: %{a: "edited"},
+        replica_id: @replica_id_3,
+        write_batch_seq: 1
+      })
+
+      # Sets nothing, a removal's pair being its old data.
+      seed(204, "delete_relationship", "Hologram.Test.Fixtures.Entity.Module2", edge_source_id, %{
+        old_data: %{relationship: "d", target_id: @target_id},
+        replica_id: @replica_id_3,
+        write_batch_seq: 1
+      })
+
+      seed(205, "add_relationship", "Hologram.Test.Fixtures.Entity.Module2", edge_source_id, %{
+        new_data: %{relationship: "d", target_id: @target_id}
+      })
+
+      # Newer, and holding the pair each reference is matched by, but of the other kind of op.
+      seed(206, "update", "Hologram.Test.Fixtures.Entity.Module2", edge_source_id, %{
+        new_data: %{relationship: "d", target_id: @target_id},
+        replica_id: @replica_id_3,
+        write_batch_seq: 1
+      })
+
+      seed(207, "add_relationship", "Hologram.Test.Fixtures.Entity.Module2", referrer_id, %{
+        new_data: %{c_id: @target_id},
+        replica_id: @replica_id_3,
+        write_batch_seq: 1
+      })
+
+      # Newer, and setting the field, but on a row of another type with the same id.
+      seed(208, "update", "Hologram.Test.Fixtures.Entity.Module14", referrer_id, %{
+        new_data: %{c_id: @target_id},
+        replica_id: @replica_id_3,
+        write_batch_seq: 1
+      })
+
+      assert reference_writers_after([reference, edge], @target_id, seq) == %{
+               reference => @replica_id_1,
+               edge => nil
+             }
+    end
+
+    test "leaves out a reference set only at or below the seq, or above it to another row" do
+      reference = {:reference, Module2, :c, Hologram.Entity.generate_id()}
+      {:reference, _type, _relationship, referrer_id} = reference
+      edge = {:edge, Module2, :d, Hologram.Entity.generate_id()}
+      {:edge, _type, _relationship, edge_source_id} = edge
+
+      seed(200, "create", "Hologram.Test.Fixtures.Entity.Module2", referrer_id, %{
+        new_data: %{c_id: @target_id},
+        replica_id: @replica_id_1,
+        write_batch_seq: 1
+      })
+
+      seq =
+        seed(201, "add_relationship", "Hologram.Test.Fixtures.Entity.Module2", edge_source_id, %{
+          new_data: %{relationship: "d", target_id: @target_id},
+          replica_id: @replica_id_1,
+          write_batch_seq: 1
+        })
+
+      seed(202, "update", "Hologram.Test.Fixtures.Entity.Module2", referrer_id, %{
+        new_data: %{c_id: @entity_id},
+        replica_id: @replica_id_2,
+        write_batch_seq: 1
+      })
+
+      seed(203, "add_relationship", "Hologram.Test.Fixtures.Entity.Module2", edge_source_id, %{
+        new_data: %{relationship: "d", target_id: @entity_id},
+        replica_id: @replica_id_2,
+        write_batch_seq: 1
+      })
+
+      # The pair of an edge of another relationship, to the same row.
+      seed(204, "add_relationship", "Hologram.Test.Fixtures.Entity.Module2", edge_source_id, %{
+        new_data: %{relationship: "e", target_id: @target_id},
+        replica_id: @replica_id_2,
+        write_batch_seq: 1
+      })
+
+      assert reference_writers_after([reference, edge], @target_id, seq) == %{}
+    end
+  end
+
   describe "read_unsent/2" do
     test "returns nothing when nothing was written above the highest sent" do
       assert read_unsent(last_serial(), []) == []

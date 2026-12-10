@@ -456,8 +456,7 @@ defmodule Hologram.WriteBatch do
 
   # Beside what each write lost and what its answer says, the batch keeps the sync position its writer's
   # copy stood at, as sent, and what its writes did so far that a later write is judged by: the rows it
-  # created, the rows whose delete it dropped, and the rows it created or updated and the edges it
-  # added.
+  # created and the rows whose delete it dropped.
   defp apply_writes(writes, copy) do
     verdicts =
       writes
@@ -468,8 +467,7 @@ defmodule Hologram.WriteBatch do
           created: MapSet.new(),
           dropped: MapSet.new(),
           overridden_values: %{},
-          specs: %{},
-          written: MapSet.new()
+          specs: %{}
         },
         &collect_verdicts/2
       )
@@ -548,7 +546,6 @@ defmodule Hologram.WriteBatch do
     verdicts
     |> put_created(write)
     |> put_dropped(write, spec)
-    |> put_written(write, followers)
     |> put_verdict(:overridden_values, key, lost)
     |> put_verdict(:specs, key, spec)
   rescue
@@ -1069,18 +1066,6 @@ defmodule Hologram.WriteBatch do
   end
 
   defp put_dropped(verdicts, _write, _spec), do: verdicts
-
-  # What the batch wrote is what its writer saw, as much as anything in their copy: a referrer it
-  # created or pointed at a row doesn't make the row's delete a conflict.
-  defp put_written(verdicts, write, followers) do
-    rows = if write.op in [:create, :update], do: [{write.entity_type, write.entity_id}], else: []
-
-    edges =
-      for %Write{op: :add_relationship} = edge <- [write | followers],
-          do: {edge.entity_type, edge.entity_id, edge.relationship, edge.target_id}
-
-    Map.update!(verdicts, :written, &Enum.into(rows ++ edges, &1))
-  end
 
   # Only an answer that can carry a row names the digest of the sync tokens. A row it carries is
   # numbered by the log: one the batch reads as it runs, or a grant a replay reads again (see
@@ -1604,46 +1589,20 @@ defmodule Hologram.WriteBatch do
       copy_seq ->
         %{replica_id: replica_id} = Ref.get()
         referrers = EntityOperations.referrers(entity_type, id)
+        writers = Oplog.reference_writers_after(referrers, id, copy_seq)
 
-        unseen? = unseen_referrer_check(referrers, id, copy_seq, replica_id, batch)
-
-        referrers != [] and Enum.all?(referrers, unseen?)
+        referrers != [] and
+          Enum.all?(referrers, &unseen_referrer?(&1, writers, replica_id, batch))
     end
   end
 
-  # A row pointing at the deleted one was unseen by its writer when it was written after the copy, by a
-  # write of no batch of the writer's replica - one of those is the writer's own even when its copy
-  # hasn't caught up with it - and of none of this batch's. Its seq is that of its last write, of any
-  # column.
-  defp unseen_referrer_check(referrers, target_id, copy_seq, replica_id, batch) do
-    after_copy? = &(is_integer(&1) and &1 > copy_seq)
-
-    own_seqs =
-      referrers
-      |> Enum.flat_map(fn
-        {:reference, _type, _relationship, _id, seq} -> if after_copy?.(seq), do: [seq], else: []
-        {:edge, _type, _relationship, _id} -> []
-      end)
-      |> Oplog.replica_seqs(replica_id)
-
-    edge_sources =
-      for {:edge, type, relationship, _id} <- referrers,
-          key = {type, relationship},
-          uniq: true,
-          into: %{},
-          do: {key, Oplog.edge_sources_after(type, relationship, target_id, copy_seq, replica_id)}
-
-    fn
-      {:reference, type, _relationship, id, seq} ->
-        MapSet.member?(batch.dropped, {type, id}) or
-          (after_copy?.(seq) and not MapSet.member?(own_seqs, seq) and
-             not MapSet.member?(batch.written, {type, id}))
-
-      {:edge, type, relationship, id} ->
-        MapSet.member?(batch.dropped, {type, id}) or
-          (MapSet.member?(edge_sources[{type, relationship}], id) and
-             not MapSet.member?(batch.written, {type, id, relationship, target_id}))
-    end
+  # A row pointing at the deleted one was unseen by its writer when the reference was last set after
+  # the copy, by a write of no batch of the writer's replica - one of those is the writer's own even
+  # when its copy hasn't caught up with it - or when its own delete in this batch lost. What else
+  # changed on the row, and who changed it, doesn't count.
+  defp unseen_referrer?({_kind, type, _relationship, id} = referrer, writers, replica_id, batch) do
+    MapSet.member?(batch.dropped, {type, id}) or
+      (Map.has_key?(writers, referrer) and writers[referrer] != replica_id)
   end
 
   # The seq of the place the writer's copy stood at, when it's one in this log: under the digest of
