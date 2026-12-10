@@ -2044,8 +2044,9 @@ defmodule Hologram.Migration.Renderer do
     end)
   end
 
-  # Every model derived here is where the file or one of its chunks starts or ends. Only the end of
-  # the file needs to be free of required to-one cycles, which render/3 checks.
+  # Every model derived here lies inside the file: before or after one of its chunks, or one op of
+  # a rename or retarget chunk. Only the file's final model needs to be free of required to-one
+  # cycles, which render/3 checks once.
   defp derive_mapping(model), do: Mapper.derive_from_model!(model, validate_cycles: false)
 
   defp term(model) do
