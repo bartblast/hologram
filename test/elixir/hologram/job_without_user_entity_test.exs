@@ -10,7 +10,6 @@ defmodule Hologram.JobWithoutUserEntityTest do
   alias Hologram.AccessDeniedError
   alias Hologram.Auth
   alias Hologram.Auth.Context
-  alias Hologram.Auth.RoleGrant
   alias Hologram.DB
   alias Hologram.DB.Mapper
   alias Hologram.DB.Writer
@@ -28,13 +27,12 @@ defmodule Hologram.JobWithoutUserEntityTest do
 
   setup do
     on_exit(fn ->
-      Model.reset_caches()
-      RoleGrant.reset_resolution_cache()
+      reset_model_caches()
       DB.put_boot_facts()
     end)
 
+    reset_model_caches()
     Model.put_facts([Module1, Module3, Module4], [], nil)
-    RoleGrant.reset_resolution_cache()
     DB.put_boot_facts()
   end
 
