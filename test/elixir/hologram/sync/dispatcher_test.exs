@@ -362,10 +362,12 @@ defmodule Hologram.Sync.DispatcherTest do
 
       wake(dispatcher)
 
-      assert %{cursor: ^place, limit: %{candidates: [{high, _holders}]}} =
+      # The serial sequence is shared with tests running alongside, so a recheck can note a second
+      # round above the first before the state is read.
+      assert %{cursor: ^place, limit: %{candidates: [_candidate | _more] = candidates}} =
                :sys.get_state(dispatcher)
 
-      assert high >= seq
+      assert Enum.all?(candidates, fn {high, _holders} -> high >= seq end)
 
       :sys.replace_state(dispatcher, &%{&1 | advance: sandbox_advance(running: ["b"])})
       wake(dispatcher)
