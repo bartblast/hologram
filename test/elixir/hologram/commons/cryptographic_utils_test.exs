@@ -2,6 +2,9 @@ defmodule Hologram.Commons.CryptographicUtilsTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Commons.CryptographicUtils
 
+  alias Plug.Crypto.KeyGenerator
+  alias Plug.Crypto.MessageEncryptor
+
   describe "digest/3" do
     test "SHA256 algorithm with hex output format" do
       assert digest("Hologram", :sha256, :hex) ==
@@ -48,6 +51,41 @@ defmodule Hologram.Commons.CryptographicUtilsTest do
 
     test "raises for a width beyond the 32 bytes a SHA-256 holds" do
       assert_raise FunctionClauseError, fn -> short_hmac("key", "Hologram", 33) end
+    end
+  end
+
+  describe "encrypt_token/3" do
+    setup do
+      [
+        data: {"my_id", {:user, 123}, :my_channel},
+        key_base: String.duplicate("k", 64),
+        salt: "my salt"
+      ]
+    end
+
+    test "gives a token Plug.Crypto.decrypt/4 reads", %{
+      data: data,
+      key_base: key_base,
+      salt: salt
+    } do
+      token = encrypt_token(key_base, salt, data)
+
+      assert Plug.Crypto.decrypt(key_base, salt, token) == {:ok, data}
+    end
+
+    test "encrypts the data in the pinned format", %{data: data, key_base: key_base, salt: salt} do
+      token = encrypt_token(key_base, salt, data)
+      secret = KeyGenerator.generate(key_base, salt, cache: Plug.Crypto.Keys)
+
+      {:ok, message} = MessageEncryptor.decrypt(token, secret, "")
+      {^data, signed_at_ms, max_age} = :erlang.binary_to_term(message, [:safe])
+
+      assert message ==
+               :erlang.term_to_binary({data, signed_at_ms, max_age}, minor_version: 2)
+    end
+
+    test "gives a different token every time", %{data: data, key_base: key_base, salt: salt} do
+      refute encrypt_token(key_base, salt, data) == encrypt_token(key_base, salt, data)
     end
   end
 

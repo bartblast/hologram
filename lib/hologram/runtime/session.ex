@@ -8,12 +8,14 @@ defmodule Hologram.Runtime.Session do
   # the current body) and Hologram.Runtime.Session.Standalone (already preserved).
   # Today this module only exposes the Phoenix-backed (embedded-mode) path.
 
+  alias Hologram.Commons.CryptographicUtils
   alias Hologram.Runtime.CSRFProtection
   alias Hologram.Server
 
   @identity_stamp_key :hologram_identity_stamp
   @session_id_key :hologram_session_id
   @user_id_key :hologram_user_id
+  @user_seal_secret "hologram user seal"
 
   @type op :: :delete | {:put, any}
 
@@ -104,6 +106,48 @@ defmodule Hologram.Runtime.Session do
   end
 
   @doc """
+  Returns a sealed statement of the user the conn's session holds, for the client to send back
+  when it needs the server to tell whether the browser still holds that user (see
+  `compare_user_seal/2`).
+
+  The user is the user ID when the session has one, and otherwise the app's own session entries,
+  since an app can keep its login in a session key of its own. The seal is encrypted with a new
+  IV every time, so page scripts can't link a user across sessions or devices, and it seals only
+  a digest of the user, so every seal has the same length.
+  """
+  @spec seal_user(Plug.Conn.t()) :: String.t()
+  def seal_user(conn) do
+    CryptographicUtils.encrypt_token(
+      Hologram.secret_key_base(),
+      @user_seal_secret,
+      user_digest(conn)
+    )
+  end
+
+  @doc """
+  Tells whether a seal from `seal_user/1` names the user the conn's session holds: `:same_user`,
+  `:other_user`, or `:invalid` for anything that isn't a seal made with this app's key.
+
+  A seal never expires: a tab open for days still has to be told whether its user is the same.
+  """
+  @spec compare_user_seal(Plug.Conn.t(), any) :: :same_user | :other_user | :invalid
+  def compare_user_seal(conn, seal) when is_binary(seal) do
+    case Plug.Crypto.decrypt(Hologram.secret_key_base(), @user_seal_secret, seal,
+           max_age: :infinity
+         ) do
+      {:ok, digest} ->
+        if Plug.Crypto.secure_compare(digest, user_digest(conn)),
+          do: :same_user,
+          else: :other_user
+
+      {:error, _reason} ->
+        :invalid
+    end
+  end
+
+  def compare_user_seal(_conn, _seal), do: :invalid
+
+  @doc """
   Ensures a Hologram session ID is present in the Phoenix session.
 
   Mints a UUIDv4 under the `#{inspect(@session_id_key)}` key if absent.
@@ -155,5 +199,27 @@ defmodule Hologram.Runtime.Session do
 
   defp identity_stamp(conn) do
     Plug.Conn.get_session(conn, @identity_stamp_key) || 0
+  end
+
+  # Left out of the entries: the CSRF tokens, the identity stamp and Phoenix's flash, which change
+  # with no change of user. The term is written the way identity_tag/3 writes it.
+  defp user_digest(conn) do
+    identity =
+      case get_user_id(conn) do
+        nil ->
+          entries =
+            conn
+            |> get_session()
+            |> Map.drop(["_csrf_token", "phoenix_flash"])
+
+          {:session_entries, entries}
+
+        user_id ->
+          {:user_id, user_id}
+      end
+
+    data = :erlang.term_to_binary(identity, [:deterministic, minor_version: 2])
+
+    :crypto.hash(:sha256, data)
   end
 end

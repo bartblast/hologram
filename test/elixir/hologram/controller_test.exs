@@ -616,6 +616,14 @@ defmodule Hologram.ControllerTest do
     |> Session.identity_tag()
   end
 
+  # Compares the seal against a conn holding the given session.
+  defp compare_seal(seal, session) do
+    :get
+    |> Plug.Test.conn("/")
+    |> Plug.Test.init_test_session(session)
+    |> Session.compare_user_seal(seal)
+  end
+
   # The tag of the identity a response left, the stamp its session holds included.
   defp identity_tag_left_by(conn, session \\ %{}) do
     identity_tag_of(
@@ -1125,7 +1133,8 @@ defmodule Hologram.ControllerTest do
         self_echoes: [%Component.Action{name: :refresh, params: %{}, target: "page"}],
         server_error: nil,
         sub_receipt_adds: [{:room, "page", "token"}],
-        sub_receipt_drops: [{:lobby, "page"}]
+        sub_receipt_drops: [{:lobby, "page"}],
+        user_seal: "my_user_seal"
       }
 
       [fields: fields]
@@ -1163,7 +1172,8 @@ defmodule Hologram.ControllerTest do
                :syncPoint,
                :syncRebuildSeq,
                :syncRows,
-               :syncTokensDigest
+               :syncTokensDigest,
+               :userSeal
              ]
     end
 
@@ -1234,6 +1244,7 @@ defmodule Hologram.ControllerTest do
       assert decoded["chunks"] == ["AAAAAAAA"]
       assert decoded["csrfToken"] == "my_csrf_token"
       assert decoded["identityTag"] == "my_identity_tag"
+      assert decoded["userSeal"] == "my_user_seal"
       assert decoded["instanceId"] == "my_instance_id"
       assert decoded["pageDigest"] == "abcdef1234567890"
       assert decoded["pageParams"] == serialized_term(%{key: "value"})
@@ -3071,6 +3082,30 @@ defmodule Hologram.ControllerTest do
       assert Plug.Conn.get_resp_header(conn, "hologram-identity-tag") == [expected_tag]
     end
 
+    test "seals the user the command left into the response" do
+      parsed_json =
+        %{
+          instance_id: "my-instance-id",
+          module: Module6,
+          name: :my_command_changing_user_id,
+          params: %{},
+          target: "my_target_1"
+        }
+        |> serialize_payload()
+        |> Jason.decode!()
+
+      conn =
+        :post
+        |> conn_with_parsed_json("/hologram/command", parsed_json)
+        |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
+        |> handle_command_request()
+
+      assert [seal] = Plug.Conn.get_resp_header(conn, "hologram-user-seal")
+
+      assert compare_seal(seal, %{hologram_user_id: 7}) == :same_user
+      assert compare_seal(seal, %{}) == :other_user
+    end
+
     # The stream hears of the change first, so it has to be stamped by then.
     test "stamps the identity a command changed" do
       parsed_json =
@@ -3563,6 +3598,21 @@ defmodule Hologram.ControllerTest do
       assert Plug.Conn.get_resp_header(conn, "hologram-identity-tag") == [
                identity_tag_of(session)
              ]
+    end
+
+    test "seals the user the request's session holds into the answer" do
+      session = %{hologram_session_id: "test-session-id", hologram_user_id: 7}
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram/identity-tag")
+        |> Plug.Test.init_test_session(session)
+        |> handle_identity_tag_request()
+
+      assert [seal] = Plug.Conn.get_resp_header(conn, "hologram-user-seal")
+
+      assert compare_seal(seal, session) == :same_user
+      assert compare_seal(seal, %{hologram_user_id: 8}) == :other_user
     end
 
     # The answer is only true at the moment it is sent.
@@ -4270,6 +4320,21 @@ defmodule Hologram.ControllerTest do
       expected_tag = identity_tag_left_by(conn)
 
       assert boot_data(conn.resp_body)["identityTag"] == expected_tag
+    end
+
+    test "writes the sealed user the request leaves into the document" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module5, :dummy_module_5_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-runtime-controller-module5")
+        |> Plug.Test.init_test_session(%{"cart" => ["book"]})
+        |> handle_initial_page_request(Module5)
+
+      seal = boot_data(conn.resp_body)["userSeal"]
+
+      assert Session.compare_user_seal(conn, seal) == :same_user
+      assert compare_seal(seal, %{"cart" => []}) == :other_user
     end
 
     test "mints a replica identity bound to the session that rendered the page" do

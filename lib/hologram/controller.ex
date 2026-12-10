@@ -141,8 +141,9 @@ defmodule Hologram.Controller do
   mount data and the realtime bookkeeping, every term among them in Hologram's term format as a
   nested JSON value. Without the tree, which the markup itself is. The document-wide values a
   navigation already has join them: the asset manifest, the CSRF token, the identity tag (see
-  `Hologram.Runtime.Session.identity_tag/1`), the instance id, and the data layer's replica id with
-  the token proving it was minted for this session.
+  `Hologram.Runtime.Session.identity_tag/1`), the instance id, the data layer's replica id with
+  the token proving it was minted for this session, and the sealed statement of the user (see
+  `Hologram.Runtime.Session.seal_user/1`).
   """
   @spec build_boot_data(map) :: map
   def build_boot_data(
@@ -151,7 +152,8 @@ defmodule Hologram.Controller do
           identity_tag: identity_tag,
           instance_id: instance_id,
           replica_id: replica_id,
-          replica_token: replica_token
+          replica_token: replica_token,
+          user_seal: user_seal
         } = fields
       ) do
     asset_manifest_json = AssetManifestCache.get_manifest_json()
@@ -164,7 +166,8 @@ defmodule Hologram.Controller do
       identityTag: identity_tag,
       instanceId: instance_id,
       replicaId: replica_id,
-      replicaToken: replica_token
+      replicaToken: replica_token,
+      userSeal: user_seal
     })
   end
 
@@ -1282,7 +1285,8 @@ defmodule Hologram.Controller do
         self_echoes: result.self_echoes,
         server_error: result.server_error,
         sub_receipt_adds: result.sub_receipt_adds,
-        sub_receipt_drops: result.sub_receipt_drops
+        sub_receipt_drops: result.sub_receipt_drops,
+        user_seal: Session.seal_user(conn)
       })
 
     csp_nonce = renderer_opts[:csp_nonce]
@@ -1918,11 +1922,15 @@ defmodule Hologram.Controller do
   end
 
   # Tells the client which identity this response leaves behind (see Session.identity_tag/1), so it
-  # can tell when the user changed and stop restoring the pages it saved for the previous one.
-  # Read after the session ops and the user id are applied, so it names the identity the browser
-  # holds once it has the response.
+  # can tell when the user changed and stop restoring the pages it saved for the previous one, and
+  # gives it the sealed user (see Session.seal_user/1), which it sends back for the server to tell
+  # whether a refused request was sent for the user the browser holds now. Read after the session
+  # ops and the user id are applied, so both name the identity the browser holds once it has the
+  # response.
   defp put_identity_tag_header(conn) do
-    Plug.Conn.put_resp_header(conn, "hologram-identity-tag", Session.identity_tag(conn))
+    conn
+    |> Plug.Conn.put_resp_header("hologram-identity-tag", Session.identity_tag(conn))
+    |> Plug.Conn.put_resp_header("hologram-user-seal", Session.seal_user(conn))
   end
 
   defp route_sync_request(conn) do
