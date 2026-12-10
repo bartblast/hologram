@@ -309,6 +309,100 @@ describe("IdentityTracker", () => {
     }
   });
 
+  describe("sealOf()", () => {
+    const responseWith = (headers) => ({headers: new Headers(headers)});
+
+    it("is the seal the document was rendered with for the document's period", () => {
+      IdentityTracker.init("1.tag-1", "seal-1");
+
+      assert.equal(
+        IdentityTracker.sealOf(IdentityTracker.documentPeriod),
+        "seal-1",
+      );
+    });
+
+    it("is null for the document's period when the document names no seal", () => {
+      assert.isNull(IdentityTracker.sealOf(IdentityTracker.documentPeriod));
+    });
+
+    // A document starts over with no seal of an earlier one.
+    it("forgets the seals recorded before init()", () => {
+      const period = IdentityTracker.observeResponse(
+        responseWith({
+          "hologram-identity-tag": "2.tag-2",
+          "hologram-user-seal": "seal-2",
+        }),
+      );
+
+      IdentityTracker.init("1.tag-1");
+
+      assert.isNull(IdentityTracker.sealOf(period));
+    });
+
+    it("is the seal of a response for the period the response began", () => {
+      const period = IdentityTracker.observeResponse(
+        responseWith({
+          "hologram-identity-tag": "2.tag-2",
+          "hologram-user-seal": "seal-2",
+        }),
+      );
+
+      assert.equal(IdentityTracker.sealOf(period), "seal-2");
+    });
+
+    // The period lasts while the tag stays the same, so its seals all name one user.
+    it("is the latest seal of a response for the period the response went on", () => {
+      IdentityTracker.init("1.tag-1", "seal-1");
+
+      const period = IdentityTracker.observeResponse(
+        responseWith({
+          "hologram-identity-tag": "1.tag-1",
+          "hologram-user-seal": "seal-1-again",
+        }),
+      );
+
+      assert.equal(period, IdentityTracker.documentPeriod);
+      assert.equal(IdentityTracker.sealOf(period), "seal-1-again");
+    });
+
+    it("keeps the period's seal for a response with no seal", () => {
+      IdentityTracker.init("1.tag-1", "seal-1");
+
+      const period = IdentityTracker.observeResponse(
+        responseWith({"hologram-identity-tag": "1.tag-1"}),
+      );
+
+      assert.equal(IdentityTracker.sealOf(period), "seal-1");
+    });
+
+    it("records no seal of a response that is superseded", () => {
+      IdentityTracker.init("5.tag", "seal-5");
+
+      const period = IdentityTracker.observeResponse(
+        responseWith({
+          "hologram-identity-tag": "4.other",
+          "hologram-user-seal": "seal-4",
+        }),
+      );
+
+      assert.equal(period, IdentityTracker.SUPERSEDED);
+      assert.isNull(IdentityTracker.sealOf(IdentityTracker.SUPERSEDED));
+      assert.equal(IdentityTracker.sealOf(IdentityTracker.period), "seal-5");
+    });
+
+    // Another tab's broadcast, or the server's answer to who is signed in.
+    it("is null for a period begun by a tag alone", () => {
+      const period = IdentityTracker.observe("2.tag-2");
+
+      assert.isNull(IdentityTracker.sealOf(period));
+    });
+
+    it("is null for no period", () => {
+      assert.isNull(IdentityTracker.sealOf(null));
+      assert.isNull(IdentityTracker.sealOf(undefined));
+    });
+  });
+
   describe("tagFor()", () => {
     it("is the tag of the identity while the period lasts", () => {
       assert.equal(IdentityTracker.tagFor(IdentityTracker.period), "1.tag-1");

@@ -20,11 +20,19 @@ import Utils from "./utils.mjs";
 export default class IdentityTracker {
   static HEADER = "hologram-identity-tag";
 
+  static SEAL_HEADER = "hologram-user-seal";
+
   // The period of a response naming an identity that isn't known to be the current one. No period
   // this document started, so what the response describes reads as stale.
   static SUPERSEDED = "superseded";
 
   static #NO_SESSION_PREFIX = "none.";
+
+  // The seal of the user each period's responses were made for, by period: an encrypted statement
+  // of the user the server can compare with the one a request's session holds, and nothing a script
+  // can read the user from (see Hologram.Runtime.Session.seal_user/1). A period lasts while the tag
+  // stays the same, so all its seals name one user, and the latest one is kept.
+  static #seals = new Map();
 
   // The period the document was loaded in, which its own page data was produced in.
   static documentPeriod = null;
@@ -44,12 +52,16 @@ export default class IdentityTracker {
 
   // Starts the document's first period, for the identity the server rendered the document for. A
   // document that names none starts with no tag, and its first tagged response starts another
-  // period, which can only refuse restores, never allow one.
-  static init(documentTag) {
+  // period, which can only refuse restores, never allow one. The seal is the one of the user the
+  // document was rendered for, when the document names one.
+  static init(documentTag, documentSeal = null) {
     $.tag = documentTag ?? null;
     $.period = Utils.uuidv7();
     $.documentPeriod = $.period;
     $.periods = new Set([$.period]);
+    $.#seals = new Map();
+
+    $.#recordSeal($.period, documentSeal);
   }
 
   // Whether the tag names another identity than the current one, and isn't newer than it. Two tags
@@ -106,11 +118,27 @@ export default class IdentityTracker {
   }
 
   // Takes in the tag a response carried, unless it can't be told to be the latest word on the
-  // identity, and answers the period the response belongs to.
+  // identity, and answers the period the response belongs to. The response's user seal, when it
+  // carries one, is recorded for that period.
   static observeResponse(response) {
     const tag = response.headers.get($.HEADER);
 
-    return $.isBehind(tag) ? $.SUPERSEDED : $.observe(tag);
+    if ($.isBehind(tag)) {
+      return $.SUPERSEDED;
+    }
+
+    const period = $.observe(tag);
+
+    $.#recordSeal(period, response.headers.get($.SEAL_HEADER));
+
+    return period;
+  }
+
+  // The seal of the user the given period's responses were made for, or null while none of them
+  // carried one: a period begun by a tag alone (see observe/1) has none until a response of its
+  // own arrives.
+  static sealOf(period) {
+    return $.#seals.get(period) ?? null;
   }
 
   // The tag to stamp state with that was produced in the given period: the identity's while the
@@ -118,6 +146,12 @@ export default class IdentityTracker {
   // put in it. State stamped with no tag is never restored into another document.
   static tagFor(period) {
     return $.isCurrent(period) ? $.tag : null;
+  }
+
+  static #recordSeal(period, seal) {
+    if (seal !== null && seal !== undefined) {
+      $.#seals.set(period, seal);
+    }
   }
 
   static #stampOf(tag) {

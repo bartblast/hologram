@@ -1369,6 +1369,91 @@ describe("Client", () => {
       assert.equal(IdentityTracker.tag, "2.tag-2");
     });
 
+    // A refusal by the CSRF check is answered according to the user the seal names.
+    describe("the seal of the user the page acts for", () => {
+      const reply = (headers, {ok = true, status = 200} = {}) => ({
+        headers: new Headers(headers),
+        ok,
+        status,
+        json: sinon.stub().resolves({
+          action: serialized(Type.nil()),
+          selfEchoes: serialized(Type.list()),
+          status: 1,
+          subReceiptAdds: serialized(Type.list()),
+          subReceiptDrops: serialized(Type.list()),
+        }),
+      });
+
+      it("is sent with the command when the page has one", async () => {
+        globalThis.Hologram.pageUserSeal = "seal-1";
+        fetchStub = sinon.stub(globalThis, "fetch").resolves(reply({}));
+
+        await Client.sendCommand(command);
+
+        assert.deepStrictEqual(fetchStub.firstCall.args[1].headers, {
+          "Content-Type": "application/json",
+          "X-Csrf-Token": "test-csrf-token-123",
+          "X-Hologram-User-Seal": "seal-1",
+        });
+      });
+
+      it("is not sent when the page has none", async () => {
+        globalThis.Hologram.pageUserSeal = null;
+        fetchStub = sinon.stub(globalThis, "fetch").resolves(reply({}));
+
+        await Client.sendCommand(command);
+
+        assert.notProperty(
+          fetchStub.firstCall.args[1].headers,
+          "X-Hologram-User-Seal",
+        );
+      });
+
+      // A command that signs a user in leaves the page acting for that user.
+      it("is replaced by the one of an accepted reply", async () => {
+        globalThis.Hologram.pageUserSeal = "seal-1";
+
+        sinon
+          .stub(globalThis, "fetch")
+          .resolves(reply({"hologram-user-seal": "seal-2"}));
+
+        await Client.sendCommand(command);
+
+        assert.equal(globalThis.Hologram.pageUserSeal, "seal-2");
+      });
+
+      it("is kept for an accepted reply with no seal", async () => {
+        globalThis.Hologram.pageUserSeal = "seal-1";
+        sinon.stub(globalThis, "fetch").resolves(reply({}));
+
+        await Client.sendCommand(command);
+
+        assert.equal(globalThis.Hologram.pageUserSeal, "seal-1");
+      });
+
+      // The command didn't run, so the page acts for whom it did before.
+      it("is kept for a refused reply", async () => {
+        globalThis.Hologram.pageUserSeal = "seal-1";
+
+        sinon
+          .stub(globalThis, "fetch")
+          .resolves(
+            reply({"hologram-user-seal": "seal-2"}, {ok: false, status: 403}),
+          );
+
+        let thrownError = null;
+
+        try {
+          await Client.sendCommand(command);
+        } catch (error) {
+          thrownError = error;
+        }
+
+        assert.instanceOf(thrownError, HologramRuntimeError);
+        assert.equal(globalThis.Hologram.pageUserSeal, "seal-1");
+      });
+    });
+
     // The stream may have missed the change the reply was made under.
     describe("checking the stream against the identity", () => {
       const reply = (fields = {}) => ({

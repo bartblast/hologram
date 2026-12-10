@@ -11786,6 +11786,57 @@ describe("Hologram", () => {
         }
       });
 
+      // Its commands carry the seal, which the server answers a refusal by the CSRF check by.
+      it("acts for the user of the period it was restored for", async () => {
+        const originalPageUserSeal = globalThis.Hologram.pageUserSeal;
+        globalThis.Hologram.pageUserSeal = "seal-of-the-page-left";
+
+        IdentityTracker.observeResponse({
+          headers: new Headers({
+            "hologram-identity-tag": "2.tag-2",
+            "hologram-user-seal": "seal-2",
+          }),
+        });
+
+        seedSnapshot("history-identity-12", {
+          identityPeriod: IdentityTracker.period,
+        });
+
+        try {
+          await Hologram.handlePopstateEvent({state: "history-identity-12"});
+          await flushPromises();
+
+          assert.strictEqual(App.instanceId, "restored-instance");
+          assert.equal(globalThis.Hologram.pageUserSeal, "seal-2");
+        } finally {
+          globalThis.Hologram.pageUserSeal = originalPageUserSeal;
+          Sse.receiptsPeriod = null;
+        }
+      });
+
+      // A period begun by a tag alone, say one another tab broadcast, names no user yet.
+      it("acts for no known user when its period has no seal", async () => {
+        const originalPageUserSeal = globalThis.Hologram.pageUserSeal;
+        globalThis.Hologram.pageUserSeal = "seal-of-the-page-left";
+
+        IdentityTracker.observe("2.tag-2");
+
+        seedSnapshot("history-identity-13", {
+          identityPeriod: IdentityTracker.period,
+        });
+
+        try {
+          await Hologram.handlePopstateEvent({state: "history-identity-13"});
+          await flushPromises();
+
+          assert.strictEqual(App.instanceId, "restored-instance");
+          assert.isNull(globalThis.Hologram.pageUserSeal);
+        } finally {
+          globalThis.Hologram.pageUserSeal = originalPageUserSeal;
+          Sse.receiptsPeriod = null;
+        }
+      });
+
       // An entry with no id is taken for the page on screen only under its path.
       it("records the path the restored page is shown under", async () => {
         const originalPagePath = Hologram.pagePath;
@@ -13343,6 +13394,7 @@ describe("Hologram", () => {
       "initialChunkDigests",
       "initialPageDigest",
       "instanceId",
+      "userSeal",
     ];
 
     let originalFields;
@@ -13355,6 +13407,7 @@ describe("Hologram", () => {
         identityTag: "my_identity_tag",
         instanceId: instanceId,
         pageDigest: "my_page_digest",
+        userSeal: "my_user_seal",
       });
 
     const appendBlock = (instanceId, nonce = null, extraAttrs = {}) => {
@@ -13414,6 +13467,7 @@ describe("Hologram", () => {
 
       assert.equal(globalThis.Hologram.initialPageDigest, "my_page_digest");
       assert.equal(globalThis.Hologram.instanceId, "my_instance_id");
+      assert.equal(globalThis.Hologram.userSeal, "my_user_seal");
     });
 
     it("passes over a block without the document's nonce in favor of the one with it", () => {
@@ -14799,6 +14853,7 @@ describe("Hologram", () => {
       serverError: [[{text: "** (RuntimeError) my message", tone: "banner"}]],
       subReceiptAdds: serialized(Type.list()),
       subReceiptDrops: serialized(Type.list()),
+      userSeal: "seal-1",
     };
 
     const globalFieldNames = [
@@ -14809,6 +14864,8 @@ describe("Hologram", () => {
       "initialChunkDigests",
       "initialPageDigest",
       "instanceId",
+      "pageUserSeal",
+      "userSeal",
     ];
 
     const overlay = () =>
@@ -14826,7 +14883,7 @@ describe("Hologram", () => {
     // The document starts once, and a later run() only mounts its page again, from the boot data
     // read here.
     const runDocument = async () => {
-      IdentityTracker.init(bootData.identityTag);
+      IdentityTracker.init(bootData.identityTag, bootData.userSeal);
       ScriptRegistry.defineLoaded({});
       Hologram.readBootData();
       Hologram.run();
@@ -14984,6 +15041,13 @@ describe("Hologram", () => {
       await runDocument();
 
       assert.isTrue(Hologram.isServedStateMounted);
+    });
+
+    // Its commands carry the seal, which the server answers a refusal by the CSRF check by.
+    it("mounts the page acting for the user the document was rendered for", async () => {
+      await runDocument();
+
+      assert.equal(globalThis.Hologram.pageUserSeal, "seal-1");
     });
 
     // A popstate waits for the start to settle (see handlePopstateEvent()).

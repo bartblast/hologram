@@ -332,12 +332,19 @@ export default class Client {
     // Read once, so that the reply is compared with the identity its own payload named.
     const sentIdentity = Hologram.dataLayer?.commandIdentity() ?? null;
 
+    const headers = {
+      "Content-Type": "application/json",
+      "X-Csrf-Token": globalThis.Hologram.csrfToken,
+    };
+
+    // The user the page on screen acts for, which a refusal by the CSRF check is answered by.
+    if (globalThis.Hologram.pageUserSeal) {
+      headers["X-Hologram-User-Seal"] = globalThis.Hologram.pageUserSeal;
+    }
+
     const opts = {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Csrf-Token": globalThis.Hologram.csrfToken,
-      },
+      headers,
       body: Serializer.serialize(
         $.buildCommandPayload(command, sentIdentity),
         "server",
@@ -357,6 +364,15 @@ export default class Client {
 
       if (!response.ok) {
         $.#failCommand(response.status);
+      }
+
+      // The command ran as the user the reply's seal names, which a command that signs a user in
+      // makes another one than the page's period was rendered for. The page on screen acts for that
+      // user from now on.
+      const userSeal = response.headers.get(IdentityTracker.SEAL_HEADER);
+
+      if (userSeal !== null) {
+        globalThis.Hologram.pageUserSeal = userSeal;
       }
 
       // The chunks are the ones the struct types in the next action and in the self echoes need
