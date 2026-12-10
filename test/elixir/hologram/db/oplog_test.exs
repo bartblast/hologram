@@ -69,6 +69,23 @@ defmodule Hologram.DB.OplogTest do
     held?
   end
 
+  # The serials of the lowest-serial locks this connection holds, shared, in order.
+  defp lowest_serial_locks do
+    <<first_class_id::32, _object_id::32>> = <<lowest_serial_lock_base()::signed-64>>
+
+    statement = """
+    SELECT ((classid::bigint & 65535) << 32) | objid::bigint FROM pg_locks
+    WHERE locktype = 'advisory' AND classid >= $1 AND classid < $2 AND objsubid = 1
+      AND mode = 'ShareLock' AND granted AND pid = pg_backend_pid()
+    ORDER BY 1
+    """
+
+    {:ok, %Postgrex.Result{rows: rows}} =
+      Connection.query(statement, [first_class_id, first_class_id + 65_536])
+
+    Enum.map(rows, fn [serial] -> serial end)
+  end
+
   defp seqs do
     statement = ~s|SELECT "seq" FROM "hologram_system"."oplog" ORDER BY "seq"|
 
@@ -190,6 +207,46 @@ defmodule Hologram.DB.OplogTest do
       next_seq()
 
       assert holds_serial_lock?()
+    end
+
+    test "holds a lowest-serial lock keyed by its first serial" do
+      assert lowest_serial_locks() == []
+
+      first = next_seq()
+
+      assert lowest_serial_locks() == [first]
+    end
+
+    test "takes no second lowest-serial lock for later serials" do
+      first = next_seq()
+      next_seqs(3)
+
+      assert lowest_serial_locks() == [first]
+    end
+
+    test "takes the lowest-serial lock again after a rolled back savepoint gave it up, keyed by the new serial" do
+      {:error, :undone} =
+        Connection.transaction(fn ->
+          undone = next_seq()
+
+          assert lowest_serial_locks() == [undone]
+
+          Connection.rollback(:undone)
+        end)
+
+      assert lowest_serial_locks() == []
+
+      serial = next_seq()
+
+      assert lowest_serial_locks() == [serial]
+    end
+
+    test "keeps the lowest-serial lock of a released savepoint" do
+      {:ok, first} = Connection.transaction(&next_seq/0)
+
+      next_seq()
+
+      assert lowest_serial_locks() == [first]
     end
 
     test "numbers an effect appended without one" do
