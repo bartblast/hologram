@@ -488,10 +488,11 @@ export default class SyncStream {
   //
   // `ownLazyTypes` is false for a frame a tab relayed that declares other lazy types than this
   // bundle, or names none: its rows can be partial here, so the place held stops being a whole pot
-  // before the frame is applied, and one the frame names isn't one either (see placeIsWhole). A
-  // start-over brings no rows, so the place it gives up is as whole as the frames before it left it.
+  // before the frame is applied, and one the frame names isn't one either (see placeIsWhole). Only
+  // the frames that bring rows or a place do that: a start-over, the rules or a reload leave the
+  // place held as whole as the frames before them left it.
   static receiveFrame(event, frame, ownLazyTypes = true) {
-    if (!ownLazyTypes && event !== "sync_resync") {
+    if (!ownLazyTypes && (event === "sync_deltas" || event === "synced")) {
       $.placeIsWhole = false;
     }
 

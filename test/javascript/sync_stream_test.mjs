@@ -1019,6 +1019,30 @@ describe("SyncStream", () => {
       assert.deepStrictEqual(LocalDatabase.syncCounts, {});
     });
 
+    // The rules bring no rows, and the server sends them ahead of its resync.
+    it("skips a saved count after a resync that follows relayed rules from a tab not known to declare this bundle's lazy types", () => {
+      SyncStream.syncCursor = "Nzc4LjA";
+      SyncStream.placeIsWhole = true;
+      sinon.stub(Model, "replaceRules");
+      globalThis.Hologram.sync = {};
+
+      try {
+        SyncStream.receiveFrame(
+          "sync_rules",
+          {policy_digest: "fedcba9876543210", rules: {}},
+          false,
+        );
+      } finally {
+        delete globalThis.Hologram.sync;
+      }
+
+      SyncStream.receiveFrame("sync_resync", {reason: "retention"}, false);
+
+      LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {});
+    });
+
     it("files a saved count after a resync that gave up a place a relayed frame of other lazy types named", () => {
       SyncStream.receiveFrame(
         "sync_deltas",
