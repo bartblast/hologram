@@ -57,6 +57,12 @@ defmodule Hologram.Test.Fixtures.Controller.Module6 do
     %{server | next_action: nil}
   end
 
+  def command(:my_command_reporting_run, _params, server) do
+    send(self(), :my_command_reporting_run_ran)
+
+    %{server | next_action: nil}
+  end
+
   def command(:my_command_without_session, _params, server) do
     %{server | next_action: nil}
   end

@@ -567,6 +567,25 @@ defmodule Hologram.ControllerTest do
     |> handle_command_request()
   end
 
+  # A command whose token is for another session than the one it comes with, sent with the given
+  # seal header, or none for nil.
+  defp execute_refused_command_request(session, seal, name \\ :my_command_a) do
+    {another_masked_token, _another_unmasked_token} = CSRFProtection.generate_tokens()
+
+    parsed_json =
+      %{module: Module6, name: name, params: %{}, target: "my_target_1"}
+      |> serialize_payload()
+      |> Jason.decode!()
+
+    seal_headers = if seal, do: [{"x-hologram-user-seal", seal}], else: []
+
+    :post
+    |> conn_with_parsed_json("/hologram/command", parsed_json, session)
+    |> Plug.Conn.put_req_header("x-csrf-token", another_masked_token)
+    |> Map.update!(:req_headers, &(seal_headers ++ &1))
+    |> handle_command_request()
+  end
+
   defp execute_successful_command_request do
     execute_command_request(%{
       module: Module6,
@@ -622,6 +641,13 @@ defmodule Hologram.ControllerTest do
     |> Plug.Test.conn("/")
     |> Plug.Test.init_test_session(session)
     |> Session.compare_user_seal(seal)
+  end
+
+  defp seal_of(session) do
+    :get
+    |> Plug.Test.conn("/")
+    |> Plug.Test.init_test_session(session)
+    |> Session.seal_user()
   end
 
   # The tag of the identity a response left, the stamp its session holds included.
@@ -3331,6 +3357,112 @@ defmodule Hologram.ControllerTest do
 
       assert conn.status == 403
       assert Plug.Conn.get_resp_header(conn, "hologram-identity-tag") == [expected_tag]
+    end
+
+    test "gives a CSRF rejection sealed for the current user a token for the session it leaves" do
+      conn = execute_refused_command_request(@session, seal_of(@session))
+
+      assert conn.status == 403
+      assert conn.resp_body == "Forbidden"
+
+      assert [csrf_token] = Plug.Conn.get_resp_header(conn, "hologram-csrf-token")
+      session_csrf_token = Plug.Conn.get_session(conn, @csrf_token_session_key)
+
+      assert CSRFProtection.validate_token(session_csrf_token, csrf_token)
+      assert Plug.Conn.get_resp_header(conn, "hologram-user-changed") == []
+    end
+
+    test "gives a CSRF rejection sealed for the current user a token when its session had none" do
+      session = %{hologram_session_id: @hologram_session_id, hologram_user_id: 7}
+
+      conn = execute_refused_command_request(session, seal_of(session))
+
+      assert [csrf_token] = Plug.Conn.get_resp_header(conn, "hologram-csrf-token")
+      session_csrf_token = Plug.Conn.get_session(conn, @csrf_token_session_key)
+
+      assert is_binary(session_csrf_token)
+      assert CSRFProtection.validate_token(session_csrf_token, csrf_token)
+    end
+
+    test "keeps the identity tag and the seal on a CSRF rejection that recovers" do
+      conn = execute_refused_command_request(@session, seal_of(@session))
+
+      assert Plug.Conn.get_resp_header(conn, "hologram-identity-tag") == [
+               identity_tag_of(@session)
+             ]
+
+      assert [seal] = Plug.Conn.get_resp_header(conn, "hologram-user-seal")
+      assert compare_seal(seal, @session) == :same_user
+    end
+
+    test "tells a CSRF rejection sealed for another user that the user changed" do
+      seal = seal_of(Map.put(@session, :hologram_user_id, 7))
+
+      conn = execute_refused_command_request(@session, seal)
+
+      assert conn.status == 403
+      assert Plug.Conn.get_resp_header(conn, "hologram-user-changed") == ["true"]
+      assert Plug.Conn.get_resp_header(conn, "hologram-csrf-token") == []
+    end
+
+    test "gives a CSRF rejection with no seal neither a token nor a user change" do
+      conn = execute_refused_command_request(@session, nil)
+
+      assert conn.status == 403
+      assert Plug.Conn.get_resp_header(conn, "hologram-csrf-token") == []
+      assert Plug.Conn.get_resp_header(conn, "hologram-user-changed") == []
+    end
+
+    test "gives a CSRF rejection with an invalid seal neither a token nor a user change" do
+      conn = execute_refused_command_request(@session, "my_invalid_seal")
+
+      assert conn.status == 403
+      assert Plug.Conn.get_resp_header(conn, "hologram-csrf-token") == []
+      assert Plug.Conn.get_resp_header(conn, "hologram-user-changed") == []
+    end
+
+    # A browser that keeps no cookie would otherwise recover or reload on every command.
+    test "gives a CSRF rejection of a request with no session neither a token nor a user change" do
+      conn = execute_refused_command_request(%{}, seal_of(%{}))
+
+      assert conn.status == 403
+      assert Plug.Conn.get_resp_header(conn, "hologram-csrf-token") == []
+      assert Plug.Conn.get_resp_header(conn, "hologram-user-changed") == []
+    end
+
+    test "gives an instance ownership rejection neither a token nor a user change" do
+      :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+      :ok = SubscriptionRegistry.update_identity("my-instance-id", "other-session-id", nil)
+
+      parsed_json =
+        %{
+          instance_id: "my-instance-id",
+          module: Module6,
+          name: :my_command_a,
+          params: %{},
+          target: "my_target_1"
+        }
+        |> serialize_payload()
+        |> Jason.decode!()
+
+      conn =
+        :post
+        |> conn_with_parsed_json("/hologram/command", parsed_json)
+        |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
+        |> Plug.Conn.put_req_header("x-hologram-user-seal", seal_of(@session))
+        |> handle_command_request()
+
+      assert conn.status == 403
+      assert Plug.Conn.get_resp_header(conn, "hologram-csrf-token") == []
+      assert Plug.Conn.get_resp_header(conn, "hologram-user-changed") == []
+    end
+
+    test "doesn't run a command the CSRF check refused" do
+      conn =
+        execute_refused_command_request(@session, seal_of(@session), :my_command_reporting_run)
+
+      assert conn.status == 403
+      refute_received :my_command_reporting_run_ran
     end
 
     test "raises when the command set a content type without a status" do

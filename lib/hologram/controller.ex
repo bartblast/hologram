@@ -301,10 +301,8 @@ defmodule Hologram.Controller do
   """
   @spec handle_command_request(command_conn()) :: Plug.Conn.t()
   def handle_command_request(initial_conn) do
-    conn =
-      initial_conn
-      |> PlugConnUtils.init_conn()
-      |> Session.init()
+    initialized_conn = PlugConnUtils.init_conn(initial_conn)
+    conn = Session.init(initialized_conn)
 
     if validate_csrf_token(conn) do
       payload =
@@ -352,15 +350,9 @@ defmodule Hologram.Controller do
         |> Plug.Conn.halt()
       end
     else
-      Logger.warning("CSRF token validation failed")
-
       # A session that was reset fails the check, since the token went with it, and Session.init/1
       # has minted a new session ID by now: the client learns of the new identity here.
-      conn
-      |> put_identity_tag_header()
-      |> Plug.Conn.put_status(403)
-      |> Controller.text("Forbidden")
-      |> Plug.Conn.halt()
+      refuse_csrf(conn, Session.get_session_id(initialized_conn) != nil)
     end
   end
 
@@ -1593,6 +1585,53 @@ defmodule Hologram.Controller do
 
       "** (#{kind}) the message can't be read\n" <>
         Exception.format_stacktrace(stacktrace_without_args)
+  end
+
+  # Answers a request the CSRF check refused, tagged with the identity it leaves. Two tabs loaded
+  # at once start a session each and the browser keeps one cookie, so a tab can send a token for a
+  # session the browser no longer holds. The seal the tab sends tells which: for the user the
+  # browser holds now, the response carries a token for the session the browser holds, which the
+  # tab takes before sending the request again; for another user, it tells the tab the user
+  # changed, so it reloads rather than act for a user other than the one its page shows. A
+  # request that came with no session gets neither, since a browser that keeps no cookie would
+  # otherwise recover or reload forever. The token is for the request's own session, the one any
+  # page load would hand out, and a cross-site page can neither send the seal header without a
+  # preflight nor read a response header.
+  defp refuse_csrf(conn, came_with_session?) do
+    Logger.warning("CSRF token validation failed")
+
+    seal =
+      case Plug.Conn.get_req_header(conn, "x-hologram-user-seal") do
+        [seal | _rest] -> seal
+        [] -> nil
+      end
+
+    comparison = if came_with_session?, do: Session.compare_user_seal(conn, seal), else: :invalid
+
+    conn =
+      case comparison do
+        :same_user ->
+          {conn_with_csrf_token, {masked_csrf_token, _unmasked_csrf_token}} =
+            CSRFProtection.ensure_tokens(conn)
+
+          Plug.Conn.put_resp_header(
+            conn_with_csrf_token,
+            "hologram-csrf-token",
+            masked_csrf_token
+          )
+
+        :other_user ->
+          Plug.Conn.put_resp_header(conn, "hologram-user-changed", "true")
+
+        :invalid ->
+          conn
+      end
+
+    conn
+    |> put_identity_tag_header()
+    |> Plug.Conn.put_status(403)
+    |> Controller.text("Forbidden")
+    |> Plug.Conn.halt()
   end
 
   defp get_csrf_token_from_header(conn) do
