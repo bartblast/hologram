@@ -33,6 +33,9 @@ defmodule HologramFeatureTests.SecurityTest do
 
   @mounted_page_script "return globalThis.Hologram?.mountedPage ?? null;"
 
+  # The page is mounted in an animation frame, which can come after its stream connected.
+  @mounted_script "return (globalThis.Hologram?.mountedPage ?? null) !== null;"
+
   describe "CSRF protection" do
     feature "initial page request is successful", %{session: session} do
       session
@@ -230,7 +233,8 @@ defmodule HologramFeatureTests.SecurityTest do
   end
 
   # Opens the pages from one script on a page that starts no session, so their requests go out
-  # together with no session cookie, and answers each page's tab once its stream is connected.
+  # together with no session cookie, and answers each page's tab once it's mounted and its stream is
+  # connected.
   defp open_tabs_at_once(session, page_modules) do
     session = visit(session, "/hologram/ping")
     ping_tab = tab_handle(session)
@@ -245,6 +249,7 @@ defmodule HologramFeatureTests.SecurityTest do
       session
       |> focus_tab(tab)
       |> await_script(@connected_script)
+      |> await_script(@mounted_script)
 
       {Module.safe_concat([script_result(session, @mounted_page_script)]), tab}
     end)
