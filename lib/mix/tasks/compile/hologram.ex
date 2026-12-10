@@ -322,6 +322,21 @@ defmodule Mix.Tasks.Compile.Hologram do
       compile_state_dump_path =
         Path.join(build_dir, Reflection.compile_state_dump_file_name())
 
+      before_picture_pending_path =
+        Path.join(build_dir, Reflection.before_picture_pending_file_name())
+
+      data_layer_pending_path = data_layer_pending_path(opts)
+
+      # A marker is left by a compile that stopped while the dumps on disk were out of step (see
+      # where they are written and removed below). Read once, before anything loads or writes them.
+      before_picture_pending? = File.exists?(before_picture_pending_path)
+      data_layer_pending? = File.exists?(data_layer_pending_path)
+
+      # While a marker is there, the dumps on disk count as not this compile's own, so that it
+      # writes the compile state and the before picture whatever its own state says: a stopped
+      # compile in another VM may have written them since this VM's last compile.
+      dumps_pending? = before_picture_pending? or data_layer_pending?
+
       # The IR PLT and the call graph are kept between compiles (see Hologram.Compiler.Cache), and
       # the module infos they were last brought in line with, with the modules whose beams a save
       # can rewrite, are the before picture. The IR PLT holds the IR this compile reads, no more:
@@ -330,7 +345,15 @@ defmodule Mix.Tasks.Compile.Hologram do
       # picture came from: the one this VM kept, or the one the first compile in a VM loaded. Its
       # mtime is the dump time.
       {cache, old_module_info_plt, before_dump_stamp} =
-        load_before_state(build_dir, call_graph_dump_path, compile_state_dump_path, sup)
+        load_before_state(
+          build_dir,
+          %{
+            before_picture_pending?: before_picture_pending?,
+            call_graph_dump_path: call_graph_dump_path,
+            compile_state_dump_path: compile_state_dump_path
+          },
+          sup
+        )
 
       before_dumped_at = stamp_mtime(before_dump_stamp)
 
@@ -387,6 +410,13 @@ defmodule Mix.Tasks.Compile.Hologram do
       # Hologram.Compiler.Cache.forget_bundles/0).
       bundle_inputs = Compiler.build_bundle_inputs(new_module_info_plt, opts)
       cache = keep_bundle_inputs(cache, bundle_inputs)
+
+      # A compile that stopped after writing the data layer dumps and before its before picture was
+      # whole left the marker: the kept data layer state, the one an older compile put on disk or
+      # this VM's own while another VM's stopped compile wrote the dumps, may not describe them, and
+      # after an undo of the edit no diff says so. So nothing of it is kept, and the data layer is
+      # derived in full.
+      cache = if data_layer_pending?, do: %{cache | data_layer: nil}, else: cache
 
       # The files esbuild read for the kept bundles, beyond Hologram's own (see
       # Hologram.Compiler.bundle/4): a bundle inlines them, and no beam moves when one is edited.
@@ -903,14 +933,36 @@ defmodule Mix.Tasks.Compile.Hologram do
       # picture, so that a compile that dies between the two leaves the pending pages next to the
       # infos they were computed from, or an older picture; either way the next compile rebuilds
       # them. Written again once the batches are done.
-      dump_compile_state(before_dump_stamp, compile_state_dump_path, module_info_plt_dump_path)
+      #
+      # The before picture marker says, until both are written, that the call graph dump and the
+      # module info dump may not be one picture: a compile that stops between the two leaves the
+      # edit's graph next to the infos from before it, which a later compile must not load (see
+      # load_before_state/3).
+      File.write!(before_picture_pending_path, "")
+
+      dump_compile_state(
+        before_dump_stamp,
+        compile_state_dump_path,
+        module_info_plt_dump_path,
+        dumps_pending?
+      )
 
       dump_before_picture(before_dump_stamp, call_graph, new_module_info_plt,
         call_graph_dump_path: call_graph_dump_path,
+        dumps_pending?: dumps_pending?,
         graph_unchanged?: graph_unchanged?,
         infos_changed?: infos_changed?,
         module_info_plt_dump_path: module_info_plt_dump_path
       )
+
+      # The compile state dump holds the data layer state derived or kept now, and the module info
+      # and call graph dumps the infos and graph it was derived against, so the dumps, the state and
+      # the before picture agree. Until here a compile that stops, killed or raising, after the data
+      # layer dumps were written (see derive_data_layer_with!/2) leaves them next to a state and a
+      # before picture that don't describe them, and after an undo of the edit no diff would say so.
+      remove_pending_marker!(before_picture_pending_path)
+
+      remove_pending_marker!(data_layer_pending_path)
 
       # The dump stamp is kept with the infos, since the reuse guard compares them against its mtime
       # (see Hologram.Compiler.Cache), and the next compile tells this dump from another VM's by it.
@@ -1016,7 +1068,8 @@ defmodule Mix.Tasks.Compile.Hologram do
       dump_compile_state(
         module_info_dump_stamp,
         compile_state_dump_path,
-        module_info_plt_dump_path
+        module_info_plt_dump_path,
+        dumps_pending?
       )
 
       # Whatever ended the batches, the static dir keeps the bundles the page digest PLT names, the
@@ -1400,7 +1453,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # The call graph and the module infos are the before picture of the next VM's first compile (see
-  # load_before_state/4). While both dumps on disk are the ones this VM wrote or loaded (the module
+  # load_before_state/3). While both dumps on disk are the ones this VM wrote or loaded (the module
   # info dump's stamp is the given one), the graph dump describes this graph when the graph is
   # unchanged, and the module info dump these infos when the scan changed no entry; each is written
   # only when it would say something else. The graph changes only with the infos, so a graph dump is
@@ -1408,8 +1461,10 @@ defmodule Mix.Tasks.Compile.Hologram do
   # moved), or a deleted graph dump, is written over. The first compile in a VM loaded both under
   # the compiler lock, so they are its own too; a build dir with no module info dump has none to
   # own, and one with a module info dump but no graph dump loaded neither, so both are written then.
+  # So are both while a stopped compile's marker was there when this compile started.
   defp dump_before_picture(dump_stamp, call_graph, module_info_plt, opts) do
-    own_dumps? = own_dumps?(dump_stamp, opts[:module_info_plt_dump_path])
+    own_dumps? =
+      not opts[:dumps_pending?] and own_dumps?(dump_stamp, opts[:module_info_plt_dump_path])
 
     if not (opts[:graph_unchanged?] and own_dumps? and File.exists?(opts[:call_graph_dump_path])) do
       CallGraph.dump(call_graph, opts[:call_graph_dump_path])
@@ -1422,12 +1477,23 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   # The compile state is written when it moved since this VM last wrote or loaded it, and whenever
   # the dumps on disk are not the given stamp's: another VM's compile state may be there (see
-  # own_dumps?/2).
-  defp dump_compile_state(dump_stamp, compile_state_dump_path, module_info_plt_dump_path) do
+  # own_dumps?/2), or a stopped compile's marker was there when this compile started.
+  defp dump_compile_state(
+         dump_stamp,
+         compile_state_dump_path,
+         module_info_plt_dump_path,
+         dumps_pending?
+       ) do
     Cache.dump_compile_state(
       compile_state_dump_path,
-      not own_dumps?(dump_stamp, module_info_plt_dump_path)
+      dumps_pending? or not own_dumps?(dump_stamp, module_info_plt_dump_path)
     )
+  end
+
+  # The marker a derivation that writes the data layer dumps leaves until the compile's before
+  # picture is written (see compile/1).
+  defp data_layer_pending_path(opts) do
+    Path.join(opts[:build_dir], Reflection.data_layer_pending_file_name())
   end
 
   # The chunk registry PLT is dumped with the page digest PLT (see dump_page_digest_plt/2): the
@@ -1480,7 +1546,9 @@ defmodule Mix.Tasks.Compile.Hologram do
   # the kept reach holds a page the build no longer has. A component or a protocol implementation is
   # read through the pages reaching it, so an edit of one lists those pages again, or through the
   # walks of the types a page holds through rows, which an edit makes stale without listing the page
-  # (see held_impls_changed?/4).
+  # (see held_impls_changed?/4). After a compile that stopped between writing the data layer dumps
+  # and its before picture, nothing is kept: the compile after it finds the marker and starts with
+  # no kept data layer state (see compile/1).
   defp data_layer_kept?(nil, _parts, _opts), do: false
 
   defp data_layer_kept?(kept_data_layer, parts, opts) do
@@ -1501,7 +1569,9 @@ defmodule Mix.Tasks.Compile.Hologram do
   # types each page fills first, what the renderer and the sync layer read, and the statement the
   # data model bundle sets the client's data layer constants with, which is returned. What it was
   # derived from is kept with the statement (see Hologram.Compiler.Cache.put_data_layer/1). A
-  # derivation that raises writes no dump and keeps nothing.
+  # derivation that raises writes no dump and keeps nothing. One that writes the dumps leaves a
+  # marker until the compile's before picture is on disk (see compile/1), so that the compile after
+  # one that stopped in between derives in full.
   #
   # A page's reach is listed again only when the edit can have moved it (see
   # partition_kept_page_reach/4); every other page keeps what the last derivation listed. It is
@@ -1633,7 +1703,13 @@ defmodule Mix.Tasks.Compile.Hologram do
     row_types = Compiler.list_row_types(sync_constants.synced_types)
 
     # The dumps once everything above passed, so that a derivation that raises leaves the dumps of
-    # the last one that did not, which the kept data layer state describes.
+    # the last one that did not, which the kept data layer state describes. The marker goes first:
+    # from here until the compile's before picture is written, the dumps on disk may be ones the
+    # compile state and the before picture on disk don't describe (see compile/1).
+    opts
+    |> data_layer_pending_path()
+    |> File.write!("")
+
     dump_index_needs_plt(index_needs_plt, index_needs_plt_dump_path)
     dump_page_types_plt(page_types_plt, page_types_plt_dump_path)
     dump_queries_plt(queries_plt, queries_plt_dump_path)
@@ -2540,7 +2616,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   # is the before picture: the graph comes from its dump and the module info dump written next to it
   # says what changed. The compile state dump next to them is the after picture, what the bundles on
   # disk were built from.
-  defp load_before_state(build_dir, call_graph_dump_path, compile_state_dump_path, sup) do
+  defp load_before_state(build_dir, paths, sup) do
     case Cache.get() do
       %{editable_modules: nil} ->
         :ok = Cache.reset_kept_state()
@@ -2552,15 +2628,18 @@ defmodule Mix.Tasks.Compile.Hologram do
         # patch. Neither is a graph dump of another dump version, which the graph does not load (see
         # CallGraph.load/2). Without a graph dump every module counts as added, of which the pages
         # and the broadcast callers are patched in, and the graph is grown from them (see
-        # Hologram.Compiler.build_reach!/3).
+        # Hologram.Compiler.build_reach!/3). Nor are the dumps while a compile that stopped writing
+        # them left the before picture marker (see compile/1): the graph can be from an edit the
+        # infos are from before.
         {module_info_plt, dump_stamp} =
-          with true <- File.exists?(call_graph_dump_path),
-               :ok <- CallGraph.load(cache.call_graph, call_graph_dump_path) do
+          with false <- paths.before_picture_pending?,
+               true <- File.exists?(paths.call_graph_dump_path),
+               :ok <- CallGraph.load(cache.call_graph, paths.call_graph_dump_path) do
             # The after picture of the compile that wrote the before picture: the bundles it left and
             # what they were built from. Its page states are trusted only against the diff of these
             # module infos, which is why it is loaded here and not with a module info dump alone. A
             # dump of another version, or none, leaves every page to be built.
-            maybe_load_compile_state(compile_state_dump_path)
+            maybe_load_compile_state(paths.compile_state_dump_path)
 
             {plt, dump_path, _dumped_at} =
               Compiler.maybe_load_module_info_plt(build_dir, supervisor: sup)
@@ -2661,6 +2740,16 @@ defmodule Mix.Tasks.Compile.Hologram do
       # then finished, or cleaned up after itself.
       {:error, _reason} ->
         :ok
+    end
+  end
+
+  # Gone already is fine: a compile that kept the data layer wrote no marker. Any other failure
+  # raises, since a marker left in place would make every later compile start from nothing.
+  defp remove_pending_marker!(path) do
+    case File.rm(path) do
+      :ok -> :ok
+      {:error, :enoent} -> :ok
+      {:error, reason} -> raise File.Error, reason: reason, action: "remove file", path: path
     end
   end
 
