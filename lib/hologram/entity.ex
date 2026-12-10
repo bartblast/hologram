@@ -562,7 +562,10 @@ defmodule Hologram.Entity do
   @doc """
   Generates a new entity id - the bits of a UUIDv7, the number of milliseconds since the Unix epoch (1970-01-01 UTC, 48 bits), then a counter (12 bits), then random bits (62 bits), written in 22 base62 characters.
   Ids made on one server sort as strings in the order they were made, within a millisecond too.
-  Entity ids come only from this function, on the server and on the client alike.
+  new/2 and each entity type's new/1 use it when no id is given, on the server and in the browser alike.
+  An id from elsewhere works too, like a random UUID (a UUIDv4 or UUIDv7) from another database turned into an id with uuid_to_id/1.
+  Never give one built from a name or other data: sync tells a browser which rows to drop by a hash of their ids, and a guessable id can be read back from its hash.
+  An id that isn't a UUIDv7 doesn't start with its creation time, so it doesn't sort by age.
   """
   @spec generate_id() :: id
   def generate_id do
@@ -634,7 +637,8 @@ defmodule Hologram.Entity do
 
   @doc """
   Returns the entity id spelling of the given UUID - the same 128-bit number in 22 base62
-  characters, for an id a uuid column returned through DB.sql/3 or one copied from an SQL console.
+  characters, for an id a uuid column returned through DB.sql/3, one copied from an SQL console, or
+  a UUID kept from another database, like the id of a row moved into Hologram.
   Takes the lowercase 8-4-4-4-12 form only. Raises ArgumentError for any other value.
   """
   @spec uuid_to_id(String.t()) :: id
