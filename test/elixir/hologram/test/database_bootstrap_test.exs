@@ -1273,7 +1273,7 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
     } do
       :persistent_term.erase(ran_key)
       Model.put_facts([], [], nil)
-      on_exit(&Model.reset_caches/0)
+      on_exit(&reset_model_caches/0)
 
       assert run_once!() == :ok
 
