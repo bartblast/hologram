@@ -70,6 +70,17 @@ defmodule Hologram.Sync.DispatcherTest do
     end
   end
 
+  # A start place at the given place, read in the run the test's transaction reads. The real one
+  # would find the test's transaction holding the serial lock. Runs in the dispatcher, which the
+  # round before it let into the test's transaction.
+  defp start_place_at(place) do
+    fn ->
+      {_entry, run} = Oplog.entry_at(0)
+
+      {place, run}
+    end
+  end
+
   # Given a seq, the entry takes it, as a save that took its serial earlier commits it.
   defp seed(transaction_id, entity_id, seq \\ nil) do
     %{entity_id: entity_id, seq: seq, transaction_id: transaction_id}
@@ -137,6 +148,7 @@ defmodule Hologram.Sync.DispatcherTest do
       |> Keyword.put_new(:handler, handler)
       |> Keyword.put_new(:on_loss, fn -> send(test_pid, :lost) end)
       |> Keyword.put_new(:poll_interval_ms, :timer.minutes(1))
+      |> Keyword.put_new(:start_place, fn -> nil end)
 
     start_supervised!({Dispatcher, opts})
   end
@@ -221,15 +233,146 @@ defmodule Hologram.Sync.DispatcherTest do
 
     # A save running as the dispatcher starts holds the first limit back, and a place taken before
     # it ends could stand above what that save writes.
-    test "reads nothing and takes no place until a round finishes" do
+    test "reads nothing and takes no place until a round finishes when no start place is found" do
       seed(200, @entity_id)
 
-      dispatcher = start_dispatcher!(advance: sandbox_advance(running: ["a"]))
+      dispatcher =
+        start_dispatcher!(advance: sandbox_advance(running: ["a"]), start_place: fn -> nil end)
 
       wake(dispatcher)
 
       refute_receive {:dispatched, _effects, _place}, 100
       assert :sys.get_state(dispatcher).cursor == nil
+
+      settle(dispatcher)
+    end
+
+    # What a client's first sync reads from the rows holds everything committed when it reads, so
+    # the entries already above the start place go to no session.
+    test "takes the start place at start while a save holds the first limit back" do
+      {seq, _transaction_id, _at} = place = seed(200, @entity_id)
+      seed(201, @entity_id)
+      read_edge = start_read_edge!()
+
+      dispatcher =
+        start_dispatcher!(
+          advance: sandbox_advance(running: ["a"]),
+          publish: publishing(),
+          read_edge: read_edge,
+          start_place: start_place_at(place)
+        )
+
+      sync_tokens_digest = Oplog.sync_tokens_digest()
+
+      assert :sys.get_state(dispatcher).cursor == place
+      assert ReadEdge.get(read_edge) == {place, sync_tokens_digest}
+      assert_receive {:published, ^seq, ^sync_tokens_digest}, 1_000
+
+      wake(dispatcher)
+
+      refute_receive {:dispatched, _effects, _place}, 100
+
+      settle(dispatcher)
+    end
+
+    test "hands over what commits after it started at the start place" do
+      place = seed(200, @entity_id)
+      seed(201, @entity_id)
+
+      dispatcher =
+        start_dispatcher!(
+          advance: sandbox_advance(running: ["a"]),
+          start_place: start_place_at(place)
+        )
+
+      :sys.get_state(dispatcher)
+      seed(202, @entity_id)
+      wake(dispatcher)
+
+      assert_receive {:dispatched, [%{transaction_id: 202}], ^place}, 1_000
+
+      settle(dispatcher)
+    end
+
+    test "hands over a save that commits into a seq above the start place it passed over, once" do
+      place = seed(200, @entity_id)
+      seq = take_serial()
+      seed(201, @entity_id)
+
+      dispatcher =
+        start_dispatcher!(
+          advance: sandbox_advance(running: ["a"]),
+          start_place: start_place_at(place)
+        )
+
+      :sys.get_state(dispatcher)
+      seed(202, @entity_id, seq)
+      wake(dispatcher)
+
+      assert_receive {:dispatched, [%{transaction_id: 202}], ^place}, 1_000
+
+      wake(dispatcher)
+
+      refute_receive {:dispatched, _effects, _place}, 100
+
+      settle(dispatcher)
+    end
+
+    test "passes over a start place read in another run" do
+      place = seed(200, @entity_id)
+
+      dispatcher =
+        start_dispatcher!(
+          advance: sandbox_advance(running: ["a"]),
+          start_place: fn -> {place, "another run"} end
+        )
+
+      assert :sys.get_state(dispatcher).cursor == nil
+
+      :sys.replace_state(dispatcher, &%{&1 | start_place: start_place_at(place)})
+      wake(dispatcher)
+
+      assert :sys.get_state(dispatcher).cursor == place
+
+      settle(dispatcher)
+    end
+
+    # A round before the start noted a save the start place is above, and releasing it would put the
+    # limit below the place, which reads as a loss.
+    test "drops the rounds waiting below the start place, so none of them reads as a loss" do
+      seed(200, @entity_id)
+
+      dispatcher = start_dispatcher!(advance: sandbox_advance(running: ["a"]))
+      :sys.get_state(dispatcher)
+
+      {seq, _transaction_id, _at} = place = seed(201, @entity_id)
+
+      :sys.replace_state(
+        dispatcher,
+        &%{
+          &1
+          | advance: sandbox_advance(running: ["a", "b"]),
+            start_place: start_place_at(place)
+        }
+      )
+
+      wake(dispatcher)
+
+      assert %{cursor: ^place, limit: %{candidates: [{high, _holders}]}} =
+               :sys.get_state(dispatcher)
+
+      assert high >= seq
+
+      :sys.replace_state(dispatcher, &%{&1 | advance: sandbox_advance(running: ["b"])})
+      wake(dispatcher)
+
+      assert :sys.get_state(dispatcher).cursor == place
+
+      :sys.replace_state(dispatcher, &%{&1 | advance: sandbox_advance()})
+      wake(dispatcher)
+
+      assert :sys.get_state(dispatcher).cursor == place
+      refute_received :lost
 
       settle(dispatcher)
     end
@@ -314,13 +457,13 @@ defmodule Hologram.Sync.DispatcherTest do
     end
   end
 
+  defp publishing do
+    test_pid = self()
+
+    fn seq, sync_tokens_digest -> send(test_pid, {:published, seq, sync_tokens_digest}) end
+  end
+
   describe ":publish" do
-    defp publishing do
-      test_pid = self()
-
-      fn seq, sync_tokens_digest -> send(test_pid, {:published, seq, sync_tokens_digest}) end
-    end
-
     test "publishes nothing final at start with nowhere to resume from, then the first limit" do
       {seq, _transaction_id, _at} = seed(200, @entity_id)
 
@@ -835,6 +978,32 @@ defmodule Hologram.Sync.DispatcherTest do
       assert :sys.get_state(dispatcher).cursor == place
       refute_received {:dispatched, _effects, _place}
       refute Oplog.sync_tokens_digest() == sync_tokens_digest
+
+      settle(dispatcher)
+    end
+
+    test "begins again at a start place after a loss while a save holds the limit back" do
+      seed(200, @entity_id)
+
+      read_edge = start_read_edge!()
+      dispatcher = start_dispatcher!(read_edge: read_edge)
+      :sys.get_state(dispatcher)
+
+      place = seed(201, @entity_id)
+      seed(202, @entity_id)
+
+      :sys.replace_state(
+        dispatcher,
+        &%{&1 | advance: sandbox_advance(running: ["a"]), start_place: start_place_at(place)}
+      )
+
+      :ok = crash_server()
+      wake(dispatcher)
+
+      assert_receive :lost, 1_000
+      assert :sys.get_state(dispatcher).cursor == place
+      refute_received {:dispatched, _effects, _place}
+      assert ReadEdge.get(read_edge) == {place, Oplog.sync_tokens_digest()}
 
       settle(dispatcher)
     end
