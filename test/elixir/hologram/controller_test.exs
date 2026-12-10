@@ -3465,6 +3465,45 @@ defmodule Hologram.ControllerTest do
       refute_received :my_command_reporting_run_ran
     end
 
+    # #1801's recovery relies on it: a tab whose browser moved to another session of the same user
+    # reattaches its stream under the session the browser holds now, then sends the refused command
+    # again, which has to pass the instance check.
+    test "runs a command of an instance whose stream attached again under the caller's session" do
+      payload = %{
+        instance_id: "my-instance-id",
+        module: Module6,
+        name: :my_command_reporting_run,
+        params: %{},
+        target: "my_target_1"
+      }
+
+      SubscriptionRegistry.attach_connection(
+        "my-instance-id",
+        "my-dropped-session-id",
+        nil,
+        self(),
+        []
+      )
+
+      {refused_conn, _log} = with_log(fn -> execute_command_request(payload) end)
+
+      assert refused_conn.status == 403
+      refute_received :my_command_reporting_run_ran
+
+      SubscriptionRegistry.attach_connection(
+        "my-instance-id",
+        @hologram_session_id,
+        nil,
+        self(),
+        []
+      )
+
+      conn = execute_command_request(payload)
+
+      assert conn.status == 200
+      assert_received :my_command_reporting_run_ran
+    end
+
     test "raises when the command set a content type without a status" do
       assert_error RuntimeError,
                    "Response header content-type was set to \"text/plain\", but Hologram writes this response's body, so it sets the content type itself. Set content-type only on a response that middleware or a page's init/3 ends with put_status, which an error page's can't.",

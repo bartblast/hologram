@@ -3,6 +3,7 @@ defmodule HologramFeatureTests.SecurityTest do
 
   alias Hologram.Router.Helpers, as: RouterHelpers
   alias HologramFeatureTests.Security.FastPage
+  alias HologramFeatureTests.Security.HeldPage
   alias HologramFeatureTests.Security.Page1
   alias HologramFeatureTests.Security.Page2
   alias HologramFeatureTests.Security.Page3
@@ -11,6 +12,22 @@ defmodule HologramFeatureTests.SecurityTest do
   alias HologramFeatureTests.Security.SlowPage
 
   @connected_script "return globalThis.Hologram?.['sseConnected?'] === true && globalThis.Hologram?.['wsConnected?'] === true;"
+
+  # Has the tab take in no tag another tab posts over the identity channel, by having it read no
+  # data from that channel's messages.
+  @deaf_to_identity_broadcast_script """
+  const data = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "data").get;
+
+  Object.defineProperty(MessageEvent.prototype, "data", {
+    configurable: true,
+    get() {
+      const fromIdentityChannel =
+        this.target instanceof BroadcastChannel && this.target.name === "hologram:identity";
+
+      return fromIdentityChannel ? null : data.call(this);
+    },
+  });
+  """
 
   @identity_tag_script "return globalThis.Hologram.identityTag;"
 
@@ -99,6 +116,54 @@ defmodule HologramFeatureTests.SecurityTest do
 
       assert_commands_run(session, tabs)
     end
+
+    # With the data layer on, the tab whose session was dropped can hear the kept tab post its tag
+    # at boot, and move its stream to the kept session before any click. Here it doesn't hear it,
+    # so its stream is still attached under the dropped session when its command is refused, and
+    # the command runs only once the recovery has reattached the stream under the kept session.
+    feature "commands run in both tabs when the stream of the tab whose session was dropped is still attached under it",
+            %{session: session} do
+      Process.register(self(), HeldPage)
+
+      session = visit(session, "/hologram/ping")
+
+      # The held page's request goes out first and waits on the server, so the fast page's request
+      # goes out with no session cookie too, and the held page's cookie is the one the browser keeps.
+      held_tab = open_tab_behind(session, HeldPage)
+      assert_receive {:held, held_request}, 5_000
+
+      dropped_session_id =
+        session
+        |> open_tab(FastPage)
+        |> execute_script(@deaf_to_identity_broadcast_script)
+        |> current_session_id()
+
+      fast_tab = tab_handle(session)
+
+      send(held_request, :release)
+
+      session
+      |> focus_tab(held_tab)
+      |> await_script(@connected_script)
+
+      kept_session_id = current_session_id(session)
+
+      assert identity_tag(session, fast_tab) != identity_tag(session, held_tab)
+      assert dropped_session_id
+      assert kept_session_id != dropped_session_id
+
+      session
+      |> focus_tab(fast_tab)
+      |> assert_has_session_id(dropped_session_id)
+      |> click(button("Test Command"))
+      |> assert_text(css("#result"), "501")
+      |> assert_has_session_id(kept_session_id)
+
+      session
+      |> focus_tab(held_tab)
+      |> click(button("Test Command"))
+      |> assert_text(css("#result"), "601")
+    end
   end
 
   describe "XSS protection" do
@@ -150,6 +215,12 @@ defmodule HologramFeatureTests.SecurityTest do
     |> focus_tab(slow_tab)
     |> click(button("Test Command"))
     |> assert_text(css("#result"), "401")
+  end
+
+  defp assert_has_session_id(session, session_id) do
+    assert current_session_id(session) == session_id
+
+    session
   end
 
   defp identity_tag(session, tab) do

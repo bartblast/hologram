@@ -2539,6 +2539,23 @@ describe("Client", () => {
           sinon.assert.notCalled(warning);
         });
 
+        // The page goes on acting for the user it acted for, so a later refusal by the CSRF check
+        // is answered for that user.
+        it("keeps the seal of the user the page acts for", async () => {
+          IdentityTracker.observe("3.tag-3");
+          globalThis.Hologram.pageUserSeal = "seal-1";
+
+          const fetchStub = stubReply({identity});
+          const response = await fetchStub();
+
+          response.headers.set("hologram-user-seal", "seal-2");
+
+          await Client.sendCommand(command);
+
+          assertDropped();
+          assert.equal(globalThis.Hologram.pageUserSeal, "seal-1");
+        });
+
         describe("when the reply names none", () => {
           beforeEach(() => {
             Hologram.dataLayer.commandIdentity = () => ({
