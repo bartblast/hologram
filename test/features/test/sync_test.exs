@@ -35,9 +35,9 @@ defmodule HologramFeatureTests.SyncTest do
   # says moved. Idempotent by design, and never a reason for the frame a test is waiting on to
   # arrive first - so a test names what it is waiting for rather than taking the next one.
   #
-  # The wait is the suite's own limit: a live change is sent only once every transaction older
-  # than it has ended, anywhere on the database server, and then at the dispatcher's next round,
-  # which can be its 5-second poll (#1878).
+  # The wait is the suite's own limit: a live change is sent only once every Hologram save on the
+  # app's database holding a lower serial has ended, and then at the dispatcher's next round, which
+  # can be its 5-second poll (#1878).
   defp await_deltas_carrying(client, text) do
     await_deltas_carrying(client, text, System.monotonic_time(:millisecond) + @max_wait_time)
   end
@@ -365,9 +365,9 @@ defmodule HologramFeatureTests.SyncTest do
   # to produce a frame after the store is complete, which is the first frame carrying a place.
   #
   # The first connect waits for the server to read the log, which this and the three features below
-  # this one lean on. A place is taken from the oldest transaction still running, when the session
-  # starts and again when a batch is read, so without the wait the place this client leaves with
-  # can be below the row it was filled with (see `await_log_settled/0`).
+  # this one lean on. A session starts at the node's read edge, which the dispatcher moves after
+  # it reads a commit, so without the wait the place this client leaves with can be below the row
+  # it was filled with (see `await_log_settled/0`).
   feature "tells a returning client only what moved while it was away", %{session: _session} do
     %{public: true, title: "held_across_the_gap"}
     |> Document.new()

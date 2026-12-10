@@ -24,8 +24,9 @@ defmodule HologramFeatureTests.RebuildTest do
   # stream brings, so the browser is left with a wrong row, and the table holds the right one. A
   # stream cut afterwards has the browser come back with its place, as after a deploy.
   #
-  # The first visit waits for the server to read the log: a place below the log's newest change would have
-  # the browser sent everything again with no rebuild asked for, or sent the rows it lacks.
+  # The first visit waits for the server to read the log: a place below the log's newest change
+  # would have the browser sent everything again with no rebuild asked for, or sent the rows it
+  # lacks.
 
   # How long a second tab's runtime is held, which is how long it is starting after its page was
   # rendered.

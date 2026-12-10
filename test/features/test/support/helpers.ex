@@ -2709,7 +2709,6 @@ defmodule HologramFeatureTests.Helpers do
     end
   end
 
-  # The sorted ids of the rows of the given entity type in this browser's stored database.
   # Waits like await_log_settled/0 the first time the test passes the key, and does nothing after.
   # The keys passed are kept in the test process's dictionary, fresh for each test.
   defp settle_log_once(key) do
@@ -2727,6 +2726,7 @@ defmodule HologramFeatureTests.Helpers do
     end
   end
 
+  # The sorted ids of the rows of the given entity type in this browser's stored database.
   defp stored_row_ids(session, entity_type) do
     script = """
     return indexedDB.databases().then((databases) => new Promise((resolve, reject) => {
