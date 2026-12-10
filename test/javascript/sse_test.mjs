@@ -969,6 +969,38 @@ describe("Sse", () => {
       assert.equal(fetchStub.callCount, 1);
     });
 
+    it("answers false once the deadline passes with the handshake unanswered", async () => {
+      fetchStub.returns(new Promise(() => {}));
+
+      const reattaching = watch(Sse.reattach());
+
+      await clock.tickAsync(Config.reattachTimeoutMs - 1);
+      assert.isFalse(reattaching.isSettled);
+
+      await clock.tickAsync(1);
+      assert.isFalse(reattaching.opened);
+    });
+
+    it("answers false once the deadline passes with the stream still connecting", async () => {
+      const reattaching = watch(Sse.reattach());
+
+      await clock.tickAsync(Config.reattachTimeoutMs);
+
+      assert.isFalse(reattaching.opened);
+      assert.equal(streams.length, 2);
+      sinon.assert.notCalled(streams[1].close);
+    });
+
+    it("keeps its answer when the stream opens after the deadline", async () => {
+      const reattaching = watch(Sse.reattach());
+
+      await clock.tickAsync(Config.reattachTimeoutMs);
+      streams[1].onopen({});
+      await clock.tickAsync(0);
+
+      assert.isFalse(reattaching.opened);
+    });
+
     it("answers every caller waiting when the stream opens", async () => {
       const first = watch(Sse.reattach());
       const second = watch(Sse.reattach());

@@ -591,15 +591,27 @@ export default class Sse {
   // opened, a command the server checks against that session can go. A connect that replaces this
   // one, like the data layer's own reconnect as it follows the identity, is waited for in its
   // place. The answer is false once the connects end with no stream: the page was left, a
-  // handshake was refused or failed, opened nothing, or the stream died before it opened. There's
-  // no deadline of its own, since a stream that neither opens nor dies holds up the page's realtime
-  // work anyway.
+  // handshake was refused or failed, opened nothing, or the stream died before it opened. It's also
+  // false once Config.reattachTimeoutMs passes with no answer, as with a handshake or a stream that
+  // never answers: the caller stops waiting, while the connects go on for the page's realtime work.
   //
   // A page that hasn't asked for the stream yet, or has been left, has none to open again.
   static reattach() {
     if (!$.isStarted || $.isSuspended) return Promise.resolve(false);
 
-    const opened = new Promise((resolve) => $.#openWaiters.push(resolve));
+    const opened = new Promise((resolve) => {
+      const answer = (isOpened) => {
+        clearTimeout(deadline);
+        resolve(isOpened);
+      };
+
+      const deadline = setTimeout(() => {
+        $.#openWaiters = $.#openWaiters.filter((waiter) => waiter !== answer);
+        resolve(false);
+      }, Config.reattachTimeoutMs);
+
+      $.#openWaiters.push(answer);
+    });
 
     $.reconnect();
 

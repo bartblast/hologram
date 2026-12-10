@@ -11,6 +11,12 @@ export default class Config {
   // test/elixir/hologram/write_batch/body_test.exs, "maxBatchSize" in test/javascript/config_test.mjs).
   static maxBatchSize = 8_000_000;
 
+  // How long a tab recovering a request the CSRF check refused waits for its stream to open again
+  // under the session the browser holds now (see Sse.reattach). Past it the request is sent anyway,
+  // and fails as it would have with no recovery, so a stream that neither opens nor dies doesn't
+  // hold the refused request, and every one refused after it, for good.
+  static reattachTimeoutMs = 10_000;
+
   // How long a write POST may go unanswered before the client gives up on it, on top of the time
   // its body gets to upload (see writeUploadBytesPerSecond). Policy rather than a measured bound:
   // giving up early costs one resend, which the batch's id makes idempotent, and giving up late
