@@ -565,7 +565,7 @@ defmodule Hologram.Entity do
   new/2 and each entity type's new/1 use it when no id is given, on the server and in the browser alike.
   An id from elsewhere works too, like a random UUID (a UUIDv4 or UUIDv7) from another database turned into an id with uuid_to_id/1.
   Never give one built from a name or other data: sync tells a browser which rows to drop by a hash of their ids, and a guessable id can be read back from its hash.
-  An id that isn't a UUIDv7 doesn't start with its creation time, so it doesn't sort by age.
+  A UUIDv4 doesn't hold the time it was made, so it doesn't sort by age like an id this function makes.
   """
   @spec generate_id() :: id
   def generate_id do
