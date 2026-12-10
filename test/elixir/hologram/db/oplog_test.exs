@@ -974,6 +974,61 @@ defmodule Hologram.DB.OplogTest do
     end
   end
 
+  describe "last_delete_after/4" do
+    defp seed_delete(transaction_id, entity_id, columns) do
+      model_id = ModelHistory.model_id(Model.digest())
+
+      seed(
+        transaction_id,
+        "delete",
+        "Hologram.Test.Fixtures.Entity.Module2",
+        entity_id,
+        Map.merge(%{data_model_id: model_id}, columns)
+      )
+    end
+
+    test "returns the newest delete of the row above the seq" do
+      seq = seed_delete(200, @entity_id, %{old_data: %{c: "at the seq"}})
+
+      seed_delete(201, @entity_id, %{old_data: %{c: "older"}})
+
+      newest_seq =
+        seed_delete(202, @entity_id, %{old_data: %{c: "newest"}, written_at: @written_at})
+
+      # Newer, but not a delete, of another row and of another type.
+      seed(203, "create", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      seed_delete(204, @target_id, %{old_data: %{c: "other row"}})
+      seed(205, "delete", "Hologram.Test.Fixtures.Entity.Module14", @entity_id)
+
+      assert last_delete_after(Module2, @entity_id, seq, Model.digest()) == %{
+               old_data: %{"c" => "newest"},
+               seq: newest_seq,
+               written_at: @written_at
+             }
+    end
+
+    test "returns nothing for a row deleted only at or below the seq" do
+      seed_delete(200, @entity_id, %{old_data: %{c: "below"}})
+      seq = seed_delete(201, @entity_id, %{old_data: %{c: "at"}})
+
+      assert last_delete_after(Module2, @entity_id, seq, Model.digest()) == nil
+    end
+
+    test "returns nothing when the newest delete was written under another model" do
+      seed_delete(200, @entity_id, %{old_data: %{c: "older"}})
+
+      seed(201, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{data_model_id: 0})
+
+      assert last_delete_after(Module2, @entity_id, 0, Model.digest()) == nil
+    end
+
+    test "returns nothing of a type the log can't hold" do
+      seed_delete(200, @entity_id, %{old_data: %{c: "gone"}})
+
+      assert last_delete_after(MyApp.NeverCompiled, @entity_id, 0, Model.digest()) == nil
+    end
+  end
+
   describe "reference_writers_after/3" do
     test "returns nothing for no references" do
       assert reference_writers_after([], @target_id, 0) == %{}

@@ -13,6 +13,10 @@ defmodule Hologram.DB.Oplog do
   # names the rows a move took the row away from, which are rows to look at again, and those are
   # read afresh like any other.
   #
+  # What a delete removed is read back whole for one thing: bringing the row back, when a writer
+  # points at it after it was deleted (see last_delete_after/4). Its values go into the row, not to
+  # a client, and the row reaches the wire like any other, so its server-only values stay behind.
+  #
   # A migration dropping fields logs an update per row that held a value in them, with an empty
   # new_data and those values in old_data. One filling or converting fields logs an update per row
   # it wrote, with the values the row holds once it's done, and only the old references it knows
@@ -101,6 +105,9 @@ defmodule Hologram.DB.Oplog do
   for good, and what an attribute is allowed to show is a fact about the model NOW, which the wire
   applies when a row reaches it. Nothing reads a value from here to send it - the readers below
   take the KEYS, to know what moved, and the old references, to know which rows to look at again.
+  The one that reads values back, `last_delete_after/4`, reads them to put a deleted row back,
+  which then reaches the wire like any other row.
+
   The acting user is read from the ambient context. A write without one records none: a visitor's,
   one server code makes outside a session, the framework's own. A write under a user id no user
   entity can have records none either.
@@ -646,6 +653,54 @@ defmodule Hologram.DB.Oplog do
     {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, params)
 
     Enum.map(rows, &event/1)
+  end
+
+  @doc """
+  Returns the newest delete of the row of the given entity type and id with a seq above the given
+  one, as `%{old_data: old_data, seq: seq, written_at: written_at}`, the old data as stored, with
+  string keys. Nil when there is none, or when the newest was written under a model other than the
+  one of the given digest, whose fields this node may not read the way they were written.
+
+  The newest by seq, and the seq doesn't say whether the row stands now: an insert takes its serial
+  before it waits for a delete of the same id, so a delete can sit above the create that outlived it.
+  A caller asks this of a row it found gone.
+
+  Read for a row a writer pointed at after it was deleted, to bring it back as it was: a range scan
+  of the log's key from the seq up, run only for that.
+  """
+  @spec last_delete_after(module, String.t(), non_neg_integer, String.t()) ::
+          %{old_data: map, seq: pos_integer, written_at: DateTime.t()} | nil
+  def last_delete_after(entity_type, id, seq, data_model_digest) do
+    system_schema = Mapper.system_schema()
+
+    # Compared as text, so a type the column's enum doesn't have matches nothing instead of raising.
+    statement = """
+    SELECT "delete"."seq", "delete"."old_data", "delete"."written_at"
+    FROM (
+      SELECT "seq", "old_data", "written_at", "data_model_id"
+      FROM "#{system_schema}"."oplog"
+      WHERE "seq" > $3 AND "op" = 'delete' AND "entity_type"::text = $1 AND "entity_id" = $2
+      ORDER BY "seq" DESC
+      LIMIT 1
+    ) AS "delete"
+    JOIN "#{system_schema}"."data_model" AS "model"
+      ON "model"."id" = "delete"."data_model_id" AND "model"."digest" = $4
+    """
+
+    params = [
+      Codec.encode_enum_value(entity_type),
+      Codec.encode(id, :id),
+      seq,
+      ModelHistory.encode_digest(data_model_digest)
+    ]
+
+    case Connection.query!(statement, params) do
+      %Postgrex.Result{rows: []} ->
+        nil
+
+      %Postgrex.Result{rows: [[delete_seq, old_data, written_at]]} ->
+        %{old_data: old_data, seq: delete_seq, written_at: written_at}
+    end
   end
 
   @doc """
