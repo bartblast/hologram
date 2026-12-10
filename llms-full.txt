@@ -9477,6 +9477,8 @@ Lower it when a proxy in front of the app refuses bigger requests. A request car
 
 Unlike the other `:sync` settings, `max_write_batch_size` belongs in `config/config.exs`, not `config/runtime.exs`. Compiling puts it into the runtime bundle, where the browser checks batches against it. When the server reads a different value, the app refuses to start with an error that names both. See One Action, One Batch in the Writing Data documentation and Offline Writes and Retries in the Sync and Offline documentation.
 
+`pool_size` takes a positive number, so the smallest pool is 1. Count these connections against the database's connection limit.
+
 ```elixir
 config :hologram, :sync, pool_size: 4
 ```
