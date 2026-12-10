@@ -5741,7 +5741,7 @@ A later `sort` replaces an earlier one. That's unlike chaining `Enum.sort_by`, w
 - A string sorts the way a person would expect, ignoring case and accents, so "émile" sorts between "Emil" and "Emma".
 - `nil` goes at the end, whether the sort is ascending or descending, so `sort(score: :desc) |> take(10)` returns the 10 highest scores.
 
-Entities that tie come in ID order, which Hologram adds after every sort. So the same query returns the same order every time, on the server and in the browser, and pages never overlap. A query with no sort comes in ID order, which is the order the entities were created in.
+Entities that tie come in ID order, which Hologram adds after every sort. So the same query returns the same order every time, on the server and in the browser, and pages never overlap. A query with no sort comes in ID order, which is the order the entities were created in when Hologram made their IDs. An ID you gave, like a UUIDv4, doesn't follow that order, so sort by `created_at` when creation order matters.
 
 #### Limiting and Paging
 
