@@ -160,7 +160,9 @@ export default class Tabs {
   //
   // And a tab that is not ready holds no place it can greet the server from: what it held is
   // dropped as it leaves, and a tab reading the store again was doing so because its place was in
-  // doubt. So it greets from nowhere, and is filled again.
+  // doubt. So it greets from nowhere, and is filled again. Dropped as given up, since it was a
+  // whole pot (see SyncStream.giveUpPlace), unless the tab is parting over other lazy types, which
+  // has cleared it already (see #partOverLazyTypes).
   //
   // `asFollower` is for a tab that led and leaves the identity and the queue to the next one (see
   // stepDown).
@@ -176,7 +178,7 @@ export default class Tabs {
     const untaken = Tabs.#leadWhenReady || Tabs.takingLead;
 
     if (!Tabs.#ready) {
-      SyncStream.syncCursor = null;
+      SyncStream.giveUpPlace();
     }
 
     const released = Tabs.leave();
@@ -982,8 +984,10 @@ export default class Tabs {
         //
         // Or it can name none, which this tab cannot tell from the tab that was leading having
         // cleared it to start over and closed before saying so. Whatever emptied it, the rows this
-        // tab holds are not what the store vouches for, and it starts over. So it does when the store says other
-        // lazy types than its bundle's.
+        // tab holds are not what the store vouches for, and it starts over. So it does when the
+        // store says other lazy types than its bundle's - but then the place it held was over
+        // those lazy types, no whole pot for this bundle, so it's dropped plainly rather than
+        // given up (see #startOver).
         //
         // A stream the page opens while this decides is not served sync (see Tabs.takingLead): a
         // frame stored now would land on a store about to be cleared, with a place.
@@ -1009,8 +1013,11 @@ export default class Tabs {
           return;
         }
 
-        if (startsOver) {
+        if (startsOver === "lazyTypes") {
           SyncStream.syncCursor = null;
+        }
+
+        if (startsOver) {
           Tabs.#startOver();
         }
       }
@@ -1066,7 +1073,11 @@ export default class Tabs {
   // The rows stay on every screen in the meantime, each tab's included: the fill that follows
   // confirms the ones this browser may still see and the marker ending it takes away the rest,
   // which is the same answer arriving without a gap in the middle of it.
+  //
+  // A place the tab still holds is given up here, which says it held a whole pot (see
+  // SyncStream.giveUpPlace).
   static #startOver() {
+    SyncStream.giveUpPlace();
     LocalDatabase.beginRefill();
     Durability.clear();
 
@@ -1295,8 +1306,8 @@ export default class Tabs {
     //
     // Unless the group handed it the lead meanwhile. Leaving would let go of the lock, and with no
     // tab waiting for it nobody would send the queue - its own writes among it - until a page
-    // load. So it takes the lead from nowhere instead: the place it holds goes, and the lead starts
-    // over (see #lead), which asks the server for everything and sends the queue under the group's
+    // load. So it takes the lead from nowhere instead: the place it holds is given up (see
+    // SyncStream.giveUpPlace), and the lead starts over (see #lead), which asks the server for everything and sends the queue under the group's
     // identity.
     //
     // A store that belongs to somebody else is left the same way, lead or not. One store serves
@@ -1327,7 +1338,7 @@ export default class Tabs {
         return;
       }
 
-      SyncStream.syncCursor = null;
+      SyncStream.giveUpPlace();
     }
 
     // Ready again whatever happens below: a tab that never is holds everything the group says for
@@ -1476,6 +1487,9 @@ export default class Tabs {
   // store it cannot read (see #takeStore): not ready from here, so it greets the server from
   // nowhere, after the writes it is still saving are told to the group. Handed the lead meanwhile it
   // stays and starts over, since the queue would otherwise have nobody to send it.
+  //
+  // The place goes plainly, not given up either way (see SyncStream.giveUpPlace): it was over the
+  // other lazy types, under which a type this bundle syncs whole can be partial.
   static async #partOverLazyTypes() {
     Tabs.#ready = false;
 
@@ -1487,13 +1501,14 @@ export default class Tabs {
       return;
     }
 
+    SyncStream.syncCursor = null;
+
     if (!Tabs.#leadWhenReady) {
       Tabs.#leaveStore();
 
       return;
     }
 
-    SyncStream.syncCursor = null;
     Tabs.ready();
   }
 

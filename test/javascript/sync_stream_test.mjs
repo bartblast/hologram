@@ -972,24 +972,37 @@ describe("SyncStream", () => {
       assert.deepStrictEqual(LocalDatabase.syncCountTypes, {});
     });
 
-    it("tells the refill it gave up a place", () => {
-      const refilling = sinon.spy(LocalDatabase, "beginRefill");
-
+    // The server hands out a place only for a whole pot, so the count the client counts for itself
+    // is ahead of the saved one.
+    it("skips a saved count not held after a resync that gave up a place", () => {
       SyncStream.syncCursor = "Nzc4LjA";
 
       SyncStream.receiveFrame("sync_resync", {reason: "retention"});
 
-      sinon.assert.calledOnceWithExactly(refilling, {hadPlace: true});
+      LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {});
     });
 
-    it("tells the refill it held no place", () => {
-      const refilling = sinon.spy(LocalDatabase, "beginRefill");
-
+    it("files a saved count after a resync that gave up no place", () => {
       SyncStream.syncCursor = null;
 
       SyncStream.receiveFrame("sync_resync", {reason: "retention"});
 
-      sinon.assert.calledOnceWithExactly(refilling, {hadPlace: false});
+      LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 42});
+    });
+
+    // The pot was another person's.
+    it("files a saved count after a resync naming a change of identity that dropped a place", () => {
+      SyncStream.syncCursor = "Nzc4LjA";
+
+      SyncStream.receiveFrame("sync_resync", {reason: "identity"});
+
+      LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 42});
     });
 
     // The path a server's resync takes, and a follower hearing the leader's.
@@ -2703,6 +2716,28 @@ describe("SyncStream", () => {
 
       assert.isNull(SyncStream.syncCursor);
       sinon.assert.calledOnce(clearing);
+    });
+  });
+
+  describe("giveUpPlace()", () => {
+    it("drops a held place and notes it was held", () => {
+      SyncStream.syncCursor = "Nzc4LjA";
+
+      SyncStream.giveUpPlace();
+
+      LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+      assert.isNull(SyncStream.syncCursor);
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {});
+    });
+
+    it("notes nothing when no place is held", () => {
+      SyncStream.giveUpPlace();
+
+      LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+      assert.isNull(SyncStream.syncCursor);
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 42});
     });
   });
 

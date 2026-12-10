@@ -402,6 +402,17 @@ export default class SyncStream {
     });
   }
 
+  // Drops the place, noting that the client held one (see LocalDatabase.noteHeldPlace). For a place
+  // over other lazy types than this bundle's, which isn't a whole pot here, clear syncCursor
+  // instead.
+  static giveUpPlace() {
+    if ($.syncCursor !== null) {
+      LocalDatabase.noteHeldPlace();
+    }
+
+    $.syncCursor = null;
+  }
+
   // Whether a frame belongs to a change this tab has already made, or to the user it just left. A
   // start-over naming the tag this tab followed has nothing left to do. One naming no tag comes from
   // a server that sends no word of whom it serves, so it's the last word this tab will get.
@@ -543,7 +554,9 @@ export default class SyncStream {
       // every row it holds goes back to awaiting the server's word - and stays on the screen, and
       // stays readable and writable, until the marker ending the refill says which of them the
       // server no longer sends. The place goes now either way, because it described the rows the
-      // refill replaces.
+      // refill replaces. Given up, it says the client held a whole pot (see giveUpPlace): no place
+      // held here is over other lazy types than this bundle's, since a leader's restore refuses a
+      // store of them and frames from their leader never reach here.
       //
       // Somebody else signing in is the exception, and the only one: those rows were another
       // person's and this person may not see them, so they go before anything can read them. Told
@@ -563,7 +576,8 @@ export default class SyncStream {
           // DataLayer.rowsChangedSinceRender).
           $.rowsChangedSinceRender = true;
         } else {
-          LocalDatabase.beginRefill({hadPlace: $.syncCursor !== null});
+          $.giveUpPlace();
+          LocalDatabase.beginRefill();
 
           // A refill keeps how far the numbers are final, since the rows below the point stay held
           // until its markers say which go - unless the digest of the sync tokens they were taken

@@ -4647,8 +4647,9 @@ describe("Durability", () => {
 
       Durability.writeId = "write-0";
 
-      assert.isTrue(
+      assert.equal(
         await Durability.repair([taskRecord("t2", "in memory")], "place-2"),
+        "place",
       );
 
       assert.equal(await readMeta("write"), "write-1");
@@ -4786,8 +4787,9 @@ describe("Durability", () => {
       await Durability.open();
       await Durability.load();
 
-      assert.isTrue(
+      assert.equal(
         await Durability.repair([taskRecord("t2", "second")], "place-2"),
+        "place",
       );
 
       assert.deepStrictEqual(
@@ -5106,8 +5108,9 @@ describe("Durability", () => {
           const before = await readAll("entities");
           const cursorBefore = await readMeta("cursor");
 
-          assert.isTrue(
+          assert.equal(
             await Durability.repair([taskRecord("t1", "Other copy")], cursor),
+            "lazyTypes",
           );
 
           assert.deepStrictEqual(await readAll("entities"), before);

@@ -213,7 +213,9 @@ export default class LocalDatabase {
   // take back. A number saved before the client counted a query for itself is behind what it
   // counted, even while a refill has it waiting to count again. Giving up a place counts as
   // everything marked, since the server hands one out only for a whole pot, and a document that
-  // resumed from a stored place may have heard no marker yet.
+  // resumed from a stored place may have heard no marker yet (see noteHeldPlace). That holds on
+  // every path that drops a place, which is why it's noted where the place goes, not by the refill
+  // that can follow later.
   static #everSyncedAll = false;
 
   static #everSyncedTypes = new Set();
@@ -284,12 +286,9 @@ export default class LocalDatabase {
   // above, it can be behind what the user may now read, until the marker of the last type it
   // reads. Counting sooner would count a table still being filled or swept. One the client has
   // been counting itself goes, while the marks still say which those are. Kept past them, it would
-  // come back as a number the rows have moved on from.
-  static beginRefill({hadPlace = false} = {}) {
-    if (hadPlace) {
-      LocalDatabase.#everSyncedAll = true;
-    }
-
+  // come back as a number the rows have moved on from. Whether the client held a place before
+  // this isn't the refill's to know: the place can be gone well before it (see noteHeldPlace).
+  static beginRefill() {
     for (const [type, table] of Object.entries(LocalDatabase.#tables)) {
       for (const id of Object.keys(table)) {
         LocalDatabase.markCarried(type, id);
@@ -1305,6 +1304,15 @@ export default class LocalDatabase {
     }
 
     return written;
+  }
+
+  // The client gives up a place it held. The server hands one out only for a whole pot, so the
+  // client has held everything it may see, which keeps a saved number it doesn't hold from being
+  // taken over the one it counted (see #everSyncedAll). Only a place over this bundle's own lazy
+  // types: over others a type this bundle syncs whole can be partial, so the caller drops such a
+  // place without saying so.
+  static noteHeldPlace() {
+    LocalDatabase.#everSyncedAll = true;
   }
 
   static putRow(type, row) {

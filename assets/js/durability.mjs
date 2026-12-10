@@ -1327,13 +1327,16 @@ export default class Durability {
   // start-over the tab that led wrote down and closed before telling anyone of (see Tabs.post).
   // Whatever emptied it, the rows this tab holds are not what the store vouches for. Rewritten, the
   // store would claim them while a tab that read it empty meanwhile takes this tab's place and
-  // completeness over none. So nothing is written, and this answers true: the tab taking the lead
-  // starts over, the way the start-over would have told it to.
+  // completeness over none. So nothing is written, and this answers "place": the tab taking the
+  // lead starts over, the way the start-over would have told it to.
   //
   // And never over a store that says other lazy types than the bundle's, which a tab of another
   // bundle led: the two hold different rows at one place. Rewritten at that place, it would hand
   // this bundle's rows to the tabs of the other, and the server doesn't send again what is missing
-  // at a place. So this answers true as well.
+  // at a place. So this answers "lazyTypes": the tab starts over too, but the place it held isn't
+  // a whole pot for its bundle (see Tabs.#lead).
+  //
+  // Otherwise it answers false, and the tab carries on.
   //
   // The read and the write are ONE read-write transaction, created before this returns, and the
   // write is chained onto the read's own callback the way fileBatch chains its counter: read in a
@@ -1371,11 +1374,14 @@ export default class Durability {
           stored.onsuccess = () => {
             const place = stored.result ?? null;
 
-            if (
-              place === null ||
-              !LocalDatabase.declaresLazyTypes(lazy.result ?? [])
-            ) {
-              startsOver = true;
+            if (place === null) {
+              startsOver = "place";
+
+              return;
+            }
+
+            if (!LocalDatabase.declaresLazyTypes(lazy.result ?? [])) {
+              startsOver = "lazyTypes";
 
               return;
             }
