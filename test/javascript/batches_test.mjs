@@ -2628,6 +2628,19 @@ describe("Batches", () => {
         );
       });
 
+      // A tab of an older build in the group relays an answer that has no request size.
+      it("leaves the request's size out when the answer has none", () => {
+        const answer = tooLarge();
+        delete answer.request_size;
+
+        Batches.settle(1, answer);
+
+        sinon.assert.calledOnceWithExactly(
+          warning,
+          "Hologram: batch 1 was refused as too big. Let request bodies of at least 8064000 bytes through to /hologram/write, or lower :max_write_batch_size.",
+        );
+      });
+
       it("lets the batch behind it go", async () => {
         await Batches.flush();
 
