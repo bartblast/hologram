@@ -50,6 +50,15 @@ const DATETIME_FIELDS = [
   "utc_offset",
 ];
 
+// The keys the server's :datetime clause head names, which datetimeAsksCalendar mirrors.
+const DATETIME_HEAD_FIELDS = [
+  ...DATE_FIELDS,
+  "hour",
+  "microsecond",
+  "minute",
+  "second",
+];
+
 function attributeValue(entry, given, name) {
   if (given.has(name)) {
     return given.get(name);
@@ -786,6 +795,35 @@ function enumErrors(entry, name, value) {
       ]),
     ),
   ];
+}
+
+// Whether the server's :datetime type check gets past its clause head and asks the struct's own
+// calendar about the value: the twin of the :datetime clause head of
+// Validator.attribute_value_valid?/3. It names fewer keys than DATETIME_FIELDS - no offsets, no
+// zone - so a struct with one of those dropped or holding a non-integer still matches it.
+export function datetimeAsksCalendar(value) {
+  if (
+    !Type.isStruct(value, "DateTime") ||
+    !hasFields(value, DATETIME_HEAD_FIELDS)
+  ) {
+    return false;
+  }
+
+  const microsecond = structField(value, "microsecond");
+
+  return (
+    integerFields(value, [
+      "year",
+      "month",
+      "day",
+      "hour",
+      "minute",
+      "second",
+    ]) &&
+    Type.isTuple(microsecond) &&
+    microsecond.data.length === 2 &&
+    microsecond.data.every((term) => Type.isInteger(term))
+  );
 }
 
 export function typeValid(value, attributeType) {

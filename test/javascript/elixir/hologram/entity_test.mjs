@@ -9,6 +9,7 @@ import {
 
 import Bitstring from "../../../../assets/js/bitstring.mjs";
 import Elixir_Hologram_Entity, {
+  datetimeAsksCalendar,
   defineStructFunctions,
   typeValid,
 } from "../../../../assets/js/elixir/hologram/entity.mjs";
@@ -1007,6 +1008,93 @@ describe("Elixir_Hologram_Entity", () => {
   // The constraint checks are NOT here. The cases needing them - a value outside a bound, a
   // string of the wrong length, several reasons accumulating on one field - land with the next
   // commit, which is what turns valueErrors from a type check into the full fold.
+  describe("datetimeAsksCalendar()", () => {
+    const withField = (struct, name, value) => {
+      const key = Type.encodeMapKey(Type.atom(name));
+
+      return {
+        ...struct,
+        data: {...struct.data, [key]: [Type.atom(name), value]},
+      };
+    };
+
+    const without = (struct, name) => {
+      const data = {...struct.data};
+
+      delete data[Type.encodeMapKey(Type.atom(name))];
+
+      return {...struct, data};
+    };
+
+    const datetime = boxedDateTime(2026, 7, 17);
+
+    it("is true for a well-formed datetime", () => {
+      assert.isTrue(datetimeAsksCalendar(datetime));
+    });
+
+    it("is true for a datetime in another calendar", () => {
+      assert.isTrue(
+        datetimeAsksCalendar(
+          withField(datetime, "calendar", Type.alias("MyApp.OtherCalendar")),
+        ),
+      );
+    });
+
+    it("doesn't read the offsets, which the server's clause head doesn't name", () => {
+      for (const name of ["std_offset", "utc_offset"]) {
+        assert.isTrue(datetimeAsksCalendar(without(datetime, name)));
+
+        assert.isTrue(
+          datetimeAsksCalendar(withField(datetime, name, Type.float(0.5))),
+        );
+      }
+    });
+
+    it("is false for a value that isn't a datetime", () => {
+      assert.isFalse(datetimeAsksCalendar(boxedDate(2026, 7, 17)));
+
+      assert.isFalse(datetimeAsksCalendar(without(datetime, "__struct__")));
+    });
+
+    it("is false for a datetime with a field the clause head names dropped", () => {
+      for (const name of [
+        "calendar",
+        "day",
+        "hour",
+        "microsecond",
+        "minute",
+        "month",
+        "second",
+        "year",
+      ]) {
+        assert.isFalse(datetimeAsksCalendar(without(datetime, name)), name);
+      }
+    });
+
+    it("is false for a datetime with a field that isn't an integer", () => {
+      for (const name of ["day", "hour", "minute", "month", "second", "year"]) {
+        assert.isFalse(
+          datetimeAsksCalendar(withField(datetime, name, Type.float(1.0))),
+          name,
+        );
+      }
+    });
+
+    it("is false for a microsecond that isn't a pair of integers", () => {
+      for (const microsecond of [
+        Type.integer(0),
+        Type.tuple([Type.integer(0)]),
+        Type.tuple([Type.integer(0), Type.integer(6), Type.integer(0)]),
+        Type.tuple([Type.float(0.0), Type.integer(6)]),
+        Type.tuple([Type.integer(0), Type.float(6.0)]),
+      ]) {
+        assert.isFalse(
+          datetimeAsksCalendar(withField(datetime, "microsecond", microsecond)),
+        );
+      }
+    });
+  });
+
   describe("typeValid() - what the server can store", () => {
     const withField = (struct, name, value) => {
       const key = Type.encodeMapKey(Type.atom(name));

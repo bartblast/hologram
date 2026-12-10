@@ -8,7 +8,7 @@ import {
   isServerOnlySentinel,
   validateChangeNames,
 } from "./db.mjs";
-import Elixir_Hologram_Entity from "./entity.mjs";
+import Elixir_Hologram_Entity, {datetimeAsksCalendar} from "./entity.mjs";
 import Interpreter from "../../interpreter.mjs";
 import LocalDatabase from "../../local_database.mjs";
 import Model from "../../model.mjs";
@@ -1843,38 +1843,32 @@ function unheldReferences(entityType, entity, changes) {
     });
 }
 
-// Whether a temporal value is in a calendar other than ISO, which the server asks about the value
-// and this client can't, so neither its validation nor its comparison speaks for the server's.
+// Whether a datetime is in a calendar other than ISO, which the server asks about the value and
+// this client can't, so neither its validation nor its comparison speaks for the server's. Only a
+// datetime the server's check asks its calendar about can be accepted there in another calendar:
+// a date or a time in one is refused on both tiers, and so is a datetime that doesn't get that far.
 function hasOtherCalendar(value, type) {
-  const struct = {date: "Date", datetime: "DateTime", time: "Time"}[type];
-
-  if (struct === undefined || !Type.isStruct(value, struct)) {
-    return false;
-  }
-
-  const calendar = value.data[Type.encodeMapKey(Type.atom("calendar"))]?.[1];
-
   return (
-    calendar !== undefined &&
-    !Interpreter.isStrictlyEqual(calendar, Type.alias("Calendar.ISO"))
+    type === "datetime" &&
+    datetimeAsksCalendar(value) &&
+    !Interpreter.isStrictlyEqual(
+      value.data[Type.encodeMapKey(Type.atom("calendar"))][1],
+      Type.alias("Calendar.ISO"),
+    )
   );
 }
 
-// Whether a date's year is past what a number holds exactly, so the browser's validator can refuse
-// a date the server accepts.
+// Whether a datetime's year is past what a number holds exactly, so the browser's validator can
+// refuse a datetime the server accepts: only an offset can bring such an instant back into the
+// range a column holds, the browser refuses that offset, and the server reaches it only for a
+// datetime its check asks the calendar about. A date with such a year is refused on both tiers.
 function hasInexactYear(value, type) {
-  const struct = {date: "Date", datetime: "DateTime"}[type];
-
-  if (struct === undefined || !Type.isStruct(value, struct)) {
-    return false;
-  }
-
-  const year = value.data[Type.encodeMapKey(Type.atom("year"))]?.[1];
-
   return (
-    year !== undefined &&
-    Type.isInteger(year) &&
-    !Number.isSafeInteger(Number(year.value))
+    type === "datetime" &&
+    datetimeAsksCalendar(value) &&
+    !Number.isSafeInteger(
+      Number(value.data[Type.encodeMapKey(Type.atom("year"))][1].value),
+    )
   );
 }
 

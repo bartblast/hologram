@@ -3882,24 +3882,32 @@ describe("Elixir_Hologram_Auth", () => {
     });
 
     describe("a value this client can't judge as the server does", () => {
+      const datetimeWith = (changes) =>
+        Type.struct(
+          "DateTime",
+          Object.entries({
+            calendar: Type.alias("Calendar.ISO"),
+            day: Type.integer(1),
+            hour: Type.integer(0),
+            microsecond: Type.tuple([Type.integer(0), Type.integer(6)]),
+            minute: Type.integer(0),
+            month: Type.integer(1),
+            second: Type.integer(0),
+            std_offset: Type.integer(0),
+            time_zone: Type.bitstring("Etc/UTC"),
+            utc_offset: Type.integer(0),
+            year: Type.integer(2026),
+            zone_abbr: Type.bitstring("UTC"),
+            ...changes,
+          })
+            .filter(([_name, value]) => value !== undefined)
+            .map(([name, value]) => [Type.atom(name), value]),
+        );
+
       const datetimeInYear = (year, month = 1) =>
-        Type.struct("DateTime", [
-          [Type.atom("calendar"), Type.alias("Calendar.ISO")],
-          [Type.atom("day"), Type.integer(1)],
-          [Type.atom("hour"), Type.integer(0)],
-          [
-            Type.atom("microsecond"),
-            Type.tuple([Type.integer(0), Type.integer(6)]),
-          ],
-          [Type.atom("minute"), Type.integer(0)],
-          [Type.atom("month"), Type.integer(month)],
-          [Type.atom("second"), Type.integer(0)],
-          [Type.atom("std_offset"), Type.integer(0)],
-          [Type.atom("time_zone"), Type.bitstring("Etc/UTC")],
-          [Type.atom("utc_offset"), Type.integer(0)],
-          [Type.atom("year"), Type.integer(year)],
-          [Type.atom("zone_abbr"), Type.bitstring("UTC")],
-        ]);
+        datetimeWith({month: Type.integer(month), year: Type.integer(year)});
+
+      const otherCalendar = Type.alias("MyApp.Calendar");
 
       const newIs = (name, operator, value) =>
         rule({new: {predicates: [[{name, outer: 1}, operator, value]]}});
@@ -4058,7 +4066,7 @@ describe("Elixir_Hologram_Auth", () => {
         );
       });
 
-      it("doesn't read a date with a year past what a number holds as the stored value", () => {
+      it("reads a date with a year past what a number holds as the stored value", () => {
         defineUpdate("update:due_on", newIs("due_on", "==", null));
 
         const farDate = Type.struct("Date", [
@@ -4070,7 +4078,30 @@ describe("Elixir_Hologram_Auth", () => {
 
         assert.deepStrictEqual(
           asks(update, {due_on: farDate}),
+          Type.boolean(true),
+        );
+      });
+
+      it("doesn't read a datetime with a year past what a number holds as the stored value", () => {
+        defineUpdate("update:held_at", newIs("held_at", "==", null));
+
+        assert.deepStrictEqual(
+          asks(update, {held_at: datetimeInYear(10n ** 309n)}),
           Type.boolean(false),
+        );
+      });
+
+      it("reads a datetime with a year past what a number holds and a field that isn't an integer as the stored value", () => {
+        defineUpdate("update:held_at", newIs("held_at", "==", null));
+
+        const farDatetime = datetimeWith({
+          hour: Type.float(1.5),
+          year: Type.integer(10n ** 309n),
+        });
+
+        assert.deepStrictEqual(
+          asks(update, {held_at: farDatetime}),
+          Type.boolean(true),
         );
       });
 
@@ -4087,19 +4118,122 @@ describe("Elixir_Hologram_Auth", () => {
         );
       });
 
-      it("doesn't read a date in another calendar as the stored value", () => {
+      it("reads a date in another calendar as the stored value", () => {
         defineUpdate("update:due_on", newIs("due_on", "==", null));
 
-        const otherCalendar = Type.struct("Date", [
-          [Type.atom("calendar"), Type.alias("MyApp.Calendar")],
+        const otherDate = Type.struct("Date", [
+          [Type.atom("calendar"), otherCalendar],
           [Type.atom("day"), Type.integer(1)],
           [Type.atom("month"), Type.integer(13)],
           [Type.atom("year"), Type.integer(2026)],
         ]);
 
         assert.deepStrictEqual(
-          asks(update, {due_on: otherCalendar}),
+          asks(update, {due_on: otherDate}),
+          Type.boolean(true),
+        );
+      });
+
+      it("reads a date in another calendar with a field that isn't an integer as the stored value", () => {
+        defineUpdate("update:due_on", newIs("due_on", "==", null));
+
+        const otherDate = Type.struct("Date", [
+          [Type.atom("calendar"), otherCalendar],
+          [Type.atom("day"), Type.integer(1)],
+          [Type.atom("month"), Type.float(6.5)],
+          [Type.atom("year"), Type.integer(2026)],
+        ]);
+
+        assert.deepStrictEqual(
+          asks(update, {due_on: otherDate}),
+          Type.boolean(true),
+        );
+      });
+
+      it("reads a time in another calendar as the stored value", () => {
+        defineUpdate("update:opens_at", newIs("opens_at", "==", null));
+        globalThis.Hologram.sync.model[DOCUMENT].attributes.opens_at = "time";
+        Model.reset();
+
+        const otherTime = Type.struct("Time", [
+          [Type.atom("calendar"), otherCalendar],
+          [Type.atom("hour"), Type.integer(9)],
+          [
+            Type.atom("microsecond"),
+            Type.tuple([Type.integer(0), Type.integer(0)]),
+          ],
+          [Type.atom("minute"), Type.integer(0)],
+          [Type.atom("second"), Type.integer(0)],
+        ]);
+
+        assert.deepStrictEqual(
+          asks(update, {opens_at: otherTime}, document({opens_at: null})),
+          Type.boolean(true),
+        );
+      });
+
+      it("doesn't read a datetime in another calendar as the stored value", () => {
+        defineUpdate("update:held_at", newIs("held_at", "==", null));
+
+        assert.deepStrictEqual(
+          asks(update, {held_at: datetimeWith({calendar: otherCalendar})}),
           Type.boolean(false),
+        );
+      });
+
+      it("doesn't read a datetime in another calendar with no UTC offset as the stored value", () => {
+        defineUpdate("update:held_at", newIs("held_at", "==", null));
+
+        const otherDatetime = datetimeWith({
+          calendar: otherCalendar,
+          utc_offset: undefined,
+        });
+
+        assert.deepStrictEqual(
+          asks(update, {held_at: otherDatetime}),
+          Type.boolean(false),
+        );
+      });
+
+      it("doesn't read a datetime in another calendar with a UTC offset that isn't an integer as the stored value", () => {
+        defineUpdate("update:held_at", newIs("held_at", "==", null));
+
+        const otherDatetime = datetimeWith({
+          calendar: otherCalendar,
+          utc_offset: Type.float(0.5),
+        });
+
+        assert.deepStrictEqual(
+          asks(update, {held_at: otherDatetime}),
+          Type.boolean(false),
+        );
+      });
+
+      it("reads a datetime in another calendar with a field that isn't an integer as the stored value", () => {
+        defineUpdate("update:held_at", newIs("held_at", "==", null));
+
+        const otherDatetime = datetimeWith({
+          calendar: otherCalendar,
+          hour: Type.float(1.5),
+        });
+
+        assert.deepStrictEqual(
+          asks(update, {held_at: otherDatetime}),
+          Type.boolean(true),
+        );
+      });
+
+      it("reads a datetime in another calendar with a microsecond that isn't a pair as the stored value", () => {
+        defineUpdate("update:held_at", newIs("held_at", "==", null));
+
+        const otherDatetime = datetimeWith({
+          calendar: otherCalendar,
+          microsecond: Type.integer(0),
+        });
+
+        assert.deepStrictEqual(
+          asks(update, {held_at: otherDatetime}),
+          Type.boolean(true),
         );
       });
 
@@ -4187,25 +4321,36 @@ describe("Elixir_Hologram_Auth", () => {
         );
       });
 
-      it("stays undecided for a date in another calendar", () => {
+      it("stays undecided for a datetime in another calendar", () => {
         defineStamped({max_length: 3});
 
-        globalThis.Hologram.sync.model[DOCUMENT].policy["update:due_on"] =
+        globalThis.Hologram.sync.model[DOCUMENT].policy["update:held_at"] =
           globalThis.Hologram.sync.model[DOCUMENT].policy["update:title"];
 
         Model.reset();
 
-        const otherCalendar = Type.struct("Date", [
+        const otherCalendar = Type.struct("DateTime", [
           [Type.atom("calendar"), Type.alias("MyApp.Calendar")],
           [Type.atom("day"), Type.integer(1)],
-          [Type.atom("month"), Type.integer(13)],
+          [Type.atom("hour"), Type.integer(0)],
+          [
+            Type.atom("microsecond"),
+            Type.tuple([Type.integer(0), Type.integer(6)]),
+          ],
+          [Type.atom("minute"), Type.integer(0)],
+          [Type.atom("month"), Type.integer(1)],
+          [Type.atom("second"), Type.integer(0)],
+          [Type.atom("std_offset"), Type.integer(0)],
+          [Type.atom("time_zone"), Type.bitstring("Etc/UTC")],
+          [Type.atom("utc_offset"), Type.integer(0)],
           [Type.atom("year"), Type.integer(2026)],
+          [Type.atom("zone_abbr"), Type.bitstring("UTC")],
         ]);
 
         assert.deepStrictEqual(
           asks(
             update,
-            {due_on: otherCalendar},
+            {held_at: otherCalendar},
             document({updated_at: STORED_AT}),
           ),
           Type.boolean(false),
