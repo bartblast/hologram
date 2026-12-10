@@ -77,10 +77,11 @@ defmodule HologramFeatureTests.WriteQueuePage do
     put_state(component, :result, "created_#{todo.title}")
   end
 
-  # One title alone is over the batch limit, so the write is refused in the browser.
+  # One title alone is over the batch limit the app sets in its config, though under the server's
+  # own, so the write is refused in the browser only if the setting reached it.
   def action(:create_oversized, _params, component) do
     {:ok, _todo} =
-      %{title: String.duplicate("x", 8_000_000)}
+      %{title: String.duplicate("x", 2_000_001)}
       |> Todo.new()
       |> DB.create()
 
