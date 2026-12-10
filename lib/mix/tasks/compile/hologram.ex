@@ -1041,14 +1041,17 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       Enum.each(old_build_static_artifacts -- named_build_static_artifacts, &File.rm/1)
 
+      # Before the compile inputs: CompileInputs doesn't track this record, so a compile that
+      # recorded its inputs and then failed to write the record would let the next one skip and
+      # leave a stale limit behind.
+      if bundles.runtime do
+        write_max_write_batch_size_file(build_dir)
+      end
+
       # The world as this compile leaves it, for the first compile in the next VM to compare with (see
       # Hologram.Compiler.CompileInputs). None while a page is pending: the next compile must run to
       # build it, whatever changed.
       maybe_record_compile_inputs(served_bundles_info, compile_inputs_dump_path, opts)
-
-      if bundles.runtime do
-        write_max_write_batch_size_file(build_dir)
-      end
 
       Logger.info("Hologram: compiler finished")
 

@@ -1716,6 +1716,20 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert File.read!(path) == "8000000"
     end
 
+    test "records no compile inputs when it can't write the limit", %{opts: opts} do
+      path = Path.join(opts[:build_dir], Reflection.max_write_batch_size_file_name())
+      File.rm(path)
+      # A folder in its place makes the write fail.
+      File.mkdir_p!(path)
+      on_exit(fn -> File.rm_rf(path) end)
+
+      assert_raise File.RenameError, fn -> run(opts) end
+
+      refute opts[:build_dir]
+             |> Path.join(Reflection.compile_inputs_dump_file_name())
+             |> File.exists?()
+    end
+
     test "replaces a limit another build recorded", %{opts: opts} do
       path = Path.join(opts[:build_dir], Reflection.max_write_batch_size_file_name())
       File.write!(path, "1")
