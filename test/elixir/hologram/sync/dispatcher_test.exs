@@ -717,10 +717,14 @@ defmodule Hologram.Sync.DispatcherTest do
 
       dispatcher = start_dispatcher!(cursor: place, read_edge: read_edge)
 
+      # The first round checked the place given and kept it under its run.
+      assert :sys.get_state(dispatcher).final_kept == {place, current_run()}
+
+      # Overwritten by hand, so a put shows.
+      :ok = ReadEdge.put_final(read_edge, {place, "untouched"})
       wake(dispatcher)
 
-      assert :sys.get_state(dispatcher).final_kept == {place, nil}
-      assert ReadEdge.final(read_edge) == nil
+      assert ReadEdge.final(read_edge) == {place, "untouched"}
 
       next = seed(201, @entity_id)
       wake(dispatcher)
@@ -792,6 +796,204 @@ defmodule Hologram.Sync.DispatcherTest do
       assert ReadEdge.final(read_edge) == {place, current_run()}
 
       settle(dispatcher)
+    end
+  end
+
+  # A run under the same digest of the sync tokens the test's transaction reads in, with another
+  # start time, as one before a clean restart of the server, or a restore that kept the digest.
+  defp old_run do
+    Oplog.run_sync_tokens_digest(current_run()) <> "/0"
+  end
+
+  # Rounds of the final limit that read in the run the agent holds while it holds one, and in the
+  # test's transaction's run otherwise.
+  defp advance_in(run_agent, opts \\ []) do
+    advance = sandbox_advance(opts)
+
+    fn state ->
+      advanced = advance.(state)
+
+      case Agent.get(run_agent, & &1) do
+        nil -> advanced
+        run -> %{advanced | run: run}
+      end
+    end
+  end
+
+  defp replace_entry(seq, transaction_id) do
+    {:ok, _result} =
+      Connection.query(~s|DELETE FROM "hologram_system"."oplog" WHERE "seq" = $1|, [seq])
+
+    seed(transaction_id, @entity_id, seq)
+  end
+
+  describe "the place published as final, in a new run of the server" do
+    # A dispatcher published its limit and died before it put its place, and the database was then
+    # restored from a backup taken before the limit's entry, which kept the digest of the sync
+    # tokens.
+    test "stops the sessions when the log lost the limit published above the place" do
+      {seq, _transaction_id, at} = first = seed(200, @entity_id)
+      seed(201, @entity_id)
+      sync_tokens_digest = Oplog.sync_tokens_digest()
+      read_edge = start_read_edge!({first, sync_tokens_digest})
+      :ok = ReadEdge.put_final(read_edge, {{seq + 9, 300, at}, old_run()})
+      test_pid = self()
+
+      dispatcher =
+        start_dispatcher!(
+          publish: fn value, digest -> send(test_pid, {:published, value, digest}) end,
+          published: fn -> seq + 9 end,
+          read_edge: read_edge
+        )
+
+      assert_receive {:published, republished, ^sync_tokens_digest}, 1_000
+      assert republished == seq + 9
+      assert_receive {:published, 0, nil}, 1_000
+      assert_receive :lost, 1_000
+      refute_received {:dispatched, _effects, _place}
+      refute Oplog.sync_tokens_digest() == sync_tokens_digest
+
+      settle(dispatcher)
+    end
+
+    test "stops the sessions when the restored log passed the limit published again" do
+      {seq, _transaction_id, at} = first = seed(200, @entity_id)
+      seed(201, @entity_id)
+      seed(202, @entity_id, seq + 9)
+      sync_tokens_digest = Oplog.sync_tokens_digest()
+      read_edge = start_read_edge!({first, sync_tokens_digest})
+      :ok = ReadEdge.put_final(read_edge, {{seq + 9, 300, at}, old_run()})
+
+      dispatcher = start_dispatcher!(published: fn -> seq + 9 end, read_edge: read_edge)
+
+      assert_receive :lost, 1_000
+      refute_received {:dispatched, _effects, _place}
+      refute Oplog.sync_tokens_digest() == sync_tokens_digest
+
+      settle(dispatcher)
+    end
+
+    # A clean restart, or a crash with no restore.
+    test "reads on when the log still holds the place's entry" do
+      {seq, _transaction_id, _at} = first = seed(200, @entity_id)
+      seed(201, @entity_id)
+      final = seed(202, @entity_id, seq + 9)
+      read_edge = start_read_edge!({first, Oplog.sync_tokens_digest()})
+      :ok = ReadEdge.put_final(read_edge, {final, old_run()})
+
+      dispatcher = start_dispatcher!(published: fn -> seq + 9 end, read_edge: read_edge)
+
+      assert_receive {:dispatched, effects, ^first}, 1_000
+      assert Enum.map(effects, & &1.transaction_id) == [201, 202]
+      refute_received :lost
+      assert :sys.get_state(dispatcher).published_seq == seq + 9
+      assert ReadEdge.final(read_edge) == {final, current_run()}
+
+      settle(dispatcher)
+    end
+
+    test "checks nothing in the run the place was kept in" do
+      {seq, _transaction_id, at} = first = seed(200, @entity_id)
+      seed(201, @entity_id)
+      read_edge = start_read_edge!({first, Oplog.sync_tokens_digest()})
+      :ok = ReadEdge.put_final(read_edge, {{seq + 9, 300, at}, current_run()})
+
+      dispatcher = start_dispatcher!(published: fn -> seq + 9 end, read_edge: read_edge)
+
+      assert_receive {:dispatched, [%{transaction_id: 201}], ^first}, 1_000
+      refute_received :lost
+
+      settle(dispatcher)
+    end
+
+    # Nothing was published above the place resumed, and the log holds another entry at it.
+    test "stops the sessions when the log lost the place resumed" do
+      {seq, _transaction_id, at} = seed(200, @entity_id)
+      seed(201, @entity_id)
+      sync_tokens_digest = Oplog.sync_tokens_digest()
+      read_edge = start_read_edge!({{seq, 300, at}, sync_tokens_digest})
+
+      dispatcher = start_dispatcher!(read_edge: read_edge)
+
+      assert_receive :lost, 1_000
+      refute_received {:dispatched, _effects, _place}
+      refute Oplog.sync_tokens_digest() == sync_tokens_digest
+
+      settle(dispatcher)
+    end
+
+    test "stops the sessions when the log lost the start place a running dispatcher is at" do
+      seed(200, @entity_id)
+      {seq, _transaction_id, _at} = place = seed(201, @entity_id)
+      old_run = old_run()
+      {:ok, run_agent} = Agent.start_link(fn -> old_run end)
+      read_edge = start_read_edge!()
+
+      dispatcher =
+        start_dispatcher!(
+          advance: advance_in(run_agent, running: ["a"]),
+          read_edge: read_edge,
+          start_place: fn -> {place, old_run} end
+        )
+
+      assert :sys.get_state(dispatcher).final_kept == {place, old_run}
+      refute_received :lost
+
+      replace_entry(seq, 300)
+      Agent.update(run_agent, fn _run -> nil end)
+      wake(dispatcher)
+
+      assert_receive :lost, 1_000
+
+      settle(dispatcher)
+    end
+
+    # The server restarted between the round's reads and the entry's.
+    test "reads nothing until it reads the place's entry in the round's run" do
+      first = seed(200, @entity_id)
+      seed(201, @entity_id)
+      read_edge = start_read_edge!({first, Oplog.sync_tokens_digest()})
+      :ok = ReadEdge.put_final(read_edge, {first, old_run()})
+      round_run = Oplog.run_sync_tokens_digest(current_run()) <> "/1"
+      {:ok, run_agent} = Agent.start_link(fn -> round_run end)
+
+      dispatcher = start_dispatcher!(advance: advance_in(run_agent), read_edge: read_edge)
+
+      wake(dispatcher)
+      wake(dispatcher)
+
+      assert :sys.get_state(dispatcher).final_kept == {first, old_run()}
+      refute_received {:dispatched, _effects, _place}
+
+      Agent.update(run_agent, fn _run -> nil end)
+      wake(dispatcher)
+
+      assert_receive {:dispatched, [%{transaction_id: 201}], ^first}, 1_000
+      refute_received :lost
+
+      settle(dispatcher)
+    end
+
+    test "reads on from a read edge a dispatcher in the run before put" do
+      first = seed(200, @entity_id)
+      {:ok, run_agent} = Agent.start_link(fn -> old_run() end)
+      read_edge = start_read_edge!()
+
+      dispatcher = start_dispatcher!(advance: advance_in(run_agent), read_edge: read_edge)
+      :sys.get_state(dispatcher)
+
+      assert ReadEdge.final(read_edge) == {first, old_run()}
+
+      settle(dispatcher)
+
+      next = seed(201, @entity_id)
+      resumed = start_dispatcher!(read_edge: read_edge)
+
+      assert_receive {:dispatched, [%{transaction_id: 201}], ^first}, 1_000
+      refute_received :lost
+      assert ReadEdge.final(read_edge) == {next, current_run()}
+
+      settle(resumed)
     end
   end
 
@@ -1067,12 +1269,17 @@ defmodule Hologram.Sync.DispatcherTest do
 
     # A limit below the place is a server that lost the commits above it, and the serials above
     # the limit go to other saves, whose effects reading on from the place would pass by.
+    #
+    # Kept as final in this run, so only the limit coming out below it can find the loss.
     test "stops the sessions and begins again at a final limit below its place" do
       place = seed(200, @entity_id)
       {seq, transaction_id, server_written_at} = place
       sync_tokens_digest = Oplog.sync_tokens_digest()
+      above = {seq + 5, transaction_id, server_written_at}
+      read_edge = start_read_edge!({above, sync_tokens_digest})
+      :ok = ReadEdge.put_final(read_edge, {above, current_run()})
 
-      dispatcher = start_dispatcher!(cursor: {seq + 5, transaction_id, server_written_at})
+      dispatcher = start_dispatcher!(read_edge: read_edge)
 
       assert_receive :lost, 1_000
 
@@ -1167,17 +1374,18 @@ defmodule Hologram.Sync.DispatcherTest do
       {:ok, rounds} = Agent.start_link(fn -> 0 end)
       advance = sandbox_advance()
 
-      # A clean restart keeps the digest of the sync tokens and moves the start time.
-      restarted_on_second = fn state ->
+      # A clean restart keeps the digest of the sync tokens and moves the start time: the first
+      # round reads in a run the test's transaction no longer does.
+      restarted_after_first = fn state ->
         advanced = advance.(state)
 
         case Agent.get_and_update(rounds, &{&1 + 1, &1 + 1}) do
-          2 -> %{advanced | run: Oplog.run_sync_tokens_digest(advanced.run) <> "/0"}
+          1 -> %{advanced | run: Oplog.run_sync_tokens_digest(advanced.run) <> "/0"}
           _round -> advanced
         end
       end
 
-      dispatcher = start_dispatcher!(advance: restarted_on_second)
+      dispatcher = start_dispatcher!(advance: restarted_after_first)
       :sys.get_state(dispatcher)
 
       seed(201, @entity_id)
