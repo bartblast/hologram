@@ -6,17 +6,13 @@ defmodule Hologram.WriteBatch.Body do
   # no content type, which is what makes Plug.Parsers leave the body unread whatever the host
   # configured it with.
 
-  # In bytes of the JSON of a batch's writes.
-  # IMPORTANT: Config.maxBatchSize in assets/js/config.mjs is the hand-ported twin, pinned on both
-  # tiers - always update both together.
-  @max_batch_size 8_000_000
+  # How many bytes the JSON of a batch's writes may take is the app's setting (see
+  # Hologram.max_write_batch_size/0), read for each request.
 
   # Room for the rest of the envelope (the ids, the token and the data model digest, a few KB).
   # IMPORTANT: Config.batchEnvelopeSize in assets/js/config.mjs is the hand-ported twin, pinned on
   # both tiers - always update both together.
   @envelope_size 64_000
-
-  @max_body_size @max_batch_size + @envelope_size
 
   # How much more than the limit is read and thrown away, so that the client gets the refusal rather
   # than a connection reset under its upload, which it would take for being offline.
@@ -37,10 +33,28 @@ defmodule Hologram.WriteBatch.Body do
   def envelope_size, do: @envelope_size
 
   @doc """
-  Returns how many bytes the JSON of a batch's writes may take.
+  Checks that the batch limit the server reads is the one the runtime bundle was compiled with,
+  which the compile records in the file at the given path (see `Mix.Tasks.Compile.Hologram`), so
+  that the browser doesn't hold batches to one limit while the server holds them to another. A
+  value set in `config/runtime.exs` is what makes them differ: the compile doesn't read that file.
+  No record, like one from a compile of an older Hologram, skips the check.
   """
-  @spec max_batch_size() :: pos_integer
-  def max_batch_size, do: @max_batch_size
+  @spec validate_compiled_limit!(String.t()) :: :ok
+  def validate_compiled_limit!(record_path) do
+    with {:ok, content} <- File.read(record_path),
+         {compiled_size, ""} <- Integer.parse(content) do
+      server_size = Hologram.max_write_batch_size()
+
+      if compiled_size != server_size do
+        raise "The browser's write batch limit was compiled as #{compiled_size} bytes, but the " <>
+                "server's is #{server_size} bytes. Set max_write_batch_size under the :sync " <>
+                "config in config/config.exs, not config/runtime.exs, so that both use the " <>
+                "same value."
+      end
+    end
+
+    :ok
+  end
 
   @doc """
   Reads the request's body and decodes it as a JSON object.
@@ -53,29 +67,31 @@ defmodule Hologram.WriteBatch.Body do
   @spec read(Plug.Conn.t()) ::
           {:ok, map, Plug.Conn.t()} | {:error, :too_large | :timeout | :invalid, Plug.Conn.t()}
   def read(conn) do
-    case collect(conn, [], 0) do
+    max_body_size = Hologram.max_write_batch_size() + @envelope_size
+
+    case collect(conn, [], 0, max_body_size) do
       {:ok, body, new_conn} -> decode(body, new_conn)
       {:error, reason, new_conn} -> {:error, reason, new_conn}
     end
   end
 
   # A piece can come back bigger than asked for, so only the total is judged.
-  defp collect(conn, pieces, size) do
+  defp collect(conn, pieces, size, max_body_size) do
     case Plug.Conn.read_body(conn, @read_opts) do
-      {:ok, piece, new_conn} when size + byte_size(piece) > @max_body_size ->
+      {:ok, piece, new_conn} when size + byte_size(piece) > max_body_size ->
         {:error, :too_large, new_conn}
 
       {:ok, piece, new_conn} ->
         {:ok, IO.iodata_to_binary([pieces, piece]), new_conn}
 
-      {:more, piece, new_conn} when size + byte_size(piece) > @max_body_size ->
-        {:error, :too_large, discard(new_conn, size + byte_size(piece))}
+      {:more, piece, new_conn} when size + byte_size(piece) > max_body_size ->
+        {:error, :too_large, discard(new_conn, size + byte_size(piece), max_body_size)}
 
       {:more, piece, new_conn} when byte_size(piece) < @min_piece_size ->
         {:error, :timeout, new_conn}
 
       {:more, piece, new_conn} ->
-        collect(new_conn, [pieces, piece], size + byte_size(piece))
+        collect(new_conn, [pieces, piece], size + byte_size(piece), max_body_size)
 
       {:error, _reason} ->
         {:error, :timeout, conn}
@@ -89,12 +105,13 @@ defmodule Hologram.WriteBatch.Body do
     end
   end
 
-  defp discard(conn, size) when size > @max_body_size + @max_discarded_size, do: conn
+  defp discard(conn, size, max_body_size) when size > max_body_size + @max_discarded_size,
+    do: conn
 
-  defp discard(conn, size) do
+  defp discard(conn, size, max_body_size) do
     case Plug.Conn.read_body(conn, @read_opts) do
       {:more, piece, new_conn} when byte_size(piece) >= @min_piece_size ->
-        discard(new_conn, size + byte_size(piece))
+        discard(new_conn, size + byte_size(piece), max_body_size)
 
       {:error, _reason} ->
         conn

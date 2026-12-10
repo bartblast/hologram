@@ -12,11 +12,11 @@ export default class Config {
   static clientFetchTimeoutMs = 3000;
   static fetchPageTimeoutMs = 3000;
 
-  // How many bytes the JSON of a batch's writes may take on the server. The app's own limit, which
-  // the browser holds batches to, can only be lower (see batchLimit()).
-  // IMPORTANT: @max_batch_size in Hologram.WriteBatch.Body is the hand-ported twin, pinned on both
-  // tiers - always update both together ("max_batch_size/0" in
-  // test/elixir/hologram/write_batch/body_test.exs, "maxBatchSize" in test/javascript/config_test.mjs).
+  // How many bytes the JSON of a batch's writes may take when the runtime bundle carries no limit of
+  // the app's (see batchLimit()): the default of max_write_batch_size under :sync.
+  // IMPORTANT: @default_max_write_batch_size in lib/hologram.ex is the hand-ported twin, pinned on
+  // both tiers - always update both together ("max_write_batch_size/0" in
+  // test/elixir/hologram_test.exs, "maxBatchSize" in test/javascript/config_test.mjs).
   static maxBatchSize = 8_000_000;
 
   // How long a write POST may go unanswered before the client gives up on it, on top of the time
@@ -34,8 +34,8 @@ export default class Config {
   static writeUploadBytesPerSecond = 4_000;
 
   // How many bytes the JSON of a batch's writes may take, as the app set it with
-  // :max_write_batch_size, which the runtime bundle carries. A write that would take the batch over it
-  // is refused in the action that makes it.
+  // max_write_batch_size under :sync, which the runtime bundle carries. A write that would take the
+  // batch over it is refused in the action that makes it.
   static batchLimit() {
     return globalThis.Hologram.config?.maxBatchSize ?? Config.maxBatchSize;
   }

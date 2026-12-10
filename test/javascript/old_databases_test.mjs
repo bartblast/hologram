@@ -836,7 +836,7 @@ describe("OldDatabases", () => {
 
       sinon.assert.calledOnceWithExactly(
         warnStub,
-        "Hologram: batch 1 was refused as too big: its request was 1200000 bytes. Let request bodies of at least 8064000 bytes through to /hologram/write, or lower :max_write_batch_size.",
+        "Hologram: batch 1 was refused as too big: its request was 1200000 bytes. Let request bodies of at least 8064000 bytes through to /hologram/write, or lower max_write_batch_size under :sync.",
       );
     });
 

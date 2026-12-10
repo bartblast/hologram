@@ -7188,7 +7188,6 @@ defmodule Hologram.CompilerTest do
       on_exit(fn ->
         Application.delete_env(:hologram, :client_error_overlay)
         Application.delete_env(:hologram, :client_stacktraces)
-        Application.delete_env(:hologram, :max_write_batch_size)
 
         if hologram_env,
           do: System.put_env("HOLOGRAM_ENV", hologram_env),
@@ -7216,7 +7215,7 @@ defmodule Hologram.CompilerTest do
     end
 
     test "carries the write batch limit the app set" do
-      Application.put_env(:hologram, :max_write_batch_size, 1_000_000)
+      put_app_env(:sync, max_write_batch_size: 1_000_000)
 
       assert client_config() =~ "maxBatchSize: 1000000"
     end

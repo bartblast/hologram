@@ -15,7 +15,7 @@ describe("Config", () => {
   });
 
   // IMPORTANT!
-  // The same limit is pinned by "max_batch_size/0" in test/elixir/hologram/write_batch/body_test.exs.
+  // The same default is pinned by "max_write_batch_size/0" in test/elixir/hologram_test.exs.
   // Always update both together.
   it("maxBatchSize", () => {
     assert.equal(Config.maxBatchSize, 8_000_000);

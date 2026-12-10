@@ -1017,24 +1017,23 @@ export default class Batches {
   }
 
   // Says in the console what to change when a batch was refused as too big (a 413): how big its
-  // request was, and how big a body a proxy in front of the server has to let through - the larger of
-  // that request and the biggest one the app's batch limit allows - or that the limit has to go down.
+  // request was, and how big a body a proxy in front of the server has to let through - the biggest
+  // one the app's batch limit allows, which the server holds requests to as well - or that the limit
+  // has to go down. A request bigger than that, from a batch queued under a higher limit before the
+  // app lowered it, the server refuses whatever a proxy lets through, so it asks for no more.
   // Nothing about the batch being kept or dropped, so the line holds whatever became of it.
   // An answer relayed by a tab of an older build has no request size, so the line leaves it out.
   static warnTooLarge(seq, answer) {
     const requestSize = answer.request_size;
     const hasRequestSize = typeof requestSize === "number";
-    const limitSize = Config.batchLimit() + Config.batchEnvelopeSize;
-    const allowedSize = hasRequestSize
-      ? Math.max(requestSize, limitSize)
-      : limitSize;
+    const allowedSize = Config.batchLimit() + Config.batchEnvelopeSize;
 
     const requestPart = hasRequestSize
       ? `: its request was ${requestSize} bytes`
       : "";
 
     console.warn(
-      `Hologram: batch ${seq} was refused as too big${requestPart}. Let request bodies of at least ${allowedSize} bytes through to /hologram/write, or lower :max_write_batch_size.`,
+      `Hologram: batch ${seq} was refused as too big${requestPart}. Let request bodies of at least ${allowedSize} bytes through to /hologram/write, or lower max_write_batch_size under :sync.`,
     );
   }
 

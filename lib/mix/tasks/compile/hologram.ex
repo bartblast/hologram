@@ -1045,6 +1045,10 @@ defmodule Mix.Tasks.Compile.Hologram do
       # build it, whatever changed.
       maybe_record_compile_inputs(served_bundles_info, compile_inputs_dump_path, opts)
 
+      if bundles.runtime do
+        write_max_write_batch_size_file(build_dir)
+      end
+
       Logger.info("Hologram: compiler finished")
 
       :ok
@@ -3125,6 +3129,18 @@ defmodule Mix.Tasks.Compile.Hologram do
       Logger.info("Hologram: compiler already running, waiting...")
       :timer.sleep(1_000)
       with_lock(lock_path, fun)
+    end
+  end
+
+  # The batch limit the runtime bundle carries, built now or kept with the client config it was built
+  # with, for the app's boot to check against the one the server reads (see
+  # Hologram.WriteBatch.Body.validate_compiled_limit!/1).
+  defp write_max_write_batch_size_file(build_dir) do
+    content = Integer.to_string(Hologram.max_write_batch_size())
+    path = Path.join(build_dir, Reflection.max_write_batch_size_file_name())
+
+    if File.read(path) != {:ok, content} do
+      File.write!(path, content)
     end
   end
 

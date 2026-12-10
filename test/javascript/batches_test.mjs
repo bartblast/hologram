@@ -2585,7 +2585,7 @@ describe("Batches", () => {
 
         sinon.assert.calledOnceWithExactly(
           warning,
-          "Hologram: batch 1 was refused as too big: its request was 1200000 bytes. Let request bodies of at least 8064000 bytes through to /hologram/write, or lower :max_write_batch_size.",
+          "Hologram: batch 1 was refused as too big: its request was 1200000 bytes. Let request bodies of at least 8064000 bytes through to /hologram/write, or lower max_write_batch_size under :sync.",
         );
       });
 
@@ -2605,15 +2605,15 @@ describe("Batches", () => {
         );
       });
 
-      // A batch queued under a higher limit, before the app lowered it.
-      it("asks for the request's size when it is bigger than the limit allows", async () => {
+      // A batch queued under a higher limit, before the app lowered it: the server refuses it too.
+      it("asks for no more than the limit allows when the request is bigger", async () => {
         sendStub.onFirstCall().resolves(tooLarge(9_000_000));
 
         await Batches.flush();
 
         sinon.assert.calledOnceWithMatch(
           warning,
-          "its request was 9000000 bytes. Let request bodies of at least 9000000 bytes through",
+          "its request was 9000000 bytes. Let request bodies of at least 8064000 bytes through",
         );
       });
 
@@ -2637,7 +2637,7 @@ describe("Batches", () => {
 
         sinon.assert.calledOnceWithExactly(
           warning,
-          "Hologram: batch 1 was refused as too big. Let request bodies of at least 8064000 bytes through to /hologram/write, or lower :max_write_batch_size.",
+          "Hologram: batch 1 was refused as too big. Let request bodies of at least 8064000 bytes through to /hologram/write, or lower max_write_batch_size under :sync.",
         );
       });
 

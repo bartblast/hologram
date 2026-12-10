@@ -72,7 +72,7 @@ export default class Writes {
   //
   // A 413 is answered as a rejection of the whole batch, with the reason :batch_too_large, since the
   // same bytes would be refused again on every resend. Its body is not read, since it can be a proxy's
-  // (with a limit lower than the server's), and so a page of its own. The answer also carries
+  // (with a limit lower than the app's), and so a page of its own. The answer also carries
   // request_size, the bytes the request took, for the console line that says what a proxy has to let
   // through (see Batches.warnTooLarge).
   //

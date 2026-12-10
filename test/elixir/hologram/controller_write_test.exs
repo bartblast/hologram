@@ -24,7 +24,6 @@ defmodule Hologram.ControllerWriteTest do
   alias Hologram.Test.Fixtures.Entity.Module20
   alias Hologram.Test.Fixtures.WriteBatch.Module1, as: WriteBatchModule1
   alias Hologram.Test.Fixtures.WriteBatch.Module2, as: WriteBatchModule2
-  alias Hologram.WriteBatch.Body
 
   defmodule LiveReloadStub do
     use GenServer
@@ -501,7 +500,7 @@ defmodule Hologram.ControllerWriteTest do
     end
 
     test "answers a body over the limit as too large, naming the identity" do
-      conn = post_body(String.duplicate("a", Body.max_batch_size() + 100_000))
+      conn = post_body(String.duplicate("a", Hologram.max_write_batch_size() + 100_000))
 
       assert conn.halted == true
       assert conn.state == :sent
@@ -582,7 +581,7 @@ defmodule Hologram.ControllerWriteTest do
     test "refuses a body over the limit with no CSRF token as forbidden" do
       conn =
         "a"
-        |> String.duplicate(Body.max_batch_size() + 100_000)
+        |> String.duplicate(Hologram.max_write_batch_size() + 100_000)
         |> post_body(@anonymous_session, csrf_token: nil)
 
       assert conn.halted == true

@@ -1,8 +1,13 @@
 defmodule Hologram do
   alias Hologram.Reflection
-  alias Hologram.WriteBatch
 
   @build_env_key {__MODULE__, :build_env}
+
+  # In bytes of the JSON of a batch's writes.
+  # IMPORTANT: Config.maxBatchSize in assets/js/config.mjs is the hand-ported twin, pinned on both
+  # tiers - always update both together ("max_write_batch_size/0" in test/elixir/hologram_test.exs,
+  # "maxBatchSize" in test/javascript/config_test.mjs).
+  @default_max_write_batch_size 8_000_000
 
   @dev_test_env_names ["dev", "test"]
 
@@ -112,34 +117,46 @@ defmodule Hologram do
   @doc """
   Returns how many bytes the JSON of the writes one action makes may take.
 
-  Controlled by the `:max_write_batch_size` application environment key, which
-  defaults to 8,000,000, the most the server accepts and the same as the
-  default length of Phoenix's `Plug.Parsers`:
+  Controlled by the `:max_write_batch_size` key of the `:sync` config, which
+  defaults to 8,000,000, the same as the default length of Phoenix's
+  `Plug.Parsers`:
 
-      config :hologram, max_write_batch_size: 1_000_000
+      config :hologram, :sync, max_write_batch_size: 1_000_000
 
-  An action whose writes would take more than this raises
-  `Hologram.WriteBatchTooLargeError`. Setting it lower fits the batches the
-  browser sends to a proxy in front of the app that refuses bigger requests.
-  The limit counts the JSON of the writes, and a request carries up to 64,000
-  bytes more, so the proxy has to let through requests that much bigger.
+  The limit holds in the browser and on the server. An action whose writes
+  would take more than this raises `Hologram.WriteBatchTooLargeError`, and the
+  server refuses a write request whose body is bigger than this plus up to
+  64,000 bytes for the rest of the request. Setting it lower fits the batches
+  the browser sends to a proxy in front of the app that refuses bigger
+  requests, and the proxy has to let through requests that much bigger than
+  the limit. Lowering it also refuses the batches browsers queued above the
+  new limit before the change. Setting it higher lets one write request take
+  more of the server's memory while it's read.
 
-  The value must be an integer from 1 to 8,000,000, otherwise this raises
-  `ArgumentError`. The bundles get the value at compile time, so changing it
-  requires recompiling them.
+  The value must be a positive integer, otherwise this raises
+  `ArgumentError`. The runtime bundle gets the value at compile time, so it
+  has to be set in `config/config.exs` rather than `config/runtime.exs`:
+  the app refuses to boot when the value differs from the one the runtime
+  bundle was compiled with.
   """
   @spec max_write_batch_size() :: pos_integer
   def max_write_batch_size do
-    max_size = WriteBatch.Body.max_batch_size()
+    configured =
+      :hologram
+      |> Application.get_env(:sync, [])
+      |> Keyword.get(:max_write_batch_size)
 
-    case Application.get_env(:hologram, :max_write_batch_size, max_size) do
-      size when is_integer(size) and size in 1..max_size//1 ->
+    case configured do
+      nil ->
+        @default_max_write_batch_size
+
+      size when is_integer(size) and size > 0 ->
         size
 
-      size ->
+      other ->
         raise ArgumentError,
-              "the :max_write_batch_size config of :hologram must be an integer from 1 to " <>
-                "#{max_size}, got: #{inspect(size)}"
+              "config :hologram, :sync, max_write_batch_size: expects a positive integer, " <>
+                "got: #{inspect(other)}"
     end
   end
 
