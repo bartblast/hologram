@@ -686,8 +686,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
     )
   end
 
-  # Fakes an edit of the module after which it no longer is what the given flag of its module info
-  # says, an entity type, a role or a policy: the kept entry it replaces has the flag set.
+  # Fakes an edit of the module after which it is no longer the entity type, role or policy the
+  # given flag names: the kept entry it replaces has the flag set.
   defp fake_demotion(module, flag) do
     %{dumped_at: dumped_at, editable_modules: editable_modules, module_infos: module_infos} =
       cache_state()
