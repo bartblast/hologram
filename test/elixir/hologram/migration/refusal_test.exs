@@ -985,7 +985,7 @@ defmodule Hologram.Migration.RefusalTest do
         "app/migrations/20260813142237000.ex:7 - update_relationship points :owner of " <>
           "MyApp.Trip at MyApp.Stop, but 1 row holds an id no MyApp.Stop has - a relationship " <>
           "keeps the ids it holds when it changes its target - to drop the values, write " <>
-          "delete_relationship :owner and add_relationship :owner, type: MyApp.Stop, " <>
+          "delete_relationship :owner and add_relationship :owner, MyApp.Stop, " <>
           "optional: true in its place - to make MyApp.Stop rows from them, add the " <>
           "relationship under another name with backfill: create(...), then delete :owner and " <>
           "rename the new one to :owner"
@@ -1015,7 +1015,7 @@ defmodule Hologram.Migration.RefusalTest do
           "MyApp.Trip at MyApp.Stop, but 2 rows hold an id no MyApp.Stop has - a relationship " <>
           "keeps the ids it holds when it changes its target - to give each row a MyApp.Stop " <>
           "instead, write delete_relationship :owner and add_relationship :owner, " <>
-          "type: MyApp.Stop, backfill: <entity or id> in its place"
+          "MyApp.Stop, backfill: <entity or id> in its place"
 
       assert_refused_after(scratch, [create, owner], owner_model, refused, expected_msg, [
         "my_app_trip"
@@ -1041,7 +1041,7 @@ defmodule Hologram.Migration.RefusalTest do
         "app/migrations/20260813142237000.ex:7 - update_relationship points :owner of " <>
           "MyApp.Trip at MyApp.Stop, but 1 link holds an id no MyApp.Stop has - a relationship " <>
           "keeps the ids it holds when it changes its target - to drop the links, write " <>
-          "delete_relationship :owner and add_relationship :owner, type: [MyApp.Stop] in its " <>
+          "delete_relationship :owner and add_relationship :owner, [MyApp.Stop] in its " <>
           "place"
 
       assert_refused_after(scratch, [create, owner], owner_model, refused, expected_msg, [
@@ -1069,7 +1069,7 @@ defmodule Hologram.Migration.RefusalTest do
         "app/migrations/20260813142237000.ex:7 - update_relationship points :owner of " <>
           "MyApp.Trip at MyApp.Stop, but 1 row holds an id no MyApp.Stop has - a relationship " <>
           "keeps the ids it holds when it changes its target - to drop the values, write " <>
-          "delete_relationship :owner and add_relationship :owner, type: [MyApp.Stop] in its " <>
+          "delete_relationship :owner and add_relationship :owner, [MyApp.Stop] in its " <>
           "place"
 
       assert_refused_after(scratch, [create, owner], owner_model, refused, expected_msg, [
@@ -1099,7 +1099,7 @@ defmodule Hologram.Migration.RefusalTest do
         "app/migrations/20260813142237000.ex:8 - update_relationship points :owner of " <>
           "MyApp.Trip at MyApp.Stop, but 1 link holds an id no MyApp.Stop has - a relationship " <>
           "keeps the ids it holds when it changes its target - to drop the links, write " <>
-          "delete_relationship :owner and add_relationship :owner, type: [MyApp.Stop] in its " <>
+          "delete_relationship :owner and add_relationship :owner, [MyApp.Stop] in its " <>
           "place"
 
       assert_refused_after(scratch, [create, owner], owner_model, refused, expected_msg, [

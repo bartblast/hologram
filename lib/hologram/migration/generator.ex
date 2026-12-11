@@ -75,6 +75,7 @@ defmodule Hologram.Migration.Generator do
       |> Diff.diff(current_model)
       |> spare_draft_born(born)
       |> note_old_tabs(replayed, current_model, born)
+      |> note_kept_ids(replayed, current_model, born)
 
     if plan.ops == [] and plan.questions == [] do
       :nothing_to_do
@@ -1264,6 +1265,106 @@ defmodule Hologram.Migration.Generator do
     end
   end
 
+  # Puts what a change of target does to the ids the rows hold above the op, and in the questions
+  # asking for such an op. The migration refuses the op while a row holds an id the new target lacks.
+  # What the given draft created is skipped, since the draft's add takes the new target, and so is a
+  # job's actor, whose ids the app doesn't write. A to-many turned to-one is refused whatever the
+  # rows hold, which its own refusal says.
+  defp note_kept_ids(plan, replayed, current_model, born) do
+    models = {replayed, current_model}
+
+    op_lines =
+      for op <- plan.ops,
+          [_line | _lines] = lines <- [kept_id_lines(op, models, born)],
+          into: %{},
+          do: {op, lines}
+
+    noted =
+      Map.merge(op_lines, Map.get(plan, :old_tab_lines, %{}), fn _op, kept_lines, old_tab_lines ->
+        kept_lines ++ old_tab_lines
+      end)
+
+    questions = Enum.map(plan.questions, &put_kept_id_lines(&1, models, born))
+
+    Map.merge(plan, %{questions: questions, old_tab_lines: noted})
+  end
+
+  defp put_kept_id_lines(question, models, born) do
+    lines =
+      question
+      |> asked_ops()
+      |> Enum.flat_map(&kept_id_lines(&1, models, born))
+
+    case lines do
+      [] -> question
+      lines -> Map.put(question, :kept_id_lines, lines)
+    end
+  end
+
+  defp kept_id_lines(%{op: :update_relationship, changes: changes} = op, models, born) do
+    if Keyword.has_key?(changes, :type) and not framework_change?(op) and
+         not draft_born?(op, born),
+       do: retarget_lines(op, models),
+       else: []
+  end
+
+  defp kept_id_lines(_op, _models, _born), do: []
+
+  defp retarget_lines(%{changes: changes} = op, {replayed, current_model}) do
+    {_name, old_type, old_opts} = member(replayed, op, op.name)
+    [old_target] = List.wrap(old_type)
+    [target] = List.wrap(changes[:type])
+
+    cond do
+      target == old_target or (is_list(old_type) and not is_list(changes[:type])) ->
+        []
+
+      # A type that disappeared as the other appeared can be the same type, renamed, which the
+      # rows' ids still point at.
+      not is_map_key(current_model.entity_types, old_target) and
+          not is_map_key(replayed.entity_types, target) ->
+        [
+          "If #{inspect(target)} isn't #{inspect(old_target)} renamed:"
+          | kept_id_note(op.name, old_type, changes, old_opts)
+        ]
+
+      true ->
+        kept_id_note(op.name, old_type, changes, old_opts)
+    end
+  end
+
+  defp kept_id_note(name, old_type, changes, old_opts) do
+    type = changes[:type]
+    [target] = List.wrap(type)
+    optional? = Keyword.get(changes, :optional, old_opts[:optional] == true)
+    replace = "write delete_relationship #{inspect(name)} and add_relationship #{inspect(name)}"
+
+    way_out =
+      cond do
+        is_list(old_type) ->
+          "To drop the links instead, #{replace}, #{inspect(type)}"
+
+        is_list(type) ->
+          "To drop the values instead, #{replace}, #{inspect(type)}"
+
+        optional? ->
+          "To drop the values instead, #{replace}, #{inspect(target)}, optional: true"
+
+        true ->
+          "To give each row a #{inspect(target)} instead, #{replace}, #{inspect(target)}, " <>
+            "backfill: <entity or id>"
+      end
+
+    [
+      "The rows keep the ids they hold in #{inspect(name)}, so this works only when " <>
+        "#{inspect(name)} is empty or each id is also a #{inspect(target)}'s - otherwise the " <>
+        "migration is refused.",
+      "#{way_out} in place of this line."
+    ]
+  end
+
+  defp kept_id_note(question), do: Map.get(question, :kept_id_lines, [])
+
   defp noted_change(%{op: :add_enum_value} = op), do: {op.entity_type, op.attribute}
 
   defp noted_change(op), do: op
@@ -2177,6 +2278,7 @@ defmodule Hologram.Migration.Generator do
     render_comment_block(
       fact_lines ++
         api_lines ++
+        kept_id_note(question) ++
         old_tab_note(question) ++
         freeing_note(question) ++
         answers_note(question) ++

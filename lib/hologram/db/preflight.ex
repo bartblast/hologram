@@ -955,7 +955,7 @@ defmodule Hologram.DB.Preflight do
     dropped = if links?, do: "links", else: "values"
 
     "to drop the #{dropped}, write delete_relationship #{name} and add_relationship #{name}, " <>
-      "type: [#{inspect(retarget.target)}] in its place"
+      "[#{inspect(retarget.target)}] in its place"
   end
 
   defp retarget_ways_out(%{optional: true} = retarget, _links?) do
@@ -963,7 +963,7 @@ defmodule Hologram.DB.Preflight do
     target = inspect(retarget.target)
 
     "to drop the values, write delete_relationship #{name} and add_relationship #{name}, " <>
-      "type: #{target}, optional: true in its place - to make #{target} rows from them, add " <>
+      "#{target}, optional: true in its place - to make #{target} rows from them, add " <>
       "the relationship under another name with backfill: create(...), then delete #{name} " <>
       "and rename the new one to #{name}"
   end
@@ -973,7 +973,7 @@ defmodule Hologram.DB.Preflight do
     target = inspect(retarget.target)
 
     "to give each row a #{target} instead, write delete_relationship #{name} and " <>
-      "add_relationship #{name}, type: #{target}, backfill: <entity or id> in its place"
+      "add_relationship #{name}, #{target}, backfill: <entity or id> in its place"
   end
 
   defp repeat_ways_out(:default) do

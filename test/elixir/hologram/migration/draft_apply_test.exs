@@ -283,7 +283,7 @@ defmodule Hologram.Migration.DraftApplyTest do
           "app/migrations/draft.ex:6 - update_relationship points :owner of MyApp.Task at " <>
             "MyApp.Stop, but 1 row holds an id no MyApp.Stop has - a relationship keeps the ids " <>
             "it holds when it changes its target - to drop the values, write " <>
-            "delete_relationship :owner and add_relationship :owner, type: MyApp.Stop, " <>
+            "delete_relationship :owner and add_relationship :owner, MyApp.Stop, " <>
             "optional: true in its place - to make MyApp.Stop rows from them, add the " <>
             "relationship under another name with backfill: create(...), then delete :owner " <>
             "and rename the new one to :owner"
