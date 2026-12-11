@@ -12,8 +12,10 @@ defmodule Hologram.Migration.SystemTablesTest do
   import Hologram.Migrator
 
   alias Hologram.DB.Connection
+  alias Hologram.DB.Oplog
   alias Hologram.DB.SchemaReconciler
   alias Hologram.Entity.Model
+  alias Hologram.Test.Fixtures.DB.SystemLayout1
 
   @context %{
     otp_app: "hologram",
@@ -47,6 +49,23 @@ defmodule Hologram.Migration.SystemTablesTest do
       {:ok, %{rows: [[oid, definition, valid?]]}} ->
         %{oid: oid, definition: definition, valid?: valid?}
     end
+  end
+
+  # A database claimed for migrations by v0.13.0, at layout 1.
+  defp claim_at_layout_1 do
+    {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+    {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_data"))
+
+    Enum.each(SystemLayout1.statements(), fn statement ->
+      {:ok, _result} = Connection.query(statement)
+    end)
+
+    SchemaReconciler.write_marker(%{
+      otp_app: "hologram",
+      env: "test",
+      managed_by: "migrations",
+      system_schema_version: 1
+    })
   end
 
   defp migration(version, ops) do
@@ -362,6 +381,29 @@ defmodule Hologram.Migration.SystemTablesTest do
         assert %{definition: @index_def, valid?: true} = index_info()
         assert SchemaReconciler.read_marker().system_schema_version == 3
       end)
+    end
+  end
+
+  describe "run/3 on a database claimed by v0.13.0" do
+    test "gives a save's first serial the lowest-serial lock" do
+      %{scratch: scratch, scratch_opts: scratch_opts} = start_scratch_database!()
+
+      route(scratch, fn ->
+        claim_at_layout_1()
+
+        assert run([], Model.empty(), @context) == :ok
+      end)
+
+      save = hold_in_transaction(scratch_opts, ~s{SELECT "hologram_system"."next_oplog_seq"()})
+      assert_receive {:holding, _pid}, 5_000
+
+      # Without the lock the save holds the serial lock alone, which reads as :unknown.
+      route(scratch, fn ->
+        assert {1, 1, _run} = Oplog.lowest_serial_in_flight()
+      end)
+
+      send(save.pid, :release)
+      assert Task.await(save) == {:ok, :ok}
     end
   end
 end

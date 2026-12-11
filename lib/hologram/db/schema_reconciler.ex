@@ -337,7 +337,44 @@ defmodule Hologram.DB.SchemaReconciler do
   or have a default.
   """
   @spec system_schema_upgrades() :: list(system_upgrade)
-  def system_schema_upgrades, do: []
+  def system_schema_upgrades do
+    system_schema = Mapper.system_schema()
+
+    [
+      # Gives next_oplog_seq() the lowest-serial lock a database claimed by v0.13.0 lacks (see
+      # `Hologram.DB.Oplog.lowest_serial_in_flight/0`). The serial lock, taken exclusively, waits
+      # for every save holding a serial and keeps any from taking one until the step commits, so
+      # no save takes serials from both bodies: one that did would hold its lowest-serial lock on
+      # a serial above its lowest. This holds only while no node running the old body saves, which
+      # is so at boot, since old and new nodes don't serve one database at once (#1627).
+      {2,
+       [
+         "SELECT pg_catalog.pg_advisory_xact_lock(#{Oplog.serial_lock_key()})",
+         """
+         CREATE OR REPLACE FUNCTION "#{system_schema}"."next_oplog_seq"() RETURNS bigint
+         LANGUAGE plpgsql VOLATILE AS $body$
+         DECLARE
+           next_serial bigint;
+         BEGIN
+           PERFORM pg_catalog.pg_advisory_xact_lock_shared((#{Oplog.serial_lock_key()})::bigint);
+           next_serial := pg_catalog.nextval('"#{system_schema}"."oplog_seq_$seq"'::pg_catalog.regclass);
+
+           IF pg_catalog.current_setting('hologram.lowest_serial', true) IS DISTINCT FROM 'locked'
+              AND next_serial < (#{Oplog.lowest_serial_lock_capacity()})::bigint THEN
+             PERFORM pg_catalog.pg_advisory_xact_lock_shared(
+               (#{Oplog.lowest_serial_lock_base()})::bigint | next_serial
+             );
+
+             PERFORM pg_catalog.set_config('hologram.lowest_serial', 'locked', true);
+           END IF;
+
+           RETURN next_serial;
+         END
+         $body$
+         """
+       ]}
+    ]
+  end
 
   @doc """
   Returns the running layout version of the hologram_system tables: the last upgrade step's
