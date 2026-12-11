@@ -11919,6 +11919,32 @@ describe("Hologram", () => {
     });
   });
 
+  describe("initIdentity()", () => {
+    let originalIdentityTag, originalUserSeal;
+
+    beforeEach(() => {
+      originalIdentityTag = globalThis.Hologram.identityTag;
+      originalUserSeal = globalThis.Hologram.userSeal;
+    });
+
+    afterEach(() => {
+      globalThis.Hologram.identityTag = originalIdentityTag;
+      globalThis.Hologram.userSeal = originalUserSeal;
+      IdentityTracker.init(null, null);
+    });
+
+    // Its commands carry the seal, which the server answers a refusal by the CSRF check by.
+    it("starts the identity tracker on the boot data's identity and user seal", () => {
+      globalThis.Hologram.identityTag = "1.tag-1";
+      globalThis.Hologram.userSeal = "seal-1";
+
+      Hologram.initIdentity();
+
+      assert.equal(IdentityTracker.tag, "1.tag-1");
+      assert.equal(IdentityTracker.sealOf(IdentityTracker.period), "seal-1");
+    });
+  });
+
   describe("initHistoryId()", () => {
     let consoleErrorStub,
       fetchStub,

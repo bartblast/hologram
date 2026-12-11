@@ -1251,6 +1251,17 @@ export default class Hologram {
 
   // Made public to make tests easier
   //
+  // Starts the identity tracker on the identity the server rendered the document for, and the seal
+  // of its user, from the boot data: the responses that follow are compared with it.
+  static initIdentity() {
+    IdentityTracker.init(
+      globalThis.Hologram.identityTag,
+      globalThis.Hologram.userSeal,
+    );
+  }
+
+  // Made public to make tests easier
+  //
   // Loads the document afresh in the history entry the tab is on, whatever its URL holds. Unlike
   // replaceBrowserLocation() with the URL the address bar shows, this also loads an entry whose URL
   // has a fragment, which a replace treats as a jump within the document.
@@ -3206,12 +3217,7 @@ export default class Hologram {
       true,
     );
 
-    // The identity the server rendered the document for, which the responses that follow are
-    // compared with.
-    IdentityTracker.init(
-      globalThis.Hologram.identityTag,
-      globalThis.Hologram.userSeal,
-    );
+    $.initIdentity();
 
     // Recorded before anything is awaited: a jump to a #fragment can come at any point from here
     // on. Neither branch below changes the URL, and a snapshot restored at boot is of the page the
