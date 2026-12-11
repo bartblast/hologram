@@ -2613,7 +2613,7 @@ describe("Batches", () => {
 
         sinon.assert.calledOnceWithExactly(
           warning,
-          "Hologram: batch 1 was refused as too big: its request was 9000000 bytes, more than the 8064000 this tab allows, since it was made under a higher max_write_batch_size. A proxy refused it, so it gets through only when the proxy lets 9000000 bytes through to /hologram/write and the server's max_write_batch_size plus 64,000 covers them too.",
+          "Hologram: batch 1 was refused as too big: its request was 9000000 bytes, more than the 8064000 this tab allows. A proxy refused it, so it gets through only when the proxy lets 9000000 bytes through to /hologram/write and the server's max_write_batch_size plus 64,000 covers them too.",
         );
       });
 
@@ -2628,7 +2628,7 @@ describe("Batches", () => {
 
         sinon.assert.calledOnceWithExactly(
           warning,
-          "Hologram: batch 1 was refused as too big: its request was 2000000 bytes, more than the 1048576 bytes the server accepts. It was made under a higher max_write_batch_size, so no proxy setting lets it through. This tab loaded with a higher max_write_batch_size than the server's and checks its batches against it until it reloads.",
+          "Hologram: batch 1 was refused as too big: its request was 2000000 bytes, more than the 1048576 bytes the server accepts, so no proxy setting lets it through. This tab loaded with a higher max_write_batch_size than the server's and checks its batches against it until it reloads.",
         );
       });
 
@@ -2643,7 +2643,7 @@ describe("Batches", () => {
 
         sinon.assert.calledOnceWithExactly(
           warning,
-          "Hologram: batch 1 was refused as too big: its request was 9000000 bytes, more than the 8064000 bytes the server accepts. It was made under a higher max_write_batch_size, so no proxy setting lets it through.",
+          "Hologram: batch 1 was refused as too big: its request was 9000000 bytes, more than the 8064000 bytes the server accepts, so no proxy setting lets it through.",
         );
       });
 
