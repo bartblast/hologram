@@ -109,19 +109,24 @@ defmodule Hologram.Test.LiteralMonitor do
         "\n    #{format_mb(size)} MB #{inspect(key, limit: 10, printable_limit: 100)}"
       end)
 
-    """
-
-    Literal area passed #{threshold}% of its cap: \
-    carriers peak #{format_mb(area.carriers_max_ever)} MB \
-    (now #{format_mb(area.carriers_size)} MB), \
-    blocks #{format_mb(area.blocks_size)} MB, cap #{format_mb(cap)} MB
-      super carrier: #{super_carrier}
-      persistent terms: #{sample.persistent_term_count}, \
-    #{format_mb(sample.persistent_term_memory)} MB
-      loaded modules: #{sample.loaded_modules}
-      running: #{running}
-      largest persistent terms:#{largest_terms}
-    """
+    # Joined with "\n", not a heredoc, whose line endings follow the checkout's, CRLF on Windows.
+    Enum.join(
+      [
+        "",
+        "Literal area passed #{threshold}% of its cap: " <>
+          "carriers peak #{format_mb(area.carriers_max_ever)} MB " <>
+          "(now #{format_mb(area.carriers_size)} MB), " <>
+          "blocks #{format_mb(area.blocks_size)} MB, cap #{format_mb(cap)} MB",
+        "  super carrier: #{super_carrier}",
+        "  persistent terms: #{sample.persistent_term_count}, " <>
+          "#{format_mb(sample.persistent_term_memory)} MB",
+        "  loaded modules: #{sample.loaded_modules}",
+        "  running: #{running}",
+        "  largest persistent terms:#{largest_terms}",
+        ""
+      ],
+      "\n"
+    )
   end
 
   @doc """

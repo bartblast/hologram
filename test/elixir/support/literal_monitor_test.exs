@@ -108,18 +108,26 @@ defmodule Hologram.Test.LiteralMonitorTest do
     }
 
     test "with the super carrier's use" do
-      assert format_warning(75, @sample) == """
+      # Joined with "\n", not a heredoc, whose line endings follow the checkout's, CRLF on Windows.
+      expected =
+        Enum.join(
+          [
+            "",
+            "Literal area passed 75% of its cap: carriers peak 800.0 MB (now 780.0 MB), " <>
+              "blocks 500.0 MB, cap 1024.0 MB",
+            "  super carrier: used 820.0 MB, free segments 3",
+            "  persistent terms: 120, 30.0 MB",
+            "  loaded modules: 8700",
+            ~s(  running: MyModule :"test a", OtherModule),
+            "  largest persistent terms:",
+            "    22.0 MB {MyModule, :graph}",
+            "    1.0 MB :my_key",
+            ""
+          ],
+          "\n"
+        )
 
-             Literal area passed 75% of its cap: carriers peak 800.0 MB (now 780.0 MB), \
-             blocks 500.0 MB, cap 1024.0 MB
-               super carrier: used 820.0 MB, free segments 3
-               persistent terms: 120, 30.0 MB
-               loaded modules: 8700
-               running: MyModule :"test a", OtherModule
-               largest persistent terms:
-                 22.0 MB {MyModule, :graph}
-                 1.0 MB :my_key
-             """
+      assert format_warning(75, @sample) == expected
     end
 
     test "without the super carrier's use or anything running" do
