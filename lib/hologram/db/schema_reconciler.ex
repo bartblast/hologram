@@ -326,20 +326,13 @@ defmodule Hologram.DB.SchemaReconciler do
     system_schema = Mapper.system_schema()
 
     [
-      # The deletes each confirmed batch dropped, and the index the oplog's lookups of one row's
-      # entries take.
+      # The deletes each confirmed batch dropped.
       {2,
        [
          """
          ALTER TABLE "#{system_schema}"."write_batch" ADD COLUMN "dropped_deletes" jsonb
          """,
-         """
-         ALTER TABLE "#{system_schema}"."write_batch"
-         DROP CONSTRAINT "write_batch_status_$check",
-         ADD #{write_batch_status_check()}
-         """,
-         dropped_deletes_comment(system_schema),
-         oplog_entity_id_seq_index(system_schema)
+         dropped_deletes_comment(system_schema)
        ]}
     ]
   end
@@ -1340,7 +1333,6 @@ defmodule Hologram.DB.SchemaReconciler do
       COMMENT ON COLUMN "#{system_schema}"."oplog"."old_data" IS
       'What the change replaced or removed. All fields the app declared and the entity''s four times for a delete, the old values of the changed references for an update that changed any (for an update a migration made by filling fields, only the ones of to-ones it added or filled only where they held nil, which were nil), the values the dropped fields held for an update a migration made by dropping fields, relationship and target_id for a delete_relationship. Empty for a create and an add_relationship. The entity''s ID is left out.'
       """,
-      oplog_entity_id_seq_index(system_schema),
       # One row, which all nodes share, holding one of the sync tokens (see
       # `Hologram.DB.Oplog.sync_tokens_digest/0`). It's renewed when PostgreSQL may have lost
       # writes: after a crash, on a promoted standby, after a physical backup of a running server is
@@ -1398,7 +1390,13 @@ defmodule Hologram.DB.SchemaReconciler do
         "dropped_deletes" jsonb,
         CONSTRAINT "write_batch_$pk" PRIMARY KEY ("id"),
         CONSTRAINT "write_batch_replica_id_seq_$uidx" UNIQUE ("replica_id", "seq"),
-        #{write_batch_status_check()}
+        CONSTRAINT "write_batch_status_$check" CHECK (
+          CASE WHEN "status" = 'rejected'
+            THEN "rejection_reason" IS NOT NULL
+              AND num_nonnulls("translation", "untranslated_values", "overridden_values", "replacement_values") = 0
+            ELSE num_nonnulls("rejection_write_index", "rejection_reason", "rejected_writes") = 0
+          END
+        )
       )
       """,
       """
@@ -1487,31 +1485,10 @@ defmodule Hologram.DB.SchemaReconciler do
     Map.get(context, :system_upgrades, system_schema_upgrades())
   end
 
-  defp write_batch_status_check do
-    """
-    CONSTRAINT "write_batch_status_$check" CHECK (
-          CASE WHEN "status" = 'rejected'
-            THEN "rejection_reason" IS NOT NULL
-              AND num_nonnulls("translation", "untranslated_values", "overridden_values", "replacement_values", "dropped_deletes") = 0
-            ELSE num_nonnulls("rejection_write_index", "rejection_reason", "rejected_writes") = 0
-          END
-        )\
-    """
-  end
-
   defp dropped_deletes_comment(system_schema) do
     """
     COMMENT ON COLUMN "#{system_schema}"."write_batch"."dropped_deletes" IS
     'The deletes the batch dropped, each as its entity type and ID, because they lost to a newer edit or to an entity pointed at the deleted one after the browser''s copy. Empty when it dropped none.'
-    """
-  end
-
-  # The lookups of one row's entries since a place, which a writer's copy names (see
-  # Hologram.DB.Oplog.last_delete_after/5 and reference_writers_after/4). Not led by entity_type,
-  # which they compare as text.
-  defp oplog_entity_id_seq_index(system_schema) do
-    """
-    CREATE INDEX "oplog_entity_id_seq_$idx" ON "#{system_schema}"."oplog" ("entity_id", "seq")
     """
   end
 

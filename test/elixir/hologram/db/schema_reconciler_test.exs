@@ -328,22 +328,8 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
   # The tables as layout 1 had them, from tables a claim built at the running layout.
   defp set_back_to_layout_1 do
-    for statement <- [
-          ~s(DROP INDEX "hologram_system"."oplog_entity_id_seq_$idx"),
-          ~s(ALTER TABLE "hologram_system"."write_batch" DROP COLUMN "dropped_deletes"),
-          """
-          ALTER TABLE "hologram_system"."write_batch"
-          ADD CONSTRAINT "write_batch_status_$check" CHECK (
-            CASE WHEN "status" = 'rejected'
-              THEN "rejection_reason" IS NOT NULL
-                AND num_nonnulls("translation", "untranslated_values", "overridden_values", "replacement_values") = 0
-              ELSE num_nonnulls("rejection_write_index", "rejection_reason", "rejected_writes") = 0
-            END
-          )
-          """
-        ] do
-      {:ok, _result} = Connection.query(statement)
-    end
+    statement = ~s(ALTER TABLE "hologram_system"."write_batch" DROP COLUMN "dropped_deletes")
+    {:ok, _result} = Connection.query(statement)
 
     set_system_schema_version(1)
   end
@@ -1148,7 +1134,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       end
     end
 
-    test "gives the oplog no index but the one of its key and the one of a row's entries" do
+    test "gives the oplog no index but the one of its key" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
 
@@ -1166,11 +1152,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       {:ok, %{rows: rows}} = Connection.query(statement)
 
-      assert rows == [
-               ["oplog_$pk", "btree", "seq"],
-               ["oplog_entity_id_seq_$idx", "btree", "entity_id"],
-               ["oplog_entity_id_seq_$idx", "btree", "seq"]
-             ]
+      assert rows == [["oplog_$pk", "btree", "seq"]]
     end
 
     test "gives the oplog its columns in order" do
@@ -1512,8 +1494,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
         {"translation", "'{}'"},
         {"untranslated_values", "'{}'"},
         {"overridden_values", "'{}'"},
-        {"replacement_values", "'{}'"},
-        {"dropped_deletes", "'[]'"}
+        {"replacement_values", "'{}'"}
       ]
 
       rejected_columns = [{"status", "'rejected'"}, {"rejection_reason", "'a'"}]
@@ -1543,8 +1524,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
             "translation",
             "untranslated_values",
             "overridden_values",
-            "replacement_values",
-            "dropped_deletes"
+            "replacement_values"
           ] do
         assert {:error, %Postgrex.Error{postgres: postgres}} =
                  insert_write_batch_row([
