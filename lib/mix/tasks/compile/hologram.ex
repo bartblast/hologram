@@ -110,6 +110,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   require Logger
 
   alias Hologram.Auth.RoleGrant
+  alias Hologram.Commons.FileUtils
   alias Hologram.Commons.PLT
   alias Hologram.Commons.SystemUtils
   alias Hologram.Commons.TaskUtils
@@ -1098,6 +1099,11 @@ defmodule Mix.Tasks.Compile.Hologram do
         |> Enum.concat(data_model_bundle_artifacts(data_model_bundle))
 
       Enum.each(old_build_static_artifacts -- named_build_static_artifacts, &File.rm/1)
+
+      # Before the compile inputs: CompileInputs doesn't track this record, so a compile that
+      # recorded its inputs and then failed to write the record would let the next one skip and
+      # leave a stale limit behind.
+      maybe_write_max_write_batch_size_file(bundles.runtime, build_dir)
 
       # The world as this compile leaves it, for the first compile in the next VM to compare with (see
       # Hologram.Compiler.CompileInputs). None while a page is pending: the next compile must run to
@@ -3233,6 +3239,21 @@ defmodule Mix.Tasks.Compile.Hologram do
       Logger.info("Hologram: compiler already running, waiting...")
       :timer.sleep(1_000)
       with_lock(lock_path, fun)
+    end
+  end
+
+  # The batch limit the runtime bundle carries, built now or kept with the client config it was built
+  # with, for the app's boot to check against the one the server reads (see
+  # Hologram.WriteBatch.Body.validate_compiled_limit!/1). A compile with no runtime bundle has no
+  # limit to record.
+  defp maybe_write_max_write_batch_size_file(nil, _build_dir), do: :ok
+
+  defp maybe_write_max_write_batch_size_file(_runtime_bundle_info, build_dir) do
+    content = Integer.to_string(Hologram.max_write_batch_size())
+    path = Path.join(build_dir, Reflection.max_write_batch_size_file_name())
+
+    if File.read(path) != {:ok, content} do
+      FileUtils.write_atomically!(path, content)
     end
   end
 

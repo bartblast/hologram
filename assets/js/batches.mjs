@@ -2,6 +2,7 @@
 
 import Batch from "./batch.mjs";
 import Clock from "./clock.mjs";
+import Config from "./config.mjs";
 import Deserializer from "./deserializer.mjs";
 import Durability from "./durability.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
@@ -1015,6 +1016,59 @@ export default class Batches {
     Batches.rejected.push(batch);
   }
 
+  // Says in the console what to change when a batch was refused as too big (a 413): how big its
+  // request was, and how big a body a proxy in front of the server has to let through - the biggest
+  // one the app's batch limit allows, which the server holds requests to as well - or that the limit
+  // has to go down. A 413 the server answered itself names its limit (server_limit), and then no
+  // proxy setting helps: the batch was most likely made under a higher limit than the server's,
+  // before the app lowered it, or in a tab opened before that deploy, which checks against the old
+  // limit until it reloads - but a request whose envelope alone outgrows its 64,000 bytes, like one
+  // naming a very long user ID, gets there too, so the line says nothing of how it was made. A
+  // proxy's 413 names none, and neither does a server of an older version, so the line can't say
+  // who refused it or what the server accepts: a request bigger than this tab's limit allows gets
+  // through only when both the proxy and the server's limit cover it.
+  // Nothing about the batch being kept or dropped, so the line holds whatever became of it.
+  // An answer relayed by a tab of an older build has no request size, so the line leaves it out.
+  static warnTooLarge(seq, answer) {
+    const requestSize = answer.request_size;
+    const hasRequestSize = typeof requestSize === "number";
+    const serverLimit = answer.server_limit;
+    const allowedSize = Config.batchLimit() + Config.batchEnvelopeSize;
+
+    if (typeof serverLimit === "number") {
+      const sizePart = hasRequestSize
+        ? `its request was ${requestSize} bytes, more than`
+        : "its request was over";
+
+      const reloadPart =
+        Config.batchLimit() > serverLimit
+          ? " This tab loaded with a higher max_write_batch_size than the server's and checks its batches against it until it reloads."
+          : "";
+
+      console.warn(
+        `Hologram: batch ${seq} was refused as too big: ${sizePart} the ${serverLimit + Config.batchEnvelopeSize} bytes the server accepts, so no proxy setting lets it through.${reloadPart}`,
+      );
+
+      return;
+    }
+
+    if (hasRequestSize && requestSize > allowedSize) {
+      console.warn(
+        `Hologram: batch ${seq} was refused as too big: its request was ${requestSize} bytes, more than the ${allowedSize} this tab allows. It gets through only when any proxy in front of the server lets ${requestSize} bytes through to /hologram/write and the server's max_write_batch_size plus 64,000 covers them too.`,
+      );
+
+      return;
+    }
+
+    const requestPart = hasRequestSize
+      ? `: its request was ${requestSize} bytes`
+      : "";
+
+    console.warn(
+      `Hologram: batch ${seq} was refused as too big${requestPart}. Let request bodies of at least ${allowedSize} bytes through to /hologram/write, or lower max_write_batch_size under :sync.`,
+    );
+  }
+
   // The batch is in the overlay from the moment it opens, so a write is readable on the next line
   // of the action that made it.
   // How long the oldest unsent batch has been waiting, named by its sequence number - null when no
@@ -1504,10 +1558,17 @@ export default class Batches {
   // and what is left is the reason, on the batch, for the queue surface to show. The row carries
   // nothing: a rejected create has no row left to carry a state, and a rejected update's row is
   // the server's again.
+  //
+  // Every tab that holds the batch says so in the console when it was too big, the one whose
+  // action made it included, since that one isn't always the one that sent it.
   static #reject(batch, answer) {
     Overlay.remove(batch);
 
     Batches.listRejected(batch, answer);
+
+    if (Batches.refusalAtom(answer) === "batch_too_large") {
+      Batches.warnTooLarge(batch.seq, answer);
+    }
   }
 
   // The one wake-up that needs nothing to happen. The stream is up, so no reconnect is coming, and

@@ -826,6 +826,20 @@ describe("OldDatabases", () => {
       );
     });
 
+    it("says what a proxy has to let through for a batch refused as too big", async () => {
+      sendStub.resolves({
+        ...refused("batch_too_large"),
+        request_size: 1_200_000,
+      });
+
+      await OldDatabases.drain();
+
+      sinon.assert.calledOnceWithExactly(
+        warnStub,
+        "Hologram: batch 1 was refused as too big: its request was 1200000 bytes. Let request bodies of at least 8064000 bytes through to /hologram/write, or lower max_write_batch_size under :sync.",
+      );
+    });
+
     it("deletes a batch refused after its user left, and tells the old group alone", async () => {
       await holdOpen();
 

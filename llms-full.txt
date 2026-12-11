@@ -6524,7 +6524,7 @@ Every write an action makes goes into one batch, which the browser sends when th
 
 Batches go to the server one at a time, in the order they were made, so a batch can change an entity that an earlier one creates. While the browser is offline, they wait, and Sync and Offline covers what happens then.
 
-A batch can hold 8,000,000 bytes of writes, counted as the JSON the browser sends. No setting changes the limit. A write that would take the batch over it raises a `Hologram.BatchTooLargeError` in the action and adds nothing to the batch. Rescue it to tell the user, here with a `notes` attribute on `Task`:
+A batch can hold 8,000,000 bytes of writes by default, counted as the JSON the browser sends. `max_write_batch_size` under `:sync` lowers or raises the limit, as Configuration describes. A write that would take the batch over the limit raises a `Hologram.WriteBatchTooLargeError` in the action and adds nothing to the batch. Rescue it to tell the user, here with a `notes` attribute on `Task`:
 
 ```elixir
 def action(:save_notes, %{task_id: task_id, notes: notes}, component) do
@@ -6533,7 +6533,7 @@ def action(:save_notes, %{task_id: task_id, notes: notes}, component) do
     {:error, _violations} -> put_state(component, :message, "These notes aren't valid")
   end
 rescue
-  Hologram.BatchTooLargeError -> put_state(component, :message, "These notes are too long to save")
+  Hologram.WriteBatchTooLargeError -> put_state(component, :message, "These notes are too long to save")
 end
 ```
 
@@ -6616,7 +6616,7 @@ DB.create!(task)
 
 Use them where a failed write is a bug, like seeds, scripts and tests. In app code, use the versions that return errors and handle them with `case`.
 
-Both versions raise a `Hologram.AccessDeniedError` when the access rules refuse a write, and a `Hologram.MisuseError` for a call that can't work, like an update with no recorded changes or a role grant written with `DB.create`. In an action, both raise a `Hologram.BatchTooLargeError` for a write that makes the batch too big, as One Action, One Batch shows. A job is created with `Job.create`, which Jobs covers.
+Both versions raise a `Hologram.AccessDeniedError` when the access rules refuse a write, and a `Hologram.MisuseError` for a call that can't work, like an update with no recorded changes or a role grant written with `DB.create`. In an action, both raise a `Hologram.WriteBatchTooLargeError` for a write that makes the batch too big, as One Action, One Batch shows. A job is created with `Job.create`, which Jobs covers.
 
 When the database itself fails on the server, like when the connection is lost, the data layer's functions raise a `Hologram.DatabaseError`. That goes for reads, writes, transactions and role changes. Only `DB.sql` returns it, as `{:error, error}`. Rescue it where your code can do something about the failure:
 
@@ -7213,7 +7213,7 @@ config :hologram, :sync, pool_size: 4
 
 `pool_size` takes a positive number, so the smallest pool is 1. Count these connections against the database's connection limit. Deploying lists all the connections a server opens.
 
-Hologram reads the `:sync` settings when the app boots, so they work from `config/runtime.exs` too.
+Hologram reads the `:sync` settings when the app boots, so they work from `config/runtime.exs` too. The exception is `max_write_batch_size`, which compiling puts into the browser's bundle, so it goes in `config/config.exs`, as Configuration describes.
 
 #### Rebuilding Local Databases
 
@@ -7320,9 +7320,9 @@ Batches go to the server one at a time, in the order they were made. When one ge
 
 Apart from the writes kept after a deploy because the server can't tell what they mean, a batch the server refuses is final. The browser undoes its writes, as Writing Data describes, and doesn't send it again. A refusal comes from the server checking the batch, or from a proxy that finds it too big, never from a send that didn't get through.
 
-Hologram stops a batch that gets too big in the action that makes it, as Writing Data describes, so only a proxy in front of the app with a lower limit refuses one for its size. When the proxy answers 413, the browser drops the batch, undoes its writes and doesn't store a copy. The app isn't told yet. The batches behind it go. A proxy that cuts the connection instead looks like being offline, so the batch stays in the queue and the ones behind it wait.
+Hologram stops a batch that gets too big in the action that makes it, as Writing Data describes. So only two things refuse a batch for its size: a proxy in front of the app with a lower limit, and the server when the app lowered `max_write_batch_size` after the browser queued the batch, or while a tab opened before that deploy still checks against the old limit. Either answers 413, and the browser drops the batch, undoes its writes and doesn't store a copy. The browser console says how big the request was, how big a request the proxy has to let through, and that lowering `max_write_batch_size` under `:sync` is the other way out. It leaves the request's size out when a tab running an older Hologram version passed the answer on. When the server refused the request itself, it says instead that no proxy setting lets the request through, and that a tab which loaded with a higher `max_write_batch_size` than the server's checks its batches against that one until it reloads. The app isn't told yet. The batches behind it go. A proxy that cuts the connection instead looks like being offline, so the batch stays in the queue and the ones behind it wait.
 
-To avoid both, let request bodies of at least 8,064,000 bytes through to `/hologram/write`. That's 8,000,000 for the writes and 64,000 for the rest of the request. nginx allows 1 MB by default, and `client_max_body_size` raises it. The request body limit in the app's own endpoint doesn't apply to this path. Hologram reads the body itself, so the browser sends it without a `Content-Type` header, which makes `Plug.Parsers` leave it unread. Nothing in front of the app may add that header. The app's parsers would read the body first, and no batch would get through.
+To avoid both, let request bodies of at least 8,064,000 bytes through to `/hologram/write`. That's 8,000,000 for the writes, the default of `max_write_batch_size`, and 64,000 for the rest of the request. With a higher `max_write_batch_size`, add 64,000 to it. nginx allows 1 MB by default, and its `client_max_body_size` directive raises it. If the proxy's limit has to stay lower, set `max_write_batch_size` 64,000 bytes below it, so actions stop a batch before the proxy would refuse it. For nginx's default of 1 MB, which is 1,048,576 bytes, that's at most 984,576. The request body limit in the app's own endpoint doesn't apply to this path. Hologram reads the body itself, so the browser sends it without a `Content-Type` header, which makes `Plug.Parsers` leave it unread. Nothing in front of the app may add that header. The app's parsers would read the body first, and no batch would get through.
 
 Writes can wait offline for days, with no limit on how many or how long. What can end them is the browser clearing the site's storage, which Safari does to a site not visited for seven days. Hologram asks the browser to keep the storage when the browser allows that without asking the user, and an app the user installed to the home screen keeps its storage.
 
@@ -7542,6 +7542,24 @@ Hologram doesn't convert between other types. For those, and for values that don
 A value changed to `:string` takes the text PostgreSQL gives it in UTC: a datetime becomes text like `2026-01-05 05:00:00+00`, a date like `2026-01-05`, and a float keeps every digit, like `0.30000000000000004`. Conversions, the checks before them and backfills all run in UTC, with ISO dates and exact float text, whatever the settings of the database, its role or its server say.
 
 A to-one relationship can become a to-many one and keeps its links. The other way isn't supported, so delete the relationship and add it again.
+
+`update_relationship` with `type:` points a relationship at another entity type:
+
+```elixir
+update_relationship :owner, type: MyApp.Member
+```
+
+The entities keep the IDs they hold, so each ID has to belong to an entity of the new type. If one doesn't, the migration fails and the error says how many don't. A generated migration warns about this in a comment above the line.
+
+To drop the values instead, delete the relationship and add it again:
+
+```elixir
+delete_relationship :owner
+add_relationship :owner, MyApp.Member, optional: true
+```
+
+To make entities of the new type from the values, add the relationship under another name with a `create` backfill, as Moving Values into New Entities below shows, then delete the old one and rename the new one.
+
 
 ##### Deleting Enum Values
 
@@ -9378,7 +9396,7 @@ A package's components share the page's refs with the app. See the "Refs Are Pag
 
 Hologram is configured under the `:hologram` key in your config files, and reads a few things from environment variables. Almost everything is optional. The defaults are chosen so that a new app needs no configuration in development. Outside `dev` and `test`, an app needs `SECRET_KEY_BASE`, and the `database` settings if it has entities.
 
-**Note:** These settings belong in `config/config.exs`, or in an environment-specific file such as `config/prod.exs`. The compiler reads them while it builds the client bundles, so changing one requires recompiling, not just restarting - and setting one in `config/runtime.exs` has no effect on a release, whose bundles were compiled long before that file is evaluated. The exceptions are `content_security_policy`, `database` and `sync`, which work from `config/runtime.exs` too.
+**Note:** These settings belong in `config/config.exs`, or in an environment-specific file such as `config/prod.exs`. The compiler reads them while it builds the client bundles, so changing one requires recompiling, not just restarting - and setting one in `config/runtime.exs` has no effect on a release, whose bundles were compiled long before that file is evaluated. The exceptions, which work from `config/runtime.exs` too, are `content_security_policy`, `database` and every `sync` key but `max_write_batch_size`.
 
 #### Client Diagnostics
 
@@ -9463,8 +9481,21 @@ See the Database Setup documentation for the details.
 
 How the server keeps browsers in sync. The keys:
 
+- `max_write_batch_size` - how many bytes the writes of one action may take, counted as the JSON the browser sends, 8,000,000 by default.
 - `pool_size` - how many database connections each server opens for first loads and catch-ups, 4 by default.
 - `rebuild_local_databases` - whether every browser downloads its data again, `false` by default.
+
+`max_write_batch_size` sets the limit in the browser and on the server. A write that would take an action's batch past it raises a `Hologram.WriteBatchTooLargeError`, and the server refuses a request over the limit plus 64,000 bytes for the rest of the request. The default is the same as the default length of Phoenix's `Plug.Parsers`, and like that one, it can be raised. It takes any positive integer, and any other value raises an `ArgumentError`.
+
+```elixir
+config :hologram, :sync, max_write_batch_size: 984_576
+```
+
+Lower it when a proxy in front of the app refuses bigger requests. A request carries up to 64,000 bytes besides the writes, so set it that much below the proxy's limit, like 984,576 for nginx's default of 1 MB. Lowering it also refuses batches whose request is over the new limit plus 64,000 bytes when browsers queued them before the change, or when tabs opened before the deploy made them, since those tabs keep checking against the old limit. A higher limit lets one write request take more of the server's memory while the server reads it.
+
+Unlike the other `:sync` settings, `max_write_batch_size` belongs in `config/config.exs`, not `config/runtime.exs`. Compiling puts it into the runtime bundle, where the browser checks batches against it. When the server reads a different value, the app refuses to start with an error that names both. See One Action, One Batch in the Writing Data documentation and Offline Writes and Retries in the Sync and Offline documentation.
+
+`pool_size` takes a positive number, so the smallest pool is 1. Count these connections against the database's connection limit.
 
 ```elixir
 config :hologram, :sync, pool_size: 4
