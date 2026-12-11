@@ -519,10 +519,11 @@ export default class Sse {
         $.#limitPending = null;
       }
 
-      // A connect another one overtook leaves the waiters to it. One that ends with no stream ends
-      // the wait: whatever opens one next, a retry after a backoff or a follow once the server says
-      // who the tab is, comes later than a caller can be kept waiting for.
-      if (!isStale() && !$.hasStream()) {
+      // A connect another one overtook leaves the waiters to it, and so does one that ends with no
+      // stream but a retry scheduled: the waiters wait for the retry's stream, up to their own
+      // deadline (see reattach). One that ends with nothing scheduled ends the wait: a follow once
+      // the server says who the tab is comes later than a caller can be kept waiting for.
+      if (!isStale() && !$.hasStream() && $.reconnectTimer === null) {
         $.#settleOpenWaiters(false);
       }
     }
@@ -534,7 +535,8 @@ export default class Sse {
     Logger.debug(`SSE stream lost: ${reason}`);
 
     $.closeStream();
-    $.#settleOpenWaiters(false);
+
+    // The waiters for a stream that died before it opened wait for the retry's (see reattach).
     $.scheduleReconnect();
   }
 
@@ -590,10 +592,12 @@ export default class Sse {
   // the session of the stream's request before it answers the 200 that opens it, so once it has
   // opened, a command the server checks against that session can go. A connect that replaces this
   // one, like the data layer's own reconnect as it follows the identity, is waited for in its
-  // place. The answer is false once the connects end with no stream: the page was left, a
-  // handshake was refused or failed, opened nothing, or the stream died before it opened. It's also
-  // false once Config.reattachTimeoutMs passes with no answer, as with a handshake or a stream that
-  // never answers: the caller stops waiting, while the connects go on for the page's realtime work.
+  // place, and so is the retry a refused or failed handshake, or a stream that died before it
+  // opened, schedules. The answer is false once the connects end with no stream and none to come:
+  // the page was left, or the data layer's handshake opened nothing. It's also false once
+  // Config.reattachTimeoutMs passes with no answer, as with retries that keep failing or a
+  // handshake or a stream that never answers: the caller stops waiting, while the connects go on
+  // for the page's realtime work.
   //
   // A page that hasn't asked for the stream yet, or has been left, has none to open again.
   static reattach() {
@@ -649,7 +653,10 @@ export default class Sse {
     $.reconnectAttempts++;
     const delay = $.computeReconnectDelay($.reconnectAttempts);
 
-    $.reconnectTimer = setTimeout(() => $.connect(), delay);
+    $.reconnectTimer = setTimeout(() => {
+      $.reconnectTimer = null;
+      $.connect();
+    }, delay);
   }
 
   // Opens the stream the first time it is called, and does nothing after that: the page asks

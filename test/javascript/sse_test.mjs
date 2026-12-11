@@ -900,29 +900,69 @@ describe("Sse", () => {
       assert.isTrue(reattaching.opened);
     });
 
-    it("answers false when the handshake is refused", async () => {
-      stubHandshakeResponse({ok: false, status: 503});
+    // The server was busy, say: the retry's stream is the one that counts.
+    it("waits for the stream of the retry after a refused handshake", async () => {
+      fetchStub.onSecondCall().resolves({ok: false, status: 503});
 
-      const opened = await Sse.reattach();
+      const reattaching = watch(Sse.reattach());
+      await clock.tickAsync(0);
 
-      assert.isFalse(opened);
+      assert.isFalse(reattaching.isSettled);
+      assert.equal(streams.length, 1);
+
+      await clock.tickAsync(Sse.computeReconnectDelay(1));
+
+      assert.isFalse(reattaching.isSettled);
+      assert.equal(streams.length, 2);
+
+      streams[1].onopen({});
+      await clock.tickAsync(0);
+
+      assert.isTrue(reattaching.opened);
     });
 
-    it("answers false when the handshake throws", async () => {
-      fetchStub.rejects(new Error("network down"));
+    it("waits for the stream of the retry after a handshake that throws", async () => {
+      fetchStub.onSecondCall().rejects(new Error("network down"));
 
-      const opened = await Sse.reattach();
+      const reattaching = watch(Sse.reattach());
+      await clock.tickAsync(0);
 
-      assert.isFalse(opened);
+      assert.isFalse(reattaching.isSettled);
+
+      await clock.tickAsync(Sse.computeReconnectDelay(1));
+
+      streams[1].onopen({});
+      await clock.tickAsync(0);
+
+      assert.isTrue(reattaching.opened);
     });
 
-    it("answers false when the stream dies before it opens", async () => {
+    it("waits for the stream of the retry after one that died before it opened", async () => {
       const reattaching = watch(Sse.reattach());
       await clock.tickAsync(0);
 
       streams[1].onerror({type: "error"});
       await clock.tickAsync(0);
 
+      assert.isFalse(reattaching.isSettled);
+
+      await clock.tickAsync(Sse.computeReconnectDelay(1));
+
+      streams[2].onopen({});
+      await clock.tickAsync(0);
+
+      assert.isTrue(reattaching.opened);
+    });
+
+    it("answers false once the deadline passes with every retry refused", async () => {
+      stubHandshakeResponse({ok: false, status: 503});
+
+      const reattaching = watch(Sse.reattach());
+
+      await clock.tickAsync(Config.reattachTimeoutMs - 1);
+      assert.isFalse(reattaching.isSettled);
+
+      await clock.tickAsync(1);
       assert.isFalse(reattaching.opened);
     });
 
