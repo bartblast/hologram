@@ -120,18 +120,18 @@ defmodule Hologram.Realtime.SSE.IdentityUserRowTest do
     published_before = FinalSeq.published()
     sync_tokens_digest_before = await_in_task(&FinalSeq.sync_tokens_digest/0)
 
-    on_exit(fn -> FinalSeq.publish(published_before, sync_tokens_digest_before) end)
+    on_exit(fn -> FinalSeq.publish(published_before, sync_tokens_digest_before, nil) end)
 
     user =
       %{email: "sse_identity_5@example.com", password_hash: "hash_5sUa"}
       |> Module14.new()
       |> DB.create!()
 
-    FinalSeq.publish(FinalSeq.all_final(), @sync_tokens_digest)
+    FinalSeq.publish(FinalSeq.all_final(), @sync_tokens_digest, nil)
 
     # The read asks for it before its query binds the limit.
     stub(QueryCacheMock, :persistent_term_key, fn ->
-      FinalSeq.publish(0, @other_sync_tokens_digest)
+      FinalSeq.publish(0, @other_sync_tokens_digest, nil)
 
       QueryCacheStub.persistent_term_key()
     end)

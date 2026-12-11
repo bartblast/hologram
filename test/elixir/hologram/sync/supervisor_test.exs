@@ -139,12 +139,21 @@ defmodule Hologram.Sync.SupervisorTest do
       assert opts[:instance] == Instance.default()
     end
 
-    test "publishes the final limit with its digest of the sync tokens for the node's queries" do
+    test "publishes the final limit with its digest of the sync tokens and run for the node's queries" do
       spec = child_spec_of(Dispatcher)
 
       assert {Dispatcher, :start_link, [opts]} = spec.start
-      assert opts[:publish] == (&FinalSeq.publish/2)
+      assert opts[:publish] == (&FinalSeq.publish/3)
       assert opts[:published] == (&FinalSeq.published/0)
+    end
+
+    test "has the dispatcher vouch for the final limit it published" do
+      spec = child_spec_of(Dispatcher)
+
+      assert {Dispatcher, :start_link, [opts]} = spec.start
+      assert opts[:doubts] == (&FinalSeq.doubts/0)
+      assert opts[:final_checked] == (&FinalSeq.checked?/0)
+      assert opts[:vouch] == (&FinalSeq.vouch/2)
     end
 
     # Nothing before the dispatcher is restarted when the dispatcher crashes, and sessions are not

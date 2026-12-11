@@ -46,6 +46,11 @@ defmodule Hologram.Sync.Dispatcher do
   # serials (see the cost check in #1784).
   @default_recheck_interval_ms 10
 
+  # How soon a round looks again while the published limit is unchecked, as right after the server
+  # restarted: no number reads as final until a round vouches for it, so a round that couldn't work
+  # out the limit or wasn't counted can't leave every number hidden until the poll.
+  @default_unchecked_retry_ms 100
+
   @doc """
   Starts the dispatcher.
 
@@ -114,19 +119,37 @@ defmodule Hologram.Sync.Dispatcher do
   was last found in the log in, which a dispatcher resuming checks in a new run before it reads. It
   is optional: without one the edge lives in this process alone, and dies with it.
 
-  `:publish` is called with the seq every number at or below which is final, and the digest of the
-  sync tokens it was worked out under (see `Hologram.DB.Oplog.sync_tokens_digest/0`), each time the
-  place moves or the digest is first known, so that queries can tell a final number from one a
-  running save may yet be ordered below (see `Hologram.Sync.FinalSeq`). A round that moves the limit
-  publishes it before the handler is called, so a session joining too late to be in the round's list
-  reads it as it joins. A dispatcher resuming publishes its place or the limit published before it,
-  whichever is higher, with the digest remembered beside the place, so a restart in the middle of a
-  round never lowers it. It is called with 0 and nil when the dispatcher starts with nowhere to
-  resume from and once a loss is found. It is optional, and does nothing unless given: only the
-  node's own dispatcher publishes.
+  `:publish` is called with the seq every number at or below which is final, the digest of the
+  sync tokens it was worked out under (see `Hologram.DB.Oplog.sync_tokens_digest/0`) and the server
+  run the round that worked it out or checked it read (see `Hologram.Sync.FinalLimit.run/1`), each
+  time the place moves or the digest or the run is first known, so that queries can tell a final
+  number from one a running save may yet be ordered below (see `Hologram.Sync.FinalSeq`). The first
+  round counted in a new run publishes the limit again under that run even when it didn't move. A
+  round that moves the limit publishes it before the handler is called, so a session joining too
+  late to be in the round's list reads it as it joins. A dispatcher resuming publishes its place or
+  the limit published before it, whichever is higher, with the digest remembered beside the place
+  and the run the place kept as final was last found in the log in, or nil when it names none, so a
+  restart in the middle of a round never lowers it. It is called with 0, nil and nil when the
+  dispatcher starts with nowhere to resume from and once a loss is found. It is optional, and does
+  nothing unless given: only the node's own dispatcher publishes.
 
   `:published` reads the limit last published on this node, which a dispatcher resuming publishes
   again when it is above its place. It is optional, and reads 0 unless given.
+
+  `:doubts` reads how many times a connection of this node opened in a server run other than the
+  published limit's (see `Hologram.Sync.FinalSeq.doubts/0`), which a round reads before its first
+  statement. It is optional, and reads 0 unless given.
+
+  `:vouch` is called with the round's run and the count `:doubts` read before it after every
+  counted round that read on, which has the published limit stand as checked when it was worked out
+  or checked in that run (see `Hologram.Sync.FinalSeq.vouch/2`): a doubt added before the count was
+  read came from a connection that read an older run, or none, as the round read the published
+  limit's after it. It is optional, and does nothing unless given.
+
+  `:final_checked` answers whether the published limit is checked (see
+  `Hologram.Sync.FinalSeq.checked?/0`). While it isn't, no number reads as final, so a round looks
+  again `:unchecked_retry_ms` after, 100 ms unless the option says otherwise, rather than waiting
+  for the poll. It is optional, and answers true unless given.
 
   `:recheck_interval_ms` is how soon a round waiting for a save looks again, 10 ms unless the
   option says otherwise.
@@ -155,20 +178,25 @@ defmodule Hologram.Sync.Dispatcher do
     state = %{
       advance: Keyword.get(opts, :advance, &FinalLimit.advance/1),
       cursor: Keyword.get(opts, :cursor),
+      doubts: Keyword.get(opts, :doubts, fn -> 0 end),
       # The highest place published as final, or about to be, with the server run it was last
       # found in the log in, or nil before the first: the one last put in the read edge, or noted
       # without one (see `keep_final/2` and `check_final/1`). Never below the place.
       final_kept: nil,
       handler: Keyword.fetch!(opts, :handler),
       limit: FinalLimit.new(),
+      # Named apart from `final_checked?/1`, which asks whether the place kept as final was checked.
+      limit_checked: Keyword.get(opts, :final_checked, fn -> true end),
       notifications: Keyword.get(opts, :notifications),
       on_loss: Keyword.get(opts, :on_loss, fn -> :ok end),
       poll_interval_ms: Keyword.get(opts, :poll_interval_ms, @default_poll_interval_ms),
       prepared_since: nil,
-      publish: Keyword.get(opts, :publish, fn _seq, _sync_tokens_digest -> :ok end),
+      publish: Keyword.get(opts, :publish, fn _seq, _sync_tokens_digest, _run -> :ok end),
       published: Keyword.get(opts, :published, fn -> 0 end),
       # The seq last published, which nothing short of a loss publishes below.
       published_seq: 0,
+      # The server run last published with the seq.
+      published_run: nil,
       # The digest of the sync tokens last published with the seq.
       published_sync_tokens_digest: nil,
       # The digest of the sync tokens the place was taken under, read from the first round's run
@@ -186,7 +214,9 @@ defmodule Hologram.Sync.Dispatcher do
       # `{first, last}` ranges in order (see `Hologram.DB.Oplog.read_unsent/2`).
       sent_through: nil,
       start_place: Keyword.get(opts, :start_place, &FinalLimit.start_place/0),
+      unchecked_retry_ms: Keyword.get(opts, :unchecked_retry_ms, @default_unchecked_retry_ms),
       unsent: [],
+      vouch: Keyword.get(opts, :vouch, fn _run, _doubts -> :ok end),
       # When rounds began finding nowhere to start from, or :warned once that was said.
       unstarted_since: nil
     }
@@ -347,13 +377,19 @@ defmodule Hologram.Sync.Dispatcher do
   # one that found a loss and couldn't change the digest of the sync tokens: its sessions are still
   # running, under a place the server may have lost. Nor does one whose place kept as final isn't
   # checked in its run yet (see `check_final/1`).
+  #
+  # The doubt count is read before the round's first statement, so a round that reads on vouches
+  # only for the doubts added before it (see `vouch/2`).
   defp dispatch(state) do
+    doubts = state.doubts.()
+
     case advance_limit(state) do
       {:ok, advanced} ->
         if advanced.pending_rotation == nil and FinalLimit.counted?(advanced.limit) and
              final_checked?(advanced) do
           advanced
           |> read_to(FinalLimit.place(advanced.limit))
+          |> vouch(doubts)
           |> watch_unstarted()
           |> schedule_recheck()
         else
@@ -581,32 +617,35 @@ defmodule Hologram.Sync.Dispatcher do
 
   defp resume(state), do: dispatch(state)
 
-  defp publish(state, seq, sync_tokens_digest) do
-    state.publish.(seq, sync_tokens_digest)
+  defp publish(state, seq, sync_tokens_digest, run) do
+    state.publish.(seq, sync_tokens_digest, run)
 
-    %{state | published_seq: seq, published_sync_tokens_digest: sync_tokens_digest}
+    %{
+      state
+      | published_run: run,
+        published_seq: seq,
+        published_sync_tokens_digest: sync_tokens_digest
+    }
   end
 
   # A seq at or below the one last published is final already, so only a higher one is published: a
   # round without a limit yet, as one resumed or started at a start place has, keeps its place,
   # which can be below the limit published before it. The first publish under a digest goes out
   # even when the seq isn't higher, as for an empty log, whose limit is 0, so that the digest goes
-  # out.
-  defp publish_above(
-         %{
-           published_seq: published_seq,
-           published_sync_tokens_digest: sync_tokens_digest,
-           sync_tokens_digest: sync_tokens_digest
-         } = state,
-         seq
-       )
-       when seq <= published_seq,
-       do: state
+  # out. So does the first under a run, so that the round's vouch finds the published limit under
+  # the run it read (see `vouch/2`). Called only in counted rounds, so the place was read in the
+  # round's run.
+  defp publish_above(state, seq) do
+    run = FinalLimit.run(state.limit)
 
-  defp publish_above(state, seq),
-    do: publish(state, max(seq, state.published_seq), state.sync_tokens_digest)
+    if seq <= state.published_seq and
+         state.published_sync_tokens_digest == state.sync_tokens_digest and
+         state.published_run == run,
+       do: state,
+       else: publish(state, max(seq, state.published_seq), state.sync_tokens_digest, run)
+  end
 
-  defp publish_none(state), do: publish(state, 0, nil)
+  defp publish_none(state), do: publish(state, 0, nil, nil)
 
   # The place's seq is final: the place is the limit, or a cursor above it every save at or below
   # which was read. So is the limit published before it, which a dispatcher that crashed after
@@ -614,10 +653,14 @@ defmodule Hologram.Sync.Dispatcher do
   # which the first counted round of the new run finds from the place kept as final, at or above
   # that limit (see `check_final/1`). A final kept above the limit published stays unpublished: the
   # dispatcher before died before publishing it, and nothing has checked it since.
+  #
+  # Published under the run the final kept was last found in the log in, which every final
+  # published before it was checked in, or under none when it names none. Under the digest and the
+  # run the cell published before names too, the cell and whatever vouched for it stay.
   defp publish_resumed(%{cursor: nil} = state), do: publish_none(state)
 
-  defp publish_resumed(%{cursor: {seq, _transaction_id, _at}} = state) do
-    publish(state, max(seq, state.published.()), state.sync_tokens_digest)
+  defp publish_resumed(%{cursor: {seq, _transaction_id, _at}, final_kept: {_place, run}} = state) do
+    publish(state, max(seq, state.published.()), state.sync_tokens_digest, run)
   end
 
   defp put_final(state, final) do
@@ -663,16 +706,20 @@ defmodule Hologram.Sync.Dispatcher do
 
   # One look at a time: a round run meanwhile, by a wake or the poll, leaves the one scheduled be.
   defp schedule_recheck(%{recheck_scheduled: false} = state) do
-    if FinalLimit.waiting?(state.limit) do
-      Process.send_after(self(), :recheck, state.recheck_interval_ms)
-
-      %{state | recheck_scheduled: true}
-    else
-      state
+    cond do
+      FinalLimit.waiting?(state.limit) -> schedule_recheck_in(state, state.recheck_interval_ms)
+      not state.limit_checked.() -> schedule_recheck_in(state, state.unchecked_retry_ms)
+      true -> state
     end
   end
 
   defp schedule_recheck(state), do: state
+
+  defp schedule_recheck_in(state, interval_ms) do
+    Process.send_after(self(), :recheck, interval_ms)
+
+    %{state | recheck_scheduled: true}
+  end
 
   # Called with a round counted, so the start place is read in the run the limit was, under the
   # digest of the sync tokens that round read. Nothing is handed on: every session reads the edge,
@@ -722,6 +769,17 @@ defmodule Hologram.Sync.Dispatcher do
   defp skipped(previous, [seq | seqs]) when seq == previous + 1, do: skipped(seq, seqs)
 
   defp skipped(previous, [seq | seqs]), do: [{previous + 1, seq - 1} | skipped(seq, seqs)]
+
+  # A round that read on read the published limit's run when the limit was worked out or checked in
+  # its own, so a doubt added before the count was read, ahead of the round's first statement, came
+  # from a connection that read an older run, or none, and no longer stands.
+  defp vouch(state, doubts) do
+    run = FinalLimit.run(state.limit)
+
+    state.vouch.(run, doubts)
+
+    state
+  end
 
   defp wake_up(state) do
     # Draining first is what makes the drain safe: the round after it notes the serials handed out

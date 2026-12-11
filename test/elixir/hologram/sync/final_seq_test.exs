@@ -92,13 +92,13 @@ defmodule Hologram.Sync.FinalSeqTest do
 
   describe "sync_tokens_digest/0" do
     test "returns the published digest" do
-      :ok = publish(4_216, @sync_tokens_digest)
+      :ok = publish(4_216, @sync_tokens_digest, nil)
 
       assert sync_tokens_digest() == @sync_tokens_digest
     end
 
     test "returns the published digest in every process" do
-      :ok = publish(4_216, @sync_tokens_digest)
+      :ok = publish(4_216, @sync_tokens_digest, nil)
 
       task = Task.async(fn -> sync_tokens_digest() end)
 
@@ -113,20 +113,20 @@ defmodule Hologram.Sync.FinalSeqTest do
     end
 
     test "returns the pinned digest while a pin is set" do
-      :ok = publish(4_216, @sync_tokens_digest)
+      :ok = publish(4_216, @sync_tokens_digest, nil)
 
       assert with_pinned(17, @other_sync_tokens_digest, fn -> sync_tokens_digest() end) ==
                @other_sync_tokens_digest
     end
 
     test "returns nil while a pin with no digest is set" do
-      :ok = publish(4_216, @sync_tokens_digest)
+      :ok = publish(4_216, @sync_tokens_digest, nil)
 
       assert with_pinned(17, fn -> sync_tokens_digest() end) == nil
     end
 
     test "returns nil in a test's sandbox" do
-      :ok = publish(4_216, @sync_tokens_digest)
+      :ok = publish(4_216, @sync_tokens_digest, nil)
 
       assert sandboxed(fn -> sync_tokens_digest() end) == nil
     end
@@ -154,7 +154,7 @@ defmodule Hologram.Sync.FinalSeqTest do
     end
 
     test "keeps the published digest of the sync tokens" do
-      :ok = publish(4_216, @sync_tokens_digest)
+      :ok = publish(4_216, @sync_tokens_digest, nil)
       :ok = publish(4_217)
 
       assert current() == 4_217
@@ -183,45 +183,43 @@ defmodule Hologram.Sync.FinalSeqTest do
     end
   end
 
-  describe "publish/2" do
+  describe "publish/3" do
     test "publishes the limit with its digest of the sync tokens" do
-      :ok = publish(4_216, @sync_tokens_digest)
+      :ok = publish(4_216, @sync_tokens_digest, nil)
 
       assert {current(), sync_tokens_digest()} == {4_216, @sync_tokens_digest}
     end
 
     test "moves the limit under the same digest" do
-      :ok = publish(4_216, @sync_tokens_digest)
-      :ok = publish(4_217, @sync_tokens_digest)
+      :ok = publish(4_216, @sync_tokens_digest, nil)
+      :ok = publish(4_217, @sync_tokens_digest, nil)
 
       assert {current(), sync_tokens_digest()} == {4_217, @sync_tokens_digest}
     end
 
     test "replaces both when the digest changes" do
-      :ok = publish(4_216, @sync_tokens_digest)
-      :ok = publish(17, @other_sync_tokens_digest)
+      :ok = publish(4_216, @sync_tokens_digest, nil)
+      :ok = publish(17, @other_sync_tokens_digest, nil)
 
       assert {current(), sync_tokens_digest()} == {17, @other_sync_tokens_digest}
     end
 
     test "leaves the limit of the digest before in its own cell" do
-      :ok = publish(4_216, @sync_tokens_digest)
+      :ok = publish(4_216, @sync_tokens_digest, nil)
       {ref, @sync_tokens_digest, nil} = :persistent_term.get({FinalSeq, :published})
 
-      :ok = publish(17, @other_sync_tokens_digest)
+      :ok = publish(17, @other_sync_tokens_digest, nil)
 
       assert :atomics.get(ref, 1) == 4_216
     end
 
     test "publishes nothing final with no digest" do
-      :ok = publish(4_216, @sync_tokens_digest)
-      :ok = publish(0, nil)
+      :ok = publish(4_216, @sync_tokens_digest, nil)
+      :ok = publish(0, nil, nil)
 
       assert {current(), sync_tokens_digest()} == {0, nil}
     end
-  end
 
-  describe "publish/3" do
     test "publishes the limit with its digest of the sync tokens and its run" do
       :ok = publish(4_216, @sync_tokens_digest, @run)
 
@@ -404,7 +402,7 @@ defmodule Hologram.Sync.FinalSeqTest do
 
   describe "published/0" do
     test "returns the published limit with no pin or sandbox in the way" do
-      :ok = publish(4_216, @sync_tokens_digest)
+      :ok = publish(4_216, @sync_tokens_digest, nil)
 
       assert with_pinned(17, fn -> published() end) == 4_216
       assert sandboxed(fn -> published() end) == 4_216
@@ -458,17 +456,17 @@ defmodule Hologram.Sync.FinalSeqTest do
     end
 
     test "has nothing published until it publishes", %{instance: instance} do
-      :ok = publish(4_216, @sync_tokens_digest)
+      :ok = publish(4_216, @sync_tokens_digest, nil)
 
       assert under_instance(instance, fn -> {current(), sync_tokens_digest(), published()} end) ==
                {0, nil, 0}
     end
 
     test "publishes its own pair, and leaves every other alone", %{instance: instance} do
-      :ok = publish(4_216, @sync_tokens_digest)
+      :ok = publish(4_216, @sync_tokens_digest, nil)
       other = Instance.new("my_db")
 
-      :ok = under_instance(instance, fn -> publish(17, @other_sync_tokens_digest) end)
+      :ok = under_instance(instance, fn -> publish(17, @other_sync_tokens_digest, nil) end)
       :ok = under_instance(other, fn -> publish(18) end)
 
       assert {current(), sync_tokens_digest()} == {4_216, @sync_tokens_digest}
@@ -480,20 +478,20 @@ defmodule Hologram.Sync.FinalSeqTest do
     end
 
     test "moves its limit under the same digest in the same cell", %{instance: instance} do
-      :ok = under_instance(instance, fn -> publish(17, @sync_tokens_digest) end)
+      :ok = under_instance(instance, fn -> publish(17, @sync_tokens_digest, nil) end)
       {ref, @sync_tokens_digest, nil} = Store.final_seq(instance.id)
 
-      :ok = under_instance(instance, fn -> publish(18, @sync_tokens_digest) end)
+      :ok = under_instance(instance, fn -> publish(18, @sync_tokens_digest, nil) end)
 
       assert Store.final_seq(instance.id) == {ref, @sync_tokens_digest, nil}
       assert under_instance(instance, fn -> published() end) == 18
     end
 
     test "takes a new cell with another digest", %{instance: instance} do
-      :ok = under_instance(instance, fn -> publish(17, @sync_tokens_digest) end)
+      :ok = under_instance(instance, fn -> publish(17, @sync_tokens_digest, nil) end)
       {ref, @sync_tokens_digest, nil} = Store.final_seq(instance.id)
 
-      :ok = under_instance(instance, fn -> publish(18, @other_sync_tokens_digest) end)
+      :ok = under_instance(instance, fn -> publish(18, @other_sync_tokens_digest, nil) end)
 
       assert :atomics.get(ref, 1) == 17
 
@@ -513,10 +511,10 @@ defmodule Hologram.Sync.FinalSeqTest do
     end
 
     test "pins the digest of the sync tokens published when it starts" do
-      :ok = publish(4_216, @sync_tokens_digest)
+      :ok = publish(4_216, @sync_tokens_digest, nil)
 
       assert with_pinned(fn ->
-               :ok = publish(17, @other_sync_tokens_digest)
+               :ok = publish(17, @other_sync_tokens_digest, nil)
                {current(), sync_tokens_digest()}
              end) == {4_216, @sync_tokens_digest}
     end
@@ -576,7 +574,7 @@ defmodule Hologram.Sync.FinalSeqTest do
     end
 
     test "restores the published pair once the function raises" do
-      :ok = publish(4_216, @sync_tokens_digest)
+      :ok = publish(4_216, @sync_tokens_digest, nil)
 
       assert_raise RuntimeError, fn ->
         with_pinned(17, @other_sync_tokens_digest, fn -> raise "failed" end)

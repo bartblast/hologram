@@ -466,7 +466,7 @@ defmodule Hologram.Sync.DispatcherTest do
   defp publishing do
     test_pid = self()
 
-    fn seq, sync_tokens_digest -> send(test_pid, {:published, seq, sync_tokens_digest}) end
+    fn seq, sync_tokens_digest, _run -> send(test_pid, {:published, seq, sync_tokens_digest}) end
   end
 
   describe ":publish" do
@@ -641,9 +641,9 @@ defmodule Hologram.Sync.DispatcherTest do
       test_pid = self()
       published = publishing()
 
-      publish = fn value, sync_tokens_digest ->
+      publish = fn value, sync_tokens_digest, run ->
         Process.put(:last_published, {value, sync_tokens_digest})
-        published.(value, sync_tokens_digest)
+        published.(value, sync_tokens_digest, run)
       end
 
       on_loss = fn -> send(test_pid, {:lost, Process.get(:last_published)}) end
@@ -680,7 +680,7 @@ defmodule Hologram.Sync.DispatcherTest do
       test_pid = self()
       read_edge = start_read_edge!()
 
-      publish = fn value, _sync_tokens_digest ->
+      publish = fn value, _sync_tokens_digest, _run ->
         send(test_pid, {:published, value, ReadEdge.final(read_edge)})
       end
 
@@ -759,7 +759,7 @@ defmodule Hologram.Sync.DispatcherTest do
       test_pid = self()
       read_edge = start_read_edge!()
 
-      publish = fn value, _sync_tokens_digest ->
+      publish = fn value, _sync_tokens_digest, _run ->
         send(test_pid, {:published, value, ReadEdge.final(read_edge)})
       end
 
@@ -841,7 +841,7 @@ defmodule Hologram.Sync.DispatcherTest do
 
       dispatcher =
         start_dispatcher!(
-          publish: fn value, digest -> send(test_pid, {:published, value, digest}) end,
+          publish: fn value, digest, _run -> send(test_pid, {:published, value, digest}) end,
           published: fn -> seq + 9 end,
           read_edge: read_edge
         )
@@ -994,6 +994,194 @@ defmodule Hologram.Sync.DispatcherTest do
       assert ReadEdge.final(read_edge) == {next, current_run()}
 
       settle(resumed)
+    end
+  end
+
+  defp publishing_runs do
+    test_pid = self()
+
+    fn seq, sync_tokens_digest, run ->
+      send(test_pid, {:published, seq, sync_tokens_digest, run})
+    end
+  end
+
+  describe "the server run published with the final limit" do
+    test "publishes the round's run with the limit, and none with nothing final" do
+      {seq, _transaction_id, _at} = seed(200, @entity_id)
+
+      dispatcher = start_dispatcher!(publish: publishing_runs())
+
+      sync_tokens_digest = Oplog.sync_tokens_digest()
+      run = current_run()
+
+      assert_receive {:published, 0, nil, nil}, 1_000
+      assert_receive {:published, ^seq, ^sync_tokens_digest, ^run}, 1_000
+
+      settle(dispatcher)
+    end
+
+    # The first counted round of a new run vouches for the limit only once it's published under
+    # that run.
+    test "publishes the same limit again once under a new run" do
+      {seq, _transaction_id, _at} = seed(200, @entity_id)
+      old_run = old_run()
+      {:ok, run_agent} = Agent.start_link(fn -> old_run end)
+
+      dispatcher = start_dispatcher!(advance: advance_in(run_agent), publish: publishing_runs())
+
+      sync_tokens_digest = Oplog.sync_tokens_digest()
+
+      assert_receive {:published, 0, nil, nil}, 1_000
+      assert_receive {:published, ^seq, ^sync_tokens_digest, ^old_run}, 1_000
+
+      Agent.update(run_agent, fn _run -> nil end)
+      wake(dispatcher)
+
+      run = current_run()
+
+      assert_receive {:published, ^seq, ^sync_tokens_digest, ^run}, 1_000
+
+      wake(dispatcher)
+      :sys.get_state(dispatcher)
+
+      refute_received {:published, _seq, _sync_tokens_digest, _run}
+
+      settle(dispatcher)
+    end
+
+    test "publishes the run of the final kept it resumes from" do
+      first = seed(200, @entity_id)
+      {final_seq, _transaction_id, _at} = final = seed(201, @entity_id)
+      sync_tokens_digest = Oplog.sync_tokens_digest()
+      old_run = old_run()
+      read_edge = start_read_edge!({first, sync_tokens_digest})
+      :ok = ReadEdge.put_final(read_edge, {final, old_run})
+
+      dispatcher =
+        start_dispatcher!(
+          publish: publishing_runs(),
+          published: fn -> final_seq end,
+          read_edge: read_edge
+        )
+
+      run = current_run()
+
+      assert_receive {:published, ^final_seq, ^sync_tokens_digest, ^old_run}, 1_000
+      assert_receive {:published, ^final_seq, ^sync_tokens_digest, ^run}, 1_000
+
+      settle(dispatcher)
+    end
+
+    test "publishes no run when the place it resumes from has no final kept" do
+      {seq, _transaction_id, _at} = first = seed(200, @entity_id)
+      sync_tokens_digest = Oplog.sync_tokens_digest()
+
+      dispatcher =
+        start_dispatcher!(
+          advance: sandbox_advance(running: ["a"]),
+          publish: publishing_runs(),
+          read_edge: start_read_edge!({first, sync_tokens_digest})
+        )
+
+      assert_receive {:published, ^seq, ^sync_tokens_digest, nil}, 1_000
+
+      settle(dispatcher)
+    end
+  end
+
+  defp vouching do
+    test_pid = self()
+
+    fn run, doubts -> send(test_pid, {:vouched, run, doubts}) end
+  end
+
+  describe ":vouch" do
+    # A doubt added once the round's first statement ran may come from a connection that read a
+    # newer run than the round, so it isn't vouched away.
+    test "vouches after a counted round with the doubt count read before it" do
+      seed(200, @entity_id)
+      {:ok, doubts_agent} = Agent.start_link(fn -> 0 end)
+      advance = sandbox_advance()
+
+      doubting_advance = fn limit ->
+        Agent.update(doubts_agent, &(&1 + 1))
+
+        advance.(limit)
+      end
+
+      dispatcher =
+        start_dispatcher!(
+          advance: doubting_advance,
+          doubts: fn -> Agent.get(doubts_agent, & &1) end,
+          vouch: vouching()
+        )
+
+      run = current_run()
+
+      assert_receive {:vouched, ^run, 0}, 1_000
+
+      wake(dispatcher)
+
+      assert_receive {:vouched, ^run, 1}, 1_000
+
+      settle(dispatcher)
+    end
+
+    test "doesn't vouch after a round that couldn't work out the limit" do
+      place = seed(200, @entity_id)
+
+      failing = fn _limit ->
+        raise DBConnection.ConnectionError, "the connection dropped"
+      end
+
+      dispatcher = start_dispatcher!(advance: failing, cursor: place, vouch: vouching())
+
+      wake(dispatcher)
+      :sys.get_state(dispatcher)
+
+      refute_received {:vouched, _run, _doubts}
+
+      settle(dispatcher)
+    end
+
+    test "doesn't vouch after a round that isn't counted" do
+      place = seed(200, @entity_id)
+      advance = sandbox_advance()
+      uncounted = fn limit -> %{advance.(limit) | counted: false} end
+
+      dispatcher = start_dispatcher!(advance: uncounted, cursor: place, vouch: vouching())
+
+      wake(dispatcher)
+      :sys.get_state(dispatcher)
+
+      refute_received {:vouched, _run, _doubts}
+
+      settle(dispatcher)
+    end
+
+    test "doesn't vouch until the place kept as final is checked in the round's run" do
+      first = seed(200, @entity_id)
+      read_edge = start_read_edge!({first, Oplog.sync_tokens_digest()})
+      :ok = ReadEdge.put_final(read_edge, {first, old_run()})
+      round_run = Oplog.run_sync_tokens_digest(current_run()) <> "/1"
+      {:ok, run_agent} = Agent.start_link(fn -> round_run end)
+
+      dispatcher =
+        start_dispatcher!(advance: advance_in(run_agent), read_edge: read_edge, vouch: vouching())
+
+      wake(dispatcher)
+      :sys.get_state(dispatcher)
+
+      refute_received {:vouched, _run, _doubts}
+
+      Agent.update(run_agent, fn _run -> nil end)
+      wake(dispatcher)
+
+      run = current_run()
+
+      assert_receive {:vouched, ^run, 0}, 1_000
+
+      settle(dispatcher)
     end
   end
 
@@ -1754,6 +1942,51 @@ defmodule Hologram.Sync.DispatcherTest do
       assert System.convert_time_unit(second_at - first_at, :native, :millisecond) >= 150
 
       settle(dispatcher)
+    end
+  end
+
+  describe "handle :recheck, while the published limit is unchecked" do
+    test "looks again soon" do
+      dispatcher = start_dispatcher!(final_checked: fn -> false end, unchecked_retry_ms: 20)
+
+      :erlang.trace(dispatcher, true, [:receive])
+
+      assert_receive {:trace, ^dispatcher, :receive, :recheck}, @poll_timeout_ms
+      assert_receive {:trace, ^dispatcher, :receive, :recheck}, @poll_timeout_ms
+
+      settle(dispatcher)
+    end
+
+    test "stops looking again once it's checked" do
+      {:ok, checked_agent} = Agent.start_link(fn -> false end)
+
+      dispatcher =
+        start_dispatcher!(
+          final_checked: fn -> Agent.get(checked_agent, & &1) end,
+          unchecked_retry_ms: 20
+        )
+
+      :erlang.trace(dispatcher, true, [:receive])
+
+      assert_receive {:trace, ^dispatcher, :receive, :recheck}, @poll_timeout_ms
+
+      Agent.update(checked_agent, fn _checked -> true end)
+
+      # The look scheduled before can still come, and its round schedules none.
+      wait_until(fn -> not :sys.get_state(dispatcher).recheck_scheduled end)
+      flush_rechecks(dispatcher)
+
+      refute_receive {:trace, ^dispatcher, :receive, :recheck}, 100
+
+      settle(dispatcher)
+    end
+  end
+
+  defp flush_rechecks(dispatcher) do
+    receive do
+      {:trace, ^dispatcher, :receive, _message} -> flush_rechecks(dispatcher)
+    after
+      0 -> :ok
     end
   end
 

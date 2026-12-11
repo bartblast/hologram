@@ -158,13 +158,6 @@ defmodule Hologram.Sync.FinalSeq do
 
   @doc """
   Publishes a new limit for every process of the calling process's instance, with the digest of the
-  sync tokens it was worked out under, or nil when it was worked out under none, and no server run.
-  """
-  @spec publish(non_neg_integer, String.t() | nil) :: :ok
-  def publish(seq, sync_tokens_digest), do: publish(seq, sync_tokens_digest, nil)
-
-  @doc """
-  Publishes a new limit for every process of the calling process's instance, with the digest of the
   sync tokens it was worked out under, or nil when it was worked out under none, and the server run
   the round that worked it out or checked it read, or nil when there was none. Another digest or
   run comes with a new cell, which no round has vouched for yet (see `vouch/2`).

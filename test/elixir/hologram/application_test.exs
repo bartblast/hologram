@@ -95,7 +95,7 @@ defmodule Hologram.ApplicationTest do
           System.delete_env("HOLOGRAM_ENV")
         end
 
-        FinalSeq.publish(published_before, sync_tokens_digest_before)
+        FinalSeq.publish(published_before, sync_tokens_digest_before, nil)
       end)
 
       # A release built as dev, run the way its error message advises.
