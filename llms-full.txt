@@ -1733,7 +1733,7 @@ Your app's static files, like stylesheets, images, fonts and media, live in `pri
 
 #### Where Static Files Live
 
-Phoenix serves the files in your app's `priv/static` directory. A new Phoenix app keeps its stylesheet in `assets/css/app.css` and its JavaScript in `assets/js/app.js`, and builds them into `priv/static/assets/css/app.css` and `priv/static/assets/js/app.js`. In `dev`, the tailwind and esbuild watchers in your endpoint config rebuild them when you change them. A release build runs `mix assets.deploy` before `mix release`, which builds minified copies of the assets and runs `mix phx.digest`.
+Phoenix serves the files in your app's `priv/static` directory. A new Phoenix app keeps its stylesheet in `assets/css/app.css` and its JavaScript in `assets/js/app.js`, and builds them into `priv/static/assets/css/app.css` and `priv/static/assets/js/app.js`. In `dev`, the tailwind and esbuild watchers in your endpoint config rebuild them when you change them. For a release, run `mix assets.deploy` before `mix release`. It builds minified copies of the assets and runs `mix phx.digest`.
 
 Apps generated with Phoenix 1.7 build to `priv/static/assets/app.css` and `priv/static/assets/app.js` instead, without the `css` and `js` folders. The examples on this page use the Phoenix 1.8 paths, so use the ones your app builds to.
 
@@ -8637,7 +8637,7 @@ In `dev`, when the database doesn't match the data model, every page shows a but
 - A release built as `dev` or `test` boots only when `HOLOGRAM_ENV` names that same environment.
 - A release built as any other environment refuses to boot when `HOLOGRAM_ENV` names `dev` or `test`.
 
-A release build runs `mix assets.deploy` before `mix release`, so `asset_path/1` links the digested files. See the Assets documentation.
+Run `mix assets.deploy` before `mix release`. It builds minified copies of your assets and runs `mix phx.digest`, so `asset_path/1` links the digested files. The Dockerfile that `mix phx.gen.release --docker` generates already runs it. See the Assets documentation.
 
 #### Protecting the Production Database
 
