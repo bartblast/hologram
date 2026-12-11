@@ -261,7 +261,10 @@ defmodule Hologram.Test.SyncClient do
         {~c"cookie", ~c"#{session.cookie}"},
         {~c"x-csrf-token", ~c"#{session.csrf_token}"}
       ],
-      ~c"application/json",
+      # The browser sends the batch with no content type, so the host's Plug.Parsers leaves the body
+      # for the write route to read (see Hologram.WriteBatch.Body). :httpc always sends one, so it's
+      # one no parser takes: a JSON one would have the host's JSON parser read the body first.
+      ~c"application/octet-stream",
       body
     }
 

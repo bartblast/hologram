@@ -233,6 +233,48 @@ defmodule Hologram.Test.SyncClientTest do
     end
   end
 
+  describe "post_write_batch/4" do
+    # A host's JSON parser would read a body sent as JSON before the write route reads it itself,
+    # and the route would find none. The browser sends no content type; :httpc always sends one, so
+    # it sends one no parser takes. Answered by a bare socket that hands the request it got to the
+    # test.
+    test "sends the batch with a content type no host parser reads" do
+      {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+      {:ok, port} = :inet.port(listener)
+      test_pid = self()
+
+      Task.start_link(fn ->
+        {:ok, socket} = :gen_tcp.accept(listener)
+        send(test_pid, {:request, receive_request(socket, "")})
+
+        :ok =
+          :gen_tcp.send(
+            socket,
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n" <>
+              "content-length: 2\r\nconnection: close\r\n\r\n{}"
+          )
+
+        :gen_tcp.close(socket)
+      end)
+
+      session = %{
+        boot_data: %{"actorKey" => "u0123", "replicaId" => "r1", "replicaToken" => "t1"},
+        cookie: "my_cookie",
+        csrf_token: "my_csrf_token"
+      }
+
+      batch = %{batch_id: "b1", data_model_digest: "d1", instance_id: "i1", seq: 1, writes: []}
+
+      assert post_write_batch("http://127.0.0.1:#{port}", session, batch, 5_000) ==
+               {:ok, 200, %{}}
+
+      assert_received {:request, request}
+
+      assert request =~ ~r/^content-type: application\/octet-stream\r$/mi
+      assert request =~ ~r/^x-csrf-token: my_csrf_token\r$/mi
+    end
+  end
+
   describe "subscribe/5" do
     test "raises for a client whose page gave it no CSRF token" do
       client = client_holding([])
@@ -373,6 +415,16 @@ defmodule Hologram.Test.SyncClientTest do
       assert_raise RuntimeError,
                    "the session has no boot data, since its page is no Hologram page",
                    fn -> write_batch_body(session, batch) end
+    end
+  end
+
+  # Reads up to the end of the request's headers.
+  defp receive_request(socket, received) do
+    if String.contains?(received, "\r\n\r\n") do
+      received
+    else
+      {:ok, data} = :gen_tcp.recv(socket, 0, 5_000)
+      receive_request(socket, received <> data)
     end
   end
 end
