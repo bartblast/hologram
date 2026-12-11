@@ -312,6 +312,9 @@ defmodule HologramSyncTests.Consistency.Report do
         do: "  #{transaction.order} #{writer.name}: #{describe_ops(transaction)}"
       ),
       "",
+      "PLANNED PAIRED WRITES, by #{Enum.join(plan.pairs.clients, " and ")}",
+      Enum.map(plan.pairs.schedule, &"  #{inspect(&1)}"),
+      "",
       "COMMITS IN LOCK ORDER",
       for(
         {entry, index} <- Enum.with_index(outcome.history.entries),

@@ -11,6 +11,11 @@ defmodule HologramSyncTests.Consistency.Plan do
   # its plan didn't - a card another writer deleted - and roll back. About half the operations
   # change only values, and half change who may read what.
   #
+  # Every client with a user writes too, the way a browser tab does: a batch of one to three rows'
+  # names and titles now and then, some sealed right before a cut or while the tab is away. Now and
+  # then a board takes another board's name, which the server refuses for its unique key and the
+  # browser can't see coming. Two tabs of one user also write the same row at the same moment.
+  #
   # Worked out in a process of its own, whose random state the seed sets and nothing else draws
   # from, and which keeps the counters behind ids and values.
 
@@ -80,20 +85,29 @@ defmodule HologramSyncTests.Consistency.Plan do
   @typedoc """
   A planned run: its seed, the operations of the data written first, each writer's transactions -
   each a list of operations with the milliseconds to hold after each, and its place in the order the
-  plan picked them in - each client's user and schedule, and the state the plan expects its
-  operations to leave, taken one after another in that order: the ids of each type, the space and
-  user of each member and the notice and user of each block by id, each board's space and whether
-  it's archived, each card's board and tags, the viewer grants on boards as `{user_id, board_id}`
-  and the users with a type-wide one.
+  plan picked them in - each client's user and schedule, the paired writes, and the state the plan
+  expects its operations to leave, taken one after another in that order: the ids of each type, the
+  space and user of each member and the notice and user of each block by id, each board's space and
+  whether it's archived, each card's board and tags, the viewer grants on boards as
+  `{user_id, board_id}` and the users with a type-wide one.
 
   A schedule is what a client does in order once it first connects: `{:wait, ms}`, `:cut`,
   `:connect`, `:connect_cut_mid_fill` - connect, and cut the stream right after the first deltas
   frame it carries, so the cut lands part way through a fill or a catch-up - `:reload`, start the
   page again from what the store wrote down and connect, `:await_synced`, wait until the client is
-  told it holds everything, and `:await_writers`, wait until every writer has returned.
+  told it holds everything, `:await_writers`, wait until every writer has returned, and
+  `{:write, specs}` and `{:write_cut, specs}`, write the given values as `Client.write/3` takes them
+  - the second cutting the stream right after, so the batch is cut off between its send and its
+  answer.
+
+  The paired writes are a schedule of their own, of `{:wait, ms}` and `{:write_pair, type, id,
+  value_a, value_b}` - the two named clients, both tabs of one user, write the row at the same
+  moment, the first one value and the second the other. The run also takes `:await_synced` there,
+  which waits until both hold everything.
   """
   @type t :: %{
           clients: list(%{name: String.t(), schedule: list(term), user_id: String.t() | nil}),
+          pairs: %{clients: list(String.t()), schedule: list(term)},
           planned: map,
           seed: integer,
           seed_ops: list(op),
@@ -250,8 +264,11 @@ defmodule HologramSyncTests.Consistency.Plan do
         }
       end
 
+    writable = writable(seed_ops ++ Enum.flat_map(transactions, & &1.ops))
+
     %{
-      clients: clients(planned, steps),
+      clients: clients(planned, steps, writable),
+      pairs: pairs(planned, steps, writable),
       planned: planned,
       seed: seed,
       seed_ops: seed_ops,
@@ -578,7 +595,12 @@ defmodule HologramSyncTests.Consistency.Plan do
   # the run's writes, past the sync app's `gap_limit`, and it's sent everything again. The flaky
   # tabs' absences grow with the steps, so a longer run cuts as often as a short one. Some flaky
   # tabs come back by reloading, from the place and the final limit the store wrote down.
-  defp clients(planned, steps) do
+  #
+  # Every tab with a user writes: the steady ones now and then all along, the others also right
+  # before a cut, as the cut - the batch cut off between its send and its answer - and while away,
+  # the batch waiting for the next open. The second user's second tab also writes once the writers
+  # are done, while still away, so its batch goes out on the run's last connect.
+  defp clients(planned, steps, writable) do
     [first_user, second_user | _users] = planned.users
 
     specs =
@@ -591,23 +613,44 @@ defmodule HologramSyncTests.Consistency.Plan do
         ]
 
     Enum.map(specs, fn {name, user_id, kind} ->
-      %{name: name, schedule: schedule(kind, steps), user_id: user_id}
+      # An anonymous tab never writes.
+      writes = if user_id, do: writable
+
+      %{name: name, schedule: schedule(kind, steps, writes), user_id: user_id}
     end)
   end
 
-  defp schedule(:steady, _steps), do: []
+  defp schedule(:steady, _steps, nil), do: []
 
-  defp schedule(:flaky, steps) do
+  defp schedule(:steady, steps, writable) do
+    Enum.flat_map(1..write_count(steps), fn _index ->
+      [{:wait, :rand.uniform(400)}, {:write, write_specs(writable)}]
+    end)
+  end
+
+  defp schedule(:flaky, steps, writable) do
     absences = max(div(steps, 20), 1) + :rand.uniform(4) - 1
 
-    Enum.flat_map(1..absences, fn _index -> absence(:rand.uniform(300)) end)
+    # The first absence always writes while away, so even a short run's flaky tab writes.
+    Enum.flat_map(1..absences, fn index ->
+      absence(:rand.uniform(300), writable, if(index == 1, do: 1, else: 3))
+    end)
   end
 
-  defp schedule(:away_long, _steps) do
-    [:await_synced, :cut, :await_writers, :connect]
+  defp schedule(:away_long, _steps, writable) do
+    Enum.concat([
+      [:await_synced],
+      maybe_write(writable, 2),
+      [cut_step(writable), :await_writers],
+      maybe_write(writable, 1),
+      [:connect]
+    ])
   end
 
-  defp absence(away_ms) do
+  # How many writes a steady tab makes, growing with the steps like the flaky tabs' absences.
+  defp write_count(steps), do: max(div(steps, 20), 1) + :rand.uniform(3) - 1
+
+  defp absence(away_ms, writable, away_write_one_in) do
     reconnect =
       case :rand.uniform(4) do
         1 -> [:connect_cut_mid_fill, {:wait, 50}, :connect]
@@ -615,7 +658,89 @@ defmodule HologramSyncTests.Consistency.Plan do
         _connect -> [:connect]
       end
 
-    [{:wait, :rand.uniform(400)}, :cut, {:wait, away_ms} | reconnect]
+    [{:wait, :rand.uniform(400)}] ++
+      maybe_write(writable, 3) ++
+      [cut_step(writable), {:wait, away_ms}] ++
+      maybe_write(writable, away_write_one_in) ++
+      reconnect
+  end
+
+  # A write one time in the given number, for a tab that writes.
+  defp maybe_write(nil, _one_in), do: []
+
+  defp maybe_write(writable, one_in) do
+    if :rand.uniform(one_in) == 1, do: [{:write, write_specs(writable)}], else: []
+  end
+
+  # Half the time a tab that writes is cut as it writes.
+  defp cut_step(nil), do: :cut
+
+  defp cut_step(writable) do
+    if :rand.uniform(2) == 1, do: {:write_cut, write_specs(writable)}, else: :cut
+  end
+
+  # The two tabs of the first user write the same row at the same moment, now and then - from once
+  # both hold everything, so the first pair isn't lost to a row a tab doesn't hold yet.
+  defp pairs(planned, steps, writable) do
+    [first_user | _users] = planned.users
+
+    schedule =
+      [:await_synced] ++
+        Enum.flat_map(1..write_count(steps), fn _index ->
+          [{:wait, :rand.uniform(600)}, write_pair(writable)]
+        end)
+
+    %{clients: ["tab of #{first_user}", "second tab of #{first_user}"], schedule: schedule}
+  end
+
+  defp write_pair(writable) do
+    if :rand.uniform(3) == 1 do
+      {id, _name} = pick(writable.boards)
+
+      {:write_pair, Board, id, next_value("name"), next_value("name")}
+    else
+      {:write_pair, Card, pick(writable.cards), next_value("title"), next_value("title")}
+    end
+  end
+
+  # The rows a client can write: every board, with the name it's created with, and every card the
+  # plan creates, deleted or not - a write naming a card gone by then is refused, or left out by a
+  # client that no longer holds it.
+  defp writable(ops) do
+    %{
+      boards: for({:create_board, id, _space_id, name, _archived} <- ops, do: {id, name}),
+      cards: for({:create_card, id, _board_id, _title} <- ops, do: id)
+    }
+  end
+
+  # One to three rows, each written once, a board a third of the time. Now and then a board takes
+  # the name another board is created with, which the server refuses unless a writer renamed that
+  # board first.
+  defp write_specs(writable) do
+    count = :rand.uniform(3)
+    board_count = Enum.count(1..count, fn _index -> :rand.uniform(3) == 1 end)
+
+    boards =
+      writable.boards
+      |> take_random(board_count)
+      |> Enum.map(fn {id, _name} -> {Board, id, board_name(id, writable)} end)
+
+    cards =
+      writable.cards
+      |> take_random(count - board_count)
+      |> Enum.map(&{Card, &1, next_value("title")})
+
+    boards ++ cards
+  end
+
+  defp board_name(id, writable) do
+    if :rand.uniform(4) == 1 do
+      {_other_id, name} = pick(Enum.reject(writable.boards, &(elem(&1, 0) == id)))
+
+      name
+    else
+      next_value("name")
+    end
   end
 
   # A UUIDv7 as `Hologram.Entity.generate_id/0` lays one out, its time a fixed base plus a counter,

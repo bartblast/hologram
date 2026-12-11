@@ -1,9 +1,13 @@
 defmodule HologramSyncTests.Consistency.Run do
   @moduledoc false
 
-  # One randomized run of a plan: the data written first, then the writers' transactions and the
-  # clients' schedules all at once, then every client connected again and the five checks.
-  # Answers what each check found, with what the report needs to explain it.
+  # One randomized run of a plan: the data written first, then the writers' transactions, the
+  # clients' schedules and the paired writes all at once, then every client connected again, its
+  # write batches answered, and the five checks. Answers what each check found, with what the report
+  # needs to explain it.
+  #
+  # Every write batch the server lands joins the history the way a writer's transaction does, from
+  # the hook the run installs in the write path for as long as it runs.
   #
   # The run traps exits while it goes, so a client, writer or schedule that crashes is a failure in
   # the report, with the seed and the trace, rather than one that takes the test down without them.
@@ -11,6 +15,8 @@ defmodule HologramSyncTests.Consistency.Run do
   import HologramSyncTests.Helpers, only: [create!: 2, read_seq: 0, truncate_tables: 0]
 
   alias Hologram.DB
+  alias Hologram.DB.Codec
+  alias Hologram.DB.Connection
   alias Hologram.DB.Oplog
   alias Hologram.Entity.Model, as: EntityModel
   alias Hologram.Sync.Catchup
@@ -28,6 +34,9 @@ defmodule HologramSyncTests.Consistency.Run do
   # the last commit off the log and its sessions to tell their clients, and how long the stores
   # must then stay as they are for a late frame moving one away to be seen.
   @converge_ms 20_000
+
+  # The app env key of the write path's hook that runs as a batch's last step before its commit.
+  @hook_key :__write_batch_before_commit__
   @read_ms 10_000
   @quiet_ms 500
 
@@ -61,10 +70,13 @@ defmodule HologramSyncTests.Consistency.Run do
   def run(plan, base_url) do
     trapping = Process.flag(:trap_exit, true)
     {:ok, history} = History.start_link()
+    Application.put_env(:hologram, @hook_key, Writer.batch_hook(history))
 
     try do
       run_with(plan, base_url, history)
     after
+      # The hook first, so a batch landing late finds none rather than a history gone.
+      Application.delete_env(:hologram, @hook_key)
       Agent.stop(history)
       Process.flag(:trap_exit, trapping)
     end
@@ -76,26 +88,36 @@ defmodule HologramSyncTests.Consistency.Run do
 
     {:committed, _seed} = Writer.commit(history, :seed, writes(plan.seed_ops, [0]))
 
-    clients = Enum.map(plan.clients, &start_client(&1, base_url))
+    clients = Enum.map(plan.clients, &start_client(&1, base_url, history))
 
     try do
       Enum.each(clients, &guarded(fn -> Client.connect(&1.pid) end))
 
-      crashes = run_writers_and_schedules(plan, history, clients)
+      # The first connect loads each page, which gives the client its replica id: a client dying
+      # later still has its batches told apart from those no client sealed.
+      {connected, _unknown} = fetch_batches(clients)
 
-      Enum.each(clients, &guarded(fn -> Client.connect(&1.pid) end))
+      crashes = run_writers_and_schedules(plan, history, connected)
 
-      outcome(clients, history, crashes)
+      Enum.each(connected, &guarded(fn -> Client.connect(&1.pid) end))
+      await_settled(connected)
+
+      {settled, unknown} = fetch_batches(connected)
+
+      outcome(settled, history, crashes, unknown)
     after
       Enum.each(clients, &stop_client/1)
     end
   end
 
-  # The writers and the schedules run at once. A schedule waiting for the writers is told once
-  # they've all returned. Answers what crashed, or what a schedule had to give up on.
+  # The writers, the schedules and the paired writes run at once. A schedule waiting for the
+  # writers is told once they've all returned. Answers what crashed, or what a schedule had to give
+  # up on.
   defp run_writers_and_schedules(plan, history, clients) do
     schedules =
       Enum.map(clients, fn client -> {client.name, Task.async(fn -> run_schedule(client) end)} end)
+
+    pairs = {"paired writes", Task.async(fn -> run_pairs(plan.pairs, clients) end)}
 
     writers =
       Enum.map(plan.writers, fn writer ->
@@ -106,7 +128,7 @@ defmodule HologramSyncTests.Consistency.Run do
 
     Enum.each(schedules, fn {_name, task} -> send(task.pid, :writers_done) end)
 
-    writer_crashes ++ await_tasks(schedules)
+    writer_crashes ++ await_tasks([pairs | schedules])
   end
 
   defp await_tasks(named_tasks) do
@@ -155,6 +177,18 @@ defmodule HologramSyncTests.Consistency.Run do
 
   defp run_step(:reload, pid), do: Client.reload(pid)
 
+  defp run_step({:write, specs}, pid) do
+    Client.write(pid, specs)
+
+    :ok
+  end
+
+  defp run_step({:write_cut, specs}, pid) do
+    Client.write(pid, specs, cut: true)
+
+    :ok
+  end
+
   defp run_step(:connect_cut_mid_fill, pid) do
     Client.connect(pid, cut_when: &match?([%{frame: "sync_deltas"} | _events], &1))
   end
@@ -167,7 +201,112 @@ defmodule HologramSyncTests.Consistency.Run do
     end
   end
 
-  defp outcome(clients, history, crashes) do
+  # Each pair's writes start from two tasks at once, so they reach the two tabs as close together as
+  # the run can make them. Gives up as a schedule does.
+  defp run_pairs(pairs, clients) do
+    pids = Enum.map(pairs.clients, fn name -> Enum.find(clients, &(&1.name == name)).pid end)
+
+    Enum.reduce_while(pairs.schedule, :ok, fn step, :ok ->
+      case run_pair_step(step, pids) do
+        :ok -> {:cont, :ok}
+        :timeout -> {:halt, {:gave_up, step}}
+      end
+    end)
+  end
+
+  defp run_pair_step(:await_synced, [pid_a, pid_b]) do
+    with :ok <- run_step(:await_synced, pid_a), do: run_step(:await_synced, pid_b)
+  end
+
+  defp run_pair_step({:wait, ms}, _pids), do: Process.sleep(ms)
+
+  defp run_pair_step({:write_pair, type, id, value_a, value_b}, [pid_a, pid_b]) do
+    write_pair([{pid_a, value_a}, {pid_b, value_b}], type, id)
+  end
+
+  defp write_pair(writes, type, id) do
+    writes
+    |> Enum.map(fn {pid, value} ->
+      Task.async(fn -> Client.write(pid, [{type, id, value}]) end)
+    end)
+    |> Task.await_many()
+
+    :ok
+  end
+
+  # Every client's batches answered, or the time to converge gone - a batch left without an answer
+  # is check 5's to tell. A client that died counts as done: its calls exit.
+  defp await_settled(clients) do
+    await(
+      fn -> Enum.all?(clients, &(guarded(fn -> Client.settled?(&1.pid) end) != false)) end,
+      @converge_ms
+    )
+  end
+
+  # Each client with the batches it sealed, and the replica ids of those that couldn't tell - one
+  # that died keeps what it told the last time, its replica id among it.
+  defp fetch_batches(clients) do
+    Enum.map_reduce(clients, MapSet.new(), fn client, unknown ->
+      case guarded(fn -> Client.batches(client.pid) end) do
+        :dead -> {client, MapSet.put(unknown, client.batches.replica_id)}
+        batches -> {%{client | batches: batches}, unknown}
+      end
+    end)
+  end
+
+  # The server's records of the clients' batches, the status read as the answer's atom.
+  defp batch_records(clients) do
+    replica_ids =
+      for %{batches: %{replica_id: replica_id}} <- clients,
+          replica_id != nil,
+          do: Codec.encode(replica_id, :uuid)
+
+    {:ok, %{rows: rows}} =
+      Connection.query(
+        ~s|SELECT "id", "replica_id", "seq", "status"::text | <>
+          ~s|FROM "hologram_system"."write_batch" WHERE "replica_id" = ANY($1)|,
+        [replica_ids]
+      )
+
+    Enum.map(rows, fn [id, replica_id, seq, status] ->
+      %{
+        batch_id: Codec.decode(id, :id),
+        replica_id: Codec.decode(replica_id, :uuid),
+        seq: seq,
+        status: record_status(status)
+      }
+    end)
+  end
+
+  # Spelled out, as the client's answers are atoms no module may have loaded yet.
+  defp record_status("confirmed"), do: :confirmed
+  defp record_status("rejected"), do: :rejected
+  defp record_status(nil), do: nil
+
+  # A batch of a client that couldn't tell its batches is left out of check 5 - the client is a
+  # failure already - rather than taken for a batch no client sealed.
+  defp batch_problems(clients, entries, unknown) do
+    client_batches =
+      Enum.map(clients, fn client ->
+        %{
+          batches: client.batches.batches,
+          client: client.name,
+          replica_id: client.batches.replica_id
+        }
+      end)
+
+    known_entries =
+      Enum.reject(entries, fn
+        %{batch: {replica_id, _seq}} -> MapSet.member?(unknown, replica_id)
+        _writer_entry -> false
+      end)
+
+    client_batches
+    |> Enum.reject(&MapSet.member?(unknown, &1.replica_id))
+    |> Checks.batches(known_entries, batch_records(clients))
+  end
+
+  defp outcome(clients, history, crashes, unknown) do
     entries = History.entries(history)
     aborted = History.aborted(history)
     converged = Enum.map(clients, &guarded(fn -> converge(&1) end))
@@ -194,9 +333,8 @@ defmodule HologramSyncTests.Consistency.Run do
 
     {reports, dead} = split_dead(clients, settled)
 
-    # The plan has no client write yet, so checks 4 and 5 have nothing to judge.
     %{
-      batches: [],
+      batches: batch_problems(clients, entries, unknown),
       below_final:
         for(
           report <- reports,
@@ -224,7 +362,12 @@ defmodule HologramSyncTests.Consistency.Run do
             do: Map.put(failure, :client, report.name)
           ),
       history: %{aborted: aborted, entries: entries},
-      landings: [],
+      landings:
+        for(
+          report <- reports,
+          landing <- report.landings,
+          do: Map.put(landing, :client, report.name)
+        ),
       leaks:
         for(report <- reports, leak <- report.leaks, do: Map.put(leak, :client, report.name)),
       missed_resyncs: for(report <- reports, missed_resync?(report), do: report.name)
@@ -292,6 +435,7 @@ defmodule HologramSyncTests.Consistency.Run do
     settled = Checks.diff(store, expected)
     incomplete = if complete?, do: [], else: [:incomplete]
     records = Client.records(client.pid)
+    landings = Client.landings(client.pid)
     {views, final_seq} = Client.final_views(client.pid)
 
     differences =
@@ -304,6 +448,7 @@ defmodule HologramSyncTests.Consistency.Run do
       | below_final: Checks.below_final(views, entries, client.user_id, final_seq),
         differences: differences,
         events: Client.events(client.pid),
+        landings: Checks.landings(landings, entries),
         leaks: Checks.leaks(records, entries, client.user_id),
         records: records
     }
@@ -423,14 +568,16 @@ defmodule HologramSyncTests.Consistency.Run do
     end
   end
 
-  defp start_client(planned, base_url) do
-    {:ok, pid} = Client.start_link(base_url: base_url, user_id: planned.user_id)
+  defp start_client(planned, base_url, history) do
+    {:ok, pid} =
+      Client.start_link(base_url: base_url, history: history, user_id: planned.user_id)
 
     Map.merge(planned, %{
       batches: %{batches: [], replica_id: nil},
       below_final: [],
       differences: [],
       events: [],
+      landings: [],
       leaks: [],
       pid: pid,
       records: []
