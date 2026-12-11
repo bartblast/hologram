@@ -309,32 +309,42 @@ defmodule Hologram.DB.SchemaReconciler do
   end
 
   @doc """
-  Returns the hologram_system layout steps, in order - each step's version is the layout it
-  produces, and the last one's is the running layout (see system_schema_version/1). A step is
-  either {version, statements}, a list of SQL statements, or {version, {:index, %{table: table,
-  name: name, columns: columns}}}, a plain, non-unique index on the given columns of the given
-  hologram_system table. The index's name is what finds it again at boot, so it stays within
-  PostgreSQL's 63 bytes, which would otherwise truncate it.
+  Returns the hologram_system layout steps, in order. Layout 1 is what v0.13.0 claims, and a
+  release that changes the system tables adds one step, numbered one above the last, so the
+  versions run 2, 3 and on. Step N brings layout N - 1 to N, and the last one's version is the
+  running layout (see system_schema_version/1). A step has one of two shapes:
 
-  Empty until a release after the data layer's first one changes a system table. Layout 1 is what
-  the first release ships, and no database before it is carried forward: until then a change goes
-  into the bookkeeping DDL alone, and a database claimed earlier is dropped and claimed again.
+    * {version, statements} - a list of SQL statements. At boot they run in a transaction of their
+      own, which also records the step's version (see upgrade_system_tables!/1), and for a test
+      database in reconciliation's transaction (see reconcile/1). So none of them can be
+      CONCURRENTLY, and the locks they take hold until that transaction commits.
+    * {version, {:index, %{table: table, name: name, columns: columns}}} - a plain, non-unique
+      index on the given columns of the given hologram_system table. At boot it's built
+      CONCURRENTLY, so writes to the table go on while it builds, and plainly in reconciliation's
+      transaction. Its name is what finds it again at boot, after a node died mid-build, so it
+      stays within PostgreSQL's 63 bytes, which would otherwise truncate it.
 
-  After it, a release that changes the system tables adds one step, numbered one above the last,
-  so the versions run 2, 3 and on. Step N brings layout N - 1 to N, and the same change goes into
-  the bookkeeping DDL, so a claim builds the latest layout directly. At boot a statement step's
-  statements run in a transaction of their own (see upgrade_system_tables!/1), and for a test
-  database in reconciliation's transaction (see reconcile/1), so none of them can be
-  CONCURRENTLY, and a step's locks hold until that transaction commits. An index step builds its
-  index CONCURRENTLY at boot, so writes to the table go on while it builds, and plainly in
-  reconciliation's transaction. And the marker table, with every column
-  read_marker/0 selects, stays readable at every layout in both directions: the marker is read before any step
-  runs, and an earlier release reads it to refuse a newer layout.
+  The rules for a step:
 
-  A step needn't keep the previous release's code working: old and new nodes serving one database
-  at once isn't supported yet (#1627), so the previous release's nodes are stopped before this
-  one boots. Once it is, steps have to be additive: new tables, and new columns that are nullable
-  or have a default.
+    1. A statement step holds only statements that don't read or rewrite the tables' rows, since
+       its locks block the app's writes until it commits: a new table, a nullable column without a
+       default, a comment. A new CHECK on an existing table goes in NOT VALID. A function is
+       replaced only after taking the lock its callers take, as step 2 does, and only while no
+       node running the old body works.
+    2. Every index is a step of its own.
+    3. A released step is never edited: databases out there already ran it.
+    4. Steps only add, nothing is dropped or renamed: once old and new nodes serve one database
+       at once (#1627), the old ones still need what they read. The marker table, with every
+       column read_marker/0 selects, stays readable at every layout in both directions: the marker
+       is read before any step runs, and an earlier release reads it to refuse a newer layout.
+    5. Every change also goes into the bookkeeping DDL (system_statements/1), so a claim builds the
+       latest layout directly. The text is identical, a function's body byte for byte, since
+       PostgreSQL keeps it verbatim, and a new column goes last in its CREATE TABLE, since a step
+       can only append one. A test checks an upgraded database matches a new one.
+    6. A backfill isn't a step: filling existing rows reads and rewrites them.
+    7. Steps ship in patch releases from master.
+    8. The release notes of a release that adds a step say at the top that once an app boots it,
+       going back to an earlier release needs a database restore.
   """
   @spec system_schema_upgrades() :: list(system_upgrade)
   def system_schema_upgrades do
@@ -1179,8 +1189,7 @@ defmodule Hologram.DB.SchemaReconciler do
   end
 
   # Control-plane bookkeeping DDL - static and framework-owned, never model-derived. A change to
-  # it takes an upgrade step once the data layer has shipped, and none before - see
-  # system_schema_upgrades/0.
+  # it also takes an upgrade step - see system_schema_upgrades/0.
   #
   # The database table is the managed-database marker (single row, written by write_marker/1 at
   # the claim) - the reconciled_schema_object table is the registry of the objects schema
