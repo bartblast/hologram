@@ -244,6 +244,49 @@ defmodule Hologram.WriteBatch.OldModelTest do
     assert EntityOperations.get(Task, task.id).phase == "review"
   end
 
+  # A tab built before a migration whose file swaps a task's phase and signer through a temporary
+  # name, ending at a model of the same digest: its batch names the running model's digest itself,
+  # and the running build's client digest is another, as its files are more.
+  test "lands the update of a tab built before a swap ending at the same model under the swapped name" do
+    Lens.reset_cache()
+
+    swap =
+      for {from, to} <- [phase: :middle, signer: :phase, middle: :signer],
+          do: %{op: :rename_attribute, entity_type: Task, from: from, to: to}
+
+    migrations = [
+      %{
+        ops: [
+          %{op: :create_entity_type, entity_type: Task},
+          %{op: :add_attribute, entity_type: Task, name: :phase, type: :string, opts: []},
+          %{op: :add_attribute, entity_type: Task, name: :signer, type: :string, opts: []}
+        ],
+        version: @old_version
+      },
+      %{ops: swap, version: @current_version}
+    ]
+
+    history = %{
+      History.build(%{}, migrations)
+      | data_model_digest: Model.digest(),
+        positions: %{Model.digest() => [@old_version]}
+    }
+
+    :persistent_term.put({History, :history, Model.digest()}, {:ok, history})
+
+    :persistent_term.put(
+      {History, :client_digest, Model.digest()},
+      History.client_digest(Model.digest(), [@old_version, @current_version])
+    )
+
+    task = create_task()
+    batch = envelope([update_write(task, %{"phase" => "ann"})], data_model_digest: Model.digest())
+
+    assert {:ok, %{"status" => "confirmed"}} = run(batch, server())
+
+    assert %{phase: "draft", signer: "ann"} = EntityOperations.get(Task, task.id)
+  end
+
   test "lands an old edge of a renamed relationship under its current name" do
     task = create_task()
     label = DB.create!(Label.new())

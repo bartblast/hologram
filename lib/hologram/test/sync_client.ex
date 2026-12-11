@@ -10,7 +10,7 @@ defmodule Hologram.Test.SyncClient do
   # :httpc so it adds no dependency to any of them.
 
   alias Hologram.DB.Codec
-  alias Hologram.Entity.Model
+  alias Hologram.Migration.History
   alias Hologram.Runtime.Serializer
   alias Hologram.Sync.Frame
 
@@ -123,7 +123,7 @@ defmodule Hologram.Test.SyncClient do
   @spec greeting_params(keyword) :: keyword
   def greeting_params(opts) do
     base = [
-      data_model_digest: Keyword.get(opts, :data_model_digest, Model.digest()),
+      data_model_digest: Keyword.get(opts, :data_model_digest, History.client_digest()),
       page: Keyword.fetch!(opts, :page),
       protocol_version: Keyword.get(opts, :protocol_version, Frame.protocol_version())
     ]

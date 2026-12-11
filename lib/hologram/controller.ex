@@ -10,9 +10,9 @@ defmodule Hologram.Controller do
   alias Hologram.Auth
   alias Hologram.Auth.Context
   alias Hologram.Component.Action
-  alias Hologram.Entity.Model
   alias Hologram.LiveReload
   alias Hologram.LiveReload.Diagnostic
+  alias Hologram.Migration.History
   alias Hologram.Migrator.Dev
   alias Hologram.Migrator.DevNotice
   alias Hologram.Page
@@ -1765,7 +1765,7 @@ defmodule Hologram.Controller do
     # The row is filed under the tab's model, by its bundle's sync code.
     {user_rows, sync_tokens_digest} =
       Renderer.try_session_user_rows(user_id, fn ->
-        client_identity.data_model_digest == Model.digest() and
+        client_identity.data_model_digest == History.client_digest() and
           client_identity.protocol_version == Frame.protocol_version()
       end)
 
@@ -2270,7 +2270,7 @@ defmodule Hologram.Controller do
   defp other_build?(%{data_model_digest: nil}), do: false
 
   defp other_build?(%{data_model_digest: data_model_digest, protocol_version: protocol_version}) do
-    data_model_digest != Model.digest() or protocol_version != Frame.protocol_version()
+    data_model_digest != History.client_digest() or protocol_version != Frame.protocol_version()
   end
 
   # No page for the client to file, and no page-data header, so the client loads the page as a new

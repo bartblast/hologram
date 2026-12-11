@@ -11,6 +11,7 @@ defmodule Hologram.Realtime.SSE do
   alias Hologram.DB.QueryCache
   alias Hologram.Entity.Model
   alias Hologram.LiveReload
+  alias Hologram.Migration.History
   alias Hologram.Policy
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
@@ -687,8 +688,9 @@ defmodule Hologram.Realtime.SSE do
     # holds no rows of a type added since. Which of them sync lazily: a client filled while one
     # synced whole holds rows no query of its asks for. Whether its browser checks permissions: a
     # client filled without the checks holds rows carrying no verdicts. And the model the rows were
-    # read under, which a migration can change at rest. Read once, so the place and the check of an
-    # old client's lens below are of one model.
+    # read under, which a migration can change at rest - named by the build's client digest, as a
+    # migration that ends at the same model can change what its rows mean. Read once, so the place
+    # and the check of an old client's lens below are of one model.
     data_model_digest = Model.digest()
 
     lazy_types = Enum.filter(synced_types, &QueryCache.lazy?/1)
@@ -698,7 +700,7 @@ defmodule Hologram.Realtime.SSE do
         synced_types,
         lazy_types,
         QueryCache.permission_checking?(),
-        data_model_digest
+        History.client_digest()
       )
 
     resumes = resume? and cursor != nil
@@ -1631,7 +1633,7 @@ defmodule Hologram.Realtime.SSE do
   # A client that greets with no model reads no rows.
   defp of_current_model?(conn) do
     case greeting(conn) do
-      %{data_model_digest: data_model_digest} -> data_model_digest == Model.digest()
+      %{data_model_digest: data_model_digest} -> data_model_digest == History.client_digest()
       _no_greeting -> true
     end
   end

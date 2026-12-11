@@ -38,7 +38,6 @@ defmodule Hologram.WriteBatch do
   alias Hologram.DB.Oplog
   alias Hologram.DB.Writer
   alias Hologram.Entity
-  alias Hologram.Entity.Model
   alias Hologram.Entity.Validator
   alias Hologram.Job
   alias Hologram.Migration.History
@@ -114,7 +113,7 @@ defmodule Hologram.WriteBatch do
     case Envelope.data_model_digest(raw) do
       {:ok, data_model_digest} ->
         result =
-          if data_model_digest == Model.digest() do
+          if data_model_digest == History.client_digest() do
             parse_and_apply(raw, server_struct, nil, clock_allowance_ms)
           else
             translate_and_apply(raw, server_struct, clock_allowance_ms)
@@ -1253,7 +1252,7 @@ defmodule Hologram.WriteBatch do
   end
 
   defp replayed_answer(record, batch, raw, actor_id) do
-    if record.translation || raw["data_model_digest"] != Model.digest() do
+    if record.translation || raw["data_model_digest"] != History.client_digest() do
       replay(record, raw, actor_id)
     else
       current_answer(record.result, Map.get(batch, :writes, []), actor_id)
@@ -1268,7 +1267,7 @@ defmodule Hologram.WriteBatch do
 
   defp recorded_translation(%{info: info}) do
     %{
-      "data_model_digest" => Model.digest(),
+      "data_model_digest" => History.client_digest(),
       "filled" => info.filled,
       "holds" => info.holds,
       "moved" => info.moved,
@@ -1424,7 +1423,8 @@ defmodule Hologram.WriteBatch do
       unwritten: recorded["unwritten"]
     }
 
-    case recorded["data_model_digest"] == Model.digest() && retranslate(raw, info, actor_id) do
+    case recorded["data_model_digest"] == History.client_digest() &&
+           retranslate(raw, info, actor_id) do
       {translated, writes} ->
         answer
         |> current_answer(writes, actor_id)

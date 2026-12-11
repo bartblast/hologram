@@ -13,7 +13,7 @@ defmodule Hologram.Sync.Frame do
   alias Hologram.Auth
   alias Hologram.DB.Codec
   alias Hologram.DB.QueryCache
-  alias Hologram.Entity.Model
+  alias Hologram.Migration.History
   alias Hologram.Policy
   alias Hologram.Server
   alias Hologram.Sync.PackedIds
@@ -117,7 +117,8 @@ defmodule Hologram.Sync.Frame do
   the protocol changing.
 
   The data model digest is stamped once for the frame rather than once per delta, and it is the
-  digest of the data model the server runs. Every value in the frame was read from the rows as they
+  client digest of the build the server runs (see `Hologram.Migration.History.client_digest/0`),
+  the one a bundle of that build carries. Every value in the frame was read from the rows as they
   stand, so a frame's deltas are always of one model - the server's, or, for a client built against
   an older one, that client's, translated through its lens (see `Hologram.Sync.Lens`). Such a client
   tells from the digest that the server runs another model than its own, and loads its next page
@@ -171,7 +172,7 @@ defmodule Hologram.Sync.Frame do
     payload = %{
       applied_seq: applied_seq,
       cursor: cursor,
-      data_model_digest: Model.digest(),
+      data_model_digest: History.client_digest(),
       deltas: group(deltas),
       final_seq: Codec.encode_wire(final_seq, :integer),
       protocol_version: @protocol_version,
@@ -230,7 +231,7 @@ defmodule Hologram.Sync.Frame do
       |> scope_payload()
       |> Map.merge(%{
         cursor: cursor,
-        data_model_digest: Model.digest(),
+        data_model_digest: History.client_digest(),
         final_seq: Codec.encode_wire(final_seq, :integer),
         protocol_version: @protocol_version,
         sync_tokens_digest: sync_tokens_digest

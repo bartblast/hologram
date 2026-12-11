@@ -108,8 +108,8 @@ defmodule Hologram.Sync.Cursor do
   Returns the digest a cursor names the given entity types by - the types sync sends (see
   `Hologram.DB.QueryCache.synced_types/0`) - those of them sync sends only the rows queries read
   (see `Hologram.DB.QueryCache.lazy_types/0`), whether the browser checks permissions (see
-  `Hologram.DB.QueryCache.permission_checking?/0`), and the digest of the data model the rows were
-  read under (see `Hologram.Entity.Model.digest/0`), as the same short digest
+  `Hologram.DB.QueryCache.permission_checking?/0`), and the client digest of the build the rows
+  were read under (see `Hologram.Migration.History.client_digest/0`), as the same short digest
   `Hologram.Policy.digest/1` is. The types' order moves nothing.
 
   The lazy types are in it because a client filled while a type synced whole holds rows of it no
@@ -126,8 +126,10 @@ defmodule Hologram.Sync.Cursor do
 
   The model is in it because a migration can change rows at rest with nothing in the log to say so
   - a column made required takes a value in every row that held none - and a tab built against an
-  older model keeps across the deploy the rows it was filled with. A client of the current model
-  never names a place from another: its store is one per data model digest.
+  older model keeps across the deploy the rows it was filled with. It is the client digest rather
+  than the model's, as a migration that ends at the same model can still change what its rows mean.
+  A client of the current build never names a place from another: its store is one per client
+  digest.
   """
   @spec types_digest(list(module), list(module), boolean, String.t()) :: String.t()
   def types_digest(entity_types, lazy_types, permission_checking?, data_model_digest) do

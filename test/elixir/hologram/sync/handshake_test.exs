@@ -296,6 +296,60 @@ defmodule Hologram.Sync.HandshakeTest do
                check(old_greeting(%{lazy_types: []}))
     end
 
+    # A tab built before a migration whose file swaps its title and subtitle through a temporary
+    # name, ending at a model of the same digest: the tab sends the running model's digest itself,
+    # and the running build's client digest is another, as its files are more.
+    defp stand_swap do
+      swap =
+        for {from, to} <- [title: :middle, subtitle: :title, middle: :subtitle],
+            do: %{op: :rename_attribute, entity_type: Module2, from: from, to: to}
+
+      subtitle = %{
+        op: :add_attribute,
+        entity_type: MyApp.OldTask,
+        name: :subtitle,
+        type: :string,
+        opts: []
+      }
+
+      stand_history([%{op: :rename_entity_type, from: MyApp.OldTask, to: Module2} | swap], [
+        subtitle
+      ])
+
+      {:ok, history} = :persistent_term.get({History, :history, Model.digest()})
+      positions = %{Model.digest() => [@old_version]}
+
+      :persistent_term.put(
+        {History, :history, Model.digest()},
+        {:ok, %{history | positions: positions}}
+      )
+
+      :persistent_term.put(
+        {History, :client_digest, Model.digest()},
+        History.client_digest(Model.digest(), [@old_version, @current_version])
+      )
+    end
+
+    test "serves a client sending the model digest of a build before a swap through a lens" do
+      stand_swap()
+
+      assert {:sync, MyApp.BoardPage, nil, @policy_digest, false,
+              %{lens: %Lens{} = lens, types: [Module2]}} =
+               check(old_greeting(%{data_model_digest: Model.digest()}))
+
+      assert Lens.old_attribute(lens, Module2, :title) == :subtitle
+      assert Lens.old_attribute(lens, Module2, :subtitle) == :title
+    end
+
+    test "serves a client sending the running build's client digest as current" do
+      stand_swap()
+
+      client_digest = History.client_digest(Model.digest(), [@old_version, @current_version])
+
+      assert check(greeting(%{data_model_digest: client_digest})) ==
+               {:sync, MyApp.BoardPage, nil, @policy_digest, false, %{lens: nil, types: nil}}
+    end
+
     test "reloads an old client across a change renaming can't give back" do
       stand_history([%{op: :delete_attribute, entity_type: MyApp.OldTask, name: :title}])
 

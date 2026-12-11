@@ -12,6 +12,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
   alias Hologram.DB.Oplog
   alias Hologram.Entity
   alias Hologram.Entity.Model
+  alias Hologram.Migration.History
   alias Hologram.Policy
   alias Hologram.Sync.Cursor
   alias Hologram.Sync.Frame
@@ -54,7 +55,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
   end
 
   # The digest a place filled by this build names its types by.
-  defp types_digest, do: Cursor.types_digest(@synced_types, [], false, Model.digest())
+  defp types_digest, do: Cursor.types_digest(@synced_types, [], false, History.client_digest())
 
   defp seed do
     %{data_model_id: ModelHistory.model_id(Model.digest()), entity_id: @entity_id}
@@ -316,6 +317,29 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
                   synced_types: nil,
                   types_digest: types_digest()
                 }}
+    end
+
+    # A migration that ends at the same model can still change what the rows at rest mean, so a
+    # place filled under a build of the same model with fewer migration files isn't resumed.
+    test "sends everything again to a client filled under the same model with other migration files" do
+      on_exit(&History.reset_cache/0)
+
+      client_digest = History.client_digest(Model.digest(), ["20260101000000000"])
+      :persistent_term.put({History, :client_digest, Model.digest()}, client_digest)
+
+      cursor =
+        Cursor.encode(
+          seed(),
+          Oplog.sync_tokens_digest(),
+          @cursor_digest,
+          Cursor.types_digest(@synced_types, [], false, Model.digest()),
+          0
+        )
+
+      assert {:ok, %{cursor: nil, resync_reason: :synced_types, types_digest: types_digest}} =
+               read_sync_start(cursor, nil, @policy_digest, false, true)
+
+      assert types_digest == Cursor.types_digest(@synced_types, [], false, client_digest)
     end
 
     # A client of another model is sent only the types its bundle names, and its place names those -
