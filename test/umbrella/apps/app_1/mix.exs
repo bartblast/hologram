@@ -15,7 +15,7 @@ defmodule App1.MixProject do
       {:bandit, "~> 1.5"},
       {:hologram,
        git: "https://github.com/bartblast/hologram.git",
-       ref: "128da363541b4605869cb25ed80fa5618edb4d05"},
+       ref: "e9ece6b6ed97b9a65636fd6de5cc8fca7ddf50cf"},
       {:jason, "~> 1.0"},
       {:phoenix, "~> 1.7"},
       {:wallaby, "~> 0.30", only: :test}

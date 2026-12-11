@@ -32,8 +32,9 @@ defmodule Hologram.Migration.RefusalTest do
   #     instead, which the backfill suite covers. Schema reconciliation folds a model from
   #     MODULES rather than ops, so a required attribute or to-one declared on a populated
   #     dev database reaches it there too, where the reconciler suite covers it.
-  #   * a foreign key over orphaned rows - void by construction, since a relationship
-  #     column is born together with its foreign key and no op adopts an existing column.
+  #   * a foreign key over orphaned rows - a relationship column is born together with its
+  #     foreign key, so only a change of target adopts one, with the ids it holds - refused
+  #     below.
   #
   # async: false - every test of the tier opens raw sessions beside its scratch connection,
   # several in the contention suites, so the tier's modules run one at a time to keep the
@@ -44,8 +45,10 @@ defmodule Hologram.Migration.RefusalTest do
 
   alias Hologram.DB.Connection
   alias Hologram.DB.Introspection
+  alias Hologram.DB.Mapper
   alias Hologram.DB.ModelHistory
   alias Hologram.Entity.Model
+  alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
 
   @context %{
     otp_app: "hologram",
@@ -963,6 +966,344 @@ defmodule Hologram.Migration.RefusalTest do
     end
   end
 
+  describe "run/3, a change of target" do
+    test "refuses an optional to-one retarget while a row holds an id the new target lacks", %{
+      create: create,
+      first_model: first_model,
+      scratch: scratch
+    } do
+      {owner, owner_model} = owner_file(scratch, create, first_model, MyApp.User)
+
+      route(scratch, fn ->
+        user_id = insert_row("my_app_user")
+        insert_row("my_app_trip", %{"owner_id" => user_id})
+      end)
+
+      refused = retarget_file(changes: [type: MyApp.Stop], line: 7)
+
+      expected_msg =
+        "app/migrations/20260813142237000.ex:7 - update_relationship points :owner of " <>
+          "MyApp.Trip at MyApp.Stop, but 1 row holds an id no MyApp.Stop has - a relationship " <>
+          "keeps the ids it holds when it changes its target - to drop the values, write " <>
+          "delete_relationship :owner and add_relationship :owner, MyApp.Stop, " <>
+          "optional: true in its place - to make MyApp.Stop rows from them, add the " <>
+          "relationship under another name with backfill: create(...), then delete :owner and " <>
+          "rename the new one to :owner"
+
+      assert_refused_after(scratch, [create, owner], owner_model, refused, expected_msg, [
+        "my_app_trip"
+      ])
+    end
+
+    test "refuses a to-one retarget the op also makes required", %{
+      create: create,
+      first_model: first_model,
+      scratch: scratch
+    } do
+      {owner, owner_model} = owner_file(scratch, create, first_model, MyApp.User)
+
+      route(scratch, fn ->
+        user_id = insert_row("my_app_user")
+        insert_row("my_app_trip", %{"owner_id" => user_id})
+        insert_row("my_app_trip", %{"owner_id" => user_id})
+      end)
+
+      refused = retarget_file(changes: [type: MyApp.Stop, optional: false], line: 7)
+
+      expected_msg =
+        "app/migrations/20260813142237000.ex:7 - update_relationship points :owner of " <>
+          "MyApp.Trip at MyApp.Stop, but 2 rows hold an id no MyApp.Stop has - a relationship " <>
+          "keeps the ids it holds when it changes its target - to give each row a MyApp.Stop " <>
+          "instead, write delete_relationship :owner and add_relationship :owner, " <>
+          "MyApp.Stop, backfill: <entity or id> in its place"
+
+      assert_refused_after(scratch, [create, owner], owner_model, refused, expected_msg, [
+        "my_app_trip"
+      ])
+    end
+
+    test "refuses a to-many retarget while a link holds an id the new target lacks", %{
+      create: create,
+      first_model: first_model,
+      scratch: scratch
+    } do
+      {owner, owner_model} = owner_file(scratch, create, first_model, [MyApp.User])
+
+      route(scratch, fn ->
+        user_id = insert_row("my_app_user")
+        trip_id = insert_row("my_app_trip")
+        insert_link(trip_id, user_id)
+      end)
+
+      refused = retarget_file(changes: [type: [MyApp.Stop]], line: 7)
+
+      expected_msg =
+        "app/migrations/20260813142237000.ex:7 - update_relationship points :owner of " <>
+          "MyApp.Trip at MyApp.Stop, but 1 link holds an id no MyApp.Stop has - a relationship " <>
+          "keeps the ids it holds when it changes its target - to drop the links, write " <>
+          "delete_relationship :owner and add_relationship :owner, [MyApp.Stop] in its " <>
+          "place"
+
+      assert_refused_after(scratch, [create, owner], owner_model, refused, expected_msg, [
+        "my_app_trip",
+        "my_app_trip_owner_$join"
+      ])
+    end
+
+    test "refuses widening a to-one into a to-many of another type in one op", %{
+      create: create,
+      first_model: first_model,
+      scratch: scratch
+    } do
+      {owner, owner_model} = owner_file(scratch, create, first_model, MyApp.User)
+
+      route(scratch, fn ->
+        user_id = insert_row("my_app_user")
+        insert_row("my_app_trip", %{"owner_id" => user_id})
+        insert_row("my_app_trip")
+      end)
+
+      refused = retarget_file(changes: [type: [MyApp.Stop]], line: 7)
+
+      expected_msg =
+        "app/migrations/20260813142237000.ex:7 - update_relationship points :owner of " <>
+          "MyApp.Trip at MyApp.Stop, but 1 row holds an id no MyApp.Stop has - a relationship " <>
+          "keeps the ids it holds when it changes its target - to drop the values, write " <>
+          "delete_relationship :owner and add_relationship :owner, [MyApp.Stop] in its " <>
+          "place"
+
+      assert_refused_after(scratch, [create, owner], owner_model, refused, expected_msg, [
+        "my_app_trip"
+      ])
+    end
+
+    test "refuses a widening followed by a retarget in the same file", %{
+      create: create,
+      first_model: first_model,
+      scratch: scratch
+    } do
+      {owner, owner_model} = owner_file(scratch, create, first_model, MyApp.User)
+
+      route(scratch, fn ->
+        user_id = insert_row("my_app_user")
+        insert_row("my_app_trip", %{"owner_id" => user_id})
+      end)
+
+      refused =
+        retarget_file([changes: [type: [MyApp.User]], line: 7],
+          changes: [type: [MyApp.Stop]],
+          line: 8
+        )
+
+      expected_msg =
+        "app/migrations/20260813142237000.ex:8 - update_relationship points :owner of " <>
+          "MyApp.Trip at MyApp.Stop, but 1 link holds an id no MyApp.Stop has - a relationship " <>
+          "keeps the ids it holds when it changes its target - to drop the links, write " <>
+          "delete_relationship :owner and add_relationship :owner, [MyApp.Stop] in its " <>
+          "place"
+
+      assert_refused_after(scratch, [create, owner], owner_model, refused, expected_msg, [
+        "my_app_trip"
+      ])
+    end
+
+    test "refuses a job's actor retarget while a job acts as a user of the old type", %{
+      create: create,
+      first_model: first_model,
+      scratch: scratch
+    } do
+      framework_attributes =
+        for {name, type, opts} <- [
+              {:actor_kind, :enum, [values: [:user, :visitor, :server]]},
+              {:attempt, :integer, []},
+              {:ended_at, :datetime, []},
+              {:error, :string, []},
+              {:node, :string, []},
+              {:scheduled_at, :datetime, []},
+              {:started_at, :datetime, []},
+              {:status, :enum, [values: [:queued, :running, :done, :failed, :cancelled]]}
+            ] do
+          %{
+            op: :add_attribute,
+            entity_type: JobModule1,
+            name: name,
+            type: type,
+            opts: [{:optional, true} | opts],
+            line: 7
+          }
+        end
+
+      actor = %{
+        op: :add_relationship,
+        entity_type: JobModule1,
+        name: :actor,
+        type: MyApp.Account,
+        opts: [optional: true],
+        line: 8
+      }
+
+      jobs =
+        migration(
+          "20260813091523000",
+          [
+            %{op: :create_entity_type, entity_type: MyApp.Account, line: 3},
+            %{op: :set_user_entity_type, entity_type: MyApp.Account, line: 4},
+            %{op: :create_entity_type, entity_type: MyApp.Member, line: 5},
+            %{op: :create_entity_type, entity_type: JobModule1, line: 6}
+            | [actor | framework_attributes]
+          ]
+        )
+
+      jobs_model = Model.fold(first_model, jobs.ops)
+      job_table = Mapper.derive_from_model!(jobs_model)[JobModule1].table
+
+      route(scratch, fn ->
+        :ok = run([create, jobs], jobs_model, @context)
+
+        account_id = insert_row("my_app_account")
+        insert_row(job_table, %{"actor_id" => account_id})
+        insert_row(job_table)
+      end)
+
+      refused =
+        migration("20260813142237000", [
+          %{op: :delete_role_grants, line: 7},
+          %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 8},
+          %{
+            op: :update_relationship,
+            entity_type: JobModule1,
+            name: :actor,
+            changes: [type: MyApp.Member],
+            line: 9
+          }
+        ])
+
+      expected_msg =
+        "app/migrations/20260813142237000.ex:9 - update_relationship points :actor of " <>
+          "#{inspect(JobModule1)} at MyApp.Member, but 1 job acts as a MyApp.Account - " <>
+          "delete those jobs before this migration runs"
+
+      assert_refused_after(scratch, [create, jobs], jobs_model, refused, expected_msg, [
+        job_table
+      ])
+    end
+
+    test "applies a to-one retarget when every row holds nil", %{
+      create: create,
+      first_model: first_model,
+      scratch: scratch
+    } do
+      {owner, owner_model} = owner_file(scratch, create, first_model, MyApp.User)
+      refused = retarget_file(changes: [type: MyApp.Stop], line: 7)
+
+      route(scratch, fn ->
+        trip_id = insert_row("my_app_trip")
+
+        assert run([create, owner, refused], Model.fold(owner_model, refused.ops), @context) ==
+                 :ok
+
+        assert rows_of("my_app_trip", ~s{"id", "owner_id"}) == [[trip_id, nil]]
+      end)
+    end
+
+    test "applies a to-one retarget when the new target has a row with each held id", %{
+      create: create,
+      first_model: first_model,
+      scratch: scratch
+    } do
+      {owner, owner_model} = owner_file(scratch, create, first_model, MyApp.User)
+      refused = retarget_file(changes: [type: MyApp.Stop], line: 7)
+
+      route(scratch, fn ->
+        user_id = insert_row("my_app_user")
+        insert_row("my_app_stop", %{"id" => user_id})
+        trip_id = insert_row("my_app_trip", %{"owner_id" => user_id})
+
+        assert run([create, owner, refused], Model.fold(owner_model, refused.ops), @context) ==
+                 :ok
+
+        assert rows_of("my_app_trip", ~s{"id", "owner_id"}) == [[trip_id, user_id]]
+      end)
+    end
+  end
+
+  # A file making MyApp.User, MyApp.Stop and MyApp.Trip, whose optional :owner points at the
+  # given type, applied after the Task file.
+  defp owner_file(scratch, create, first_model, owner_type) do
+    owner =
+      migration("20260813091523000", [
+        %{op: :create_entity_type, entity_type: MyApp.Stop, line: 3},
+        %{op: :create_entity_type, entity_type: MyApp.Trip, line: 4},
+        %{op: :create_entity_type, entity_type: MyApp.User, line: 5},
+        %{
+          op: :add_relationship,
+          entity_type: MyApp.Trip,
+          name: :owner,
+          type: owner_type,
+          opts: [optional: true],
+          line: 6
+        }
+      ])
+
+    owner_model = Model.fold(first_model, owner.ops)
+
+    route(scratch, fn -> :ok = run([create, owner], owner_model, @context) end)
+
+    {owner, owner_model}
+  end
+
+  defp retarget_file(first, second \\ nil) do
+    ops =
+      [first, second]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.map(fn op ->
+        %{
+          op: :update_relationship,
+          entity_type: MyApp.Trip,
+          name: :owner,
+          changes: op[:changes],
+          line: op[:line]
+        }
+      end)
+
+    migration("20260813142237000", ops)
+  end
+
+  defp insert_link(source_id, target_id) do
+    statement = """
+    INSERT INTO "hologram_data"."my_app_trip_owner_$join" ("source_id", "target_id")
+    VALUES ($1, $2)
+    """
+
+    {:ok, _result} = Connection.query(statement, [source_id, target_id])
+  end
+
+  # A row holding only the system columns and the given ones, returning its id.
+  defp insert_row(table, values \\ %{}) do
+    values = Map.put_new_lazy(values, "id", &Ecto.UUID.bingenerate/0)
+    {columns, params} = Enum.unzip(values)
+    names = Enum.map_join(columns, "", &~s(, "#{&1}"))
+    placeholders = Enum.map_join(1..length(params), "", &", $#{&1}")
+
+    statement = """
+    INSERT INTO "hologram_data"."#{table}"
+      ("created_at", "server_created_at", "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions"#{names})
+    VALUES (now(), now(), 0, now(), 0, now(), '{}'#{placeholders})
+    """
+
+    {:ok, _result} = Connection.query(statement, params)
+
+    values["id"]
+  end
+
+  defp rows_of(table, columns \\ "*") do
+    statement = ~s{SELECT #{columns} FROM "hologram_data"."#{table}" AS "r" ORDER BY "r"::text}
+
+    {:ok, %{rows: rows}} = Connection.query(statement)
+
+    rows
+  end
+
   # The claims every refusal owes, asserted together so none can be made without the
   # others: it raises what the operator is meant to read, it applies nothing, it changes no
   # schema, and it moves no data. The schema goes before the rows, so a table left renamed
@@ -971,10 +1312,12 @@ defmodule Hologram.Migration.RefusalTest do
     assert_refused_after(scratch, [create], first_model, refused, expected_msg)
   end
 
-  # The same claims, with the given files applied before the refused one.
-  defp assert_refused_after(scratch, applied, applied_model, refused, expected_msg) do
+  # The same claims, with the given files applied before the refused one, and the rows of the
+  # given tables compared beside the tasks.
+  defp assert_refused_after(scratch, applied, applied_model, refused, expected_msg, tables \\ []) do
     route(scratch, fn ->
       rows_before = task_rows()
+      tables_before = Enum.map(tables, &rows_of/1)
       schema_before = Introspection.schema()
       full_model = Model.fold(applied_model, refused.ops)
 
@@ -985,6 +1328,7 @@ defmodule Hologram.Migration.RefusalTest do
       assert applied_versions_list() == Enum.map(applied, & &1.version)
       assert Introspection.schema() == schema_before
       assert task_rows() == rows_before
+      assert Enum.map(tables, &rows_of/1) == tables_before
     end)
   end
 end
