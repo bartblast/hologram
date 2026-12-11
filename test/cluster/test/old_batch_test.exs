@@ -56,7 +56,7 @@ defmodule HologramClusterTests.OldBatchTest do
     batch = %{
       "actor_key" => nil,
       "batch_id" => Entity.generate_id(),
-      "data_model_digest" => recorded_digest(version),
+      "data_model_digest" => recorded_client_digest(version),
       "instance_id" => boot_data["instanceId"],
       "replica_id" => boot_data["replicaId"],
       "replica_token" => boot_data["replicaToken"],
