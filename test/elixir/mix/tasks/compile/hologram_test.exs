@@ -21,6 +21,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Entity.Metadata
   alias Hologram.Entity.Model
   alias Hologram.Entity.NotIncluded
+  alias Hologram.Migration.History
   alias Hologram.Migration.Loader
   alias Hologram.Policy
   alias Hologram.Policy.Edges
@@ -2054,6 +2055,38 @@ defmodule Mix.Tasks.Compile.HologramTest do
       fake_edit(Entity2)
 
       assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
+    end
+
+    # A finalized migration moves the client digest the data model bundle carries though the data
+    # model stays (see Hologram.Compiler.build_sync_constants/2).
+    test "an added migration module derives the data layer again", %{opts: opts} do
+      run(opts)
+
+      # A beam the scan finds: every directory on the code path named consolidated is scanned.
+      beam_dir = Path.join([@tmp_dir, "migration_beams", "consolidated"])
+      clean_dir(beam_dir)
+      beam_dir_charlist = String.to_charlist(beam_dir)
+      true = :code.add_patha(beam_dir_charlist)
+
+      on_exit(fn ->
+        :code.del_path(beam_dir_charlist)
+        File.rm_rf!(beam_dir)
+      end)
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      module = Module.concat(random_module(), V20260813091522000)
+      code = "defmodule #{inspect(module)} do use Hologram.Migration end"
+      [{^module, bytecode}] = Code.compile_string(code, "app/migrations/20260813091522000.ex")
+
+      beam_dir
+      |> Path.join("#{module}.beam")
+      |> File.write!(bytecode)
+
+      assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
+
+      client_digest = History.client_digest(Model.digest(), ["20260813091522000"])
+
+      assert cache_state().data_layer.sync_constants_js =~ ~s/dataModelDigest: "#{client_digest}"/
     end
 
     # Another Hologram build can derive and render differently, so the bundle inputs moving is

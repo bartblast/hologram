@@ -210,6 +210,7 @@ defmodule Hologram.ReflectionTest do
                entity?: false,
                policy?: false,
                role?: false,
+               migration?: false,
                lazy_entity?: false,
                user_entity?: false,
                protocol?: false,
@@ -369,6 +370,16 @@ defmodule Hologram.ReflectionTest do
                beam_info(:code.which(Role.Module1))
 
       assert role?(Role.Module1)
+    end
+
+    test "migration module" do
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      module = Module.concat(random_module(), V20260813091522000)
+      code = "defmodule #{inspect(module)} do use Hologram.Migration end"
+
+      [{^module, bytecode}] = Code.compile_string(code, "app/migrations/20260813091522000.ex")
+
+      assert %{migration?: true, entity?: false} = beam_info(bytecode)
     end
 
     test "lazy entity type module" do
@@ -1646,6 +1657,23 @@ defmodule Hologram.ReflectionTest do
       )
 
       refute UnrelatedAppRoleFixture in list_roles()
+    end
+  end
+
+  describe "list_migrations/1" do
+    setup do
+      [module_info_plt: PLT.start()]
+    end
+
+    test "lists the migrations the PLT records, sorted by name, without consulting the code path",
+         %{module_info_plt: module_info_plt} do
+      PLT.put(module_info_plt, [
+        {Ccc.Ddd, %{migration?: true}},
+        {Aaa.Bbb, %{migration?: true}},
+        {Entity.Module1, %{migration?: false}}
+      ])
+
+      assert list_migrations(module_info_plt) == [Aaa.Bbb, Ccc.Ddd]
     end
   end
 

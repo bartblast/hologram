@@ -17,6 +17,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Entity.Derived
   alias Hologram.Entity.Model
   alias Hologram.Entity.ServerOnly
+  alias Hologram.Migration.History
   alias Hologram.Policy
   alias Hologram.Query
   alias Hologram.Query.Placeholder
@@ -1909,6 +1910,34 @@ defmodule Hologram.CompilerTest do
         |> Model.from_modules(Reflection.list_roles())
         |> Model.digest()
 
+      assert sync_constants.data_model_digest == expected
+    end
+
+    # A migration that leaves the model's digest as it was still sets a tab of the build before it
+    # apart, so the bundle carries the digest the running build answers a greeting by. A draft is
+    # left out.
+    test "records the client digest of the data model with the finalized migrations the module info PLT records",
+         %{call_graph: call_graph, module_info_plt: module_info_plt} do
+      migration = compile_migration("20260813091522000", "")
+      draft = compile_migration("draft", "")
+
+      plt_with_migrations =
+        module_info_plt
+        |> PLT.get_all()
+        |> Enum.concat([{migration, %{migration?: true}}, {draft, %{migration?: true}}])
+        |> then(&PLT.start(items: &1))
+
+      sync_constants =
+        derive_sync_constants([PageModule18], call_graph, plt_with_migrations, [])
+
+      model_digest =
+        Reflection.list_entities()
+        |> Model.from_modules(Reflection.list_roles())
+        |> Model.digest()
+
+      expected = History.client_digest(model_digest, ["20260813091522000"])
+
+      assert expected != model_digest
       assert sync_constants.data_model_digest == expected
     end
 

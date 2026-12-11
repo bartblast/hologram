@@ -25,6 +25,8 @@ defmodule Hologram.Compiler do
   alias Hologram.Entity.ServerOnly
   alias Hologram.Entity.Validator
   alias Hologram.Job
+  alias Hologram.Migration.History
+  alias Hologram.Migration.Loader
   alias Hologram.Policy
   alias Hologram.Policy.Edges
   alias Hologram.Query.Ordering
@@ -2646,9 +2648,14 @@ defmodule Hologram.Compiler do
   one nobody may read, so no row of it ever reaches a client, and the model leaves it out unless a
   page reaches it or reads the session user.
 
-  `:data_model_digest` is the digest of the project's data model, of every entity type and global
-  role the module info PLT records, whatever the pages reach. It is nil when the PLT records no
-  entity type: the application declares no data model.
+  `:data_model_digest` is the client digest of the build (see
+  `Hologram.Migration.History.client_digest/2`): the digest of the project's data model, of every
+  entity type and global role the module info PLT records, whatever the pages reach, with the
+  versions of the finalized migrations it records - so that two builds share it only when they have
+  the same model and the same migration files, and a migration that leaves the model's digest as it
+  was still sets a tab of the build before it apart. It is the model's digest itself for a project
+  with no finalized migration, and nil when the PLT records no entity type: the application declares
+  no data model.
 
   `:policy_digest` is the digest of the rules of those same entity types (see
   `Hologram.Policy.digest/1`), nil with the data model digest. A client greets with it, and a server
@@ -2779,7 +2786,7 @@ defmodule Hologram.Compiler do
       |> MapSet.new()
 
     %{
-      data_model_digest: data_model_digest(all_entity_types, role_modules),
+      data_model_digest: data_model_digest(all_entity_types, role_modules, module_info_plt),
       entity_types: entity_types,
       lazy_types: Enum.filter(synced_types, &MapSet.member?(lazy_entity_types, &1)),
       page_types: page_types,
@@ -2794,10 +2801,10 @@ defmodule Hologram.Compiler do
   Builds the JavaScript statement that sets the client's data layer constants,
   `globalThis.Hologram.sync`, from the given sync constants (see `build_sync_constants/2`): the
   global roles with the role modules carrying each, the model of the entity types the client holds,
-  the digest of the project's data model, the digest of the rules it was rendered with, the sync
-  protocol version, the entity types sync sends rows of - which a query the browser answers may
-  only read - those of them sync sends only the rows of the queries reading them, and the user
-  entity type.
+  the build's client digest of the project's data model, the digest of the rules it was rendered
+  with, the sync protocol version, the entity types sync sends rows of - which a query the browser
+  answers may only read - those of them sync sends only the rows of the queries reading them, and
+  the user entity type.
 
   The statement goes into the data model bundle (see `build_data_model_js/1`), which the build
   writes next to the runtime bundle, so a data model edit leaves the runtime bundle as it is. The
@@ -4976,14 +4983,29 @@ defmodule Hologram.Compiler do
     |> Enum.map(fn {name, _type, _opts} -> name end)
   end
 
-  # The digest of the data model the given entity type and global role modules declare, or nil
-  # for a project that declares no entity type and so has no data model.
-  defp data_model_digest([], _role_modules), do: nil
+  # The client digest (see Hologram.Migration.History.client_digest/2) of the data model the given
+  # entity type and global role modules declare with the finalized migrations the module info PLT
+  # records, the one the running build answers a client's greeting by - or nil for a project that
+  # declares no entity type and so has no data model.
+  defp data_model_digest([], _role_modules, _module_info_plt), do: nil
 
-  defp data_model_digest(entity_types, role_modules) do
+  defp data_model_digest(entity_types, role_modules, module_info_plt) do
     entity_types
     |> Model.from_modules(role_modules)
     |> Model.digest()
+    |> History.client_digest(migration_versions(module_info_plt))
+  end
+
+  # The versions of the finalized migrations the module info PLT records - none when their files are
+  # invalid, as the running build's client digest takes them (see
+  # Hologram.Migration.History.client_digest/0), so the two agree.
+  defp migration_versions(module_info_plt) do
+    module_info_plt
+    |> Reflection.list_migrations()
+    |> Loader.list!()
+    |> Enum.map(& &1.version)
+  rescue
+    Hologram.CompileError -> []
   end
 
   # The application Reflection.list_module_applications/0 names for the module: the first loaded

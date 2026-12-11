@@ -14,6 +14,7 @@ defmodule Hologram.Reflection do
     :entity?,
     :policy?,
     :role?,
+    :migration?,
     :lazy_entity?,
     :user_entity?,
     :protocol?,
@@ -100,9 +101,10 @@ defmodule Hologram.Reflection do
   Returns what the compiler needs to know about a module, read from its BEAM file in one pass and without
   loading it: a digest of the raw `Dbgi` chunk bytes for change detection, the BEAM file's mtime (posix
   seconds) and size for skipping unchanged files, and whether the module is a Hologram page or component,
-  an entity type, a policy, a role, the user entity type, a protocol, a protocol implementation, a struct,
+  an entity type, a policy, a role, a migration, the user entity type, a protocol, a protocol implementation, a struct,
   an exception or an Ecto schema, and whether it declares JS imports. Each flag is the export table check that the `Reflection` predicate of the same name
-  performs after loading the module, read from the file instead. The source path is the `:source` of
+  performs after loading the module, read from the file instead - `migration?` the one `list_migrations/0`
+  lists modules by. The source path is the `:source` of
   the BEAM's compile info, the value `module.module_info(:compile)[:source]` returns once the module is
   loaded, as a string (nil when the compile info has none).
   A page's layout module and route, an error page's statuses, a protocol's functions, and the target
@@ -133,6 +135,7 @@ defmodule Hologram.Reflection do
         entity?: false,
         policy?: false,
         role?: false,
+        migration?: false,
         lazy_entity?: false,
         user_entity?: false,
         protocol?: false,
@@ -170,6 +173,7 @@ defmodule Hologram.Reflection do
             entity?: boolean,
             policy?: boolean,
             role?: boolean,
+            migration?: boolean,
             lazy_entity?: boolean,
             user_entity?: boolean,
             protocol?: boolean,
@@ -230,6 +234,7 @@ defmodule Hologram.Reflection do
         entity?: {:__is_hologram_entity__, 0} in exports,
         policy?: {:__is_hologram_policy__, 0} in exports,
         role?: {:__is_hologram_role__, 0} in exports,
+        migration?: {:__hologram_migration__, 0} in exports,
         lazy_entity?: {:__is_hologram_lazy_entity__, 0} in exports,
         user_entity?: {:__is_hologram_user_entity__, 0} in exports,
         protocol?: protocol?,
@@ -955,6 +960,18 @@ defmodule Hologram.Reflection do
   def list_migrations do
     apps_reaching_hologram()
     |> list_modules_exporting_or_declared(:__hologram_migration__, 0)
+    |> Enum.sort()
+  end
+
+  @doc """
+  Lists the modules the given module info PLT records as Hologram migrations, drafts included,
+  sorted by name, without listing any directory, reading any BEAM or asking the code server about
+  any module.
+  """
+  @spec list_migrations(PLT.t()) :: list(module)
+  def list_migrations(module_info_plt) do
+    module_info_plt
+    |> PLT.keys(%{migration?: true})
     |> Enum.sort()
   end
 

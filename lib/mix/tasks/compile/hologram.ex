@@ -564,6 +564,7 @@ defmodule Mix.Tasks.Compile.Hologram do
                 new_impls
               ),
             kept_page_reach: kept_page_reach,
+            migrations_changed?: migrations_changed?(module_digests_diff, new_module_info_plt),
             own_dumps?: own_dumps?(before_dump_stamp, module_info_plt_dump_path),
             pages_to_list: pages_to_list,
             query_shapes: query_shapes
@@ -1473,15 +1474,15 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # The data layer is kept whole when the edit touches nothing it reads: no page's reach to list
-  # again, no page gone, the data model and the derived definitions unchanged, the shapes of the
-  # queries the code writes the ones it was derived with, and its dumps on disk from the compile
-  # that derived it, which put the state only once they were written - so no other VM's compile
-  # wrote the module info dump since this VM's last one (see own_dumps?/2): one that did derived
-  # against other module infos, and its data layer dumps may be the ones there. A page is gone when
-  # the kept reach holds a page the build no longer has. A component or a protocol implementation is
-  # read through the pages reaching it, so an edit of one lists those pages again, or through the
-  # walks of the types a page holds through rows, which an edit makes stale without listing the page
-  # (see held_impls_changed?/4).
+  # again, no page gone, the data model, the migrations and the derived definitions unchanged (see
+  # migrations_changed?/2), the shapes of the queries the code writes the ones it was derived with,
+  # and its dumps on disk from the compile that derived it, which put the state only once they were
+  # written - so no other VM's compile wrote the module info dump since this VM's last one (see
+  # own_dumps?/2): one that did derived against other module infos, and its data layer dumps may be
+  # the ones there. A page is gone when the kept reach holds a page the build no longer has. A
+  # component or a protocol implementation is read through the pages reaching it, so an edit of one
+  # lists those pages again, or through the walks of the types a page holds through rows, which an
+  # edit makes stale without listing the page (see held_impls_changed?/4).
   defp data_layer_kept?(nil, _parts, _opts), do: false
 
   defp data_layer_kept?(kept_data_layer, parts, opts) do
@@ -1489,6 +1490,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       not Enum.any?([
         parts.pages_to_list != [],
         parts.data_model_changed?,
+        parts.migrations_changed?,
         parts.derived_stale?,
         parts.held_impls_changed?
       ])
@@ -2186,6 +2188,22 @@ defmodule Mix.Tasks.Compile.Hologram do
       module_digests_diff
 
     removed != [] or Enum.any?(added ++ edited, &data_model_module?(&1, module_info_plt))
+  end
+
+  # Whether the migrations the data layer's client digest was derived with can have moved (see
+  # Hologram.Compiler.build_sync_constants/2): an added, edited or removed migration module moves
+  # them, a finalized one changing the digest while the data model stays. Kept apart from
+  # data_model_changed?/2, since a migration moves no vocabulary and no derived definition. A
+  # removed module's kind cannot be read any more, so a removal counts.
+  defp migrations_changed?(module_digests_diff, module_info_plt) do
+    %{added_modules: added, edited_modules: edited, removed_modules: removed} =
+      module_digests_diff
+
+    removed != [] or
+      Enum.any?(
+        added ++ edited,
+        &match?({:ok, %{migration?: true}}, PLT.get(module_info_plt, &1))
+      )
   end
 
   defp data_model_module?(module, module_info_plt) do
