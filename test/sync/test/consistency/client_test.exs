@@ -296,6 +296,138 @@ defmodule HologramSyncTests.Consistency.ClientTest do
     assert Client.failures(client) == []
   end
 
+  # The frames are sent by hand once both batches are in, so their applied_seq is the test's own.
+  test "a client records the fields a frame names as holding its batches", %{
+    users: [member | _users]
+  } do
+    {client, board, card, replica_id} = write_two_batches(member)
+    landed = length(Client.landings(client))
+
+    send_frame(client, request_id(client), "sync_deltas", %{
+      applied_seq: 2,
+      cursor: nil,
+      deltas: %{
+        patch_entity: %{
+          "HologramSyncTests.Entities.Board" => [%{id: board.id, name: "held board"}],
+          "HologramSyncTests.Entities.Card" => [%{id: card.id, title: "held card"}]
+        },
+        put_entity: %{"HologramSyncTests.Entities.Tag" => [%{id: "t", name: "t"}]}
+      }
+    })
+
+    landings =
+      client
+      |> Client.landings()
+      |> Enum.drop(landed)
+      |> Enum.map(&Map.delete(&1, :received_at))
+      |> Enum.sort_by(& &1.type)
+
+    assert landings == [
+             %{
+               batches: [{replica_id, 2}, {replica_id, 1}],
+               field: "name",
+               held: "held board",
+               id: board.id,
+               type: Board
+             },
+             %{
+               batches: [{replica_id, 2}],
+               field: "title",
+               held: "held card",
+               id: card.id,
+               type: Card
+             }
+           ]
+
+    assert Client.failures(client) == []
+  end
+
+  test "a client records no landing for a frame below its batch's seq or a row it didn't write",
+       %{
+         users: [member | _users]
+       } do
+    {client, board, card, _replica_id} = write_two_batches(member)
+    landed = length(Client.landings(client))
+    request_id = request_id(client)
+
+    # Batch 1 wrote the board only.
+    send_frame(client, request_id, "sync_deltas", %{
+      applied_seq: 1,
+      cursor: nil,
+      deltas: %{
+        patch_entity: %{"HologramSyncTests.Entities.Card" => [%{id: card.id, title: "held"}]}
+      }
+    })
+
+    send_frame(client, request_id, "sync_deltas", %{
+      applied_seq: 0,
+      cursor: nil,
+      deltas: %{
+        patch_entity: %{"HologramSyncTests.Entities.Board" => [%{id: board.id, name: "held"}]}
+      }
+    })
+
+    send_frame(client, request_id, "sync_deltas", %{
+      applied_seq: nil,
+      cursor: nil,
+      deltas: %{
+        patch_entity: %{"HologramSyncTests.Entities.Board" => [%{id: board.id, name: "held"}]}
+      }
+    })
+
+    assert landings_since(client, landed) == []
+
+    # A patch of a row the client doesn't hold writes nothing.
+    send_frame(client, request_id, "sync_deltas", %{
+      applied_seq: 2,
+      cursor: nil,
+      deltas: %{
+        patch_entity: %{"HologramSyncTests.Entities.Board" => [%{id: "unheld", name: "held"}]}
+      }
+    })
+
+    assert landings_since(client, landed) == []
+
+    # A row the frame drops is one the client no longer holds.
+    send_frame(client, request_id, "sync_deltas", %{
+      applied_seq: 2,
+      cursor: nil,
+      deltas: %{
+        patch_entity: %{"HologramSyncTests.Entities.Card" => [%{id: card.id, title: "held"}]},
+        unsync_entity: %{"HologramSyncTests.Entities.Card" => [card.id]}
+      }
+    })
+
+    assert landings_since(client, landed) == []
+    assert Client.failures(client) == []
+  end
+
+  test "a client records a landing for the card a pair is added under", %{
+    users: [member | _users]
+  } do
+    {client, _board, card, replica_id} = write_two_batches(member)
+    landed = length(Client.landings(client))
+
+    send_frame(client, request_id(client), "sync_deltas", %{
+      applied_seq: 2,
+      cursor: nil,
+      deltas: %{
+        put_relationship: %{
+          "HologramSyncTests.Entities.Card" => [
+            %{id: card.id, relationship: "tags", target_id: "t"}
+          ]
+        }
+      }
+    })
+
+    title = Client.store(client)[Card][card.id]["title"]
+
+    assert [%{batches: [{^replica_id, 2}], field: "title", held: ^title, id: id, type: Card}] =
+             landings_since(client, landed)
+
+    assert id == card.id
+  end
+
   # The member reads the boards of its own space only.
   test "a client's write of rows it doesn't hold seals nothing", %{users: [member | _users]} do
     client = start_client(member.id)
@@ -983,6 +1115,33 @@ defmodule HologramSyncTests.Consistency.ClientTest do
              |> Client.events()
              |> Enum.filter(&(&1.kind in [:connect, :closed]))
              |> Enum.map(&(&1[:cause] || &1.kind))
+  end
+
+  # A connected member's client with two confirmed batches: the first writes the open board's name,
+  # the second its name and the open card's title.
+  defp write_two_batches(member) do
+    client = start_client(member.id)
+
+    Client.connect(client)
+    assert Checks.await_converged(client, member.id, 5_000) == :ok
+
+    [board] = read_where(Board, :name, "open")
+    [card] = read_where(Card, :title, "open card")
+
+    assert Client.write(client, [{Board, board.id, "first"}]) == 1
+    assert Client.write(client, [{Board, board.id, "second"}, {Card, card.id, "card"}]) == 2
+    assert await(fn -> Client.settled?(client) end)
+    assert Checks.await_converged(client, member.id, 5_000) == :ok
+
+    %{replica_id: replica_id} = Client.batches(client)
+
+    {client, board, card, replica_id}
+  end
+
+  defp landings_since(client, landed) do
+    client
+    |> Client.landings()
+    |> Enum.drop(landed)
   end
 
   defp request_id(client) do

@@ -22,7 +22,9 @@ defmodule HologramSyncTests.Consistency.Client do
   # kept beside its batch and not applied: the store stays what the frames built, which is what the
   # checks compare with the server. A cut or a reload loses the send in flight: its answer, when it
   # comes, gives the history its time and nothing else, and the next open sends the same batch
-  # again - while the lost send can still be running on the server.
+  # again - while the lost send can still be running on the server. A deltas frame saying how far the
+  # client's batches are applied records what the client then holds in each field such a batch wrote
+  # on a row the frame wrote, for the checks to judge.
   #
   # The stream is `Hologram.Test.SyncClient`'s, started from this process so its messages arrive
   # here, and read as they come rather than waited on - a frame changes the store the moment it
@@ -93,6 +95,24 @@ defmodule HologramSyncTests.Consistency.Client do
           finals: %{module => non_neg_integer},
           proven: %{module => non_neg_integer},
           rows: %{module => %{String.t() => {integer | nil, integer | nil}}}
+        }
+
+  @typedoc """
+  A field of a row a deltas frame wrote, which the frame names as holding the client's own batches
+  that wrote it: the time the chunk completing the frame arrived, the row, the field, every batch the
+  client sent at or below the frame's `applied_seq` that wrote the field on the row, `{replica_id,
+  seq}`, highest first, and the value the client held in the field once the frame was in.
+
+  A row the frame wrote is one `Deltas.apply` counts as written - a put, a patch of a held row, or
+  the row a pair is added under or taken from - and the client still holds once the frame is in.
+  """
+  @type landing :: %{
+          batches: list({String.t(), pos_integer}),
+          field: String.t(),
+          held: term,
+          id: String.t(),
+          received_at: integer,
+          type: module
         }
 
   @typedoc """
@@ -203,6 +223,13 @@ defmodule HologramSyncTests.Consistency.Client do
   end
 
   @doc """
+  Returns every landing of the client's own batches its frames named, oldest first (see
+  `t:landing/0`).
+  """
+  @spec landings(pid) :: list(landing)
+  def landings(client), do: GenServer.call(client, :landings)
+
+  @doc """
   Returns every put and patch of the model's rows, and every pair added under one, the client
   received, oldest first.
   """
@@ -293,6 +320,7 @@ defmodule HologramSyncTests.Consistency.Client do
        facts: %{},
        final_seq: nil,
        history: Keyword.get(opts, :history),
+       landings: [],
        opened_at: nil,
        proven: %{},
        reconnect: nil,
@@ -345,6 +373,8 @@ defmodule HologramSyncTests.Consistency.Client do
     do: {:reply, :ok, %{state | cursor: cursor}}
 
   def handle_call(:events, _from, state), do: {:reply, Enum.reverse(state.events), state}
+
+  def handle_call(:landings, _from, state), do: {:reply, Enum.reverse(state.landings), state}
 
   def handle_call(:records, _from, state), do: {:reply, Enum.reverse(state.records), state}
 
@@ -736,9 +766,11 @@ defmodule HologramSyncTests.Consistency.Client do
 
     final_seq = field(frame, "final_seq")
 
+    landed = land(applied, frame, received_at)
+
     # The frame's rows are in first, so a number the frame itself makes final waits for it a moment
     # - as `SyncStream.receiveFrame` raises the limit after `Deltas.apply`.
-    applied
+    landed
     |> raise_final(final_seq)
     |> keep_cursor(cursor)
     |> event(:frame, %{
@@ -804,6 +836,74 @@ defmodule HologramSyncTests.Consistency.Client do
   end
 
   defp handle_frame(_frame, state, _received_at), do: state
+
+  # The frame's `applied_seq` says the rows it carries hold every batch of this client's up to that
+  # seq, so each field such a batch wrote on a row the frame wrote is recorded with the value the
+  # client holds there now - `Batches.land`. Counted from the frame rather than while applying it: a
+  # row the client still holds once the frame is in was written by a put, a patch or a pair, while a
+  # patch of a row it didn't hold left it unheld, and a drop leaves the row unheld too.
+  defp land(state, frame, received_at) do
+    applied_seq = field(frame, "applied_seq")
+
+    if is_integer(applied_seq) and state.session != nil do
+      covered =
+        state.batches
+        |> Map.values()
+        |> Enum.filter(&(&1.sent_at != [] and &1.seq <= applied_seq))
+        |> Enum.sort_by(& &1.seq, :desc)
+
+      landings =
+        for {type, id} <- written_rows(frame),
+            row = get_in(state.tables, [type, id]),
+            {field, batches} <- landed_fields(covered, type, id),
+            do: landing(state, type, id, field, batches, row, received_at)
+
+      %{state | landings: Enum.reverse(landings, state.landings)}
+    else
+      state
+    end
+  end
+
+  defp written_rows(frame) do
+    frame
+    |> field("deltas")
+    |> pairs()
+    |> Enum.flat_map(fn {op, by_type} ->
+      for {type, items} <- pairs(by_type),
+          item <- plain(items),
+          op in ["patch_entity", "put_entity", "put_relationship", "unsync_relationship"],
+          do: {type, item["id"]}
+    end)
+    |> Enum.uniq()
+  end
+
+  # Each field the given batches wrote on the row, with the seqs of the batches that wrote it, in
+  # the batches' order.
+  defp landed_fields(batches, type, id) do
+    written =
+      for batch <- batches,
+          %{"entity_id" => ^id, "entity_type" => ^type, "new_data" => data} <- batch.writes,
+          field <- Map.keys(data),
+          do: {field, batch.seq}
+
+    written
+    |> Enum.uniq()
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Enum.sort()
+  end
+
+  defp landing(state, type, id, field, seqs, row, received_at) do
+    replica_id = state.session.boot_data["replicaId"]
+
+    %{
+      batches: Enum.map(seqs, &{replica_id, &1}),
+      field: field,
+      held: row[field],
+      id: id,
+      received_at: received_at,
+      type: model_type(type)
+    }
+  end
 
   # An op the browser doesn't know throws there, so it's a failure here.
   defp apply_group(state, op, type, _items, _origin)
