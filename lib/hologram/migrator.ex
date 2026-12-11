@@ -157,6 +157,7 @@ defmodule Hologram.Migrator do
       ops
       |> Renderer.render(pre_model, validate_filled_adds: applied_count == 0)
       |> Map.put(:pre_model, pre_model)
+      |> Map.put(:path, Map.get(draft, :path))
 
     add_oplog_entity_types(pre_model, [render])
 
@@ -211,6 +212,7 @@ defmodule Hologram.Migrator do
           migration.ops
           |> Renderer.render(model)
           |> Map.put(:pre_model, model)
+          |> Map.put(:path, Map.get(migration, :path))
 
         {render, render.post_model}
       end)
@@ -1203,6 +1205,7 @@ defmodule Hologram.Migrator do
 
     render.transactional
     |> Enum.map(&put_grant_id_page_size(&1, page_size))
+    |> Enum.map(&put_retarget_path(&1, render.path))
     |> apply_ops(render.tail ++ later_ops)
 
     # A companion this file adds is filled AFTER every op has applied, not at its own add:
@@ -2237,6 +2240,13 @@ defmodule Hologram.Migrator do
   end
 
   defp put_grant_id_page_size(op, _page_size), do: op
+
+  # The refusal of a change of target names the file, which the renderer doesn't know.
+  defp put_retarget_path(%{retarget: retarget} = op, path) do
+    %{op | retarget: Map.put(retarget, :path, path)}
+  end
+
+  defp put_retarget_path(op, _path), do: op
 
   # A statement of the file's transaction matches {:ok, _} on its result, so a deadlock reaches the
   # transaction as a MatchError. Raised as the PostgreSQL error, it reaches rerun_on_deadlock/2.
