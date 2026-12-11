@@ -260,6 +260,8 @@ defmodule Hologram.WriteBatch do
         recorded_translation(translation)
       )
 
+      run_before_commit(envelope)
+
       result
     end)
   end
@@ -1534,6 +1536,18 @@ defmodule Hologram.WriteBatch do
       {translated, envelope.writes, positions}
     else
       _rewritten_otherwise -> nil
+    end
+  end
+
+  # A seam for tests only, never set in an app: a test that keeps its own history of commits sets
+  # it to a function that takes the same lock and reads the same state its own writers do, so a
+  # batch's commit joins that history in the order PostgreSQL commits it. It runs as the
+  # transaction's last step, after every row lock the batch takes, and only for a batch that lands:
+  # a refusal rolls back before it and a batch answered from its record never gets here.
+  defp run_before_commit(envelope) do
+    case Application.get_env(:hologram, :__write_batch_before_commit__) do
+      nil -> :ok
+      before_commit -> before_commit.(envelope)
     end
   end
 
