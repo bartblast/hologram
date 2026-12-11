@@ -1190,6 +1190,25 @@ describe("Client", () => {
         assert.equal(globalThis.Hologram.csrfToken, "test-csrf-token-123");
       });
 
+      // The refusal is about the user the request was sent for, not the one the page acts for now.
+      it("answers the status without reloading when the page acts for another user since it was sent", async () => {
+        globalThis.Hologram.pageUserSeal = "seal-1";
+
+        fetching.callsFake(async () => {
+          globalThis.Hologram.pageUserSeal = "seal-2";
+
+          return new Response(null, {
+            headers: {"hologram-user-changed": "true"},
+            status: 403,
+          });
+        });
+
+        assert.equal(await Client.sendSyncOps("my_token", REQUEST, OPS), 403);
+
+        sinon.assert.notCalled(reloadStub);
+        sinon.assert.notCalled(reattachStub);
+      });
+
       it("answers the status of a refusal with no token to recover with", async () => {
         fetching.resolves(new Response(null, {status: 403}));
 
@@ -2018,6 +2037,23 @@ describe("Client", () => {
         sinon.assert.calledOnce(fetchStub);
         sinon.assert.notCalled(reattachStub);
         assert.equal(globalThis.Hologram.csrfToken, "test-csrf-token-123");
+      });
+
+      // The refusal is about the user the command was sent for, not the one the page acts for now.
+      it("fails without reloading when the page acts for another user since the command was sent", async () => {
+        globalThis.Hologram.pageUserSeal = "seal-1";
+
+        fetchStub = sinon.stub(globalThis, "fetch").callsFake(async () => {
+          globalThis.Hologram.pageUserSeal = "seal-2";
+
+          return refused({"hologram-user-changed": "true"});
+        });
+
+        const error = await sendFailure(Client.sendCommand(command));
+
+        assert.equal(error.message, "command failed: 403");
+        sinon.assert.notCalled(reloadStub);
+        sinon.assert.notCalled(reattachStub);
       });
 
       it("reloads the page when the command sent again finds the browser moved to another user", async () => {

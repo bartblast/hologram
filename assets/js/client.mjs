@@ -387,8 +387,10 @@ export default class Client {
     };
 
     // The user the page on screen acts for, which a refusal by the CSRF check is answered by.
-    if (globalThis.Hologram.pageUserSeal) {
-      headers["X-Hologram-User-Seal"] = globalThis.Hologram.pageUserSeal;
+    const sentSeal = globalThis.Hologram.pageUserSeal;
+
+    if (sentSeal) {
+      headers["X-Hologram-User-Seal"] = sentSeal;
     }
 
     const opts = {
@@ -421,7 +423,7 @@ export default class Client {
         return response.status;
       }
 
-      refusal = $.#readRefusal(response, sentToken, identity);
+      refusal = $.#readRefusal(response, sentToken, sentSeal, identity);
 
       if (refusal === null) {
         return response.status;
@@ -457,7 +459,14 @@ export default class Client {
 
     try {
       identity = $.observeIdentity(response);
-      refusal = $.#readRefusal(response, sentToken, identity);
+
+      // The page stays paused behind the notice, so it acts for the user the request was sent for.
+      refusal = $.#readRefusal(
+        response,
+        sentToken,
+        globalThis.Hologram.pageUserSeal,
+        identity,
+      );
     } finally {
       if (identity !== null) {
         $.catchUpIdentity(identity);
@@ -496,8 +505,10 @@ export default class Client {
     };
 
     // The user the page on screen acts for, which a refusal by the CSRF check is answered by.
-    if (globalThis.Hologram.pageUserSeal) {
-      headers["X-Hologram-User-Seal"] = globalThis.Hologram.pageUserSeal;
+    const sentSeal = globalThis.Hologram.pageUserSeal;
+
+    if (sentSeal) {
+      headers["X-Hologram-User-Seal"] = sentSeal;
     }
 
     // Checked once the reply is taken in, whatever came of it: the new stream's handshake presents
@@ -516,7 +527,7 @@ export default class Client {
       identity = $.observeIdentity(response);
 
       if (!response.ok) {
-        const refusal = $.#readRefusal(response, sentToken, identity);
+        const refusal = $.#readRefusal(response, sentToken, sentSeal, identity);
 
         if (refusal === $.#RELOADING) {
           return null;
@@ -629,8 +640,12 @@ export default class Client {
 
   // Reads what a refused command's reply says to do about it: #RELOADING once the page is reloading,
   // the browser having moved to another user, a refusal to recover from (see #recoverToken) when
-  // it moved to another session of the same user, and null for any other refusal. Takes what
-  // observeIdentity answered for the reply.
+  // it moved to another session of the same user, and null for any other refusal. Takes the seal
+  // the request went with and what observeIdentity answered for the reply.
+  //
+  // The page reloads only while it still acts for the user the request was sent for: one mounted
+  // since, or told of its user by a reply since, holds a seal of its own, which the refusal says
+  // nothing about, so the request fails as any refused one does.
   //
   // A refusal to recover from names the identity the browser's session holds now, the server
   // having made the token for the session the request's cookie carried. Its tag is taken in even
@@ -640,12 +655,16 @@ export default class Client {
   // as made for another identity. The answer of the settlement already under way names the same
   // tag. The identity observeIdentity answered is updated to match, so that the stream catches up
   // with it at once (see catchUpIdentity).
-  static #readRefusal(response, sentToken, identity) {
+  static #readRefusal(response, sentToken, sentSeal, identity) {
     if (response.status !== 403) {
       return null;
     }
 
     if (response.headers.get("hologram-user-changed") === "true") {
+      if (globalThis.Hologram.pageUserSeal !== sentSeal) {
+        return null;
+      }
+
       Hologram.reloadBrowserLocation();
 
       return $.#RELOADING;
