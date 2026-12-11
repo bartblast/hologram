@@ -40,6 +40,15 @@ defmodule Hologram.Sync.FinalSeqTest do
 
     # A run that excludes the database tests starts no database, which is what makes the counter.
     put_doubt_counter(Instance.default())
+
+    # A cell a round has vouched for, which publish/1 keeps.
+    publish_checked(0, nil)
+  end
+
+  # Publishes the limit under the run and vouches for it, as a checked round of the dispatcher does.
+  defp publish_checked(seq, sync_tokens_digest) do
+    :ok = publish(seq, sync_tokens_digest, @run)
+    :ok = vouch(@run, doubts())
   end
 
   # Runs the function in a process of its own running under the given instance.
@@ -88,17 +97,47 @@ defmodule Hologram.Sync.FinalSeqTest do
     test "returns the pinned limit in a test's sandbox" do
       assert sandboxed(fn -> with_pinned(17, fn -> current() end) end) == 17
     end
+
+    test "returns 0 while the published limit is unchecked" do
+      :ok = publish_checked(4_216, @sync_tokens_digest)
+
+      doubt(Instance.default(), @other_run)
+
+      assert {current(), sync_tokens_digest()} == {0, nil}
+      assert published() == 4_216
+    end
+
+    test "returns 0 while no round has vouched for the published limit" do
+      :ok = publish(4_216, @sync_tokens_digest, @run)
+
+      assert {current(), sync_tokens_digest()} == {0, nil}
+    end
+
+    test "returns the published limit again once a round vouches for it" do
+      :ok = publish_checked(4_216, @sync_tokens_digest)
+      doubt(Instance.default(), @other_run)
+
+      :ok = vouch(@run, doubts())
+
+      assert {current(), sync_tokens_digest()} == {4_216, @sync_tokens_digest}
+    end
+
+    test "reads every number as final in a test's sandbox, checked or not" do
+      :ok = publish(4_216, @sync_tokens_digest, @run)
+
+      assert sandboxed(fn -> current() end) == all_final()
+    end
   end
 
   describe "sync_tokens_digest/0" do
     test "returns the published digest" do
-      :ok = publish(4_216, @sync_tokens_digest, nil)
+      :ok = publish_checked(4_216, @sync_tokens_digest)
 
       assert sync_tokens_digest() == @sync_tokens_digest
     end
 
     test "returns the published digest in every process" do
-      :ok = publish(4_216, @sync_tokens_digest, nil)
+      :ok = publish_checked(4_216, @sync_tokens_digest)
 
       task = Task.async(fn -> sync_tokens_digest() end)
 
@@ -154,7 +193,7 @@ defmodule Hologram.Sync.FinalSeqTest do
     end
 
     test "keeps the published digest of the sync tokens" do
-      :ok = publish(4_216, @sync_tokens_digest, nil)
+      :ok = publish_checked(4_216, @sync_tokens_digest)
       :ok = publish(4_217)
 
       assert current() == 4_217
@@ -177,29 +216,29 @@ defmodule Hologram.Sync.FinalSeqTest do
 
       :ok = publish(4_216)
 
-      assert current() == 4_216
-      assert sync_tokens_digest() == nil
+      assert published() == 4_216
       assert {_ref, nil, nil} = :persistent_term.get({FinalSeq, :published})
+      refute checked?()
     end
   end
 
   describe "publish/3" do
     test "publishes the limit with its digest of the sync tokens" do
-      :ok = publish(4_216, @sync_tokens_digest, nil)
+      :ok = publish_checked(4_216, @sync_tokens_digest)
 
       assert {current(), sync_tokens_digest()} == {4_216, @sync_tokens_digest}
     end
 
     test "moves the limit under the same digest" do
-      :ok = publish(4_216, @sync_tokens_digest, nil)
-      :ok = publish(4_217, @sync_tokens_digest, nil)
+      :ok = publish_checked(4_216, @sync_tokens_digest)
+      :ok = publish(4_217, @sync_tokens_digest, @run)
 
       assert {current(), sync_tokens_digest()} == {4_217, @sync_tokens_digest}
     end
 
     test "replaces both when the digest changes" do
-      :ok = publish(4_216, @sync_tokens_digest, nil)
-      :ok = publish(17, @other_sync_tokens_digest, nil)
+      :ok = publish_checked(4_216, @sync_tokens_digest)
+      :ok = publish_checked(17, @other_sync_tokens_digest)
 
       assert {current(), sync_tokens_digest()} == {17, @other_sync_tokens_digest}
     end
@@ -223,7 +262,7 @@ defmodule Hologram.Sync.FinalSeqTest do
     test "publishes the limit with its digest of the sync tokens and its run" do
       :ok = publish(4_216, @sync_tokens_digest, @run)
 
-      assert {current(), sync_tokens_digest()} == {4_216, @sync_tokens_digest}
+      assert published() == 4_216
       assert {_ref, @sync_tokens_digest, @run} = :persistent_term.get({FinalSeq, :published})
     end
 
@@ -260,7 +299,9 @@ defmodule Hologram.Sync.FinalSeqTest do
 
       :ok = publish(4_216, @other_sync_tokens_digest, @run)
 
-      assert sync_tokens_digest() == @other_sync_tokens_digest
+      assert {_ref, @other_sync_tokens_digest, @run} =
+               :persistent_term.get({FinalSeq, :published})
+
       refute checked?()
     end
   end
@@ -463,11 +504,11 @@ defmodule Hologram.Sync.FinalSeqTest do
     end
 
     test "publishes its own pair, and leaves every other alone", %{instance: instance} do
-      :ok = publish(4_216, @sync_tokens_digest, nil)
+      :ok = publish_checked(4_216, @sync_tokens_digest)
       other = Instance.new("my_db")
 
-      :ok = under_instance(instance, fn -> publish(17, @other_sync_tokens_digest, nil) end)
-      :ok = under_instance(other, fn -> publish(18) end)
+      :ok = under_instance(instance, fn -> publish_checked(17, @other_sync_tokens_digest) end)
+      :ok = under_instance(other, fn -> publish_checked(18, nil) end)
 
       assert {current(), sync_tokens_digest()} == {4_216, @sync_tokens_digest}
 
@@ -491,7 +532,7 @@ defmodule Hologram.Sync.FinalSeqTest do
       :ok = under_instance(instance, fn -> publish(17, @sync_tokens_digest, nil) end)
       {ref, @sync_tokens_digest, nil} = Store.final_seq(instance.id)
 
-      :ok = under_instance(instance, fn -> publish(18, @other_sync_tokens_digest, nil) end)
+      :ok = under_instance(instance, fn -> publish_checked(18, @other_sync_tokens_digest) end)
 
       assert :atomics.get(ref, 1) == 17
 
@@ -511,7 +552,7 @@ defmodule Hologram.Sync.FinalSeqTest do
     end
 
     test "pins the digest of the sync tokens published when it starts" do
-      :ok = publish(4_216, @sync_tokens_digest, nil)
+      :ok = publish_checked(4_216, @sync_tokens_digest)
 
       assert with_pinned(fn ->
                :ok = publish(17, @other_sync_tokens_digest, nil)
@@ -529,6 +570,56 @@ defmodule Hologram.Sync.FinalSeqTest do
       :ok = publish(4_216)
 
       assert with_pinned(17, fn -> with_pinned(fn -> current() end) end) == 17
+    end
+
+    test "pins 0 and no digest while the published limit is unchecked" do
+      :ok = publish(4_216, @sync_tokens_digest, @run)
+
+      assert with_pinned(fn ->
+               :ok = vouch(@run, doubts())
+               {current(), sync_tokens_digest()}
+             end) == {0, nil}
+    end
+
+    test "keeps the pinned pair once a doubt is added, until a statement runs under it" do
+      :ok = publish_checked(4_216, @sync_tokens_digest)
+
+      assert with_pinned(fn ->
+               doubt(Instance.default(), @other_run)
+               {current(), sync_tokens_digest()}
+             end) == {4_216, @sync_tokens_digest}
+    end
+
+    test "pins 0 and no digest for the rest of the pin once a statement runs after a doubt" do
+      :ok = publish_checked(4_216, @sync_tokens_digest)
+
+      assert with_pinned(fn ->
+               doubt(Instance.default(), @other_run)
+               with_limit(fn _limit -> :read end)
+               :ok = vouch(@run, doubts())
+
+               {current(), sync_tokens_digest()}
+             end) == {0, nil}
+
+      assert {current(), sync_tokens_digest()} == {4_216, @sync_tokens_digest}
+    end
+
+    test "leaves the limit unchecked under the pin of 0 a doubt left" do
+      :ok = publish_checked(4_216, @sync_tokens_digest)
+
+      refute with_pinned(fn ->
+               doubt(Instance.default(), @other_run)
+               with_limit(fn _limit -> :read end)
+               :ok = vouch(@run, doubts())
+
+               checked?()
+             end)
+    end
+
+    test "leaves the published limit unchecked under its pin" do
+      :ok = publish(4_216, @sync_tokens_digest, @run)
+
+      refute with_pinned(fn -> checked?() end)
     end
   end
 
@@ -559,6 +650,15 @@ defmodule Hologram.Sync.FinalSeqTest do
 
       assert current() == 4_216
     end
+
+    test "keeps the pinned limit once a doubt is added" do
+      :ok = publish_checked(4_216, @sync_tokens_digest)
+
+      assert with_pinned(17, fn ->
+               doubt(Instance.default(), @other_run)
+               current()
+             end) == 17
+    end
   end
 
   describe "with_pinned/3" do
@@ -574,13 +674,127 @@ defmodule Hologram.Sync.FinalSeqTest do
     end
 
     test "restores the published pair once the function raises" do
-      :ok = publish(4_216, @sync_tokens_digest, nil)
+      :ok = publish_checked(4_216, @sync_tokens_digest)
 
       assert_raise RuntimeError, fn ->
         with_pinned(17, @other_sync_tokens_digest, fn -> raise "failed" end)
       end
 
       assert {current(), sync_tokens_digest()} == {4_216, @sync_tokens_digest}
+    end
+  end
+
+  describe "with_limit/1" do
+    test "calls the function with the limit and returns what it returns" do
+      :ok = publish_checked(4_216, @sync_tokens_digest)
+
+      assert with_limit(fn limit -> {:read, limit} end) == {:read, 4_216}
+    end
+
+    test "calls the function again with 0 when a doubt is added while it runs" do
+      :ok = publish_checked(4_216, @sync_tokens_digest)
+
+      assert with_limit(fn limit ->
+               if limit > 0, do: doubt(Instance.default(), @other_run)
+               send(self(), {:called, limit})
+
+               {:read, limit}
+             end) == {:read, 0}
+
+      assert_received {:called, 4_216}
+      assert_received {:called, 0}
+    end
+
+    test "calls the function once when no doubt is added while it runs" do
+      :ok = publish_checked(4_216, @sync_tokens_digest)
+      doubt(Instance.default(), @other_run)
+      :ok = vouch(@run, doubts())
+
+      with_limit(fn limit -> send(self(), {:called, limit}) end)
+
+      assert_received {:called, 4_216}
+      refute_received {:called, _limit}
+    end
+
+    test "calls the function once with 0 while the published limit is unchecked" do
+      :ok = publish(4_216, @sync_tokens_digest, @run)
+
+      with_limit(fn limit ->
+        doubt(Instance.default(), @other_run)
+        send(self(), {:called, limit})
+      end)
+
+      assert_received {:called, 0}
+      refute_received {:called, _limit}
+    end
+
+    test "pins 0 and no digest when a doubt is added while it runs under a pin" do
+      :ok = publish_checked(4_216, @sync_tokens_digest)
+
+      assert with_pinned(fn ->
+               result =
+                 with_limit(fn limit ->
+                   doubt(Instance.default(), @other_run)
+                   limit
+                 end)
+
+               :ok = vouch(@run, doubts())
+
+               {result, current(), sync_tokens_digest()}
+             end) == {0, 0, nil}
+    end
+
+    test "calls the function once with 0 under a pin a doubt was added to before it" do
+      :ok = publish_checked(4_216, @sync_tokens_digest)
+
+      assert with_pinned(fn ->
+               doubt(Instance.default(), @other_run)
+               :ok = vouch(@run, doubts())
+               with_limit(fn limit -> send(self(), {:called, limit}) end)
+
+               {current(), sync_tokens_digest()}
+             end) == {0, nil}
+
+      assert_received {:called, 0}
+      refute_received {:called, _limit}
+    end
+
+    test "calls the function once under a pin of a given limit" do
+      :ok = publish_checked(4_216, @sync_tokens_digest)
+
+      with_pinned(17, fn ->
+        with_limit(fn limit ->
+          doubt(Instance.default(), @other_run)
+          send(self(), {:called, limit})
+        end)
+      end)
+
+      assert_received {:called, 17}
+      refute_received {:called, _limit}
+    end
+
+    test "calls the function once with every number final in a test's sandbox" do
+      :ok = publish_checked(4_216, @sync_tokens_digest)
+
+      limits =
+        sandboxed(fn ->
+          with_limit(fn limit ->
+            doubt(Instance.default(), @other_run)
+            send(self(), {:called, limit})
+          end)
+
+          receive_limits()
+        end)
+
+      assert limits == [all_final()]
+    end
+  end
+
+  defp receive_limits do
+    receive do
+      {:called, limit} -> [limit | receive_limits()]
+    after
+      0 -> []
     end
   end
 end

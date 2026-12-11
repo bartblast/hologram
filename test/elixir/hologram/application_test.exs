@@ -84,9 +84,9 @@ defmodule Hologram.ApplicationTest do
       original_hologram_env = System.get_env("HOLOGRAM_ENV")
 
       # The dev app's dispatcher publishes a final seq and the digest of the sync tokens for the
-      # default instance, which the app's stop leaves behind for the tests after this one.
-      published_before = FinalSeq.published()
-      sync_tokens_digest_before = FinalSeq.sync_tokens_digest()
+      # default instance, which the app's stop leaves behind for the tests after this one. The cell
+      # is put back whole, so the run it names and the count it was vouched at stay too.
+      published_before = :persistent_term.get({FinalSeq, :published}, nil)
 
       on_exit(fn ->
         if original_hologram_env do
@@ -95,7 +95,11 @@ defmodule Hologram.ApplicationTest do
           System.delete_env("HOLOGRAM_ENV")
         end
 
-        FinalSeq.publish(published_before, sync_tokens_digest_before, nil)
+        if published_before do
+          :persistent_term.put({FinalSeq, :published}, published_before)
+        else
+          :persistent_term.erase({FinalSeq, :published})
+        end
       end)
 
       # A release built as dev, run the way its error message advises.

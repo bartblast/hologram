@@ -42,13 +42,15 @@ defmodule Hologram.DB.QueryRunner do
     Stage.assert_no_placeholders!(term)
 
     compiled = QueryCompiler.compile(term, mapping)
-    limit = limit(opts)
-    values = Enum.map(compiled.params, &resolve_param(&1, nil, limit))
 
-    case Connection.query(compiled.sql, values) do
-      {:ok, result} -> decode_result(result, term, mapping, limit)
-      {:error, error} -> raise error
-    end
+    with_limit(opts, fn limit ->
+      values = Enum.map(compiled.params, &resolve_param(&1, nil, limit))
+
+      case Connection.query(compiled.sql, values) do
+        {:ok, result} -> decode_result(result, term, mapping, limit)
+        {:error, error} -> raise error
+      end
+    end)
   end
 
   # A session's user id may be any UTF-8 string or integer, and one that isn't an id Hologram
@@ -58,13 +60,14 @@ defmodule Hologram.DB.QueryRunner do
   @spec run_policied(Query.t(), %{module => %{atom => any}}, any, keyword) ::
           list(struct) | struct | integer | nil
   def run_policied(term, mapping, session_user_id, opts \\ []) do
-    limit = limit(opts)
-    {compiled, values} = compile_policied(term, mapping, session_user_id, limit)
+    with_limit(opts, fn limit ->
+      {compiled, values} = compile_policied(term, mapping, session_user_id, limit)
 
-    case Connection.query(compiled.sql, values) do
-      {:ok, result} -> decode_result(result, term, mapping, limit)
-      {:error, error} -> raise error
-    end
+      case Connection.query(compiled.sql, values) do
+        {:ok, result} -> decode_result(result, term, mapping, limit)
+        {:error, error} -> raise error
+      end
+    end)
   end
 
   # One value worked out by Postgres over the rows a query takes and the given session's user may
@@ -76,13 +79,15 @@ defmodule Hologram.DB.QueryRunner do
   @spec run_policied_aggregate(Query.t(), %{module => %{atom => any}}, any, String.t(), keyword) ::
           any
   def run_policied_aggregate(term, mapping, session_user_id, aggregate_sql, opts \\ []) do
-    {compiled, values} = compile_policied(term, mapping, session_user_id, limit(opts))
-    sql = ~s|SELECT #{aggregate_sql} FROM (#{compiled.sql}) AS "$rows"|
+    with_limit(opts, fn limit ->
+      {compiled, values} = compile_policied(term, mapping, session_user_id, limit)
+      sql = ~s|SELECT #{aggregate_sql} FROM (#{compiled.sql}) AS "$rows"|
 
-    case Connection.query(sql, values) do
-      {:ok, %{rows: [[value]]}} -> value
-      {:error, error} -> raise error
-    end
+      case Connection.query(sql, values) do
+        {:ok, %{rows: [[value]]}} -> value
+        {:error, error} -> raise error
+      end
+    end)
   end
 
   @doc """
@@ -356,9 +361,14 @@ defmodule Hologram.DB.QueryRunner do
   # connection sets (see Hologram.DB.apply_session_settings/1), every save at or below it has ended
   # by then, so the statement's snapshot holds every row it makes final. Inside
   # `Hologram.DB.Connection.snapshot/1` the snapshot can be older than the limit - only sync reads
-  # there, and sync reads raw.
-  defp limit(opts) do
-    if Keyword.get(opts, :raw, false), do: FinalSeq.all_final(), else: FinalSeq.current()
+  # there, and sync reads raw. The statement runs again under 0 when the published limit was doubted
+  # while it ran (see `Hologram.Sync.FinalSeq.with_limit/1`).
+  defp with_limit(opts, fun) do
+    if Keyword.get(opts, :raw, false) do
+      fun.(FinalSeq.all_final())
+    else
+      FinalSeq.with_limit(fun)
+    end
   end
 
   # A number above the limit is not final yet, so the row holds it as nil, the way the browser holds

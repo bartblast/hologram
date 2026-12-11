@@ -6,6 +6,8 @@ defmodule Hologram.Realtime.SSE.IdentityUserRowTest do
   import Mox, only: [stub: 3]
 
   alias Hologram.DB
+  alias Hologram.DB.Connection
+  alias Hologram.DB.Oplog
   alias Hologram.Entity.Model
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Sync.FinalSeq
@@ -117,17 +119,26 @@ defmodule Hologram.Realtime.SSE.IdentityUserRowTest do
 
   # The dispatcher can find the log replaced while the row is read.
   test "reads the row and the digest of the sync tokens under one published pair" do
-    published_before = FinalSeq.published()
-    sync_tokens_digest_before = await_in_task(&FinalSeq.sync_tokens_digest/0)
+    # The cell is put back whole, so the run it names and the count it was vouched at stay too.
+    published_before = :persistent_term.get({FinalSeq, :published}, nil)
 
-    on_exit(fn -> FinalSeq.publish(published_before, sync_tokens_digest_before, nil) end)
+    on_exit(fn ->
+      if published_before do
+        :persistent_term.put({FinalSeq, :published}, published_before)
+      else
+        :persistent_term.erase({FinalSeq, :published})
+      end
+    end)
 
     user =
       %{email: "sse_identity_5@example.com", password_hash: "hash_5sUa"}
       |> Module14.new()
       |> DB.create!()
 
-    FinalSeq.publish(FinalSeq.all_final(), @sync_tokens_digest, nil)
+    # Vouched for under the server's run, as the dispatcher's round does.
+    {:ok, %{rows: [[run]]}} = Connection.query(Oplog.run_statement(), [])
+    FinalSeq.publish(FinalSeq.all_final(), @sync_tokens_digest, run)
+    FinalSeq.vouch(run, FinalSeq.doubts())
 
     # The read asks for it before its query binds the limit.
     stub(QueryCacheMock, :persistent_term_key, fn ->
