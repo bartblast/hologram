@@ -129,8 +129,8 @@ defmodule Hologram do
   64,000 bytes for the rest of the request. Setting it lower fits the batches
   the browser sends to a proxy in front of the app that refuses bigger
   requests, and the proxy has to let through requests that much bigger than
-  the limit. Lowering it also refuses the batches browsers queued above the
-  new limit before the change. Setting it higher lets one write request take
+  the limit. Lowering it also refuses the batches browsers queued before
+  the change whose request is over the new limit plus 64,000 bytes. Setting it higher lets one write request take
   more of the server's memory while it's read.
 
   The value must be a positive integer, otherwise this raises
