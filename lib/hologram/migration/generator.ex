@@ -1318,7 +1318,8 @@ defmodule Hologram.Migration.Generator do
 
     note =
       "Jobs keep the user they act as, so this is refused while a #{inspect(op.entity_type)} " <>
-        "acts as a #{inspect(old_type)} - delete those jobs before this migration runs."
+        "acts as a #{inspect(old_type)} whose id no #{inspect(target)} has - delete those jobs " <>
+        "before this migration runs."
 
     # A user entity type renamed keeps the jobs' ids pointing at the same rows.
     if not is_map_key(current_model.entity_types, old_type) and

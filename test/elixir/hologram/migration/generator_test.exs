@@ -2268,8 +2268,8 @@ defmodule Hologram.Migration.GeneratorTest do
       assert written =~
                """
                    # Jobs keep the user they act as, so this is refused while a
-                   # #{inspect(JobModule1)} acts as a MyApp.Account - delete those jobs before this
-                   # migration runs.
+                   # #{inspect(JobModule1)} acts as a MyApp.Account whose id no MyApp.Member has -
+                   # delete those jobs before this migration runs.
                    update_relationship :actor, type: MyApp.Member
                """
 
