@@ -163,7 +163,10 @@ defmodule Hologram.Sync.Session do
   process couldn't read it, and the session reads it itself through `:read_applied_seq`, which
   defaults to `Hologram.WriteBatch.Record.highest_confirmed_seq/1`, once it has joined the node's
   sessions and before it tells anything: every batch confirmed before that read is in the rows read
-  after it, and one confirmed after reaches the session as a batch, whose own number raises it.
+  after it, and one confirmed after reaches the session as a batch, whose own number raises it. It
+  says nothing of the rows the client held before them: a returning client's rows stand as of the
+  place it came back from until a chunk of its catch-up restates them. So the pairs of a part judged
+  without trusting what the client holds claim no number (see `tell_part/3`).
 
   A frame carries the place the client may resume from only once it holds a whole pot: mid-fill
   there is nothing coherent to resume from, and a place handed over early is a claim the client
@@ -1507,7 +1510,7 @@ defmodule Hologram.Sync.Session do
 
     state
     |> check_log()
-    |> send_news(news, verdicts, claim, %{})
+    |> send_news(news, verdicts, {claim, state.applied_seq}, %{})
     |> send_unsent(nil, nil)
   end
 
@@ -2181,7 +2184,7 @@ defmodule Hologram.Sync.Session do
         |> send_news(
           Map.put(news, :given, given),
           %{entity_type => appeared_verdicts},
-          higher_seq(state.applied_seq, read_seq),
+          {higher_seq(state.applied_seq, read_seq), pairs_claim(state, trust_held?)},
           created
         )
         |> send_verdict_patches(stale)
@@ -2253,8 +2256,9 @@ defmodule Hologram.Sync.Session do
   # The frames claim the given number. One above the session's own is a claim about rows read with
   # this client's later batches in them, which holds for the rows handed over whole and not for a
   # pair filed under a row the client already holds: the client takes a pair as a write to that
-  # row, which isn't restated. So the pairs go in a frame of their own, under the session's number -
-  # a pair applied twice changes nothing.
+  # row, which isn't restated. So the pairs go in a frame of their own, under the given number for
+  # them - a pair applied twice changes nothing. That is the session's number, or none for a part
+  # judged without trusting what the client holds (see `tell_part/3`).
   #
   # The rows told by hash go in frames of their own, claiming no number at all: the client drops
   # what it holds of them and of the sets naming them under rows these frames don't restate, and a
@@ -2265,26 +2269,26 @@ defmodule Hologram.Sync.Session do
   #
   # The news can hold what the lens gives the client for its rows, under `given` (see
   # `put_given/4`).
-  defp send_news(state, news, verdicts, claim, created) do
+  defp send_news(state, news, verdicts, {claim, pairs_claim}, created) do
     {hidden, rows_news} = Map.pop(news, :hidden, [])
 
     state
-    |> send_rows(rows_news, verdicts, claim, created)
+    |> send_rows(rows_news, verdicts, {claim, pairs_claim}, created)
     |> send_hidden(hidden)
   end
 
-  defp send_rows(state, %{edges: edges} = news, verdicts, claim, created)
-       when claim != state.applied_seq and edges != [] do
+  defp send_rows(state, %{edges: edges} = news, verdicts, {claim, pairs_claim}, created)
+       when pairs_claim != claim and edges != [] do
     state
     |> send_frames(%{news | edges: []}, verdicts, claim, created)
     |> send_frames(
       %{appeared: [], edges: edges, patched: [], unsynced: []},
       verdicts,
-      state.applied_seq
+      pairs_claim
     )
   end
 
-  defp send_rows(state, news, verdicts, claim, created),
+  defp send_rows(state, news, verdicts, {claim, _pairs_claim}, created),
     do: send_frames(state, news, verdicts, claim, created)
 
   # Split by the frame size as the rows handed over are, so no frame carries more digests than it
@@ -2424,6 +2428,16 @@ defmodule Hologram.Sync.Session do
   # private hid moving to another private project before the chunk walks the tables - and the
   # change's own batch then finds the row hidden and not held.
   #
+  # The session's number is read from the batches confirmed, so it can count batches whose rows the
+  # client holds as they stood before them: a returning client's rows stand as of the place it came
+  # back from until a chunk restates them. Such a batch reaches the session in a chunk of the
+  # catch-up, or in a part with a serial at or below the edge read after it: a dispatcher round
+  # sends every effect committed and not sent yet, so no part above the edge comes before it. Either
+  # is judged without trusting what the client holds, so the pairs it tells again under the rows it
+  # didn't read - which the client takes as writes to those rows - claim no number (see
+  # `send_news/5`), and the client's writes to the rows land with a later frame. So do those of a
+  # part read around a first arrival's fill, which only keeps them shown a moment longer.
+  #
   # Given `tell_final?: false`, a part with nothing for the client sends no frame to say how far
   # the numbers are final (see `final_told_before/3`).
   defp tell_part(state, part, opts \\ []) do
@@ -2441,9 +2455,9 @@ defmodule Hologram.Sync.Session do
     }
 
     overtaken? = overtaken?(placed.applied_seq, overtaking_seq)
-    trust_given? = Keyword.get(opts, :trust_held?, true)
-    trust_held? = trust_given? and trusts_held?(placed, part) and not overtaken?
-    hidden_salt = unless trust_given? and trusts_held?(placed, part), do: state.drop_salt
+    trusted? = Keyword.get(opts, :trust_held?, true) and trusts_held?(placed, part)
+    trust_held? = trusted? and not overtaken?
+    hidden_salt = unless trusted?, do: state.drop_salt
 
     {news, pot} =
       placed.pot
@@ -2474,20 +2488,18 @@ defmodule Hologram.Sync.Session do
 
     told =
       decided
-      |> send_news(told_news, part.verdicts, claim, created)
+      |> send_news(told_news, part.verdicts, {claim, pairs_claim(decided, trusted?)}, created)
       |> send_patches(given_patches(decided, part, told_news), told_news.given)
       |> keep_grants(grants_hidden, hidden_salt)
 
-    # A reread is judged by the edge alone: its frames claim its own read's number, so a later
-    # batch of this client's that overtook the part leaves its rows as true as they are.
-    reread_trust? = trust_given? and trusts_held?(placed, part)
-
     keep_salt = Keyword.get(opts, :keep_salt)
 
+    # A reread is judged by the edge alone: its frames claim its own read's number, so a later
+    # batch of this client's that overtook the part leaves its rows as true as they are.
     part.whole_types
     |> Enum.reduce(
       told,
-      &reread_type(&1, &2, part.synced_types, reread_trust?, keep_salt, created)
+      &reread_type(&1, &2, part.synced_types, trusted?, keep_salt, created)
     )
     |> flush_frames(final_told_before(state, placed, opts))
   end
@@ -2517,6 +2529,12 @@ defmodule Hologram.Sync.Session do
   defp final_told_before(state, placed, opts) do
     if Keyword.get(opts, :tell_final?, true), do: state.final_seq, else: placed.final_seq
   end
+
+  # The number a frame of a part's pairs alone claims, given whether the part was judged trusting
+  # what the client holds (see `tell_part/3`).
+  defp pairs_claim(state, true = _trusted?), do: state.applied_seq
+
+  defp pairs_claim(_state, false = _trusted?), do: nil
 
   # The rows the client's own batches in the part created, which it files once each batch is
   # confirmed (see `Hologram.Sync.Pot.decide/3`). A stream serving no replica has none.
