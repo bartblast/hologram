@@ -1270,7 +1270,9 @@ defmodule Hologram.DB.SchemaReconciler do
   # The marker's managed_by column has a fixed set of values, so its type is an enum, named
   # <table>_<column>_$enum as in entity tables, and PostgreSQL refuses any other value. A later
   # value is added with ALTER TYPE ... ADD VALUE. An upgrade step can run that, but nothing can use
-  # the new value until the step's transaction commits.
+  # the new value until the transaction that added it commits. At boot that's the step's own, so a
+  # later step can use it, but reconciliation runs every pending step in one transaction, so there
+  # no later step can.
   #
   # The draft table holds the migration draft the dev database last applied, app/migrations/draft.ex:
   # its ops whole, the text of its file and the digest of the model it left. It has one row at most,
