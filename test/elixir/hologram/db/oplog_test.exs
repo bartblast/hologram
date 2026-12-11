@@ -1058,9 +1058,9 @@ defmodule Hologram.DB.OplogTest do
     end
   end
 
-  describe "reference_writers_after/3" do
+  describe "reference_writers_after/4" do
     test "returns nothing for no references" do
-      assert reference_writers_after([], @target_id, 0) == %{}
+      assert reference_writers_after([], @target_id, 0, @replica_id_1) == %{}
     end
 
     test "returns the replica of the newest entry above the seq that set each reference" do
@@ -1085,6 +1085,7 @@ defmodule Hologram.DB.OplogTest do
 
       seed(202, "update", "Hologram.Test.Fixtures.Entity.Module2", referrer_id, %{
         new_data: %{c_id: @target_id},
+        old_data: %{c_id: nil},
         replica_id: @replica_id_1,
         write_batch_seq: 1
       })
@@ -1123,13 +1124,81 @@ defmodule Hologram.DB.OplogTest do
       # Newer, and setting the field, but on a row of another type with the same id.
       seed(208, "update", "Hologram.Test.Fixtures.Entity.Module14", referrer_id, %{
         new_data: %{c_id: @target_id},
+        old_data: %{c_id: nil},
         replica_id: @replica_id_3,
         write_batch_seq: 1
       })
 
-      assert reference_writers_after([reference, edge], @target_id, seq) == %{
+      assert reference_writers_after([reference, edge], @target_id, seq, @replica_id_1) == %{
                reference => @replica_id_1,
                edge => nil
+             }
+    end
+
+    test "passes over an update that sent the reference with the value it held" do
+      reference = {:reference, Module2, :c, Hologram.Entity.generate_id()}
+      {:reference, _type, _relationship, referrer_id} = reference
+
+      seq =
+        seed(
+          200,
+          "update",
+          "Hologram.Test.Fixtures.Entity.Module2",
+          Hologram.Entity.generate_id()
+        )
+
+      seed(201, "create", "Hologram.Test.Fixtures.Entity.Module2", referrer_id, %{
+        new_data: %{c_id: @target_id},
+        replica_id: @replica_id_1,
+        write_batch_seq: 1
+      })
+
+      seed(202, "update", "Hologram.Test.Fixtures.Entity.Module2", referrer_id, %{
+        new_data: %{a: "edited", c_id: @target_id},
+        replica_id: @replica_id_2,
+        write_batch_seq: 1
+      })
+
+      # Changed another reference, not this one.
+      seed(203, "update", "Hologram.Test.Fixtures.Entity.Module2", referrer_id, %{
+        new_data: %{c_id: @target_id, d_id: @entity_id},
+        old_data: %{d_id: nil},
+        replica_id: @replica_id_3,
+        write_batch_seq: 1
+      })
+
+      assert reference_writers_after([reference], @target_id, seq, @replica_id_1) == %{
+               reference => @replica_id_1
+             }
+    end
+
+    test "takes an update of the given replica that sent the reference with the value it held" do
+      reference = {:reference, Module2, :c, Hologram.Entity.generate_id()}
+      {:reference, _type, _relationship, referrer_id} = reference
+
+      seq =
+        seed(
+          200,
+          "update",
+          "Hologram.Test.Fixtures.Entity.Module2",
+          Hologram.Entity.generate_id()
+        )
+
+      seed(201, "update", "Hologram.Test.Fixtures.Entity.Module2", referrer_id, %{
+        new_data: %{c_id: @target_id},
+        old_data: %{c_id: nil},
+        replica_id: @replica_id_2,
+        write_batch_seq: 1
+      })
+
+      seed(202, "update", "Hologram.Test.Fixtures.Entity.Module2", referrer_id, %{
+        new_data: %{c_id: @target_id},
+        replica_id: @replica_id_1,
+        write_batch_seq: 1
+      })
+
+      assert reference_writers_after([reference], @target_id, seq, @replica_id_1) == %{
+               reference => @replica_id_1
              }
     end
 
@@ -1171,7 +1240,7 @@ defmodule Hologram.DB.OplogTest do
         write_batch_seq: 1
       })
 
-      assert reference_writers_after([reference, edge], @target_id, seq) == %{}
+      assert reference_writers_after([reference, edge], @target_id, seq, @replica_id_1) == %{}
     end
   end
 

@@ -7,6 +7,8 @@ defmodule Hologram.WriteBatch.RecordTest do
   alias Hologram.DB.Connection
   alias Hologram.Entity
   alias Hologram.Runtime.Serializer
+  alias Hologram.Test.Fixtures.WriteBatch.Module14
+  alias Hologram.Test.Fixtures.WriteBatch.Module15
 
   @answer %{
     "rejection_reason" => ~s'[4,"aentity_not_found"]',
@@ -31,6 +33,13 @@ defmodule Hologram.WriteBatch.RecordTest do
     Connection.transaction(fn ->
       claim!(replica_id, seq, Entity.generate_id(), nil, @digest)
       complete!(replica_id, seq, @confirmed)
+    end)
+  end
+
+  defp confirmed_dropping(replica_id, seq, dropped_deletes) do
+    Connection.transaction(fn ->
+      claim!(replica_id, seq, Entity.generate_id(), nil, @digest)
+      complete!(replica_id, seq, @confirmed, nil, dropped_deletes)
     end)
   end
 
@@ -81,6 +90,7 @@ defmodule Hologram.WriteBatch.RecordTest do
 
       assert Map.delete(row, :processed_at) == %{
                actor_id: nil,
+               dropped_deletes: nil,
                data_model_digest: Base.decode16!(@digest, case: :lower),
                id: batch_id,
                overridden_values: nil,
@@ -147,7 +157,7 @@ defmodule Hologram.WriteBatch.RecordTest do
     end
   end
 
-  describe "complete!/4" do
+  describe "complete!/5" do
     test "records each part of the answer and the translation in a column of its own" do
       claim(@replica_id, 1)
 
@@ -174,13 +184,34 @@ defmodule Hologram.WriteBatch.RecordTest do
              ] = rows()
     end
 
-    test "records an empty map as NULL" do
+    test "records the deletes the batch dropped, each as its entity type and id" do
       claim(@replica_id, 1)
+      project_id = Entity.generate_id()
+      task_id = Entity.generate_id()
 
-      complete!(@replica_id, 1, Map.put(@confirmed, "untranslated_values", %{}))
+      assert complete!(@replica_id, 1, @confirmed, nil, [
+               {Module15, task_id},
+               {Module14, project_id}
+             ]) == :ok
 
       assert [
                %{
+                 dropped_deletes: [
+                   ["Hologram.Test.Fixtures.WriteBatch.Module14", ^project_id],
+                   ["Hologram.Test.Fixtures.WriteBatch.Module15", ^task_id]
+                 ]
+               }
+             ] = rows()
+    end
+
+    test "records an empty map or list as NULL" do
+      claim(@replica_id, 1)
+
+      complete!(@replica_id, 1, Map.put(@confirmed, "untranslated_values", %{}), nil, [])
+
+      assert [
+               %{
+                 dropped_deletes: nil,
                  overridden_values: nil,
                  replacement_values: nil,
                  status: "confirmed",
@@ -240,6 +271,52 @@ defmodule Hologram.WriteBatch.RecordTest do
       claim(@replica_id, 1)
 
       assert_raise FunctionClauseError, fn -> complete!(@replica_id, 1, @answer) end
+    end
+  end
+
+  describe "dropped_since/3" do
+    test "returns nothing for no rows" do
+      assert dropped_since([], @replica_id, ~U[2020-01-01 00:00:00.000000Z]) == []
+    end
+
+    test "returns the given rows a batch of the replica dropped the delete of, in the given order" do
+      project = {Module14, Entity.generate_id()}
+      task_1 = {Module15, Entity.generate_id()}
+      task_2 = {Module15, Entity.generate_id()}
+      time = DateTime.utc_now(:microsecond)
+
+      confirmed_dropping(@replica_id, 1, [task_1])
+      confirmed_dropping(@replica_id, 2, [project])
+      confirmed(@replica_id, 3)
+
+      assert dropped_since([project, task_2, task_1], @replica_id, time) == [project, task_1]
+    end
+
+    test "leaves out a batch processed at or before the time" do
+      task = {Module15, Entity.generate_id()}
+
+      confirmed_dropping(@replica_id, 1, [task])
+      set_back_processed_at()
+
+      assert dropped_since([task], @replica_id, ~U[2020-01-01 00:00:00.000000Z]) == []
+    end
+
+    test "leaves out another replica's batch" do
+      task = {Module15, Entity.generate_id()}
+      time = DateTime.utc_now(:microsecond)
+
+      confirmed_dropping(@other_replica_id, 1, [task])
+
+      assert dropped_since([task], @replica_id, time) == []
+    end
+
+    test "leaves out a row of another type with the same id" do
+      id = Entity.generate_id()
+      time = DateTime.utc_now(:microsecond)
+
+      confirmed_dropping(@replica_id, 1, [{Module14, id}])
+
+      assert dropped_since([{Module15, id}], @replica_id, time) == []
     end
   end
 
@@ -447,6 +524,7 @@ defmodule Hologram.WriteBatch.RecordTest do
 
       assert Map.delete(row, :processed_at) == %{
                actor_id: user_id,
+               dropped_deletes: nil,
                data_model_digest: Base.decode16!(@digest, case: :lower),
                id: batch_id,
                overridden_values: nil,

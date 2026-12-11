@@ -241,6 +241,7 @@ defmodule Hologram.Auth.RoleGrantTest do
                     WriteBatch.Module15,
                     WriteBatch.Module16,
                     WriteBatch.Module17,
+                    WriteBatch.Module18,
                     WriteBatch.Module2,
                     WriteBatch.Module3,
                     WriteBatch.Module4,

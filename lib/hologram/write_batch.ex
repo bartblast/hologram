@@ -270,9 +270,10 @@ defmodule Hologram.WriteBatch do
       references = widened_references(envelope.writes, translation)
       last_serial = if references != [], do: Oplog.last_serial()
 
+      {answer, dropped} = apply_writes(envelope.writes, envelope.copy)
+
       result =
-        envelope.writes
-        |> apply_writes(envelope.copy)
+        answer
         |> put_unmoved(references, last_serial)
         |> put_untranslated_values(translation)
 
@@ -280,7 +281,8 @@ defmodule Hologram.WriteBatch do
         envelope.replica_id,
         envelope.seq,
         result,
-        recorded_translation(translation)
+        recorded_translation(translation),
+        MapSet.to_list(dropped)
       )
 
       result
@@ -488,7 +490,8 @@ defmodule Hologram.WriteBatch do
 
   # Beside what each write lost and what its answer says, the batch keeps the sync position its writer's
   # copy stood at, as sent, and what its writes did so far that a later write is judged by: the rows it
-  # created and the rows whose delete it dropped.
+  # created and the rows whose delete it dropped. Those rows come back beside the answer, for the
+  # batch's record to keep: a later batch of the same replica judges a delete by them too.
   defp apply_writes(writes, copy) do
     verdicts =
       writes
@@ -504,11 +507,13 @@ defmodule Hologram.WriteBatch do
         &collect_verdicts/2
       )
 
-    %{
+    answer = %{
       "status" => "confirmed",
       "overridden_values" => verdicts.overridden_values,
       "replacement_values" => readable_replacement_values(verdicts.specs, writes)
     }
+
+    {answer, verdicts.dropped}
   end
 
   # Each call as its leading write, that write's position and the same_call writes after it. The
@@ -1610,10 +1615,10 @@ defmodule Hologram.WriteBatch do
   end
 
   # A delete refused only by rows pointed at its row after the writer's copy - by someone else, or by
-  # a delete of this batch that lost - loses to them the way it loses to an edit made since: the row
-  # stays, answered whole, and the batch goes on. A writer who saw what refuses it is refused, as is
-  # one whose copy this server can't place. The delete's own statement was undone with it, and the
-  # row stays locked by its read, so nothing can point at it meanwhile.
+  # a delete of its writer's that lost - loses to them the way it loses to an edit made since: the
+  # row stays, answered whole, and the batch goes on. A writer who saw what refuses it is refused, as
+  # is one whose copy this server can't place. The delete's own statement was undone with it, and
+  # the row stays locked by its read, so nothing can point at it meanwhile.
   defp run_delete(write, index, batch) do
     result =
       write
@@ -1631,42 +1636,68 @@ defmodule Hologram.WriteBatch do
     end
   end
 
+  # The row itself is among what points at it when it points at itself, and that never refuses its
+  # delete: its edges go first, and its own reference goes with it. A row whose own delete by the
+  # same writer lost, in this batch or in one processed after the copy, was unseen too: the writer
+  # took it for gone. One processed before the copy's place most likely had its answer by then,
+  # which a writer gets before its copy passes it - the time of a batch and the time of a place come
+  # from clocks that can differ by a little, and a miss there refuses the delete.
   defp blocked_only_by_unseen?(%Write{entity_id: id, entity_type: entity_type}, batch) do
-    case copy_seq(batch.copy) do
+    case copy_place(batch.copy) do
       nil ->
         false
 
-      copy_seq ->
+      {copy_seq, _transaction_id, copy_at} ->
         %{replica_id: replica_id} = Ref.get()
-        referrers = EntityOperations.referrers(entity_type, id)
-        writers = Oplog.reference_writers_after(referrers, id, copy_seq)
+
+        referrers =
+          entity_type
+          |> EntityOperations.referrers(id)
+          |> Enum.reject(&match?({_kind, ^entity_type, _relationship, ^id}, &1))
+
+        writers = Oplog.reference_writers_after(referrers, id, copy_seq, replica_id)
+
+        rest =
+          referrers
+          |> Enum.reject(&set_by_other?(&1, writers, replica_id))
+          |> Enum.map(fn {_kind, type, _relationship, referrer_id} -> {type, referrer_id} end)
+          |> Enum.uniq()
+          |> Enum.reject(&MapSet.member?(batch.dropped, &1))
 
         referrers != [] and
-          Enum.all?(referrers, &unseen_referrer?(&1, writers, replica_id, batch))
+          (rest == [] or
+             Record.dropped_since(rest, replica_id, DateTime.from_unix!(copy_at, :microsecond)) ==
+               rest)
     end
   end
 
   # A row pointing at the deleted one was unseen by its writer when the reference was last set after
   # the copy, by a write of no batch of the writer's replica - one of those is the writer's own even
-  # when its copy hasn't caught up with it - or when its own delete in this batch lost. What else
-  # changed on the row, and who changed it, doesn't count.
-  defp unseen_referrer?({_kind, type, _relationship, id} = referrer, writers, replica_id, batch) do
-    MapSet.member?(batch.dropped, {type, id}) or
-      (Map.has_key?(writers, referrer) and writers[referrer] != replica_id)
+  # when its copy hasn't caught up with it. What else changed on the row, and who changed it, doesn't
+  # count.
+  defp set_by_other?(referrer, writers, replica_id) do
+    Map.has_key?(writers, referrer) and writers[referrer] != replica_id
   end
 
-  # The seq of the place the writer's copy stood at, when it's one in this log: under the digest of
-  # the sync tokens it has now, at an entry it still holds. Anything else, no copy included, is nil.
-  defp copy_seq(nil), do: nil
+  # The place the writer's copy stood at, when it's one in this log: under the digest of the sync
+  # tokens it has now, at an entry it still holds. Anything else, no copy included, is nil.
+  defp copy_place(nil), do: nil
 
-  defp copy_seq(copy) do
-    with {:ok, {seq, _transaction_id, _at} = place, sync_tokens_digest, _policy_digest,
-          _types_digest, _rebuild_seq} <- Cursor.decode(copy),
+  defp copy_place(copy) do
+    with {:ok, place, sync_tokens_digest, _policy_digest, _types_digest, _rebuild_seq} <-
+           Cursor.decode(copy),
          true <- sync_tokens_digest == Oplog.sync_tokens_digest(),
          true <- Oplog.holds_place?(place) do
-      seq
+      place
     else
       _no_place -> nil
+    end
+  end
+
+  defp copy_seq(copy) do
+    case copy_place(copy) do
+      {seq, _transaction_id, _at} -> seq
+      nil -> nil
     end
   end
 

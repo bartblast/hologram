@@ -305,9 +305,8 @@ defmodule Hologram.DB.SchemaReconciler do
   version is the layout its statements produce, and the last one's is the running layout (see
   system_schema_version/1).
 
-  Empty until a release after the data layer's first one changes a system table. Layout 1 is what
-  the first release ships, and no database before it is carried forward: until then a change goes
-  into the bookkeeping DDL alone, and a database claimed earlier is dropped and claimed again.
+  Layout 1 is what the data layer's first release shipped, and no database before it is carried
+  forward.
 
   After it, a release that changes the system tables adds one step, numbered one above the last,
   so the versions run 2, 3 and on. Step N brings layout N - 1 to N, and the same change goes into
@@ -323,7 +322,27 @@ defmodule Hologram.DB.SchemaReconciler do
   or have a default.
   """
   @spec system_schema_upgrades() :: list({pos_integer, list(String.t())})
-  def system_schema_upgrades, do: []
+  def system_schema_upgrades do
+    system_schema = Mapper.system_schema()
+
+    [
+      # The deletes each confirmed batch dropped, and the index the oplog's lookups of one row's
+      # entries take.
+      {2,
+       [
+         """
+         ALTER TABLE "#{system_schema}"."write_batch" ADD COLUMN "dropped_deletes" jsonb
+         """,
+         """
+         ALTER TABLE "#{system_schema}"."write_batch"
+         DROP CONSTRAINT "write_batch_status_$check",
+         ADD #{write_batch_status_check()}
+         """,
+         dropped_deletes_comment(system_schema),
+         oplog_entity_id_seq_index(system_schema)
+       ]}
+    ]
+  end
 
   @doc """
   Returns the running layout version of the hologram_system tables: the last upgrade step's
@@ -1321,6 +1340,7 @@ defmodule Hologram.DB.SchemaReconciler do
       COMMENT ON COLUMN "#{system_schema}"."oplog"."old_data" IS
       'What the change replaced or removed. All fields the app declared and the entity''s four times for a delete, the old values of the changed references for an update that changed any (for an update a migration made by filling fields, only the ones of to-ones it added or filled only where they held nil, which were nil), the values the dropped fields held for an update a migration made by dropping fields, relationship and target_id for a delete_relationship. Empty for a create and an add_relationship. The entity''s ID is left out.'
       """,
+      oplog_entity_id_seq_index(system_schema),
       # One row, which all nodes share, holding one of the sync tokens (see
       # `Hologram.DB.Oplog.sync_tokens_digest/0`). It's renewed when PostgreSQL may have lost
       # writes: after a crash, on a promoted standby, after a physical backup of a running server is
@@ -1375,15 +1395,10 @@ defmodule Hologram.DB.SchemaReconciler do
         "rejection_write_index" integer,
         "rejection_reason" text,
         "rejected_writes" jsonb,
+        "dropped_deletes" jsonb,
         CONSTRAINT "write_batch_$pk" PRIMARY KEY ("id"),
         CONSTRAINT "write_batch_replica_id_seq_$uidx" UNIQUE ("replica_id", "seq"),
-        CONSTRAINT "write_batch_status_$check" CHECK (
-          CASE WHEN "status" = 'rejected'
-            THEN "rejection_reason" IS NOT NULL
-              AND num_nonnulls("translation", "untranslated_values", "overridden_values", "replacement_values") = 0
-            ELSE num_nonnulls("rejection_write_index", "rejection_reason", "rejected_writes") = 0
-          END
-        )
+        #{write_batch_status_check()}
       )
       """,
       """
@@ -1442,6 +1457,7 @@ defmodule Hologram.DB.SchemaReconciler do
       COMMENT ON COLUMN "#{system_schema}"."write_batch"."rejected_writes" IS
       'The writes of a rejected batch as they arrived, without the rest of the message.'
       """,
+      dropped_deletes_comment(system_schema),
       """
       CREATE TYPE "#{system_schema}"."reconciled_schema_object_kind_$enum"
       AS ENUM ('column', 'constraint', 'enum', 'index', 'table')
@@ -1469,6 +1485,34 @@ defmodule Hologram.DB.SchemaReconciler do
 
   defp system_upgrades(context) do
     Map.get(context, :system_upgrades, system_schema_upgrades())
+  end
+
+  defp write_batch_status_check do
+    """
+    CONSTRAINT "write_batch_status_$check" CHECK (
+          CASE WHEN "status" = 'rejected'
+            THEN "rejection_reason" IS NOT NULL
+              AND num_nonnulls("translation", "untranslated_values", "overridden_values", "replacement_values", "dropped_deletes") = 0
+            ELSE num_nonnulls("rejection_write_index", "rejection_reason", "rejected_writes") = 0
+          END
+        )\
+    """
+  end
+
+  defp dropped_deletes_comment(system_schema) do
+    """
+    COMMENT ON COLUMN "#{system_schema}"."write_batch"."dropped_deletes" IS
+    'The deletes the batch dropped, each as its entity type and ID, because they lost to a newer edit or to an entity pointed at the deleted one after the browser''s copy. Empty when it dropped none.'
+    """
+  end
+
+  # The lookups of one row's entries since a place, which a writer's copy names (see
+  # Hologram.DB.Oplog.last_delete_after/5 and reference_writers_after/4). Not led by entity_type,
+  # which they compare as text.
+  defp oplog_entity_id_seq_index(system_schema) do
+    """
+    CREATE INDEX "oplog_entity_id_seq_$idx" ON "#{system_schema}"."oplog" ("entity_id", "seq")
+    """
   end
 
   # The given op as TableLock.plan/2 takes it: marked with the default it fills rows with, and for a

@@ -668,7 +668,7 @@ defmodule Hologram.DB.Oplog do
   A caller asks this of a row it found gone.
 
   Read for a row a writer pointed at after it was deleted, to bring it back as it was: a range scan
-  of the log's key from the seq up, run only for that.
+  of the index on the log's entity_id and seq, from the seq up, run only for that.
   """
   @spec last_delete_after(module, String.t(), non_neg_integer, String.t(), String.t()) ::
           %{old_data: map, seq: pos_integer, written_at: DateTime.t()} | nil
@@ -713,31 +713,39 @@ defmodule Hologram.DB.Oplog do
   reference set at or below the seq only is left out.
 
   A reference is `{:reference, entity_type, relationship, id}` for a to-one, set by a create or an
-  update of the row with that id whose new data holds the row's id in the relationship's field, and
+  update of the row with that id whose new data holds the row's id in the relationship's field -
+  an update only when the field held something else before it, or when a batch of the given
+  replica sent it, since that replica's writer pointed the row there again - and
   `{:edge, entity_type, relationship, id}` for an edge, set by an `:add_relationship` from that row.
 
   Read for a delete of the row its references refuse, to tell the references set since a place from
-  the ones a writer at that place could have seen. One statement for all of them, reading the log
-  from the place up, through its key.
+  the ones a writer at that place could have seen. One statement for all of them, reading each
+  row's entries from the place up, through the index on the log's entity_id and seq.
   """
   @spec reference_writers_after(
           list({:reference | :edge, module, atom, String.t()}),
           String.t(),
-          non_neg_integer
+          non_neg_integer,
+          String.t()
         ) :: %{{:reference | :edge, module, atom, String.t()} => String.t() | nil}
-  def reference_writers_after([], _target_id, _seq), do: %{}
+  def reference_writers_after([], _target_id, _seq, _replica_id), do: %{}
 
-  def reference_writers_after(references, target_id, seq) do
+  def reference_writers_after(references, target_id, seq, replica_id) do
     # Compared as text, so a type the column's enum doesn't have matches nothing instead of raising.
+    # An update holds in its old data the references it changed, so one that sent a reference
+    # unchanged, with other fields, set nothing, unless the given replica sent it. A migration's
+    # fill holds only the ones it filled in where they were nil, so a fill that repointed rows
+    # counts as setting nothing, which refuses a delete rather than dropping it.
     statement = """
     SELECT DISTINCT ON (r."index") r."index", o."replica_id"
-    FROM unnest($1::text[], $2::uuid[], $3::jsonb[], $4::boolean[])
-      WITH ORDINALITY AS r("entity_type", "entity_id", "data", "edge", "index")
+    FROM unnest($1::text[], $2::uuid[], $3::jsonb[], $4::text[])
+      WITH ORDINALITY AS r("entity_type", "entity_id", "data", "field", "index")
     JOIN "#{Mapper.system_schema()}"."oplog" AS o
       ON o."seq" > $5 AND o."entity_type"::text = r."entity_type" AND o."entity_id" = r."entity_id"
         AND o."new_data" @> r."data"
-        AND CASE WHEN r."edge" THEN o."op" = 'add_relationship'
-          ELSE o."op" IN ('create', 'update') END
+        AND CASE WHEN r."field" IS NULL THEN o."op" = 'add_relationship'
+          ELSE o."op" = 'create'
+            OR (o."op" = 'update' AND (o."old_data" ? r."field" OR o."replica_id" = $6)) END
     ORDER BY r."index", o."seq" DESC
     """
 
@@ -747,8 +755,9 @@ defmodule Hologram.DB.Oplog do
       end),
       Enum.map(references, fn {_kind, _type, _relationship, id} -> Codec.encode(id, :id) end),
       Enum.map(references, &reference_data(&1, target_id)),
-      Enum.map(references, fn {kind, _type, _relationship, _id} -> kind == :edge end),
-      seq
+      Enum.map(references, &reference_field/1),
+      seq,
+      Codec.encode(replica_id, :uuid)
     ]
 
     {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, params)
@@ -1010,6 +1019,10 @@ defmodule Hologram.DB.Oplog do
   defp reference_data({:edge, _type, relationship, _id}, target_id) do
     %{"relationship" => relationship, "target_id" => target_id}
   end
+
+  defp reference_field({:reference, _type, relationship, _id}), do: "#{relationship}_id"
+
+  defp reference_field({:edge, _type, _relationship, _id}), do: nil
 
   defp pair(%{relationship: relationship, target_id: target_id}) do
     %{relationship: relationship, target_id: target_id}
