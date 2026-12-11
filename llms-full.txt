@@ -1719,11 +1719,133 @@ defmodule MyApp.MainLayout do
 end
 ```
 
+To link a stylesheet or other static files from the `<head>`, see the Assets documentation.
+
 Like any component, a layout can't end the request. A status set in its `init/3` raises `Hologram.MisuseError`. Set it in the page's `init/3` (see the Pages documentation) or in the page's middleware.
 
 #### Component ID
 
 The layout component is always assigned a component ID (cid) of `"layout"`. This is important to remember when targeting actions or commands at the layout component.
+
+### Assets
+
+Your app's static files, like stylesheets, images, fonts and media, live in `priv/static`, and Phoenix serves them. The `asset_path/1` function builds their URLs, and it's available in every page and component. Hologram builds and serves its own JavaScript bundles separately, as the Bundling documentation describes.
+
+#### Where Static Files Live
+
+Phoenix serves the files in your app's `priv/static` directory. A new Phoenix app keeps its stylesheet in `assets/css/app.css` and its JavaScript in `assets/js/app.js`, and builds them into `priv/static/assets/css/app.css` and `priv/static/assets/js/app.js`. In `dev`, the tailwind and esbuild watchers in your endpoint config rebuild them when you change them. A release build runs `mix assets.deploy` before `mix release`, which builds minified copies of the assets and runs `mix phx.digest`.
+
+Apps generated with Phoenix 1.7 build to `priv/static/assets/app.css` and `priv/static/assets/app.js` instead, without the `css` and `js` folders. The examples on this page use the Phoenix 1.8 paths, so use the ones your app builds to.
+
+A new Phoenix app keeps `priv/static/assets` out of git, so a fresh clone or a CI run has no built CSS or JavaScript until `mix assets.build` runs. `mix setup` runs it for you. Outside `dev`, `asset_path/1` knows only the files that were there when the app booted, so in tests a layout calling `asset_path("assets/css/app.css")` raises `Hologram.AssetNotFoundError` until the assets are built. Run `mix assets.build` once after cloning, and in CI before the tests.
+
+Files you add by hand, like images and fonts, go straight into `priv/static`, for example `priv/static/images/logo.svg`. Phoenix serves only the top-level folders and files that `static_paths/0` in `lib/my_app_web.ex` lists. In a new Phoenix app, the list is:
+
+```elixir
+def static_paths, do: ~w(assets fonts images favicon.ico robots.txt)
+```
+
+To serve a new top-level folder, like `priv/static/media`, add it to the list.
+
+#### Linking Assets with asset_path/1
+
+Pass `asset_path/1` the file's path relative to `priv/static`, without a leading slash:
+
+```elixir
+asset_path("assets/css/app.css")
+```
+
+Before `mix phx.digest` runs, this returns `/assets/css/app.css`. After it, it returns the digested copy, like `/assets/css/app-<digest>.css`. The digest changes with the file's content, so after a deploy browsers fetch the new file instead of using a cached old one. Don't hardcode `/assets/css/app.css`, since browsers can keep showing their cached copy of it after a deploy.
+
+In `dev`, `asset_path/1` uses a digested copy only while its content matches the file, so a stylesheet you rebuild shows up without `mix phx.digest.clean`. In other environments it uses the copy that `cache_manifest.json` names as the latest, and without a manifest it returns the plain path.
+
+A path that names no file in `priv/static`, a leading-slash one included, raises `Hologram.AssetNotFoundError`. `asset_path/1` raises the same error in the browser, when a template renders again after an action.
+
+Outside `dev`, `asset_path/1` knows only the files that were in `priv/static` when the app booted. For files written while the app runs, like user uploads, use a plain path such as `/uploads/avatar-42.png`. Every page sends the browser the names of all the files in `priv/static`, uploads included, so it's no place for a file whose name should stay private.
+
+Files at the root of `priv/static`, like `favicon.ico` and `robots.txt`, take a plain path, like `/favicon.ico`. Phoenix checks the first segment of a request's path against `static_paths/0`, and a digested name like `favicon-<digest>.ico` isn't on the list, so the request would get a 404.
+
+#### Linking a Stylesheet
+
+Link your stylesheet in the layout's `<head>`, next to `Hologram.UI.Runtime`:
+
+```elixir
+defmodule MyApp.MainLayout do
+  use Hologram.Component
+
+  prop :page_title, :string
+
+  def template do
+    ~HOLO"""
+    <html>
+      <head>
+        <title>{@page_title}</title>
+        <link rel="stylesheet" href={asset_path("assets/css/app.css")} />
+        <Hologram.UI.Runtime />
+      </head>
+      <body>
+        <slot />
+      </body>
+    </html>
+    """
+  end
+end
+```
+
+#### Images, Fonts and Media
+
+Link images and media with `asset_path/1` too:
+
+```html
+<img src={asset_path("images/logo.svg")} alt="Logo" />
+
+<video controls>
+  <source src={asset_path("media/intro.mp4")} type="video/mp4" />
+</video>
+```
+
+The video needs `media` in `static_paths/0`, as the section above shows.
+
+Load fonts from your stylesheet with a CSS `url()`, like `url("/fonts/inter.woff2")`. The browser resolves it relative to the stylesheet, without `asset_path/1`, and `mix phx.digest` rewrites the `url()` references in the digested stylesheet to the digested file names.
+
+Some places need an absolute URL, like an Open Graph image, an email or a feed. Hologram has no helper for them, so put your site's URL in front of the path:
+
+```html
+<meta property="og:image" content={"https://example.com" <> asset_path("images/og.png")} />
+```
+
+Or build the URL with `MyAppWeb.Endpoint.url()` in the page's `init/3`, which runs on the server, and pass it to the layout through state:
+
+```elixir
+layout MyApp.MainLayout
+
+state :og_image_url, :string
+
+def init(_params, component, _server) do
+  put_state(component, :og_image_url, MyAppWeb.Endpoint.url() <> asset_path("images/og.png"))
+end
+```
+
+#### Tailwind
+
+New Phoenix apps come with Tailwind set up. To add it to an existing app, use the `tailwind` package (https://hex.pm/packages/tailwind). Hologram doesn't install or configure Tailwind itself. If your pages and components are in the `app` directory, your stylesheet needs the `@source "../../app";` line, or Tailwind leaves out the classes only they use. See "Configure Tailwind for the App Directory" on the Installation page.
+
+#### Live Reload
+
+In `dev`, Hologram watches your app's `priv/static`, except its `hologram` and `uploads` folders, and updates open tabs when a file changes:
+
+- A `.css` change swaps the stylesheets in open tabs, without reloading the page.
+- A `.js`, `.png`, `.jpeg`, `.jpg`, `.gif` or `.svg` change reloads open tabs.
+- Creating, removing or renaming a folder reloads open tabs.
+- A change to any other file, like a font, a `.webp` image or an `.ico`, updates what `asset_path/1` returns but leaves open tabs as they are. Reload the page to see it.
+
+The swap covers only `<link rel="stylesheet">` elements that load from your app's own origin, and skips any with the `data-no-reload` attribute. The lists follow Phoenix's default live reload patterns. Hologram turns off Phoenix's own live reload on its pages, so the `live_reload` patterns in your endpoint config don't apply to them.
+
+#### Related
+
+- JavaScript Interop: importing your own JavaScript from `assets/js`, see "Path Resolution".
+- Security: the `style_src` nonce rules for `<link>` and `<style>`, see "Content Security Policy".
+- Deploying: building the release.
 
 ### Events
 
@@ -8514,6 +8636,8 @@ In `dev`, when the database doesn't match the data model, every page shows a but
 
 - A release built as `dev` or `test` boots only when `HOLOGRAM_ENV` names that same environment.
 - A release built as any other environment refuses to boot when `HOLOGRAM_ENV` names `dev` or `test`.
+
+A release build runs `mix assets.deploy` before `mix release`, so `asset_path/1` links the digested files. See the Assets documentation.
 
 #### Protecting the Production Database
 

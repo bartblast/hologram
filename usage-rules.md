@@ -120,6 +120,14 @@ For additional details beyond these rules, see deps/hologram/llms-full.txt or ht
 - Pass props to layouts via `layout MyApp.MainLayout, prop: value` or via page state named like the layout's props, declared with `state` and put in the page's `init/3`.
 - `<script>` elements in layouts and templates get the page's Content Security Policy nonce automatically, so inline and third-party scripts need nothing. Don't write a `nonce` attribute yourself, since Hologram drops it. The policy blocks inline `on*` handler attributes and `javascript:` URLs, so use event bindings like `$click`.
 
+## Assets
+
+- Link static files with `asset_path("assets/css/app.css")`. The path is relative to `priv/static`, with no leading slash. **Never** hardcode `/assets/...`, since `asset_path/1` returns the digested file name after `mix phx.digest`.
+- `asset_path/1` raises `Hologram.AssetNotFoundError` for a file that isn't in `priv/static`.
+- Outside `dev`, `asset_path/1` knows only the files present at boot. Link files written at runtime, like user uploads, with a plain path.
+- Link stylesheets in the layout's `<head>`: `<link rel="stylesheet" href={asset_path("assets/css/app.css")} />`.
+- Root-level files like `/favicon.ico` and `/robots.txt` take a plain path, not `asset_path/1`.
+
 ## Events
 
 - Bind events with `$` prefix: `$click`, `$click_outside`, `$change`, `$submit`, `$blur`, `$focus`, `$drag_start`, `$drag`, `$drag_enter`, `$drag_over`, `$drag_leave`, `$drop`, `$drag_end`, `$key_down`, `$key_up`, `$mouse_move`, `$pointer_down`, `$pointer_up`, `$pointer_move`, `$pointer_cancel`, `$resize`, `$scroll`, `$reach_bottom`, `$reach_left`, `$reach_right`, `$reach_top`, `$select`, `$transition_end`, `$transition_start`, `$transition_run`, `$transition_cancel`. **Not** `phx-click` or `phx-change`.
