@@ -3854,6 +3854,18 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert read_marker().system_schema_version == 3
     end
 
+    test "logs one info line per step" do
+      context = %{system_upgrades: [@create_probe_step, @alter_probe_step]}
+
+      log = capture_info_log(fn -> upgrade_system_tables!(context) end)
+
+      assert Regex.scan(
+               ~r/\[info\] Hologram: upgraded the system tables to layout version (\d+)/,
+               log,
+               capture: :all_but_first
+             ) == [["2"], ["3"]]
+    end
+
     test "returns no versions for a database at the running layout" do
       set_system_schema_version(3)
 

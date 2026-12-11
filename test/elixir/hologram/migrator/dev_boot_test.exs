@@ -487,6 +487,23 @@ defmodule Hologram.Migrator.DevBootTest do
       end)
     end
 
+    test "upgrades the system tables of a database at an older layout", %{scratch: scratch} do
+      route(scratch, fn ->
+        :ok = claim!(Map.put(@context, :system_upgrades, []))
+
+        probe_step = {2, [~s{CREATE TABLE "hologram_system"."upgrade_probe" ("id" integer)}]}
+        context = Map.put(@context, :system_upgrades, [probe_step])
+
+        log = capture_info_log(fn -> assert claim!(context) == :ok end)
+
+        statement = ~s{SELECT to_regclass('"hologram_system"."upgrade_probe"') IS NOT NULL}
+
+        assert {:ok, %{rows: [[true]]}} = Connection.query(statement)
+        assert SchemaReconciler.read_marker().system_schema_version == 2
+        assert log =~ "Hologram: upgraded the system tables to layout version 2"
+      end)
+    end
+
     test "leaves a database schema reconciliation manages as it is", %{scratch: scratch} do
       route(scratch, fn ->
         SchemaReconciler.ensure_managed!(%{otp_app: "hologram", env: "dev"})

@@ -121,14 +121,13 @@ defmodule Hologram.Migration.SystemTablesTest do
       end)
     end
 
-    test "rolls back every upgrade step with one the database refuses, naming its version", %{
+    test "keeps the steps before one the database refuses, naming its version", %{
       chain: chain,
       model: model,
       scratch: scratch
     } do
       route(scratch, fn ->
-        # Step 2 runs before step 3 is refused, so its table being gone shows the whole upgrade
-        # is one transaction, and no line naming either shows the log waits for the commit.
+        # Each step commits on its own, so step 2 stays recorded and logged when step 3 is refused.
         context = Map.put(@context, :system_upgrades, [@probe_step, {3, ["SELECT 1 / 0"]}])
 
         log =
@@ -139,9 +138,10 @@ defmodule Hologram.Migration.SystemTablesTest do
                          fn -> run(chain, model, context) end
           end)
 
-        refute probe_exists?()
-        assert SchemaReconciler.read_marker().system_schema_version == 1
-        refute log =~ "upgraded the system tables"
+        assert probe_exists?()
+        assert SchemaReconciler.read_marker().system_schema_version == 2
+        assert log =~ "Hologram: upgraded the system tables to layout version 2"
+        refute log =~ "layout version 3"
       end)
     end
 

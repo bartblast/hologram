@@ -127,7 +127,7 @@ defmodule Hologram.DB.SchemaReconciler do
   system_schema_version/1, which reads the context's optional :system_upgrades). A database with
   only one of the two schemas raises as having no marker once a marker left in it passes the app,
   env and managed-by checks. It never upgrades the system tables of a database it finds managed -
-  that is upgrade_system_tables!/1, which reconcile/1 runs next in the same transaction.
+  reconcile/1 upgrades them next in the same transaction.
   """
   @spec ensure_managed!(%{atom => any}) :: :claimed | :managed
   def ensure_managed!(context) do
@@ -142,9 +142,8 @@ defmodule Hologram.DB.SchemaReconciler do
   end
 
   @doc """
-  Logs one info line per given system table layout version, the versions
-  upgrade_system_tables!/1 returned - called once its transaction has committed, so a line never
-  names an upgrade that rolled back. Returns :ok.
+  Logs one info line per given system table layout version - reconcile/1's, called once its
+  transaction has committed, so a line never names an upgrade that rolled back. Returns :ok.
   """
   @spec log_system_upgrades(list(pos_integer)) :: :ok
   def log_system_upgrades(versions) do
@@ -230,10 +229,10 @@ defmodule Hologram.DB.SchemaReconciler do
   (empty when the schema already matched).
 
   The whole run is one crash-atomic transaction serialized by an advisory lock: guard
-  check (claiming when virgin), upgrade the system tables to the running layout (see
-  upgrade_system_tables!/1), add the mapping's entity types to the oplog's enum of them (see
-  add_oplog_entity_types/1), introspect the actual schema, project the target from
-  the mapping, diff, alien check (dropping or renaming an object the registry does not know
+  check (claiming when virgin), upgrade the system tables to the running layout (every pending
+  step of pending_system_upgrades/1, each recording its version in the marker), add the
+  mapping's entity types to the oplog's enum of them (see add_oplog_entity_types/1), introspect
+  the actual schema, project the target from the mapping, diff, alien check (dropping or renaming an object the registry does not know
   fails loudly - hologram_data is model-managed, and the renames the diff recognised are
   checked and registered first, so the changes are checked by the names they leave), lock the
   tables the ops change (see `Hologram.DB.TableLock`), apply the renames and introspect again, pre-flight data validation
@@ -311,10 +310,11 @@ defmodule Hologram.DB.SchemaReconciler do
 
   After it, a release that changes the system tables adds one step, numbered one above the last,
   so the versions run 2, 3 and on. Step N brings layout N - 1 to N, and the same change goes into
-  the bookkeeping DDL, so a claim builds the latest layout directly. The statements run in the
-  boot's transaction (see upgrade_system_tables!/1), so none of them can be CONCURRENTLY, and a
-  step's locks hold until the boot commits. And the marker table, with every column read_marker/0
-  selects, stays readable at every layout in both directions: the marker is read before any step
+  the bookkeeping DDL, so a claim builds the latest layout directly. At boot a step's statements
+  run in a transaction of their own (see upgrade_system_tables!/1), and for a test database in
+  reconciliation's transaction (see reconcile/1), so none of them can be CONCURRENTLY, and a
+  step's locks hold until that transaction commits. And the marker table, with every column
+  read_marker/0 selects, stays readable at every layout in both directions: the marker is read before any step
   runs, and an earlier release reads it to refuse a newer layout.
 
   A step needn't keep the previous release's code working: old and new nodes serving one database
@@ -368,26 +368,24 @@ defmodule Hologram.DB.SchemaReconciler do
   end
 
   @doc """
-  Carries the connected database's hologram_system tables to the running layout, in the caller's
-  transaction: runs each pending step's statements in order (see pending_system_upgrades/1) and
-  records the step's version in the marker. Returns the versions applied, for
-  log_system_upgrades/1 once the transaction commits - empty for a database at the running
-  layout. A statement the database refuses raises, naming the step's version, and the caller's
-  transaction rolls the whole upgrade back.
+  Carries the connected database's hologram_system tables to the running layout at boot, one step
+  at a time (see pending_system_upgrades/1): each step's statements run in a transaction of their
+  own, which records the step's version in the marker, and once it commits an info line names
+  the version. Returns the versions applied - empty for a database at the running layout. A
+  statement the database refuses raises, naming the step's version, and rolls back that step
+  alone: the steps before it stay committed and logged.
 
-  The caller holds a lock no other boot can hold beside it - reconcile/1's advisory lock, the
-  migrator's migration lock - so a node that saw a pending step before the lock finds it done
-  inside, and no step runs twice.
+  Runs on the caller's session, with no transaction open. The caller holds a lock no other boot
+  can hold beside it - the migrator's migration lock - so a node that saw a pending step before
+  the lock finds it done inside, and no step runs twice.
   """
   @spec upgrade_system_tables!(%{atom => any}) :: list(pos_integer)
   def upgrade_system_tables!(context) do
-    statement = ~s(UPDATE "#{Mapper.system_schema()}"."database" SET "system_schema_version" = $1)
-
     context
     |> pending_system_upgrades()
     |> Enum.map(fn {version, statements} ->
-      Enum.each(statements, &execute_upgrade_statement!(&1, version))
-      {:ok, _result} = Connection.query(statement, [version])
+      {:ok, :ok} = Connection.transaction(fn -> run_upgrade_step!(version, statements) end)
+      log_system_upgrades([version])
 
       version
     end)
@@ -681,7 +679,7 @@ defmodule Hologram.DB.SchemaReconciler do
   # Everything past the guard: upgrade the system tables, then converge hologram_data to the
   # mapping. Returns the applied ops and the system table versions upgraded to.
   defp converge!(context) do
-    upgraded = upgrade_system_tables!(context)
+    upgraded = upgrade_in_transaction!(context)
 
     # This transaction writes no oplog row, so the labels are committed before they're used.
     context.mapping
@@ -1037,6 +1035,17 @@ defmodule Hologram.DB.SchemaReconciler do
     :ok
   end
 
+  # Runs an upgrade step's statements and records its version in the marker, in the caller's
+  # transaction.
+  defp run_upgrade_step!(version, statements) do
+    Enum.each(statements, &execute_upgrade_statement!(&1, version))
+
+    statement = ~s(UPDATE "#{Mapper.system_schema()}"."database" SET "system_schema_version" = $1)
+    {:ok, _result} = Connection.query(statement, [version])
+
+    :ok
+  end
+
   # Control-plane bookkeeping DDL - static and framework-owned, never model-derived. A change to
   # it takes an upgrade step once the data layer has shipped, and none before - see
   # system_schema_upgrades/0.
@@ -1116,7 +1125,7 @@ defmodule Hologram.DB.SchemaReconciler do
   # The marker's managed_by column has a fixed set of values, so its type is an enum, named
   # <table>_<column>_$enum as in entity tables, and PostgreSQL refuses any other value. A later
   # value is added with ALTER TYPE ... ADD VALUE. An upgrade step can run that, but nothing can use
-  # the new value until the boot's transaction commits.
+  # the new value until the step's transaction commits.
   #
   # The draft table holds the migration draft the dev database last applied, app/migrations/draft.ex:
   # its ops whole, the text of its file and the digest of the model it left. It has one row at most,
@@ -1490,6 +1499,18 @@ defmodule Hologram.DB.SchemaReconciler do
 
   defp system_upgrades(context) do
     Map.get(context, :system_upgrades, system_schema_upgrades())
+  end
+
+  # Runs every pending system upgrade step in the caller's transaction, each recording its version in
+  # the marker. Returns the versions applied, for log_system_upgrades/1 once the transaction
+  # commits.
+  defp upgrade_in_transaction!(context) do
+    context
+    |> pending_system_upgrades()
+    |> Enum.map(fn {version, statements} ->
+      run_upgrade_step!(version, statements)
+      version
+    end)
   end
 
   # The given op as TableLock.plan/2 takes it: marked with the default it fills rows with, and for a
