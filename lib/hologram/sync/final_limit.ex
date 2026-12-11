@@ -28,6 +28,14 @@ defmodule Hologram.Sync.FinalLimit do
   # Rounds overlap. Each one waits only for the saves it saw, so one long save holds back the rounds
   # it was part of, while the limit still reaches everything below it as soon as it ends. A save
   # outside the log holds no lock and waits for nothing.
+  #
+  # A node with no place yet can't wait for the saves running when it started: one of them can run
+  # for as long as it likes. So each save also holds a lock keyed by the lowest serial it can still
+  # commit (see `Hologram.DB.Oplog.lowest_serial_lock_base/0`), and the start place is the last
+  # entry below the lowest such serial and at or below the highest one handed out before it. Every
+  # serial at or below that entry belongs to a save that has ended: a running save can commit
+  # nothing below its lock, and one starting later gets serials above the highest. The rounds then
+  # go on from there as above.
 
   require Logger
 
@@ -132,6 +140,16 @@ defmodule Hologram.Sync.FinalLimit do
   end
 
   @doc """
+  Drops the waiting rounds whose highest serial is below the given seq, keeping the rest and the
+  limit. A reader that started at the seq can't take a limit below it, and the rounds that would
+  release one are those.
+  """
+  @spec drop_below(t, non_neg_integer) :: t
+  def drop_below(state, seq) do
+    %{state | candidates: Enum.filter(state.candidates, fn {high, _holders} -> high >= seq end)}
+  end
+
+  @doc """
   Returns whether the last round read the log in a run it could count, so what the log holds at or
   below the limit is final in the run the reader is in. One that found no run, a run moved under it
   or the system tables mid-restore left the limit where it was without dating the log it would read.
@@ -179,6 +197,47 @@ defmodule Hologram.Sync.FinalLimit do
   """
   @spec run(t) :: String.t() | nil
   def run(state), do: state.run
+
+  @doc """
+  Returns a place every save with a serial at or below has ended, without waiting for the saves
+  running now, with the server run it was read in, or nil when no such place can be told yet: a
+  save holds the serial lock without telling its lowest serial, or the run moved between the reads.
+
+  Raises inside a transaction, as `advance/1` does.
+  """
+  @spec start_place() :: {Oplog.place(), String.t()} | nil
+  def start_place do
+    if Connection.in_transaction?() do
+      raise ArgumentError, "the start place can't be worked out inside a transaction"
+    end
+
+    start_place(Oplog.lowest_serial_in_flight(), &Oplog.last_entry_through/1)
+  end
+
+  @doc """
+  Returns the start place given the highest serial handed out, the lowest serial a running save can
+  still commit, read after it, and the run both were read in (see
+  `Hologram.DB.Oplog.lowest_serial_in_flight/0`), and what reads the log's last entry at or below a
+  seq with the run it was read in.
+
+  The place is the entry's, not the serial's, for the reason the limit stops at an entry.
+  """
+  @spec start_place(
+          {non_neg_integer, non_neg_integer | :unknown | nil, String.t() | nil},
+          entry_reader
+        ) :: {Oplog.place(), String.t()} | nil
+  def start_place({_high, _lowest, nil}, _last_entry_through), do: nil
+
+  def start_place({_high, :unknown, _run}, _last_entry_through), do: nil
+
+  def start_place({high, lowest, run}, last_entry_through) do
+    through = if lowest, do: min(high, lowest - 1), else: high
+
+    case last_entry_through.(through) do
+      {entry, ^run} -> {Oplog.place(entry), run}
+      {_entry, _other_run} -> nil
+    end
+  end
 
   @doc """
   Returns whether a round is waiting for a save to end. A save that rolls back or loses its

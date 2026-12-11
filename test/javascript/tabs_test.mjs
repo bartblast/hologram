@@ -158,6 +158,10 @@ describe("Tabs", () => {
     Durability.noteStoredReplica({id: null});
     Durability.writeId = null;
 
+    // A tab giving up a place notes it there (see SyncStream.giveUpPlace).
+    LocalDatabase.reset();
+    SyncStream.placeIsWhole = false;
+
     globalThis.Hologram.sync = originalSync;
 
     releases.forEach((release) => release());
@@ -314,6 +318,28 @@ describe("Tabs", () => {
       } finally {
         SyncStream.syncCursor = null;
       }
+    });
+
+    // The server handed the place out for a whole pot, so the count the client counts for itself
+    // once the fill starts is ahead of a saved one.
+    it("skips a saved count not held after a tab that is not ready gives up its place", async () => {
+      const group = nextGroup();
+
+      await holdLeaderLock(group);
+      await Tabs.join(group, stubs());
+
+      SyncStream.syncCursor = "place-1";
+      SyncStream.placeIsWhole = true;
+
+      try {
+        Tabs.dissolve();
+      } finally {
+        SyncStream.syncCursor = null;
+      }
+
+      LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {});
     });
 
     it("keeps the place of a tab that is ready", async () => {
@@ -951,6 +977,7 @@ describe("Tabs", () => {
         event: "sync_resync",
         frame: {reason: "no place to resume from"},
         kind: "frame",
+        lazyTypes: [],
       });
     });
 
@@ -1190,7 +1217,7 @@ describe("Tabs", () => {
 
       Tabs.postState.callsFake(() => (stated = SyncStream.syncCursor));
 
-      repairing.resolves(true);
+      repairing.resolves("place");
       SyncStream.syncCursor = "place-1";
 
       await succeed(nextGroup());
@@ -1206,7 +1233,52 @@ describe("Tabs", () => {
         event: "sync_resync",
         frame: {reason: "no place to resume from"},
         kind: "frame",
+        lazyTypes: [],
       });
+    });
+
+    // The server handed the place out for a whole pot, so the count the client counts for itself
+    // once the fill starts is ahead of a saved one.
+    it("skips a saved count not held after starting over from a store that holds no place", async () => {
+      sinon.stub(Tabs, "post");
+
+      repairing.resolves("place");
+      SyncStream.syncCursor = "place-1";
+      SyncStream.placeIsWhole = true;
+
+      await succeed(nextGroup());
+
+      LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {});
+    });
+
+    it("files a saved count after starting over with no place", async () => {
+      sinon.stub(Tabs, "post");
+
+      await succeed(nextGroup());
+
+      LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 42});
+    });
+
+    // A place over other lazy types is no whole pot for this bundle: a type it syncs whole can be
+    // partial under it.
+    it("starts over and files a saved count when the store says other lazy types", async () => {
+      sinon.stub(Tabs, "post");
+
+      repairing.resolves("lazyTypes");
+      SyncStream.syncCursor = "place-1";
+      SyncStream.placeIsWhole = true;
+
+      await succeed(nextGroup());
+
+      LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+      assert.isNull(SyncStream.syncCursor);
+      assert.isTrue(clearing.calledOnce);
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 42});
     });
 
     // The page's stream greeted with no sync while this checked, so it is replaced.
@@ -1224,7 +1296,7 @@ describe("Tabs", () => {
       // What the page does right after the restore.
       Sse.isStarted = true;
 
-      repaired(true);
+      repaired("place");
       await waitForEventLoop();
 
       assert.isTrue(clearing.calledOnce);
@@ -1269,7 +1341,7 @@ describe("Tabs", () => {
 
       Tabs.leave();
 
-      repaired(true);
+      repaired("place");
       await waitForEventLoop();
 
       assert.equal(SyncStream.syncCursor, "place-1");
@@ -1384,6 +1456,7 @@ describe("Tabs", () => {
         event: "sync_resync",
         frame: {reason: "no place to resume from"},
         kind: "frame",
+        lazyTypes: [],
       });
     });
 
@@ -2068,10 +2141,43 @@ describe("Tabs", () => {
     it("applies a frame to this tab's own memory", () => {
       const frame = {applied_seq: null, cursor: "place-1", deltas: {}};
 
-      Tabs.receive({event: "sync_deltas", frame, kind: "frame"});
+      Tabs.receive({event: "sync_deltas", frame, kind: "frame", lazyTypes: []});
 
       assert.isTrue(
-        SyncStream.receiveFrame.calledOnceWithExactly("sync_deltas", frame),
+        SyncStream.receiveFrame.calledOnceWithExactly(
+          "sync_deltas",
+          frame,
+          true,
+        ),
+      );
+    });
+
+    // Its rows can be partial here, so the place it leaves is no whole pot (see
+    // SyncStream.placeIsWhole).
+    it("applies a frame of a tab not known to declare this bundle's lazy types as no whole pot", () => {
+      const frame = {applied_seq: null, cursor: "place-1", deltas: {}};
+
+      Tabs.receive({event: "sync_deltas", frame, kind: "frame"});
+
+      Tabs.receive({
+        event: "sync_resync",
+        frame: {reason: "retention"},
+        kind: "frame",
+        lazyTypes: ["MyApp.Product"],
+      });
+
+      sinon.assert.calledTwice(SyncStream.receiveFrame);
+      sinon.assert.calledWithExactly(
+        SyncStream.receiveFrame.firstCall,
+        "sync_deltas",
+        frame,
+        false,
+      );
+      sinon.assert.calledWithExactly(
+        SyncStream.receiveFrame.secondCall,
+        "sync_resync",
+        {reason: "retention"},
+        false,
       );
     });
 
@@ -2124,6 +2230,7 @@ describe("Tabs", () => {
         SyncStream.receiveFrame,
         "sync_reload",
         frame,
+        false,
       );
     });
 
@@ -2479,6 +2586,38 @@ describe("Tabs", () => {
         );
       });
 
+      // A tab of an earlier build names none, and the rows under its place can be partial here.
+      it("takes the place of a state as a whole pot only when it names this bundle's lazy types", () => {
+        receive("digest-1", 10);
+
+        assert.equal(SyncStream.syncCursor, "place-1");
+        assert.isFalse(SyncStream.placeIsWhole);
+
+        SyncStream.syncCursor = null;
+
+        Tabs.receive({
+          completeness: {all: false, types: []},
+          cursor: "place-1",
+          kind: "state",
+          lazyTypes: [],
+          replica: {id: null, token: null},
+          synced: [],
+        });
+
+        assert.equal(SyncStream.syncCursor, "place-1");
+        assert.isTrue(SyncStream.placeIsWhole);
+      });
+
+      it("files a saved count after giving up the place of a state naming no lazy types", () => {
+        receive("digest-1", 10);
+
+        SyncStream.giveUpPlace();
+
+        LocalDatabase.restoreCountEntries([["a/count/", 42, [TASK]]]);
+
+        assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 42});
+      });
+
       it("forgets the point and the numbers for another digest", () => {
         const rendering = sinon.stub(SyncStream, "scheduleRender");
 
@@ -2730,6 +2869,7 @@ describe("Tabs", () => {
         LocalDatabase.markCarried("MyApp.Task", "t-carried");
 
         SyncStream.syncCursor = "place-1";
+        SyncStream.placeIsWhole = true;
       });
 
       afterEach(() => {
@@ -2761,6 +2901,41 @@ describe("Tabs", () => {
         );
 
         assert.isFalse(Durability.holdsIdentity());
+      });
+
+      // A store last written under other lazy types can hold rows partial here.
+      it("takes up the store's place as no whole pot when the store names other lazy types", async () => {
+        sinon.stub(Durability, "readBase").resolves({
+          cursor: "place-2",
+          placeIsWhole: false,
+          records: [],
+        });
+
+        await follow();
+
+        Tabs.receive(state("place-3"));
+        await waitForEventLoop();
+
+        assert.equal(SyncStream.syncCursor, "place-2");
+        assert.isFalse(SyncStream.placeIsWhole);
+      });
+
+      it("takes up the store's place as a whole pot when the store names this bundle's lazy types", async () => {
+        sinon.stub(Durability, "readBase").resolves({
+          cursor: "place-2",
+          placeIsWhole: true,
+          records: [],
+        });
+
+        SyncStream.placeIsWhole = false;
+
+        await follow();
+
+        Tabs.receive(state("place-3"));
+        await waitForEventLoop();
+
+        assert.equal(SyncStream.syncCursor, "place-2");
+        assert.isTrue(SyncStream.placeIsWhole);
       });
 
       it("takes up the store when the group's state names another place", async () => {
@@ -3219,11 +3394,13 @@ describe("Tabs", () => {
           SyncStream.receiveFrame.firstCall,
           "sync_resync",
           resync,
+          false,
         );
         sinon.assert.calledWithExactly(
           SyncStream.receiveFrame.secondCall,
           "synced",
           marker,
+          false,
         );
       });
 
@@ -3247,6 +3424,30 @@ describe("Tabs", () => {
         });
 
         assert.isNull(SyncStream.syncCursor);
+      });
+
+      // The place names rows this tab never took up, so it says nothing of a whole pot here.
+      it("files a saved count after dropping the place a frame named in a tab that read a foreign store", async () => {
+        SyncStream.receiveFrame.callsFake(() => {
+          SyncStream.syncCursor = "place-9";
+        });
+
+        const group = nextGroup();
+
+        await holdLeaderLock(group);
+        await Tabs.join(group, {onLead: () => {}});
+
+        Tabs.ready(true);
+
+        Tabs.receive({
+          event: "sync_deltas",
+          frame: {cursor: "place-9", deltas: {}},
+          kind: "frame",
+        });
+
+        LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+        assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 42});
       });
 
       // The leader refused that store too, so the whole fill reaches this tab as frames.
@@ -3568,6 +3769,7 @@ describe("Tabs", () => {
           SyncStream.receiveFrame,
           "sync_deltas",
           {},
+          false,
         );
       });
 
@@ -3745,6 +3947,22 @@ describe("Tabs", () => {
           sinon.assert.notCalled(LocalDatabase.markAllSynced);
         });
 
+        // Its place was over the other lazy types, under which a type it syncs whole can be partial.
+        it("files a saved count after leaving a leader that declares others", async () => {
+          sinon.stub(Durability, "detach");
+          sinon.stub(Batches, "disown");
+
+          await follow();
+
+          Tabs.receive(state("place-1", {lazyTypes: []}));
+          await waitForEventLoop();
+
+          LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+          assert.isNull(Tabs.name);
+          assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 42});
+        });
+
         it("leaves only once the writes it is still saving are told to the group", async () => {
           let saved;
 
@@ -3787,6 +4005,26 @@ describe("Tabs", () => {
           await waitForEventLoop();
 
           assert.isFalse(detaching.called);
+        });
+
+        // A write that fails while it waits lets the store go, and the group with it. The place was
+        // over the other lazy types all the same.
+        it("files a saved count when its store goes while it waits to leave a leader that declares others", async () => {
+          sinon.stub(Durability, "detach");
+          sinon.stub(Batches, "disown");
+          sinon.stub(Batches, "recorded").returns(new Promise(() => {}));
+
+          await follow();
+
+          Tabs.receive(state("place-1", {lazyTypes: []}));
+          await waitForEventLoop();
+
+          await Tabs.dissolve();
+
+          LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+          assert.isNull(SyncStream.syncCursor);
+          assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 42});
         });
 
         it("takes the identity and the model the state names, though nothing else", async () => {
@@ -3922,6 +4160,88 @@ describe("Tabs", () => {
           sinon.assert.calledOnce(receiving);
         });
 
+        // Its rows can be partial here, so the place its frame named is no whole pot.
+        it("files a saved count after a resync of a leader that declares others, over the place its frame named", async () => {
+          SyncStream.receiveFrame.restore();
+
+          await follow();
+
+          Tabs.receive({
+            event: "sync_deltas",
+            frame: {applied_seq: null, cursor: "place-9", deltas: {}},
+            kind: "frame",
+            lazyTypes: [],
+          });
+
+          Tabs.receive({
+            event: "sync_resync",
+            frame: {reason: "retention"},
+            kind: "frame",
+            lazyTypes: [],
+          });
+
+          LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+          assert.isNull(SyncStream.syncCursor);
+          assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 42});
+        });
+
+        it("skips a saved count not held after a resync of a leader that declares the same, over the place its frame named", async () => {
+          SyncStream.receiveFrame.restore();
+
+          await follow();
+
+          Tabs.receive({
+            event: "sync_deltas",
+            frame: {applied_seq: null, cursor: "place-9", deltas: {}},
+            kind: "frame",
+            lazyTypes: [PRODUCT],
+          });
+
+          Tabs.receive({
+            event: "sync_resync",
+            frame: {reason: "retention"},
+            kind: "frame",
+            lazyTypes: [PRODUCT],
+          });
+
+          LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+          assert.deepStrictEqual(LocalDatabase.syncCounts, {});
+        });
+
+        // Only a marker and a stop hold for the leader's types alone. The rows of any other frame
+        // are applied, as no whole pot here.
+        it("applies any other frame of a leader that declares others, as no whole pot", async () => {
+          const receiving = SyncStream.receiveFrame;
+
+          await follow();
+
+          for (const event of ["sync_deltas", "sync_resync", "sync_rules"]) {
+            Tabs.receive({event, frame: {}, kind: "frame", lazyTypes: []});
+          }
+
+          Tabs.receive({
+            event: "sync_deltas",
+            frame: {},
+            kind: "frame",
+            lazyTypes: [PRODUCT],
+          });
+
+          assert.deepStrictEqual(
+            receiving.args.map(([event, , ownLazyTypes]) => [
+              event,
+              ownLazyTypes,
+            ]),
+            [
+              ["sync_deltas", false],
+              ["sync_resync", false],
+              ["sync_rules", false],
+              ["sync_deltas", true],
+            ],
+          );
+        });
+
         it("names the types it declares in its own state", () => {
           const posting = sinon.stub(Tabs, "post");
 
@@ -3958,6 +4278,31 @@ describe("Tabs", () => {
           assert.isTrue(led.calledOnce);
           assert.isNull(SyncStream.syncCursor);
           assert.isFalse(detaching.called);
+        });
+
+        it("files a saved count after starting over in place of leaving", async () => {
+          let saved;
+
+          sinon.stub(Durability, "detach");
+
+          sinon
+            .stub(Batches, "recorded")
+            .returns(new Promise((resolve) => (saved = resolve)));
+
+          const {release} = await follow();
+
+          Tabs.receive(state("place-1", {lazyTypes: []}));
+
+          release();
+          await waitForEventLoop();
+
+          saved();
+          await waitForEventLoop();
+
+          LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+          assert.isTrue(Tabs.leader);
+          assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 42});
         });
 
         it("takes the state of a leader that declares the same", async () => {
@@ -4109,6 +4454,33 @@ describe("Tabs", () => {
         assert.isFalse(detaching.called);
         assert.isFalse(disowning.called);
         assert.isFalse(await isLockFree(group));
+      });
+
+      // The server handed the place out for a whole pot, so the count the client counts for itself
+      // once the fill starts is ahead of a saved one.
+      it("skips a saved count not held after starting over as the leader when a read failed", async () => {
+        let read;
+
+        sinon
+          .stub(Durability, "readBase")
+          .returns(new Promise((resolve) => (read = resolve)));
+
+        sinon.stub(Durability, "detach");
+        sinon.stub(Batches, "disown");
+
+        const {release} = await follow();
+
+        Tabs.receive(state("place-2"));
+
+        release();
+        await waitForEventLoop();
+
+        read(null);
+        await waitForEventLoop();
+
+        LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+        assert.deepStrictEqual(LocalDatabase.syncCounts, {});
       });
 
       // Not ready, it would hold everything its group says for the rest of its life.

@@ -48,6 +48,8 @@ defmodule Hologram.Reflection do
     {Hologram.Realtime, :broadcast_action_except, 4}
   ]
 
+  @before_picture_pending_file_name "before_picture.pending"
+
   @build_env_file_name "build_env.txt"
 
   @call_graph_dump_file_name "call_graph.bin"
@@ -59,6 +61,8 @@ defmodule Hologram.Reflection do
   @compile_state_dump_file_name "compile_state.bin"
 
   @compiler_lock_file_name "hologram_compiler.lock"
+
+  @data_layer_pending_file_name "data_layer.pending"
 
   @data_model_inputs_dump_file_name "data_model_inputs.bin"
 
@@ -309,6 +313,15 @@ defmodule Hologram.Reflection do
   end
 
   @doc """
+  Returns the name of the file in the build dir that marks the call graph and module info dumps as
+  possibly not one before picture: a compile that stopped while writing them left it.
+  """
+  @spec before_picture_pending_file_name() :: String.t()
+  def before_picture_pending_file_name do
+    @before_picture_pending_file_name
+  end
+
+  @doc """
   Returns the name of the file in the build dir that records the Mix env the app was built in.
   """
   @spec build_env_file_name() :: String.t()
@@ -380,6 +393,16 @@ defmodule Hologram.Reflection do
   @spec component?(term) :: boolean
   def component?(term) do
     elixir_module?(term) && has_function?(term, :__is_hologram_component__, 0)
+  end
+
+  @doc """
+  Returns the name of the file in the build dir that marks the data layer dumps as possibly not the
+  ones the compile state and before picture on disk describe: a compile that stopped after writing
+  them left it.
+  """
+  @spec data_layer_pending_file_name() :: String.t()
+  def data_layer_pending_file_name do
+    @data_layer_pending_file_name
   end
 
   @doc """

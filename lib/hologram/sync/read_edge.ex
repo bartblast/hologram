@@ -21,6 +21,13 @@ defmodule Hologram.Sync.ReadEdge do
   # the sync tokens changes and the sessions are stopped after. A dispatcher dying in between would
   # come back to no edge and nothing telling it the rest is owed, so it finds the recovery here and
   # finishes it.
+  #
+  # It also keeps the highest place the dispatcher has published as final, or is about to, with the
+  # server run it was last found in the log in. That place can stand above the edge: a round
+  # publishes its limit before it hands the round on and puts the edge, so a dispatcher dying in
+  # between leaves a limit published that no edge names. Its replacement publishes that limit again,
+  # and in a new server run checks the log still holds the entry of this place - a restore that
+  # lost it would otherwise leave numbers read as final going to new saves.
 
   use GenServer
 
@@ -36,6 +43,21 @@ defmodule Hologram.Sync.ReadEdge do
   under, or nil when the digest had changed already (see `Hologram.Sync.Dispatcher`).
   """
   @type recovery :: {:recovering, String.t() | nil}
+
+  @typedoc """
+  The highest place published as final, and the server run it was last found in the log in (see
+  `Hologram.Sync.FinalLimit.run/1`).
+  """
+  @type final :: {Oplog.place(), String.t() | nil}
+
+  @doc """
+  Returns the highest place published as final, or nil before the first one or once a loss is
+  found.
+  """
+  @spec final(GenServer.server()) :: final | nil
+  def final(server) do
+    GenServer.call(server, :final)
+  end
 
   @doc """
   Returns how far the log has been read, or nil before the first round.
@@ -55,9 +77,18 @@ defmodule Hologram.Sync.ReadEdge do
   end
 
   @doc """
-  Forgets the place, as `put/2` with nil does, and records in the same step a recovery under way
-  from the loss found under the given digest of the sync tokens, or nil when the digest had changed
-  already.
+  Records the highest place published as final, or about to be, with the server run it was last
+  found in the log in.
+  """
+  @spec put_final(GenServer.server(), final) :: :ok
+  def put_final(server, final) do
+    GenServer.call(server, {:put_final, final})
+  end
+
+  @doc """
+  Forgets the place, as `put/2` with nil does, and the place published as final, since nothing is
+  final once a loss is found. Records in the same step a recovery under way from the loss found
+  under the given digest of the sync tokens, or nil when the digest had changed already.
   """
   @spec lose(GenServer.server(), String.t() | nil) :: :ok
   def lose(server, sync_tokens_digest) do
@@ -90,12 +121,16 @@ defmodule Hologram.Sync.ReadEdge do
 
   @impl GenServer
   def init(nil) do
-    {:ok, %{edge: nil, recovery: nil}}
+    {:ok, %{edge: nil, final: nil, recovery: nil}}
   end
 
   @impl GenServer
   def handle_call(:get, _from, state) do
     {:reply, state.edge, state}
+  end
+
+  def handle_call(:final, _from, state) do
+    {:reply, state.final, state}
   end
 
   def handle_call(:recovery, _from, state) do
@@ -108,8 +143,13 @@ defmodule Hologram.Sync.ReadEdge do
     {:reply, :ok, %{state | edge: edge}}
   end
 
+  # Answered for the same reason: it has to have landed before the limit it covers is published.
+  def handle_call({:put_final, final}, _from, state) do
+    {:reply, :ok, %{state | final: final}}
+  end
+
   def handle_call({:lose, sync_tokens_digest}, _from, _state) do
-    {:reply, :ok, %{edge: nil, recovery: {:recovering, sync_tokens_digest}}}
+    {:reply, :ok, %{edge: nil, final: nil, recovery: {:recovering, sync_tokens_digest}}}
   end
 
   def handle_call(:recovered, _from, state) do

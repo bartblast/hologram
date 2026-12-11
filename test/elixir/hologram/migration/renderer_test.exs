@@ -11,6 +11,17 @@ defmodule Hologram.Migration.RendererTest do
 
   @moved_with_names "the next migration file, under the names things have there"
 
+  @job_attributes [
+    {:actor_kind, :enum, [values: [:user, :visitor, :server]]},
+    {:attempt, :integer, []},
+    {:ended_at, :datetime, [optional: true]},
+    {:error, :string, [optional: true]},
+    {:node, :string, [optional: true]},
+    {:scheduled_at, :datetime, [optional: true]},
+    {:started_at, :datetime, [optional: true]},
+    {:status, :enum, [values: [:queued, :running, :done, :failed, :cancelled]]}
+  ]
+
   # The grant store derives from the user entity type a term holds, so the tests that include it
   # are the ones exercising the store.
   defp model(entities) do
@@ -28,6 +39,36 @@ defmodule Hologram.Migration.RendererTest do
   end
 
   defp op_kinds(ops), do: Enum.map(ops, & &1.op)
+
+  # Two entity types created with required to-ones onto each other, then a rename starting a chunk.
+  defp cycle_ops(later_ops \\ []) do
+    [
+      %{op: :create_entity_type, entity_type: MyApp.A, line: 3},
+      %{
+        op: :add_attribute,
+        entity_type: MyApp.A,
+        name: :title,
+        type: :string,
+        opts: [optional: true],
+        line: 4
+      },
+      %{op: :create_entity_type, entity_type: MyApp.B, line: 5},
+      %{op: :add_relationship, entity_type: MyApp.A, name: :b, type: MyApp.B, opts: [], line: 6},
+      %{op: :add_relationship, entity_type: MyApp.B, name: :a, type: MyApp.A, opts: [], line: 7},
+      %{op: :rename_attribute, entity_type: MyApp.A, from: :title, to: :name, line: 8}
+      | later_ops
+    ]
+  end
+
+  defp cycle_break_op do
+    %{
+      op: :update_relationship,
+      entity_type: MyApp.A,
+      name: :b,
+      changes: [optional: true],
+      line: 10
+    }
+  end
 
   describe "render/2, judging a file's backfills" do
     setup do
@@ -1037,7 +1078,9 @@ defmodule Hologram.Migration.RendererTest do
       assert %{transactional: _transactional} = render(ops, pre_model)
     end
 
-    test "refuses a user entity type change apart from its grant deletes" do
+    # The grant delete applies above the cut, so the store is empty when the change below it
+    # re-points the store's references.
+    test "accepts a user entity type change below the cut its grant deletes sit above" do
       pre_model =
         model(%{
           UserEntity => %{},
@@ -1051,13 +1094,13 @@ defmodule Hologram.Migration.RendererTest do
         %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 9}
       ]
 
+      assert %{transactional: _transactional} = render(ops, pre_model)
+
+      reversed = [Enum.at(ops, 2), Enum.at(ops, 1), Enum.at(ops, 0)]
+
       assert_raise Hologram.CompileError, ~r/apply apart from the ops around them/, fn ->
-        render(ops, pre_model)
+        render(reversed, pre_model)
       end
-
-      moved = [Enum.at(ops, 0), Enum.at(ops, 2), Enum.at(ops, 1)]
-
-      assert %{transactional: _transactional} = render(moved, pre_model)
     end
 
     test "refuses a computed add above the delete of the to-one holding its column", %{
@@ -1084,9 +1127,9 @@ defmodule Hologram.Migration.RendererTest do
         })
 
       ops = [
-        %{op: :delete_role_grants, line: 5},
+        %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 5},
         computed(:copy, {:name, [:seats]}, [optional: true], 7),
-        %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 9},
+        %{op: :delete_role_grants, line: 9},
         computed(:other, {:name, [:seats]}, [optional: true], 11)
       ]
 
@@ -5191,6 +5234,90 @@ defmodule Hologram.Migration.RendererTest do
       assert_error Hologram.CompileError, expected_msg, fn -> render(ops, pre) end
     end
 
+    # The cycle check guards rows that could never be inserted, so only the model the file leaves
+    # needs it: the tables closing this cycle are new and empty, and the file breaks it.
+    test "applies a file whose required to-one cycle stands only between renames" do
+      ops = cycle_ops([cycle_break_op()])
+
+      result = render(ops, model(%{}))
+
+      assert {:b, MyApp.B, [optional: true]} in result.post_model.entity_types[MyApp.A].relationships
+
+      expected_msg =
+        normalize_newlines("""
+        cyclic required to-one relationships - no row in such a cycle can ever be created, mark at least one relationship in each cycle as optional: true:
+          * MyApp.A (relationship :b) -> MyApp.B (relationship :a) -> MyApp.A\
+        """)
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        render(cycle_ops(), model(%{}))
+      end
+    end
+
+    test "applies a file whose required to-one cycle stands only above a computed add" do
+      pre = model(%{MyApp.Task => %{attributes: [{:seats, :integer, []}]}})
+
+      computed_add = %{
+        op: :add_attribute,
+        entity_type: MyApp.Task,
+        name: :copy,
+        type: :integer,
+        opts: [optional: true, backfill: %Value{term: {:name, [:seats]}}],
+        line: 9
+      }
+
+      ops = cycle_ops([computed_add, cycle_break_op()])
+
+      result = render(ops, pre)
+
+      assert {:b, MyApp.B, [optional: true]} in result.post_model.entity_types[MyApp.A].relationships
+    end
+
+    # Each grant delete renders first in its chunk, so one in an earlier chunk has emptied the
+    # store before a later chunk moves its references onto the new user entity type.
+    test "applies a user entity type change whose grant delete the file puts above a rename" do
+      pre =
+        model(%{
+          MyApp.Member => %{},
+          MyApp.Task => %{attributes: [{:title, :string, []}]},
+          UserEntity => %{}
+        })
+
+      ops = [
+        %{op: :delete_role_grants, line: 3},
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :title, to: :name, line: 4},
+        %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 5}
+      ]
+
+      result = render(ops, pre)
+      kinds = op_kinds(result.transactional)
+
+      assert hd(kinds) == :delete_role_grants
+      assert :add_foreign_key in kinds
+      assert result.post_model.user_entity_type == MyApp.Member
+    end
+
+    test "applies a user entity type delete whose grant delete the file puts above a rename" do
+      pre =
+        model(%{
+          MyApp.Task => %{attributes: [{:title, :string, []}]},
+          UserEntity => %{}
+        })
+
+      ops = [
+        %{op: :delete_role_grants, line: 3},
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :title, to: :name, line: 4},
+        %{op: :delete_entity_type, entity_type: UserEntity, line: 5}
+      ]
+
+      result = render(ops, pre)
+      kinds = op_kinds(result.transactional)
+
+      assert hd(kinds) == :delete_role_grants
+      assert :drop_foreign_key in kinds
+      assert result.post_model.user_entity_type == nil
+    end
+
     # Each chunk applies on its own, so a grant delete in a later chunk would render after
     # the store's references had already moved onto the new user entity type.
     test "refuses a user entity type change whose grant delete the file puts after a rename" do
@@ -5646,6 +5773,211 @@ defmodule Hologram.Migration.RendererTest do
              ]
 
       assert [%{fill_number: 2}] = Enum.filter(rendered.transactional, &Map.has_key?(&1, :fill))
+    end
+  end
+
+  describe "render/2, the retarget marks" do
+    setup do
+      pre_model =
+        model(%{
+          MyApp.Stop => %{},
+          MyApp.Trip => %{
+            relationships: [
+              {:owner, MyApp.User, [optional: true]},
+              {:riders, [MyApp.User], []},
+              {:reviewer, MyApp.User, [optional: true]}
+            ]
+          },
+          MyApp.User => %{}
+        })
+
+      [pre_model: pre_model]
+    end
+
+    defp retarget(name, changes, line \\ 3) do
+      %{
+        op: :update_relationship,
+        entity_type: MyApp.Trip,
+        name: name,
+        changes: changes,
+        line: line
+      }
+    end
+
+    defp marked(ops, pre_model) do
+      ops
+      |> render(pre_model)
+      |> Map.fetch!(:transactional)
+      |> Enum.filter(&Map.has_key?(&1, :retarget))
+    end
+
+    test "marks the key a to-one retarget adds", %{pre_model: pre_model} do
+      ops = [retarget(:owner, type: MyApp.Stop, optional: false)]
+
+      assert [%{op: :add_foreign_key, table: "my_app_trip", column: "owner_id"} = op] =
+               marked(ops, pre_model)
+
+      assert op.retarget == %{
+               entity_type: MyApp.Trip,
+               name: :owner,
+               line: 3,
+               old_target: MyApp.User,
+               target: MyApp.Stop,
+               references: "my_app_stop",
+               cardinality: :one,
+               optional: false,
+               job_actor: false
+             }
+    end
+
+    test "marks the join table key a to-many retarget adds", %{pre_model: pre_model} do
+      ops = [retarget(:riders, type: [MyApp.Stop])]
+
+      assert [
+               %{op: :add_foreign_key, table: "my_app_trip_riders_$join", column: "target_id"} =
+                 op
+             ] =
+               marked(ops, pre_model)
+
+      assert op.retarget == %{
+               entity_type: MyApp.Trip,
+               name: :riders,
+               line: 3,
+               old_target: MyApp.User,
+               target: MyApp.Stop,
+               references: "my_app_stop",
+               cardinality: :many,
+               optional: nil,
+               job_actor: false
+             }
+    end
+
+    test "marks the move of the values on a widening to another target", %{pre_model: pre_model} do
+      ops = [retarget(:owner, type: [MyApp.Stop])]
+
+      assert [%{op: :widen_to_many, table: "my_app_trip", column: "owner_id"} = op] =
+               marked(ops, pre_model)
+
+      assert op.retarget == %{
+               entity_type: MyApp.Trip,
+               name: :owner,
+               line: 3,
+               old_target: MyApp.User,
+               target: MyApp.Stop,
+               references: "my_app_stop",
+               cardinality: :many,
+               optional: nil,
+               job_actor: false
+             }
+    end
+
+    test "marks nothing on a widening to the same target", %{pre_model: pre_model} do
+      assert marked([retarget(:owner, type: [MyApp.User])], pre_model) == []
+    end
+
+    test "marks nothing for a type stating the target the relationship has", %{
+      pre_model: pre_model
+    } do
+      ops = [
+        retarget(:owner, [type: MyApp.User], 3),
+        retarget(:reviewer, [type: MyApp.Stop], 4)
+      ]
+
+      assert [%{retarget: %{name: :reviewer, line: 4}}] = marked(ops, pre_model)
+    end
+
+    test "marks an op with no line with a nil line", %{pre_model: pre_model} do
+      op =
+        :owner
+        |> retarget(type: MyApp.Stop)
+        |> Map.delete(:line)
+
+      assert [%{retarget: %{line: nil, optional: true}}] = marked([op], pre_model)
+    end
+
+    test "marks a job type's actor following the user entity type" do
+      pre_model =
+        %{
+          model(%{
+            MyApp.Account => %{},
+            MyApp.Job => %{
+              attributes: @job_attributes,
+              relationships: [{:actor, MyApp.Account, [optional: true]}]
+            },
+            MyApp.Member => %{}
+          })
+          | user_entity_type: MyApp.Account
+        }
+
+      ops = [
+        %{op: :delete_role_grants, line: 3},
+        %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 4},
+        %{
+          op: :update_relationship,
+          entity_type: MyApp.Job,
+          name: :actor,
+          changes: [type: MyApp.Member],
+          line: 5
+        }
+      ]
+
+      assert [%{retarget: %{job_actor: true, old_target: MyApp.Account, target: MyApp.Member}}] =
+               marked(ops, pre_model)
+    end
+
+    test "marks an :actor beside an :actor_kind but not every job attribute as no job's" do
+      pre_model =
+        %{
+          model(%{
+            MyApp.Account => %{},
+            MyApp.Member => %{},
+            MyApp.Trip => %{
+              attributes: [{:actor_kind, :string, []}],
+              relationships: [{:actor, MyApp.Account, [optional: true]}]
+            }
+          })
+          | user_entity_type: MyApp.Account
+        }
+
+      ops = [
+        %{op: :delete_role_grants, line: 3},
+        %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 4},
+        %{
+          op: :update_relationship,
+          entity_type: MyApp.Trip,
+          name: :actor,
+          changes: [type: MyApp.Member],
+          line: 5
+        }
+      ]
+
+      assert [%{retarget: %{job_actor: false}}] = marked(ops, pre_model)
+    end
+
+    test "marks an :actor of a type with no :actor_kind as no job's" do
+      pre_model =
+        %{
+          model(%{
+            MyApp.Account => %{},
+            MyApp.Member => %{},
+            MyApp.Trip => %{relationships: [{:actor, MyApp.Account, [optional: true]}]}
+          })
+          | user_entity_type: MyApp.Account
+        }
+
+      ops = [
+        %{op: :delete_role_grants, line: 3},
+        %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 4},
+        %{
+          op: :update_relationship,
+          entity_type: MyApp.Trip,
+          name: :actor,
+          changes: [type: MyApp.Member],
+          line: 5
+        }
+      ]
+
+      assert [%{retarget: %{job_actor: false}}] = marked(ops, pre_model)
     end
   end
 
