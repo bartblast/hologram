@@ -11,6 +11,17 @@ defmodule Hologram.Migration.RendererTest do
 
   @moved_with_names "the next migration file, under the names things have there"
 
+  @job_attributes [
+    {:actor_kind, :enum, [values: [:user, :visitor, :server]]},
+    {:attempt, :integer, []},
+    {:ended_at, :datetime, [optional: true]},
+    {:error, :string, [optional: true]},
+    {:node, :string, [optional: true]},
+    {:scheduled_at, :datetime, [optional: true]},
+    {:started_at, :datetime, [optional: true]},
+    {:status, :enum, [values: [:queued, :running, :done, :failed, :cancelled]]}
+  ]
+
   # The grant store derives from the user entity type a term holds, so the tests that include it
   # are the ones exercising the store.
   defp model(entities) do
@@ -5890,7 +5901,7 @@ defmodule Hologram.Migration.RendererTest do
           model(%{
             MyApp.Account => %{},
             MyApp.Job => %{
-              attributes: [{:actor_kind, :enum, [values: [:user, :visitor, :server]]}],
+              attributes: @job_attributes,
               relationships: [{:actor, MyApp.Account, [optional: true]}]
             },
             MyApp.Member => %{}
@@ -5912,6 +5923,35 @@ defmodule Hologram.Migration.RendererTest do
 
       assert [%{retarget: %{job_actor: true, old_target: MyApp.Account, target: MyApp.Member}}] =
                marked(ops, pre_model)
+    end
+
+    test "marks an :actor beside an :actor_kind but not every job attribute as no job's" do
+      pre_model =
+        %{
+          model(%{
+            MyApp.Account => %{},
+            MyApp.Member => %{},
+            MyApp.Trip => %{
+              attributes: [{:actor_kind, :string, []}],
+              relationships: [{:actor, MyApp.Account, [optional: true]}]
+            }
+          })
+          | user_entity_type: MyApp.Account
+        }
+
+      ops = [
+        %{op: :delete_role_grants, line: 3},
+        %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 4},
+        %{
+          op: :update_relationship,
+          entity_type: MyApp.Trip,
+          name: :actor,
+          changes: [type: MyApp.Member],
+          line: 5
+        }
+      ]
+
+      assert [%{retarget: %{job_actor: false}}] = marked(ops, pre_model)
     end
 
     test "marks an :actor of a type with no :actor_kind as no job's" do

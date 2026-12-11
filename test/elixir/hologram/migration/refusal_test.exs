@@ -1112,29 +1112,47 @@ defmodule Hologram.Migration.RefusalTest do
       first_model: first_model,
       scratch: scratch
     } do
-      jobs =
-        migration("20260813091523000", [
-          %{op: :create_entity_type, entity_type: MyApp.Account, line: 3},
-          %{op: :set_user_entity_type, entity_type: MyApp.Account, line: 4},
-          %{op: :create_entity_type, entity_type: MyApp.Member, line: 5},
-          %{op: :create_entity_type, entity_type: JobModule1, line: 6},
+      framework_attributes =
+        for {name, type, opts} <- [
+              {:actor_kind, :enum, [values: [:user, :visitor, :server]]},
+              {:attempt, :integer, []},
+              {:ended_at, :datetime, []},
+              {:error, :string, []},
+              {:node, :string, []},
+              {:scheduled_at, :datetime, []},
+              {:started_at, :datetime, []},
+              {:status, :enum, [values: [:queued, :running, :done, :failed, :cancelled]]}
+            ] do
           %{
             op: :add_attribute,
             entity_type: JobModule1,
-            name: :actor_kind,
-            type: :enum,
-            opts: [optional: true, values: [:user, :visitor, :server]],
+            name: name,
+            type: type,
+            opts: [{:optional, true} | opts],
             line: 7
-          },
-          %{
-            op: :add_relationship,
-            entity_type: JobModule1,
-            name: :actor,
-            type: MyApp.Account,
-            opts: [optional: true],
-            line: 8
           }
-        ])
+        end
+
+      actor = %{
+        op: :add_relationship,
+        entity_type: JobModule1,
+        name: :actor,
+        type: MyApp.Account,
+        opts: [optional: true],
+        line: 8
+      }
+
+      jobs =
+        migration(
+          "20260813091523000",
+          [
+            %{op: :create_entity_type, entity_type: MyApp.Account, line: 3},
+            %{op: :set_user_entity_type, entity_type: MyApp.Account, line: 4},
+            %{op: :create_entity_type, entity_type: MyApp.Member, line: 5},
+            %{op: :create_entity_type, entity_type: JobModule1, line: 6}
+            | [actor | framework_attributes]
+          ]
+        )
 
       jobs_model = Model.fold(first_model, jobs.ops)
       job_table = Mapper.derive_from_model!(jobs_model)[JobModule1].table

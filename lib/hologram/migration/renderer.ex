@@ -8,6 +8,7 @@ defmodule Hologram.Migration.Renderer do
   alias Hologram.DB.QueryCompiler
   alias Hologram.DB.Schema
   alias Hologram.Entity.Model
+  alias Hologram.Job
   alias Hologram.Migration.Value
   alias Hologram.Migration.Value.Check
   alias Hologram.Migration.Value.SQL
@@ -1288,14 +1289,17 @@ defmodule Hologram.Migration.Renderer do
   end
 
   # A job type's actor, told from the model rather than the code, since the file names the job type
-  # as it was then: the framework's :actor, pointing at the user entity type, beside its
-  # :actor_kind.
+  # as it was then: the framework's :actor, pointing at the user entity type, on a type holding
+  # every framework attribute - names an ordinary entity type may declare too, but not all of them.
   defp job_actor?(model, entity_type, name, target) do
-    name == :actor and target == model.user_entity_type and
+    attribute_names =
       model.entity_types
       |> Map.fetch!(entity_type)
       |> Map.fetch!(:attributes)
-      |> Enum.any?(&(elem(&1, 0) == :actor_kind))
+      |> Enum.map(&elem(&1, 0))
+
+    name == :actor and target == model.user_entity_type and
+      Job.framework_attribute_names() -- attribute_names == []
   end
 
   defp retarget?(%{op: :update_relationship} = op), do: Keyword.has_key?(op.changes, :type)
