@@ -37,6 +37,7 @@ describe("SyncStream", () => {
   beforeEach(() => {
     SyncStream.renderScheduled = false;
     SyncStream.syncCursor = null;
+    SyncStream.placeIsWhole = false;
 
     // Level, which is what "not mid-navigation" is - the state a repaint is allowed to run in.
     // Reset here rather than by the one test that parts them, so a failing assertion cannot leave
@@ -734,11 +735,16 @@ describe("SyncStream", () => {
 
       SyncStream.buildGreeting(pageModule);
 
-      sinon.assert.calledOnceWithExactly(posting, {
-        event: "sync_resync",
-        frame: {reason: "no place to resume from"},
-        kind: "frame",
-      });
+      sinon.assert.calledOnceWithExactly(
+        posting,
+        {
+          event: "sync_resync",
+          frame: {reason: "no place to resume from"},
+          kind: "frame",
+          lazyTypes: [],
+        },
+        null,
+      );
     });
 
     // A row the cut fill stored and the new one no longer sends would otherwise be read back on
@@ -972,24 +978,105 @@ describe("SyncStream", () => {
       assert.deepStrictEqual(LocalDatabase.syncCountTypes, {});
     });
 
-    it("tells the refill it gave up a place", () => {
-      const refilling = sinon.spy(LocalDatabase, "beginRefill");
-
-      SyncStream.syncCursor = "Nzc4LjA";
+    // The server hands out a place only for a whole pot, so the count the client counts for itself
+    // is ahead of the saved one.
+    it("skips a saved count not held after a resync that gave up a place its own frames named", () => {
+      SyncStream.receiveFrame("sync_deltas", {
+        applied_seq: null,
+        cursor: "Nzc4LjA",
+        deltas: {},
+      });
 
       SyncStream.receiveFrame("sync_resync", {reason: "retention"});
 
-      sinon.assert.calledOnceWithExactly(refilling, {hadPlace: true});
+      LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {});
     });
 
-    it("tells the refill it held no place", () => {
-      const refilling = sinon.spy(LocalDatabase, "beginRefill");
+    // A type declared eager since the store was written keeps rows it held as lazy, which can be
+    // partial (see Durability.restore).
+    it("files a saved count after a resync that gave up a place restored from a store of other lazy types", () => {
+      SyncStream.syncCursor = "Nzc4LjA";
+      SyncStream.placeIsWhole = false;
 
+      SyncStream.receiveFrame("sync_resync", {reason: "retention"});
+
+      LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 42});
+    });
+
+    // A start-over brings no rows, so the place it gives up is as whole as it was.
+    it("skips a saved count after a relayed resync from a tab not known to declare this bundle's lazy types that gave up a whole place", () => {
+      SyncStream.syncCursor = "Nzc4LjA";
+      SyncStream.placeIsWhole = true;
+
+      SyncStream.receiveFrame("sync_resync", {reason: "retention"}, false);
+
+      LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {});
+    });
+
+    // The rules bring no rows, and the server sends them ahead of its resync.
+    it("skips a saved count after a resync that follows relayed rules from a tab not known to declare this bundle's lazy types", () => {
+      SyncStream.syncCursor = "Nzc4LjA";
+      SyncStream.placeIsWhole = true;
+      sinon.stub(Model, "replaceRules");
+      globalThis.Hologram.sync = {};
+
+      try {
+        SyncStream.receiveFrame(
+          "sync_rules",
+          {policy_digest: "fedcba9876543210", rules: {}},
+          false,
+        );
+      } finally {
+        delete globalThis.Hologram.sync;
+      }
+
+      SyncStream.receiveFrame("sync_resync", {reason: "retention"}, false);
+
+      LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {});
+    });
+
+    it("files a saved count after a resync that gave up a place a relayed frame of other lazy types named", () => {
+      SyncStream.receiveFrame(
+        "sync_deltas",
+        {applied_seq: null, cursor: "Nzc4LjA", deltas: {}},
+        false,
+      );
+
+      SyncStream.receiveFrame("sync_resync", {reason: "retention"});
+
+      LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 42});
+    });
+
+    it("files a saved count after a resync that gave up no place", () => {
       SyncStream.syncCursor = null;
 
       SyncStream.receiveFrame("sync_resync", {reason: "retention"});
 
-      sinon.assert.calledOnceWithExactly(refilling, {hadPlace: false});
+      LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 42});
+    });
+
+    // The pot was another person's.
+    it("files a saved count after a resync naming a change of identity that dropped a place", () => {
+      SyncStream.syncCursor = "Nzc4LjA";
+      SyncStream.placeIsWhole = true;
+
+      SyncStream.receiveFrame("sync_resync", {reason: "identity"});
+
+      LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 42});
     });
 
     // The path a server's resync takes, and a follower hearing the leader's.
@@ -2706,6 +2793,42 @@ describe("SyncStream", () => {
     });
   });
 
+  describe("giveUpPlace()", () => {
+    it("drops a held place and notes it was held, when it was a whole pot", () => {
+      SyncStream.syncCursor = "Nzc4LjA";
+      SyncStream.placeIsWhole = true;
+
+      SyncStream.giveUpPlace();
+
+      LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+      assert.isNull(SyncStream.syncCursor);
+      assert.isFalse(SyncStream.placeIsWhole);
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {});
+    });
+
+    it("drops a held place and notes nothing, when it wasn't a whole pot", () => {
+      SyncStream.syncCursor = "Nzc4LjA";
+      SyncStream.placeIsWhole = false;
+
+      SyncStream.giveUpPlace();
+
+      LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+      assert.isNull(SyncStream.syncCursor);
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 42});
+    });
+
+    it("notes nothing when no place is held", () => {
+      SyncStream.giveUpPlace();
+
+      LocalDatabase.restoreCountEntries([["a/count/", 42, ["MyApp.Task"]]]);
+
+      assert.isNull(SyncStream.syncCursor);
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 42});
+    });
+  });
+
   describe("holdsWrites()", () => {
     it("is false while the tab is served", () => {
       assert.isFalse(SyncStream.holdsWrites());
@@ -3663,6 +3786,7 @@ describe("SyncStream", () => {
         event: "sync_deltas",
         frame: JSON.parse(frame()),
         kind: "frame",
+        lazyTypes: [],
         writeId: Durability.writeId,
       });
 
@@ -3785,10 +3909,16 @@ describe("SyncStream", () => {
         ["synced", "sync_resync", "sync_reload", "sync_rules"],
       );
 
-      // The two that hold only for a tab declaring the same types lazy.
+      // Every frame, since a marker and a stop hold only for a tab declaring the same types lazy,
+      // and the rows and place of the rest are a whole pot only there.
       assert.deepStrictEqual(
         posting.args.map(([message]) => message.lazyTypes),
-        [["MyApp.Product"], undefined, ["MyApp.Product"], undefined],
+        [
+          ["MyApp.Product"],
+          ["MyApp.Product"],
+          ["MyApp.Product"],
+          ["MyApp.Product"],
+        ],
       );
 
       // A marker naming no place writes nothing, and nor does a notice or the rules - so none of
