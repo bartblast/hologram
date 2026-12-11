@@ -24,6 +24,8 @@ defmodule Hologram.DB.Instance.SupervisorTest do
   alias Hologram.Test.Fixtures.Job.Module1
   alias Hologram.Test.Fixtures.Job.Module3
 
+  @other_run "0123456789abcdef0123456789abcdef/1765500000000000"
+
   @timeout_ms 5_000
 
   # Every name a unit registers a process under. An instance has no sync pool.
@@ -55,7 +57,7 @@ defmodule Hologram.DB.Instance.SupervisorTest do
                   [{Protocol, %DBConnection.SensitiveData{data: pool_opts}}]}
              } = pool
 
-      assert pool_opts[:after_connect] == {DB, :apply_session_settings, []}
+      assert pool_opts[:after_connect] == {DB, :apply_session_settings, [instance]}
       assert pool_opts[:database] == "my_db"
       assert pool_opts[:name] == instance.pool
       assert pool_opts[:pool_size] == 4
@@ -254,6 +256,62 @@ defmodule Hologram.DB.Instance.SupervisorTest do
     end
   end
 
+  # A pool connection of the unit reads the server run as it opens, against the run the published
+  # limit was checked in.
+  describe "start_link/1, as a connection of the unit's pool opens" do
+    setup %{scratch: scratch, scratch_opts: scratch_opts} do
+      start_supervised!(Store)
+
+      instance = start_unit!(scratch, Instance.new(scratch_opts[:database]))
+      row = write(instance, "x")
+
+      # Every connection of the pool opened, and the dispatcher's round checked the limit.
+      wait_until(fn -> within(instance, &session_count/0) == 8 end)
+      wait_until(fn -> read_seq(instance, row) end)
+
+      dispatcher = GenServer.whereis(instance.dispatcher)
+      :erlang.trace(dispatcher, true, [:receive])
+
+      [dispatcher: dispatcher, instance: instance, row: row, seq: read_seq(instance, row)]
+    end
+
+    test "doubts a limit checked in another run, and wakes the dispatcher", context do
+      %{dispatcher: dispatcher, instance: instance, row: row, seq: seq} = context
+
+      # As if the limit had been checked before the server restarted.
+      within(instance, fn ->
+        {_ref, sync_tokens_digest, _run} = Store.final_seq(instance.id)
+        :ok = FinalSeq.publish(FinalSeq.published(), sync_tokens_digest, @other_run)
+        :ok = FinalSeq.vouch(@other_run, FinalSeq.doubts())
+      end)
+
+      assert read_seq(instance, row) == seq
+
+      open_pool_connection(context.scratch_opts, instance)
+
+      assert read_seq(instance, row) == nil
+      assert_receive {:trace, ^dispatcher, :receive, :wake}, @timeout_ms
+
+      # The dispatcher's next counted round publishes the limit under the server's run, and vouches
+      # for it.
+      write(instance, "y")
+
+      wait_until(fn -> read_seq(instance, row) == seq end)
+    end
+
+    test "leaves a limit checked in the server's run as it is", context do
+      %{dispatcher: dispatcher, instance: instance, row: row, seq: seq} = context
+
+      doubts = within(instance, &FinalSeq.doubts/0)
+
+      open_pool_connection(context.scratch_opts, instance)
+
+      assert within(instance, &FinalSeq.doubts/0) == doubts
+      assert read_seq(instance, row) == seq
+      refute_receive {:trace, ^dispatcher, :receive, :wake}, 500
+    end
+  end
+
   defp assert_notified(pid, listener_name) do
     listener = GenServer.whereis(listener_name)
 
@@ -293,6 +351,23 @@ defmodule Hologram.DB.Instance.SupervisorTest do
     %{rows: [[database]]} = Connection.query!("SELECT current_database()", [])
 
     database
+  end
+
+  # Opens a connection as the unit's pool does, and returns once it's ready, its after_connect done.
+  defp open_pool_connection(scratch_opts, instance) do
+    opts =
+      Keyword.merge(scratch_opts,
+        after_connect: {DB, :apply_session_settings, [instance]},
+        pool_size: 1
+      )
+
+    connection = start_supervised!({Postgrex, opts}, id: :pool_connection)
+
+    Postgrex.query!(connection, "SELECT 1", [])
+  end
+
+  defp read_seq(instance, row) do
+    within(instance, fn -> DB.read(Module2, row.id).server_created_seq end)
   end
 
   defp pids(instance) do

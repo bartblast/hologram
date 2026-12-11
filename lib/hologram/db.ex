@@ -16,6 +16,7 @@ defmodule Hologram.DB do
   alias Hologram.DB.IndexPlan
   alias Hologram.DB.Instance
   alias Hologram.DB.Mapper
+  alias Hologram.DB.Oplog
   alias Hologram.DB.Protocol
   alias Hologram.DB.QueryRunner
   alias Hologram.DB.SchemaReconciler
@@ -31,6 +32,7 @@ defmodule Hologram.DB do
   alias Hologram.Query
   alias Hologram.Query.Stage
   alias Hologram.Reflection
+  alias Hologram.Sync.Dispatcher
   alias Hologram.Sync.FinalSeq
   alias Hologram.Sync.Rebuild
   alias Hologram.Test.DatabaseBootstrap.Connection, as: ProbeConnection
@@ -875,6 +877,9 @@ defmodule Hologram.DB do
   Hologram.DB.Config.raise_isolation_refused!/1), and the pool opens another connection, since every
   PostgreSQL takes it and a refusal passes. They are sent as three statements, so that refusing one
   leaves the others in place.
+
+  This arity runs no check of the server run, for the pools that read no published final limit: a
+  test's sandbox pool and the scratch pools of tests (see apply_session_settings/2).
   """
   @spec apply_session_settings(DBConnection.conn()) :: :ok
   def apply_session_settings(connection) do
@@ -898,6 +903,32 @@ defmodule Hologram.DB do
       [],
       &Config.raise_isolation_refused!/1
     )
+  end
+
+  @doc """
+  Applies the session settings to the given connection (see apply_session_settings/1), then reads
+  the server run on it and tells the given instance's published final limit, and returns :ok - the
+  after_connect of the pools of an instance.
+
+  Every statement a new server run takes runs on a connection opened in that run: a restart or a
+  crash recovery ends every session, and a failover or a restore points the node at a server of
+  another run. So a connection reading a run other than the one the published limit was checked in
+  doubts the limit, which then reads as 0 until the instance's dispatcher, woken here, has checked
+  it in the new run (see Hologram.Sync.FinalSeq.doubt/2). A run that can't be read doubts it too,
+  and is logged at debug level rather than raised, so a database without the oplog yet, or one
+  being restored, leaves the pool its connections.
+  """
+  @spec apply_session_settings(DBConnection.conn(), Instance.t()) :: :ok
+  def apply_session_settings(connection, instance) do
+    :ok = apply_session_settings(connection)
+
+    if FinalSeq.doubt(instance, read_run(connection)) do
+      if dispatcher = GenServer.whereis(instance.dispatcher) do
+        Dispatcher.wake(dispatcher)
+      end
+    end
+
+    :ok
   end
 
   @doc """
@@ -1131,9 +1162,10 @@ defmodule Hologram.DB do
   database beside a running server, whose boot step it leaves alone, and derives no mapping (see
   `mapping/0`). The other given opts override the resolved connection options - the test helper's
   ownership pool among them, and :after_connect, which replaces the session settings, the
-  keepalives, the conversion settings and the isolation level alike, rather than adding to them (see
-  apply_session_settings/1). The database is a VM-wide singleton - starting while an instance is
-  already running yields :ignore instead of failing the caller's supervision tree.
+  keepalives, the conversion settings, the isolation level and the check of the server run alike,
+  rather than adding to them (see apply_session_settings/2). The database is a VM-wide singleton -
+  starting while an instance is already running yields :ignore instead of failing the caller's
+  supervision tree.
   """
   @spec start_link(keyword) :: Supervisor.on_start()
   def start_link(opts \\ []) do
@@ -1168,7 +1200,7 @@ defmodule Hologram.DB do
       Keyword.merge(
         Config.postgrex_opts(resolved_opts) ++
           [
-            after_connect: {__MODULE__, :apply_session_settings, []},
+            after_connect: {__MODULE__, :apply_session_settings, [Instance.default()]},
             name: pool_name(),
             pool_size: resolved_opts[:pool_size]
           ],
@@ -1232,6 +1264,18 @@ defmodule Hologram.DB do
 
       {:error, error} ->
         warn_refused.(error)
+    end
+  end
+
+  defp read_run(connection) do
+    case Postgrex.query(connection, Oplog.run_statement(), []) do
+      {:ok, %Postgrex.Result{rows: [[run]]}} ->
+        run
+
+      {:error, error} ->
+        Logger.debug("Hologram: the server run wasn't read: " <> Exception.message(error))
+
+        nil
     end
   end
 

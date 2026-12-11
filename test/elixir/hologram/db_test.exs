@@ -17,6 +17,7 @@ defmodule Hologram.DBTest do
   alias Hologram.DB.Config
   alias Hologram.DB.Connection
   alias Hologram.DB.IndexPlan
+  alias Hologram.DB.Instance
   alias Hologram.DB.Introspection
   alias Hologram.DB.Mapper
   alias Hologram.DB.ModelHistory
@@ -394,7 +395,8 @@ defmodule Hologram.DBTest do
           }
         ]}} = init([])
 
-      assert opts[:after_connect] == {Hologram.DB, :apply_session_settings, []}
+      assert opts[:after_connect] ==
+               {Hologram.DB, :apply_session_settings, [Instance.default()]}
     end
 
     test "opens the pool connections with the configured ssl" do

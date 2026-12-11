@@ -63,7 +63,7 @@ defmodule Hologram.DB.Instance.Supervisor do
     instance
     |> Instance.database_opts()
     |> Keyword.merge(
-      after_connect: {DB, :apply_session_settings, []},
+      after_connect: {DB, :apply_session_settings, [instance]},
       name: instance.pool,
       pool_size: @pool_size
     )

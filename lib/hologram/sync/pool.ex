@@ -49,7 +49,7 @@ defmodule Hologram.Sync.Pool do
       nil
     else
       [
-        after_connect: {DB, :apply_session_settings, []},
+        after_connect: {DB, :apply_session_settings, [instance]},
         name: instance.sync_pool,
         parameters: [application_name: "hologram_sync"],
         pool_size: size(),
