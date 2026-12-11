@@ -2,7 +2,7 @@ defmodule HologramSyncTests.Consistency.Run do
   @moduledoc false
 
   # One randomized run of a plan: the data written first, then the writers' transactions and the
-  # clients' schedules all at once, then every client connected again and the three checks.
+  # clients' schedules all at once, then every client connected again and the five checks.
   # Answers what each check found, with what the report needs to explain it.
   #
   # The run traps exits while it goes, so a client, writer or schedule that crashes is a failure in
@@ -36,16 +36,19 @@ defmodule HologramSyncTests.Consistency.Run do
 
   @typedoc """
   What a run found: the differences check 1 left in each client's store, the records check 2
-  flagged, the rows check 3 found missing below a final limit, the clients' failures and the run's
-  own, and the clients whose gap outgrew a replay and who weren't told to start over - with the
-  history and each client's events and records for the report.
+  flagged, the rows check 3 found missing below a final limit, the landings check 4 and the batches
+  check 5 found, the clients' failures and the run's own, and the clients whose gap outgrew a
+  replay and who weren't told to start over - with the history and each client's batches, events
+  and records for the report.
   """
   @type outcome :: %{
+          batches: list(map),
           below_final: list(map),
           clients: list(map),
           differences: list(map),
           failures: list(map),
           history: %{aborted: list(map), entries: list(map)},
+          landings: list(map),
           leaks: list(map),
           missed_resyncs: list(String.t())
         }
@@ -191,7 +194,9 @@ defmodule HologramSyncTests.Consistency.Run do
 
     {reports, dead} = split_dead(clients, settled)
 
+    # The plan has no client write yet, so checks 4 and 5 have nothing to judge.
     %{
+      batches: [],
       below_final:
         for(
           report <- reports,
@@ -219,6 +224,7 @@ defmodule HologramSyncTests.Consistency.Run do
             do: Map.put(failure, :client, report.name)
           ),
       history: %{aborted: aborted, entries: entries},
+      landings: [],
       leaks:
         for(report <- reports, leak <- report.leaks, do: Map.put(leak, :client, report.name)),
       missed_resyncs: for(report <- reports, missed_resync?(report), do: report.name)
@@ -421,6 +427,7 @@ defmodule HologramSyncTests.Consistency.Run do
     {:ok, pid} = Client.start_link(base_url: base_url, user_id: planned.user_id)
 
     Map.merge(planned, %{
+      batches: %{batches: [], replica_id: nil},
       below_final: [],
       differences: [],
       events: [],

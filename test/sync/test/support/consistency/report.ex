@@ -4,8 +4,8 @@ defmodule HologramSyncTests.Consistency.Report do
   # What a failed randomized run tells: a message short enough for CI's log, naming the seed, how
   # to replay it, the first problems with the commits behind each row and the client's connects,
   # cuts and reloads, and a trace with everything - the plan, every commit in lock order, each
-  # client's events with the rows and pairs it received, and every problem - written to a file CI
-  # keeps.
+  # client's batches with their answers and its events with the rows and pairs it received, and
+  # every problem - written to a file CI keeps.
 
   alias HologramSyncTests.Consistency.Checks
   alias HologramSyncTests.Consistency.Plan
@@ -90,6 +90,10 @@ defmodule HologramSyncTests.Consistency.Report do
       "Check 2, rows received that their user couldn't read then: #{length(outcome.leaks)}. " <>
       "Check 3, rows missing or misnumbered below a final limit, numbered above it, or a limit " <>
       "short at the end: #{length(outcome.below_final)}. " <>
+      "Check 4, batches a frame named as applied while the client held a value from before them: " <>
+      "#{length(outcome.landings)}. " <>
+      "Check 5, batches not applied exactly once or refused, as their answer and record say: " <>
+      "#{length(outcome.batches)}. " <>
       "Failures: #{length(outcome.failures)}. " <>
       "Clients away past the gap limit and never told to start over: #{length(outcome.missed_resyncs)}."
   end
@@ -98,6 +102,8 @@ defmodule HologramSyncTests.Consistency.Report do
     Enum.map(outcome.differences, &{:difference, &1}) ++
       Enum.map(outcome.leaks, &{:leak, &1}) ++
       Enum.map(outcome.below_final, &{:below_final, &1}) ++
+      Enum.map(outcome.landings, &{:landing, &1}) ++
+      Enum.map(outcome.batches, &{:batch, &1}) ++
       Enum.map(outcome.failures, &{:failure, &1}) ++
       Enum.map(outcome.missed_resyncs, &{:missed_resync, &1})
   end
@@ -185,12 +191,45 @@ defmodule HologramSyncTests.Consistency.Report do
        "arrived, named it or what its access goes through", problem.id}
   end
 
+  defp describe_problem({:landing, landing}) do
+    {replica_id, seq} = landing.batch
+
+    {landing.client,
+     "was told at #{landing.received_at} its batch #{seq} (replica #{replica_id}, commit " <>
+       "#{landing.commit}) is applied, and holds #{inspect(landing.type)} #{landing.id}'s " <>
+       "#{landing.field} as #{inspect(landing.held)}, which neither that commit nor any later one " <>
+       "locked before then left it", landing.id}
+  end
+
+  defp describe_problem({:batch, %{problem: :unsealed, batch: {replica_id, seq}}}) do
+    {"the run", "committed batch #{seq} (replica #{replica_id}), which no client sealed", nil}
+  end
+
+  defp describe_problem({:batch, %{batch: {replica_id, seq}} = problem}) do
+    {problem.client,
+     "sent batch #{seq} (replica #{replica_id}), which #{describe_batch_problem(problem)}", nil}
+  end
+
   defp describe_problem({:failure, failure}) do
     {failure.client, "failed: #{inspect(Map.drop(failure, [:at, :client, :kind]))}", nil}
   end
 
   defp describe_problem({:missed_resync, client}) do
     {client, "came back after the writers were done and was never told to start over", nil}
+  end
+
+  defp describe_batch_problem(%{problem: :unanswered}),
+    do: "never got an answer once the writes stopped"
+
+  defp describe_batch_problem(%{problem: :entries} = problem),
+    do: "was answered #{problem.status}, and committed #{problem.entries} times"
+
+  defp describe_batch_problem(%{problem: :no_record} = problem),
+    do: "was answered, and has no record on the server under batch id #{problem.batch_id}"
+
+  defp describe_batch_problem(%{problem: :record} = problem) do
+    "was answered #{problem.status} under batch id #{problem.batch_id}, and the server's record " <>
+      "says #{inspect(problem.record.status)} under batch id #{problem.record.batch_id}"
   end
 
   defp describe_difference({:after_quiet, difference}) do
@@ -321,10 +360,36 @@ defmodule HologramSyncTests.Consistency.Report do
 
     [
       "  #{client.name}, user #{inspect(client.user_id)}, schedule #{inspect(client.schedule)}",
+      batches_trace(client.batches),
       (received ++ events)
       |> Enum.sort_by(& &1.at)
       |> Enum.map(&"    #{inspect(&1, limit: :infinity)}")
     ]
+  end
+
+  # The client's batches in seq order, each with its writes, its sends and its answer.
+  defp batches_trace(%{batches: []}), do: []
+
+  defp batches_trace(%{batches: batches, replica_id: replica_id}) do
+    [
+      "    batches of replica #{replica_id}:"
+      | Enum.map(batches, fn batch ->
+          "      #{batch.seq} #{batch.batch_id} sent at #{inspect(batch.sent_at)}: " <>
+            "#{Enum.map_join(batch.writes, "; ", &describe_write/1)} - " <>
+            describe_answer(batch.answer)
+        end)
+    ]
+  end
+
+  defp describe_write(write) do
+    "#{write["op"]} #{write["entity_type"]} #{write["entity_id"]} #{inspect(write["new_data"])}"
+  end
+
+  defp describe_answer(nil), do: "no answer"
+
+  defp describe_answer(answer) do
+    "#{answer.status} after #{answer.attempts} sends at #{answer.answered_at}: " <>
+      inspect(answer.body, limit: :infinity)
   end
 
   defp received_entry(record) do

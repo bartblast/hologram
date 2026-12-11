@@ -8,7 +8,11 @@ defmodule HologramSyncTests.Consistency.Checks do
   # the connection opened. The third: a client told the numbers are final up to a limit holds every
   # row its user could read throughout, and that no change still on its way names, with a number at
   # or below it, showing that number - so no list of its ordered by number skips one - and once the
-  # writes stop, the limit reaches the last commit.
+  # writes stop, the limit reaches the last commit. The fourth: a frame naming a client's batch as
+  # applied leaves the client holding, in each field the batch wrote on a row the frame wrote, a
+  # value the batch's commit or a later one gave it, never one from before the batch. The fifth:
+  # once the writes stop, every batch a client sent was either applied exactly once or refused, the
+  # client was told which, and the server's record of it says the same.
 
   alias HologramSyncTests.Consistency.Client
   alias HologramSyncTests.Consistency.Model
@@ -106,6 +110,58 @@ defmodule HologramSyncTests.Consistency.Checks do
   end
 
   @doc """
+  Returns the landings of a client's batches, from `Client.landings/1`, that the history doesn't
+  explain, given its entries in lock order.
+
+  A landing is judged by the highest of its batches that committed - one refused has no entry, and
+  a landing whose batches all were refused is passed over. Every frame writing the row after its
+  `applied_seq` covers the batch makes a landing, so the value held can be the batch's own or one a
+  later commit wrote over it: it's explained by the batch's state or any later one, in lock order,
+  that got the commit lock before the frame arrived and holds the row with the field at that value.
+  Each one left unexplained names the batch, by its position in the history too.
+  """
+  @spec landings(list(map), list(map)) :: list(map)
+  def landings(landings, entries) do
+    indexed = Enum.with_index(entries)
+
+    Enum.flat_map(landings, &landing_problems(&1, indexed))
+  end
+
+  @doc """
+  Returns what check 5 finds in the given clients' batches, each `%{client: name, replica_id: id,
+  batches: batches}` with the batches `Client.batches/1` answers, given the history's entries and
+  the server's records of the batches once the writes stopped, each `%{batch_id: id, replica_id:
+  id, seq: seq, status: :confirmed | :rejected | nil}`.
+
+  Every batch a client sealed has an answer, a confirmed one has exactly one entry in the history
+  and a rejected one none, and the server's record of it carries its batch id and the status its
+  answer gave. An entry naming a batch no client sealed is a problem of the run's.
+  """
+  @spec batches(list(map), list(map), list(map)) :: list(map)
+  def batches(client_batches, entries, records) do
+    entry_counts =
+      entries
+      |> Enum.filter(&Map.has_key?(&1, :batch))
+      |> Enum.frequencies_by(& &1.batch)
+
+    records_by_batch = Map.new(records, &{{&1.replica_id, &1.seq}, &1})
+
+    sealed =
+      for %{replica_id: replica_id, batches: batches} <- client_batches,
+          batch <- batches,
+          into: MapSet.new(),
+          do: {replica_id, batch.seq}
+
+    unsealed =
+      for {batch, _count} <- entry_counts,
+          not MapSet.member?(sealed, batch),
+          do: %{batch: batch, client: "the run", problem: :unsealed}
+
+    Enum.flat_map(client_batches, &client_batch_problems(&1, entry_counts, records_by_batch)) ++
+      Enum.sort(unsealed)
+  end
+
+  @doc """
   Returns the ids of the given row and of the rows its access goes through - what its fields point
   at, and what those point at in turn: a card's board and the board's space, a member's space and
   user - across all the given history entries.
@@ -146,6 +202,81 @@ defmodule HologramSyncTests.Consistency.Checks do
       end)
 
     Enum.sort_by(differences, fn difference -> {elem(difference, 1), elem(difference, 2)} end)
+  end
+
+  defp landing_problems(landing, indexed) do
+    case committed_batch(landing.batches, indexed) do
+      nil ->
+        []
+
+      {batch, from} ->
+        if landing_explained?(landing, indexed, from),
+          do: [],
+          else: [Map.merge(landing, %{batch: batch, commit: from, problem: :stale_landing})]
+    end
+  end
+
+  # The highest of the batches, highest first, that has a history entry, with its position - the
+  # first, should a batch have more than one, which check 5 tells.
+  defp committed_batch(batches, indexed) do
+    positions =
+      indexed
+      |> Enum.reverse()
+      |> Enum.filter(fn {entry, _index} -> Map.has_key?(entry, :batch) end)
+      |> Map.new(fn {entry, index} -> {entry.batch, index} end)
+
+    Enum.find_value(batches, fn batch ->
+      if index = positions[batch], do: {batch, index}
+    end)
+  end
+
+  defp landing_explained?(landing, indexed, from) do
+    Enum.any?(indexed, fn {entry, index} ->
+      index >= from and entry.after_lock_at < landing.received_at and
+        holds_value?(entry.state, landing)
+    end)
+  end
+
+  defp holds_value?(state, landing) do
+    case get_in(state, [:rows, landing.type, landing.id]) do
+      nil -> false
+      row -> Map.fetch(row, landing.field) == {:ok, landing.held}
+    end
+  end
+
+  defp client_batch_problems(client_batches, entry_counts, records_by_batch) do
+    %{client: client, replica_id: replica_id, batches: batches} = client_batches
+
+    Enum.flat_map(batches, fn batch ->
+      key = {replica_id, batch.seq}
+
+      problems =
+        batch_problems(batch, Map.get(entry_counts, key, 0), Map.get(records_by_batch, key))
+
+      Enum.map(problems, &Map.merge(%{batch: key, batch_id: batch.batch_id, client: client}, &1))
+    end)
+  end
+
+  defp batch_problems(%{answer: nil}, _entries, _record), do: [%{problem: :unanswered}]
+
+  defp batch_problems(batch, entries, record) do
+    status = batch.answer.status
+    wanted_entries = if status == :confirmed, do: 1, else: 0
+
+    entries_problem =
+      if entries == wanted_entries,
+        do: [],
+        else: [%{entries: entries, problem: :entries, status: status}]
+
+    entries_problem ++ record_problems(batch, status, record)
+  end
+
+  defp record_problems(_batch, _status, nil), do: [%{problem: :no_record}]
+
+  defp record_problems(batch, status, record) do
+    if record.status == status and record.batch_id == batch.batch_id,
+      do: [],
+      else: [%{problem: :record, record: record, status: status}]
   end
 
   defp poll_converged(client, user_id, deadline) do
