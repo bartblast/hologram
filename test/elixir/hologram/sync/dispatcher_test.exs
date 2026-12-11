@@ -857,14 +857,14 @@ defmodule Hologram.Sync.DispatcherTest do
     end
 
     test "stops the sessions when the restored log passed the limit published again" do
-      {seq, _transaction_id, at} = first = seed(200, @entity_id)
+      first = seed(200, @entity_id)
       seed(201, @entity_id)
-      seed(202, @entity_id, seq + 9)
+      {final_seq, _transaction_id, at} = seed(202, @entity_id)
       sync_tokens_digest = Oplog.sync_tokens_digest()
       read_edge = start_read_edge!({first, sync_tokens_digest})
-      :ok = ReadEdge.put_final(read_edge, {{seq + 9, 300, at}, old_run()})
+      :ok = ReadEdge.put_final(read_edge, {{final_seq, 300, at}, old_run()})
 
-      dispatcher = start_dispatcher!(published: fn -> seq + 9 end, read_edge: read_edge)
+      dispatcher = start_dispatcher!(published: fn -> final_seq end, read_edge: read_edge)
 
       assert_receive :lost, 1_000
       refute_received {:dispatched, _effects, _place}
@@ -875,18 +875,18 @@ defmodule Hologram.Sync.DispatcherTest do
 
     # A clean restart, or a crash with no restore.
     test "reads on when the log still holds the place's entry" do
-      {seq, _transaction_id, _at} = first = seed(200, @entity_id)
+      first = seed(200, @entity_id)
       seed(201, @entity_id)
-      final = seed(202, @entity_id, seq + 9)
+      {final_seq, _transaction_id, _at} = final = seed(202, @entity_id)
       read_edge = start_read_edge!({first, Oplog.sync_tokens_digest()})
       :ok = ReadEdge.put_final(read_edge, {final, old_run()})
 
-      dispatcher = start_dispatcher!(published: fn -> seq + 9 end, read_edge: read_edge)
+      dispatcher = start_dispatcher!(published: fn -> final_seq end, read_edge: read_edge)
 
       assert_receive {:dispatched, effects, ^first}, 1_000
       assert Enum.map(effects, & &1.transaction_id) == [201, 202]
       refute_received :lost
-      assert :sys.get_state(dispatcher).published_seq == seq + 9
+      assert :sys.get_state(dispatcher).published_seq == final_seq
       assert ReadEdge.final(read_edge) == {final, current_run()}
 
       settle(dispatcher)
