@@ -1986,6 +1986,8 @@ describe("Tabs", () => {
     // the place and the identity as they stand now, and whether the server stopped serving this
     // tab.
     it("says what this tab knows that the store cannot tell", () => {
+      globalThis.Hologram.sync.syncedTypes = ["MyApp.Task"];
+
       const posting = sinon.stub(Tabs, "post");
 
       LocalDatabase.markTypesSynced(["MyApp.Task"]);
@@ -1995,8 +1997,6 @@ describe("Tabs", () => {
       SyncStream.stopReason = "data_model_digest";
       SyncStream.syncCursor = "place-1";
       Durability.writeId = "write-1";
-
-      globalThis.Hologram.sync.syncedTypes = ["MyApp.Task"];
       LocalDatabase.adoptSyncTokensDigest("digest-1");
       LocalDatabase.raiseFinal(12);
 
@@ -4721,9 +4721,10 @@ describe("Tabs", () => {
         }
       });
 
-      // The server stops a tab of another model over a type it can't serve, which can be one only
-      // the leader syncs, so this tab's own greeting can still be served. The stop names no model.
-      describe("a stop over the model from a leader syncing other types", () => {
+      // The server stops a tab over the model or the lazy types over a type of its greeting, which
+      // can be one only the leader syncs, so this tab's own greeting can still be served. The stop
+      // names no model.
+      describe("a stop over the model or the lazy types from a leader syncing other types", () => {
         const NOTE = "MyApp.Note";
         const PRODUCT = "MyApp.Product";
         const TASK = "MyApp.Task";
@@ -4758,6 +4759,11 @@ describe("Tabs", () => {
         for (const [what, message] of [
           ["frame", stopFrame("data_model_digest", [TASK, PRODUCT])],
           ["state", stopped("data_model_digest", [TASK, PRODUCT])],
+          [
+            "frame over the lazy types",
+            stopFrame("sync_mode", [TASK, PRODUCT]),
+          ],
+          ["state over the lazy types", stopped("sync_mode", [TASK, PRODUCT])],
         ]) {
           it(`passes over a stop ${what} from a leader syncing a type this tab doesn't, and leaves`, async () => {
             const detaching = sinon.stub(Durability, "detach");
@@ -4788,7 +4794,12 @@ describe("Tabs", () => {
             "data_model_digest",
             [NOTE, TASK],
           ],
-          ["with another reason", "sync_mode", [TASK, PRODUCT]],
+          [
+            "over the lazy types of a leader syncing only this tab's types",
+            "sync_mode",
+            [TASK],
+          ],
+          ["with another reason", "protocol_version", [TASK, PRODUCT]],
           [
             "of a leader naming no synced types",
             "data_model_digest",
@@ -4848,6 +4859,11 @@ describe("Tabs", () => {
         for (const [what, message] of [
           ["frame", stopFrame("data_model_digest", [TASK, PRODUCT])],
           ["state", stopped("data_model_digest", [TASK, PRODUCT])],
+          [
+            "frame over the lazy types",
+            stopFrame("sync_mode", [TASK, PRODUCT]),
+          ],
+          ["state over the lazy types", stopped("sync_mode", [TASK, PRODUCT])],
         ]) {
           it(`passes over such a stop ${what}, and stays, when it leads by the time it replays it`, async () => {
             const group = nextGroup();

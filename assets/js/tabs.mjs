@@ -491,18 +491,15 @@ export default class Tabs {
       // first. Not only once the state says so: a tab applies frames before it asks for the state,
       // and the lead can pass to such a tab after this one heard the state of another.
       //
-      // And so is a stop over the model from a tab that syncs a type this tab doesn't (see
-      // #namesOtherSyncedTypes): the server stops a tab of another model when it can't serve a type
-      // its greeting names, which can be that one, so this tab's own greeting can still be served.
-      // The stop names no model, so it's judged by the types alone.
+      // And so is a stop over the model or the lazy types from a tab that syncs a type this tab
+      // doesn't (see #isStopOverOtherTypes), since it can be over that type.
       case "frame": {
         SyncStream.noteServedModel(message.frame.data_model_digest);
 
         const unserving =
           Tabs.#isUnserving(message) ||
           (message.event === "sync_reload" &&
-            message.frame.reason === "data_model_digest" &&
-            Tabs.#namesOtherSyncedTypes(message));
+            Tabs.#isStopOverOtherTypes(message.frame.reason, message));
 
         Tabs.#takeFrame(message, unserving);
 
@@ -1168,8 +1165,8 @@ export default class Tabs {
   // whole over none. In any role: a tab that leads by the time it replays the state holds its
   // page's carried rows, which such a claim would sweep.
   //
-  // And so does a tab the leader's stop over the model needn't stop (see receive): the stop can be
-  // over a type the leader syncs and this tab doesn't, and this tab's own greeting can be served.
+  // And so does a tab the leader's stop over the model or the lazy types needn't stop (see
+  // #isStopOverOtherTypes).
   //
   // A tab that leads is left as it is: once ready it passes over the group's state (see #deliver),
   // and one handed the lead while starting brings the store to its own memory as it takes it.
@@ -1192,8 +1189,7 @@ export default class Tabs {
     if (
       Tabs.#isOfOtherLazyTypes(message) ||
       Tabs.#isUnserving(message) ||
-      (message.stopReason === "data_model_digest" &&
-        Tabs.#namesOtherSyncedTypes(message))
+      Tabs.#isStopOverOtherTypes(message.stopReason, message)
     ) {
       if (!Tabs.leader) {
         Tabs.#partOverTypes();
@@ -1296,8 +1292,8 @@ export default class Tabs {
     // and one protocol (see Durability.databaseName), and a tab that declares other types lazy, or
     // whose synced types the leader's stream doesn't serve, isn't told of it here (see #takeState),
     // so what stopped the tab that answered stops this one. Nor is one the server stopped over the
-    // model while the leader syncs a type this tab doesn't (see #namesOtherSyncedTypes), since the
-    // type it couldn't serve can be that one.
+    // model or the lazy types while the leader syncs a type this tab doesn't (see
+    // #isStopOverOtherTypes).
     if (message.stopReason) {
       SyncStream.receiveFrame("sync_reload", {reason: message.stopReason});
     }
@@ -1515,6 +1511,22 @@ export default class Tabs {
     const served = new Set(message.syncedTypes);
 
     return own.some((type) => !served.has(type));
+  }
+
+  // Whether a stop with the given reason, from the tab that posted the message, can be over a type
+  // that tab syncs and this one doesn't, so this tab's own greeting can still be served. The server
+  // stops a tab of another model over the model when it can't serve a type its greeting names, and
+  // a tab of any model over the lazy types when a type its greeting names is lazy by one account
+  // and not the other, as named or as the build has it (see Hologram.Sync.Handshake). Either can be
+  // over a type this tab doesn't sync. A stop over the model can also have other causes, like a
+  // lens the server lacks or a batch of another model, which stop this tab's own greeting too: it
+  // costs the tab its group and one connection, nothing more. A stop names no model, so it's
+  // judged by the types alone.
+  static #isStopOverOtherTypes(reason, message) {
+    return (
+      (reason === "data_model_digest" || reason === "sync_mode") &&
+      Tabs.#namesOtherSyncedTypes(message)
+    );
   }
 
   // Whether the tab that posted the message syncs a type this tab doesn't. A tab of an earlier
