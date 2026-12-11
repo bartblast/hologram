@@ -20,7 +20,9 @@ defmodule HologramSyncTests.Consistency.Client do
   # order, and only while the stream is open, each send posted from a process of its own so the
   # stream's frames keep arriving meanwhile. A send that gets no answer is sent again. An answer is
   # kept beside its batch and not applied: the store stays what the frames built, which is what the
-  # checks compare with the server.
+  # checks compare with the server. A cut or a reload loses the send in flight: its answer, when it
+  # comes, gives the history its time and nothing else, and the next open sends the same batch
+  # again - while the lost send can still be running on the server.
   #
   # The stream is `Hologram.Test.SyncClient`'s, started from this process so its messages arrive
   # here, and read as they come rather than waited on - a frame changes the store the moment it
@@ -96,7 +98,8 @@ defmodule HologramSyncTests.Consistency.Client do
   @typedoc """
   A write batch the client sealed: its seq, batch id, the instance id it names, the writes, the
   monotonic times each of its sends started, oldest first, and its answer, nil until one came - the
-  status, the body, the number of sends it took and the monotonic time it arrived.
+  status, the body, the number of sends it took and the monotonic time it arrived. A send lost to a
+  cut or a reload counts among the sends.
   """
   @type batch :: %{
           answer:
@@ -167,7 +170,8 @@ defmodule HologramSyncTests.Consistency.Client do
 
   @doc """
   Closes the client's stream, the way a tab losing its connection does, and keeps it closed until
-  `connect/1`. The store and the cursor stay.
+  `connect/1`. The store, the cursor and the queue of write batches stay, and the answer to a send
+  in flight is lost: the next open sends the batch again.
   """
   @spec cut(pid) :: :ok
   def cut(client), do: GenServer.call(client, :cut)
@@ -209,7 +213,8 @@ defmodule HologramSyncTests.Consistency.Client do
   Reloads the client, the way a browser reloading the tab does: the stream closes, the page starts
   again from what the store wrote down - every row, the place and the final limit written with
   it - with no completeness marker yet, and connects from that place. A store with no place is
-  cleared, so the page fills from nothing.
+  cleared, so the page fills from nothing. The queue of write batches stays and a send in flight is
+  lost, as with `cut/1`.
   """
   @spec reload(pid) :: :ok
   def reload(client), do: GenServer.call(client, :reload, 30_000)
@@ -253,9 +258,13 @@ defmodule HologramSyncTests.Consistency.Client do
   returned, when no spec is left, or for an anonymous client.
 
   The batch is sent once those before it are answered and the stream is open.
+
+  `cut: true` cuts the stream right after the write, as `cut/1` does, whether it sealed a batch or
+  not: the send it started, if any, is lost, so the batch is cut off between its send and its
+  answer.
   """
-  @spec write(pid, list({module, String.t(), String.t()})) :: pos_integer | nil
-  def write(client, specs), do: GenServer.call(client, {:write, specs})
+  @spec write(pid, list({module, String.t(), String.t()}), keyword) :: pos_integer | nil
+  def write(client, specs, opts \\ []), do: GenServer.call(client, {:write, specs, opts})
 
   @doc """
   Returns the client's views with the final limit it holds, read together so that no frame lands
@@ -330,13 +339,7 @@ defmodule HologramSyncTests.Consistency.Client do
 
   def handle_call(:final_seq, _from, state), do: {:reply, state.final_seq, state}
 
-  # A cut while the client waits to reconnect takes that reconnect back, so it's recorded too: the
-  # run reads a client's return as the first connect after its cut.
-  def handle_call(:cut, _from, %{stream: nil} = state),
-    do: {:reply, :ok, event(cancel_reconnect(state), :closed, %{cause: :cut})}
-
-  def handle_call(:cut, _from, state),
-    do: {:reply, :ok, cancel_reconnect(close(state, :cut))}
+  def handle_call(:cut, _from, state), do: {:reply, :ok, cut_stream(state)}
 
   def handle_call({:put_cursor, cursor}, _from, state),
     do: {:reply, :ok, %{state | cursor: cursor}}
@@ -371,11 +374,11 @@ defmodule HologramSyncTests.Consistency.Client do
   def handle_call(:final_views, _from, state),
     do: {:reply, {Enum.reverse(state.views), state.final_seq}, state}
 
-  def handle_call({:write, specs}, _from, state) do
-    case seal(state, specs) do
-      {nil, state} -> {:reply, nil, state}
-      {seq, sealed} -> {:reply, seq, send_batch(sealed)}
-    end
+  def handle_call({:write, specs, opts}, _from, state) do
+    {seq, sealed} = seal(state, specs)
+    sent = send_batch(sealed)
+
+    {:reply, seq, if(Keyword.get(opts, :cut, false), do: cut_stream(sent), else: sent)}
   end
 
   @impl GenServer
@@ -394,8 +397,19 @@ defmodule HologramSyncTests.Consistency.Client do
     {:noreply, handle_answer(%{state | sending: nil}, seq, attempt, result, answered_at)}
   end
 
-  def handle_info({:batch_answer, _seq, _attempt, _result, _answered_at}, state),
-    do: {:noreply, state}
+  # A send lost to a cut or a reload: the client never reads its answer, but the history keeps the
+  # time it came, as the batch committed before it.
+  def handle_info({:batch_answer, seq, _attempt, result, answered_at}, state) do
+    case result do
+      {:ok, 200, %{"status" => status} = body} when status in ["confirmed", "rejected"] ->
+        if claimed?(body), do: put_answered(state, seq, answered_at)
+
+      _no_answer ->
+        :ok
+    end
+
+    {:noreply, state}
+  end
 
   def handle_info(:send_batch, state), do: {:noreply, send_batch(state)}
 
@@ -468,6 +482,13 @@ defmodule HologramSyncTests.Consistency.Client do
 
   defp cancel_reconnect(state), do: %{state | reconnect: nil}
 
+  # A cut while the client waits to reconnect takes that reconnect back, so it's recorded too: the
+  # run reads a client's return as the first connect after its cut.
+  defp cut_stream(%{stream: nil} = state),
+    do: event(cancel_reconnect(state), :closed, %{cause: :cut})
+
+  defp cut_stream(state), do: cancel_reconnect(close(state, :cut))
+
   defp open(%{stream: nil} = state) do
     opened_at = System.monotonic_time()
     resuming? = state.cursor != nil
@@ -502,8 +523,15 @@ defmodule HologramSyncTests.Consistency.Client do
 
     closed = %{state | buffer: "", complete?: false, cut_when: nil, stream: nil}
 
-    event(closed, :closed, %{cause: reason})
+    event(lose_send(closed, reason), :closed, %{cause: reason})
   end
+
+  # A cut or a reload loses the send in flight, which the next open makes again. A stream ending on
+  # its own leaves it, as a browser's post outlives its stream. A stalled queue stays stalled.
+  defp lose_send(%{sending: {_seq, _attempt}} = state, reason) when reason in [:cut, :reload],
+    do: %{state | sending: nil}
+
+  defp lose_send(state, _reason), do: state
 
   # Loaded at the first connect of a client with a user and kept from then on. An anonymous client
   # keeps none, loading its page at every connect.

@@ -213,6 +213,89 @@ defmodule HologramSyncTests.Consistency.ClientTest do
     assert Client.store(client)[Board][board.id]["name"] == "second"
   end
 
+  # The lost send can still be running when the batch goes again, so the server may get both; it
+  # applies the batch once either way. The lost answer's time still reaches the history.
+  test "a client cut off between a send and its answer sends the batch again once reconnected", %{
+    users: [member | _users]
+  } do
+    history = start_supervised!(History)
+    install_batch_hook(history)
+
+    client = start_client(member.id, history)
+    Client.connect(client)
+    assert Checks.await_converged(client, member.id, 5_000) == :ok
+
+    [board] = read_where(Board, :name, "open")
+
+    assert Client.write(client, [{Board, board.id, "cut off"}], cut: true) == 1
+    assert cut?(client)
+    refute Client.settled?(client)
+
+    Client.connect(client)
+    assert await(fn -> Client.settled?(client) end)
+
+    %{batches: [batch], replica_id: replica_id} = Client.batches(client)
+
+    assert %{answer: %{attempts: 2, status: :confirmed}, sent_at: [_first, _second], seq: 1} =
+             batch
+
+    assert [%{batch: {^replica_id, 1}, committed_at: committed_at}] = History.entries(history)
+    assert committed_at <= batch.answer.answered_at
+
+    assert Checks.await_converged(client, member.id, 5_000) == :ok
+    assert Client.store(client)[Board][board.id]["name"] == "cut off"
+    assert Client.failures(client) == []
+  end
+
+  test "a client's batch sealed while it's cut off goes out on the next open", %{
+    users: [member | _users]
+  } do
+    client = start_client(member.id)
+
+    Client.connect(client)
+    assert Checks.await_converged(client, member.id, 5_000) == :ok
+
+    [board] = read_where(Board, :name, "open")
+
+    Client.cut(client)
+    assert Client.write(client, [{Board, board.id, "while away"}]) == 1
+
+    Process.sleep(300)
+    assert %{batches: [%{answer: nil, sent_at: []}]} = Client.batches(client)
+
+    Client.connect(client)
+    assert await(fn -> Client.settled?(client) end)
+
+    assert %{batches: [%{answer: %{attempts: 1, status: :confirmed}, sent_at: [_sent_at]}]} =
+             Client.batches(client)
+
+    assert Checks.await_converged(client, member.id, 5_000) == :ok
+    assert Client.store(client)[Board][board.id]["name"] == "while away"
+  end
+
+  # The reload comes right after the write, so the first send is still in flight and lost.
+  test "a client reloading keeps its queue and sends the batch again", %{
+    users: [member | _users]
+  } do
+    client = start_client(member.id)
+
+    Client.connect(client)
+    assert Checks.await_converged(client, member.id, 5_000) == :ok
+
+    [board] = read_where(Board, :name, "open")
+
+    assert Client.write(client, [{Board, board.id, "before reload"}]) == 1
+    Client.reload(client)
+    assert await(fn -> Client.settled?(client) end)
+
+    assert %{batches: [%{answer: %{attempts: 2, status: :confirmed}, seq: 1}]} =
+             Client.batches(client)
+
+    assert Checks.await_converged(client, member.id, 5_000) == :ok
+    assert Client.store(client)[Board][board.id]["name"] == "before reload"
+    assert Client.failures(client) == []
+  end
+
   # The member reads the boards of its own space only.
   test "a client's write of rows it doesn't hold seals nothing", %{users: [member | _users]} do
     client = start_client(member.id)
