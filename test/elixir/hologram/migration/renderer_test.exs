@@ -5765,6 +5765,120 @@ defmodule Hologram.Migration.RendererTest do
     end
   end
 
+  describe "render/2, the retarget marks" do
+    setup do
+      pre_model =
+        model(%{
+          MyApp.Stop => %{},
+          MyApp.Trip => %{
+            relationships: [
+              {:owner, MyApp.User, [optional: true]},
+              {:riders, [MyApp.User], []},
+              {:reviewer, MyApp.User, [optional: true]}
+            ]
+          },
+          MyApp.User => %{}
+        })
+
+      [pre_model: pre_model]
+    end
+
+    defp retarget(name, changes, line \\ 3) do
+      %{
+        op: :update_relationship,
+        entity_type: MyApp.Trip,
+        name: name,
+        changes: changes,
+        line: line
+      }
+    end
+
+    defp marked(ops, pre_model) do
+      ops
+      |> render(pre_model)
+      |> Map.fetch!(:transactional)
+      |> Enum.filter(&Map.has_key?(&1, :retarget))
+    end
+
+    test "marks the key a to-one retarget adds", %{pre_model: pre_model} do
+      ops = [retarget(:owner, type: MyApp.Stop, optional: false)]
+
+      assert [%{op: :add_foreign_key, table: "my_app_trip", column: "owner_id"} = op] =
+               marked(ops, pre_model)
+
+      assert op.retarget == %{
+               entity_type: MyApp.Trip,
+               name: :owner,
+               line: 3,
+               target: MyApp.Stop,
+               references: "my_app_stop",
+               cardinality: :one,
+               optional: false
+             }
+    end
+
+    test "marks the join table key a to-many retarget adds", %{pre_model: pre_model} do
+      ops = [retarget(:riders, type: [MyApp.Stop])]
+
+      assert [
+               %{op: :add_foreign_key, table: "my_app_trip_riders_$join", column: "target_id"} =
+                 op
+             ] =
+               marked(ops, pre_model)
+
+      assert op.retarget == %{
+               entity_type: MyApp.Trip,
+               name: :riders,
+               line: 3,
+               target: MyApp.Stop,
+               references: "my_app_stop",
+               cardinality: :many,
+               optional: nil
+             }
+    end
+
+    test "marks the move of the values on a widening to another target", %{pre_model: pre_model} do
+      ops = [retarget(:owner, type: [MyApp.Stop])]
+
+      assert [%{op: :widen_to_many, table: "my_app_trip", column: "owner_id"} = op] =
+               marked(ops, pre_model)
+
+      assert op.retarget == %{
+               entity_type: MyApp.Trip,
+               name: :owner,
+               line: 3,
+               target: MyApp.Stop,
+               references: "my_app_stop",
+               cardinality: :many,
+               optional: nil
+             }
+    end
+
+    test "marks nothing on a widening to the same target", %{pre_model: pre_model} do
+      assert marked([retarget(:owner, type: [MyApp.User])], pre_model) == []
+    end
+
+    test "marks nothing for a type stating the target the relationship has", %{
+      pre_model: pre_model
+    } do
+      ops = [
+        retarget(:owner, [type: MyApp.User], 3),
+        retarget(:reviewer, [type: MyApp.Stop], 4)
+      ]
+
+      assert [%{retarget: %{name: :reviewer, line: 4}}] = marked(ops, pre_model)
+    end
+
+    test "marks an op with no line with a nil line", %{pre_model: pre_model} do
+      op =
+        :owner
+        |> retarget(type: MyApp.Stop)
+        |> Map.delete(:line)
+
+      assert [%{retarget: %{line: nil, optional: true}}] = marked([op], pre_model)
+    end
+  end
+
   describe "render/2, the widened to-ones" do
     setup do
       pre_model =
