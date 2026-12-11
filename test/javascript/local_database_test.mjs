@@ -1616,7 +1616,8 @@ describe("LocalDatabase", () => {
     // The server hands out a place only for a whole pot, so a document that resumed from a stored
     // place counts for itself though it may have heard no marker yet.
     it("skips a count not held after a refill that gave up a place", () => {
-      LocalDatabase.beginRefill({hadPlace: true});
+      LocalDatabase.noteHeldPlace();
+      LocalDatabase.beginRefill();
 
       LocalDatabase.restoreCountEntries([["a/count/", 3, [TASK]]]);
 
@@ -1625,7 +1626,8 @@ describe("LocalDatabase", () => {
 
     it("keeps a held count after a refill that gave up a place", () => {
       LocalDatabase.carryCounts({"a/count/": 9}, {"a/count/": [TASK]});
-      LocalDatabase.beginRefill({hadPlace: true});
+      LocalDatabase.noteHeldPlace();
+      LocalDatabase.beginRefill();
 
       LocalDatabase.restoreCountEntries([["a/count/", 3, [TASK]]]);
 
@@ -1641,7 +1643,8 @@ describe("LocalDatabase", () => {
     });
 
     it("files a count again once a change of identity follows a given-up place", () => {
-      LocalDatabase.beginRefill({hadPlace: true});
+      LocalDatabase.noteHeldPlace();
+      LocalDatabase.beginRefill();
       LocalDatabase.reset();
 
       LocalDatabase.restoreCountEntries([["a/count/", 3, [TASK]]]);
@@ -3823,7 +3826,7 @@ describe("LocalDatabase", () => {
 
       hold(row("t1", 12, 12));
 
-      LocalDatabase.beginRefill({hadPlace: true});
+      LocalDatabase.beginRefill();
 
       assert.equal(LocalDatabase.finalSeq(), 10);
       assert.isNotNull(LocalDatabase.waitingNumbers(TASK, "t1"));

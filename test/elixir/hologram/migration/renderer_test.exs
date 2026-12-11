@@ -29,6 +29,36 @@ defmodule Hologram.Migration.RendererTest do
 
   defp op_kinds(ops), do: Enum.map(ops, & &1.op)
 
+  # Two entity types created with required to-ones onto each other, then a rename starting a chunk.
+  defp cycle_ops(later_ops \\ []) do
+    [
+      %{op: :create_entity_type, entity_type: MyApp.A, line: 3},
+      %{
+        op: :add_attribute,
+        entity_type: MyApp.A,
+        name: :title,
+        type: :string,
+        opts: [optional: true],
+        line: 4
+      },
+      %{op: :create_entity_type, entity_type: MyApp.B, line: 5},
+      %{op: :add_relationship, entity_type: MyApp.A, name: :b, type: MyApp.B, opts: [], line: 6},
+      %{op: :add_relationship, entity_type: MyApp.B, name: :a, type: MyApp.A, opts: [], line: 7},
+      %{op: :rename_attribute, entity_type: MyApp.A, from: :title, to: :name, line: 8}
+      | later_ops
+    ]
+  end
+
+  defp cycle_break_op do
+    %{
+      op: :update_relationship,
+      entity_type: MyApp.A,
+      name: :b,
+      changes: [optional: true],
+      line: 10
+    }
+  end
+
   describe "render/2, judging a file's backfills" do
     setup do
       [pre_model: model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})]
@@ -1037,7 +1067,9 @@ defmodule Hologram.Migration.RendererTest do
       assert %{transactional: _transactional} = render(ops, pre_model)
     end
 
-    test "refuses a user entity type change apart from its grant deletes" do
+    # The grant delete applies above the cut, so the store is empty when the change below it
+    # re-points the store's references.
+    test "accepts a user entity type change below the cut its grant deletes sit above" do
       pre_model =
         model(%{
           UserEntity => %{},
@@ -1051,13 +1083,13 @@ defmodule Hologram.Migration.RendererTest do
         %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 9}
       ]
 
+      assert %{transactional: _transactional} = render(ops, pre_model)
+
+      reversed = [Enum.at(ops, 2), Enum.at(ops, 1), Enum.at(ops, 0)]
+
       assert_raise Hologram.CompileError, ~r/apply apart from the ops around them/, fn ->
-        render(ops, pre_model)
+        render(reversed, pre_model)
       end
-
-      moved = [Enum.at(ops, 0), Enum.at(ops, 2), Enum.at(ops, 1)]
-
-      assert %{transactional: _transactional} = render(moved, pre_model)
     end
 
     test "refuses a computed add above the delete of the to-one holding its column", %{
@@ -1084,9 +1116,9 @@ defmodule Hologram.Migration.RendererTest do
         })
 
       ops = [
-        %{op: :delete_role_grants, line: 5},
+        %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 5},
         computed(:copy, {:name, [:seats]}, [optional: true], 7),
-        %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 9},
+        %{op: :delete_role_grants, line: 9},
         computed(:other, {:name, [:seats]}, [optional: true], 11)
       ]
 
@@ -5189,6 +5221,90 @@ defmodule Hologram.Migration.RendererTest do
           "one, or optional: true to leave them empty"
 
       assert_error Hologram.CompileError, expected_msg, fn -> render(ops, pre) end
+    end
+
+    # The cycle check guards rows that could never be inserted, so only the model the file leaves
+    # needs it: the tables closing this cycle are new and empty, and the file breaks it.
+    test "applies a file whose required to-one cycle stands only between renames" do
+      ops = cycle_ops([cycle_break_op()])
+
+      result = render(ops, model(%{}))
+
+      assert {:b, MyApp.B, [optional: true]} in result.post_model.entity_types[MyApp.A].relationships
+
+      expected_msg =
+        normalize_newlines("""
+        cyclic required to-one relationships - no row in such a cycle can ever be created, mark at least one relationship in each cycle as optional: true:
+          * MyApp.A (relationship :b) -> MyApp.B (relationship :a) -> MyApp.A\
+        """)
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        render(cycle_ops(), model(%{}))
+      end
+    end
+
+    test "applies a file whose required to-one cycle stands only above a computed add" do
+      pre = model(%{MyApp.Task => %{attributes: [{:seats, :integer, []}]}})
+
+      computed_add = %{
+        op: :add_attribute,
+        entity_type: MyApp.Task,
+        name: :copy,
+        type: :integer,
+        opts: [optional: true, backfill: %Value{term: {:name, [:seats]}}],
+        line: 9
+      }
+
+      ops = cycle_ops([computed_add, cycle_break_op()])
+
+      result = render(ops, pre)
+
+      assert {:b, MyApp.B, [optional: true]} in result.post_model.entity_types[MyApp.A].relationships
+    end
+
+    # Each grant delete renders first in its chunk, so one in an earlier chunk has emptied the
+    # store before a later chunk moves its references onto the new user entity type.
+    test "applies a user entity type change whose grant delete the file puts above a rename" do
+      pre =
+        model(%{
+          MyApp.Member => %{},
+          MyApp.Task => %{attributes: [{:title, :string, []}]},
+          UserEntity => %{}
+        })
+
+      ops = [
+        %{op: :delete_role_grants, line: 3},
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :title, to: :name, line: 4},
+        %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 5}
+      ]
+
+      result = render(ops, pre)
+      kinds = op_kinds(result.transactional)
+
+      assert hd(kinds) == :delete_role_grants
+      assert :add_foreign_key in kinds
+      assert result.post_model.user_entity_type == MyApp.Member
+    end
+
+    test "applies a user entity type delete whose grant delete the file puts above a rename" do
+      pre =
+        model(%{
+          MyApp.Task => %{attributes: [{:title, :string, []}]},
+          UserEntity => %{}
+        })
+
+      ops = [
+        %{op: :delete_role_grants, line: 3},
+        %{op: :rename_attribute, entity_type: MyApp.Task, from: :title, to: :name, line: 4},
+        %{op: :delete_entity_type, entity_type: UserEntity, line: 5}
+      ]
+
+      result = render(ops, pre)
+      kinds = op_kinds(result.transactional)
+
+      assert hd(kinds) == :delete_role_grants
+      assert :drop_foreign_key in kinds
+      assert result.post_model.user_entity_type == nil
     end
 
     # Each chunk applies on its own, so a grant delete in a later chunk would render after

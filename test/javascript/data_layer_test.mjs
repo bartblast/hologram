@@ -3810,6 +3810,7 @@ describe("DataLayer", () => {
         const resumed = {
           batches: [{seq: 4, writes: []}],
           cursor: "place-2",
+          placeIsWhole: true,
           readForeign: false,
           seq: 5,
         };
@@ -3856,6 +3857,7 @@ describe("DataLayer", () => {
           Sse.isStarted = wasStarted;
           Tabs.name = null;
           SyncStream.heldSync = false;
+          SyncStream.placeIsWhole = false;
         });
 
         const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -3886,6 +3888,7 @@ describe("DataLayer", () => {
           sinon.assert.calledOnce(flushing);
 
           assert.equal(SyncStream.syncCursor, "place-2");
+          assert.isTrue(SyncStream.placeIsWhole);
         });
 
         it("wakes the sender of the old databases once it has moved", async () => {
@@ -5755,6 +5758,7 @@ describe("DataLayer", () => {
     afterEach(() => {
       DataLayer.isStoreRestored = false;
       SyncStream.syncCursor = null;
+      SyncStream.placeIsWhole = false;
       Tabs.leader = true;
     });
 
@@ -5764,6 +5768,7 @@ describe("DataLayer", () => {
       const restoring = sinon.stub(Durability, "restore").returns({
         batches: [batch],
         cursor: "Nzc4LjA",
+        placeIsWhole: true,
         seq: 5,
       });
 
@@ -5779,6 +5784,7 @@ describe("DataLayer", () => {
       sinon.assert.calledOnce(readying);
 
       assert.equal(SyncStream.syncCursor, "Nzc4LjA");
+      assert.isTrue(SyncStream.placeIsWhole);
 
       // The counter first, then the batches it counts on from; the tab ready before it asks the
       // group for what the store could not tell it.
