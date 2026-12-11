@@ -581,11 +581,12 @@ export default class Client {
       // makes another one than the page's period was rendered for. The page on screen acts for that
       // user from now on. Taken only here, past the identity check: a reply made for another
       // identity is dropped, and the page goes on acting for the user it acted for. So is the seal
-      // of a reply whose identity the tab has moved past, which the check above doesn't see when
-      // the command named no identity.
+      // of a reply whose period isn't the one lasting now, which the check above doesn't see when
+      // the command named no identity: the tab had moved past its identity when it arrived, or
+      // moved on while its body was on its way.
       const userSeal = response.headers.get(IdentityTracker.SEAL_HEADER);
 
-      if (userSeal !== null && identity.period !== IdentityTracker.SUPERSEDED) {
+      if (userSeal !== null && identity.period === IdentityTracker.period) {
         globalThis.Hologram.pageUserSeal = userSeal;
       }
 
