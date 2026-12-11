@@ -14,7 +14,15 @@ defmodule Hologram.Test.SyncClient do
   alias Hologram.Runtime.Serializer
   alias Hologram.Sync.Frame
 
+  # Every request asks for its connection to close after it. :httpc queues a request on a kept-alive
+  # connection still busy with another one, where it would wait for that one to end - a stream, or
+  # another tab's write batch held behind a lock - and queues none on a connection that is to
+  # close. With none of this module's connections kept alive, none of them is there to queue on.
+  @close_connection {~c"connection", ~c"close"}
+
   @post_timeout_ms 5_000
+
+  @type session :: %{boot_data: map | nil, cookie: String.t(), csrf_token: String.t() | nil}
 
   defstruct base_url: nil,
             buffer: "",
@@ -77,13 +85,20 @@ defmodule Hologram.Test.SyncClient do
   and `:policy_digest` the rules a bundle was built with, absent for a client the server is to
   take as current. `:synced_types` are the entity types the bundle names, as a list of modules or
   labels, absent for a bundle naming none, and `:lazy_types` those of them it syncs lazily, absent
-  for a client the server is to take as current.
+  for a client the server is to take as current. `:replica_id` and `:replica_token` are the
+  replica pair a tab holds, absent for one holding none.
+
+  A `:session` from `load_page/2` is used instead of loading `:cookie_path`, the way a tab that
+  reconnects keeps the page it already loaded.
   """
   @spec connect(String.t(), keyword) :: t
   def connect(base_url, opts) do
     {:ok, _apps} = Application.ensure_all_started(:inets)
 
-    {cookie, csrf_token} = load_page(base_url, Keyword.get(opts, :cookie_path, "/"))
+    %{cookie: cookie, csrf_token: csrf_token} =
+      Keyword.get_lazy(opts, :session, fn ->
+        load_page(base_url, Keyword.get(opts, :cookie_path, "/"))
+      end)
 
     instance_id = "sync-client-#{System.unique_integer([:positive])}"
     handshake_id = redeem_handshake(base_url, cookie, instance_id)
@@ -95,9 +110,7 @@ defmodule Hologram.Test.SyncClient do
 
     stream_url = ~c"#{base_url}/hologram/sse?#{params}"
 
-    # :httpc queues a request on a connection still busy with another one, where it would wait for
-    # the stream to end. It queues none on a connection that is to close.
-    headers = [{~c"connection", ~c"close"}, {~c"cookie", ~c"#{cookie}"}]
+    headers = [@close_connection, {~c"cookie", ~c"#{cookie}"}]
 
     {:ok, request_id} =
       :httpc.request(:get, {stream_url, headers}, [], sync: false, stream: :self)
@@ -118,7 +131,7 @@ defmodule Hologram.Test.SyncClient do
   here claims what is true of it. A `:cursor` travels only when given, the same as the browser's
   first visit, and so does a `:policy_digest` - a client naming no rules is served as one holding
   the current ones - and `:synced_types` and `:lazy_types`, joined by commas as the browser joins
-  them.
+  them. The replica pair travels only when given, as a tab holding none sends none.
   """
   @spec greeting_params(keyword) :: keyword
   def greeting_params(opts) do
@@ -131,6 +144,8 @@ defmodule Hologram.Test.SyncClient do
     base
     |> put_given(opts, :policy_digest)
     |> put_given(opts, :cursor)
+    |> put_given(opts, :replica_id)
+    |> put_given(opts, :replica_token)
     |> put_types(:synced_types, Keyword.get(opts, :synced_types))
     |> put_types(:lazy_types, Keyword.get(opts, :lazy_types))
   end
@@ -155,6 +170,39 @@ defmodule Hologram.Test.SyncClient do
   defp label(type) when is_atom(type), do: Codec.encode_enum_value(type)
 
   defp label(label) when is_binary(label), do: label
+
+  @doc """
+  Loads the page at the given path and returns the session it gave: its cookie, and its boot data
+  and CSRF token, both nil when the path is no Hologram page.
+
+  What a tab holds from its page load on: `connect/2` takes it as `:session` to reconnect without
+  loading the page again, and `post_write_batch/4` sends batches with it.
+  """
+  @spec load_page(String.t(), String.t()) :: session
+  def load_page(base_url, path) do
+    {:ok, _apps} = Application.ensure_all_started(:inets)
+
+    {:ok, {{_version, 200, _reason}, headers, html}} =
+      :httpc.request(:get, {~c"#{base_url}#{path}", [@close_connection]}, [],
+        body_format: :binary
+      )
+
+    cookies =
+      for {~c"set-cookie", value} <- headers do
+        value
+        |> List.to_string()
+        |> String.split(";")
+        |> hd()
+      end
+
+    boot_data = boot_data(html)
+
+    %{
+      boot_data: boot_data,
+      cookie: Enum.join(cookies, "; "),
+      csrf_token: boot_data && Map.fetch!(boot_data, "csrfToken")
+    }
+  end
 
   @doc """
   Returns the next frame of the given SSE event kind, or says that none arrived in time.
@@ -191,6 +239,42 @@ defmodule Hologram.Test.SyncClient do
   end
 
   @doc """
+  Posts the given write batch to `/hologram/write` with the given page session, as a tab does, and
+  returns the answer's status with its body, decoded when it is JSON.
+
+  The batch is spelled by `write_batch_body/2`. A transport error, or no answer within `timeout_ms`,
+  is `{:error, reason}`, which a tab takes as a batch to send again. The request is synchronous and
+  receives nothing in the caller's mailbox, so a process holding other messages may run it.
+  """
+  @spec post_write_batch(String.t(), session, map, non_neg_integer) ::
+          {:ok, pos_integer, any} | {:error, any}
+  def post_write_batch(base_url, session, batch, timeout_ms) do
+    body =
+      session
+      |> write_batch_body(batch)
+      |> Jason.encode!()
+
+    request = {
+      ~c"#{base_url}/hologram/write",
+      [
+        @close_connection,
+        {~c"cookie", ~c"#{session.cookie}"},
+        {~c"x-csrf-token", ~c"#{session.csrf_token}"}
+      ],
+      ~c"application/json",
+      body
+    }
+
+    case :httpc.request(:post, request, [timeout: timeout_ms], body_format: :binary) do
+      {:ok, {{_version, status, _reason}, _headers, response_body}} ->
+        {:ok, status, decode_body(response_body)}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @doc """
   Asks the client's sync session to answer the lazy query with the given key, as the browser does,
   and returns the client to read the answer from: the rows as `sync_deltas` frames, then a
   `sync_query` one.
@@ -219,7 +303,11 @@ defmodule Hologram.Test.SyncClient do
 
     request = {
       ~c"#{client.base_url}/hologram/sync",
-      [{~c"cookie", ~c"#{client.cookie}"}, {~c"x-csrf-token", ~c"#{client.csrf_token}"}],
+      [
+        @close_connection,
+        {~c"cookie", ~c"#{client.cookie}"},
+        {~c"x-csrf-token", ~c"#{client.csrf_token}"}
+      ],
       ~c"application/json",
       body
     }
@@ -254,15 +342,45 @@ defmodule Hologram.Test.SyncClient do
     }
   end
 
-  defp csrf_token(html) do
-    case Regex.run(~r'<script[^>]* id="hologram-boot-data"[^>]*>(.*?)</script>'s, html) do
-      [_element, boot_data_json] ->
-        boot_data_json
-        |> Jason.decode!()
-        |> Map.fetch!("csrfToken")
+  @doc """
+  Returns the body of a request posting the given write batch with the given page session, spelled
+  as a tab spells it.
 
-      nil ->
-        nil
+  The batch names its `:batch_id`, `:seq` and `:writes`, the writes spelled as on the wire. Its
+  `:instance_id` names the stream the tab has open (a client's `instance_id`), the page's own when
+  not given, and its `:data_model_digest` is this build's own when not given. The actor key and the
+  replica pair are the page's. Raises for a session whose path is no Hologram page, which holds none
+  of them.
+  """
+  @spec write_batch_body(session, map) :: map
+  def write_batch_body(%{boot_data: nil}, _batch) do
+    raise "the session has no boot data, since its page is no Hologram page"
+  end
+
+  def write_batch_body(%{boot_data: boot_data}, batch) do
+    %{
+      "actor_key" => boot_data["actorKey"],
+      "batch_id" => Map.fetch!(batch, :batch_id),
+      "data_model_digest" => Map.get_lazy(batch, :data_model_digest, &Model.digest/0),
+      "instance_id" => Map.get(batch, :instance_id) || boot_data["instanceId"],
+      "replica_id" => boot_data["replicaId"],
+      "replica_token" => boot_data["replicaToken"],
+      "seq" => Map.fetch!(batch, :seq),
+      "writes" => Map.fetch!(batch, :writes)
+    }
+  end
+
+  defp boot_data(html) do
+    case Regex.run(~r'<script[^>]* id="hologram-boot-data"[^>]*>(.*?)</script>'s, html) do
+      [_element, boot_data_json] -> Jason.decode!(boot_data_json)
+      nil -> nil
+    end
+  end
+
+  defp decode_body(body) do
+    case Jason.decode(body) do
+      {:ok, decoded} -> decoded
+      {:error, _reason} -> body
     end
   end
 
@@ -272,22 +390,6 @@ defmodule Hologram.Test.SyncClient do
   end
 
   defp keep_session_token(client, _frame), do: client
-
-  # The session's cookie and the CSRF token, nil when the path is no Hologram page.
-  defp load_page(base_url, path) do
-    {:ok, {{_version, 200, _reason}, headers, html}} =
-      :httpc.request(:get, {~c"#{base_url}#{path}", []}, [], body_format: :binary)
-
-    cookies =
-      for {~c"set-cookie", value} <- headers do
-        value
-        |> List.to_string()
-        |> String.split(";")
-        |> hd()
-      end
-
-    {Enum.join(cookies, "; "), csrf_token(html)}
-  end
 
   defp parse_frame(frame) do
     frame
@@ -318,7 +420,7 @@ defmodule Hologram.Test.SyncClient do
 
     request = {
       ~c"#{base_url}/hologram/sse/handshake",
-      [{~c"cookie", ~c"#{cookie}"}],
+      [@close_connection, {~c"cookie", ~c"#{cookie}"}],
       ~c"application/json",
       body
     }

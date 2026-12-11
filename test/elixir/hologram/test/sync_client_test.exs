@@ -3,10 +3,12 @@ defmodule Hologram.Test.SyncClientTest do
 
   import Hologram.Test.SyncClient
 
+  alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Sync.Frame
   alias Hologram.Sync.Request
   alias Hologram.Test.SyncClient
+  alias Hologram.WriteBatch.Envelope
 
   defp client_holding(frames) do
     %SyncClient{frames: frames, request_id: make_ref()}
@@ -104,6 +106,25 @@ defmodule Hologram.Test.SyncClientTest do
       params = greeting_params(page: "MyApp.BoardPage")
 
       refute Keyword.has_key?(params, :cursor)
+    end
+
+    test "names the replica pair a tab holds" do
+      params =
+        greeting_params(
+          page: "MyApp.BoardPage",
+          replica_id: "my_replica_id",
+          replica_token: "my_replica_token"
+        )
+
+      assert params[:replica_id] == "my_replica_id"
+      assert params[:replica_token] == "my_replica_token"
+    end
+
+    test "names no replica pair unless told to" do
+      params = greeting_params(page: "MyApp.BoardPage")
+
+      refute Keyword.has_key?(params, :replica_id)
+      refute Keyword.has_key?(params, :replica_token)
     end
   end
 
@@ -269,6 +290,89 @@ defmodule Hologram.Test.SyncClientTest do
                Request.decode(request)
 
       assert Request.decode_args(encoded_args) == [:open, 2]
+    end
+  end
+
+  describe "write_batch_body/2" do
+    setup do
+      session = %{
+        boot_data: %{
+          "actorKey" => "u0123",
+          "csrfToken" => "my_csrf_token",
+          "instanceId" => "my_page_instance",
+          "replicaId" => "my_replica_id",
+          "replicaToken" => "my_replica_token"
+        },
+        cookie: "my_cookie",
+        csrf_token: "my_csrf_token"
+      }
+
+      writes = [%{"op" => "update", "type" => "MyApp.Board"}]
+
+      [session: session, writes: writes]
+    end
+
+    test "names the batch, the page's actor and replica pair, and this build's model", %{
+      session: session,
+      writes: writes
+    } do
+      batch = %{
+        batch_id: "my_batch_id",
+        instance_id: "my_stream_instance",
+        seq: 3,
+        writes: writes
+      }
+
+      assert write_batch_body(session, batch) == %{
+               "actor_key" => "u0123",
+               "batch_id" => "my_batch_id",
+               "data_model_digest" => Model.digest(),
+               "instance_id" => "my_stream_instance",
+               "replica_id" => "my_replica_id",
+               "replica_token" => "my_replica_token",
+               "seq" => 3,
+               "writes" => writes
+             }
+    end
+
+    test "names the page's instance when the batch names none", %{
+      session: session,
+      writes: writes
+    } do
+      batch = %{batch_id: "my_batch_id", seq: 1, writes: writes}
+
+      assert write_batch_body(session, batch)["instance_id"] == "my_page_instance"
+    end
+
+    test "speaks as a stale client when told to", %{session: session, writes: writes} do
+      batch = %{batch_id: "my_batch_id", data_model_digest: "a3f9c2", seq: 1, writes: writes}
+
+      assert write_batch_body(session, batch)["data_model_digest"] == "a3f9c2"
+    end
+
+    test "is a batch the server reads", %{session: session} do
+      batch_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
+      batch = %{batch_id: batch_id, seq: 2, writes: []}
+      session = put_in(session, [:boot_data, "replicaId"], replica_id)
+
+      body =
+        session
+        |> write_batch_body(batch)
+        |> Jason.encode!()
+        |> Jason.decode!()
+
+      assert {:ok, %{batch_id: ^batch_id, replica_id: ^replica_id, seq: 2}} =
+               Envelope.identity(body)
+    end
+
+    test "raises for a session whose page gave it no boot data", %{writes: writes} do
+      session = %{boot_data: nil, cookie: "my_cookie", csrf_token: nil}
+      batch = %{batch_id: "my_batch_id", seq: 1, writes: writes}
+
+      assert_raise RuntimeError,
+                   "the session has no boot data, since its page is no Hologram page",
+                   fn -> write_batch_body(session, batch) end
     end
   end
 end
