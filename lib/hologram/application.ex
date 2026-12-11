@@ -6,6 +6,7 @@ defmodule Hologram.Application do
   alias Hologram.Auth.RoleGrant
   alias Hologram.Auth.SpawnMark
   alias Hologram.Entity.Model
+  alias Hologram.Migration.History
   alias Hologram.Policy
   alias Hologram.Policy.Edges
   alias Hologram.Runtime.ContentSecurityPolicy
@@ -17,6 +18,7 @@ defmodule Hologram.Application do
     # way: the first read of the data model fills them again.
     RoleGrant.reset_resolution_cache()
     Model.reset_caches()
+    History.reset_cache()
     Policy.reset_model_facts_cache()
     Edges.reset_index_cache()
     Rules.reset_cache()

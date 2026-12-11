@@ -111,6 +111,25 @@ defmodule Hologram.Migration.History do
   end
 
   @doc """
+  Returns the client digest of the running build (see `client_digest/2`): the running data model's
+  digest with the versions of the release's migration files. It is what a bundle built from the
+  same model and files carries, so a tab greeting with it is current.
+
+  Worked out once and kept for the running model, without reading the database. The files can
+  change while the model stays - a dev node finalizing or adding a migration - so the compile and
+  the app's start drop it (see `reset_cache/0`). Files that fail to list, two of one version for
+  instance, count as none, as the build of such files does not finish anyway.
+  """
+  @spec client_digest() :: String.t()
+  def client_digest do
+    current_digest = Model.digest()
+
+    cached({__MODULE__, :client_digest, current_digest}, current_digest, fn ->
+      {:keep, client_digest(current_digest, release_versions())}
+    end)
+  end
+
+  @doc """
   Returns the history of the running model, or `:error` when the release's files fold to another
   model, or hold a draft no fold takes. The current data model's digest is given by the caller, so
   an answer it works out with it is checked against the same model.
@@ -173,8 +192,8 @@ defmodule Hologram.Migration.History do
   @doc """
   Returns the steps from the point of the migration history the given digest names to the running
   model: each op of every migration file after that point, in order, with the model before and
-  after it. `:current` when the digest is the running model's, `:unknown` when it names no point
-  the history can place.
+  after it. `:current` when the digest is the running build's client digest (see
+  `client_digest/0`), `:unknown` when it names no point the history can place.
 
   A client digest names one point (see `build/3`), so a bundle built before two attributes swapped
   names, even when the swap ends at the running model's digest, is told apart from a current one
@@ -185,15 +204,15 @@ defmodule Hologram.Migration.History do
   op.
   """
   @spec steps_since(String.t()) :: :current | :unknown | {:ok, list(step)}
-  def steps_since(data_model_digest) do
-    current_digest = Model.digest()
-
-    if data_model_digest == current_digest do
+  def steps_since(digest) do
+    if digest == client_digest() do
       :current
     else
+      current_digest = Model.digest()
+
       case read(current_digest) do
         {:ok, history} ->
-          since(data_model_digest, history, &cached_point(current_digest, &1, history))
+          since(digest, history, &cached_point(current_digest, &1, history))
 
         :error ->
           :unknown
@@ -295,7 +314,9 @@ defmodule Hologram.Migration.History do
   end
 
   @doc """
-  Drops what `read/1` and `steps_since/1` keep, for tests that change the migration table.
+  Drops what `client_digest/0`, `read/1` and `steps_since/1` keep: on each compile and start of
+  the app, since the release's files can change while the data model stays, and in tests that
+  change the migration table.
   """
   @spec reset_cache() :: :ok
   def reset_cache do
@@ -305,6 +326,13 @@ defmodule Hologram.Migration.History do
     end
 
     :ok
+  end
+
+  # Listed in a process of its own, like the history's files (see uncapped/1).
+  defp release_versions do
+    uncapped(fn -> Enum.map(Loader.list!(), & &1.version) end)
+  rescue
+    Hologram.CompileError -> []
   end
 
   defp since(data_model_digest, history, point_at) do

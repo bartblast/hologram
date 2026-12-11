@@ -126,6 +126,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   alias Hologram.Entity.Derived.Validator, as: DerivedValidator
   alias Hologram.Entity.Model
   alias Hologram.Entity.Validator, as: EntityValidator
+  alias Hologram.Migration.History
   alias Hologram.Migration.Loader
   alias Hologram.Migrator
   alias Hologram.Policy
@@ -2115,10 +2116,12 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # Replaces what the running app knows of the data model. The caches derived from the model cache
-  # are dropped with it.
+  # are dropped with it, and so is the migration history kept for it, since a compile can add or
+  # finalize a migration while the model stays.
   defp put_model_facts(entity_types, role_modules, user_entity) do
     RoleGrant.reset_resolution_cache()
     Model.put_facts(entity_types, role_modules, user_entity)
+    History.reset_cache()
     Policy.reset_model_facts_cache()
     Edges.reset_index_cache()
     Rules.reset_cache()
