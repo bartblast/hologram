@@ -686,6 +686,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
     )
   end
 
+  # Fakes an edit of the module after which it is no longer the entity type, role or policy the
+  # given flag names: the kept entry it replaces has the flag set.
+  defp fake_demotion(module, flag) do
+    %{dumped_at: dumped_at, editable_modules: editable_modules, module_infos: module_infos} =
+      cache_state()
+
+    report_compiled(module)
+    info_before = Map.merge(module_infos[module], %{:digest => "edited", flag => true})
+
+    put_kept_module_infos(%{module_infos | module => info_before}, dumped_at, editable_modules)
+  end
+
   # Fakes an edit of the module in the kept state: the compiler reports it, so its beam is read, and
   # the digest read differs from the kept one.
   defp fake_edit(module) do
@@ -2300,6 +2312,70 @@ defmodule Mix.Tasks.Compile.HologramTest do
       fake_edit(@unreached_module)
 
       assert count_calls({Compiler, :validate_operations!, 4}, fn -> run(opts) end) == 1
+    end
+
+    test "an edit of a module that stops being an entity type derives the data layer again", %{
+      opts: opts
+    } do
+      run(opts)
+      fake_demotion(@unreached_module, :entity?)
+
+      assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
+    end
+
+    test "an edit of a module that stops being a role derives the data layer again", %{
+      opts: opts
+    } do
+      run(opts)
+      fake_demotion(@unreached_module, :role?)
+
+      assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
+    end
+
+    test "an edit of a module that stops being a policy derives the data layer again", %{
+      opts: opts
+    } do
+      run(opts)
+      fake_demotion(@unreached_module, :policy?)
+
+      assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
+    end
+
+    test "an edit of a module that stops being an entity type resolves the derived definitions again",
+         %{opts: opts} do
+      run(opts)
+      fake_demotion(@unreached_module, :entity?)
+
+      assert count_resolutions(fn -> run(opts) end) == 1
+    end
+
+    # Every module's asks, not only the edited one's: the vocabulary they are judged against moved.
+    test "an edit of a module that stops being an entity type judges every module's operation asks",
+         %{opts: opts} do
+      run(opts)
+      fake_demotion(@unreached_module, :entity?)
+
+      assert trace_calls(
+               [{Compiler, :validate_operations!, [:_, :_, :_, [modules: nil]]}],
+               fn -> run(opts) end
+             ) == [{Compiler, :validate_operations!}]
+    end
+
+    # What the module was is read from the module info dump the cold compile diffs against.
+    test "a cold compile derives the data layer again for a module the dump holds as an entity type",
+         %{opts: opts} do
+      run(opts)
+
+      rewrite_module_info_dump(opts, fn module_infos ->
+        Map.update!(module_infos, @unreached_module, fn info ->
+          %{info | digest: "edited", entity?: true, mtime: info.mtime - 100}
+        end)
+      end)
+
+      Cache.reset()
+      fake_recompile()
+
+      assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
     end
 
     test "an edit of a module no page reaches lists no page's reach", %{opts: opts} do
