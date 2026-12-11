@@ -8,7 +8,7 @@ import {
   isServerOnlySentinel,
   validateChangeNames,
 } from "./db.mjs";
-import Elixir_Hologram_Entity from "./entity.mjs";
+import Elixir_Hologram_Entity, {datetimeServerMayAccept} from "./entity.mjs";
 import Interpreter from "../../interpreter.mjs";
 import LocalDatabase from "../../local_database.mjs";
 import Model from "../../model.mjs";
@@ -1843,38 +1843,38 @@ function unheldReferences(entityType, entity, changes) {
     });
 }
 
-// Whether a temporal value is in a calendar other than ISO, which the server asks about the value
-// and this client can't, so neither its validation nor its comparison speaks for the server's.
+// Whether a datetime is in a calendar other than ISO, which the server asks about the value and
+// this client can't, so neither its validation nor its comparison speaks for the server's. Only a
+// datetime the server's check can accept may be accepted there in another calendar: a date or a
+// time in one is refused on both tiers whatever its calendar answers, and so is a datetime that
+// fails the check's clause heads.
 function hasOtherCalendar(value, type) {
-  const struct = {date: "Date", datetime: "DateTime", time: "Time"}[type];
-
-  if (struct === undefined || !Type.isStruct(value, struct)) {
-    return false;
-  }
-
-  const calendar = value.data[Type.encodeMapKey(Type.atom("calendar"))]?.[1];
-
   return (
-    calendar !== undefined &&
-    !Interpreter.isStrictlyEqual(calendar, Type.alias("Calendar.ISO"))
+    type === "datetime" &&
+    datetimeServerMayAccept(value) &&
+    !Interpreter.isStrictlyEqual(
+      value.data[Type.encodeMapKey(Type.atom("calendar"))][1],
+      Type.alias("Calendar.ISO"),
+    )
   );
 }
 
-// Whether a date's year is past what a number holds exactly, so the browser's validator can refuse
-// a date the server accepts.
-function hasInexactYear(value, type) {
-  const struct = {date: "Date", datetime: "DateTime"}[type];
-
-  if (struct === undefined || !Type.isStruct(value, struct)) {
-    return false;
-  }
-
-  const year = value.data[Type.encodeMapKey(Type.atom("year"))]?.[1];
-
+// Whether a datetime's year or an offset is an integer past what a number holds exactly, so the
+// browser's validator can refuse a datetime the server accepts: the server works the instant out
+// exactly, and an offset that large can bring a far year back into the range a column holds, while
+// the browser refuses such an offset. Any year past about 2.85e8 needs one, and so does a year past
+// what a number holds. The server reaches the instant only for a datetime its check can accept;
+// a date with such a year is refused on both tiers.
+function hasInexactInstant(value, type) {
   return (
-    year !== undefined &&
-    Type.isInteger(year) &&
-    !Number.isSafeInteger(Number(year.value))
+    type === "datetime" &&
+    datetimeServerMayAccept(value) &&
+    ["year", "std_offset", "utc_offset"].some(
+      (name) =>
+        !Number.isSafeInteger(
+          Number(value.data[Type.encodeMapKey(Type.atom(name))][1].value),
+        ),
+    )
   );
 }
 
@@ -1951,7 +1951,7 @@ function rowAfterChange(entityType, entity, changes) {
           ([name, value]) =>
             serverOnly.has(name) ||
             hasOtherCalendar(value, attributes[name]) ||
-            hasInexactYear(value, attributes[name]) ||
+            hasInexactInstant(value, attributes[name]) ||
             (!surelyInvalid.has(name) &&
               isUnjudgedValue(entityType, name, value)),
         )

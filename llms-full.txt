@@ -6892,7 +6892,7 @@ Where it can't tell, the browser's `can?` answers `false` while the server may s
 - while a write the server hasn't answered yet changes an entity type the rule reads
 - for an entity the browser holds from before the rules changed, until sync sends it again, when the answer has to come from the server
 - with values, when it can't hold the entities it would need, like the projects a task could move to, so a picker should list the ones it holds
-- when a rule reads a non-ASCII value with a `format:`, a far date or a date in a non-ISO calendar, since the browser can't judge those as the server does
+- when a rule reads a non-ASCII value with a `format:`, a far date or a datetime in a non-ISO calendar, since the browser can't judge those as the server does
 - when a rule reads `new(updated_at)` or `new(server_updated_at)`, since the browser can't know what a write will stamp
 
 A rule for any operation but `:read` that reads through an entity type with no `allow :read` line fails the build, since no browser would ever hold those entities and it would answer no where the server says yes.

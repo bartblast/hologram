@@ -50,6 +50,18 @@ const DATETIME_FIELDS = [
   "utc_offset",
 ];
 
+// The keys the server's :datetime clause head and the storable check's head name together, which
+// datetimeServerMayAccept mirrors.
+const DATETIME_HEAD_FIELDS = [
+  ...DATE_FIELDS,
+  "hour",
+  "microsecond",
+  "minute",
+  "second",
+  "std_offset",
+  "utc_offset",
+];
+
 function attributeValue(entry, given, name) {
   if (given.has(name)) {
     return given.get(name);
@@ -786,6 +798,38 @@ function enumErrors(entry, name, value) {
       ]),
     ),
   ];
+}
+
+// Whether the server's :datetime type check can accept the value, by what its calendar answers and
+// the instant it names: the twin of the :datetime clause head of Validator.attribute_value_valid?/3
+// and of the head of Codec.storable_datetime?/1, which takes integer offsets. Past both, only the
+// struct's own calendar and the instant decide. The zone isn't named by either, so a struct with it
+// dropped still gets this far.
+export function datetimeServerMayAccept(value) {
+  if (
+    !Type.isStruct(value, "DateTime") ||
+    !hasFields(value, DATETIME_HEAD_FIELDS)
+  ) {
+    return false;
+  }
+
+  const microsecond = structField(value, "microsecond");
+
+  return (
+    integerFields(value, [
+      "year",
+      "month",
+      "day",
+      "hour",
+      "minute",
+      "second",
+      "std_offset",
+      "utc_offset",
+    ]) &&
+    Type.isTuple(microsecond) &&
+    microsecond.data.length === 2 &&
+    microsecond.data.every((term) => Type.isInteger(term))
+  );
 }
 
 export function typeValid(value, attributeType) {
