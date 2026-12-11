@@ -5,16 +5,22 @@ defmodule HologramSyncTests.Consistency.Client do
   # browser keeps its local database, so the consistency checks can compare what it holds with
   # what its user may read. It mirrors `assets/js/deltas.mjs`, the frame handling of
   # `assets/js/sync_stream.mjs` and the refill, the sweep and the numbers held back of
-  # `assets/js/local_database.mjs`, and nothing else of the browser: it renders nothing, writes
-  # nothing and holds no tab group. A reload starts the page again from what the browser writes
-  # down after a frame: the rows, and the place with the final limit as it stood after the last
-  # frame naming a place. A store with no place is cleared and the page fills from nothing -
-  # `Durability.persistFrame` and `Durability.restore`.
+  # `assets/js/local_database.mjs`, the sending of write batches of `assets/js/batches.mjs`, and
+  # nothing else of the browser: it renders nothing and holds no tab group. A reload starts the page
+  # again from what the browser writes down after a frame: the rows, and the place with the final
+  # limit as it stood after the last frame naming a place. A store with no place is cleared and the
+  # page fills from nothing - `Durability.persistFrame` and `Durability.restore`.
   #
   # A client with a user loads its page once, at its first connect, and keeps what the load gave -
   # the session cookie, the CSRF token, the actor key and the replica pair - for every connect and
   # reload after, the way a browser keeps its cookie and `Replica` its pair. Its greetings carry the
-  # pair. An anonymous client loads the page at every connect.
+  # pair. An anonymous client loads the page at every connect, and never writes.
+  #
+  # A write seals a batch at once and queues it. The queue goes out one batch at a time, in seq
+  # order, and only while the stream is open, each send posted from a process of its own so the
+  # stream's frames keep arriving meanwhile. A send that gets no answer is sent again. An answer is
+  # kept beside its batch and not applied: the store stays what the frames built, which is what the
+  # checks compare with the server.
   #
   # The stream is `Hologram.Test.SyncClient`'s, started from this process so its messages arrive
   # here, and read as they come rather than waited on - a frame changes the store the moment it
@@ -23,15 +29,27 @@ defmodule HologramSyncTests.Consistency.Client do
   # Temporary: a client that crashed is a failure to see, not one to restart empty.
   use GenServer, restart: :temporary
 
+  alias Hologram.Entity
+  alias Hologram.Runtime.Serializer
   alias Hologram.Sync.Cursor
   alias Hologram.Sync.Frame
   alias Hologram.Test.SyncClient
+  alias HologramSyncTests.Consistency.History
   alias HologramSyncTests.Consistency.Model
+  alias HologramSyncTests.Entities.Board
+  alias HologramSyncTests.Entities.Card
 
   @page "HologramSyncTests.ConsistencyPage"
 
   # What the browser waits before reconnecting a stream that ended (`assets/js/sse.mjs`).
   @reconnect_delay_ms 250
+
+  # How long a send of a write batch waits for its answer - well above any wait behind the commit
+  # lock the writers and the batches take.
+  @post_timeout_ms 30_000
+
+  # What the client waits before sending again a batch whose send got no answer.
+  @resend_delay_ms 250
 
   # The numbers a save gives a row, which the browser holds back until they're final.
   @numbers ["server_created_seq", "server_updated_seq"]
@@ -75,14 +93,43 @@ defmodule HologramSyncTests.Consistency.Client do
           rows: %{module => %{String.t() => {integer | nil, integer | nil}}}
         }
 
+  @typedoc """
+  A write batch the client sealed: its seq, batch id, the instance id it names, the writes, the
+  monotonic times each of its sends started, oldest first, and its answer, nil until one came - the
+  status, the body, the number of sends it took and the monotonic time it arrived.
+  """
+  @type batch :: %{
+          answer:
+            %{
+              answered_at: integer,
+              attempts: pos_integer,
+              body: map,
+              status: :confirmed | :rejected
+            }
+            | nil,
+          batch_id: String.t(),
+          instance_id: String.t() | nil,
+          sent_at: list(integer),
+          seq: pos_integer,
+          writes: list(map)
+        }
+
   @doc """
   Starts a client of the given `:user_id` (nil for an anonymous session) against `:base_url`,
-  holding nothing and not connected.
+  holding nothing and not connected. Each answer a write batch gets that the server gave from its
+  record of the batch is put in the `:history` given, if any (see `History.put_answered/3`).
   """
   @spec start_link(keyword) :: GenServer.on_start()
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts)
   end
+
+  @doc """
+  Returns the client's replica id, nil before its page loaded, and every write batch it sealed,
+  oldest first.
+  """
+  @spec batches(pid) :: %{batches: list(batch), replica_id: String.t() | nil}
+  def batches(client), do: GenServer.call(client, :batches)
 
   @doc """
   Returns whether the client's stream has told it, since it last connected, that it holds
@@ -168,6 +215,12 @@ defmodule HologramSyncTests.Consistency.Client do
   def reload(client), do: GenServer.call(client, :reload, 30_000)
 
   @doc """
+  Returns whether every write batch the client sealed has its answer.
+  """
+  @spec settled?(pid) :: boolean
+  def settled?(client), do: GenServer.call(client, :settled?)
+
+  @doc """
   Stops the client, closing its stream, waiting at most the given milliseconds.
   """
   @spec stop(pid, timeout) :: :ok
@@ -194,6 +247,17 @@ defmodule HologramSyncTests.Consistency.Client do
   def views(client), do: GenServer.call(client, :views)
 
   @doc """
+  Writes the given values, the way a browser tab's write does, and returns the seq of the batch it
+  sealed. Each spec names a row, `{Board, id, name}` or `{Card, id, title}`, and one the client
+  doesn't hold is left out, since a browser writes only rows it holds. Nothing is sealed, and nil
+  returned, when no spec is left, or for an anonymous client.
+
+  The batch is sent once those before it are answered and the stream is open.
+  """
+  @spec write(pid, list({module, String.t(), String.t()})) :: pos_integer | nil
+  def write(client, specs), do: GenServer.call(client, {:write, specs})
+
+  @doc """
   Returns the client's views with the final limit it holds, read together so that no frame lands
   between them.
   """
@@ -210,17 +274,22 @@ defmodule HologramSyncTests.Consistency.Client do
      %{
        awaiting: MapSet.new(),
        base_url: Keyword.fetch!(opts, :base_url),
+       batches: %{},
        buffer: "",
+       clock: 0,
        complete?: false,
        cursor: nil,
        cut_when: nil,
        events: [],
        facts: %{},
        final_seq: nil,
+       history: Keyword.get(opts, :history),
        opened_at: nil,
        proven: %{},
        reconnect: nil,
        records: [],
+       sending: nil,
+       seq: 0,
        session: nil,
        stored_final: nil,
        stream: nil,
@@ -235,6 +304,18 @@ defmodule HologramSyncTests.Consistency.Client do
   end
 
   @impl GenServer
+  def handle_call(:batches, _from, state) do
+    replica_id = if state.session, do: state.session.boot_data["replicaId"]
+
+    batches =
+      state.batches
+      |> Map.values()
+      |> Enum.sort_by(& &1.seq)
+      |> Enum.map(fn batch -> Map.update!(batch, :sent_at, &Enum.reverse/1) end)
+
+    {:reply, %{batches: batches, replica_id: replica_id}, state}
+  end
+
   def handle_call(:complete?, _from, state), do: {:reply, state.complete?, state}
 
   def handle_call({:connect, opts}, _from, %{stream: nil} = state) do
@@ -277,6 +358,8 @@ defmodule HologramSyncTests.Consistency.Client do
     {:reply, :ok, open(%{reloaded | cut_when: nil})}
   end
 
+  def handle_call(:settled?, _from, state), do: {:reply, queue(state) == [], state}
+
   def handle_call(:store, _from, state), do: {:reply, comparable_store(state), state}
 
   def handle_call(:view, _from, state) do
@@ -288,6 +371,13 @@ defmodule HologramSyncTests.Consistency.Client do
   def handle_call(:final_views, _from, state),
     do: {:reply, {Enum.reverse(state.views), state.final_seq}, state}
 
+  def handle_call({:write, specs}, _from, state) do
+    case seal(state, specs) do
+      {nil, state} -> {:reply, nil, state}
+      {seq, sealed} -> {:reply, seq, send_batch(sealed)}
+    end
+  end
+
   @impl GenServer
   # Only the reconnect the client still waits for: a cut or a connect since then took it back, even
   # when its message was already on the way.
@@ -296,6 +386,18 @@ defmodule HologramSyncTests.Consistency.Client do
   end
 
   def handle_info({:reconnect, _ref}, state), do: {:noreply, state}
+
+  def handle_info(
+        {:batch_answer, seq, attempt, result, answered_at},
+        %{sending: {seq, attempt}} = state
+      ) do
+    {:noreply, handle_answer(%{state | sending: nil}, seq, attempt, result, answered_at)}
+  end
+
+  def handle_info({:batch_answer, _seq, _attempt, _result, _answered_at}, state),
+    do: {:noreply, state}
+
+  def handle_info(:send_batch, state), do: {:noreply, send_batch(state)}
 
   def handle_info({:EXIT, _pid, reason}, state), do: {:stop, reason, state}
 
@@ -388,6 +490,7 @@ defmodule HologramSyncTests.Consistency.Client do
       stream: stream
     })
     |> event(:connect, %{cursor: state.cursor, request_id: stream.request_id})
+    |> send_batch()
   end
 
   defp open(state), do: state
@@ -426,6 +529,165 @@ defmodule HologramSyncTests.Consistency.Client do
   defp cookie_path(nil), do: "/plain"
 
   defp cookie_path(user_id), do: "/consistency/#{user_id}"
+
+  # A batch takes the writes of the specs naming rows the client holds, each based on the revision
+  # its row holds for the field it sets, and stamped above every revision the client holds and every
+  # stamp it gave before - the browser's clock. It names the stream open as it's sealed, or the
+  # page's instance when none is.
+  defp seal(%{user_id: nil} = state, _specs), do: {nil, state}
+
+  defp seal(state, specs) do
+    {writes, clock} =
+      Enum.flat_map_reduce(specs, max(state.clock, held_revision(state)), fn {type, id, value},
+                                                                             clock ->
+        case get_in(state.tables, [wire_type(type), id]) do
+          nil -> {[], clock}
+          row -> stamped_write(type, row, value, clock)
+        end
+      end)
+
+    if writes == [] do
+      {nil, state}
+    else
+      seq = state.seq + 1
+
+      batch = %{
+        answer: nil,
+        batch_id: Entity.generate_id(),
+        instance_id: if(state.stream, do: state.stream.instance_id),
+        sent_at: [],
+        seq: seq,
+        writes: writes
+      }
+
+      {seq, %{state | batches: Map.put(state.batches, seq, batch), clock: clock, seq: seq}}
+    end
+  end
+
+  defp stamped_write(type, row, value, clock) do
+    field = written_field(type)
+    stamp = max(System.os_time(:microsecond), clock + 1)
+
+    base_revisions =
+      case get_in(row, ["$revisions", field]) do
+        nil -> %{}
+        revision -> %{field => revision}
+      end
+
+    write = %{
+      "base_revisions" => base_revisions,
+      "entity_id" => row["id"],
+      "entity_type" => wire_type(type),
+      "new_data" => %{field => value},
+      "op" => "update",
+      "stamp" => stamp
+    }
+
+    {[write], stamp}
+  end
+
+  defp written_field(Board), do: "name"
+
+  defp written_field(Card), do: "title"
+
+  defp held_revision(state) do
+    revisions =
+      for {_type, rows} <- state.tables,
+          {_id, row} <- rows,
+          {_name, revision} <- row["$revisions"] || %{},
+          is_integer(revision),
+          do: revision
+
+    Enum.max(revisions, fn -> 0 end)
+  end
+
+  # The batches waiting for an answer, in seq order.
+  defp queue(state) do
+    state.batches
+    |> Map.values()
+    |> Enum.filter(&(&1.answer == nil))
+    |> Enum.sort_by(& &1.seq)
+  end
+
+  # The head of the queue goes out when nothing is in flight and the stream is open. The send runs
+  # in a process of its own, not linked, so the client - which stops on any exit it traps - goes on
+  # reading its stream meanwhile and gets the answer as a message.
+  defp send_batch(%{sending: nil, stream: stream} = state) when stream != nil do
+    case queue(state) do
+      [] -> state
+      [batch | _queue] -> send_head(state, batch)
+    end
+  end
+
+  defp send_batch(state), do: state
+
+  defp send_head(state, batch) do
+    seq = batch.seq
+    attempt = length(batch.sent_at) + 1
+    client = self()
+    base_url = state.base_url
+    session = state.session
+    sent = Map.take(batch, [:batch_id, :instance_id, :seq, :writes])
+
+    spawn(fn ->
+      result = SyncClient.post_write_batch(base_url, session, sent, @post_timeout_ms)
+      send(client, {:batch_answer, seq, attempt, result, System.monotonic_time()})
+    end)
+
+    sent_batch = %{batch | sent_at: [System.monotonic_time() | batch.sent_at]}
+
+    %{state | batches: Map.put(state.batches, seq, sent_batch), sending: {seq, attempt}}
+  end
+
+  # A confirmation or a refusal settles the batch and the next one goes. A send that got no answer
+  # is sent again, a moment later, as the browser keeps a batch whose send failed. Any other answer
+  # is one no browser of this build should get, and the batch stays where it is, unsent.
+  defp handle_answer(state, seq, attempt, {:ok, 200, %{"status" => status} = body}, answered_at)
+       when status in ["confirmed", "rejected"] do
+    answer = %{
+      answered_at: answered_at,
+      attempts: attempt,
+      body: body,
+      status: String.to_existing_atom(status)
+    }
+
+    if claimed?(body), do: put_answered(state, seq, answered_at)
+
+    send_batch(%{state | batches: Map.update!(state.batches, seq, &%{&1 | answer: answer})})
+  end
+
+  defp handle_answer(state, _seq, _attempt, {:error, _reason}, _answered_at) do
+    Process.send_after(self(), :send_batch, @resend_delay_ms)
+
+    state
+  end
+
+  defp handle_answer(state, seq, attempt, result, _answered_at) do
+    event(%{state | sending: :stalled}, :failure, %{
+      attempt: attempt,
+      failure: "write batch answer",
+      result: result,
+      seq: seq
+    })
+  end
+
+  # A refusal for the clock or the build comes before the batch is claimed, so it can come before
+  # another send of the batch commits, while every other answer comes after the batch's commit or
+  # has none: it's read from the batch's record, or decided in the transaction holding the claim.
+  defp claimed?(%{"status" => "confirmed"}), do: true
+
+  defp claimed?(%{"rejection_reason" => reason}) do
+    reason not in [
+      Serializer.serialize!(:invalid_stamp),
+      Serializer.serialize!(:unknown_data_model)
+    ]
+  end
+
+  defp put_answered(%{history: nil}, _seq, _answered_at), do: :ok
+
+  defp put_answered(state, seq, answered_at) do
+    History.put_answered(state.history, {state.session.boot_data["replicaId"], seq}, answered_at)
+  end
 
   defp handle_frame(%{"event" => "sync_deltas", "data" => data}, state, received_at) do
     frame = Jason.decode!(data, objects: :ordered_objects)

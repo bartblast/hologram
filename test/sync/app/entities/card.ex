@@ -10,5 +10,8 @@ defmodule HologramSyncTests.Entities.Card do
   relationship :tags, [Tag]
 
   allow :read, via: {:read, board}
-  allow :update, only: [title], via: {:update, board}
+
+  # A board's members may write its name and nothing else of it, so a member can't update the board
+  # as a whole and the cards ask for the line itself.
+  allow :update, only: [title], via: {:rename, board}
 end

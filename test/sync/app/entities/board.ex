@@ -18,6 +18,7 @@ defmodule HologramSyncTests.Entities.Board do
     when: archived == false and any(member <- space.members, member.user_id == user_id())
 
   allow :update,
+    as: :rename,
     only: [name],
     when: archived == false and any(member <- space.members, member.user_id == user_id())
 end

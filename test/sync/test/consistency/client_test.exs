@@ -15,7 +15,9 @@ defmodule HologramSyncTests.Consistency.ClientTest do
   alias Hologram.Test.SyncClient
   alias HologramSyncTests.Consistency.Checks
   alias HologramSyncTests.Consistency.Client
+  alias HologramSyncTests.Consistency.History
   alias HologramSyncTests.Consistency.Model
+  alias HologramSyncTests.Consistency.Writer
   alias HologramSyncTests.Entities.Board
   alias HologramSyncTests.Entities.Card
   alias HologramSyncTests.Entities.Space
@@ -125,6 +127,119 @@ defmodule HologramSyncTests.Consistency.ClientTest do
     assert Checks.await_converged(client, member.id, 5_000) == :ok
     assert get_in(Client.store(client), [Board, board.id, "name"]) == "renamed by batch"
     assert Client.failures(client) == []
+  end
+
+  # The batch's history entry takes the answer's time as its commit time.
+  test "a client's write is confirmed and the next frame brings its value", %{
+    users: [member | _users]
+  } do
+    history = start_supervised!(History)
+    install_batch_hook(history)
+
+    client = start_client(member.id, history)
+    Client.connect(client)
+    assert Checks.await_converged(client, member.id, 5_000) == :ok
+
+    [board] = read_where(Board, :name, "open")
+    [card] = read_where(Card, :title, "open card")
+
+    assert Client.write(client, [{Board, board.id, "board by client"}, {Card, card.id, "card"}]) ==
+             1
+
+    assert await(fn -> Client.settled?(client) end)
+
+    %{batches: [batch], replica_id: replica_id} = Client.batches(client)
+
+    assert %{answer: %{attempts: 1, status: :confirmed}, seq: 1, writes: [board_write, _card]} =
+             batch
+
+    assert %{"base_revisions" => %{"name" => revision}, "stamp" => stamp} = board_write
+    assert stamp > revision
+
+    assert [%{batch: {^replica_id, 1}, committed_at: committed_at}] = History.entries(history)
+    assert committed_at == batch.answer.answered_at
+
+    assert Checks.await_converged(client, member.id, 5_000) == :ok
+    store = Client.store(client)
+    assert store[Board][board.id]["name"] == "board by client"
+    assert store[Card][card.id]["title"] == "card"
+    assert Client.failures(client) == []
+  end
+
+  # A type-wide viewer reads every board but may write none. The refusal takes nothing back from the
+  # store, which never held the write.
+  test "a client's write its user may not make is refused", %{users: users} do
+    wide_viewer = Enum.find(users, &(&1.name == "wide_viewer"))
+    client = start_client(wide_viewer.id)
+
+    Client.connect(client)
+    assert Checks.await_converged(client, wide_viewer.id, 5_000) == :ok
+
+    [board] = read_where(Board, :name, "open")
+
+    assert Client.write(client, [{Board, board.id, "refused"}]) == 1
+    assert await(fn -> Client.settled?(client) end)
+
+    assert %{batches: [%{answer: %{body: body, status: :rejected}}]} = Client.batches(client)
+    assert body["rejection_write_index"] == 0
+
+    assert Client.store(client)[Board][board.id]["name"] == "open"
+    assert [%{name: "open"}] = read_where(Board, :name, "open")
+  end
+
+  test "a client sends its batches one at a time in seq order", %{users: [member | _users]} do
+    client = start_client(member.id)
+
+    Client.connect(client)
+    assert Checks.await_converged(client, member.id, 5_000) == :ok
+
+    [board] = read_where(Board, :name, "open")
+
+    assert Client.write(client, [{Board, board.id, "first"}]) == 1
+    assert Client.write(client, [{Board, board.id, "second"}]) == 2
+    assert await(fn -> Client.settled?(client) end)
+
+    %{batches: [first, second]} = Client.batches(client)
+
+    assert %{answer: %{status: :confirmed}, sent_at: [_sent_at], seq: 1} = first
+    assert %{answer: %{status: :confirmed}, sent_at: [second_sent_at], seq: 2} = second
+    assert second_sent_at >= first.answer.answered_at
+
+    [second_write] = second.writes
+    [first_write] = first.writes
+    assert second_write["stamp"] > first_write["stamp"]
+
+    assert Checks.await_converged(client, member.id, 5_000) == :ok
+    assert Client.store(client)[Board][board.id]["name"] == "second"
+  end
+
+  # The member reads the boards of its own space only.
+  test "a client's write of rows it doesn't hold seals nothing", %{users: [member | _users]} do
+    client = start_client(member.id)
+
+    Client.connect(client)
+    assert Checks.await_converged(client, member.id, 5_000) == :ok
+
+    [other_board] = read_where(Board, :name, "other")
+
+    assert Client.write(client, [{Board, other_board.id, "unheld"}, {Card, "no-such-id", "x"}]) ==
+             nil
+
+    assert %{batches: []} = Client.batches(client)
+    assert Client.settled?(client)
+  end
+
+  # An anonymous client loads no page to write from.
+  test "an anonymous client's write seals nothing" do
+    client = start_client(nil)
+
+    Client.connect(client)
+    assert Checks.await_converged(client, nil, 5_000) == :ok
+
+    [board] = read_where(Board, :name, "open")
+
+    assert Client.write(client, [{Board, board.id, "anonymous"}]) == nil
+    assert %{batches: [], replica_id: nil} = Client.batches(client)
   end
 
   # A patch carries only the revisions of the columns it names.
@@ -923,8 +1038,21 @@ defmodule HologramSyncTests.Consistency.ClientTest do
     for %{frame: "sync_resync", reason: reason} <- Client.events(client), do: reason
   end
 
-  defp start_client(user_id) do
-    start_supervised!({Client, base_url: base_url(), user_id: user_id}, id: make_ref())
+  defp start_client(user_id, history \\ nil) do
+    start_supervised!({Client, base_url: base_url(), history: history, user_id: user_id},
+      id: make_ref()
+    )
+  end
+
+  defp install_batch_hook(history) do
+    Application.put_env(:hologram, :__write_batch_before_commit__, Writer.batch_hook(history))
+    on_exit(fn -> Application.delete_env(:hologram, :__write_batch_before_commit__) end)
+  end
+
+  defp read_where(type, field, value) do
+    type
+    |> DB.read()
+    |> Enum.filter(&(Map.fetch!(&1, field) == value))
   end
 
   defp wire_type(type) do
