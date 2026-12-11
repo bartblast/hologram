@@ -233,18 +233,17 @@ defmodule Hologram.Sync.Lens do
   end
 
   @doc """
-  Returns the lens a tab built against the data model of the given digest is served through,
-  resolved for the current model's entity types, or `:error` when it can't be served through one:
-  the digest names no point of the release's migration history, the release's files no longer say
-  what that point held, or a change since it can't be given back (see `build/2`).
+  Returns the lens a tab of the given client digest is served through, resolved for the current
+  model's entity types, or `:error` when it can't be served through one: the digest names no point
+  of the release's migration history, the release's files no longer say what that point held, or a
+  change since it can't be given back (see `build/2`).
 
-  A digest standing for several points is served from the latest when they all agree (see
-  `for_digest/3`). Once a history leading to the running model is read, it is kept for that model,
-  and each point's lens is built once and kept under a key of its own, so a lens a session holds is
-  never replaced under it. Each is worked out by one process at a time, so a wave of old tabs
-  reconnecting after a deploy reads the table and builds a point's lens once, and a digest naming
-  no point then costs one map lookup. A history leading elsewhere is not kept, nor is a read the
-  database fails, which raises.
+  A client digest names one point of the history (see `Hologram.Migration.History.build/3`). Once a
+  history leading to the running model is read, it is kept for that model, and each point's lens is
+  built once and kept under a key of its own, so a lens a session holds is never replaced under it.
+  Each is worked out by one process at a time, so a wave of old tabs reconnecting after a deploy
+  reads the table and builds a point's lens once, and a digest naming no point then costs one map
+  lookup. A history leading elsewhere is not kept, nor is a read the database fails, which raises.
   """
   @spec for_digest(String.t()) :: {:ok, t} | :error
   def for_digest(data_model_digest) do
@@ -277,12 +276,9 @@ defmodule Hologram.Sync.Lens do
   applied out of order, like an older file merged late - unless they still fold to the digest the
   point recorded.
 
-  A digest standing for several points is served only when every one of them is servable and gives
-  the same translation, from the latest. A tab says only its digest, and the points can mean
-  different things by the same names: two attributes swapped through a temporary name leave a
-  model of the same digest whose values sit under each other's names. A rename and back translates
-  as nothing did. A tab greeting with the running data model's own digest is never asked about here,
-  and is served as current even when an earlier point shares that digest.
+  A client digest names one point, so a tab built before two attributes swapped names through a
+  temporary one is served through a lens that swaps them back, even when the swap ends at a model
+  of the same data model digest.
   """
   @spec for_digest(String.t(), history, list(module)) :: {:ok, t} | :error
   def for_digest(data_model_digest, history, entity_types) do

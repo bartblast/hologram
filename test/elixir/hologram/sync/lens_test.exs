@@ -7,6 +7,7 @@ defmodule Hologram.Sync.LensTest do
   alias Hologram.DB.Codec
   alias Hologram.Entity.Metadata
   alias Hologram.Entity.Model
+  alias Hologram.Migration.History
   alias Hologram.Migration.Value
   alias Hologram.Sync.Frame
   alias Hologram.Sync.Lens
@@ -4126,23 +4127,42 @@ defmodule Hologram.Sync.LensTest do
       |> history(Map.get(overrides, :migrations, migrations))
     end
 
-    test "serves a digest from the latest point that records it" do
-      assert {:ok, lens} = for_digest("h1", history(), @entity_types)
+    # The client digest a bundle built at the given version sends, of the digest the table records
+    # for it (see `Hologram.Migration.History.client_digest/2`).
+    defp at(history, version) do
+      versions =
+        for migration <- history.migrations, migration.version <= version, do: migration.version
+
+      history.recorded
+      |> Map.fetch!(version)
+      |> History.client_digest(versions)
+    end
+
+    # The history with the given digest standing for several points, the latest first. No client
+    # digest does, but a lens is served from such points only when they agree.
+    defp standing(history, digest, versions), do: put_in(history.positions[digest], versions)
+
+    test "serves a point through a lens of the files after it" do
+      history = history()
+
+      assert {:ok, lens} = for_digest(at(history, "20260103000000000"), history, @entity_types)
 
       assert old_attribute(lens, Module39, :score) == :points
       assert current_type(lens, label(Module39)) == Module39
     end
 
     test "serves the latest point, with no file after it, through a lens that changes nothing" do
-      assert {:ok, lens} = for_digest("h2", history(), @entity_types)
+      history = history()
+
+      assert {:ok, lens} = for_digest(at(history, "20260104000000000"), history, @entity_types)
 
       assert old_attribute(lens, Module39, :score) == :score
       assert old_type(lens, Module39) == Module39
     end
 
     # The second file swaps `points` and `score` through a temporary name, so the first two points
-    # record one digest with each value under the other's name.
-    test "serves nothing for a digest whose points translate otherwise" do
+    # record one data model digest with each value under the other's name.
+    test "serves each point of a swap through a temporary name through its own lens" do
       migrations = [
         %{
           ops: [
@@ -4180,7 +4200,15 @@ defmodule Hologram.Sync.LensTest do
         "20260103000000000" => "h3"
       }
 
-      assert for_digest("h1", history(recorded, migrations), @entity_types) == :error
+      history = history(recorded, migrations)
+
+      assert {:ok, swapped} = for_digest(at(history, "20260101000000000"), history, @entity_types)
+      assert old_attribute(swapped, Module39, :points) == :score
+      assert old_attribute(swapped, Module39, :score) == :points
+
+      assert {:ok, lens} = for_digest(at(history, "20260102000000000"), history, @entity_types)
+      assert old_attribute(lens, Module39, :points) == :points
+      assert old_attribute(lens, Module39, :score) == :score
     end
 
     # The second file reorders the values and the third puts them back, so the first and the third
@@ -4217,11 +4245,17 @@ defmodule Hologram.Sync.LensTest do
         "20260103000000000" => "h1"
       }
 
-      assert {:ok, lens} = for_digest("h1", history(recorded, migrations), @entity_types)
+      history = history(recorded, migrations)
+
+      assert {:ok, lens} =
+               history
+               |> standing("h1", ["20260103000000000", "20260101000000000"])
+               |> then(&for_digest("h1", &1, @entity_types))
+
       refute reordered?(lens, Module39, :status)
 
       assert {:ok, reordered_lens} =
-               for_digest("h2", history(recorded, migrations), @entity_types)
+               for_digest(at(history, "20260102000000000"), history, @entity_types)
 
       assert reordered?(reordered_lens, Module39, :status)
     end
@@ -4269,7 +4303,10 @@ defmodule Hologram.Sync.LensTest do
         "20260104000000000" => "h2"
       }
 
-      assert {:ok, lens} = for_digest("h1", history(recorded, migrations), @entity_types)
+      history =
+        standing(history(recorded, migrations), "h1", ["20260103000000000", "20260101000000000"])
+
+      assert {:ok, lens} = for_digest("h1", history, @entity_types)
       assert old_enum_value(lens, Module39, :kind, :staff) == :guest
     end
 
@@ -4294,17 +4331,22 @@ defmodule Hologram.Sync.LensTest do
       }
 
       # Both points have the type deleted after them.
+      points = ["20260103000000000", "20260101000000000"]
+
       assert {:ok, %Lens{deleted_types: [Module39]}} =
-               for_digest("h1", history(recorded, migrations), @entity_types)
+               for_digest(
+                 "h1",
+                 standing(history(recorded, migrations), "h1", points),
+                 @entity_types
+               )
 
-      kept = Enum.take(migrations, 3)
+      kept =
+        recorded
+        |> Map.delete("20260104000000000")
+        |> history(Enum.take(migrations, 3))
+        |> standing("h1", points)
 
-      assert for_digest(
-               "h1",
-               history(Map.delete(recorded, "20260104000000000"), kept),
-               @entity_types
-             ) ==
-               :error
+      assert for_digest("h1", kept, @entity_types) == :error
     end
 
     # The attribute the second file deletes, the third adds again: the first and the third record
@@ -4348,7 +4390,10 @@ defmodule Hologram.Sync.LensTest do
         "20260103000000000" => "h1"
       }
 
-      assert for_digest("h1", history(recorded, readding), @entity_types) == :error
+      history =
+        standing(history(recorded, readding), "h1", ["20260103000000000", "20260101000000000"])
+
+      assert for_digest("h1", history, @entity_types) == :error
     end
 
     test "serves nothing for a digest no point records" do
@@ -4358,15 +4403,16 @@ defmodule Hologram.Sync.LensTest do
     test "serves nothing from a point the release has no migration for" do
       %{migrations: migrations, recorded: recorded} = history()
       without_point = history(recorded, List.delete_at(migrations, 3))
+      digest = at(history(), "20260104000000000")
 
-      assert for_digest("h2", without_point, @entity_types) == :error
+      assert for_digest(digest, without_point, @entity_types) == :error
     end
 
     test "serves nothing from a point before a recorded version the release lacks" do
       %{migrations: migrations, recorded: recorded} = history()
       lacking = history(Map.put(recorded, "20260105000000000", "h3"), migrations)
 
-      assert for_digest("h1", lacking, @entity_types) == :error
+      assert for_digest(at(lacking, "20260103000000000"), lacking, @entity_types) == :error
     end
 
     # A tab built at the point held the file the release no longer has, so what the rest fold to
@@ -4375,7 +4421,7 @@ defmodule Hologram.Sync.LensTest do
       %{migrations: migrations, recorded: recorded} = history()
       lacking = history(Map.put(recorded, "20260101120000000", "h0"), migrations)
 
-      assert for_digest("h2", lacking, @entity_types) == :error
+      assert for_digest(at(lacking, "20260102000000000"), lacking, @entity_types) == :error
     end
 
     # A file removed before the point was applied is one the tab's build never held either.
@@ -4389,10 +4435,9 @@ defmodule Hologram.Sync.LensTest do
         end)
         |> Map.new(fn {version, model} -> {version, Model.digest(model)} end)
 
-      removed = Map.put(recorded, "20251231000000000", "h0")
-      first_digest = recorded["20260101000000000"]
+      history = history(Map.put(recorded, "20251231000000000", "h0"), migrations)
 
-      assert {:ok, lens} = for_digest(first_digest, history(removed, migrations), @entity_types)
+      assert {:ok, lens} = for_digest(at(history, "20260101000000000"), history, @entity_types)
       assert old_attribute(lens, Module39, :score) == :points
     end
 
@@ -4443,12 +4488,9 @@ defmodule Hologram.Sync.LensTest do
         late.version => ~U[2026-01-03 00:00:00Z]
       }
 
-      assert for_digest(
-               built_at,
-               history(recorded, [create, late, added], applied),
-               @entity_types
-             ) ==
-               :error
+      history = history(recorded, [create, late, added], applied)
+
+      assert for_digest(at(history, added.version), history, @entity_types) == :error
     end
 
     # The digest a clean history records can come from a Hologram that spelled the model another
@@ -4465,7 +4507,9 @@ defmodule Hologram.Sync.LensTest do
           {version, DateTime.add(~U[2026-01-01 00:00:00Z], day, :day)}
         end)
 
-      assert {:ok, lens} = for_digest("h1", history(recorded, migrations, applied), @entity_types)
+      history = history(recorded, migrations, applied)
+
+      assert {:ok, lens} = for_digest(at(history, "20260103000000000"), history, @entity_types)
       assert old_attribute(lens, Module39, :score) == :points
     end
 
@@ -4491,7 +4535,9 @@ defmodule Hologram.Sync.LensTest do
 
       deleting = List.replace_at(migrations, 3, %{ops: ops, version: "20260104000000000"})
 
-      assert {:ok, lens} = for_digest("h1", history(recorded, deleting), @entity_types)
+      history = history(recorded, deleting)
+
+      assert {:ok, lens} = for_digest(at(history, "20260103000000000"), history, @entity_types)
 
       row = member_row()
       delta = Frame.put_entity(row, %{})
@@ -4510,7 +4556,9 @@ defmodule Hologram.Sync.LensTest do
           version: "20260104000000000"
         })
 
-      assert for_digest("h1", history(recorded, deleting), @entity_types) == :error
+      history = history(recorded, deleting)
+
+      assert for_digest(at(history, "20260103000000000"), history, @entity_types) == :error
     end
 
     test "serves nothing from a point whose files a fold refuses" do
@@ -4527,18 +4575,21 @@ defmodule Hologram.Sync.LensTest do
       # the draft, and the point folded through the drafted ones.
       history = %{history(recorded, migrations) | migrations: drafted}
 
-      assert for_digest("h1", history, @entity_types) == :error
+      assert for_digest(at(history, "20260103000000000"), history, @entity_types) == :error
     end
 
     # A Hologram whose model term differs from the one that applied a file builds bundles under a
     # digest the table never recorded.
     test "serves a digest this Hologram works out for a point the table records another for" do
-      %{migrations: migrations} = history()
+      %{migrations: [first | _later]} = history()
 
-      first_model = Model.fold(Model.empty(), hd(migrations).ops)
+      digest =
+        Model.empty()
+        |> Model.fold(first.ops)
+        |> Model.digest()
+        |> History.client_digest([first.version])
 
-      assert {:ok, lens} =
-               for_digest(Model.digest(first_model), history(), @entity_types)
+      assert {:ok, lens} = for_digest(digest, history(), @entity_types)
 
       assert old_attribute(lens, Module39, :score) == :points
     end

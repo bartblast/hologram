@@ -7,6 +7,7 @@ defmodule Hologram.Migration.History do
   # so the lens serving an old tab (see `Hologram.Sync.Lens`) and the translation of an old tab's
   # writes place a digest the same way.
 
+  alias Hologram.Commons.CryptographicUtils
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
   alias Hologram.DB.ModelHistory
@@ -17,6 +18,7 @@ defmodule Hologram.Migration.History do
 
   @type t :: %{
           applied: %{String.t() => DateTime.t()},
+          client_digest: String.t(),
           data_model_digest: String.t(),
           migrations: list(%{atom => any}),
           positions: %{String.t() => list(String.t())},
@@ -26,6 +28,9 @@ defmodule Hologram.Migration.History do
   # An op, the model before and after it, and the model the chunk its file renders it in leaves,
   # which is where the rows at rest took an attribute's declared default from.
   @type step :: {%{atom => any}, %{atom => any}, %{atom => any}, %{atom => any}}
+
+  # Bytes of the client digest, as many as a data model digest has, so the two share a shape.
+  @digest_bytes 16
 
   # How long a process waiting for another to work out a cached answer sleeps between looks.
   @wait_ms 5
@@ -37,19 +42,39 @@ defmodule Hologram.Migration.History do
   @lock_ms 100
 
   @doc """
+  Returns the client digest of a build of the given data model digest with migration files of the
+  given versions: the digest a bundle built from them carries, and every point of the history is
+  known by. Two builds share it only when they have the same model and the same files, so a
+  migration that ends at a model of the same digest - two attributes swapping names through a
+  temporary one, or one deleted and added again - still gives its bundles a digest of their own.
+  With no versions it is the data model digest itself. It has a data model digest's shape.
+  """
+  @spec client_digest(String.t(), list(String.t())) :: String.t()
+  def client_digest(data_model_digest, []), do: data_model_digest
+
+  def client_digest(data_model_digest, versions) do
+    # Pins the binary format, like `Hologram.Entity.Model.digest/1`.
+    {data_model_digest, Enum.sort(versions)}
+    |> :erlang.term_to_binary([:deterministic, minor_version: 2])
+    |> CryptographicUtils.short_digest(@digest_bytes)
+  end
+
+  @doc """
   Returns the history built from every version the migration table records with its data model
   digest, the release's migrations as `Hologram.Migration.Loader.list!/0` gives them, and when each
   recorded version was applied.
 
-  Each version stands for the digest the table records for it, and for the digest this Hologram
-  works out for the model its file leaves: a deploy of a Hologram whose model term differs from the
-  one that applied a file builds bundles under a digest the table never recorded. Only the running
-  Hologram's is worked out, so a bundle of a release in between whose Hologram spelled the term
-  another way still can't be placed. A digest can stand for several versions - a rename and back, or
-  two attributes swapping names - each listed, the latest first.
+  Each point is known by its client digest (see `client_digest/2`): the digest of the model there
+  with the versions of every file up to it. A version is placed under two: the one of the digest the
+  table records for it, and the one of the digest this Hologram works out for the model its file
+  leaves, since a deploy of a Hologram whose model term differs from the one that applied a file
+  builds bundles under a digest the table never recorded. Only the running Hologram's is worked out,
+  so a bundle of a release in between whose Hologram spelled the term another way still can't be
+  placed. A recorded version the release has no file for is placed nowhere. A client digest names
+  one point, listed as the one version it stands for.
 
   The history also holds the digest of the data model all the files fold to, which is the running
-  model's when the release is consistent.
+  model's when the release is consistent, and the client digest of a build with all of them.
   """
   @spec build(
           %{String.t() => String.t()},
@@ -57,32 +82,28 @@ defmodule Hologram.Migration.History do
           %{String.t() => DateTime.t()}
         ) :: t
   def build(recorded, migrations, applied \\ %{}) do
-    {model, computed} =
-      Enum.reduce(migrations, {Model.empty(), []}, fn migration, {model, acc} ->
+    {model, _versions, positions} =
+      Enum.reduce(migrations, {Model.empty(), [], %{}}, fn migration, {model, versions, acc} ->
         folded = Model.fold(model, migration.ops)
+        versions = [migration.version | versions]
+        digests = [Model.digest(folded) | List.wrap(Map.get(recorded, migration.version))]
 
-        {folded, [{migration.version, Model.digest(folded)} | acc]}
+        acc =
+          Enum.reduce(
+            digests,
+            acc,
+            &Map.put(&2, client_digest(&1, versions), [migration.version])
+          )
+
+        {folded, versions, acc}
       end)
 
-    positions =
-      recorded
-      |> Enum.concat(computed)
-      |> Enum.group_by(
-        fn {_version, data_model_digest} -> data_model_digest end,
-        fn {version, _digest} -> version end
-      )
-      |> Map.new(fn {data_model_digest, versions} ->
-        latest_first =
-          versions
-          |> Enum.uniq()
-          |> Enum.sort(:desc)
-
-        {data_model_digest, latest_first}
-      end)
+    data_model_digest = Model.digest(model)
 
     %{
       applied: applied,
-      data_model_digest: Model.digest(model),
+      client_digest: client_digest(data_model_digest, Enum.map(migrations, & &1.version)),
+      data_model_digest: data_model_digest,
       migrations: migrations,
       positions: positions,
       recorded: recorded
@@ -155,14 +176,9 @@ defmodule Hologram.Migration.History do
   after it. `:current` when the digest is the running model's, `:unknown` when it names no point
   the history can place.
 
-  A digest standing for several points is read from the latest, which has the fewest steps to take.
-  That holds as long as a bundle built at any of them means the same by each name, so when a name
-  stood for something else at an earlier one, as with two attributes swapping names since, the
-  digest is unknown: a batch says only its digest, and its values would land under each other's
-  names. What was deleted and added again in between under its name isn't told apart, as nothing
-  else has the name. A swap that ends at the running model isn't caught, since its digest is the
-  running model's and a current tab has it too. When one of the points can't be placed, the digest
-  is unknown, as it is to the lens.
+  A client digest names one point (see `build/3`), so a bundle built before two attributes swapped
+  names, even when the swap ends at the running model's digest, is told apart from a current one
+  and given the swap's steps.
 
   The model at each point and the ops after it are worked out once and kept for the running model;
   the steps are folded from them on each call, so the models of a long chain aren't kept one per
@@ -187,10 +203,10 @@ defmodule Hologram.Migration.History do
 
   @doc """
   Returns what `steps_since/1` answers for the given digest, given the history (see `build/3`),
-  whose data model digest stands for the running model's.
+  whose client digest stands for the running build's.
   """
   @spec steps_since(String.t(), t) :: :current | :unknown | {:ok, list(step)}
-  def steps_since(data_model_digest, %{data_model_digest: data_model_digest}), do: :current
+  def steps_since(client_digest, %{client_digest: client_digest}), do: :current
 
   def steps_since(data_model_digest, history) do
     since(data_model_digest, history, &point(&1, history))

@@ -46,11 +46,122 @@ defmodule Hologram.Migration.HistoryTest do
   # The model the given files' ops leave, folded file by file.
   defp fold(files), do: Enum.reduce(files, Model.empty(), &Model.fold(&2, &1))
 
+  # The digest of the model the given files' ops leave.
+  defp digest_of(files) do
+    files
+    |> fold()
+    |> Model.digest()
+  end
+
+  # The client digest a bundle built at the given version sends, of the digest the table records
+  # for it.
+  defp at(history, version) do
+    versions =
+      for migration <- history.migrations, migration.version <= version, do: migration.version
+
+    client_digest(Map.fetch!(history.recorded, version), versions)
+  end
+
+  # Three attributes, the second file swaps `left` and `right` through a temporary name, so the
+  # first two points have one data model digest with each value under the other's name, and the
+  # third adds `note`.
+  defp swap_migrations do
+    create = [
+      %{op: :create_entity_type, entity_type: Module39},
+      %{op: :add_attribute, entity_type: Module39, name: :left, type: :integer, opts: []},
+      %{op: :add_attribute, entity_type: Module39, name: :right, type: :integer, opts: []}
+    ]
+
+    swap =
+      for {from, to} <- [left: :middle, right: :left, middle: :right],
+          do: %{op: :rename_attribute, entity_type: Module39, from: from, to: to}
+
+    [
+      %{ops: create, version: "20260101000000000"},
+      %{ops: swap, version: "20260102000000000"},
+      %{ops: [@add_note], version: "20260103000000000"}
+    ]
+  end
+
+  describe "client_digest/2" do
+    test "is the data model digest itself with no versions" do
+      assert client_digest("0123456789abcdef0123456789abcdef", []) ==
+               "0123456789abcdef0123456789abcdef"
+    end
+
+    test "has a data model digest's shape" do
+      assert client_digest("h1", ["20260101000000000"]) =~ ~r/\A[0-9a-f]{32}\z/
+    end
+
+    test "differs for different versions, and not for their order" do
+      first = client_digest("h1", ["20260101000000000"])
+      both = client_digest("h1", ["20260101000000000", "20260102000000000"])
+
+      assert first != both
+      assert first != client_digest("h2", ["20260101000000000"])
+      assert client_digest("h1", ["20260102000000000", "20260101000000000"]) == both
+    end
+  end
+
+  describe "build/3" do
+    test "places each point of one data model digest under a client digest of its own" do
+      migrations = swap_migrations()
+      [%{ops: create}, %{ops: swap}, _note] = migrations
+      swapped = digest_of([create, swap])
+
+      # The swap ends at the model the first file left.
+      assert digest_of([create]) == swapped
+
+      history = build(%{}, migrations)
+
+      first = client_digest(swapped, ["20260101000000000"])
+      second = client_digest(swapped, ["20260101000000000", "20260102000000000"])
+
+      assert positions(history, first) == {:ok, ["20260101000000000"]}
+      assert positions(history, second) == {:ok, ["20260102000000000"]}
+      assert positions(history, swapped) == :error
+    end
+
+    # A Hologram that spelled the model term another way recorded a digest this one doesn't work
+    # out, and its bundles carry that one.
+    test "places a point under the digest the table records and the one this Hologram works out" do
+      history = history()
+      versions = ["20260101000000000", "20260102000000000"]
+
+      assert positions(history, client_digest("h2", versions)) ==
+               {:ok, ["20260102000000000"]}
+
+      computed = digest_of([@create, [@to_score]])
+
+      assert positions(history, client_digest(computed, versions)) ==
+               {:ok, ["20260102000000000"]}
+    end
+
+    test "places no recorded version the release has no file for" do
+      history = build(%{"20260101000000000" => "h1"}, [])
+
+      assert history.positions == %{}
+    end
+
+    test "holds the client digest of a build with every file" do
+      history = history()
+      versions = Enum.map(history.migrations, & &1.version)
+
+      assert history.client_digest == client_digest(history.data_model_digest, versions)
+    end
+
+    test "holds the data model digest as the client digest with no files" do
+      history = build(%{}, [])
+
+      assert history.client_digest == Model.digest(Model.empty())
+    end
+  end
+
   describe "steps_since/2" do
-    test "answers the running data model's digest as current" do
+    test "answers the running build's client digest as current" do
       history = history()
 
-      assert steps_since(history.data_model_digest, history) == :current
+      assert steps_since(history.client_digest, history) == :current
     end
 
     test "answers a digest naming no point as unknown" do
@@ -73,7 +184,9 @@ defmodule Hologram.Migration.HistoryTest do
       renamed_back = fold([@create, [@to_score], [@to_points]])
       noted = fold([@create, [@to_score], [@to_points], [@add_note]])
 
-      assert steps_since("h2", history()) ==
+      history = history()
+
+      assert steps_since(at(history, "20260102000000000"), history) ==
                {:ok,
                 [
                   {@to_points, fold([@create, [@to_score]]), renamed_back, renamed_back},
@@ -94,13 +207,14 @@ defmodule Hologram.Migration.HistoryTest do
       ]
 
       recorded = %{"20260101000000000" => "h1", "20260102000000000" => "h2"}
+      history = build(recorded, migrations)
 
       first = fold([@create])
       added = fold([@create, Enum.take(file, 1)])
       defaulted = fold([@create, Enum.take(file, 2)])
       renamed = fold([@create, file])
 
-      assert steps_since("h1", build(recorded, migrations)) ==
+      assert steps_since(at(history, "20260101000000000"), history) ==
                {:ok,
                 [
                   {Enum.at(file, 0), first, added, defaulted},
@@ -109,29 +223,26 @@ defmodule Hologram.Migration.HistoryTest do
                 ]}
     end
 
-    test "reads a digest recorded at several points from the latest" do
+    test "reads the steps of each point of one recorded digest from that point" do
+      history = history()
       renamed_back = fold([@create, [@to_score], [@to_points]])
       noted = fold([@create, [@to_score], [@to_points], [@add_note]])
 
-      assert steps_since("h1", history()) == {:ok, [{@add_note, renamed_back, noted, noted}]}
+      assert steps_since(at(history, "20260103000000000"), history) ==
+               {:ok, [{@add_note, renamed_back, noted, noted}]}
+
+      assert {:ok,
+              [
+                {@to_score, _created, _renamed, _chunk},
+                {@to_points, _renamed_again, _renamed_back, _chunk_again},
+                {@add_note, _pre_model, _post_model, _chunk_model}
+              ]} =
+               steps_since(at(history, "20260101000000000"), history)
     end
 
-    test "answers a digest as unknown when a name stood for another member at an earlier point" do
-      create = [
-        %{op: :create_entity_type, entity_type: Module39},
-        %{op: :add_attribute, entity_type: Module39, name: :left, type: :integer, opts: []},
-        %{op: :add_attribute, entity_type: Module39, name: :right, type: :integer, opts: []}
-      ]
-
-      swap =
-        for {from, to} <- [left: :middle, right: :left, middle: :right],
-            do: %{op: :rename_attribute, entity_type: Module39, from: from, to: to}
-
-      migrations = [
-        %{ops: create, version: "20260101000000000"},
-        %{ops: swap, version: "20260102000000000"},
-        %{ops: [@add_note], version: "20260103000000000"}
-      ]
+    test "returns a swap's steps to a point before it that has the same data model digest" do
+      migrations = swap_migrations()
+      [_create, %{ops: swap}, _note] = migrations
 
       recorded = %{
         "20260101000000000" => "h1",
@@ -139,36 +250,13 @@ defmodule Hologram.Migration.HistoryTest do
         "20260103000000000" => "h3"
       }
 
-      assert steps_since("h1", build(recorded, migrations)) == :unknown
-    end
+      history = build(recorded, migrations)
 
-    test "reads a digest recorded at several points from the latest when a name changes after it" do
-      rename_back = [
-        %{op: :rename_attribute, entity_type: Module39, from: :points, to: :score},
-        %{op: :rename_attribute, entity_type: Module39, from: :score, to: :points}
-      ]
+      assert {:ok, steps} = steps_since(at(history, "20260101000000000"), history)
+      assert Enum.map(steps, &elem(&1, 0)) == Enum.concat(swap, [@add_note])
 
-      create = [
-        %{op: :create_entity_type, entity_type: Module39},
-        %{op: :add_attribute, entity_type: Module39, name: :points, type: :integer, opts: []}
-      ]
-
-      rename = %{op: :rename_attribute, entity_type: Module39, from: :points, to: :total}
-
-      migrations = [
-        %{ops: create, version: "20260101000000000"},
-        %{ops: rename_back, version: "20260102000000000"},
-        %{ops: [rename], version: "20260103000000000"}
-      ]
-
-      recorded = %{
-        "20260101000000000" => "h1",
-        "20260102000000000" => "h1",
-        "20260103000000000" => "h3"
-      }
-
-      assert {:ok, [{^rename, _pre_model, _post_model, _chunk_model}]} =
-               steps_since("h1", build(recorded, migrations))
+      assert {:ok, [{@add_note, _pre_model, _post_model, _chunk_model}]} =
+               steps_since(at(history, "20260102000000000"), history)
     end
 
     # The earlier point's file was removed from the release, so the history can't compare it.
@@ -184,14 +272,15 @@ defmodule Hologram.Migration.HistoryTest do
     # The latest point's file was removed from the release, so the history can't say what it held.
     test "answers a digest as unknown when its latest point can't be placed" do
       history = history()
+      digest = at(history, "20260103000000000")
 
-      assert steps_since("h1", %{history | migrations: List.delete_at(history.migrations, 2)}) ==
+      assert steps_since(digest, %{history | migrations: List.delete_at(history.migrations, 2)}) ==
                :unknown
     end
   end
 
   describe "steps_before/2" do
-    test "returns each op up to the latest point of the digest with the models around it" do
+    test "returns each op up to the point of the digest with the models around it" do
       [create, add] = @create
       created = fold([[create]])
       added = fold([@create])
@@ -203,11 +292,13 @@ defmodule Hologram.Migration.HistoryTest do
         {@to_score, added, renamed, renamed}
       ]
 
-      assert steps_before("h2", history()) == steps
+      history = history()
+
+      assert steps_before(at(history, "20260102000000000"), history) == steps
 
       renamed_back = fold([@create, [@to_score], [@to_points]])
 
-      assert steps_before("h1", history()) ==
+      assert steps_before(at(history, "20260103000000000"), history) ==
                Enum.concat(steps, [{@to_points, renamed, renamed_back, renamed_back}])
     end
 
@@ -216,7 +307,9 @@ defmodule Hologram.Migration.HistoryTest do
 
       assert steps_before("made-up", history) == []
 
-      assert steps_before("h1", %{history | migrations: List.delete_at(history.migrations, 2)}) ==
+      digest = at(history, "20260103000000000")
+
+      assert steps_before(digest, %{history | migrations: List.delete_at(history.migrations, 2)}) ==
                []
     end
   end

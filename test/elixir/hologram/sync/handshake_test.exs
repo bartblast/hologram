@@ -42,6 +42,9 @@ defmodule Hologram.Sync.HandshakeTest do
   end
 
   @old_version "20260101000000000"
+
+  # What a bundle built at the old point sends (see `Hologram.Migration.History.client_digest/2`).
+  @old_client_digest History.client_digest("0ld", [@old_version])
   @current_version "20260201000000000"
 
   # A history as the migration table and the release's migrations give it, stood in the history's
@@ -78,7 +81,12 @@ defmodule Hologram.Sync.HandshakeTest do
   end
 
   defp old_greeting(overrides \\ %{}) do
-    greeting(Map.merge(%{data_model_digest: "0ld", synced_types: ["MyApp.OldTask"]}, overrides))
+    greeting(
+      Map.merge(
+        %{data_model_digest: @old_client_digest, synced_types: ["MyApp.OldTask"]},
+        overrides
+      )
+    )
   end
 
   defp greeting(overrides \\ %{}) do

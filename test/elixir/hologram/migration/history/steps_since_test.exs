@@ -34,7 +34,9 @@ defmodule Hologram.Migration.History.StepsSinceTest do
 
     at_point = Model.fold(Model.empty(), @create)
 
-    assert {:ok, [{@rename, ^at_point, _renamed, _chunk_model}]} = History.steps_since("h1")
+    digest = History.client_digest("h1", ["20260101000000000"])
+
+    assert {:ok, [{@rename, ^at_point, _renamed, _chunk_model}]} = History.steps_since(digest)
 
     assert {:ok, ^at_point, [[@rename]]} =
              :persistent_term.get({History, :point, Model.digest(), ["20260101000000000"]})
@@ -111,6 +113,5 @@ defmodule Hologram.Migration.History.StepsSinceTest do
 
     assert history.recorded == %{"00000000000000001" => data_model_digest}
     assert history.applied == %{"00000000000000001" => applied_at}
-    assert History.positions(history, data_model_digest) == {:ok, ["00000000000000001"]}
   end
 end
