@@ -4313,6 +4313,50 @@ defmodule Hologram.WriteBatch.OldModelTest do
              run(%{batch | "data_model_digest" => @old_client_digest}, server(member.id))
   end
 
+  # The running build's digest names its migration files with its model, so a tab of the build
+  # resending a batch is answered as one of the build, whose writes are read as they arrived.
+  test "answers a grant made again since for a resent revocation of a build whose migrations make its digest" do
+    on_exit(&History.reset_cache/0)
+
+    client_digest = History.client_digest(Model.digest(), [@old_version, @current_version])
+    :persistent_term.put({History, :client_digest, Model.digest()}, client_digest)
+
+    member = create_user("client-digest-revoke-member@example.com")
+    user = create_user("client-digest-revoke-user@example.com")
+    resource = DB.create!(Shared.new())
+
+    Auth.grant_role(member, :member, resource)
+    Auth.grant_role(user, :member, resource)
+
+    id = RoleGrant.derive_id(user.id, Shared, resource.id, :member)
+    grant = EntityOperations.get(RoleGrant, id)
+
+    write = %{
+      "op" => "delete",
+      "entity_type" => inspect(RoleGrant),
+      "entity_id" => id,
+      "old_data" => %{
+        "entity_id" => resource.id,
+        "entity_type" => inspect(Shared),
+        "role" => "member",
+        "user_id" => user.id
+      },
+      "stamp" => stamp_above(grant)
+    }
+
+    batch = envelope([write], data_model_digest: client_digest)
+
+    assert {:ok, %{"status" => "confirmed", "replacement_values" => %{}}} =
+             run(batch, server(member.id))
+
+    Auth.grant_role(user, :member, resource)
+
+    assert {:ok, %{"replacement_values" => %{"0" => row}}} = run(batch, server(member.id))
+
+    assert row["id"] == id
+    assert row["role"] == "member"
+  end
+
   test "answers a grant made again since for a resent old revocation its own model recorded" do
     member = create_user("native-revoke-member@example.com")
     user = create_user("native-revoke-user@example.com")

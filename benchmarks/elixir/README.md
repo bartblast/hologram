@@ -94,11 +94,11 @@ build_page_js/5        233.59        4.28 ms    ±12.15%        4.30 ms        5
 ```
 
 
-### ✅ compiler » build_sync_constants_2
+### ✅ compiler » build_sync_constants_3
 
 ```
 Name                             ips        average  deviation         median         99th %
-build_sync_constants/2        2.17 K      460.90 μs     ±8.88%      454.92 μs      549.11 μs
+build_sync_constants/3        2.17 K      460.90 μs     ±8.88%      454.92 μs      549.11 μs
 ```
 
 

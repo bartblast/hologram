@@ -689,8 +689,10 @@ defmodule Hologram.Realtime.SSE do
     # synced whole holds rows no query of its asks for. Whether its browser checks permissions: a
     # client filled without the checks holds rows carrying no verdicts. And the model the rows were
     # read under, which a migration can change at rest - named by the build's client digest, as a
-    # migration that ends at the same model can change what its rows mean. Read once, so the place
-    # and the check of an old client's lens below are of one model.
+    # migration that ends at the same model can change what its rows mean. The model digest is read
+    # once for the checks of an old client's lens below. The client digest reads the model on its
+    # own, so a model swapped in between, which only a dev reload does, has the place name the
+    # newer one.
     data_model_digest = Model.digest()
 
     lazy_types = Enum.filter(synced_types, &QueryCache.lazy?/1)

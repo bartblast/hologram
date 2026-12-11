@@ -54,7 +54,7 @@ defmodule Hologram.DB.QueryCache do
 
   @doc """
   Returns the entity types sync sends rows of, sorted - as the build listed them (see
-  `Hologram.Compiler.build_sync_constants/2`). A type left out is one no browser code reads and no
+  `Hologram.Compiler.build_sync_constants/3`). A type left out is one no browser code reads and no
   rule a browser answers reads, save through a type no session may read, so no browser gets its
   rows.
   """
@@ -66,7 +66,7 @@ defmodule Hologram.DB.QueryCache do
   @doc """
   Returns the entity types sync sends only the rows of the queries reading them, sorted - those of
   the synced types declared `sync_mode: :lazy`, as the build listed them (see
-  `Hologram.Compiler.build_sync_constants/2`).
+  `Hologram.Compiler.build_sync_constants/3`).
   """
   @spec lazy_types() :: list(module)
   def lazy_types do

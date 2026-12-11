@@ -328,8 +328,15 @@ defmodule Hologram.Migration.History do
     :ok
   end
 
-  # Listed in a process of its own, like the history's files (see uncapped/1).
-  defp release_versions do
+  @doc """
+  Returns the versions of the release's finalized migrations, as `Hologram.Migration.Loader.list!/0`
+  lists them, or none when their files fail to list, two of one version for instance. The running
+  build's client digest takes them (see `client_digest/0`), and so does the bundle's (see
+  `Hologram.Compiler.build_sync_constants/3`), so a bundle and the build it came with agree.
+  """
+  @spec release_versions() :: list(String.t())
+  def release_versions do
+    # Listed in a process of its own, like the history's files (see uncapped/1).
     uncapped(fn -> Enum.map(Loader.list!(), & &1.version) end)
   rescue
     Hologram.CompileError -> []

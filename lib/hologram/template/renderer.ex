@@ -1312,7 +1312,7 @@ defmodule Hologram.Template.Renderer do
 
   # The browser answers a derived field's query from the rows sync sends it, so every type the query
   # reads has to be one sync sends. The build lists those from the names browser code spells (see
-  # Hologram.Compiler.build_sync_constants/2), so a type reached only through a name the code builds
+  # Hologram.Compiler.build_sync_constants/3), so a type reached only through a name the code builds
   # at run time is missing - and without this the browser would show the rows the render carried and
   # never update them.
   #

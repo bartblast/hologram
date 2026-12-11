@@ -39,7 +39,8 @@ Benchee.run(
       |> Compiler.list_reach_by_page(call_graph)
       |> Compiler.build_kept_page_reach(permission_checking_pages, module_info_plt, ir_plt)
 
-    Compiler.build_sync_constants(reach_by_page, module_info_plt)
+    # The suite declares no migration.
+    Compiler.build_sync_constants(reach_by_page, module_info_plt, [])
   end,
   formatters: [
     Benchee.Formatters.Console,

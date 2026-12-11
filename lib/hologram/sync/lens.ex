@@ -288,8 +288,9 @@ defmodule Hologram.Sync.Lens do
   end
 
   @doc """
-  Drops what `for_digest/1` keeps, the history it read included, for tests that change the
-  migration table.
+  Drops what `for_digest/1` keeps, the history it read included: on each compile and start of the
+  app, since a migration file added while the data model stays changes what a kept lens must hold,
+  and in tests that change the migration table.
   """
   @spec reset_cache() :: :ok
   def reset_cache do
@@ -1951,8 +1952,8 @@ defmodule Hologram.Sync.Lens do
   # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
   defp reference_key(name), do: :"#{name}_id"
 
-  # Each point's lens, or that it can't be served, under a key of its own: one per version, and
-  # never written again for the same current model.
+  # Each point's lens, or that it can't be served, under a key of its own: one per version, kept
+  # for the same current model until a compile or start of the app drops it (see `reset_cache/0`).
   defp cached_lens(current_digest, version, history, entity_types) do
     History.cached({__MODULE__, :lens, current_digest, version}, current_digest, fn ->
       case lens_at(version, history, entity_types) do

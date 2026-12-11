@@ -964,18 +964,6 @@ defmodule Hologram.Reflection do
   end
 
   @doc """
-  Lists the modules the given module info PLT records as Hologram migrations, drafts included,
-  sorted by name, without listing any directory, reading any BEAM or asking the code server about
-  any module.
-  """
-  @spec list_migrations(PLT.t()) :: list(module)
-  def list_migrations(module_info_plt) do
-    module_info_plt
-    |> PLT.keys(%{migration?: true})
-    |> Enum.sort()
-  end
-
-  @doc """
   Lists the Hologram global role modules of Hologram and of the loaded OTP applications that depend
   on it, directly or through other applications, sorted by name: the modules whose beam in an
   application's ebin directory exports

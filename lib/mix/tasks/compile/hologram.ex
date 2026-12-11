@@ -133,6 +133,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   alias Hologram.Policy.Edges
   alias Hologram.Policy.Validator, as: PolicyValidator
   alias Hologram.Reflection
+  alias Hologram.Sync.Lens
   alias Hologram.Sync.Rules
 
   # How long an empty lock file is respected before it is presumed abandoned
@@ -1578,8 +1579,10 @@ defmodule Mix.Tasks.Compile.Hologram do
     # was valid refused.
     Compiler.validate_query_chains!(reach_by_page, module_info_plt)
 
+    # The migrations listed as the running build lists them, so the bundle's client digest names
+    # the point the server places the build at.
     sync_constants =
-      Compiler.build_sync_constants(reach_by_page, module_info_plt)
+      Compiler.build_sync_constants(reach_by_page, module_info_plt, History.release_versions())
 
     # Derived from every page's reach rather than from the bundles, so the dumps are whole before
     # the first batch, whatever batch the batches stop at.
@@ -2118,12 +2121,12 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # Replaces what the running app knows of the data model. The caches derived from the model cache
-  # are dropped with it, and so is the migration history kept for it, since a compile can add or
-  # finalize a migration while the model stays.
+  # are dropped with it, and so are the migration history and the lenses kept for it, since a
+  # compile can add or finalize a migration while the model stays.
   defp put_model_facts(entity_types, role_modules, user_entity) do
     RoleGrant.reset_resolution_cache()
     Model.put_facts(entity_types, role_modules, user_entity)
-    History.reset_cache()
+    Lens.reset_cache()
     Policy.reset_model_facts_cache()
     Edges.reset_index_cache()
     Rules.reset_cache()
@@ -2191,7 +2194,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # Whether the migrations the data layer's client digest was derived with can have moved (see
-  # Hologram.Compiler.build_sync_constants/2): an added, edited or removed migration module moves
+  # Hologram.Compiler.build_sync_constants/3): an added, edited or removed migration module moves
   # them, a finalized one changing the digest while the data model stays. Kept apart from
   # data_model_changed?/2, since a migration moves no vocabulary and no derived definition. A
   # removed module's kind cannot be read any more, so a removal counts.

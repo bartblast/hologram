@@ -1660,23 +1660,6 @@ defmodule Hologram.ReflectionTest do
     end
   end
 
-  describe "list_migrations/1" do
-    setup do
-      [module_info_plt: PLT.start()]
-    end
-
-    test "lists the migrations the PLT records, sorted by name, without consulting the code path",
-         %{module_info_plt: module_info_plt} do
-      PLT.put(module_info_plt, [
-        {Ccc.Ddd, %{migration?: true}},
-        {Aaa.Bbb, %{migration?: true}},
-        {Entity.Module1, %{migration?: false}}
-      ])
-
-      assert list_migrations(module_info_plt) == [Aaa.Bbb, Ccc.Ddd]
-    end
-  end
-
   describe "list_roles/1" do
     setup do
       [module_info_plt: PLT.start()]

@@ -26,7 +26,6 @@ defmodule Hologram.Compiler do
   alias Hologram.Entity.Validator
   alias Hologram.Job
   alias Hologram.Migration.History
-  alias Hologram.Migration.Loader
   alias Hologram.Policy
   alias Hologram.Policy.Edges
   alias Hologram.Query.Ordering
@@ -205,7 +204,7 @@ defmodule Hologram.Compiler do
         }
 
   @typedoc """
-  What the client's data layer is compiled with (see `build_sync_constants/2`).
+  What the client's data layer is compiled with (see `build_sync_constants/3`).
   """
   @type sync_constants :: %{
           data_model_digest: String.t() | nil,
@@ -461,7 +460,7 @@ defmodule Hologram.Compiler do
 
   Whether the app has a grant store at all is not asked here: a data model with no user entity
   type has none - the framework's grant entity joins the data model only with one - and what syncs
-  the grant rows checks that where it reads this list (see `build_sync_constants/2`).
+  the grant rows checks that where it reads this list (see `build_sync_constants/3`).
   """
   @spec pages_checking_permissions([{module, page_reach}]) :: list(module)
   def pages_checking_permissions(reach_by_page) do
@@ -500,13 +499,13 @@ defmodule Hologram.Compiler do
   What it gates is build-wide: the related rows a checking query embeds beside the rows it returns
   (see `Hologram.Query.Window.embed/2`), the types sync sends for the rules to read, and the
   server's verdicts its rows carry. The rules and roles ship with every build that has a data model (see
-  `build_sync_constants/2`).
+  `build_sync_constants/3`).
 
   Whether the data model has a grant store is not asked: one with no user entity type has none,
   but its pages still check rules that name no role - an app with no logins calls `can?/3` for
   the anonymous session, and the browser answers it from the server's verdicts like any other. What
   needs the grant store, the grant type's rows, checks for it on its own (see
-  `build_sync_constants/2`).
+  `build_sync_constants/3`).
   """
   @spec permission_checking?(%{module => kept_page_reach}) :: boolean
   def permission_checking?(reach_by_page) do
@@ -882,7 +881,7 @@ defmodule Hologram.Compiler do
   from the given IR PLT, which the modules it lacks are built into first. They name what the page's
   code reads of the data model without a walk of it: a relationship it includes or a path goes
   through, a derived field it reads, a field a template reads off a row (see
-  `build_sync_constants/2`). Every function is read but Elixir's and Hologram's, which never name
+  `build_sync_constants/3`). Every function is read but Elixir's and Hologram's, which never name
   the app's model, and the generated functions of entity types and Ecto schemas
   (`__relationships__/0`, `__schema__/1` and the like), which name every relationship and field
   their module declares. Kept whole, not narrowed to the names the model declares now: a model
@@ -1155,7 +1154,7 @@ defmodule Hologram.Compiler do
 
   @doc """
   Builds the page types PLT, where the keys are page modules and the values are the synced types a
-  session on each page fills first (see the `:page_types` of `build_sync_constants/2`), and returns
+  session on each page fills first (see the `:page_types` of `build_sync_constants/3`), and returns
   it with the path to dump it at.
   """
   @spec build_page_types_plt(%{module => list(module)}, T.opts()) :: {PLT.t(), T.file_path()}
@@ -2650,12 +2649,12 @@ defmodule Hologram.Compiler do
 
   `:data_model_digest` is the client digest of the build (see
   `Hologram.Migration.History.client_digest/2`): the digest of the project's data model, of every
-  entity type and global role the module info PLT records, whatever the pages reach, with the
-  versions of the finalized migrations it records - so that two builds share it only when they have
-  the same model and the same migration files, and a migration that leaves the model's digest as it
-  was still sets a tab of the build before it apart. It is the model's digest itself for a project
-  with no finalized migration, and nil when the PLT records no entity type: the application declares
-  no data model.
+  entity type and global role the module info PLT records, whatever the pages reach, with the given
+  versions of the release's finalized migrations (see `Hologram.Migration.History.release_versions/0`)
+  - so that two builds share it only when they have the same model and the same migration files,
+  and a migration that leaves the model's digest as it was still sets a tab of the build before it
+  apart. It is the model's digest itself for a project with no finalized migration, and nil when the
+  PLT records no entity type: the application declares no data model.
 
   `:policy_digest` is the digest of the rules of those same entity types (see
   `Hologram.Policy.digest/1`), nil with the data model digest. A client greets with it, and a server
@@ -2695,10 +2694,11 @@ defmodule Hologram.Compiler do
   the page the client opened is answered before the rest of the app's rows arrive (see
   `Hologram.Sync.PageTypes`).
 
-  Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_sync_constants_2/README.md
+  Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_sync_constants_3/README.md
   """
-  @spec build_sync_constants(%{module => kept_page_reach}, PLT.t()) :: sync_constants
-  def build_sync_constants(reach_by_page, module_info_plt) do
+  @spec build_sync_constants(%{module => kept_page_reach}, PLT.t(), list(String.t())) ::
+          sync_constants
+  def build_sync_constants(reach_by_page, module_info_plt, migration_versions) do
     # One listing, from the module info PLT, for the mentions, the checked set and the data model
     # digest.
     all_entity_types = Reflection.list_entities(module_info_plt)
@@ -2786,7 +2786,7 @@ defmodule Hologram.Compiler do
       |> MapSet.new()
 
     %{
-      data_model_digest: data_model_digest(all_entity_types, role_modules, module_info_plt),
+      data_model_digest: data_model_digest(all_entity_types, role_modules, migration_versions),
       entity_types: entity_types,
       lazy_types: Enum.filter(synced_types, &MapSet.member?(lazy_entity_types, &1)),
       page_types: page_types,
@@ -2799,7 +2799,7 @@ defmodule Hologram.Compiler do
 
   @doc """
   Builds the JavaScript statement that sets the client's data layer constants,
-  `globalThis.Hologram.sync`, from the given sync constants (see `build_sync_constants/2`): the
+  `globalThis.Hologram.sync`, from the given sync constants (see `build_sync_constants/3`): the
   global roles with the role modules carrying each, the model of the entity types the client holds,
   the build's client digest of the project's data model, the digest of the rules it was rendered
   with, the sync protocol version, the entity types sync sends rows of - which a query the browser
@@ -2814,7 +2814,7 @@ defmodule Hologram.Compiler do
   server.
 
   `null` when the APPLICATION declares no entity type - the sync constants carry no data model
-  digest then (see `build_sync_constants/2`) - which is the fact `application.ex` gates the database
+  digest then (see `build_sync_constants/3`) - which is the fact `application.ex` gates the database
   children on and `Handshake.check/1` refuses sync by. The three answer alike on purpose: the
   bundle claims a data layer exactly when the server has one. Null rather than nothing, so a
   client reads one unambiguous value instead of probing for a missing global - and rather than
@@ -3556,7 +3556,8 @@ defmodule Hologram.Compiler do
       |> Map.new(fn {page_module, reach} ->
         {page_module, %{reach | checks_permissions?: false}}
       end)
-      |> build_sync_constants(module_info_plt)
+      # No migration versions: only the page types are read, not the data model digest.
+      |> build_sync_constants(module_info_plt, [])
 
     Map.new(reach_by_page, fn {page_module, _reach} ->
       types =
@@ -4984,28 +4985,16 @@ defmodule Hologram.Compiler do
   end
 
   # The client digest (see Hologram.Migration.History.client_digest/2) of the data model the given
-  # entity type and global role modules declare with the finalized migrations the module info PLT
-  # records, the one the running build answers a client's greeting by - or nil for a project that
-  # declares no entity type and so has no data model.
-  defp data_model_digest([], _role_modules, _module_info_plt), do: nil
+  # entity type and global role modules declare with the given migration versions, the one the
+  # running build answers a client's greeting by - or nil for a project that declares no entity type
+  # and so has no data model.
+  defp data_model_digest([], _role_modules, _migration_versions), do: nil
 
-  defp data_model_digest(entity_types, role_modules, module_info_plt) do
+  defp data_model_digest(entity_types, role_modules, migration_versions) do
     entity_types
     |> Model.from_modules(role_modules)
     |> Model.digest()
-    |> History.client_digest(migration_versions(module_info_plt))
-  end
-
-  # The versions of the finalized migrations the module info PLT records - none when their files are
-  # invalid, as the running build's client digest takes them (see
-  # Hologram.Migration.History.client_digest/0), so the two agree.
-  defp migration_versions(module_info_plt) do
-    module_info_plt
-    |> Reflection.list_migrations()
-    |> Loader.list!()
-    |> Enum.map(& &1.version)
-  rescue
-    Hologram.CompileError -> []
+    |> History.client_digest(migration_versions)
   end
 
   # The application Reflection.list_module_applications/0 names for the module: the first loaded
@@ -5371,7 +5360,7 @@ defmodule Hologram.Compiler do
 
   defp struct_value(_key, value, _values), do: value
 
-  # The entity types sync sends rows of (see build_sync_constants/2), for the build or one page: the
+  # The entity types sync sends rows of (see build_sync_constants/3), for the build or one page: the
   # reached ones, and where permissions are checked on the client, the types their rules read rows of through
   # relationships and the grant type. A chain's types stop before its first type no session may
   # read (see `Hologram.Policy.readable_prefix/2`): no client gets such a row, nor any row reached
@@ -6524,7 +6513,7 @@ defmodule Hologram.Compiler do
   end
 
   # The given entity types and every one they lead to by a name among the given atoms, to a
-  # fixpoint (see build_sync_constants/2), with what each name was found to lead to so far. Each
+  # fixpoint (see build_sync_constants/3), with what each name was found to lead to so far. Each
   # round follows the names of the types the round before added only.
   defp named_entity_types(entity_types, added_types, atoms, named_by) do
     {named, named_by} =
@@ -6680,7 +6669,7 @@ defmodule Hologram.Compiler do
   end
 
   # A page module defines no props, so it never reads anything from the context through one. What
-  # this decides also puts the user type among the synced types (see `build_sync_constants/2`).
+  # this decides also puts the user type among the synced types (see `build_sync_constants/3`).
   defp reads_session_user?(module) do
     Reflection.has_function?(module, :__props__, 0) and
       Enum.any?(module.__props__(), fn {_name, _type, opts} ->
