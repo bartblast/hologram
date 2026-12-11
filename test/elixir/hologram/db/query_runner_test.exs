@@ -755,6 +755,63 @@ defmodule Hologram.DB.QueryRunnerTest do
       assert %Module25{f: %Module4{a: ^day}} = run(term, mapping)
     end
 
+    test "decodes an embedded date with a year below 1" do
+      mapping = Mapper.derive!([Module4, Module13, Module15, Module24, Module25], [])
+
+      for day <- [~D[0000-06-01], ~D[-4713-11-24]] do
+        {:ok, target} =
+          %{a: day, b: ~U[2026-08-16 12:00:00Z], d: 1.5}
+          |> Module4.new()
+          |> create()
+
+        {:ok, source} =
+          %{f_id: target.id}
+          |> Module25.new()
+          |> create()
+
+        term =
+          Module25
+          |> filter(id: ^source.id)
+          |> include(f)
+          |> one()
+          |> Stage.normalize()
+
+        assert %Module25{f: %Module4{a: ^day}} = run(term, mapping)
+      end
+    end
+
+    test "decodes an embedded datetime with a year below 1" do
+      {:ok, target} =
+        %{a: ~D[2026-08-16], b: ~U[-0001-06-01 12:00:00.5Z], d: 1.5}
+        |> Module4.new()
+        |> create()
+
+      {:ok, source} =
+        %{f_id: target.id}
+        |> Module25.new()
+        |> create()
+
+      embedding_term =
+        Module25
+        |> filter(id: ^source.id)
+        |> include(f)
+        |> one()
+        |> Stage.normalize()
+
+      direct_term =
+        Module4
+        |> filter(id: ^target.id)
+        |> one()
+        |> Stage.normalize()
+
+      mapping = Mapper.derive!([Module4, Module13, Module15, Module24, Module25], [])
+
+      embedded = run(embedding_term, mapping).f
+
+      assert embedded.b == run(direct_term, mapping).b
+      assert embedded.b == ~U[-0001-06-01 12:00:00.500000Z]
+    end
+
     # JSON has no number for these, so Postgres spells them as text in an embedded row.
     test "decodes an embedded float that is no finite number the way the column path decodes it" do
       mapping = Mapper.derive!([Module4, Module13, Module15, Module24, Module25], [])
