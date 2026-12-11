@@ -742,6 +742,7 @@ describe("SyncStream", () => {
           frame: {reason: "no place to resume from"},
           kind: "frame",
           lazyTypes: [],
+          syncedTypes: undefined,
         },
         null,
       );
@@ -3766,6 +3767,16 @@ describe("SyncStream", () => {
 
   // The tabs of a browser that have no stream of their own are handed what this one receives.
   describe("telling the group", () => {
+    let originalSync;
+
+    beforeEach(() => {
+      originalSync = globalThis.Hologram.sync;
+    });
+
+    afterEach(() => {
+      globalThis.Hologram.sync = originalSync;
+    });
+
     const frame = () =>
       JSON.stringify({
         applied_seq: null,
@@ -3775,7 +3786,10 @@ describe("SyncStream", () => {
         protocol_version: 1,
       });
 
+    // Naming the types this bundle syncs, which its stream asks the server for.
     it("hands each frame to the group", () => {
+      globalThis.Hologram.sync = {...originalSync, syncedTypes: ["MyApp.Task"]};
+
       const posting = sinon.stub(Tabs, "post");
 
       eventSource.listeners.sync_deltas({data: frame()});
@@ -3787,6 +3801,7 @@ describe("SyncStream", () => {
         frame: JSON.parse(frame()),
         kind: "frame",
         lazyTypes: [],
+        syncedTypes: ["MyApp.Task"],
         writeId: Durability.writeId,
       });
 
