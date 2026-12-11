@@ -4219,6 +4219,7 @@ describe("Durability", () => {
         finalSeq: null,
         landed: [],
         owner: "u1",
+        placeIsWhole: true,
         records: [taskRecord("t1", "Draft copy")],
         syncTokensDigest: null,
         writeId: null,
@@ -4291,6 +4292,28 @@ describe("Durability", () => {
         assert.isNull(await Durability.readBase("place-0"));
       });
 
+      // Rows of a type declared eager since can be partial (see SyncStream.placeIsWhole).
+      it("answers the place as no whole pot when the store says other lazy types", async () => {
+        await seedWithProduct();
+        await Durability.open();
+        await Durability.load();
+
+        const {cursor, placeIsWhole} = await Durability.readBase("place-0");
+
+        assert.equal(cursor, "place-1");
+        assert.isFalse(placeIsWhole);
+      });
+
+      it("answers the place as a whole pot when the store says the bundle's lazy types", async () => {
+        await seedWithProduct({lazyTypes: [PRODUCT]});
+        await Durability.open();
+        await Durability.load();
+
+        const {placeIsWhole} = await Durability.readBase("place-0");
+
+        assert.isTrue(placeIsWhole);
+      });
+
       it("keeps the rows of a type stored while lazy", async () => {
         await seedWithProduct({lazyTypes: [PRODUCT]});
         await Durability.open();
@@ -4332,6 +4355,7 @@ describe("Durability", () => {
           finalSeq: null,
           landed: [],
           owner: "u1",
+          placeIsWhole: true,
           records: [taskRecord("t1", "Draft copy")],
           syncTokensDigest: null,
           writeId: "write-1",
@@ -4349,6 +4373,7 @@ describe("Durability", () => {
         finalSeq: null,
         landed: [],
         owner: "u1",
+        placeIsWhole: true,
         records: [taskRecord("t1", "Draft copy")],
         syncTokensDigest: null,
         writeId: null,
@@ -4378,6 +4403,7 @@ describe("Durability", () => {
         finalSeq: null,
         landed: [],
         owner: "u1",
+        placeIsWhole: true,
         records: [taskRecord("t1", "Draft copy")],
         syncTokensDigest: null,
         writeId: null,
@@ -4432,6 +4458,7 @@ describe("Durability", () => {
         finalSeq: null,
         landed: [],
         owner: "u1",
+        placeIsWhole: true,
         records: [taskRecord("t1", "Draft copy"), taskRecord("t2", "Later")],
         syncTokensDigest: null,
         writeId: Durability.writeId,
@@ -4459,6 +4486,7 @@ describe("Durability", () => {
         finalSeq: null,
         landed: [],
         owner: "u1",
+        placeIsWhole: true,
         records: [taskRecord("t1", "Draft copy")],
         syncTokensDigest: null,
         writeId: null,
@@ -4647,8 +4675,9 @@ describe("Durability", () => {
 
       Durability.writeId = "write-0";
 
-      assert.isTrue(
+      assert.equal(
         await Durability.repair([taskRecord("t2", "in memory")], "place-2"),
+        "place",
       );
 
       assert.equal(await readMeta("write"), "write-1");
@@ -4786,8 +4815,9 @@ describe("Durability", () => {
       await Durability.open();
       await Durability.load();
 
-      assert.isTrue(
+      assert.equal(
         await Durability.repair([taskRecord("t2", "second")], "place-2"),
+        "place",
       );
 
       assert.deepStrictEqual(
@@ -5106,8 +5136,9 @@ describe("Durability", () => {
           const before = await readAll("entities");
           const cursorBefore = await readMeta("cursor");
 
-          assert.isTrue(
+          assert.equal(
             await Durability.repair([taskRecord("t1", "Other copy")], cursor),
+            "lazyTypes",
           );
 
           assert.deepStrictEqual(await readAll("entities"), before);
@@ -5116,6 +5147,42 @@ describe("Durability", () => {
           assert.equal(await readMeta("write"), "write-1");
         });
       }
+
+      // A tab of another bundle cleared it to start over and closed, and the store still says its
+      // lazy types.
+      it("has the tab that repairs a store holding no place start over as over other lazy types", async () => {
+        await seedWithProduct({cursor: undefined, lazyTypes: ["MyApp.Other"]});
+        await Durability.open();
+        await Durability.load();
+
+        assert.equal(
+          await Durability.repair([taskRecord("t1", "Other copy")], "place-1"),
+          "lazyTypes",
+        );
+      });
+
+      // A type declared eager since keeps rows stored while lazy, which can be partial.
+      it("answers the place as no whole pot when the store says other lazy types", async () => {
+        await seedWithProduct({lazyTypes: ["MyApp.Other"]});
+        await Durability.open();
+        await Durability.load();
+
+        const resumed = Durability.restore(true);
+
+        assert.equal(resumed.cursor, "place-1");
+        assert.isFalse(resumed.placeIsWhole);
+      });
+
+      it("answers the place as a whole pot when the store says the bundle's lazy types", async () => {
+        await seedWithProduct({lazyTypes: [PRODUCT]});
+        await Durability.open();
+        await Durability.load();
+
+        const resumed = Durability.restore(true);
+
+        assert.equal(resumed.cursor, "place-1");
+        assert.isTrue(resumed.placeIsWhole);
+      });
 
       it("writes the set when the store is cleared", async () => {
         await seedWithProduct();
@@ -5176,6 +5243,33 @@ describe("Durability", () => {
         assert.isNotNull(LocalDatabase.baseRow(PRODUCT, "p1"));
         assert.equal((await readAll("entities")).length, 3);
         assert.deepStrictEqual(await readMeta("lazyTypes"), []);
+      });
+
+      // The set written over it would have the next load take the place as a whole pot, over rows
+      // stored while the type was lazy.
+      it("drops the place stored while a type that turned eager was lazy", async () => {
+        globalThis.Hologram.sync.lazyTypes = [];
+
+        await seedWithProduct({lazyTypes: [PRODUCT]});
+        await Durability.open();
+        await Durability.load();
+
+        const resumed = Durability.restore(true);
+
+        assert.equal(resumed.cursor, "place-1");
+        assert.isFalse(resumed.placeIsWhole);
+        assert.isUndefined(await readMeta("cursor"));
+      });
+
+      it("keeps the place when a type only turned lazy", async () => {
+        await seedWithProduct({lazyTypes: []});
+        await Durability.open();
+        await Durability.load();
+
+        Durability.restore(true);
+
+        assert.deepStrictEqual(await readMeta("lazyTypes"), [PRODUCT]);
+        assert.equal(await readMeta("cursor"), "place-1");
       });
 
       // A follower writes nothing; the leader of the group writes the set.
@@ -5489,6 +5583,7 @@ describe("Durability", () => {
         event: "sync_resync",
         frame: {reason: "no place to resume from"},
         kind: "frame",
+        lazyTypes: [],
       });
     });
 
@@ -5511,6 +5606,7 @@ describe("Durability", () => {
         event: "sync_resync",
         frame: {reason: "somebody else is logged in"},
         kind: "frame",
+        lazyTypes: [],
       });
     });
 

@@ -1276,6 +1276,11 @@ export default class Durability {
                     syncedWriteIndexes: syncedWriteIndexes ?? [],
                   })),
                   owner,
+                  // Whether the place is a whole pot for this bundle (see SyncStream.placeIsWhole),
+                  // as for a restore.
+                  placeIsWhole: LocalDatabase.declaresLazyTypes(
+                    lazy.result ?? [],
+                  ),
                   // A store this bundle's leader hasn't written its set into yet, like one a
                   // leader of an earlier build kept, can hold rows of a type stored before it
                   // turned lazy, which go as they do on a page load (see restore).
@@ -1327,13 +1332,17 @@ export default class Durability {
   // start-over the tab that led wrote down and closed before telling anyone of (see Tabs.post).
   // Whatever emptied it, the rows this tab holds are not what the store vouches for. Rewritten, the
   // store would claim them while a tab that read it empty meanwhile takes this tab's place and
-  // completeness over none. So nothing is written, and this answers true: the tab taking the lead
-  // starts over, the way the start-over would have told it to.
+  // completeness over none. So nothing is written, and this answers "place": the tab taking the
+  // lead starts over, the way the start-over would have told it to.
   //
   // And never over a store that says other lazy types than the bundle's, which a tab of another
   // bundle led: the two hold different rows at one place. Rewritten at that place, it would hand
   // this bundle's rows to the tabs of the other, and the server doesn't send again what is missing
-  // at a place. So this answers true as well.
+  // at a place. So this answers "lazyTypes": the tab starts over too, but the place it held isn't
+  // a whole pot for its bundle (see Tabs.#lead). Whether or not the store names a place, since a
+  // store such a tab cleared still says its lazy types.
+  //
+  // Otherwise it answers false, and the tab carries on.
   //
   // The read and the write are ONE read-write transaction, created before this returns, and the
   // write is chained onto the read's own callback the way fileBatch chains its counter: read in a
@@ -1371,11 +1380,14 @@ export default class Durability {
           stored.onsuccess = () => {
             const place = stored.result ?? null;
 
-            if (
-              place === null ||
-              !LocalDatabase.declaresLazyTypes(lazy.result ?? [])
-            ) {
-              startsOver = true;
+            if (!LocalDatabase.declaresLazyTypes(lazy.result ?? [])) {
+              startsOver = "lazyTypes";
+
+              return;
+            }
+
+            if (place === null) {
+              startsOver = "place";
 
               return;
             }
@@ -1552,10 +1564,14 @@ export default class Durability {
       // Never as `identity`, even over another user's rows, since that word drops what a tab holds
       // at once. Every tab hearing this was mounted for this tab's user and took none of those
       // rows (see above), so what it holds is its own page's, which a refill keeps readable.
+      //
+      // Naming this bundle's lazy types, as every frame told to the group does (see
+      // SyncStream.tell).
       Tabs.post({
         event: "sync_resync",
         frame: {reason: refusal},
         kind: "frame",
+        lazyTypes: LocalDatabase.lazyTypes(),
       });
     }
 
@@ -1591,6 +1607,11 @@ export default class Durability {
     return {
       batches: loaded.queue.filter((record) => record.actorKey === owner),
       cursor: takesRows ? loaded.cursor : null,
+      // A type declared eager since the store's set was written keeps rows it held as lazy, which
+      // can be partial, so only a store naming this bundle's set holds a whole pot (see
+      // SyncStream.placeIsWhole).
+      placeIsWhole:
+        takesRows && LocalDatabase.declaresLazyTypes(loaded.lazyTypes),
       readForeign: !leader && ownerChanged,
       seq,
       tookRows: takesRows,
@@ -2332,6 +2353,13 @@ export default class Durability {
       const turnedLazy = Durability.#turnedLazy(storedLazyTypes);
 
       meta.put(LocalDatabase.lazyTypes(), "lazyTypes");
+
+      // A place taken while a type now eager was lazy is no whole pot for this bundle, and the set
+      // written above would have the next load call it one (see SyncStream.placeIsWhole). It goes,
+      // which loses nothing: the server answers a place of other lazy types with a refill.
+      if (storedLazyTypes.some((type) => !LocalDatabase.isLazyType(type))) {
+        meta.delete("cursor");
+      }
 
       if (turnedLazy.size === 0) {
         return;

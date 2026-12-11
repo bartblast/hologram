@@ -4,6 +4,7 @@ defmodule Hologram.Test.Helpers do
   import Hologram.Commons.TestUtils, only: [wrap_term: 1]
   import Hologram.Template, only: [sigil_HOLO: 2]
 
+  alias Hologram.Auth.RoleGrant
   alias Hologram.Commons.ETS
   alias Hologram.Commons.FileUtils
   alias Hologram.Commons.ProcessUtils
@@ -22,11 +23,15 @@ defmodule Hologram.Test.Helpers do
   alias Hologram.DB.Protocol
   alias Hologram.Entity
   alias Hologram.Entity.Derived
+  alias Hologram.Entity.Model
+  alias Hologram.Policy
+  alias Hologram.Policy.Edges
   alias Hologram.Query
   alias Hologram.Query.Stage
   alias Hologram.Realtime
   alias Hologram.Server
   alias Hologram.Sync.Catchup
+  alias Hologram.Sync.Rules
   alias Hologram.Template.Parser
   alias Hologram.Template.Renderer
   alias Hologram.Template.Renderer.Env
@@ -594,6 +599,20 @@ defmodule Hologram.Test.Helpers do
     entity_type
     |> Mapper.table_name()
     |> relation_lock_modes()
+  end
+
+  @doc """
+  Erases every cache built from the data model, the same ones the app's boot erases, so that no
+  cache built from a model a test swapped in with Model.put_facts/3 is left behind: the next read
+  derives from the project's model again.
+  """
+  @spec reset_model_caches() :: :ok
+  def reset_model_caches do
+    RoleGrant.reset_resolution_cache()
+    Model.reset_caches()
+    Policy.reset_model_facts_cache()
+    Edges.reset_index_cache()
+    Rules.reset_cache()
   end
 
   @doc """

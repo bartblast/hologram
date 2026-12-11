@@ -122,7 +122,7 @@ export default class Batch {
 
   // Adds the writes of one call, one write or an array of them, all of them or none. Answers null when
   // they were added, and the size in bytes they would have made the batch's writes when that is over
-  // Config.maxBatchSize.
+  // Config.batchLimit().
   append(oneOrMany) {
     // An array rather than rest arguments, since one call can write more entries than the engine can
     // spread.
@@ -146,7 +146,7 @@ export default class Batch {
     // The array's two brackets, less the comma the last write doesn't have.
     const size = total + 1;
 
-    if (size > Config.maxBatchSize) {
+    if (size > Config.batchLimit()) {
       return size;
     }
 

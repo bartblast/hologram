@@ -60,6 +60,11 @@ defmodule Hologram.DB.SchemaReconcilerTest do
   @alter_probe_step {3,
                      [~s{ALTER TABLE "hologram_system"."upgrade_probe" ADD COLUMN "note" text}]}
 
+  # An index step standing in for a later release's, on the table the create step makes.
+  @index_probe_step {3,
+                     {:index,
+                      %{table: "upgrade_probe", name: "upgrade_probe_id_$idx", columns: ["id"]}}}
+
   defp drop_hologram_schemas do
     {:ok, _result} = Connection.query(~s(DROP SCHEMA "hologram_system" CASCADE))
     {:ok, _result} = Connection.query(~s(DROP SCHEMA "hologram_data" CASCADE))
@@ -1873,6 +1878,32 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert Regex.scan(~r/upgraded the system tables to layout version (\d+)/, log,
                capture: :all_but_first
              ) == [["2"], ["3"]]
+    end
+
+    test "builds an index step's index in reconciliation's transaction" do
+      reconcile_at_layout_1([Module1])
+
+      context =
+        [Module1]
+        |> reconcile_context()
+        |> Map.put(:system_upgrades, [@create_probe_step, @index_probe_step])
+
+      # The case's transaction is open around the call, so a CONCURRENTLY build would be refused.
+      log = capture_info_log(fn -> reconcile(context) end)
+
+      statement = """
+      SELECT pg_catalog.pg_get_indexdef(i."indexrelid"), i."indisvalid"
+      FROM pg_catalog.pg_index i
+      WHERE i."indexrelid" = '"hologram_system"."upgrade_probe_id_$idx"'::pg_catalog.regclass
+      """
+
+      assert {:ok, %{rows: [[indexdef, true]]}} = Connection.query(statement)
+
+      assert indexdef ==
+               ~s[CREATE INDEX "upgrade_probe_id_$idx" ON hologram_system.upgrade_probe USING btree (id)]
+
+      assert read_marker().system_schema_version == 3
+      assert log =~ "upgraded the system tables to layout version 3"
     end
 
     test "runs only the upgrade steps above the database's layout" do
@@ -3905,9 +3936,21 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       claimed = system_tables_shape()
       set_back_to_layout_1()
 
-      assert upgrade_system_tables!(%{}) == [2]
+      assert upgrade_system_tables!(%{}) == [2, 3]
       assert system_tables_shape() == claimed
-      assert read_marker().system_schema_version == 2
+      assert read_marker().system_schema_version == 3
+    end
+
+    test "logs one info line per step" do
+      context = %{system_upgrades: [@create_probe_step, @alter_probe_step]}
+
+      log = capture_info_log(fn -> upgrade_system_tables!(context) end)
+
+      assert Regex.scan(
+               ~r/\[info\] Hologram: upgraded the system tables to layout version (\d+)/,
+               log,
+               capture: :all_but_first
+             ) == [["2"], ["3"]]
     end
 
     test "returns no versions for a database at the running layout" do

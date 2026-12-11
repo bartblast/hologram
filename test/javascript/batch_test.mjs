@@ -1,9 +1,11 @@
 "use strict";
 
-import {assert} from "./support/helpers.mjs";
+import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
 
 import Batch from "../../assets/js/batch.mjs";
 import Config from "../../assets/js/config.mjs";
+
+defineRuntimeGlobals();
 
 describe("Batch", () => {
   const NOTE = "MyApp.Note";
@@ -31,6 +33,26 @@ describe("Batch", () => {
 
       afterEach(() => {
         Config.maxBatchSize = maxBatchSize;
+      });
+
+      describe("set by the app", () => {
+        afterEach(() => {
+          delete globalThis.Hologram.config.maxBatchSize;
+        });
+
+        it("holds the batch to it when it is below the server's", () => {
+          const batch = new Batch("notes");
+          const writes = [create("n1"), create("n2")];
+          globalThis.Hologram.config.maxBatchSize = sizeOf(writes) - 1;
+
+          assert.isNull(batch.append(writes[0]));
+          assert.equal(batch.append(writes[1]), sizeOf(writes));
+
+          globalThis.Hologram.config.maxBatchSize = sizeOf(writes);
+
+          assert.isNull(batch.append(writes[1]));
+          assert.deepStrictEqual(batch.writes, writes);
+        });
       });
 
       it("adds writes that take it exactly to the limit", () => {

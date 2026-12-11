@@ -1616,7 +1616,8 @@ describe("LocalDatabase", () => {
     // The server hands out a place only for a whole pot, so a document that resumed from a stored
     // place counts for itself though it may have heard no marker yet.
     it("skips a count not held after a refill that gave up a place", () => {
-      LocalDatabase.beginRefill({hadPlace: true});
+      LocalDatabase.noteHeldPlace();
+      LocalDatabase.beginRefill();
 
       LocalDatabase.restoreCountEntries([["a/count/", 3, [TASK]]]);
 
@@ -1625,7 +1626,8 @@ describe("LocalDatabase", () => {
 
     it("keeps a held count after a refill that gave up a place", () => {
       LocalDatabase.carryCounts({"a/count/": 9}, {"a/count/": [TASK]});
-      LocalDatabase.beginRefill({hadPlace: true});
+      LocalDatabase.noteHeldPlace();
+      LocalDatabase.beginRefill();
 
       LocalDatabase.restoreCountEntries([["a/count/", 3, [TASK]]]);
 
@@ -1641,7 +1643,8 @@ describe("LocalDatabase", () => {
     });
 
     it("files a count again once a change of identity follows a given-up place", () => {
-      LocalDatabase.beginRefill({hadPlace: true});
+      LocalDatabase.noteHeldPlace();
+      LocalDatabase.beginRefill();
       LocalDatabase.reset();
 
       LocalDatabase.restoreCountEntries([["a/count/", 3, [TASK]]]);
@@ -2385,6 +2388,63 @@ describe("LocalDatabase", () => {
       LocalDatabase.markAllSynced();
 
       assert.isNotNull(LocalDatabase.baseRow(TASK, "t1"));
+      assert.deepEqual(LocalDatabase.carriedEntries(), []);
+    });
+
+    // The record describes only the copy the answer filed, so a copy a page carries once that one
+    // is gone is swept like any other.
+    describe("drops a copy a page carried after the delivered answer copy was deleted", () => {
+      beforeEach(() => {
+        promoted(5);
+
+        LocalDatabase.unmarkCarried(TASK, "t1");
+        LocalDatabase.deleteRow(TASK, "t1");
+        LocalDatabase.putRow(TASK, {id: "t1", title: "carried"});
+        LocalDatabase.markCarried(TASK, "t1");
+      });
+
+      it("at a marker naming no number", () => {
+        LocalDatabase.markTypesSynced([TASK], null);
+
+        assert.isNull(LocalDatabase.baseRow(TASK, "t1"));
+        assert.deepEqual(LocalDatabase.carriedEntries(), []);
+      });
+
+      it("at a marker below the answer's batch", () => {
+        LocalDatabase.markTypesSynced([TASK], 4);
+
+        assert.isNull(LocalDatabase.baseRow(TASK, "t1"));
+        assert.deepEqual(LocalDatabase.carriedEntries(), []);
+      });
+
+      it("at the marker for everything", () => {
+        LocalDatabase.markAllSynced();
+
+        assert.isNull(LocalDatabase.baseRow(TASK, "t1"));
+        assert.deepEqual(LocalDatabase.carriedEntries(), []);
+      });
+    });
+
+    it("drops a copy a page carried after the answer copy was deleted before any delivery", () => {
+      promoted(5);
+
+      LocalDatabase.deleteRow(TASK, "t1");
+      LocalDatabase.putRow(TASK, {id: "t1", title: "carried"});
+      LocalDatabase.markCarried(TASK, "t1");
+      LocalDatabase.markTypesSynced([TASK], null);
+
+      assert.isNull(LocalDatabase.baseRow(TASK, "t1"));
+      assert.deepEqual(LocalDatabase.carriedEntries(), []);
+    });
+
+    it("drops a delivered answer copy carried again", () => {
+      promoted(5);
+
+      LocalDatabase.unmarkCarried(TASK, "t1");
+      LocalDatabase.markCarried(TASK, "t1");
+      LocalDatabase.markTypesSynced([TASK], null);
+
+      assert.isNull(LocalDatabase.baseRow(TASK, "t1"));
       assert.deepEqual(LocalDatabase.carriedEntries(), []);
     });
 
@@ -3766,7 +3826,7 @@ describe("LocalDatabase", () => {
 
       hold(row("t1", 12, 12));
 
-      LocalDatabase.beginRefill({hadPlace: true});
+      LocalDatabase.beginRefill();
 
       assert.equal(LocalDatabase.finalSeq(), 10);
       assert.isNotNull(LocalDatabase.waitingNumbers(TASK, "t1"));

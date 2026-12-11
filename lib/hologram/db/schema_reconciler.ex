@@ -30,6 +30,15 @@ defmodule Hologram.DB.SchemaReconciler do
   # rest of the run.
   @rename_ops [:rename_enum_type, :rename_index, :rename_table]
 
+  @typedoc """
+  A hologram_system layout step: the layout version it produces, and either the SQL statements
+  that produce it or a plain, non-unique index to build on one of the system tables.
+  """
+  @type system_upgrade ::
+          {pos_integer, list(String.t())}
+          | {pos_integer,
+             {:index, %{table: String.t(), name: String.t(), columns: list(String.t())}}}
+
   # Adds the labels of the given entity types that the enum of the oplog's entity_type column doesn't
   # have yet. Nothing removes or renames one, since the rows of a type that was renamed or deleted
   # keep its old name.
@@ -127,7 +136,7 @@ defmodule Hologram.DB.SchemaReconciler do
   system_schema_version/1, which reads the context's optional :system_upgrades). A database with
   only one of the two schemas raises as having no marker once a marker left in it passes the app,
   env and managed-by checks. It never upgrades the system tables of a database it finds managed -
-  that is upgrade_system_tables!/1, which reconcile/1 runs next in the same transaction.
+  reconcile/1 upgrades them next in the same transaction.
   """
   @spec ensure_managed!(%{atom => any}) :: :claimed | :managed
   def ensure_managed!(context) do
@@ -142,9 +151,8 @@ defmodule Hologram.DB.SchemaReconciler do
   end
 
   @doc """
-  Logs one info line per given system table layout version, the versions
-  upgrade_system_tables!/1 returned - called once its transaction has committed, so a line never
-  names an upgrade that rolled back. Returns :ok.
+  Logs one info line per given system table layout version, called once the transaction that
+  applied them has committed, so a line never names an upgrade that rolled back. Returns :ok.
   """
   @spec log_system_upgrades(list(pos_integer)) :: :ok
   def log_system_upgrades(versions) do
@@ -177,13 +185,13 @@ defmodule Hologram.DB.SchemaReconciler do
   the ones upgrade_system_tables!/1 would run. The steps follow the context (see
   system_schema_version/1). The marker has to exist.
   """
-  @spec pending_system_upgrades(%{atom => any}) :: list({pos_integer, list(String.t())})
+  @spec pending_system_upgrades(%{atom => any}) :: list(system_upgrade)
   def pending_system_upgrades(context) do
     stored_version = read_marker().system_schema_version
 
     context
     |> system_upgrades()
-    |> Enum.filter(fn {version, _statements} -> version > stored_version end)
+    |> Enum.filter(fn {version, _change} -> version > stored_version end)
   end
 
   @doc """
@@ -230,10 +238,10 @@ defmodule Hologram.DB.SchemaReconciler do
   (empty when the schema already matched).
 
   The whole run is one crash-atomic transaction serialized by an advisory lock: guard
-  check (claiming when virgin), upgrade the system tables to the running layout (see
-  upgrade_system_tables!/1), add the mapping's entity types to the oplog's enum of them (see
-  add_oplog_entity_types/1), introspect the actual schema, project the target from
-  the mapping, diff, alien check (dropping or renaming an object the registry does not know
+  check (claiming when virgin), upgrade the system tables to the running layout (every pending
+  step of pending_system_upgrades/1, each recording its version in the marker), add the
+  mapping's entity types to the oplog's enum of them (see add_oplog_entity_types/1), introspect
+  the actual schema, project the target from the mapping, diff, alien check (dropping or renaming an object the registry does not know
   fails loudly - hologram_data is model-managed, and the renames the diff recognised are
   checked and registered first, so the changes are checked by the names they leave), lock the
   tables the ops change (see `Hologram.DB.TableLock`), apply the renames and introspect again, pre-flight data validation
@@ -301,38 +309,91 @@ defmodule Hologram.DB.SchemaReconciler do
   end
 
   @doc """
-  Returns the hologram_system layout steps, in order, as {version, statements} - each step's
-  version is the layout its statements produce, and the last one's is the running layout (see
-  system_schema_version/1).
+  Returns the hologram_system layout steps, in order. Layout 1 is what v0.13.0 claims, and a
+  release that changes the system tables adds one step, numbered one above the last, so the
+  versions run 2, 3 and on. Step N brings layout N - 1 to N, and the last one's version is the
+  running layout (see system_schema_version/1). A step has one of two shapes:
 
-  Layout 1 is what the data layer's first release shipped, and no database before it is carried
-  forward.
+    * {version, statements} - a list of SQL statements. At boot they run in a transaction of their
+      own, which also records the step's version (see upgrade_system_tables!/1), and for a test
+      database in reconciliation's transaction (see reconcile/1). So none of them can be
+      CONCURRENTLY, and the locks they take hold until that transaction commits.
+    * {version, {:index, %{table: table, name: name, columns: columns}}} - a plain, non-unique
+      index on the given columns of the given hologram_system table. At boot it's built
+      CONCURRENTLY, so writes to the table go on while it builds, and plainly in reconciliation's
+      transaction. Its name is what finds it again at boot, after a node died mid-build, so it
+      stays within PostgreSQL's 63 bytes, which would otherwise truncate it.
 
-  After it, a release that changes the system tables adds one step, numbered one above the last,
-  so the versions run 2, 3 and on. Step N brings layout N - 1 to N, and the same change goes into
-  the bookkeeping DDL, so a claim builds the latest layout directly. The statements run in the
-  boot's transaction (see upgrade_system_tables!/1), so none of them can be CONCURRENTLY, and a
-  step's locks hold until the boot commits. And the marker table, with every column read_marker/0
-  selects, stays readable at every layout in both directions: the marker is read before any step
-  runs, and an earlier release reads it to refuse a newer layout.
+  The rules for a step:
 
-  A step needn't keep the previous release's code working: old and new nodes serving one database
-  at once isn't supported yet (#1627), so the previous release's nodes are stopped before this
-  one boots. Once it is, steps have to be additive: new tables, and new columns that are nullable
-  or have a default.
+    1. A statement step holds only statements that don't read or rewrite the tables' rows, since
+       its locks block the app's writes until it commits: a new table, a nullable column without a
+       default, a comment. A new CHECK on an existing table goes in NOT VALID, and a later step
+       may VALIDATE CONSTRAINT it, which takes only a SHARE UPDATE EXCLUSIVE lock, so writes go
+       on. A function is replaced only while no save runs, which is so at boot (#1627), and the
+       step first takes the lock its callers take, as step 2 does, to wait for the calls already
+       running.
+    2. Every index is a step of its own.
+    3. A released step is never edited: databases out there already ran it.
+    4. Steps only add, nothing is dropped or renamed: once old and new nodes serve one database
+       at once (#1627), the old ones still need what they read. The marker table, with every
+       column read_marker/0 selects, stays readable at every layout in both directions: the marker
+       is read before any step runs, and an earlier release reads it to refuse a newer layout.
+    5. Every change also goes into the bookkeeping DDL (system_statements/1), so a claim builds the
+       latest layout directly. The definition is the same, a function's body byte for byte, since
+       PostgreSQL keeps it verbatim, and a new column goes last in its CREATE TABLE, since a step
+       can only append one. A CHECK a step added NOT VALID goes in with the same ALTER TABLE ...
+       NOT VALID after its CREATE TABLE, followed by the VALIDATE CONSTRAINT when a step ran one,
+       since the catalog shows whether it's validated. A test checks an upgraded database matches
+       a new one.
+    6. A backfill isn't a step: filling existing rows reads and rewrites them.
+    7. Steps ship in patch releases from master.
+    8. The release notes of a release that adds a step say at the top that once an app boots it,
+       going back to an earlier release needs a database restore.
   """
-  @spec system_schema_upgrades() :: list({pos_integer, list(String.t())})
+  @spec system_schema_upgrades() :: list(system_upgrade)
   def system_schema_upgrades do
-    system_schema = Mapper.system_schema()
-
     [
-      # The deletes each confirmed batch dropped.
+      # Gives next_oplog_seq() the lowest-serial lock a database claimed by v0.13.0 lacks (see
+      # `Hologram.DB.Oplog.lowest_serial_in_flight/0`). The serial lock, taken exclusively, waits
+      # for the saves already holding a serial. The step is safe because no save runs while it
+      # does, which is so at boot, since old and new nodes don't serve one database at once
+      # (#1627): a save that took serials from both bodies would hold its lowest-serial lock on a
+      # serial above its lowest. The values are written out, not read from Oplog, since a released
+      # step never changes.
       {2,
        [
+         "SELECT pg_catalog.pg_advisory_xact_lock(-7797217468688855007)",
          """
-         ALTER TABLE "#{system_schema}"."write_batch" ADD COLUMN "dropped_deletes" jsonb
+         CREATE OR REPLACE FUNCTION "hologram_system"."next_oplog_seq"() RETURNS bigint
+         LANGUAGE plpgsql VOLATILE AS $body$
+         DECLARE
+           next_serial bigint;
+         BEGIN
+           PERFORM pg_catalog.pg_advisory_xact_lock_shared((-7797217468688855007)::bigint);
+           next_serial := pg_catalog.nextval('"hologram_system"."oplog_seq_$seq"'::pg_catalog.regclass);
+
+           IF pg_catalog.current_setting('hologram.lowest_serial', true) IS DISTINCT FROM 'locked'
+              AND next_serial < (281474976710656)::bigint THEN
+             PERFORM pg_catalog.pg_advisory_xact_lock_shared(
+               (2277976986519339008)::bigint | next_serial
+             );
+
+             PERFORM pg_catalog.set_config('hologram.lowest_serial', 'locked', true);
+           END IF;
+
+           RETURN next_serial;
+         END
+         $body$
+         """
+       ]},
+      # The deletes each confirmed batch dropped.
+      {3,
+       [
+         """
+         ALTER TABLE "#{Mapper.system_schema()}"."write_batch" ADD COLUMN "dropped_deletes" jsonb
          """,
-         dropped_deletes_comment(system_schema)
+         dropped_deletes_comment(Mapper.system_schema())
        ]}
     ]
   end
@@ -357,7 +418,7 @@ defmodule Hologram.DB.SchemaReconciler do
 
     case last_step do
       nil -> 1
-      {version, _statements} -> version
+      {version, _change} -> version
     end
   end
 
@@ -380,26 +441,32 @@ defmodule Hologram.DB.SchemaReconciler do
   end
 
   @doc """
-  Carries the connected database's hologram_system tables to the running layout, in the caller's
-  transaction: runs each pending step's statements in order (see pending_system_upgrades/1) and
-  records the step's version in the marker. Returns the versions applied, for
-  log_system_upgrades/1 once the transaction commits - empty for a database at the running
-  layout. A statement the database refuses raises, naming the step's version, and the caller's
-  transaction rolls the whole upgrade back.
+  Carries the connected database's hologram_system tables to the running layout at boot, one step
+  at a time (see pending_system_upgrades/1), each recording its version in the marker, and once
+  a step is recorded an info line names the version. Returns the versions applied - empty for a
+  database at the running layout.
 
-  The caller holds a lock no other boot can hold beside it - reconcile/1's advisory lock, the
-  migrator's migration lock - so a node that saw a pending step before the lock finds it done
-  inside, and no step runs twice.
+  A statement step's statements run in a transaction of their own, which records its version. A
+  statement the database refuses raises, naming the step's version, and rolls back that step
+  alone: the steps before it stay committed and logged.
+
+  An index step builds its index CONCURRENTLY, outside any transaction, after an info line saying
+  the build can take a while, then records its version. An index of the step's name left invalid
+  by a build that crashed is dropped and built again, and a valid one - built by a node that died
+  before recording the step - is kept as it is. A build or drop the database refuses raises,
+  naming the step's version.
+
+  Runs on the caller's session, with no transaction open. The caller holds a lock no other boot
+  can hold beside it - the migrator's migration lock - so a node that saw a pending step before
+  the lock finds it done inside, and no step runs twice.
   """
   @spec upgrade_system_tables!(%{atom => any}) :: list(pos_integer)
   def upgrade_system_tables!(context) do
-    statement = ~s(UPDATE "#{Mapper.system_schema()}"."database" SET "system_schema_version" = $1)
-
     context
     |> pending_system_upgrades()
-    |> Enum.map(fn {version, statements} ->
-      Enum.each(statements, &execute_upgrade_statement!(&1, version))
-      {:ok, _result} = Connection.query(statement, [version])
+    |> Enum.map(fn {version, _change} = step ->
+      run_boot_upgrade_step!(step)
+      log_system_upgrades([version])
 
       version
     end)
@@ -693,7 +760,7 @@ defmodule Hologram.DB.SchemaReconciler do
   # Everything past the guard: upgrade the system tables, then converge hologram_data to the
   # mapping. Returns the applied ops and the system table versions upgraded to.
   defp converge!(context) do
-    upgraded = upgrade_system_tables!(context)
+    upgraded = upgrade_in_transaction!(context)
 
     # This transaction writes no oplog row, so the labels are committed before they're used.
     context.mapping
@@ -746,6 +813,10 @@ defmodule Hologram.DB.SchemaReconciler do
     {:ok, _result} = Connection.query(statement, [Atom.to_string(kind), table_name, name])
 
     :ok
+  end
+
+  defp drop_system_index_statement(name) do
+    ~s(DROP INDEX CONCURRENTLY "#{Mapper.system_schema()}".#{Mapper.quote_identifier(name)})
   end
 
   defp execute_statements(statements) do
@@ -1036,6 +1107,14 @@ defmodule Hologram.DB.SchemaReconciler do
     :ok
   end
 
+  # Records the given system table layout version in the marker.
+  defp record_system_schema_version(version) do
+    statement = ~s(UPDATE "#{Mapper.system_schema()}"."database" SET "system_schema_version" = $1)
+    {:ok, _result} = Connection.query(statement, [version])
+
+    :ok
+  end
+
   defp register(kind, table_name, name) do
     statement = """
     INSERT INTO "#{Mapper.system_schema()}"."reconciled_schema_object"
@@ -1049,9 +1128,80 @@ defmodule Hologram.DB.SchemaReconciler do
     :ok
   end
 
+  # Runs an upgrade step at boot, on a session with no transaction open (see
+  # upgrade_system_tables!/1).
+  defp run_boot_upgrade_step!({version, {:index, index}}) do
+    case system_index_validity(index.name) do
+      :valid ->
+        :ok
+
+      validity ->
+        Logger.info(
+          ~s(Hologram: building index "#{index.name}" on the system tables for layout version #{version}, which can take a while)
+        )
+
+        if validity == :invalid do
+          index.name
+          |> drop_system_index_statement()
+          |> execute_upgrade_statement!(version)
+        end
+
+        index
+        |> system_index_statement(true)
+        |> execute_upgrade_statement!(version)
+    end
+
+    record_system_schema_version(version)
+  end
+
+  defp run_boot_upgrade_step!({version, statements}) do
+    {:ok, :ok} = Connection.transaction(fn -> run_upgrade_step!({version, statements}) end)
+    :ok
+  end
+
+  # Runs an upgrade step and records its version in the marker, in the caller's transaction.
+  defp run_upgrade_step!({version, {:index, index}}) do
+    index
+    |> system_index_statement(false)
+    |> execute_upgrade_statement!(version)
+
+    record_system_schema_version(version)
+  end
+
+  defp run_upgrade_step!({version, statements}) do
+    Enum.each(statements, &execute_upgrade_statement!(&1, version))
+    record_system_schema_version(version)
+  end
+
+  # The statement building an index step's index - CONCURRENTLY at boot, plainly in a transaction.
+  defp system_index_statement(index, concurrently?) do
+    columns = Enum.map_join(index.columns, ", ", &Mapper.quote_identifier/1)
+
+    concurrently = if concurrently?, do: "CONCURRENTLY ", else: ""
+
+    ~s[CREATE INDEX #{concurrently}#{Mapper.quote_identifier(index.name)} ON "#{Mapper.system_schema()}".#{Mapper.quote_identifier(index.table)} (#{columns})]
+  end
+
+  # Whether hologram_system has an index of the given name, and whether it's valid: :absent,
+  # :invalid (left by a CONCURRENTLY build that failed) or :valid.
+  defp system_index_validity(name) do
+    statement = """
+    SELECT i."indisvalid"
+    FROM pg_catalog.pg_index i
+    JOIN pg_catalog.pg_class c ON c."oid" = i."indexrelid"
+    JOIN pg_catalog.pg_namespace n ON n."oid" = c."relnamespace"
+    WHERE n."nspname" = $1 AND c."relname" = $2
+    """
+
+    case Connection.query(statement, [Mapper.system_schema(), name]) do
+      {:ok, %{rows: []}} -> :absent
+      {:ok, %{rows: [[false]]}} -> :invalid
+      {:ok, %{rows: [[true]]}} -> :valid
+    end
+  end
+
   # Control-plane bookkeeping DDL - static and framework-owned, never model-derived. A change to
-  # it takes an upgrade step once the data layer has shipped, and none before - see
-  # system_schema_upgrades/0.
+  # it also takes an upgrade step - see system_schema_upgrades/0.
   #
   # The database table is the managed-database marker (single row, written by write_marker/1 at
   # the claim) - the reconciled_schema_object table is the registry of the objects schema
@@ -1128,7 +1278,9 @@ defmodule Hologram.DB.SchemaReconciler do
   # The marker's managed_by column has a fixed set of values, so its type is an enum, named
   # <table>_<column>_$enum as in entity tables, and PostgreSQL refuses any other value. A later
   # value is added with ALTER TYPE ... ADD VALUE. An upgrade step can run that, but nothing can use
-  # the new value until the boot's transaction commits.
+  # the new value until the transaction that added it commits. At boot that's the step's own, so a
+  # later step can use it, but reconciliation runs every pending step in one transaction, so there
+  # no later step can.
   #
   # The draft table holds the migration draft the dev database last applied, app/migrations/draft.ex:
   # its ops whole, the text of its file and the digest of the model it left. It has one row at most,
@@ -1255,12 +1407,33 @@ defmodule Hologram.DB.SchemaReconciler do
       # `Hologram.DB.Oplog.serial_lock_key/0`). The lock is taken per serial because a rolled back
       # savepoint gives it up. A function call rather than a subquery, so that an update waiting
       # for a row's lock takes its serial again once it holds it.
+      #
+      # The first serial also takes the lowest-serial lock, keyed by that serial (see
+      # `Hologram.DB.Oplog.lowest_serial_in_flight/0`), and marks the transaction as holding it in a
+      # transaction-local setting, so later serials cost one read of it. A rolled back savepoint
+      # undoes the lock and the mark together, so the next serial takes it again, and a released
+      # one hands both to its parent: every serial a running save can still commit is at or above
+      # its lowest-serial lock. An unset setting reads as NULL, and as '' once set on the connection
+      # and undone, by a rolled back savepoint or the end of an earlier transaction.
       """
       CREATE FUNCTION "#{system_schema}"."next_oplog_seq"() RETURNS bigint
       LANGUAGE plpgsql VOLATILE AS $body$
+      DECLARE
+        next_serial bigint;
       BEGIN
         PERFORM pg_catalog.pg_advisory_xact_lock_shared((#{Oplog.serial_lock_key()})::bigint);
-        RETURN pg_catalog.nextval('"#{system_schema}"."oplog_seq_$seq"'::pg_catalog.regclass);
+        next_serial := pg_catalog.nextval('"#{system_schema}"."oplog_seq_$seq"'::pg_catalog.regclass);
+
+        IF pg_catalog.current_setting('hologram.lowest_serial', true) IS DISTINCT FROM 'locked'
+           AND next_serial < (#{Oplog.lowest_serial_lock_capacity()})::bigint THEN
+          PERFORM pg_catalog.pg_advisory_xact_lock_shared(
+            (#{Oplog.lowest_serial_lock_base()})::bigint | next_serial
+          );
+
+          PERFORM pg_catalog.set_config('hologram.lowest_serial', 'locked', true);
+        END IF;
+
+        RETURN next_serial;
       END
       $body$
       """,
@@ -1490,6 +1663,18 @@ defmodule Hologram.DB.SchemaReconciler do
     COMMENT ON COLUMN "#{system_schema}"."write_batch"."dropped_deletes" IS
     'The deletes the batch dropped, each as its entity type and ID, because they lost to a newer edit or to an entity pointed at the deleted one after the browser''s copy. Empty when it dropped none.'
     """
+  end
+
+  # Runs every pending system upgrade step in the caller's transaction, each recording its version in
+  # the marker - an index step builds its index without CONCURRENTLY, which a transaction refuses.
+  # Returns the versions applied, for log_system_upgrades/1 once the transaction commits.
+  defp upgrade_in_transaction!(context) do
+    context
+    |> pending_system_upgrades()
+    |> Enum.map(fn {version, _change} = step ->
+      run_upgrade_step!(step)
+      version
+    end)
   end
 
   # The given op as TableLock.plan/2 takes it: marked with the default it fills rows with, and for a

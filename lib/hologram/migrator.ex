@@ -157,6 +157,7 @@ defmodule Hologram.Migrator do
       ops
       |> Renderer.render(pre_model, validate_filled_adds: applied_count == 0)
       |> Map.put(:pre_model, pre_model)
+      |> Map.put(:path, Map.get(draft, :path))
 
     add_oplog_entity_types(pre_model, [render])
 
@@ -211,6 +212,7 @@ defmodule Hologram.Migrator do
           migration.ops
           |> Renderer.render(model)
           |> Map.put(:pre_model, model)
+          |> Map.put(:path, Map.get(migration, :path))
 
         {render, render.post_model}
       end)
@@ -446,8 +448,8 @@ defmodule Hologram.Migrator do
   belonging to another app or env, a database managed by schema reconciliation outside dev, or
   system tables at a newer layout than the running one (see Hologram.DB.SchemaReconciler.system_schema_version/1, which reads the context's
   optional :system_upgrades). It never upgrades the system tables of a database it finds managed -
-  that is Hologram.DB.SchemaReconciler.upgrade_system_tables!/1, which run/3 runs next in the same
-  transaction.
+  that is Hologram.DB.SchemaReconciler.upgrade_system_tables!/1, which run/3 runs next, once this
+  transaction has committed.
 
   The migration lock is the caller's to hold - run/3 takes it before this runs and keeps it
   for the whole procedure. That exclusion is what makes a virgin database safe, since it is
@@ -1203,6 +1205,7 @@ defmodule Hologram.Migrator do
 
     render.transactional
     |> Enum.map(&put_grant_id_page_size(&1, page_size))
+    |> Enum.map(&put_retarget_path(&1, render.path))
     |> apply_ops(render.tail ++ later_ops)
 
     # A companion this file adds is filled AFTER every op has applied, not at its own add:
@@ -2238,6 +2241,13 @@ defmodule Hologram.Migrator do
 
   defp put_grant_id_page_size(op, _page_size), do: op
 
+  # The refusal of a change of target names the file, which the renderer doesn't know.
+  defp put_retarget_path(%{retarget: retarget} = op, path) do
+    %{op | retarget: Map.put(retarget, :path, path)}
+  end
+
+  defp put_retarget_path(op, _path), do: op
+
   # A statement of the file's transaction matches {:ok, _} on its result, so a deadlock reaches the
   # transaction as a MatchError. Raised as the PostgreSQL error, it reaches rerun_on_deadlock/2.
   defp raise_deadlock_match_errors(fun) do
@@ -2466,16 +2476,13 @@ defmodule Hologram.Migrator do
   # A dev database schema reconciliation manages is refused here too: only the dev boot leaves it
   # for a rebuild.
   defp run_locked(migrations, mapping, context) do
-    {:ok, upgraded} =
-      Connection.transaction(fn ->
-        if ensure_managed!(context) == :rebuild_needed do
-          raise_reconciliation_managed!()
-        end
+    {:ok, status} = Connection.transaction(fn -> ensure_managed!(context) end)
 
-        SchemaReconciler.upgrade_system_tables!(context)
-      end)
+    if status == :rebuild_needed do
+      raise_reconciliation_managed!()
+    end
 
-    SchemaReconciler.log_system_upgrades(upgraded)
+    SchemaReconciler.upgrade_system_tables!(context)
 
     applied = applied_versions()
 

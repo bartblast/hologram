@@ -686,6 +686,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
     )
   end
 
+  # Fakes an edit of the module after which it is no longer the entity type, role or policy the
+  # given flag names: the kept entry it replaces has the flag set.
+  defp fake_demotion(module, flag) do
+    %{dumped_at: dumped_at, editable_modules: editable_modules, module_infos: module_infos} =
+      cache_state()
+
+    report_compiled(module)
+    info_before = Map.merge(module_infos[module], %{:digest => "edited", flag => true})
+
+    put_kept_module_infos(%{module_infos | module => info_before}, dumped_at, editable_modules)
+  end
+
   # Fakes an edit of the module in the kept state: the compiler reports it, so its beam is read, and
   # the digest read differs from the kept one.
   defp fake_edit(module) do
@@ -1683,6 +1695,63 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
   end
 
+  describe "write batch limit file" do
+    test "records the write batch limit the runtime bundle was built with", %{opts: opts} do
+      put_app_env(:sync, max_write_batch_size: 1_000_000)
+
+      path = Path.join(opts[:build_dir], Reflection.max_write_batch_size_file_name())
+      File.rm(path)
+
+      assert run(opts) == :ok
+
+      assert File.read!(path) == "1000000"
+    end
+
+    test "records the limit when the runtime bundle is kept", %{opts: opts} do
+      run(opts)
+
+      path = Path.join(opts[:build_dir], Reflection.max_write_batch_size_file_name())
+      File.write!(path, "1")
+
+      # A data model change compiles again and keeps the runtime bundle.
+      Cache.put_data_layer(%{
+        cache_state().data_layer
+        | sync_constants_js: "globalThis.Hologram.sync = {model: {}};"
+      })
+
+      {record_built, recorded_built} = record_calls()
+
+      assert count_built_bundles(fn -> run(Keyword.put(opts, :bundles_built, record_built)) end) ==
+               0
+
+      assert recorded_built.() == [[:data_model]]
+      assert File.read!(path) == "8000000"
+    end
+
+    test "records no compile inputs when it can't write the limit", %{opts: opts} do
+      path = Path.join(opts[:build_dir], Reflection.max_write_batch_size_file_name())
+      File.rm(path)
+      # A folder in its place makes the write fail.
+      File.mkdir_p!(path)
+      on_exit(fn -> File.rm_rf(path) end)
+
+      assert_raise File.RenameError, fn -> run(opts) end
+
+      refute opts[:build_dir]
+             |> Path.join(Reflection.compile_inputs_dump_file_name())
+             |> File.exists?()
+    end
+
+    test "replaces a limit another build recorded", %{opts: opts} do
+      path = Path.join(opts[:build_dir], Reflection.max_write_batch_size_file_name())
+      File.write!(path, "1")
+
+      assert run(opts) == :ok
+
+      assert File.read!(path) == "8000000"
+    end
+  end
+
   describe "compiler skipping" do
     setup do
       # A validation with Hologram off fills the model caches from the beams.
@@ -2092,6 +2161,120 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
     end
 
+    # The data model bundle is built after the data layer dumps are written and before the compile
+    # state reaches disk, so the failed compile leaves the dumps derived for the edit. The next
+    # compile loads the module info dump of the last finished one and sees no change, as after an
+    # undo of the edit.
+    test "a compile after one that failed past the data layer dumps derives the data layer again",
+         %{opts: opts} do
+      on_exit(fn -> Application.delete_env(:hologram, :max_bundle_size) end)
+      run(opts)
+      fake_edit(ComponentModule40)
+
+      Application.put_env(:hologram, :max_bundle_size, 1)
+
+      assert_error RuntimeError, ~r/^Generated JavaScript bundle 'data-model' is /, fn ->
+        run(opts)
+      end
+
+      Application.delete_env(:hologram, :max_bundle_size)
+
+      assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
+
+      refute opts[:build_dir]
+             |> Path.join(Reflection.data_layer_pending_file_name())
+             |> File.exists?()
+    end
+
+    # Stands for a compile that stopped after it wrote the data layer dumps and before its compile
+    # state reached disk: the kept state on disk doesn't describe the dumps, and no diff says so.
+    test "a kept data layer state the marker marks is derived in full", %{opts: opts} do
+      run(opts)
+      data_layer = cache_state().data_layer
+      types = synced_types(opts)
+
+      {page_module, reach} =
+        Enum.find(data_layer.pages, fn {_page, page_reach} -> page_reach.query_chains != [] end)
+
+      tampered_data_layer = %{
+        data_layer
+        | pages: %{data_layer.pages | page_module => %{reach | query_chains: []}}
+      }
+
+      Cache.put_data_layer(tampered_data_layer)
+
+      opts[:build_dir]
+      |> Path.join(Reflection.compile_state_dump_file_name())
+      |> Cache.dump_compile_state(true)
+
+      marker_path = Path.join(opts[:build_dir], Reflection.data_layer_pending_file_name())
+      File.write!(marker_path, "")
+
+      File.rm(@compile_inputs_path)
+      Cache.reset()
+      fake_recompile()
+
+      assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
+      assert cache_state().data_layer == data_layer
+      assert synced_types(opts) == types
+      refute File.exists?(marker_path)
+    end
+
+    # A compile in another VM stopped with the marker written and its compile state on disk. This
+    # VM's own state did not move, but the dump is not its own, so it is written again.
+    test "a compile that finds the marker writes the compile state again", %{opts: opts} do
+      run(opts)
+      data_layer = cache_state().data_layer
+
+      {version, compile_state} = load_compile_state_dump(opts)
+
+      tampered_data_layer = %{
+        data_layer
+        | pages: Map.delete(data_layer.pages, Enum.min(Map.keys(data_layer.pages)))
+      }
+
+      opts[:build_dir]
+      |> Path.join(Reflection.compile_state_dump_file_name())
+      |> File.write!(
+        SerializationUtils.serialize(
+          {version, %{compile_state | data_layer: tampered_data_layer}}
+        )
+      )
+
+      opts[:build_dir]
+      |> Path.join(Reflection.data_layer_pending_file_name())
+      |> File.write!("")
+
+      fake_edit(@unreached_module)
+      run(opts)
+
+      assert {^version, %{data_layer: ^data_layer}} = load_compile_state_dump(opts)
+    end
+
+    # A compile in another VM stopped with the marker written and its call graph dump on disk. This
+    # VM's graph did not change, but the dump is not its own, so it is written again.
+    test "a compile that finds the marker writes the call graph again", %{opts: opts} do
+      run(opts)
+
+      call_graph_dump_path = Path.join(opts[:build_dir], Reflection.call_graph_dump_file_name())
+      CallGraph.dump(CallGraph.start(), call_graph_dump_path)
+
+      before_picture_marker_path =
+        Path.join(opts[:build_dir], Reflection.before_picture_pending_file_name())
+
+      File.write!(before_picture_marker_path, "")
+
+      fake_edit(@unreached_module)
+      run(opts)
+
+      test_call_graph(opts)
+      refute File.exists?(before_picture_marker_path)
+
+      refute opts[:build_dir]
+             |> Path.join(Reflection.data_layer_pending_file_name())
+             |> File.exists?()
+    end
+
     # Whose data layer dumps can describe another build than the one this VM kept.
     test "a kept data layer is derived again when another VM rewrote the module info dump", %{
       opts: opts
@@ -2186,6 +2369,70 @@ defmodule Mix.Tasks.Compile.HologramTest do
       fake_edit(@unreached_module)
 
       assert count_calls({Compiler, :validate_operations!, 4}, fn -> run(opts) end) == 1
+    end
+
+    test "an edit of a module that stops being an entity type derives the data layer again", %{
+      opts: opts
+    } do
+      run(opts)
+      fake_demotion(@unreached_module, :entity?)
+
+      assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
+    end
+
+    test "an edit of a module that stops being a role derives the data layer again", %{
+      opts: opts
+    } do
+      run(opts)
+      fake_demotion(@unreached_module, :role?)
+
+      assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
+    end
+
+    test "an edit of a module that stops being a policy derives the data layer again", %{
+      opts: opts
+    } do
+      run(opts)
+      fake_demotion(@unreached_module, :policy?)
+
+      assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
+    end
+
+    test "an edit of a module that stops being an entity type resolves the derived definitions again",
+         %{opts: opts} do
+      run(opts)
+      fake_demotion(@unreached_module, :entity?)
+
+      assert count_resolutions(fn -> run(opts) end) == 1
+    end
+
+    # Every module's asks, not only the edited one's: the vocabulary they are judged against moved.
+    test "an edit of a module that stops being an entity type judges every module's operation asks",
+         %{opts: opts} do
+      run(opts)
+      fake_demotion(@unreached_module, :entity?)
+
+      assert trace_calls(
+               [{Compiler, :validate_operations!, [:_, :_, :_, [modules: nil]]}],
+               fn -> run(opts) end
+             ) == [{Compiler, :validate_operations!}]
+    end
+
+    # What the module was is read from the module info dump the cold compile diffs against.
+    test "a cold compile derives the data layer again for a module the dump holds as an entity type",
+         %{opts: opts} do
+      run(opts)
+
+      rewrite_module_info_dump(opts, fn module_infos ->
+        Map.update!(module_infos, @unreached_module, fn info ->
+          %{info | digest: "edited", entity?: true, mtime: info.mtime - 100}
+        end)
+      end)
+
+      Cache.reset()
+      fake_recompile()
+
+      assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
     end
 
     test "an edit of a module no page reaches lists no page's reach", %{opts: opts} do
@@ -4866,6 +5113,23 @@ defmodule Mix.Tasks.Compile.HologramTest do
                @num_pages + 1 + num_chunk_bundles()
 
       assert {1, _compile_state} = load_compile_state_dump(opts)
+    end
+
+    # Stands for a compile killed between the call graph dump and the module info dump: the graph
+    # can be from an edit the infos are from before, so neither dump is loaded.
+    test "a new VM loads no before picture the marker marks", %{opts: opts} do
+      run(opts)
+
+      marker_path = Path.join(opts[:build_dir], Reflection.before_picture_pending_file_name())
+      File.write!(marker_path, "")
+
+      Cache.reset()
+      fake_recompile()
+
+      assert count_built_bundles(fn -> run(opts) end) ==
+               @num_pages + 1 + num_chunk_bundles()
+
+      refute File.exists?(marker_path)
     end
 
     test "a compile state dump without a call graph dump is not loaded", %{opts: opts} do

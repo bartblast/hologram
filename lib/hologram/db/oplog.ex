@@ -60,6 +60,15 @@ defmodule Hologram.DB.Oplog do
   # md5("hologram_oplog_serial") as a signed 64-bit integer.
   @serial_lock_key -7_797_217_468_688_855_007
 
+  # Fixed tag in the high 16 bits of the key a save holds, shared, from its first serial until it
+  # ends, with the lowest serial it can still commit in the low 48 bits. Frozen forever, as the
+  # serial lock key is. Provenance (for uniqueness, not for re-derivation): first 2 bytes of
+  # md5("hologram_oplog_lowest_serial") as an unsigned 16-bit integer.
+  @lowest_serial_lock_tag 8_093
+
+  # How many bits of the lowest-serial lock's key carry the serial.
+  @lowest_serial_bits 48
+
   # Fixed application-defined key a node holds, for its transaction, while it checks whether the
   # view holding the sync token renewed on a dump restore is filled and fills it. Provenance (for
   # uniqueness, not for re-derivation): first 8 bytes of
@@ -221,6 +230,21 @@ defmodule Hologram.DB.Oplog do
   def serial_lock_key, do: @serial_lock_key
 
   @doc """
+  Returns the key of the lowest-serial lock of serial 0. A save holds, shared, the key this plus the
+  lowest serial it can still commit, taken with its first serial, and taken again with the next one
+  when a rolled back savepoint gave it up (see `lowest_serial_in_flight/0`).
+  """
+  @spec lowest_serial_lock_base() :: integer
+  def lowest_serial_lock_base, do: Bitwise.bsl(@lowest_serial_lock_tag, @lowest_serial_bits)
+
+  @doc """
+  Returns the first serial the lowest-serial lock's key can't carry. A save whose first serial is at
+  or above it takes no lowest-serial lock.
+  """
+  @spec lowest_serial_lock_capacity() :: pos_integer
+  def lowest_serial_lock_capacity, do: Bitwise.bsl(1, @lowest_serial_bits)
+
+  @doc """
   Puts the row of the sync token renewed on write loss back, after a crash or a failover emptied
   its table. The row put back holds a new token. A row already there is left alone.
 
@@ -323,6 +347,29 @@ defmodule Hologram.DB.Oplog do
     {running, running_run} = running_saves()
 
     {high, running, if(high_run == running_run, do: high_run)}
+  end
+
+  @doc """
+  Returns the highest serial handed out so far, 0 before the first, the lowest serial a running save
+  can still commit, and the server run both were read in, or nil when that can't be said (see
+  `serials_in_flight/0`, which reads in the same order for the same reason).
+
+  The lowest serial is nil when no save holds the serial lock, and `:unknown` when a save holds it
+  without a lowest-serial lock (see `lowest_serial_lock_base/0`): one between its serial and that
+  lock, or one whose first serial the key can't carry. Every serial a running save can still commit
+  is at or above it, so every entry below it whose save ended is final.
+
+  A lowest-serial lock held without the serial lock still counts. PostgreSQL moves a transaction's
+  locks one partition at a time when it prepares or ends it, so a save can show under two ids for a
+  moment, and counting every such lock can only make the answer `:unknown` or lower, both safe.
+  """
+  @spec lowest_serial_in_flight() ::
+          {non_neg_integer, non_neg_integer | :unknown | nil, String.t() | nil}
+  def lowest_serial_in_flight do
+    {high, high_run} = high_serial()
+    {lowest, lowest_run} = lowest_running_serial()
+
+    {high, lowest, if(high_run == lowest_run, do: high_run)}
   end
 
   @doc """
@@ -443,6 +490,39 @@ defmodule Hologram.DB.Oplog do
 
   def place(%{seq: seq, transaction_id: transaction_id, server_written_at: server_written_at}) do
     {seq, transaction_id, DateTime.to_unix(server_written_at, :microsecond)}
+  end
+
+  @doc """
+  Returns what a reader starting at the given seq has to name as sent so far for `read_unsent/2` to
+  hand over only what commits later: the highest committed seq above it, or the given seq when
+  there's none, and the ranges of seqs between the two no committed entry holds, each a
+  `{first, last}` pair, inclusive, in seq order. Those are the serials of saves still running, or of
+  ones that rolled back.
+
+  Reads only the seqs, so a tail written while a save held the start back costs a scan of the log's
+  key and none of the payloads.
+  """
+  @spec committed_after(non_neg_integer) ::
+          {non_neg_integer, list({pos_integer, pos_integer})}
+  def committed_after(seq) do
+    statement = """
+    SELECT max("seq"),
+           coalesce(array_agg("seq" + 1 ORDER BY "seq") FILTER (WHERE "next" > "seq" + 1), '{}'),
+           coalesce(array_agg("next" - 1 ORDER BY "seq") FILTER (WHERE "next" > "seq" + 1), '{}')
+    FROM (
+      SELECT "seq", lead("seq") OVER (ORDER BY "seq") AS "next"
+      FROM (
+        SELECT $1::bigint AS "seq"
+        UNION ALL
+        SELECT "seq" FROM "#{Mapper.system_schema()}"."oplog" WHERE "seq" > $1
+      ) AS "committed"
+    ) AS "steps"
+    """
+
+    {:ok, %Postgrex.Result{rows: [[sent_through, firsts, lasts]]}} =
+      Connection.query(statement, [seq])
+
+    {sent_through, Enum.zip(firsts, lasts)}
   end
 
   @doc """
@@ -1003,6 +1083,43 @@ defmodule Hologram.DB.Oplog do
         ^count = insert(chunk, written)
       end
     end)
+  end
+
+  # Reads the lowest serial the running saves can still commit, as `lowest_serial_in_flight/0`
+  # returns it, with the run. A lowest-serial lock's key shows in pg_locks with the tag and the
+  # serial's high 16 bits in classid, and the serial's low 32 bits in objid.
+  defp lowest_running_serial do
+    <<class_id::32, object_id::32>> = <<@serial_lock_key::signed-64>>
+    <<first_tag_class_id::32, _object_id::32>> = <<lowest_serial_lock_base()::signed-64>>
+    tag_class_ids = Bitwise.bsl(1, @lowest_serial_bits - 32)
+
+    statement = """
+    SELECT count(*) FILTER (WHERE "serial"), bool_or("serial" AND "lowest" IS NULL), min("lowest"),
+           #{run_sql()}
+    FROM (
+      SELECT bool_or("classid" = $1 AND "objid" = $2) AS "serial",
+             min((("classid"::bigint & #{tag_class_ids - 1}) << 32) | "objid"::bigint)
+               FILTER (WHERE "classid" >= $3 AND "classid" < $4) AS "lowest"
+      FROM pg_catalog.pg_locks
+      WHERE "locktype" = 'advisory' AND "objsubid" = 1 AND "mode" = 'ShareLock' AND "granted"
+        AND ("classid" = $1 AND "objid" = $2 OR "classid" >= $3 AND "classid" < $4)
+        AND "database" = (
+          SELECT "oid" FROM pg_catalog.pg_database WHERE "datname" = current_database()
+        )
+      GROUP BY "virtualtransaction"
+    ) AS "saves"
+    """
+
+    params = [class_id, object_id, first_tag_class_id, first_tag_class_id + tag_class_ids]
+
+    {:ok, %Postgrex.Result{rows: [[serial_holders, unknown?, lowest, run]]}} =
+      Connection.query(statement, params)
+
+    cond do
+      serial_holders == 0 -> {nil, run}
+      unknown? -> {:unknown, run}
+      true -> {lowest, run}
+    end
   end
 
   # Wakes the dispatchers.

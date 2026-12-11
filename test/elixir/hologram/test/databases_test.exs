@@ -623,7 +623,7 @@ defmodule Hologram.Test.DatabasesTest do
 
     test "raises in an app without entities, before it connects" do
       Model.put_facts([], [], nil)
-      on_exit(&Model.reset_caches/0)
+      on_exit(&reset_model_caches/0)
       start_supervised!({Databases, database_opts: []})
 
       expected_msg =
@@ -990,7 +990,7 @@ defmodule Hologram.Test.DatabasesTest do
 
     test "raises in an app without entities, before it connects" do
       Model.put_facts([], [], nil)
-      on_exit(&Model.reset_caches/0)
+      on_exit(&reset_model_caches/0)
       start_supervised!({Databases, database_opts: []})
 
       expected_msg =
@@ -1770,7 +1770,7 @@ defmodule Hologram.Test.DatabasesTest do
 
     test "has no process refused in an app without entities", %{run: run, supervisor: supervisor} do
       Model.put_facts([], [], nil)
-      on_exit(&Model.reset_caches/0)
+      on_exit(&reset_model_caches/0)
 
       start_under!(supervisor, run: run)
 

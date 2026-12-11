@@ -69,6 +69,23 @@ defmodule Hologram.DB.OplogTest do
     held?
   end
 
+  # The serials of the lowest-serial locks this connection holds, shared, in order.
+  defp lowest_serial_locks do
+    <<first_class_id::32, _object_id::32>> = <<lowest_serial_lock_base()::signed-64>>
+
+    statement = """
+    SELECT ((classid::bigint & 65535) << 32) | objid::bigint FROM pg_locks
+    WHERE locktype = 'advisory' AND classid >= $1 AND classid < $2 AND objsubid = 1
+      AND mode = 'ShareLock' AND granted AND pid = pg_backend_pid()
+    ORDER BY 1
+    """
+
+    {:ok, %Postgrex.Result{rows: rows}} =
+      Connection.query(statement, [first_class_id, first_class_id + 65_536])
+
+    Enum.map(rows, fn [serial] -> serial end)
+  end
+
   defp seqs do
     statement = ~s|SELECT "seq" FROM "hologram_system"."oplog" ORDER BY "seq"|
 
@@ -190,6 +207,46 @@ defmodule Hologram.DB.OplogTest do
       next_seq()
 
       assert holds_serial_lock?()
+    end
+
+    test "holds a lowest-serial lock keyed by its first serial" do
+      assert lowest_serial_locks() == []
+
+      first = next_seq()
+
+      assert lowest_serial_locks() == [first]
+    end
+
+    test "takes no second lowest-serial lock for later serials" do
+      first = next_seq()
+      next_seqs(3)
+
+      assert lowest_serial_locks() == [first]
+    end
+
+    test "takes the lowest-serial lock again after a rolled back savepoint gave it up, keyed by the new serial" do
+      {:error, :undone} =
+        Connection.transaction(fn ->
+          undone = next_seq()
+
+          assert lowest_serial_locks() == [undone]
+
+          Connection.rollback(:undone)
+        end)
+
+      assert lowest_serial_locks() == []
+
+      serial = next_seq()
+
+      assert lowest_serial_locks() == [serial]
+    end
+
+    test "keeps the lowest-serial lock of a released savepoint" do
+      {:ok, first} = Connection.transaction(&next_seq/0)
+
+      next_seq()
+
+      assert lowest_serial_locks() == [first]
     end
 
     test "numbers an effect appended without one" do
@@ -442,6 +499,62 @@ defmodule Hologram.DB.OplogTest do
       assert_raise DBConnection.ConnectionError, fn ->
         run_on_refusing_pool(fn -> holds_place?({1, 1, 1}) end)
       end
+    end
+  end
+
+  describe "committed_after/1" do
+    # The ranges between the given seq and the last of the given entries that hold none of them.
+    # Tests running at once take serials too, so they can widen the ranges this test made.
+    defp ranges_without(seq, entries) do
+      (seq + 1)..List.last(entries)
+      |> Enum.reject(&(&1 in entries))
+      |> Enum.chunk_while(
+        [],
+        fn
+          serial, [] -> {:cont, [serial]}
+          serial, [last | _rest] = run when serial == last + 1 -> {:cont, [serial | run]}
+          serial, run -> {:cont, {List.last(run), hd(run)}, [serial]}
+        end,
+        fn
+          [] -> {:cont, []}
+          run -> {:cont, {List.last(run), hd(run)}, []}
+        end
+      )
+    end
+
+    test "returns the given seq and no ranges when nothing was committed above it" do
+      seq = last_serial()
+
+      assert committed_after(seq) == {seq, []}
+    end
+
+    test "returns the highest committed seq above the given one and the ranges no entry holds" do
+      start = seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      next_seqs(1)
+      second = seed(201, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      third = seed(202, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      next_seqs(2)
+      fourth = seed(203, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+
+      entries = [second, third, fourth]
+
+      assert {^fourth, ranges} = committed_after(start)
+      assert ranges == ranges_without(start, entries)
+      assert length(ranges) >= 2
+
+      assert committed_after(second) == {fourth, ranges_without(second, [third, fourth])}
+      assert committed_after(third) == {fourth, ranges_without(third, [fourth])}
+    end
+
+    test "returns the range between the given seq and the first entry above it" do
+      start = last_serial()
+      [gap_first, _gap_last] = next_seqs(2)
+      seq = seed(200, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+
+      assert {^seq, [{first, last}]} = committed_after(start)
+      assert first == start + 1
+      assert first <= gap_first
+      assert last == seq - 1
     end
   end
 

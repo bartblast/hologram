@@ -138,7 +138,8 @@ export default class LocalDatabase {
   // created them. Each is carried until a frame delivers it or the fill ends, so nothing stores it
   // before then. The type's marker takes away the ones whose batch the fill read and left out (see
   // #settlePromoted). The rest wait here, out of the marker's sweep, until the marker ending the
-  // fill.
+  // fill. A record describes only the copy the answer filed, so it goes as soon as that copy is
+  // delivered, vouched for or deleted: a copy carried after that is swept like any other.
   static #promotedSeqs = new Map();
 
   // Whether the server has declared everything complete, and the entity types it has declared
@@ -212,7 +213,9 @@ export default class LocalDatabase {
   // take back. A number saved before the client counted a query for itself is behind what it
   // counted, even while a refill has it waiting to count again. Giving up a place counts as
   // everything marked, since the server hands one out only for a whole pot, and a document that
-  // resumed from a stored place may have heard no marker yet.
+  // resumed from a stored place may have heard no marker yet (see noteHeldPlace). That holds on
+  // every path that drops a whole pot's place, which is why it's noted where the place goes, not by
+  // the refill that can follow later.
   static #everSyncedAll = false;
 
   static #everSyncedTypes = new Set();
@@ -283,12 +286,9 @@ export default class LocalDatabase {
   // above, it can be behind what the user may now read, until the marker of the last type it
   // reads. Counting sooner would count a table still being filled or swept. One the client has
   // been counting itself goes, while the marks still say which those are. Kept past them, it would
-  // come back as a number the rows have moved on from.
-  static beginRefill({hadPlace = false} = {}) {
-    if (hadPlace) {
-      LocalDatabase.#everSyncedAll = true;
-    }
-
+  // come back as a number the rows have moved on from. Whether the client held a place before
+  // this isn't the refill's to know: the place can be gone well before it (see noteHeldPlace).
+  static beginRefill() {
     for (const [type, table] of Object.entries(LocalDatabase.#tables)) {
       for (const id of Object.keys(table)) {
         LocalDatabase.markCarried(type, id);
@@ -665,6 +665,7 @@ export default class LocalDatabase {
   // nothing once there is no row to read them from.
   static deleteRow(type, id) {
     LocalDatabase.#removals += 1;
+    LocalDatabase.#promotedSeqs.delete(`${type}${SEPARATOR}${id}`);
 
     const table = LocalDatabase.#tables[type];
 
@@ -1184,7 +1185,8 @@ export default class LocalDatabase {
   // A row an answer filed while a fill is on its way, with the number of its batch. Nothing is
   // known yet of whether its user may read it, so it is carried and not stored. If its type's
   // marker is still to come and the fill read the batch without sending the row, the marker takes
-  // it away. Otherwise its session judges it.
+  // it away. Otherwise its session judges it. The record lasts until this copy is delivered,
+  // vouched for or deleted, its type's marker settles it, or the fill ends.
   static markPromoted(type, id, seq) {
     LocalDatabase.#promotedSeqs.set(`${type}${SEPARATOR}${id}`, seq);
     LocalDatabase.markCarried(type, id);
@@ -1202,9 +1204,14 @@ export default class LocalDatabase {
     LocalDatabase.#refilled.add(`${type}${SEPARATOR}${id}`);
   }
 
+  // A row no longer carried has been vouched for or is gone, so an answer's record of it has
+  // nothing left to spare from a sweep (see #promotedSeqs).
   static unmarkCarried(type, id) {
-    LocalDatabase.#carried.delete(`${type}${SEPARATOR}${id}`);
-    LocalDatabase.#refilled.delete(`${type}${SEPARATOR}${id}`);
+    const key = `${type}${SEPARATOR}${id}`;
+
+    LocalDatabase.#carried.delete(key);
+    LocalDatabase.#refilled.delete(key);
+    LocalDatabase.#promotedSeqs.delete(key);
   }
 
   // The whole-pot marker is what makes a carried row's absence mean something: the fill is
@@ -1297,6 +1304,15 @@ export default class LocalDatabase {
     }
 
     return written;
+  }
+
+  // The client gives up a place it held. The server hands one out only for a whole pot, so the
+  // client has held everything it may see, which keeps a saved number it doesn't hold from being
+  // taken over the one it counted (see #everSyncedAll). Only a place over this bundle's own lazy
+  // types: over others a type this bundle syncs whole can be partial, so such a place is dropped
+  // without saying so (see SyncStream.giveUpPlace).
+  static noteHeldPlace() {
+    LocalDatabase.#everSyncedAll = true;
   }
 
   static putRow(type, row) {

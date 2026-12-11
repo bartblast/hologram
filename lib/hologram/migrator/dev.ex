@@ -811,17 +811,9 @@ defmodule Hologram.Migrator.Dev do
 
   # Returns :rebuild_needed for a database schema reconciliation manages, left as it is.
   defp claim_locked(context) do
-    {:ok, upgraded} = Connection.transaction(fn -> claim_and_upgrade(context) end)
+    {:ok, status} = Connection.transaction(fn -> Migrator.ensure_managed!(context) end)
 
-    if upgraded != :rebuild_needed do
-      SchemaReconciler.log_system_upgrades(upgraded)
-    end
-
-    upgraded
-  end
-
-  defp claim_and_upgrade(context) do
-    case Migrator.ensure_managed!(context) do
+    case status do
       :rebuild_needed -> :rebuild_needed
       _claimed_or_managed -> SchemaReconciler.upgrade_system_tables!(context)
     end

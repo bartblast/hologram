@@ -1,13 +1,13 @@
 defmodule HologramFeatureTests.Helpers do
   import ExUnit.Assertions, only: [assert: 2, assert_raise: 3, flunk: 1]
   import Hologram.Commons.Guards, only: [is_regex: 1]
-  import Hologram.Test.FeatureHelpers, only: [visit: 2, visit: 3]
 
   alias Hologram.Assets.PageDigestRegistry
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
+  alias Hologram.DB.Instance
   alias Hologram.DB.Mapper
   alias Hologram.Realtime
   alias Hologram.Realtime.SSE
@@ -16,6 +16,7 @@ defmodule HologramFeatureTests.Helpers do
   alias Hologram.Router.Helpers, as: RouterHelpers
   alias Hologram.Sync.ReadEdge
   alias Hologram.Sync.Session
+  alias Hologram.Test.FeatureHelpers
   alias HologramFeatureTests.Entities.Account
   alias HologramFeatureTests.Entities.Album
   alias HologramFeatureTests.Entities.Badge
@@ -39,6 +40,7 @@ defmodule HologramFeatureTests.Helpers do
   alias HologramFeatureTests.Entities.Item
   alias HologramFeatureTests.Entities.Jar
   alias HologramFeatureTests.Entities.Journal
+  alias HologramFeatureTests.Entities.Kiosk
   alias HologramFeatureTests.Entities.Label
   alias HologramFeatureTests.Entities.Leg
   alias HologramFeatureTests.Entities.Lid
@@ -525,7 +527,8 @@ defmodule HologramFeatureTests.Helpers do
   the log's newest change, no logged change is left to tell it of, and so nothing shows it the
   unlogged one.
 
-  Call `await_log_settled/0` before the browser connects or reloads: a live frame claims the place
+  The browser's first visit waits for the server to read the log through its newest change, and
+  `await_log_settled/0` does the same before a later visit or reload: a live frame claims the place
   its round was read from, below its own changes, so a browser that got the newest change live can
   stay below it while the log is quiet.
 
@@ -579,8 +582,9 @@ defmodule HologramFeatureTests.Helpers do
   Blocks until the server has read the operations log through its newest change, which it can only
   once every Hologram save holding a lower serial has ended.
 
-  For a test that leans on what the server tells a browser or a client about the rows the test
-  wrote before it connected: called after those writes and before the first visit or connect.
+  The first visit of each browser in a test (`visit/2,3`) and the test's first sync connect
+  (`settle_log_before_connect/0`) wait for this on their own. Call it for a later visit or reload
+  that leans on what the server tells the browser about rows the test wrote since its first visit.
 
   The server's read edge stays below a Hologram save that holds a serial until that save ends, so a
   save left open on the app's database, like one a test holds, holds the edge back. Such a test
@@ -609,6 +613,15 @@ defmodule HologramFeatureTests.Helpers do
       newest_seq ->
         do_await_log_settled(newest_seq, current_time())
     end
+  end
+
+  @doc """
+  Waits like `await_log_settled/0` before the test's first sync connect, and does nothing before a
+  later one or on an empty log.
+  """
+  @spec settle_log_before_connect() :: :ok
+  def settle_log_before_connect do
+    settle_log_once(:sync_client)
   end
 
   @doc """
@@ -1647,6 +1660,7 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   def reload(session) do
+    settle_log_once({:browser, session.id})
     Browser.execute_script(session, "document.location.reload();")
   end
 
@@ -2037,6 +2051,7 @@ defmodule HologramFeatureTests.Helpers do
         Jar,
         Journal,
         KillRun,
+        Kiosk,
         Label,
         Leg,
         Lid,
@@ -2104,6 +2119,35 @@ defmodule HologramFeatureTests.Helpers do
   @spec unblock_store(Wallaby.Session.t()) :: Wallaby.Session.t()
   def unblock_store(session) do
     Browser.execute_script(session, "globalThis.__hologramStoreBlock.released = true;")
+  end
+
+  @doc """
+  Visits the given path or URL in the session, like `Hologram.Test.FeatureHelpers.visit/2`.
+
+  The browser's first visit in the test first waits for the server to read the operations log
+  through its newest change (see `await_log_settled/0`). A visit to `/external` neither waits nor
+  counts as the first: it's a plain page that starts no sync session, and tests visit it before
+  their writes.
+  """
+  @spec visit(Wallaby.Session.t(), String.t()) :: Wallaby.Session.t()
+  def visit(session, path_or_url) when is_binary(path_or_url) do
+    if path_or_url != "/external" do
+      settle_log_once({:browser, session.id})
+    end
+
+    FeatureHelpers.visit(session, path_or_url)
+  end
+
+  @doc """
+  Visits the page in the session, like `Hologram.Test.FeatureHelpers.visit/3`.
+
+  The browser's first visit in the test first waits for the server to read the operations log
+  through its newest change (see `await_log_settled/0`).
+  """
+  @spec visit(Wallaby.Session.t(), module, keyword) :: Wallaby.Session.t()
+  def visit(session, page_module, params \\ []) do
+    settle_log_once({:browser, session.id})
+    FeatureHelpers.visit(session, page_module, params)
   end
 
   @doc """
@@ -2494,7 +2538,7 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   defp do_await_log_settled(newest_seq, start_time) do
-    read_edge = ReadEdge.get(ReadEdge)
+    read_edge = ReadEdge.get(Instance.current!().read_edge)
 
     cond do
       match?(
@@ -2668,6 +2712,23 @@ defmodule HologramFeatureTests.Helpers do
     case :ets.lookup(SubscriptionRegistry.ets_table_name(), instance_id) do
       [{^instance_id, entry}] -> entry
       [] -> nil
+    end
+  end
+
+  # Waits like await_log_settled/0 the first time the test passes the key, and does nothing after.
+  # The keys passed are kept in the test process's dictionary, fresh for each test.
+  defp settle_log_once(key) do
+    settled = Process.get({__MODULE__, :settled_log_keys}, MapSet.new())
+
+    if MapSet.member?(settled, key) do
+      :ok
+    else
+      Process.put({__MODULE__, :settled_log_keys}, MapSet.put(settled, key))
+
+      case newest_log_seq() do
+        nil -> :ok
+        newest_seq -> do_await_log_settled(newest_seq, current_time())
+      end
     end
   end
 

@@ -1266,6 +1266,7 @@ export default class DataLayer {
     const resumed = Durability.restore(Tabs.leader, Tabs.leadsFromStore());
 
     SyncStream.syncCursor = resumed.cursor;
+    SyncStream.placeIsWhole = resumed.placeIsWhole;
     SyncStream.scheduleRender();
 
     $.#resume(resumed);
@@ -1534,6 +1535,7 @@ export default class DataLayer {
 
     if (resumed !== null) {
       SyncStream.syncCursor = resumed.cursor;
+      SyncStream.placeIsWhole = resumed.placeIsWhole;
     }
 
     // What a Back before the first mount brought with it, now that the place is known. Only then:

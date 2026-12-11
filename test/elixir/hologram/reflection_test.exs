@@ -532,6 +532,10 @@ defmodule Hologram.ReflectionTest do
     end
   end
 
+  test "before_picture_pending_file_name/0" do
+    assert before_picture_pending_file_name() == "before_picture.pending"
+  end
+
   test "broadcast_mfas/0" do
     result = broadcast_mfas()
 
@@ -580,6 +584,10 @@ defmodule Hologram.ReflectionTest do
     test "is not a component module" do
       refute component?(__MODULE__)
     end
+  end
+
+  test "data_layer_pending_file_name/0" do
+    assert data_layer_pending_file_name() == "data_layer.pending"
   end
 
   test "data_model_inputs_dump_file_name/0" do
@@ -1725,6 +1733,10 @@ defmodule Hologram.ReflectionTest do
     test "non-atom" do
       refute module?(123)
     end
+  end
+
+  test "max_write_batch_size_file_name/0" do
+    assert max_write_batch_size_file_name() == "max_write_batch_size.txt"
   end
 
   test "module_info_plt_dump_file_name/0" do

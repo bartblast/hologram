@@ -1,5 +1,6 @@
 defmodule Hologram.WriteBatch.BodyTest do
-  use Hologram.Test.BasicCase, async: true
+  # async: false - some tests change the write batch limit, which is application env.
+  use Hologram.Test.BasicCase, async: false
 
   import Hologram.WriteBatch.Body
 
@@ -41,10 +42,46 @@ defmodule Hologram.WriteBatch.BodyTest do
   defp scripted_conn(results), do: %Plug.Conn{adapter: {ScriptedAdapter, {results, 0}}}
 
   # IMPORTANT!
-  # The same limit is pinned by "maxBatchSize" in test/javascript/config_test.mjs.
+  # The same size is pinned by "batchEnvelopeSize" in test/javascript/config_test.mjs.
   # Always update both together.
-  test "max_batch_size/0" do
-    assert max_batch_size() == 8_000_000
+  test "envelope_size/0" do
+    assert envelope_size() == 64_000
+  end
+
+  describe "validate_compiled_limit!/1" do
+    setup do
+      path =
+        Path.join(
+          System.tmp_dir!(),
+          "max_write_batch_size_#{System.unique_integer([:positive])}.txt"
+        )
+
+      on_exit(fn -> File.rm(path) end)
+
+      [path: path]
+    end
+
+    test "passes when the compiled limit is the server's", %{path: path} do
+      put_app_env(:sync, max_write_batch_size: 1_000_000)
+      File.write!(path, "1000000")
+
+      assert validate_compiled_limit!(path) == :ok
+    end
+
+    test "raises when the compiled limit differs from the server's", %{path: path} do
+      put_app_env(:sync, max_write_batch_size: 1_000_000)
+      File.write!(path, "8000000")
+
+      assert_raise RuntimeError,
+                   "The browser's write batch limit was compiled as 8000000 bytes, but the server's is 1000000 bytes. Set max_write_batch_size under the :sync config in config/config.exs, not config/runtime.exs, so that both use the same value.",
+                   fn -> validate_compiled_limit!(path) end
+    end
+
+    test "passes when no compile recorded a limit", %{path: path} do
+      put_app_env(:sync, max_write_batch_size: 1_000_000)
+
+      assert validate_compiled_limit!(path) == :ok
+    end
   end
 
   describe "read/1" do
@@ -67,7 +104,7 @@ defmodule Hologram.WriteBatch.BodyTest do
     end
 
     test "takes a batch of the biggest size with its envelope" do
-      writes = [String.duplicate("b", max_batch_size() - 4)]
+      writes = [String.duplicate("b", Hologram.max_write_batch_size() - 4)]
 
       body =
         Jason.encode!(%{"replica_token" => String.duplicate("c", 10_000), "writes" => writes})
@@ -88,6 +125,22 @@ defmodule Hologram.WriteBatch.BodyTest do
       results = [{:more, String.duplicate("a", @max_body_size)}, {:ok, "a"}]
 
       assert {:error, :too_large, _conn} = read(scripted_conn(results))
+    end
+
+    test "takes a body over the default limit when the app raised it" do
+      put_app_env(:sync, max_write_batch_size: 9_000_000)
+
+      assert {:ok, %{"a" => _value}, _conn} = read(post_conn(object_of_size(9_064_000)))
+
+      assert {:error, :too_large, _conn} = read(post_conn(object_of_size(9_064_001)))
+    end
+
+    test "refuses a body over the limit the app lowered it to" do
+      put_app_env(:sync, max_write_batch_size: 1_000_000)
+
+      assert {:ok, %{"a" => _value}, _conn} = read(post_conn(object_of_size(1_064_000)))
+
+      assert {:error, :too_large, _conn} = read(post_conn(object_of_size(1_064_001)))
     end
 
     test "reads the rest of a body over the limit" do
