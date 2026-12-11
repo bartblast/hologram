@@ -151,8 +151,8 @@ defmodule Hologram.DB.SchemaReconciler do
   end
 
   @doc """
-  Logs one info line per given system table layout version - reconcile/1's, called once its
-  transaction has committed, so a line never names an upgrade that rolled back. Returns :ok.
+  Logs one info line per given system table layout version, called once the transaction that
+  applied them has committed, so a line never names an upgrade that rolled back. Returns :ok.
   """
   @spec log_system_upgrades(list(pos_integer)) :: :ok
   def log_system_upgrades(versions) do
@@ -328,9 +328,11 @@ defmodule Hologram.DB.SchemaReconciler do
 
     1. A statement step holds only statements that don't read or rewrite the tables' rows, since
        its locks block the app's writes until it commits: a new table, a nullable column without a
-       default, a comment. A new CHECK on an existing table goes in NOT VALID. A function is
-       replaced only after taking the lock its callers take, as step 2 does, and only while no
-       node running the old body works.
+       default, a comment. A new CHECK on an existing table goes in NOT VALID, and a later step
+       may VALIDATE CONSTRAINT it, which takes only a SHARE UPDATE EXCLUSIVE lock, so writes go
+       on. A function is replaced only while no save runs, which is so at boot (#1627), and the
+       step first takes the lock its callers take, as step 2 does, to wait for the calls already
+       running.
     2. Every index is a step of its own.
     3. A released step is never edited: databases out there already ran it.
     4. Steps only add, nothing is dropped or renamed: once old and new nodes serve one database
@@ -338,9 +340,12 @@ defmodule Hologram.DB.SchemaReconciler do
        column read_marker/0 selects, stays readable at every layout in both directions: the marker
        is read before any step runs, and an earlier release reads it to refuse a newer layout.
     5. Every change also goes into the bookkeeping DDL (system_statements/1), so a claim builds the
-       latest layout directly. The text is identical, a function's body byte for byte, since
+       latest layout directly. The definition is the same, a function's body byte for byte, since
        PostgreSQL keeps it verbatim, and a new column goes last in its CREATE TABLE, since a step
-       can only append one. A test checks an upgraded database matches a new one.
+       can only append one. A CHECK a step added NOT VALID goes in with the same ALTER TABLE ...
+       NOT VALID after its CREATE TABLE, followed by the VALIDATE CONSTRAINT when a step ran one,
+       since the catalog shows whether it's validated. A test checks an upgraded database matches
+       a new one.
     6. A backfill isn't a step: filling existing rows reads and rewrites them.
     7. Steps ship in patch releases from master.
     8. The release notes of a release that adds a step say at the top that once an app boots it,
@@ -348,31 +353,30 @@ defmodule Hologram.DB.SchemaReconciler do
   """
   @spec system_schema_upgrades() :: list(system_upgrade)
   def system_schema_upgrades do
-    system_schema = Mapper.system_schema()
-
     [
       # Gives next_oplog_seq() the lowest-serial lock a database claimed by v0.13.0 lacks (see
       # `Hologram.DB.Oplog.lowest_serial_in_flight/0`). The serial lock, taken exclusively, waits
-      # for every save holding a serial and keeps any from taking one until the step commits, so
-      # no save takes serials from both bodies: one that did would hold its lowest-serial lock on
-      # a serial above its lowest. This holds only while no node running the old body saves, which
-      # is so at boot, since old and new nodes don't serve one database at once (#1627).
+      # for the saves already holding a serial. The step is safe because no save runs while it
+      # does, which is so at boot, since old and new nodes don't serve one database at once
+      # (#1627): a save that took serials from both bodies would hold its lowest-serial lock on a
+      # serial above its lowest. The values are written out, not read from Oplog, since a released
+      # step never changes.
       {2,
        [
-         "SELECT pg_catalog.pg_advisory_xact_lock(#{Oplog.serial_lock_key()})",
+         "SELECT pg_catalog.pg_advisory_xact_lock(-7797217468688855007)",
          """
-         CREATE OR REPLACE FUNCTION "#{system_schema}"."next_oplog_seq"() RETURNS bigint
+         CREATE OR REPLACE FUNCTION "hologram_system"."next_oplog_seq"() RETURNS bigint
          LANGUAGE plpgsql VOLATILE AS $body$
          DECLARE
            next_serial bigint;
          BEGIN
-           PERFORM pg_catalog.pg_advisory_xact_lock_shared((#{Oplog.serial_lock_key()})::bigint);
-           next_serial := pg_catalog.nextval('"#{system_schema}"."oplog_seq_$seq"'::pg_catalog.regclass);
+           PERFORM pg_catalog.pg_advisory_xact_lock_shared((-7797217468688855007)::bigint);
+           next_serial := pg_catalog.nextval('"hologram_system"."oplog_seq_$seq"'::pg_catalog.regclass);
 
            IF pg_catalog.current_setting('hologram.lowest_serial', true) IS DISTINCT FROM 'locked'
-              AND next_serial < (#{Oplog.lowest_serial_lock_capacity()})::bigint THEN
+              AND next_serial < (281474976710656)::bigint THEN
              PERFORM pg_catalog.pg_advisory_xact_lock_shared(
-               (#{Oplog.lowest_serial_lock_base()})::bigint | next_serial
+               (2277976986519339008)::bigint | next_serial
              );
 
              PERFORM pg_catalog.set_config('hologram.lowest_serial', 'locked', true);
