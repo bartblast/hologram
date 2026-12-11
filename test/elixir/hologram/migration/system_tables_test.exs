@@ -128,11 +128,12 @@ defmodule Hologram.Migration.SystemTablesTest do
           array_agg(e."enumlabel"::text ORDER BY e."enumsortorder")
             FILTER (WHERE e."enumlabel" IS NOT NULL),
           '{}'
-        )
+        ),
+        pg_catalog.obj_description(t."oid", 'pg_type')
       FROM pg_catalog.pg_type t
       LEFT JOIN pg_catalog.pg_enum e ON e."enumtypid" = t."oid"
       WHERE t."typnamespace" = 'hologram_system'::regnamespace AND t."typtype" = 'e'
-      GROUP BY t."typname"
+      GROUP BY t."oid", t."typname"
       ORDER BY t."typname"
       """,
       sequences: """
