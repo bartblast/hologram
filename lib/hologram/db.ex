@@ -31,6 +31,7 @@ defmodule Hologram.DB do
   alias Hologram.Query
   alias Hologram.Query.Stage
   alias Hologram.Reflection
+  alias Hologram.Sync.FinalSeq
   alias Hologram.Sync.Rebuild
   alias Hologram.Test.DatabaseBootstrap.Connection, as: ProbeConnection
   alias Hologram.WriteError
@@ -1145,6 +1146,9 @@ defmodule Hologram.DB do
   @impl Supervisor
   def init(opts) do
     {boot?, opts} = Keyword.pop(opts, :boot, true)
+
+    # Before the pool opens a connection, and kept when the database starts again.
+    FinalSeq.put_doubt_counter(Instance.default())
 
     # Derived from what Hologram's compile step writes, which a mix task's compile doesn't run, and
     # read only by the boot steps and what runs once the app has started.

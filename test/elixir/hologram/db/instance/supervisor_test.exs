@@ -44,6 +44,7 @@ defmodule Hologram.DB.Instance.SupervisorTest do
 
   describe "init/1" do
     test "starts a pool on the instance's database, then its sync, then its jobs" do
+      start_supervised!(Store)
       instance = Instance.new("my_db")
 
       assert {:ok, {%{strategy: :rest_for_one}, [pool, sync, job]}} = init(instance)
@@ -61,6 +62,20 @@ defmodule Hologram.DB.Instance.SupervisorTest do
 
       assert sync.start == {Sync.Supervisor, :start_link, [[instance: instance]]}
       assert job.start == {Job.Supervisor, :start_link, [[instance: instance]]}
+    end
+
+    test "makes the instance's doubt counter, and keeps it and its count when run again" do
+      start_supervised!(Store)
+      instance = Instance.new("my_db")
+
+      init(instance)
+      counter = Store.doubts(instance.id)
+      FinalSeq.doubt(instance, nil)
+
+      init(instance)
+
+      assert Store.doubts(instance.id) == counter
+      assert :atomics.get(counter, 1) == 1
     end
   end
 

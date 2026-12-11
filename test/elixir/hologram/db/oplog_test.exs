@@ -423,6 +423,14 @@ defmodule Hologram.DB.OplogTest do
     end
   end
 
+  describe "run_statement/0" do
+    test "reads the run a round reads" do
+      {_high, _running, run} = serials_in_flight()
+
+      assert {:ok, %{rows: [[^run]]}} = Connection.query(run_statement(), [])
+    end
+  end
+
   describe "run_sync_tokens_digest/1" do
     test "returns the digest of the sync tokens a run was read under" do
       {_high, _running, run} = serials_in_flight()

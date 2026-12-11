@@ -12,6 +12,9 @@ defmodule Hologram.Sync.FinalSeqTest do
   @sync_tokens_digest "0123456789abcdef0123456789abcdef"
   @other_sync_tokens_digest "fedcba9876543210fedcba9876543210"
 
+  @run "0123456789abcdef0123456789abcdef/1765400000000000"
+  @other_run "0123456789abcdef0123456789abcdef/1765500000000000"
+
   # Runs the function in a process of its own marked as a test's sandbox, as the database case
   # marks the test process.
   defp sandboxed(fun) do
@@ -23,11 +26,20 @@ defmodule Hologram.Sync.FinalSeqTest do
     |> Task.await()
   end
 
+  # The cell is put back whole, so the run it names and the count it was vouched at stay too.
   setup do
-    published_before = current()
-    sync_tokens_digest_before = sync_tokens_digest()
+    published_before = :persistent_term.get({FinalSeq, :published}, nil)
 
-    on_exit(fn -> publish(published_before, sync_tokens_digest_before) end)
+    on_exit(fn ->
+      if published_before do
+        :persistent_term.put({FinalSeq, :published}, published_before)
+      else
+        :persistent_term.erase({FinalSeq, :published})
+      end
+    end)
+
+    # A run that excludes the database tests starts no database, which is what makes the counter.
+    put_doubt_counter(Instance.default())
   end
 
   # Runs the function in a process of its own running under the given instance.
@@ -149,6 +161,17 @@ defmodule Hologram.Sync.FinalSeqTest do
       assert sync_tokens_digest() == @sync_tokens_digest
     end
 
+    test "keeps the published run and the count it was vouched at" do
+      :ok = publish(4_216, @sync_tokens_digest, @run)
+      :ok = vouch(@run, doubts())
+
+      :ok = publish(4_217)
+
+      assert current() == 4_217
+      assert {_ref, @sync_tokens_digest, @run} = :persistent_term.get({FinalSeq, :published})
+      assert checked?()
+    end
+
     test "publishes no digest of the sync tokens when nothing was published" do
       :persistent_term.erase({FinalSeq, :published})
 
@@ -156,6 +179,7 @@ defmodule Hologram.Sync.FinalSeqTest do
 
       assert current() == 4_216
       assert sync_tokens_digest() == nil
+      assert {_ref, nil, nil} = :persistent_term.get({FinalSeq, :published})
     end
   end
 
@@ -182,7 +206,7 @@ defmodule Hologram.Sync.FinalSeqTest do
 
     test "leaves the limit of the digest before in its own cell" do
       :ok = publish(4_216, @sync_tokens_digest)
-      {ref, @sync_tokens_digest} = :persistent_term.get({FinalSeq, :published})
+      {ref, @sync_tokens_digest, nil} = :persistent_term.get({FinalSeq, :published})
 
       :ok = publish(17, @other_sync_tokens_digest)
 
@@ -194,6 +218,187 @@ defmodule Hologram.Sync.FinalSeqTest do
       :ok = publish(0, nil)
 
       assert {current(), sync_tokens_digest()} == {0, nil}
+    end
+  end
+
+  describe "publish/3" do
+    test "publishes the limit with its digest of the sync tokens and its run" do
+      :ok = publish(4_216, @sync_tokens_digest, @run)
+
+      assert {current(), sync_tokens_digest()} == {4_216, @sync_tokens_digest}
+      assert {_ref, @sync_tokens_digest, @run} = :persistent_term.get({FinalSeq, :published})
+    end
+
+    test "moves the limit under the same digest and run in the same cell, still vouched for" do
+      :ok = publish(4_216, @sync_tokens_digest, @run)
+      {ref, _sync_tokens_digest, _run} = :persistent_term.get({FinalSeq, :published})
+      :ok = vouch(@run, doubts())
+
+      :ok = publish(4_217, @sync_tokens_digest, @run)
+
+      assert {^ref, _sync_tokens_digest, _run} = :persistent_term.get({FinalSeq, :published})
+      assert current() == 4_217
+      assert checked?()
+    end
+
+    test "takes a new cell no round has vouched for under another run" do
+      :ok = publish(4_216, @sync_tokens_digest, @run)
+      {ref, _sync_tokens_digest, _run} = :persistent_term.get({FinalSeq, :published})
+      :ok = vouch(@run, doubts())
+
+      :ok = publish(4_216, @sync_tokens_digest, @other_run)
+
+      assert :atomics.get(ref, 1) == 4_216
+
+      assert {_ref, @sync_tokens_digest, @other_run} =
+               :persistent_term.get({FinalSeq, :published})
+
+      refute checked?()
+    end
+
+    test "takes a new cell no round has vouched for under another digest" do
+      :ok = publish(4_216, @sync_tokens_digest, @run)
+      :ok = vouch(@run, doubts())
+
+      :ok = publish(4_216, @other_sync_tokens_digest, @run)
+
+      assert sync_tokens_digest() == @other_sync_tokens_digest
+      refute checked?()
+    end
+  end
+
+  describe "doubt/2" do
+    test "adds nothing for the run the limit was published under" do
+      :ok = publish(4_216, @sync_tokens_digest, @run)
+      doubts = doubts()
+
+      refute doubt(Instance.default(), @run)
+      assert doubts() == doubts
+    end
+
+    test "adds one for another run" do
+      :ok = publish(4_216, @sync_tokens_digest, @run)
+      doubts = doubts()
+
+      assert doubt(Instance.default(), @other_run)
+      assert doubts() == doubts + 1
+    end
+
+    test "adds one for a run that couldn't be read" do
+      :ok = publish(4_216, @sync_tokens_digest, @run)
+      doubts = doubts()
+
+      assert doubt(Instance.default(), nil)
+      assert doubts() == doubts + 1
+    end
+
+    test "adds one when the limit was published under no run" do
+      :ok = publish(4_216, @sync_tokens_digest, nil)
+      doubts = doubts()
+
+      assert doubt(Instance.default(), @run)
+      assert doubt(Instance.default(), nil)
+      assert doubts() == doubts + 2
+    end
+
+    test "adds one when nothing was published" do
+      :persistent_term.erase({FinalSeq, :published})
+      doubts = doubts()
+
+      assert doubt(Instance.default(), @run)
+      assert doubts() == doubts + 1
+    end
+  end
+
+  describe "vouch/2 and checked?/0" do
+    test "nothing published is unchecked" do
+      :persistent_term.erase({FinalSeq, :published})
+
+      refute checked?()
+    end
+
+    test "a limit no round has vouched for is unchecked" do
+      :ok = publish(4_216, @sync_tokens_digest, @run)
+
+      refute checked?()
+    end
+
+    test "a limit vouched for at the doubt count is checked" do
+      :ok = publish(4_216, @sync_tokens_digest, @run)
+
+      assert vouch(@run, doubts()) == :ok
+      assert checked?()
+    end
+
+    test "a limit is checked in every process" do
+      :ok = publish(4_216, @sync_tokens_digest, @run)
+      :ok = vouch(@run, doubts())
+
+      assert fn -> checked?() end
+             |> Task.async()
+             |> Task.await()
+    end
+
+    test "a doubt makes a vouched limit unchecked" do
+      :ok = publish(4_216, @sync_tokens_digest, @run)
+      :ok = vouch(@run, doubts())
+
+      doubt(Instance.default(), @other_run)
+
+      refute checked?()
+    end
+
+    test "a vouch at a count read before a doubt leaves the doubt standing" do
+      :ok = publish(4_216, @sync_tokens_digest, @run)
+      doubts = doubts()
+      doubt(Instance.default(), @other_run)
+
+      :ok = vouch(@run, doubts)
+
+      refute checked?()
+
+      :ok = vouch(@run, doubts())
+
+      assert checked?()
+    end
+
+    test "a vouch for another run does nothing" do
+      :ok = publish(4_216, @sync_tokens_digest, @run)
+
+      assert vouch(@other_run, doubts()) == :ok
+      refute checked?()
+    end
+
+    test "a vouch with no run does nothing for a limit published under none" do
+      :ok = publish(4_216, @sync_tokens_digest, nil)
+
+      assert vouch(nil, doubts()) == :ok
+      refute checked?()
+    end
+
+    test "a limit is checked in a test's sandbox" do
+      :ok = publish(4_216, @sync_tokens_digest, @run)
+
+      assert sandboxed(fn -> checked?() end)
+    end
+
+    test "a limit is checked while a pin is set" do
+      :ok = publish(4_216, @sync_tokens_digest, @run)
+
+      assert with_pinned(17, fn -> checked?() end)
+    end
+  end
+
+  describe "put_doubt_counter/1" do
+    test "keeps the default instance's counter and its count" do
+      counter = :persistent_term.get({FinalSeq, :doubts})
+      doubt(Instance.default(), nil)
+      doubts = doubts()
+
+      assert put_doubt_counter(Instance.default()) == :ok
+
+      assert :persistent_term.get({FinalSeq, :doubts}) == counter
+      assert doubts() == doubts
     end
   end
 
@@ -211,6 +416,45 @@ defmodule Hologram.Sync.FinalSeqTest do
       start_supervised!(Store)
 
       %{instance: Instance.new("my_db")}
+    end
+
+    test "has no doubts until it has a counter", %{instance: instance} do
+      assert under_instance(instance, fn -> doubts() end) == 0
+    end
+
+    test "keeps its counter and its count", %{instance: instance} do
+      :ok = put_doubt_counter(instance)
+      counter = Store.doubts(instance.id)
+      assert doubt(instance, nil)
+
+      assert put_doubt_counter(instance) == :ok
+
+      assert Store.doubts(instance.id) == counter
+      assert under_instance(instance, fn -> doubts() end) == 1
+    end
+
+    test "counts its own doubts, and leaves every other's alone", %{instance: instance} do
+      :ok = put_doubt_counter(instance)
+      doubts = doubts()
+
+      assert doubt(instance, @run)
+
+      assert under_instance(instance, fn -> doubts() end) == 1
+      assert doubts() == doubts
+    end
+
+    test "vouches for its own limit only", %{instance: instance} do
+      :ok = put_doubt_counter(instance)
+      :ok = publish(4_216, @sync_tokens_digest, @run)
+
+      :ok =
+        under_instance(instance, fn ->
+          :ok = publish(17, @sync_tokens_digest, @run)
+          vouch(@run, doubts())
+        end)
+
+      assert under_instance(instance, fn -> checked?() end)
+      refute checked?()
     end
 
     test "has nothing published until it publishes", %{instance: instance} do
@@ -237,17 +481,17 @@ defmodule Hologram.Sync.FinalSeqTest do
 
     test "moves its limit under the same digest in the same cell", %{instance: instance} do
       :ok = under_instance(instance, fn -> publish(17, @sync_tokens_digest) end)
-      {ref, @sync_tokens_digest} = Store.final_seq(instance.id)
+      {ref, @sync_tokens_digest, nil} = Store.final_seq(instance.id)
 
       :ok = under_instance(instance, fn -> publish(18, @sync_tokens_digest) end)
 
-      assert Store.final_seq(instance.id) == {ref, @sync_tokens_digest}
+      assert Store.final_seq(instance.id) == {ref, @sync_tokens_digest, nil}
       assert under_instance(instance, fn -> published() end) == 18
     end
 
     test "takes a new cell with another digest", %{instance: instance} do
       :ok = under_instance(instance, fn -> publish(17, @sync_tokens_digest) end)
-      {ref, @sync_tokens_digest} = Store.final_seq(instance.id)
+      {ref, @sync_tokens_digest, nil} = Store.final_seq(instance.id)
 
       :ok = under_instance(instance, fn -> publish(18, @other_sync_tokens_digest) end)
 

@@ -438,6 +438,13 @@ defmodule Hologram.DB.Oplog do
   end
 
   @doc """
+  Returns the statement that reads the server run (see `serials_in_flight/0`): the digest of the
+  sync tokens and the server's start time, as one string.
+  """
+  @spec run_statement() :: String.t()
+  def run_statement, do: "SELECT #{run_sql()}"
+
+  @doc """
   Returns the digest of the sync tokens the given server run was read under (see
   `sync_tokens_digest/0`).
   """

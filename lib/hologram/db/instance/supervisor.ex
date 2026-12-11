@@ -22,6 +22,7 @@ defmodule Hologram.DB.Instance.Supervisor do
   alias Hologram.DB.Protocol
   alias Hologram.Job
   alias Hologram.Sync
+  alias Hologram.Sync.FinalSeq
 
   # Small, because a test run starts many units and the server's connections bound how many. Sync
   # reads share the pool (see Hologram.Sync.Pool).
@@ -44,6 +45,10 @@ defmodule Hologram.DB.Instance.Supervisor do
   @impl Supervisor
   def init(instance) do
     put_relay(instance)
+
+    # Before the pool opens a connection, and kept when the unit starts again. It's kept in the
+    # store, as the limit the unit's dispatcher publishes is.
+    FinalSeq.put_doubt_counter(instance)
 
     children = [
       pool_child(instance),

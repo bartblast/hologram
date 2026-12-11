@@ -14,9 +14,27 @@ defmodule Hologram.Sync.FinalSeq do
   # cell and the digest are kept as one term, and another digest comes with a new cell, so a reader
   # never pairs the limit worked out under one digest with another.
   #
-  # Each instance (see `Hologram.DB.Instance`) has a pair of its own, and a process reads its
-  # instance's. The default one's is a persistent term. Another's is in the store's table, since one
-  # comes and goes with every test, and a persistent term erased makes every process scan its heap.
+  # The cell also names the server run (see `Hologram.DB.Oplog.run_statement/0`) the round that
+  # worked the limit out read, and another run comes with a new cell too. A limit is final only in
+  # the run it was checked in: a server that restarts or fails over may have lost commits the limit
+  # stands above, and a node learns of a new run only once a connection reads it. So each instance
+  # keeps a doubt counter, which a connection that opens adds one to when it reads a run other than
+  # the cell's (see `doubt/2`), and the cell keeps the count its run was last vouched at: a round of
+  # the dispatcher that read the cell's run vouches for it with the count read before the round's
+  # first statement (see `vouch/2`). A doubt added before that came from a connection that read an
+  # older run, or failed to read one, as the round read the cell's run after it, so the doubt is
+  # stale. A doubt added after it is left standing. The limit is checked while the count is the
+  # vouched one (see `checked?/0`), and a new cell starts unvouched.
+  #
+  # The counter is made once per instance and never replaced, since a new one would start its count
+  # over and could climb back to a count vouched at before: the default instance's when the database
+  # starts (see `Hologram.DB`), another's when its unit does (see
+  # `Hologram.DB.Instance.Supervisor`), before any pool of theirs opens a connection.
+  #
+  # Each instance (see `Hologram.DB.Instance`) has a cell and a doubt counter of its own, and a
+  # process reads its instance's. The default one's are persistent terms. Another's are in the
+  # store's table, since one comes and goes with every test, and a persistent term erased makes
+  # every process scan its heap.
   #
   # A render pins the pair once, so that every query of one page reads the same limit: a number
   # shown in one list and hidden in another would leave the server's HTML disagreeing with what the
@@ -32,17 +50,67 @@ defmodule Hologram.Sync.FinalSeq do
   alias Hologram.DB.Instance
   alias Hologram.DB.Instance.Store
 
+  @doubts_key {__MODULE__, :doubts}
+
   @pin_key {__MODULE__, :pin}
   @published_key {__MODULE__, :published}
 
   # Above every serial: a limit nothing is above.
   @all_final 9_223_372_036_854_775_807
 
+  # The vouched count of a cell no round has vouched for, below every doubt count.
+  @unvouched -1
+
   @doc """
   Returns a limit every number is at or below, which a read that shows numbers raw binds.
   """
   @spec all_final() :: pos_integer
   def all_final, do: @all_final
+
+  @doc """
+  Returns whether the published limit of the calling process's instance is checked: whether no
+  doubt was added since a round vouched for it, that is whether the instance's doubt count is the
+  one the published cell was vouched at (see `doubt/2` and `vouch/2`). False when nothing was
+  published or no round has vouched for it.
+
+  A process in a test's sandbox, or one with a pin set, gets true.
+  """
+  @spec checked?() :: boolean
+  def checked? do
+    cond do
+      Process.get(@pin_key) -> true
+      Connection.sandboxed?() -> true
+      true -> published_checked?(Instance.current())
+    end
+  end
+
+  @doc """
+  Adds one to the doubt count of the given instance unless the given server run, read on a
+  connection as it opened, is the one the published limit was worked out or checked in. Nil, for a
+  run that couldn't be read, adds one, as does a published limit of no run or nothing published.
+  Returns whether it added one.
+  """
+  @spec doubt(Instance.t(), String.t() | nil) :: boolean
+  def doubt(instance, run) do
+    case get_published(instance) do
+      {_ref, _sync_tokens_digest, ^run} when is_binary(run) ->
+        false
+
+      _none_or_other_run ->
+        instance
+        |> get_doubts()
+        |> :atomics.add(1, 1)
+
+        true
+    end
+  end
+
+  @doc """
+  Returns the doubt count of the calling process's instance (see `doubt/2`), or 0 when it has no
+  counter.
+  """
+  @spec doubts() :: non_neg_integer
+  def doubts, do: count_doubts(Instance.current())
 
   @doc """
   Returns the limit: the pinned one while a pin is set, else the published one, or 0 when nothing
@@ -76,36 +144,63 @@ defmodule Hologram.Sync.FinalSeq do
   end
 
   @doc """
-  Publishes a new limit for every process of the calling process's instance, worked out under the
-  digest of the sync tokens already published.
+  Publishes a new limit for every process of the calling process's instance in the published cell,
+  so under the digest of the sync tokens and the server run already published and checked as far
+  as that one is. With nothing published, it's published under no digest or run.
   """
   @spec publish(non_neg_integer) :: :ok
-  def publish(seq) do
-    {_seq, sync_tokens_digest} = published_pair()
-
-    publish(seq, sync_tokens_digest)
+  def publish(seq) when is_integer(seq) and seq >= 0 do
+    case get_published(Instance.current()) do
+      nil -> publish(seq, nil, nil)
+      {ref, _sync_tokens_digest, _run} -> :atomics.put(ref, 1, seq)
+    end
   end
 
   @doc """
   Publishes a new limit for every process of the calling process's instance, with the digest of the
-  sync tokens it was worked out under, or nil when it was worked out under none.
+  sync tokens it was worked out under, or nil when it was worked out under none, and no server run.
   """
   @spec publish(non_neg_integer, String.t() | nil) :: :ok
-  def publish(seq, sync_tokens_digest) when is_integer(seq) and seq >= 0 do
+  def publish(seq, sync_tokens_digest), do: publish(seq, sync_tokens_digest, nil)
+
+  @doc """
+  Publishes a new limit for every process of the calling process's instance, with the digest of the
+  sync tokens it was worked out under, or nil when it was worked out under none, and the server run
+  the round that worked it out or checked it read, or nil when there was none. Another digest or
+  run comes with a new cell, which no round has vouched for yet (see `vouch/2`).
+  """
+  @spec publish(non_neg_integer, String.t() | nil, String.t() | nil) :: :ok
+  def publish(seq, sync_tokens_digest, run) when is_integer(seq) and seq >= 0 do
     instance = Instance.current()
 
     case get_published(instance) do
-      {ref, ^sync_tokens_digest} ->
+      {ref, ^sync_tokens_digest, ^run} ->
         :atomics.put(ref, 1, seq)
 
       # A persistent term put again makes every process copy it anew, so it's put only when the
-      # digest changes. Only the instance's dispatcher publishes, so two puts never race.
-      _none_or_other_digest ->
-        ref = :atomics.new(1, signed: true)
+      # digest or the run changes. Only the instance's dispatcher publishes, so two puts never race.
+      _none_or_other ->
+        ref = :atomics.new(2, signed: true)
         :atomics.put(ref, 1, seq)
-        put_published(instance, {ref, sync_tokens_digest})
+        :atomics.put(ref, 2, @unvouched)
+        put_published(instance, {ref, sync_tokens_digest, run})
     end
   end
+
+  @doc """
+  Makes the doubt counter of the given instance (see `doubt/2`) unless it has one already, so that
+  a unit started again keeps its count.
+  """
+  @spec put_doubt_counter(Instance.t()) :: :ok
+  def put_doubt_counter(%Instance{id: nil}) do
+    if :persistent_term.get(@doubts_key, nil) == nil do
+      :persistent_term.put(@doubts_key, new_doubt_counter())
+    end
+
+    :ok
+  end
+
+  def put_doubt_counter(%Instance{id: id}), do: Store.put_new_doubts(id, new_doubt_counter())
 
   @doc """
   Runs the function with the limit and the digest of the sync tokens pinned at the ones published
@@ -144,6 +239,19 @@ defmodule Hologram.Sync.FinalSeq do
   end
 
   @doc """
+  Has the published limit stand as checked at the given doubt count, read before the first
+  statement of a round of the dispatcher that read the given server run, when the published limit
+  was worked out or checked in that run. Does nothing for any other run.
+  """
+  @spec vouch(String.t() | nil, non_neg_integer) :: :ok
+  def vouch(run, doubts) when is_integer(doubts) and doubts >= 0 do
+    case get_published(Instance.current()) do
+      {ref, _sync_tokens_digest, ^run} when is_binary(run) -> :atomics.put(ref, 2, doubts)
+      _none_or_other_run -> :ok
+    end
+  end
+
+  @doc """
   Returns the limit this node's dispatcher last published, or 0 when nothing was published, with
   no pin or sandbox in the way - what a sync session joining takes as final beside the read edge.
   """
@@ -162,6 +270,17 @@ defmodule Hologram.Sync.FinalSeq do
     end
   end
 
+  defp count_doubts(instance) do
+    case get_doubts(instance) do
+      nil -> 0
+      ref -> :atomics.get(ref, 1)
+    end
+  end
+
+  defp get_doubts(%Instance{id: nil}), do: :persistent_term.get(@doubts_key, nil)
+
+  defp get_doubts(%Instance{id: id}), do: Store.doubts(id)
+
   defp get_published(%Instance{id: nil}), do: :persistent_term.get(@published_key, nil)
 
   defp get_published(%Instance{id: id}), do: Store.final_seq(id)
@@ -169,9 +288,25 @@ defmodule Hologram.Sync.FinalSeq do
   defp published_pair do
     case get_published(Instance.current()) do
       nil -> {0, nil}
-      {ref, sync_tokens_digest} -> {:atomics.get(ref, 1), sync_tokens_digest}
+      {ref, sync_tokens_digest, _run} -> {:atomics.get(ref, 1), sync_tokens_digest}
     end
   end
+
+  # The vouched count is read first: a vouch puts a count read before it, so it's never above the
+  # doubt count, which only grows. Equal to the count read after it, it was equal at its own read.
+  defp published_checked?(instance) do
+    case get_published(instance) do
+      nil ->
+        false
+
+      {ref, _sync_tokens_digest, _run} ->
+        vouched = :atomics.get(ref, 2)
+
+        vouched == count_doubts(instance)
+    end
+  end
+
+  defp new_doubt_counter, do: :atomics.new(1, signed: false)
 
   defp put_published(%Instance{id: nil}, published) do
     :persistent_term.put(@published_key, published)
