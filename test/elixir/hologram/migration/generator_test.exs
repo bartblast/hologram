@@ -2266,12 +2266,12 @@ defmodule Hologram.Migration.GeneratorTest do
       written = File.read!(path)
 
       assert written =~
-               """
+               normalize_newlines("""
                    # Jobs keep the user they act as, so this is refused while a
                    # #{inspect(JobModule1)} acts as a MyApp.Account whose id no MyApp.Member has -
                    # delete those jobs before this migration runs.
                    update_relationship :actor, type: MyApp.Member
-               """
+               """)
 
       refute written =~ "The rows keep the ids"
     end
@@ -2308,10 +2308,10 @@ defmodule Hologram.Migration.GeneratorTest do
       written = File.read!(path)
 
       assert written =~
-               """
+               normalize_newlines("""
                    # If MyApp.Member isn't MyApp.Account renamed:
                    # Jobs keep the user they act as, so this is refused while a
-               """
+               """)
     end
 
     test "formats the file with the given formatter" do
