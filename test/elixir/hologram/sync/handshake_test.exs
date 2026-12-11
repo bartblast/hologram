@@ -297,8 +297,9 @@ defmodule Hologram.Sync.HandshakeTest do
     end
 
     # A tab built before a migration whose file swaps its title and subtitle through a temporary
-    # name, ending at a model of the same digest: the tab sends the running model's digest itself,
-    # and the running build's client digest is another, as its files are more.
+    # name, ending at a model of the same digest: the history places the tab's client digest, of the
+    # same model digest with fewer files, at the point before the swap, and the running build's
+    # client digest is another, as its files are more.
     defp stand_swap do
       swap =
         for {from, to} <- [title: :middle, subtitle: :title, middle: :subtitle],
@@ -317,7 +318,7 @@ defmodule Hologram.Sync.HandshakeTest do
       ])
 
       {:ok, history} = :persistent_term.get({History, :history, Model.digest()})
-      positions = %{Model.digest() => [@old_version]}
+      positions = %{History.client_digest(Model.digest(), [@old_version]) => [@old_version]}
 
       :persistent_term.put(
         {History, :history, Model.digest()},
@@ -330,12 +331,13 @@ defmodule Hologram.Sync.HandshakeTest do
       )
     end
 
-    test "serves a client sending the model digest of a build before a swap through a lens" do
+    test "serves a client built before a swap that keeps the model digest through a lens" do
       stand_swap()
+      old_client_digest = History.client_digest(Model.digest(), [@old_version])
 
       assert {:sync, MyApp.BoardPage, nil, @policy_digest, false,
               %{lens: %Lens{} = lens, types: [Module2]}} =
-               check(old_greeting(%{data_model_digest: Model.digest()}))
+               check(old_greeting(%{data_model_digest: old_client_digest}))
 
       assert Lens.old_attribute(lens, Module2, :title) == :subtitle
       assert Lens.old_attribute(lens, Module2, :subtitle) == :title
