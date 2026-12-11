@@ -5,7 +5,7 @@ defmodule HologramSyncTests.Entities.Board do
   alias HologramSyncTests.Entities.Space
 
   attribute :archived, :boolean, default: false
-  attribute :name, :string
+  attribute :name, :string, unique: true
 
   relationship :cards, [Card], inverse: board
   relationship :space, Space
@@ -15,5 +15,9 @@ defmodule HologramSyncTests.Entities.Board do
   allow :read, to: :viewer
 
   allow :read,
+    when: archived == false and any(member <- space.members, member.user_id == user_id())
+
+  allow :update,
+    only: [name],
     when: archived == false and any(member <- space.members, member.user_id == user_id())
 end

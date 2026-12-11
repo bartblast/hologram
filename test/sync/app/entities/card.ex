@@ -10,4 +10,5 @@ defmodule HologramSyncTests.Entities.Card do
   relationship :tags, [Tag]
 
   allow :read, via: {:read, board}
+  allow :update, only: [title], via: {:update, board}
 end

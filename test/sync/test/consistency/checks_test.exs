@@ -120,6 +120,48 @@ defmodule HologramSyncTests.Consistency.ChecksTest do
     assert [%{candidates: [2]}] = Checks.leaks([record], entries, @member)
   end
 
+  # A write batch takes its earliest answer time as its commit time, and one never answered keeps
+  # :infinity, which leaves the time an earlier state was superseded to the states after it.
+  test "takes an unanswered batch's state as current until a later state commits" do
+    entries = [
+      %{
+        after_lock_at: 0,
+        committed_at: 1,
+        state: state(%{"name" => "space"}, [@member]),
+        max_seq: 100,
+        min_seq: 100
+      },
+      %{
+        after_lock_at: 5,
+        batch: {"r-1", 1},
+        committed_at: :infinity,
+        state: state(%{"name" => "renamed"}, [@member]),
+        max_seq: 101,
+        min_seq: 101
+      },
+      %{
+        after_lock_at: 20,
+        committed_at: 25,
+        state: state(%{"name" => "again"}, [@member]),
+        max_seq: 102,
+        min_seq: 102
+      }
+    ]
+
+    assert Checks.leaks(
+             [record(%{"name" => "renamed"}, opened_at: 22, received_at: 30)],
+             entries,
+             @member
+           ) == []
+
+    assert [%{candidates: [2]}] =
+             Checks.leaks(
+               [record(%{"name" => "space"}, opened_at: 30, received_at: 40)],
+               entries,
+               @member
+             )
+  end
+
   # A set names its rows' ids, so naming one the user can't read tells them it exists.
   test "flags a row whose sets name a row its user couldn't read", %{entries: entries} do
     record = %{
