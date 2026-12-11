@@ -1733,19 +1733,9 @@ Your app's static files, like stylesheets, images, fonts and media, live in `pri
 
 #### Where Static Files Live
 
-Phoenix serves the files in your app's `priv/static` directory. A new Phoenix app keeps its stylesheet in `assets/css/app.css` and its JavaScript in `assets/js/app.js`, and builds them into `priv/static/assets/css/app.css` and `priv/static/assets/js/app.js`. In `dev`, the tailwind and esbuild watchers in your endpoint config rebuild them when you change them. For a release, run `mix assets.deploy` before `mix release`. It builds minified copies of the assets and runs `mix phx.digest`.
+Hologram runs inside your Phoenix app, so Phoenix builds and serves your static files from `priv/static`. The Phoenix asset management guide (https://hexdocs.pm/phoenix/asset_management.html) explains how it builds them. Files you add by hand, like images, go straight into `priv/static`. Phoenix serves only the top-level folders and files that `static_paths/0` in `lib/my_app_web.ex` lists, so add any new top-level folder there.
 
-Apps generated with Phoenix 1.7 build to `priv/static/assets/app.css` and `priv/static/assets/app.js` instead, without the `css` and `js` folders. The examples on this page use the Phoenix 1.8 paths, so use the ones your app builds to.
-
-A new Phoenix app keeps `priv/static/assets` out of git, so a fresh clone or a CI run has no built CSS or JavaScript until `mix assets.build` runs. `mix setup` runs it for you. Run `mix assets.build` once after cloning, and in CI before the tests.
-
-Files you add by hand, like images and fonts, go straight into `priv/static`, for example `priv/static/images/logo.svg`. Phoenix serves only the top-level folders and files that `static_paths/0` in `lib/my_app_web.ex` lists. In a new Phoenix app, the list is:
-
-```elixir
-def static_paths, do: ~w(assets fonts images favicon.ico robots.txt)
-```
-
-To serve a new top-level folder, like `priv/static/media`, add it to the list.
+A new Phoenix app keeps its built assets out of git, so run `mix assets.build` after cloning, and in CI before the tests. `mix setup` runs it too. For a release, run `mix assets.deploy` before `mix release`.
 
 #### Linking Assets with asset_path/1
 
@@ -1804,9 +1794,9 @@ Link images and media with `asset_path/1` too:
 </video>
 ```
 
-The video needs `media` in `static_paths/0`, as the section above shows.
+The video needs `media` added to `static_paths/0`.
 
-Load fonts from your stylesheet with a CSS `url()`, like `url("/fonts/inter.woff2")`. The browser resolves it relative to the stylesheet, without `asset_path/1`, and `mix phx.digest` rewrites the `url()` references in the digested stylesheet to the digested file names.
+Load fonts from your stylesheet with a CSS `url()`, like `url("/fonts/inter.woff2")`. The browser resolves it relative to the stylesheet, without `asset_path/1`.
 
 Some places need an absolute URL, like an Open Graph image, an email or a feed. Hologram has no helper for them, so put your site's URL in front of the path:
 
@@ -1828,7 +1818,7 @@ end
 
 #### Tailwind
 
-New Phoenix apps come with Tailwind set up. To add it to an existing app, use the `tailwind` package (https://hex.pm/packages/tailwind). Hologram doesn't install or configure Tailwind itself. If your pages and components are in the `app` directory, your stylesheet needs the `@source "../../app";` line, or Tailwind leaves out the classes only they use. See "Configure Tailwind for the App Directory" on the Installation page.
+New Phoenix apps come with Tailwind set up. If your pages and components are in the `app` directory, your stylesheet needs the `@source "../../app";` line from the "Configure Tailwind for the App Directory" step on the Installation page.
 
 #### Live Reload
 
