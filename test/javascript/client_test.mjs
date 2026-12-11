@@ -1927,6 +1927,15 @@ describe("Client", () => {
         assert.instanceOf(error, HologramRuntimeError);
         assert.equal(error.message, "command failed: 403");
         sinon.assert.calledTwice(fetchStub);
+
+        // The token is the session's all the same, so the next command passes the CSRF check once
+        // the stream comes back.
+        assert.equal(
+          fetchStub.secondCall.args[1].headers["X-Csrf-Token"],
+          "token-2",
+        );
+
+        assert.equal(globalThis.Hologram.csrfToken, "token-2");
       });
 
       // The server made the token for the session the browser holds, so the refusal names its
@@ -1977,10 +1986,14 @@ describe("Client", () => {
         }
       });
 
-      it("waits for the identity of a refusal no newer than what the client knows to settle when the refusal carries no token", async () => {
+      // A refusal with no token is no proof the browser holds the session it names, so the client
+      // asks for the identity to settle instead of taking it.
+      it("fails without waiting for the identity of a refusal no newer than what the client knows to settle when the refusal carries no token", async () => {
         IdentityTracker.observe("2.tag-2");
 
-        sinon.stub(Client, "settleIdentity").returns(new Promise(() => {}));
+        const settleStub = sinon
+          .stub(Client, "settleIdentity")
+          .returns(new Promise(() => {}));
 
         fetchStub = sinon
           .stub(globalThis, "fetch")
@@ -1990,6 +2003,7 @@ describe("Client", () => {
 
         assert.equal(error.message, "command failed: 403");
         assert.equal(IdentityTracker.tag, "2.tag-2");
+        sinon.assert.calledOnceWithExactly(settleStub, "1.tag-1");
         sinon.assert.notCalled(reattachStub);
       });
 
