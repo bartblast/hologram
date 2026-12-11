@@ -11,8 +11,44 @@ defmodule Hologram.Sync.ReadEdgeTest do
 
   @sync_tokens_digest "00112233445566778899aabbccddeeff"
 
+  @run "00112233445566778899aabbccddeeff/1700000000000000"
+
   defp start_read_edge! do
     start_supervised!(ReadEdge)
+  end
+
+  describe "final/1" do
+    test "remembers no place published as final before the first one" do
+      assert final(start_read_edge!()) == nil
+    end
+  end
+
+  describe "put_final/2" do
+    test "records the place published as final, with the run it was found in" do
+      read_edge = start_read_edge!()
+
+      :ok = put_final(read_edge, {{4_216, 801, 1_700_000_000_000_000}, @run})
+
+      assert final(read_edge) == {{4_216, 801, 1_700_000_000_000_000}, @run}
+    end
+
+    test "keeps only the place put last" do
+      read_edge = start_read_edge!()
+
+      :ok = put_final(read_edge, {{4_216, 801, 1_700_000_000_000_000}, @run})
+      :ok = put_final(read_edge, {{4_217, 802, 1_700_000_000_000_001}, nil})
+
+      assert final(read_edge) == {{4_217, 802, 1_700_000_000_000_001}, nil}
+    end
+
+    test "leaves the edge as it is" do
+      read_edge = start_read_edge!()
+
+      :ok = put(read_edge, {{4_216, 801, 1_700_000_000_000_000}, @sync_tokens_digest})
+      :ok = put_final(read_edge, {{4_217, 802, 1_700_000_000_000_001}, @run})
+
+      assert get(read_edge) == {{4_216, 801, 1_700_000_000_000_000}, @sync_tokens_digest}
+    end
   end
 
   describe "get/1" do
@@ -47,6 +83,16 @@ defmodule Hologram.Sync.ReadEdgeTest do
 
       assert get(read_edge) == nil
     end
+
+    test "leaves the place published as final as it is" do
+      read_edge = start_read_edge!()
+
+      :ok = put_final(read_edge, {{4_217, 802, 1_700_000_000_000_001}, @run})
+      :ok = put(read_edge, {{4_216, 801, 1_700_000_000_000_000}, @sync_tokens_digest})
+      :ok = put(read_edge, nil)
+
+      assert final(read_edge) == {{4_217, 802, 1_700_000_000_000_001}, @run}
+    end
   end
 
   describe "lose/2" do
@@ -58,6 +104,15 @@ defmodule Hologram.Sync.ReadEdgeTest do
 
       assert get(read_edge) == nil
       assert recovery(read_edge) == {:recovering, @sync_tokens_digest}
+    end
+
+    test "forgets the place published as final" do
+      read_edge = start_read_edge!()
+
+      :ok = put_final(read_edge, {{4_216, 801, 1_700_000_000_000_000}, @run})
+      :ok = lose(read_edge, @sync_tokens_digest)
+
+      assert final(read_edge) == nil
     end
 
     test "notes a recovery with no digest to change when it had changed already" do
@@ -79,6 +134,16 @@ defmodule Hologram.Sync.ReadEdgeTest do
 
       assert recovery(read_edge) == nil
       assert get(read_edge) == {{4_217, 802, 1_700_000_000_000_001}, @sync_tokens_digest}
+    end
+
+    test "keeps the place published as final put since" do
+      read_edge = start_read_edge!()
+
+      :ok = lose(read_edge, @sync_tokens_digest)
+      :ok = put_final(read_edge, {{4_217, 802, 1_700_000_000_000_001}, @run})
+      :ok = recovered(read_edge)
+
+      assert final(read_edge) == {{4_217, 802, 1_700_000_000_000_001}, @run}
     end
   end
 

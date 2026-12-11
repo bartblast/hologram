@@ -5090,11 +5090,11 @@ Hologram adds these attributes to every entity type and sets them itself:
 
 ##### IDs
 
-An ID is a UUIDv7, written in base62 as 22 letters and digits, like `"02x9QDX4pOzriCIlt0xKjn"`. Its digits run in ASCII order, `0-9`, `A-Z`, then `a-z`, so IDs sort as text the same way as the UUIDs they encode. A UUIDv7 holds the time it was made, so IDs made later sort after earlier ones. Postgres stores an ID as a `uuid`, so SQL tools show it in the usual 36-character form. When you build an entity with its type's `new` function, like `Task.new(title: "Write the docs")`, it gets an ID right away, in the browser too. So an entity has its ID before the server has seen it, and you can point other entities at it straight away. Building Entities below covers `new`, and `Entity.generate_id/0` makes an ID on its own.
+An ID Hologram makes is a UUIDv7, written in base62 as 22 letters and digits, like `"02x9QDX4pOzriCIlt0xKjn"`. Its digits run in ASCII order, `0-9`, `A-Z`, then `a-z`, so IDs sort as text the same way as the UUIDs they encode. A UUIDv7 holds the time it was made, so IDs made later sort after earlier ones. Postgres stores an ID as a `uuid`, so SQL tools show it in the usual 36-character form. When you build an entity with its type's `new` function, like `Task.new(title: "Write the docs")`, it gets an ID right away, in the browser too. So an entity has its ID before the server has seen it, and you can point other entities at it straight away. Building Entities below covers `new`, and `Entity.generate_id/0` makes an ID on its own.
 
 `DB.sql` returns a `uuid` column in the 36-character form too, since Postgres can't tell an ID from any other UUID. `Entity.uuid_to_id/1` turns that form into an ID. `Entity.id_to_uuid/1` does the reverse, for looking up an ID in a SQL console. A `DB.sql` parameter for a `uuid` column takes either form.
 
-An ID isn't a secret, and knowing one gives no access to the entity. The access rules decide that. It does show when the entity was created, to the millisecond, since a UUIDv7 holds that time.
+An ID isn't a secret, and knowing one gives no access to the entity. The access rules decide that. An ID Hologram made does show when the entity was created, to the millisecond, since a UUIDv7 holds that time.
 
 ##### Writer Time and Server Time
 
@@ -5341,7 +5341,7 @@ task = Task.new(title: "Write the docs", project_id: project.id)
 
 `new` makes an ID unless you give one, fills in the defaults of the attributes you left out, and leaves the timestamps `nil`. It doesn't validate the entity or save it. `DB.create` does both. A to-one is set through its `_id` field. Giving `new` a relationship, an inverse or a derived field raises a `Hologram.MisuseError`.
 
-To give an ID yourself, make it with `Hologram.Entity.generate_id/0`. Sync tells a browser which entities its user lost access to by a hash of their IDs, which is safe only for IDs with random bits. An ID built from what the entity names, like a username, can be guessed back from its hash.
+To give an ID yourself, make it with `Hologram.Entity.generate_id/0` or bring a random UUID from elsewhere, like a UUIDv4 or UUIDv7 from another database. Convert a UUID with `Entity.uuid_to_id/1`, which takes the lowercase 36-character form. That way rows you move into Hologram keep their IDs. Sync tells a browser which entities its user lost access to by a hash of their IDs, which is safe only for IDs with random bits. An ID built from what the entity names, like a username, can be guessed back from its hash. A UUIDv4 doesn't hold the time it was made, so it doesn't sort by age.
 
 When the entity type is in a variable, use `Entity.new/2`:
 
@@ -5741,7 +5741,7 @@ A later `sort` replaces an earlier one. That's unlike chaining `Enum.sort_by`, w
 - A string sorts the way a person would expect, ignoring case and accents, so "émile" sorts between "Emil" and "Emma".
 - `nil` goes at the end, whether the sort is ascending or descending, so `sort(score: :desc) |> take(10)` returns the 10 highest scores.
 
-Entities that tie come in ID order, which Hologram adds after every sort. So the same query returns the same order every time, on the server and in the browser, and pages never overlap. A query with no sort comes in ID order, which is the order the entities were created in.
+Entities that tie come in ID order, which Hologram adds after every sort. So the same query returns the same order every time, on the server and in the browser, and pages never overlap. A query with no sort comes in ID order, which is the order the entities were created in when Hologram made their IDs. An ID you gave, like a UUIDv4, doesn't follow that order, so sort by `created_at` when creation order matters.
 
 #### Limiting and Paging
 

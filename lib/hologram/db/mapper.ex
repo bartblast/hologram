@@ -116,9 +116,13 @@ defmodule Hologram.DB.Mapper do
   derived from the term rather than declared. The term form derives without consulting
   any module, so a mapping is obtainable for entity types that no longer exist as code
   (a replayed migration history names them as plain module atoms).
+
+  `validate_cycles: false` skips the required to-one cycle check, for a model a migration file
+  passes through on its way to the one it leaves: a cycle there holds no row, and the file breaks
+  it before it ends. It defaults to true.
   """
-  @spec derive_from_model!(%{atom => any}) :: %{module => %{atom => any}}
-  def derive_from_model!(model) do
+  @spec derive_from_model!(%{atom => any}, keyword) :: %{module => %{atom => any}}
+  def derive_from_model!(model, opts \\ []) do
     model.entity_types
     |> Map.keys()
     |> validate_enum_labels!("entity type", "oplog")
@@ -129,7 +133,9 @@ defmodule Hologram.DB.Mapper do
     |> Map.keys()
     |> validate_table_names!()
 
-    validate_model_cycles!(entities)
+    if Keyword.get(opts, :validate_cycles, true) do
+      validate_model_cycles!(entities)
+    end
 
     # The entity's own index entries carry the declaration each derives from, which the :indexes
     # map drops - the collision check names both sides, and a map would also merge away a

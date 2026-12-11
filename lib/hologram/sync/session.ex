@@ -72,8 +72,9 @@ defmodule Hologram.Sync.Session do
   alias Hologram.WriteBatch.Record
 
   # How soon a session waiting for the dispatcher's first edge asks again, doubling up to the last.
-  # The first round waits on the saves running as the node starts, so it usually ends in moments,
-  # while a server that can't hand out serials, a hot standby, keeps it waiting for good.
+  # The dispatcher starts below the saves running as the node starts rather than waiting for them,
+  # so the edge usually comes with its first round, while a server that can't hand out serials, a
+  # hot standby, keeps it waiting for good.
   @first_edge_wait_ms 10
 
   @last_edge_wait_ms 1_000
@@ -335,8 +336,9 @@ defmodule Hologram.Sync.Session do
   # A session joins the node's sessions only once the dispatcher has an edge to read: a fill or a
   # gap has to be dated by one, and a batch reaching the session before it is read would have
   # nothing to be judged against. Waiting for it here rather than once joined keeps the session
-  # answering its client meanwhile. The dispatcher's first round can wait on a save, so this asks
-  # again until it ends.
+  # answering its client meanwhile. The dispatcher's first round can find no place yet - a server it
+  # can't read the run on, or a save that hasn't told its lowest serial - so this asks again until
+  # one does.
   def handle_continue(:subscribe, state) do
     if state.read_edge.() do
       subscribe(state)

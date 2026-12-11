@@ -93,6 +93,16 @@ export default class SyncStream {
   // the seq at its front and the rebuild it names are read (see LocalDatabase.restore).
   static syncCursor = null;
 
+  // Whether every row under the place held was taken under this bundle's lazy types: from this
+  // tab's own stream, from a store that names them, or from a tab that declares them. Only such a
+  // place is a whole pot here, since under other lazy types a type this bundle syncs whole can be
+  // partial (see giveUpPlace). Set wherever a place is taken, and read only while one is held.
+  //
+  // A frame of this bundle's own naming a place makes it whole even over rows taken otherwise: the
+  // server sends everything again to a greeting from a place taken under other lazy types (see
+  // Hologram.Sync.Cursor.types_digest/4), so such a frame follows a refill.
+  static placeIsWhole = false;
+
   // What the client tells the server so it can be kept up to date: the wire format this bundle
   // speaks, the model it was built against, the page it is on, and the rules it answers permission
   // checks by. All but the page are baked into the data model bundle the document loaded with this
@@ -189,11 +199,7 @@ export default class SyncStream {
       // way a resync tells them: kept as they are, their rows would never be marked, and the new
       // fill's markers would sweep nothing there - a row gone since the cut fill would stay, and be
       // counted.
-      Tabs.post({
-        event: "sync_resync",
-        frame: {reason: "no place to resume from"},
-        kind: "frame",
-      });
+      $.tell("sync_resync", {reason: "no place to resume from"});
     }
 
     // The identity this browser presents - the pair it remembered from an earlier page load, or
@@ -402,6 +408,17 @@ export default class SyncStream {
     });
   }
 
+  // Drops the place, noting that the client held a whole pot when the place was one (see
+  // placeIsWhole and LocalDatabase.noteHeldPlace).
+  static giveUpPlace() {
+    if ($.syncCursor !== null && $.placeIsWhole) {
+      LocalDatabase.noteHeldPlace();
+    }
+
+    $.syncCursor = null;
+    $.placeIsWhole = false;
+  }
+
   // Whether a frame belongs to a change this tab has already made, or to the user it just left. A
   // start-over naming the tag this tab followed has nothing left to do. One naming no tag comes from
   // a server that sends no word of whom it serves, so it's the last word this tab will get.
@@ -468,7 +485,17 @@ export default class SyncStream {
   // What is deliberately NOT here is the storing. Which caller writes the frame down is a question
   // about ROLES rather than about frames: one tab of a browser holds the stream and stores what it
   // delivered, and the rest apply the same frame to their own memory and store nothing.
-  static receiveFrame(event, frame) {
+  //
+  // `ownLazyTypes` is false for a frame a tab relayed that declares other lazy types than this
+  // bundle, or names none: its rows can be partial here, so the place held stops being a whole pot
+  // before the frame is applied, and one the frame names isn't one either (see placeIsWhole). Only
+  // the frames that bring rows or a place do that: a start-over, the rules or a reload leave the
+  // place held as whole as the frames before them left it.
+  static receiveFrame(event, frame, ownLazyTypes = true) {
+    if (!ownLazyTypes && (event === "sync_deltas" || event === "synced")) {
+      $.placeIsWhole = false;
+    }
+
     switch (event) {
       case "sync_deltas": {
         // Before the rows are filed, so none of them is judged by a point taken under another
@@ -509,6 +536,7 @@ export default class SyncStream {
         // little that changed since.
         if (frame.cursor !== null) {
           $.syncCursor = frame.cursor;
+          $.placeIsWhole = ownLazyTypes;
         }
 
         $.scheduleRender();
@@ -543,7 +571,8 @@ export default class SyncStream {
       // every row it holds goes back to awaiting the server's word - and stays on the screen, and
       // stays readable and writable, until the marker ending the refill says which of them the
       // server no longer sends. The place goes now either way, because it described the rows the
-      // refill replaces.
+      // refill replaces. Given up, it says the client held a whole pot when it was one (see
+      // giveUpPlace).
       //
       // Somebody else signing in is the exception, and the only one: those rows were another
       // person's and this person may not see them, so they go before anything can read them. Told
@@ -563,7 +592,8 @@ export default class SyncStream {
           // DataLayer.rowsChangedSinceRender).
           $.rowsChangedSinceRender = true;
         } else {
-          LocalDatabase.beginRefill({hadPlace: $.syncCursor !== null});
+          $.giveUpPlace();
+          LocalDatabase.beginRefill();
 
           // A refill keeps how far the numbers are final, since the rows below the point stay held
           // until its markers say which go - unless the digest of the sync tokens they were taken
@@ -651,6 +681,7 @@ export default class SyncStream {
 
         if (frame.cursor) {
           $.syncCursor = frame.cursor;
+          $.placeIsWhole = ownLazyTypes;
         }
 
         let written = null;
@@ -878,14 +909,16 @@ export default class SyncStream {
   // A frame written down names its write (see Durability.writeId). It's this frame's, because the
   // frame is told in the turn it's written in.
   //
-  // A completeness marker and a stop name the types this bundle declares lazy, since they hold only
-  // for a tab that declares the same (see Tabs.receive).
+  // Every frame names the types this bundle declares lazy. A completeness marker and a stop hold
+  // only for a tab that declares the same, and the rows and place of any other frame are a whole
+  // pot only there (see Tabs.receive).
   static tell(event, frame, after = null) {
-    const message = {event, frame, kind: "frame"};
-
-    if (event === "sync_reload" || event === "synced") {
-      message.lazyTypes = LocalDatabase.lazyTypes();
-    }
+    const message = {
+      event,
+      frame,
+      kind: "frame",
+      lazyTypes: LocalDatabase.lazyTypes(),
+    };
 
     if (after !== null) {
       message.writeId = Durability.writeId;
