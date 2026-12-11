@@ -7193,7 +7193,7 @@ Sometimes the server sends everything again instead. That's a full refill, and i
 
 - more than 5,000 entities changed since the browser stopped, past which a refill costs about the same as a catch-up
 - a deploy changed the access rules, so what the user may read could have changed too
-- a deploy changed the data model, like an added attribute or a new entity type, or changed which entity types reach the browser or an entity type's `sync_mode`
+- a deploy changed the data model, like an added attribute or a new entity type, ran a new migration, or changed which entity types reach the browser or an entity type's `sync_mode`
 - the database lost track of where the browser stopped, like after a restore from a backup
 - the app turned on `rebuild_local_databases`, described under Rebuilding Local Databases below
 
