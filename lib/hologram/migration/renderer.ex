@@ -1249,14 +1249,14 @@ defmodule Hologram.Migration.Renderer do
 
     if unwrap_type(pre_type) == unwrap_type(post_type),
       do: physical_ops,
-      else: mark_retarget(physical_ops, op, post_model)
+      else: mark_retarget(physical_ops, op, unwrap_type(pre_type), post_model)
   end
 
   # A change of target keeps the ids the rows hold, so the op that first makes the new target's
   # key guard them is marked for the check that each id is one of the new target's. With the
   # same cardinality that is the re-added key - the op's own diff adds no other. A widening
   # adds the join table's keys before any link is in it, so it is the move of the ids into it.
-  defp mark_retarget(physical_ops, op, post_model) do
+  defp mark_retarget(physical_ops, op, old_target, post_model) do
     {_name, post_type, opts} = relationship_member(post_model, op.entity_type, op.name)
     target = unwrap_type(post_type)
     cardinality = if is_list(post_type), do: :many, else: :one
@@ -1265,9 +1265,11 @@ defmodule Hologram.Migration.Renderer do
       entity_type: op.entity_type,
       name: op.name,
       line: op[:line],
+      old_target: old_target,
       target: target,
       cardinality: cardinality,
-      optional: if(cardinality == :one, do: opts[:optional] == true)
+      optional: if(cardinality == :one, do: opts[:optional] == true),
+      job_actor: job_actor?(post_model, op.entity_type, op.name, target)
     }
 
     widens? = Enum.any?(physical_ops, &(&1.op == :widen_to_many))
@@ -1283,6 +1285,17 @@ defmodule Hologram.Migration.Renderer do
       physical ->
         physical
     end)
+  end
+
+  # A job type's actor, told from the model rather than the code, since the file names the job type
+  # as it was then: the framework's :actor, pointing at the user entity type, beside its
+  # :actor_kind.
+  defp job_actor?(model, entity_type, name, target) do
+    name == :actor and target == model.user_entity_type and
+      model.entity_types
+      |> Map.fetch!(entity_type)
+      |> Map.fetch!(:attributes)
+      |> Enum.any?(&(elem(&1, 0) == :actor_kind))
   end
 
   defp retarget?(%{op: :update_relationship} = op), do: Keyword.has_key?(op.changes, :type)

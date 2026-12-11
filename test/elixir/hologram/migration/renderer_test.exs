@@ -5810,10 +5810,12 @@ defmodule Hologram.Migration.RendererTest do
                entity_type: MyApp.Trip,
                name: :owner,
                line: 3,
+               old_target: MyApp.User,
                target: MyApp.Stop,
                references: "my_app_stop",
                cardinality: :one,
-               optional: false
+               optional: false,
+               job_actor: false
              }
     end
 
@@ -5830,10 +5832,12 @@ defmodule Hologram.Migration.RendererTest do
                entity_type: MyApp.Trip,
                name: :riders,
                line: 3,
+               old_target: MyApp.User,
                target: MyApp.Stop,
                references: "my_app_stop",
                cardinality: :many,
-               optional: nil
+               optional: nil,
+               job_actor: false
              }
     end
 
@@ -5847,10 +5851,12 @@ defmodule Hologram.Migration.RendererTest do
                entity_type: MyApp.Trip,
                name: :owner,
                line: 3,
+               old_target: MyApp.User,
                target: MyApp.Stop,
                references: "my_app_stop",
                cardinality: :many,
-               optional: nil
+               optional: nil,
+               job_actor: false
              }
     end
 
@@ -5876,6 +5882,62 @@ defmodule Hologram.Migration.RendererTest do
         |> Map.delete(:line)
 
       assert [%{retarget: %{line: nil, optional: true}}] = marked([op], pre_model)
+    end
+
+    test "marks a job type's actor following the user entity type" do
+      pre_model =
+        %{
+          model(%{
+            MyApp.Account => %{},
+            MyApp.Job => %{
+              attributes: [{:actor_kind, :enum, [values: [:user, :visitor, :server]]}],
+              relationships: [{:actor, MyApp.Account, [optional: true]}]
+            },
+            MyApp.Member => %{}
+          })
+          | user_entity_type: MyApp.Account
+        }
+
+      ops = [
+        %{op: :delete_role_grants, line: 3},
+        %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 4},
+        %{
+          op: :update_relationship,
+          entity_type: MyApp.Job,
+          name: :actor,
+          changes: [type: MyApp.Member],
+          line: 5
+        }
+      ]
+
+      assert [%{retarget: %{job_actor: true, old_target: MyApp.Account, target: MyApp.Member}}] =
+               marked(ops, pre_model)
+    end
+
+    test "marks an :actor of a type with no :actor_kind as no job's" do
+      pre_model =
+        %{
+          model(%{
+            MyApp.Account => %{},
+            MyApp.Member => %{},
+            MyApp.Trip => %{relationships: [{:actor, MyApp.Account, [optional: true]}]}
+          })
+          | user_entity_type: MyApp.Account
+        }
+
+      ops = [
+        %{op: :delete_role_grants, line: 3},
+        %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 4},
+        %{
+          op: :update_relationship,
+          entity_type: MyApp.Trip,
+          name: :actor,
+          changes: [type: MyApp.Member],
+          line: 5
+        }
+      ]
+
+      assert [%{retarget: %{job_actor: false}}] = marked(ops, pre_model)
     end
   end
 

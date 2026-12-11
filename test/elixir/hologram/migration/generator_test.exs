@@ -2235,7 +2235,7 @@ defmodule Hologram.Migration.GeneratorTest do
       refute written =~ "The rows keep the ids"
     end
 
-    test "writes nothing about the stored ids for a job's actor when the user entity type changes" do
+    test "writes the jobs to delete above a job's actor when the user entity type changes" do
       opts = opts!("kept_ids_job_actor")
 
       migrations =
@@ -2265,7 +2265,14 @@ defmodule Hologram.Migration.GeneratorTest do
 
       written = File.read!(path)
 
-      assert written =~ "update_relationship :actor, type: MyApp.Member"
+      assert written =~
+               """
+                   # Jobs keep the user they act as, so this is refused while a
+                   # #{inspect(JobModule1)} acts as a MyApp.Account - delete those jobs before this
+                   # migration runs.
+                   update_relationship :actor, type: MyApp.Member
+               """
+
       refute written =~ "The rows keep the ids"
     end
 

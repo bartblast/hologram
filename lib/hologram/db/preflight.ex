@@ -8,9 +8,7 @@ defmodule Hologram.DB.Preflight do
   alias Hologram.DB.Introspection
   alias Hologram.DB.Mapper
   alias Hologram.Entity.Validator
-  alias Hologram.Job
   alias Hologram.Migration.Value.SQL
-  alias Hologram.Reflection
 
   @typedoc "A write to a table's rows, as the checks of the indexes it goes through take it."
   @type change ::
@@ -913,12 +911,12 @@ defmodule Hologram.DB.Preflight do
 
     # A job's actor follows the user entity type, so it changes its target when that changes, and
     # a job acting as a user of the old type can't be pointed at one of the new.
-    if job_actor?(retarget) do
+    if retarget.job_actor do
       {jobs, act} = if count == 1, do: {"job", "acts"}, else: {"jobs", "act"}
 
       head <>
-        "#{count} #{jobs} #{act} as a user who isn't a #{target} - delete those jobs before " <>
-        "this migration runs"
+        "#{count} #{jobs} #{act} as a #{inspect(retarget.old_target)} - delete those jobs " <>
+        "before this migration runs"
     else
       # A widening counts the rows whose ids it moves into the join table, a to-many the links.
       links? = physical_op == :add_foreign_key and retarget.cardinality == :many
@@ -935,10 +933,6 @@ defmodule Hologram.DB.Preflight do
         "#{count} #{held} #{holds} an id no #{target} has - a relationship keeps the ids it " <>
         "holds when it changes its target - " <> retarget_ways_out(retarget, links?)
     end
-  end
-
-  defp job_actor?(retarget) do
-    Reflection.job?(retarget.entity_type) and retarget.name in Job.framework_field_names()
   end
 
   defp retarget_place(%{path: path, line: line}) when is_binary(path) and is_integer(line),

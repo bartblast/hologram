@@ -1119,12 +1119,20 @@ defmodule Hologram.Migration.RefusalTest do
           %{op: :create_entity_type, entity_type: MyApp.Member, line: 5},
           %{op: :create_entity_type, entity_type: JobModule1, line: 6},
           %{
+            op: :add_attribute,
+            entity_type: JobModule1,
+            name: :actor_kind,
+            type: :enum,
+            opts: [optional: true, values: [:user, :visitor, :server]],
+            line: 7
+          },
+          %{
             op: :add_relationship,
             entity_type: JobModule1,
             name: :actor,
             type: MyApp.Account,
             opts: [optional: true],
-            line: 7
+            line: 8
           }
         ])
 
@@ -1154,8 +1162,8 @@ defmodule Hologram.Migration.RefusalTest do
 
       expected_msg =
         "app/migrations/20260813142237000.ex:9 - update_relationship points :actor of " <>
-          "#{inspect(JobModule1)} at MyApp.Member, but 1 job acts as a user who isn't a " <>
-          "MyApp.Member - delete those jobs before this migration runs"
+          "#{inspect(JobModule1)} at MyApp.Member, but 1 job acts as a MyApp.Account - " <>
+          "delete those jobs before this migration runs"
 
       assert_refused_after(scratch, [create, jobs], jobs_model, refused, expected_msg, [
         job_table

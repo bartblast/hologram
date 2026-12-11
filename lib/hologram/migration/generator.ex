@@ -1267,9 +1267,10 @@ defmodule Hologram.Migration.Generator do
 
   # Puts what a change of target does to the ids the rows hold above the op, and in the questions
   # asking for such an op. The migration refuses the op while a row holds an id the new target lacks.
-  # What the given draft created is skipped, since the draft's add takes the new target, and so is a
-  # job's actor, whose ids the app doesn't write. A to-many turned to-one is refused whatever the
-  # rows hold, which its own refusal says.
+  # What the given draft created is skipped, since the draft's add takes the new target. A job's
+  # actor, which follows the user entity type, gets a note of its own: the jobs keep the user they
+  # act as until the app deletes them. A to-many turned to-one is refused whatever the rows hold,
+  # which its own refusal says.
   defp note_kept_ids(plan, replayed, current_model, born) do
     models = {replayed, current_model}
 
@@ -1302,13 +1303,23 @@ defmodule Hologram.Migration.Generator do
   end
 
   defp kept_id_lines(%{op: :update_relationship, changes: changes} = op, models, born) do
-    if Keyword.has_key?(changes, :type) and not framework_change?(op) and
-         not draft_born?(op, born),
-       do: retarget_lines(op, models),
-       else: []
+    cond do
+      not Keyword.has_key?(changes, :type) or draft_born?(op, born) -> []
+      framework_change?(op) -> job_actor_lines(op, models)
+      true -> retarget_lines(op, models)
+    end
   end
 
   defp kept_id_lines(_op, _models, _born), do: []
+
+  defp job_actor_lines(op, {replayed, _current_model}) do
+    {_name, old_type, _opts} = member(replayed, op, op.name)
+
+    [
+      "Jobs keep the user they act as, so this is refused while a #{inspect(op.entity_type)} " <>
+        "acts as a #{inspect(old_type)} - delete those jobs before this migration runs."
+    ]
+  end
 
   defp retarget_lines(%{changes: changes} = op, {replayed, current_model}) do
     {_name, old_type, old_opts} = member(replayed, op, op.name)
