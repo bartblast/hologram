@@ -2605,15 +2605,15 @@ describe("Batches", () => {
         );
       });
 
-      // A batch made under a higher limit, before the app lowered it: the server refuses it too.
-      it("says no proxy setting lets through a request over the server's limit", async () => {
+      // A proxy's 413 names no limit, so the line can't say what the server accepts.
+      it("says a request over the tab's limit needs both the proxy and the server", async () => {
         sendStub.onFirstCall().resolves(tooLarge(9_000_000));
 
         await Batches.flush();
 
         sinon.assert.calledOnceWithExactly(
           warning,
-          "Hologram: batch 1 was refused as too big: its request was 9000000 bytes, more than the 8064000 the server accepts. It was made under a higher max_write_batch_size, so no proxy setting lets it through.",
+          "Hologram: batch 1 was refused as too big: its request was 9000000 bytes, more than the 8064000 this tab allows, since it was made under a higher max_write_batch_size. A proxy refused it, so it gets through only when the proxy lets 9000000 bytes through to /hologram/write and the server's max_write_batch_size plus 64,000 covers them too.",
         );
       });
 
