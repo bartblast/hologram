@@ -1024,8 +1024,9 @@ export default class Batches {
   // before the app lowered it, or in a tab opened before that deploy, which checks against the old
   // limit until it reloads - but a request whose envelope alone outgrows its 64,000 bytes, like one
   // naming a very long user ID, gets there too, so the line says nothing of how it was made. A
-  // proxy's 413 names none, so the line can't say what the server accepts: a request bigger than
-  // this tab's limit allows gets through only when both the proxy and the server's limit cover it.
+  // proxy's 413 names none, and neither does a server of an older version, so the line can't say
+  // who refused it or what the server accepts: a request bigger than this tab's limit allows gets
+  // through only when both the proxy and the server's limit cover it.
   // Nothing about the batch being kept or dropped, so the line holds whatever became of it.
   // An answer relayed by a tab of an older build has no request size, so the line leaves it out.
   static warnTooLarge(seq, answer) {
@@ -1053,7 +1054,7 @@ export default class Batches {
 
     if (hasRequestSize && requestSize > allowedSize) {
       console.warn(
-        `Hologram: batch ${seq} was refused as too big: its request was ${requestSize} bytes, more than the ${allowedSize} this tab allows. A proxy refused it, so it gets through only when the proxy lets ${requestSize} bytes through to /hologram/write and the server's max_write_batch_size plus 64,000 covers them too.`,
+        `Hologram: batch ${seq} was refused as too big: its request was ${requestSize} bytes, more than the ${allowedSize} this tab allows. It gets through only when any proxy in front of the server lets ${requestSize} bytes through to /hologram/write and the server's max_write_batch_size plus 64,000 covers them too.`,
       );
 
       return;

@@ -2605,7 +2605,7 @@ describe("Batches", () => {
         );
       });
 
-      // A proxy's 413 names no limit, so the line can't say what the server accepts.
+      // A 413 naming no limit is a proxy's or an older server's, so the line can't say who refused it.
       it("says a request over the tab's limit needs both the proxy and the server", async () => {
         sendStub.onFirstCall().resolves(tooLarge(9_000_000));
 
@@ -2613,7 +2613,7 @@ describe("Batches", () => {
 
         sinon.assert.calledOnceWithExactly(
           warning,
-          "Hologram: batch 1 was refused as too big: its request was 9000000 bytes, more than the 8064000 this tab allows. A proxy refused it, so it gets through only when the proxy lets 9000000 bytes through to /hologram/write and the server's max_write_batch_size plus 64,000 covers them too.",
+          "Hologram: batch 1 was refused as too big: its request was 9000000 bytes, more than the 8064000 this tab allows. It gets through only when any proxy in front of the server lets 9000000 bytes through to /hologram/write and the server's max_write_batch_size plus 64,000 covers them too.",
         );
       });
 
