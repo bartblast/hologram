@@ -1738,6 +1738,24 @@ describe("Client", () => {
         assert.equal(globalThis.Hologram.pageUserSeal, "seal-2");
       });
 
+      // The tab moved on to a newer identity while the reply was on its way, and the page on screen
+      // acts for that one.
+      it("is kept for an accepted reply made for an older identity", async () => {
+        IdentityTracker.tag = "2.tag-2";
+        globalThis.Hologram.pageUserSeal = "seal-2";
+
+        sinon.stub(globalThis, "fetch").resolves(
+          reply({
+            "hologram-identity-tag": "1.tag-1",
+            "hologram-user-seal": "seal-1",
+          }),
+        );
+
+        await Client.sendCommand(command);
+
+        assert.equal(globalThis.Hologram.pageUserSeal, "seal-2");
+      });
+
       it("is kept for an accepted reply with no seal", async () => {
         globalThis.Hologram.pageUserSeal = "seal-1";
         sinon.stub(globalThis, "fetch").resolves(reply({}));
