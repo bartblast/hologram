@@ -8517,7 +8517,7 @@ There's no migration step to add to a deploy. The app applies the migrations the
 
 **Rolling deploys with a migration**
 
-For now, old and new servers shouldn't run side by side when a deploy has a new migration or upgrades Hologram. The first new server changes the tables as it boots, and requests to servers still running the old code can then fail, for example on a renamed attribute or a new required one. A Hologram upgrade can also change Hologram's own tables. Once a new server has booted, the app can't go back to an earlier Hologram release without restoring the database.
+For now, old and new servers shouldn't run side by side when a deploy has a new migration or upgrades Hologram. The first new server changes the tables as it boots, and requests to servers still running the old code can then fail, for example on a renamed attribute or a new required one. A Hologram upgrade can also change Hologram's own tables. Once a new server has changed them, the app can't go back to an earlier Hologram release without restoring the database, even if that server then fails to start.
 
 This is temporary. The next release will handle rolling deploys automatically, with nothing for you to do. Other deploys can already replace servers one at a time.
 
