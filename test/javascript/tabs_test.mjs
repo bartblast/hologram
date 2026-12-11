@@ -4721,6 +4721,174 @@ describe("Tabs", () => {
         }
       });
 
+      // The server stops a tab of another model over a type it can't serve, which can be one only
+      // the leader syncs, so this tab's own greeting can still be served. The stop names no model.
+      describe("a stop over the model from a leader syncing other types", () => {
+        const NOTE = "MyApp.Note";
+        const PRODUCT = "MyApp.Product";
+        const TASK = "MyApp.Task";
+
+        let originalSync;
+
+        beforeEach(() => {
+          originalSync = globalThis.Hologram.sync;
+
+          globalThis.Hologram.sync = {
+            ...originalSync,
+            dataModelDigest: "model-a",
+            syncedTypes: [NOTE, TASK],
+          };
+        });
+
+        afterEach(() => {
+          globalThis.Hologram.sync = originalSync;
+        });
+
+        const stopFrame = (reason, syncedTypes) => ({
+          event: "sync_reload",
+          frame: {reason},
+          kind: "frame",
+          lazyTypes: [],
+          syncedTypes,
+        });
+
+        const stopped = (reason, syncedTypes) =>
+          state("place-1", {lazyTypes: [], stopReason: reason, syncedTypes});
+
+        for (const [what, message] of [
+          ["frame", stopFrame("data_model_digest", [TASK, PRODUCT])],
+          ["state", stopped("data_model_digest", [TASK, PRODUCT])],
+        ]) {
+          it(`passes over a stop ${what} from a leader syncing a type this tab doesn't, and leaves`, async () => {
+            const detaching = sinon.stub(Durability, "detach");
+            const disowning = sinon.stub(Batches, "disown");
+
+            await follow();
+
+            Tabs.receive(message);
+            await waitForEventLoop();
+
+            sinon.assert.notCalled(SyncStream.receiveFrame);
+            assert.isNull(Tabs.name);
+            assert.isNull(SyncStream.syncCursor);
+            assert.isTrue(detaching.calledOnce);
+            assert.isTrue(disowning.calledOnce);
+            sinon.assert.notCalled(LocalDatabase.markAllSynced);
+          });
+        }
+
+        for (const [what, reason, syncedTypes] of [
+          [
+            "of a leader syncing only this tab's types",
+            "data_model_digest",
+            [TASK],
+          ],
+          [
+            "of a leader syncing the same types",
+            "data_model_digest",
+            [NOTE, TASK],
+          ],
+          ["with another reason", "sync_mode", [TASK, PRODUCT]],
+          [
+            "of a leader naming no synced types",
+            "data_model_digest",
+            undefined,
+          ],
+        ]) {
+          it(`takes a stop frame ${what}`, async () => {
+            await follow();
+
+            const message = stopFrame(reason, syncedTypes);
+
+            Tabs.receive(message);
+            await waitForEventLoop();
+
+            sinon.assert.calledOnceWithExactly(
+              SyncStream.receiveFrame,
+              "sync_reload",
+              message.frame,
+              true,
+            );
+
+            assert.isNotNull(Tabs.name);
+          });
+
+          it(`takes a state's stop ${what}`, async () => {
+            await follow();
+
+            Tabs.receive(stopped(reason, syncedTypes));
+            await waitForEventLoop();
+
+            sinon.assert.calledOnceWithExactly(
+              SyncStream.receiveFrame,
+              "sync_reload",
+              {reason},
+            );
+
+            assert.isNotNull(Tabs.name);
+          });
+        }
+
+        it("takes a stop of a leader syncing other types when this bundle syncs none", async () => {
+          globalThis.Hologram.sync = {
+            ...originalSync,
+            dataModelDigest: "model-a",
+          };
+
+          await follow();
+
+          Tabs.receive(stopped("data_model_digest", [TASK, PRODUCT]));
+          await waitForEventLoop();
+
+          sinon.assert.calledOnce(SyncStream.receiveFrame);
+          assert.isNotNull(Tabs.name);
+        });
+
+        // A tab handed the lead greets with its own types.
+        for (const [what, message] of [
+          ["frame", stopFrame("data_model_digest", [TASK, PRODUCT])],
+          ["state", stopped("data_model_digest", [TASK, PRODUCT])],
+        ]) {
+          it(`passes over such a stop ${what}, and stays, when it leads by the time it replays it`, async () => {
+            const group = nextGroup();
+            const release = await holdLeaderLock(group);
+
+            let arrived;
+
+            const hasHeard = new Promise((resolve) => {
+              arrived = resolve;
+            });
+
+            const led = sinon.spy();
+
+            await Tabs.join(group, {
+              onLead: led,
+              onMessage: (heard) =>
+                heard.kind === "barrier" ? arrived() : Tabs.receive(heard),
+            });
+
+            const channel = sibling(group);
+
+            channel.postMessage(message);
+            channel.postMessage({kind: "barrier"});
+            await hasHeard;
+
+            release();
+            await waitForEventLoop();
+
+            assert.isTrue(Tabs.leader);
+
+            Tabs.ready();
+            await waitForEventLoop();
+
+            assert.isTrue(led.calledOnce);
+            assert.isNotNull(Tabs.name);
+            assert.isTrue(Tabs.leader);
+            sinon.assert.notCalled(SyncStream.receiveFrame);
+          });
+        }
+      });
+
       // It holds the lock, so it keeps the queue; but its stream is a follower's, and the place it
       // was checking is the one in doubt. It takes no lead in a group that has ended.
       it("opens a stream of its own from nowhere when the group ends while it reads with the lead", async () => {

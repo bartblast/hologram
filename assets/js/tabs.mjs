@@ -490,10 +490,19 @@ export default class Tabs {
       // #partOverTypes), after the frame, so a start-over for somebody else signing in is applied
       // first. Not only once the state says so: a tab applies frames before it asks for the state,
       // and the lead can pass to such a tab after this one heard the state of another.
+      //
+      // And so is a stop over the model from a tab that syncs a type this tab doesn't (see
+      // #namesOtherSyncedTypes): the server stops a tab of another model when it can't serve a type
+      // its greeting names, which can be that one, so this tab's own greeting can still be served.
+      // The stop names no model, so it's judged by the types alone.
       case "frame": {
         SyncStream.noteServedModel(message.frame.data_model_digest);
 
-        const unserving = Tabs.#isUnserving(message);
+        const unserving =
+          Tabs.#isUnserving(message) ||
+          (message.event === "sync_reload" &&
+            message.frame.reason === "data_model_digest" &&
+            Tabs.#namesOtherSyncedTypes(message));
 
         Tabs.#takeFrame(message, unserving);
 
@@ -1093,7 +1102,8 @@ export default class Tabs {
   }
 
   // A frame the group's leader relayed (see receive), `unserving` saying whether that leader's
-  // stream doesn't serve this tab's synced types.
+  // stream doesn't serve this tab's synced types, or the frame is a stop over a type this tab
+  // doesn't sync.
   static #takeFrame(message, unserving) {
     if (
       SyncStream.isFollowedStartOver(message.event, message.frame) ||
@@ -1158,6 +1168,9 @@ export default class Tabs {
   // whole over none. In any role: a tab that leads by the time it replays the state holds its
   // page's carried rows, which such a claim would sweep.
   //
+  // And so does a tab the leader's stop over the model needn't stop (see receive): the stop can be
+  // over a type the leader syncs and this tab doesn't, and this tab's own greeting can be served.
+  //
   // A tab that leads is left as it is: once ready it passes over the group's state (see #deliver),
   // and one handed the lead while starting brings the store to its own memory as it takes it.
   static #takeState(message) {
@@ -1176,7 +1189,12 @@ export default class Tabs {
     // says nothing about the rows and a navigation during the read has to know it.
     SyncStream.noteServedModel(message.servedDataModelDigest);
 
-    if (Tabs.#isOfOtherLazyTypes(message) || Tabs.#isUnserving(message)) {
+    if (
+      Tabs.#isOfOtherLazyTypes(message) ||
+      Tabs.#isUnserving(message) ||
+      (message.stopReason === "data_model_digest" &&
+        Tabs.#namesOtherSyncedTypes(message))
+    ) {
       if (!Tabs.leader) {
         Tabs.#partOverTypes();
       }
@@ -1277,7 +1295,9 @@ export default class Tabs {
     // For a tab joining a group the server stopped before it was listening. One group is one model
     // and one protocol (see Durability.databaseName), and a tab that declares other types lazy, or
     // whose synced types the leader's stream doesn't serve, isn't told of it here (see #takeState),
-    // so what stopped the tab that answered stops this one.
+    // so what stopped the tab that answered stops this one. Nor is one the server stopped over the
+    // model while the leader syncs a type this tab doesn't (see #namesOtherSyncedTypes), since the
+    // type it couldn't serve can be that one.
     if (message.stopReason) {
       SyncStream.receiveFrame("sync_reload", {reason: message.stopReason});
     }
@@ -1495,6 +1515,21 @@ export default class Tabs {
     const served = new Set(message.syncedTypes);
 
     return own.some((type) => !served.has(type));
+  }
+
+  // Whether the tab that posted the message syncs a type this tab doesn't. A tab of an earlier
+  // build names none, and a bundle that syncs none has no list to judge by, so either counts as
+  // not, and a stop from it is taken.
+  static #namesOtherSyncedTypes(message) {
+    const own = globalThis.Hologram.sync?.syncedTypes;
+
+    if (own === undefined || !Array.isArray(message.syncedTypes)) {
+      return false;
+    }
+
+    const synced = new Set(own);
+
+    return message.syncedTypes.some((type) => !synced.has(type));
   }
 
   // Whether the message is known to come from a tab that declares the same types lazy as this one,
