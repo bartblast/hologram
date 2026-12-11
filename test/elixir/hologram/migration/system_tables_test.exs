@@ -51,8 +51,8 @@ defmodule Hologram.Migration.SystemTablesTest do
     end
   end
 
-  # A database claimed for migrations by v0.13.0, at layout 1.
-  defp claim_at_layout_1 do
+  # A database claimed by v0.13.0 for the given mechanism, at layout 1.
+  defp claim_at_layout_1(managed_by) do
     {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
     {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_data"))
 
@@ -63,7 +63,7 @@ defmodule Hologram.Migration.SystemTablesTest do
     SchemaReconciler.write_marker(%{
       otp_app: "hologram",
       env: "test",
-      managed_by: "migrations",
+      managed_by: managed_by,
       system_schema_version: 1
     })
   end
@@ -82,6 +82,88 @@ defmodule Hologram.Migration.SystemTablesTest do
   defp set_system_schema_version(version) do
     statement = ~s(UPDATE "hologram_system"."database" SET "system_schema_version" = $1)
     {:ok, _result} = Connection.query(statement, [version])
+  end
+
+  # Everything hologram_system's catalog says about its objects, in an order that doesn't depend on
+  # when they were made, so two databases built different ways compare equal only when they end up
+  # alike. Columns are listed by position, since a step can only append one.
+  defp system_catalog do
+    queries = [
+      relations: """
+      SELECT c."relname", c."relkind"::text, c."relpersistence"::text, c."relreplident"::text,
+        pg_catalog.obj_description(c."oid", 'pg_class')
+      FROM pg_catalog.pg_class c
+      WHERE c."relnamespace" = 'hologram_system'::regnamespace
+      ORDER BY c."relname"
+      """,
+      columns: """
+      SELECT c."relname", a."attname", pg_catalog.format_type(a."atttypid", a."atttypmod"),
+        a."attnotnull", pg_catalog.pg_get_expr(d."adbin", d."adrelid"),
+        pg_catalog.col_description(c."oid", a."attnum")
+      FROM pg_catalog.pg_class c
+      JOIN pg_catalog.pg_attribute a ON a."attrelid" = c."oid"
+      LEFT JOIN pg_catalog.pg_attrdef d ON d."adrelid" = c."oid" AND d."adnum" = a."attnum"
+      WHERE c."relnamespace" = 'hologram_system'::regnamespace
+        AND c."relkind" IN ('r', 'p', 'm', 'v')
+        AND a."attnum" > 0 AND NOT a."attisdropped"
+      ORDER BY c."relname", a."attnum"
+      """,
+      constraints: """
+      SELECT c."relname", con."conname", pg_catalog.pg_get_constraintdef(con."oid")
+      FROM pg_catalog.pg_constraint con
+      JOIN pg_catalog.pg_class c ON c."oid" = con."conrelid"
+      WHERE con."connamespace" = 'hologram_system'::regnamespace
+      ORDER BY c."relname", con."conname"
+      """,
+      indexes: """
+      SELECT c."relname", pg_catalog.pg_get_indexdef(i."indexrelid"), i."indisvalid"
+      FROM pg_catalog.pg_index i
+      JOIN pg_catalog.pg_class c ON c."oid" = i."indexrelid"
+      WHERE c."relnamespace" = 'hologram_system'::regnamespace
+      ORDER BY c."relname"
+      """,
+      enums: """
+      SELECT t."typname", array_agg(e."enumlabel"::text ORDER BY e."enumsortorder")
+      FROM pg_catalog.pg_type t
+      JOIN pg_catalog.pg_enum e ON e."enumtypid" = t."oid"
+      WHERE t."typnamespace" = 'hologram_system'::regnamespace
+      GROUP BY t."typname"
+      ORDER BY t."typname"
+      """,
+      sequences: """
+      SELECT c."relname", pg_catalog.format_type(s."seqtypid", NULL), s."seqstart",
+        s."seqincrement", s."seqmax", s."seqmin", s."seqcache", s."seqcycle",
+        owner."relname", owner_column."attname"
+      FROM pg_catalog.pg_sequence s
+      JOIN pg_catalog.pg_class c ON c."oid" = s."seqrelid"
+      LEFT JOIN pg_catalog.pg_depend d
+        ON d."classid" = 'pg_class'::regclass AND d."objid" = s."seqrelid"
+          AND d."refclassid" = 'pg_class'::regclass AND d."deptype" = 'a'
+      LEFT JOIN pg_catalog.pg_class owner ON owner."oid" = d."refobjid"
+      LEFT JOIN pg_catalog.pg_attribute owner_column
+        ON owner_column."attrelid" = d."refobjid" AND owner_column."attnum" = d."refobjsubid"
+      WHERE c."relnamespace" = 'hologram_system'::regnamespace
+      ORDER BY c."relname"
+      """,
+      functions: """
+      SELECT p."proname", pg_catalog.pg_get_functiondef(p."oid"),
+        pg_catalog.obj_description(p."oid", 'pg_proc')
+      FROM pg_catalog.pg_proc p
+      WHERE p."pronamespace" = 'hologram_system'::regnamespace
+      ORDER BY p."proname", pg_catalog.pg_get_function_identity_arguments(p."oid")
+      """,
+      views: """
+      SELECT c."relname", pg_catalog.pg_get_viewdef(c."oid")
+      FROM pg_catalog.pg_class c
+      WHERE c."relnamespace" = 'hologram_system'::regnamespace AND c."relkind" IN ('v', 'm')
+      ORDER BY c."relname"
+      """
+    ]
+
+    Map.new(queries, fn {kind, statement} ->
+      {:ok, %{rows: rows}} = Connection.query(statement)
+      {kind, rows}
+    end)
   end
 
   # A boot on a session of its own, held at the gate until every one of them is connected - so the
@@ -389,7 +471,7 @@ defmodule Hologram.Migration.SystemTablesTest do
       %{scratch: scratch, scratch_opts: scratch_opts} = start_scratch_database!()
 
       route(scratch, fn ->
-        claim_at_layout_1()
+        claim_at_layout_1("migrations")
 
         assert run([], Model.empty(), @context) == :ok
       end)
@@ -404,6 +486,49 @@ defmodule Hologram.Migration.SystemTablesTest do
 
       send(save.pid, :release)
       assert Task.await(save) == {:ok, :ok}
+    end
+  end
+
+  # Every upgrade step has its twin in the statements a new database is built with, so a database
+  # upgraded from the oldest released layout ends up with the system tables a new one starts with.
+  describe "system tables upgraded from layout 1" do
+    test "match a new database's after a boot" do
+      %{scratch: new} = start_scratch_database!()
+      %{scratch: upgraded} = start_scratch_database!()
+
+      expected =
+        route(new, fn ->
+          assert run([], Model.empty(), @context) == :ok
+          system_catalog()
+        end)
+
+      route(upgraded, fn ->
+        claim_at_layout_1("migrations")
+
+        assert run([], Model.empty(), @context) == :ok
+        assert system_catalog() == expected
+      end)
+    end
+
+    test "match a new database's after a reconciliation" do
+      %{scratch: new} = start_scratch_database!()
+      %{scratch: upgraded} = start_scratch_database!()
+
+      context = %{otp_app: "hologram", env: "test", mapping: %{}}
+
+      expected =
+        route(new, fn ->
+          SchemaReconciler.reconcile(context)
+          system_catalog()
+        end)
+
+      route(upgraded, fn ->
+        claim_at_layout_1("reconciliation")
+
+        SchemaReconciler.reconcile(context)
+
+        assert system_catalog() == expected
+      end)
     end
   end
 end
