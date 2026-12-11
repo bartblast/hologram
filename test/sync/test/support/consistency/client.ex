@@ -11,6 +11,11 @@ defmodule HologramSyncTests.Consistency.Client do
   # frame naming a place. A store with no place is cleared and the page fills from nothing -
   # `Durability.persistFrame` and `Durability.restore`.
   #
+  # A client with a user loads its page once, at its first connect, and keeps what the load gave -
+  # the session cookie, the CSRF token, the actor key and the replica pair - for every connect and
+  # reload after, the way a browser keeps its cookie and `Replica` its pair. Its greetings carry the
+  # pair. An anonymous client loads the page at every connect.
+  #
   # The stream is `Hologram.Test.SyncClient`'s, started from this process so its messages arrive
   # here, and read as they come rather than waited on - a frame changes the store the moment it
   # arrives, the way it does in a browser.
@@ -216,6 +221,7 @@ defmodule HologramSyncTests.Consistency.Client do
        proven: %{},
        reconnect: nil,
        records: [],
+       session: nil,
        stored_final: nil,
        stream: nil,
        synced_all: false,
@@ -364,12 +370,12 @@ defmodule HologramSyncTests.Consistency.Client do
     opened_at = System.monotonic_time()
     resuming? = state.cursor != nil
     refilling = if resuming?, do: state, else: begin_refill(state)
+    session = page_session(state)
 
     stream =
-      SyncClient.connect(state.base_url,
-        cookie_path: cookie_path(state.user_id),
-        cursor: state.cursor,
-        page: @page
+      SyncClient.connect(
+        state.base_url,
+        [cursor: state.cursor, page: @page] ++ session_opts(state.user_id, session)
       )
 
     refilling
@@ -378,6 +384,7 @@ defmodule HologramSyncTests.Consistency.Client do
       complete?: false,
       opened_at: opened_at,
       reconnect: nil,
+      session: session,
       stream: stream
     })
     |> event(:connect, %{cursor: state.cursor, request_id: stream.request_id})
@@ -393,6 +400,27 @@ defmodule HologramSyncTests.Consistency.Client do
     closed = %{state | buffer: "", complete?: false, cut_when: nil, stream: nil}
 
     event(closed, :closed, %{cause: reason})
+  end
+
+  # Loaded at the first connect of a client with a user and kept from then on. An anonymous client
+  # keeps none, loading its page at every connect.
+  defp page_session(%{user_id: nil}), do: nil
+
+  defp page_session(%{session: nil} = state) do
+    SyncClient.load_page(state.base_url, cookie_path(state.user_id))
+  end
+
+  defp page_session(state), do: state.session
+
+  defp session_opts(user_id, nil), do: [cookie_path: cookie_path(user_id)]
+
+  # `SyncClient.connect/2` given a session doesn't read the pair from it, so it's passed on here.
+  defp session_opts(_user_id, session) do
+    [
+      replica_id: session.boot_data["replicaId"],
+      replica_token: session.boot_data["replicaToken"],
+      session: session
+    ]
   end
 
   defp cookie_path(nil), do: "/plain"
@@ -542,6 +570,9 @@ defmodule HologramSyncTests.Consistency.Client do
   # A patch merges into the row the client holds, and is passed over for one it doesn't: it
   # names a row the client was told about, so an unheld one is a row it was already told to let go.
   # Recorded either way, since the server sent the row's values.
+  #
+  # A patch carries the revisions of the columns it names and nothing else, so they're written over
+  # the held ones rather than taking their place - `Deltas.#patchRow`.
   defp apply_one(state, "patch_entity", type, changes, origin) do
     case get_in(state.tables, [type, changes["id"]]) do
       nil ->
@@ -550,8 +581,15 @@ defmodule HologramSyncTests.Consistency.Client do
       held ->
         {filed, held_back} = hold_numbers(state, type, changes)
 
+        revisions = Map.merge(held["$revisions"] || %{}, changes["$revisions"] || %{})
+
+        merged =
+          held
+          |> Map.merge(filed)
+          |> Map.put("$revisions", revisions)
+
         held_back
-        |> file_row(type, Map.merge(held, filed))
+        |> file_row(type, merged)
         |> record(type, changes, origin, true)
     end
   end

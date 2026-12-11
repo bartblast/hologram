@@ -9,8 +9,10 @@ defmodule HologramSyncTests.Consistency.ClientTest do
   alias Hologram.DB
   alias Hologram.DB.Oplog
   alias Hologram.DB.QueryCache
+  alias Hologram.Entity
   alias Hologram.Sync.Cursor
   alias Hologram.Sync.Sessions
+  alias Hologram.Test.SyncClient
   alias HologramSyncTests.Consistency.Checks
   alias HologramSyncTests.Consistency.Client
   alias HologramSyncTests.Consistency.Model
@@ -76,6 +78,83 @@ defmodule HologramSyncTests.Consistency.ClientTest do
 
     assert Checks.await_converged(client, member.id, 5_000) == :ok
     assert get_in(Client.store(client), [Card, card.id, "title"]) == "renamed card"
+  end
+
+  # A batch names the replica pair and the actor of the page it was sent from, so the session the
+  # client reconnects with has to be the one its batches go with.
+  test "a client keeps its page session across connects", %{users: [member | _users]} do
+    client = start_client(member.id)
+
+    Client.connect(client)
+    assert Checks.await_converged(client, member.id, 5_000) == :ok
+    %{session: session} = :sys.get_state(client)
+
+    Client.cut(client)
+    Client.connect(client)
+    assert Checks.await_converged(client, member.id, 5_000) == :ok
+
+    assert %{session: ^session} = :sys.get_state(client)
+    assert length(connect_cursors(client)) == 2
+
+    [board] =
+      Board
+      |> DB.read()
+      |> Enum.filter(&(&1.name == "open"))
+
+    %{"name" => revision} = held_revisions(client, Board, board.id)
+
+    write = %{
+      "op" => "update",
+      "entity_type" => inspect(Board),
+      "entity_id" => board.id,
+      "new_data" => %{"name" => "renamed by batch"},
+      "base_revisions" => %{"name" => revision},
+      "stamp" => max(System.os_time(:microsecond), revision + 1)
+    }
+
+    batch = %{
+      batch_id: Entity.generate_id(),
+      instance_id: :sys.get_state(client).stream.instance_id,
+      seq: 1,
+      writes: [write]
+    }
+
+    assert {:ok, 200, %{"status" => "confirmed"}} =
+             SyncClient.post_write_batch(base_url(), session, batch, 10_000)
+
+    assert Checks.await_converged(client, member.id, 5_000) == :ok
+    assert get_in(Client.store(client), [Board, board.id, "name"]) == "renamed by batch"
+    assert Client.failures(client) == []
+  end
+
+  # A patch carries only the revisions of the columns it names.
+  test "a client keeps the revisions of the columns a patch leaves alone", %{
+    users: [member | _users]
+  } do
+    client = start_client(member.id)
+
+    Client.connect(client)
+    assert Checks.await_converged(client, member.id, 5_000) == :ok
+
+    [card] =
+      Card
+      |> DB.read()
+      |> Enum.filter(&(&1.title == "open card"))
+
+    before = held_revisions(client, Card, card.id)
+    assert map_size(before) > 1
+
+    DB.update!(Card, card.id, title: "renamed card")
+
+    assert await(fn ->
+             get_in(Client.store(client), [Card, card.id, "title"]) == "renamed card"
+           end)
+
+    revisions = held_revisions(client, Card, card.id)
+
+    assert Map.keys(revisions) == Map.keys(before)
+    assert revisions["title"] > before["title"]
+    assert Map.delete(revisions, "title") == Map.delete(before, "title")
   end
 
   test "a client passes over what arrives for a stream it cut", %{users: [member | _users]} do
@@ -725,6 +804,12 @@ defmodule HologramSyncTests.Consistency.ClientTest do
 
   defp shown_numbers(client, id) do
     last_view(client).rows[Tag][id]
+  end
+
+  defp held_revisions(client, type, id) do
+    client
+    |> :sys.get_state()
+    |> get_in([:tables, wire_type(type), id, "$revisions"])
   end
 
   defp last_view(client) do
