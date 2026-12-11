@@ -323,11 +323,22 @@ describe("Writes", () => {
         rejection_reason: Serializer.serialize(Type.atom("batch_too_large")),
         rejection_write_index: null,
         request_size: Writes.encodePayload(batch).byteLength,
+        server_limit: null,
         status: "rejected",
       });
 
       sinon.assert.notCalled(response.json);
       sinon.assert.notCalled(response.text);
+    });
+
+    // The server's own 413 names its batch limit, a proxy's doesn't.
+    it("answers a 413 with the batch limit the server names", async () => {
+      responding({}, 413);
+
+      const response = await globalThis.fetch();
+      response.headers.set("hologram-write-batch-limit", "984576");
+
+      assert.equal((await Writes.send(batch)).server_limit, 984_576);
     });
 
     it("clears the deadline once the answer is read", async () => {

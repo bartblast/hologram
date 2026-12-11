@@ -512,6 +512,20 @@ defmodule Hologram.ControllerWriteTest do
              ]
     end
 
+    test "names the server's batch limit on a body over it" do
+      conn = post_body(String.duplicate("a", Hologram.max_write_batch_size() + 100_000))
+
+      assert Plug.Conn.get_resp_header(conn, "hologram-write-batch-limit") == [
+               Integer.to_string(Hologram.max_write_batch_size())
+             ]
+    end
+
+    test "names no batch limit on a body that is no JSON object" do
+      conn = post_body("[1]")
+
+      assert Plug.Conn.get_resp_header(conn, "hologram-write-batch-limit") == []
+    end
+
     test "answers a body that stopped arriving as a timeout" do
       conn =
         :post

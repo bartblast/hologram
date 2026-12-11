@@ -2617,6 +2617,36 @@ describe("Batches", () => {
         );
       });
 
+      // The server answered the 413 itself, naming a limit lower than this tab's: the tab loaded
+      // before a deploy lowered it, or from a node already on a raised one.
+      it("says a tab with a higher limit than the server's has to reload", async () => {
+        sendStub
+          .onFirstCall()
+          .resolves({...tooLarge(2_000_000), server_limit: 984_576});
+
+        await Batches.flush();
+
+        sinon.assert.calledOnceWithExactly(
+          warning,
+          "Hologram: batch 1 was refused as too big: its request was 2000000 bytes, more than the 1048576 bytes the server accepts. It was made under a higher max_write_batch_size, so no proxy setting lets it through. This tab loaded with a higher max_write_batch_size than the server's and checks its batches against it until it reloads.",
+        );
+      });
+
+      // The server answered the 413 itself, with the limit this tab has: the batch was queued
+      // under a higher one.
+      it("asks for no reload when the server's limit is the tab's", async () => {
+        sendStub
+          .onFirstCall()
+          .resolves({...tooLarge(9_000_000), server_limit: 8_000_000});
+
+        await Batches.flush();
+
+        sinon.assert.calledOnceWithExactly(
+          warning,
+          "Hologram: batch 1 was refused as too big: its request was 9000000 bytes, more than the 8064000 bytes the server accepts. It was made under a higher max_write_batch_size, so no proxy setting lets it through.",
+        );
+      });
+
       // Another tab of the browser, the one whose action made the batch among them, is told the
       // answer the sending tab got.
       it("says so in a tab told the answer", () => {
