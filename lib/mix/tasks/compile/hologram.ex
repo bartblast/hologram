@@ -565,7 +565,13 @@ defmodule Mix.Tasks.Compile.Hologram do
                 new_impls
               ),
             kept_page_reach: kept_page_reach,
-            migrations_changed?: migrations_changed?(module_digests_diff, new_module_info_plt),
+            migrations_changed?:
+              migrations_changed?(
+                module_digests_diff,
+                new_module_info_plt,
+                old_module_info_plt,
+                previous_infos
+              ),
             own_dumps?: own_dumps?(before_dump_stamp, module_info_plt_dump_path),
             pages_to_list: pages_to_list,
             query_shapes: query_shapes
@@ -1476,7 +1482,7 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   # The data layer is kept whole when the edit touches nothing it reads: no page's reach to list
   # again, no page gone, the data model, the migrations and the derived definitions unchanged (see
-  # migrations_changed?/2), the shapes of the queries the code writes the ones it was derived with,
+  # migrations_changed?/4), the shapes of the queries the code writes the ones it was derived with,
   # and its dumps on disk from the compile that derived it, which put the state only once they were
   # written - so no other VM's compile wrote the module info dump since this VM's last one (see
   # own_dumps?/2): one that did derived against other module infos, and its data layer dumps may be
@@ -2198,16 +2204,23 @@ defmodule Mix.Tasks.Compile.Hologram do
   # them, a finalized one changing the digest while the data model stays. Kept apart from
   # data_model_changed?/2, since a migration moves no vocabulary and no derived definition. A
   # removed module's kind cannot be read any more, so a removal counts.
-  defp migrations_changed?(module_digests_diff, module_info_plt) do
+  # An edited module counts when it is a migration now or was one before: a migration edited into
+  # an ordinary module drops its version from the bundle's as surely as a removed one.
+  defp migrations_changed?(
+         module_digests_diff,
+         module_info_plt,
+         old_module_info_plt,
+         previous_infos
+       ) do
     %{added_modules: added, edited_modules: edited, removed_modules: removed} =
       module_digests_diff
 
     removed != [] or
-      Enum.any?(
-        added ++ edited,
-        &match?({:ok, %{migration?: true}}, PLT.get(module_info_plt, &1))
-      )
+      Enum.any?(added ++ edited, &migration_info?(PLT.get(module_info_plt, &1))) or
+      Enum.any?(edited, &migration_info?(previous_info(&1, old_module_info_plt, previous_infos)))
   end
+
+  defp migration_info?(module_info), do: match?({:ok, %{migration?: true}}, module_info)
 
   defp data_model_module?(module, module_info_plt) do
     Reflection.entity?(module, module_info_plt) or Reflection.role?(module, module_info_plt) or

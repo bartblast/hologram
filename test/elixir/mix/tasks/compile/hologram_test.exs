@@ -2154,6 +2154,31 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
     end
 
+    # The edited module is no longer a migration, so only what it was before tells the compile that
+    # the bundle's migration versions moved.
+    test "a migration module edited into an ordinary one derives the data layer again", %{
+      opts: opts
+    } do
+      run(opts)
+
+      module = random_migration_module()
+      beam_path = write_migration_beam(module, "")
+      run(opts)
+
+      File.rm_rf!(beam_path)
+      unload(module)
+
+      [{^module, bytecode}] =
+        Code.compile_string(
+          "defmodule #{inspect(module)} do def edited?, do: true end",
+          "app/migrations/20260813091522000.ex"
+        )
+
+      File.write!(beam_path, bytecode)
+
+      assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
+    end
+
     # Another Hologram build can derive and render differently, so the bundle inputs moving is
     # reason enough, with no module edited.
     test "a run whose bundle inputs changed derives the data layer again", %{opts: opts} do
