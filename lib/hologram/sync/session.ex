@@ -131,6 +131,14 @@ defmodule Hologram.Sync.Session do
   round never tells, reads it here, and claims it as final once what it reads after holds it. It
   defaults to reading the node's published limit.
 
+  `:final_checked` answers whether the limit the node's dispatcher last published was checked in
+  the server's run (see `Hologram.Sync.FinalSeq.checked?/0`), asked after each check of the digest.
+  The limit a session claims, and every one the dispatcher tells it after, is the published one as
+  it is, so a session that finds it unchecked - the server may have restarted, failed over or been
+  restored since it was worked out, losing writes at or below it - sends none of what it read, and
+  ends with `{:shutdown, :log_changed}` as for a log replaced, waking the dispatcher to check it.
+  It defaults to the node's check.
+
   `:policy_digest` names the rules this session judges rows by, as a cursor names them (see
   `Hologram.Policy.cursor_digest/0`), taken once where the session is started and stamped on every
   place a frame hands over: a place is a claim about what the client holds, and what it holds is
@@ -267,6 +275,7 @@ defmodule Hologram.Sync.Session do
       # hash alike, and the client works the digests of what it holds out once.
       drop_salt: if(resuming, do: Frame.drop_salt()),
       edge_wait_ms: @first_edge_wait_ms,
+      final_checked: Keyword.get(opts, :final_checked, &FinalSeq.checked?/0),
       # How far the numbers the client's rows carry are final, as the frames told it: the client
       # holds every row its user may read numbered at or below it. Told on the last frame of each
       # batch and on every marker, nil until the fill or the catch-up dates it.
@@ -1696,10 +1705,16 @@ defmodule Hologram.Sync.Session do
   # read, and ends for its client to come back through the doors, where the dispatcher, woken for
   # it, has it wait for the new log's edge. Until the dispatcher finds the change, its client waits
   # between tries as long as after any stream lost.
+  #
+  # The final limit the session claims is checked the same way, asked after the digest: that read
+  # ran on a connection that, opened in a server run other than the one the limit was checked in,
+  # had the limit doubted before it read (see `Hologram.DB.apply_session_settings/2`). So a limit
+  # still checked then was checked in the run the rows were read in, and one that isn't may count
+  # writes the server lost.
   defp check_log(%{cut: cut} = state) when cut != nil, do: state
 
   defp check_log(%{sync_tokens_digest: sync_tokens_digest} = state) do
-    if read_sync_tokens_digest(state) == sync_tokens_digest do
+    if read_sync_tokens_digest(state) == sync_tokens_digest and state.final_checked.() do
       state
     else
       state.wake_dispatcher.()

@@ -35,6 +35,7 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Sync.Cursor
   alias Hologram.Sync.Dispatcher
   alias Hologram.Sync.Fill
+  alias Hologram.Sync.FinalSeq
   alias Hologram.Sync.Frame
   alias Hologram.Sync.Gate
   alias Hologram.Sync.Held
@@ -217,6 +218,7 @@ defmodule Hologram.Sync.SessionTest do
       |> Keyword.put_new(:client, self())
       |> Keyword.put_new(:outbox, raw: true)
       |> Keyword.put_new(:page, @page)
+      |> Keyword.put_new(:final_checked, fn -> true end)
       |> Keyword.put_new(:read_final, fn -> 0 end)
       |> Keyword.put_new(:read_sync_tokens_digest, fn -> @sync_tokens_digest end)
       |> Keyword.put_new(:policy_digest, @policy_digest)
@@ -2554,6 +2556,152 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :log_changed}}, 1_000
       refute_told()
     end
+  end
+
+  describe "start_link/1 - a final limit unchecked" do
+    defp assert_unchecked_cut(opts) do
+      opts
+      |> Keyword.put(:final_checked, fn -> false end)
+      |> Keyword.put(:read_sync_tokens_digest, fn -> @sync_tokens_digest end)
+      |> assert_cut()
+    end
+
+    test "sends a first arrival nothing, and has the node look" do
+      page_types(%{})
+      create("first")
+
+      assert_unchecked_cut([])
+
+      refute_told()
+    end
+
+    test "sends a returning client none of the gap's rows" do
+      page_types(%{})
+      renamed = create("renamed")
+
+      assert_unchecked_cut(gap: [logged(:update, Module2, renamed.id, %{"c" => "renamed"}, 301)])
+
+      refute_told()
+    end
+
+    test "asks whether the limit is checked after reading the digest" do
+      page_types(%{})
+      test_pid = self()
+
+      start_session!(
+        final_checked: fn ->
+          send(test_pid, :final_checked)
+          true
+        end,
+        read_sync_tokens_digest: fn ->
+          send(test_pid, :sync_tokens_digest)
+          @sync_tokens_digest
+        end
+      )
+
+      assert_receive {:sync_synced, :all, _cursor, _final_seq}, 1_000
+      assert [:sync_tokens_digest, :final_checked] == [next_read(), next_read()]
+    end
+
+    # The session is started here, as it takes the instance of the process that starts it, outside
+    # the test's sandbox. The cell is put back whole, so the run it names and the count it was
+    # vouched at stay too.
+    test "asks the node's check unless given another way" do
+      page_types(%{})
+      published_before = :persistent_term.get({FinalSeq, :published}, nil)
+
+      on_exit(fn ->
+        if published_before do
+          :persistent_term.put({FinalSeq, :published}, published_before)
+        else
+          :persistent_term.erase({FinalSeq, :published})
+        end
+      end)
+
+      # A limit published under a run no round has vouched for.
+      FinalSeq.publish(7, @sync_tokens_digest, "another run")
+
+      start_supervised!(Store)
+      dispatcher = Instance.new("my_db").dispatcher
+      {:via, Registry, {registry, key}} = dispatcher
+      {:ok, _owner} = Registry.register(registry, key, nil)
+      Instance.put_current(%{Instance.default() | dispatcher: dispatcher})
+      Process.flag(:trap_exit, true)
+
+      {:ok, session} =
+        Session.start_link(
+          client: self(),
+          outbox: [raw: true],
+          page: @page,
+          policy_digest: @policy_digest,
+          read_applied_seq: fn _replica_id -> 0 end,
+          read_edge: fn -> {at_seq(0), @sync_tokens_digest} end,
+          read_fill: fn _entity_type, _actor_user_id, _replica_id, _synced_types -> {[], nil} end,
+          read_final: fn -> 0 end,
+          read_sync_tokens_digest: fn -> @sync_tokens_digest end,
+          rebuild_seq: 0,
+          types_digest: @types_digest
+        )
+
+      assert_receive {:EXIT, ^session, {:shutdown, :log_changed}}, 1_000
+      assert_received :wake
+    end
+
+    defp next_read do
+      receive do
+        read when read in [:sync_tokens_digest, :final_checked] -> read
+      after
+        0 -> nil
+      end
+    end
+
+    test "sends nothing of a later read once the limit is doubted" do
+      page_types(%{})
+
+      user =
+        %{email: "doubted@example.com"}
+        |> Module14.new()
+        |> DB.create!()
+
+      DB.create!(PolicyModule1.new())
+
+      test_pid = self()
+      final_checked = start_supervised!({Agent, fn -> true end})
+
+      session =
+        start_session!(
+          actor_user_id: user.id,
+          final_checked: fn -> Agent.get(final_checked, & &1) end,
+          wake_dispatcher: fn -> send(test_pid, :woken) end
+        )
+
+      assert_receive {:sync_synced, :all, _cursor, _final_seq}, 1_000
+      flush_messages()
+
+      Auth.grant_role(user, :viewer, PolicyModule1)
+
+      grant = %{
+        "entity_id" => nil,
+        "entity_type" => "Hologram.Test.Fixtures.Policy.Module1",
+        "id" => Entity.generate_id(),
+        "role" => "viewer",
+        "user_id" => user.id
+      }
+
+      effects = [logged(:create, RoleGrant, grant["id"], grant, 301)]
+      synced_types = QueryCache.synced_types()
+      part = Live.part_now(effects, user.id, Edges.index(), synced_types, at_seq(301), 301)
+
+      Agent.update(final_checked, fn _checked -> false end)
+      ref = Process.monitor(session)
+      send(session, {:live, part})
+
+      assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :log_changed}}, 1_000
+      assert_received :woken
+      refute_received :woken
+
+      refute_told()
+    end
 
     defp drain_deltas do
       receive do
@@ -2634,6 +2782,7 @@ defmodule Hologram.Sync.SessionTest do
         start_supervised!(
           {Session,
            client: stream,
+           final_checked: fn -> true end,
            outbox: [max_unwritten: 1],
            page: @page,
            policy_digest: @policy_digest,

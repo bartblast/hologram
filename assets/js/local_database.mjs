@@ -709,7 +709,9 @@ export default class LocalDatabase {
   // (see DataLayer.followIdentity). The numbers taken under another digest than the one held say
   // nothing here, so the row keeps neither kind, and a row the stream sends comes with its own. Nor
   // do the hidden numbers of a page naming no digest, while one is held. Its shown ones stay, since
-  // a page naming no digest shows numbers only in a test sandbox, where every number is final.
+  // a page naming no digest shows numbers only in a test sandbox, where every number is final, or
+  // when the server found partway through the render that the final limit may be stale, after
+  // reading the queries that show them under it.
   static carryNumbers(type, row, syncTokensDigest = null) {
     const filed = Object.assign({}, row);
 
