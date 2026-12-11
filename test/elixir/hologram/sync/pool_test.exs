@@ -1,6 +1,7 @@
 defmodule Hologram.Sync.PoolTest do
   use Hologram.Test.BasicCase, async: false
 
+  alias Hologram.DB
   alias Hologram.DB.Config
   alias Hologram.DB.Connection
   alias Hologram.DB.Instance
@@ -33,6 +34,13 @@ defmodule Hologram.Sync.PoolTest do
 
       assert opts[:name] == Pool.name()
       assert opts[:pool_size] == 2
+    end
+
+    test "checks the published final limit on each connection it opens" do
+      %{start: {_module, _function, [{Protocol, %DBConnection.SensitiveData{data: opts}}]}} =
+        Pool.child_spec()
+
+      assert opts[:after_connect] == {DB, :apply_session_settings, [Instance.default()]}
     end
 
     test "starts none for any instance but the default one" do

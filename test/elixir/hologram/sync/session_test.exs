@@ -2556,6 +2556,22 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :log_changed}}, 1_000
       refute_told()
     end
+
+    defp drain_deltas do
+      receive do
+        {:sync_deltas, _cursor, deltas, _applied_seq, _final_seq} -> [deltas | drain_deltas()]
+      after
+        0 -> []
+      end
+    end
+
+    defp drain_reads do
+      receive do
+        {:read, what} -> [what | drain_reads()]
+      after
+        0 -> []
+      end
+    end
   end
 
   describe "start_link/1 - a final limit unchecked" do
@@ -2647,14 +2663,6 @@ defmodule Hologram.Sync.SessionTest do
       assert_received :wake
     end
 
-    defp next_read do
-      receive do
-        read when read in [:sync_tokens_digest, :final_checked] -> read
-      after
-        0 -> nil
-      end
-    end
-
     test "sends nothing of a later read once the limit is doubted" do
       page_types(%{})
 
@@ -2703,19 +2711,11 @@ defmodule Hologram.Sync.SessionTest do
       refute_told()
     end
 
-    defp drain_deltas do
+    defp next_read do
       receive do
-        {:sync_deltas, _cursor, deltas, _applied_seq, _final_seq} -> [deltas | drain_deltas()]
+        read when read in [:sync_tokens_digest, :final_checked] -> read
       after
-        0 -> []
-      end
-    end
-
-    defp drain_reads do
-      receive do
-        {:read, what} -> [what | drain_reads()]
-      after
-        0 -> []
+        0 -> nil
       end
     end
   end

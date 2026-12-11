@@ -149,7 +149,9 @@ defmodule Hologram.Sync.Dispatcher do
   `:final_checked` answers whether the published limit is checked (see
   `Hologram.Sync.FinalSeq.checked?/0`). While it isn't, no number reads as final, so a round looks
   again `:unchecked_retry_ms` after, 100 ms unless the option says otherwise, rather than waiting
-  for the poll. It is optional, and answers true unless given.
+  for the poll. Each look after that waits twice as long as the one before, up to
+  `:poll_interval_ms`, and the wait starts over once the limit is checked. It is optional, and
+  answers true unless given.
 
   `:recheck_interval_ms` is how soon a round waiting for a save looks again, 10 ms unless the
   option says otherwise.
@@ -215,6 +217,9 @@ defmodule Hologram.Sync.Dispatcher do
       sent_through: nil,
       start_place: Keyword.get(opts, :start_place, &FinalLimit.start_place/0),
       unchecked_retry_ms: Keyword.get(opts, :unchecked_retry_ms, @default_unchecked_retry_ms),
+      # How long the next look waits while the published limit is unchecked, or nil when it's
+      # `:unchecked_retry_ms` (see `schedule_recheck/1`).
+      unchecked_retry_next_ms: nil,
       unsent: [],
       vouch: Keyword.get(opts, :vouch, fn _run, _doubts -> :ok end),
       # When rounds began finding nowhere to start from, or :warned once that was said.
@@ -705,11 +710,24 @@ defmodule Hologram.Sync.Dispatcher do
   end
 
   # One look at a time: a round run meanwhile, by a wake or the poll, leaves the one scheduled be.
+  #
+  # While the published limit is unchecked, each look waits twice as long as the one before, up to
+  # the poll interval: a database that stays up while no round is counted, like a hot standby,
+  # would otherwise take a round every few milliseconds for as long as it lasts. The wait starts
+  # over once the limit is checked.
   defp schedule_recheck(%{recheck_scheduled: false} = state) do
     cond do
-      FinalLimit.waiting?(state.limit) -> schedule_recheck_in(state, state.recheck_interval_ms)
-      not state.limit_checked.() -> schedule_recheck_in(state, state.unchecked_retry_ms)
-      true -> state
+      FinalLimit.waiting?(state.limit) ->
+        schedule_recheck_in(state, state.recheck_interval_ms)
+
+      not state.limit_checked.() ->
+        retry_ms = state.unchecked_retry_next_ms || state.unchecked_retry_ms
+        next_ms = min(retry_ms * 2, max(state.poll_interval_ms, state.unchecked_retry_ms))
+
+        schedule_recheck_in(%{state | unchecked_retry_next_ms: next_ms}, retry_ms)
+
+      true ->
+        %{state | unchecked_retry_next_ms: nil}
     end
   end
 

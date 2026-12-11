@@ -1980,6 +1980,66 @@ defmodule Hologram.Sync.DispatcherTest do
 
       settle(dispatcher)
     end
+
+    test "waits twice as long each look, up to the poll interval" do
+      dispatcher =
+        start_dispatcher!(
+          final_checked: fn -> false end,
+          poll_interval_ms: 120,
+          unchecked_retry_ms: 20
+        )
+
+      :erlang.trace(dispatcher, true, [:receive, :monotonic_timestamp])
+
+      # Timed where the dispatcher took them, so a test process slow to resume can't shorten a wait.
+      looked_at =
+        for _look <- 1..5 do
+          assert_receive {:trace_ts, ^dispatcher, :receive, :recheck, at}, @poll_timeout_ms
+          at
+        end
+
+      waits =
+        looked_at
+        |> Enum.chunk_every(2, 1, :discard)
+        |> Enum.map(fn [earlier, later] ->
+          System.convert_time_unit(later - earlier, :native, :millisecond)
+        end)
+
+      for {wait, at_least} <- Enum.zip(waits, [40, 80, 120, 120]) do
+        assert wait >= at_least
+      end
+
+      assert :sys.get_state(dispatcher).unchecked_retry_next_ms == 120
+
+      settle(dispatcher)
+    end
+
+    test "starts the wait over once it's checked" do
+      {:ok, checked_agent} = Agent.start_link(fn -> false end)
+
+      dispatcher =
+        start_dispatcher!(
+          final_checked: fn -> Agent.get(checked_agent, & &1) end,
+          unchecked_retry_ms: 20
+        )
+
+      wait_until(fn -> :sys.get_state(dispatcher).unchecked_retry_next_ms == 160 end)
+
+      Agent.update(checked_agent, fn _checked -> true end)
+
+      # The look scheduled before still comes, and its round finds the limit checked.
+      wait_until(fn -> not :sys.get_state(dispatcher).recheck_scheduled end)
+
+      assert :sys.get_state(dispatcher).unchecked_retry_next_ms == nil
+
+      Agent.update(checked_agent, fn _checked -> false end)
+      wake(dispatcher)
+
+      # The look just scheduled waits the first delay, so the next one would wait twice that.
+      assert :sys.get_state(dispatcher).unchecked_retry_next_ms == 40
+
+      settle(dispatcher)
+    end
   end
 
   defp flush_rechecks(dispatcher) do
