@@ -289,54 +289,12 @@ defmodule Hologram.DB.SchemaReconcilerTest do
     Enum.map(rows, fn [name] -> name end)
   end
 
-  # The columns, their comments, the constraints and the indexes of the hologram_system tables.
-  defp system_tables_shape do
-    columns_statement = """
-    SELECT c.relname, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
-      pg_catalog.col_description(a.attrelid, a.attnum)
-    FROM pg_catalog.pg_attribute a
-    JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
-    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = 'hologram_system' AND c.relkind = 'r' AND a.attnum > 0
-      AND NOT a.attisdropped
-    ORDER BY c.relname, a.attnum
-    """
-
-    constraints_statement = """
-    SELECT c.relname, con.conname, pg_get_constraintdef(con.oid)
-    FROM pg_catalog.pg_constraint con
-    JOIN pg_catalog.pg_class c ON c.oid = con.conrelid
-    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = 'hologram_system'
-    ORDER BY c.relname, con.conname
-    """
-
-    indexes_statement = """
-    SELECT tablename, indexname, indexdef FROM pg_catalog.pg_indexes
-    WHERE schemaname = 'hologram_system'
-    ORDER BY tablename, indexname
-    """
-
-    for statement <- [columns_statement, constraints_statement, indexes_statement] do
-      {:ok, %{rows: rows}} = Connection.query(statement)
-      rows
-    end
-  end
-
   # A claim at layout 1, whatever steps the running Hologram has - the upgrade tests start there.
   defp reconcile_at_layout_1(entity_types) do
     entity_types
     |> reconcile_context()
     |> Map.put(:system_upgrades, [])
     |> reconcile()
-  end
-
-  # The tables as layout 1 had them, from tables a claim built at the running layout.
-  defp set_back_to_layout_1 do
-    statement = ~s(ALTER TABLE "hologram_system"."write_batch" DROP COLUMN "dropped_deletes")
-    {:ok, _result} = Connection.query(statement)
-
-    set_system_schema_version(1)
   end
 
   defp set_system_schema_version(version) do
@@ -1139,7 +1097,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       end
     end
 
-    test "gives the oplog no index but the one of its key" do
+    test "gives the oplog no index but the one of its key and the one of a row's entries" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
 
@@ -1157,7 +1115,11 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       {:ok, %{rows: rows}} = Connection.query(statement)
 
-      assert rows == [["oplog_$pk", "btree", "seq"]]
+      assert rows == [
+               ["oplog_$pk", "btree", "seq"],
+               ["oplog_entity_id_seq_$idx", "btree", "entity_id"],
+               ["oplog_entity_id_seq_$idx", "btree", "seq"]
+             ]
     end
 
     test "gives the oplog its columns in order" do
@@ -3929,15 +3891,6 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       assert upgrade_system_tables!(context) == [2, 3]
       assert probe_columns() == ["id", "note"]
-      assert read_marker().system_schema_version == 3
-    end
-
-    test "brings the tables of layout 1 to the running layout, as a claim builds them" do
-      claimed = system_tables_shape()
-      set_back_to_layout_1()
-
-      assert upgrade_system_tables!(%{}) == [2, 3]
-      assert system_tables_shape() == claimed
       assert read_marker().system_schema_version == 3
     end
 

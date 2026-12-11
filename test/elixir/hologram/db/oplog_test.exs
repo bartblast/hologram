@@ -1087,6 +1087,34 @@ defmodule Hologram.DB.OplogTest do
     end
   end
 
+  # Entries of other rows than the ones a test reads, so the log holds enough rows for the planner
+  # to weigh its indexes as it would on a log in use.
+  defp seed_other_rows(count) do
+    statement = """
+    INSERT INTO "hologram_system"."oplog"
+      ("written_at", "server_written_at", "authority", "data_model_id", "op", "entity_type",
+       "entity_id")
+    SELECT now(), now(), 'framework', 0, 'update', 'Hologram.Test.Fixtures.Entity.Module2',
+      gen_random_uuid()
+    FROM generate_series(1, $1)
+    """
+
+    {:ok, _result} = Connection.query(statement, [count])
+  end
+
+  # How many scans of the index on the log's entity_id and seq this transaction has made.
+  defp entity_id_seq_index_scans do
+    statement = """
+    SELECT pg_catalog.pg_stat_get_xact_numscans(
+      '"hologram_system"."oplog_entity_id_seq_$idx"'::pg_catalog.regclass
+    )
+    """
+
+    {:ok, %Postgrex.Result{rows: [[scans]]}} = Connection.query(statement)
+
+    scans
+  end
+
   describe "last_delete_after/5" do
     defp seed_delete(transaction_id, entity_id, columns) do
       model_id = ModelHistory.model_id(Model.digest())
@@ -1169,11 +1197,41 @@ defmodule Hologram.DB.OplogTest do
       assert last_delete_after(MyApp.NeverCompiled, @entity_id, 0, Model.digest(), @replica_id_1) ==
                nil
     end
+
+    test "reads the row's entries through the index on the log's entity_id and seq" do
+      seed_other_rows(5_000)
+      seed_delete(200, @entity_id, %{old_data: %{c: "gone"}})
+      scans = entity_id_seq_index_scans()
+
+      assert %{old_data: %{"c" => "gone"}} =
+               last_delete_after(Module2, @entity_id, 0, Model.digest(), @replica_id_1)
+
+      assert entity_id_seq_index_scans() > scans
+    end
   end
 
   describe "reference_writers_after/4" do
     test "returns nothing for no references" do
       assert reference_writers_after([], @target_id, 0, @replica_id_1) == %{}
+    end
+
+    test "reads each row's entries through the index on the log's entity_id and seq" do
+      reference = {:reference, Module2, :c, Hologram.Entity.generate_id()}
+      {:reference, _type, _relationship, referrer_id} = reference
+
+      seed_other_rows(5_000)
+
+      seed(200, "create", "Hologram.Test.Fixtures.Entity.Module2", referrer_id, %{
+        new_data: %{c_id: @target_id}
+      })
+
+      scans = entity_id_seq_index_scans()
+
+      assert reference_writers_after([reference], @target_id, 0, @replica_id_1) == %{
+               reference => nil
+             }
+
+      assert entity_id_seq_index_scans() > scans
     end
 
     test "returns the replica of the newest entry above the seq that set each reference" do

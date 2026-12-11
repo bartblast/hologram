@@ -748,7 +748,7 @@ defmodule Hologram.DB.Oplog do
   A caller asks this of a row it found gone.
 
   Read for a row a writer pointed at after it was deleted, to bring it back as it was: a range scan
-  of the log's key from the seq up, run only for that.
+  of the index on the log's entity_id and seq, from the seq up, run only for that.
   """
   @spec last_delete_after(module, String.t(), non_neg_integer, String.t(), String.t()) ::
           %{old_data: map, seq: pos_integer, written_at: DateTime.t()} | nil
@@ -799,8 +799,8 @@ defmodule Hologram.DB.Oplog do
   `{:edge, entity_type, relationship, id}` for an edge, set by an `:add_relationship` from that row.
 
   Read for a delete of the row its references refuse, to tell the references set since a place from
-  the ones a writer at that place could have seen. One statement for all of them, reading the log
-  from the place up, through its key.
+  the ones a writer at that place could have seen. One statement for all of them, reading each
+  row's entries from the place up, through the index on the log's entity_id and seq.
   """
   @spec reference_writers_after(
           list({:reference | :edge, module, atom, String.t()}),
