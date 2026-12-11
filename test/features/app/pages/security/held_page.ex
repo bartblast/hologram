@@ -12,19 +12,22 @@ defmodule HologramFeatureTests.Security.HeldPage do
 
   def init(_params, component, _server) do
     # Holds the response until the test registered under this module's name lets it go, so the test
-    # can open another page and act in it before this one's session cookie lands.
+    # can open another page and act in it before this one's session cookie lands, or until the test
+    # exits without letting it go.
     case Process.whereis(__MODULE__) do
       nil ->
         :ok
 
       test_pid ->
+        ref = Process.monitor(test_pid)
         send(test_pid, {:held, self()})
 
         receive do
           :release -> :ok
-        after
-          10_000 -> :ok
+          {:DOWN, ^ref, :process, _pid, _reason} -> :ok
         end
+
+        Process.demonitor(ref, [:flush])
     end
 
     put_state(component, :result, nil)
