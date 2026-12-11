@@ -4464,6 +4464,21 @@ describe("Tabs", () => {
           sinon.assert.calledOnce(LocalDatabase.markAllSynced);
         });
 
+        it("takes a state naming no types across models when this bundle's list is empty", async () => {
+          globalThis.Hologram.sync = {
+            ...originalSync,
+            dataModelDigest: "model-a",
+            syncedTypes: [],
+          };
+
+          await follow();
+
+          Tabs.receive(unserving("place-1", {syncedTypes: undefined}));
+
+          assert.isNotNull(Tabs.name);
+          sinon.assert.calledOnce(LocalDatabase.markAllSynced);
+        });
+
         // Its place was over the leader's types, under which a type this tab syncs can be missing.
         it("files a saved count after leaving", async () => {
           sinon.stub(Durability, "detach");

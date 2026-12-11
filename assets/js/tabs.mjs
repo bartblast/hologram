@@ -1500,7 +1500,11 @@ export default class Tabs {
   static #isUnserving(message) {
     const own = globalThis.Hologram.sync?.syncedTypes;
 
-    if (own === undefined || !SyncStream.servedAcrossModels()) {
+    if (
+      own === undefined ||
+      own.length === 0 ||
+      !SyncStream.servedAcrossModels()
+    ) {
       return false;
     }
 
