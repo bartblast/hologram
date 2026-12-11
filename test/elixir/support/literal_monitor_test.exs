@@ -97,7 +97,7 @@ defmodule Hologram.Test.LiteralMonitorTest do
         carriers_max_ever: 800 * @mb,
         carriers_size: 780 * @mb
       },
-      cap: 1_024 * @mb,
+      cap: {:read, 1_024 * @mb},
       free_segments: 3,
       largest_terms: [{{MyModule, :graph}, 22 * @mb}, {:my_key, @mb}],
       loaded_modules: 8_700,
@@ -117,6 +117,8 @@ defmodule Hologram.Test.LiteralMonitorTest do
               "blocks 500.0 MB, cap 1024.0 MB",
             "  super carrier: used 820.0 MB, free segments 3",
             "  persistent terms: 120, 30.0 MB",
+            "  outside live persistent terms: 470.0 MB " <>
+              "(module literals and erased persistent terms not yet freed)",
             "  loaded modules: 8700",
             ~s(  running: MyModule :"test a", OtherModule),
             "  largest persistent terms:",
@@ -136,6 +138,19 @@ defmodule Hologram.Test.LiteralMonitorTest do
       assert format_warning(50, sample) =~ "\n  super carrier: unknown\n"
       assert format_warning(50, sample) =~ "\n  running: none\n"
     end
+
+    test "with the cap assumed" do
+      sample = %{@sample | cap: {:assumed, 1_024 * @mb}}
+
+      assert format_warning(50, sample) =~
+               "blocks 500.0 MB, cap 1024.0 MB (assumed, the VM reports no cap)\n"
+    end
+
+    test "with live persistent terms larger than the blocks" do
+      sample = %{@sample | persistent_term_memory: 600 * @mb}
+
+      assert format_warning(50, sample) =~ "\n  outside live persistent terms: 0.0 MB "
+    end
   end
 
   describe "format_peak/2" do
@@ -146,12 +161,24 @@ defmodule Hologram.Test.LiteralMonitorTest do
         carriers_size: 310 * @mb
       }
 
-      assert format_peak({:ok, area}, 1_024 * @mb) ==
-               "\nLiteral area peak: 320.0 MB of 1024.0 MB (blocks now 300.0 MB)\n"
+      assert format_peak({:ok, area}, {:read, 1_024 * @mb}) ==
+               "\nLiteral area peak: 320.0 MB of 1024.0 MB, blocks now 300.0 MB\n"
+    end
+
+    test "with the cap assumed" do
+      area = %{
+        blocks_size: 300 * @mb,
+        carriers_max_ever: 320 * @mb,
+        carriers_size: 310 * @mb
+      }
+
+      assert format_peak({:ok, area}, {:assumed, 1_024 * @mb}) ==
+               "\nLiteral area peak: 320.0 MB of 1024.0 MB (assumed, the VM reports no cap), " <>
+                 "blocks now 300.0 MB\n"
     end
 
     test "without the area read" do
-      assert format_peak(:error, 1_024 * @mb) ==
+      assert format_peak(:error, {:read, 1_024 * @mb}) ==
                "\nLiteral area peak: unknown, of 1024.0 MB\n"
     end
   end
@@ -161,6 +188,7 @@ defmodule Hologram.Test.LiteralMonitorTest do
 
     assert is_integer(carriers_size)
     assert carriers_size > 0
-    assert carriers_size <= LiteralMonitor.cap()
+    assert {_source, cap} = LiteralMonitor.cap()
+    assert carriers_size <= cap
   end
 end

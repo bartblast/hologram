@@ -40,12 +40,17 @@ defmodule Hologram.Test.LiteralMonitor do
         }
 
   @typedoc """
+  The literal area's cap in bytes, tagged :read when the VM reports it or :assumed when it doesn't.
+  """
+  @type cap :: {:read | :assumed, pos_integer}
+
+  @typedoc """
   What a threshold warning prints, sizes in bytes. The super carrier's use is nil when the VM
   doesn't report it.
   """
   @type sample :: %{
           area: area,
-          cap: pos_integer,
+          cap: cap,
           free_segments: non_neg_integer | nil,
           largest_terms: [{term, non_neg_integer}],
           loaded_modules: non_neg_integer,
@@ -56,19 +61,22 @@ defmodule Hologram.Test.LiteralMonitor do
         }
 
   @doc """
-  Returns the literal area's cap in bytes: the literal super carrier's size, or 1024 MB when the
-  VM doesn't report it.
+  Returns the literal area's cap: the literal super carrier's size, or 1024 MB, tagged :assumed,
+  when the VM doesn't report it.
   """
-  @spec cap() :: pos_integer
+  @spec cap() :: cap
   def cap do
-    {:allocator, :erts_mmap}
-    |> :erlang.system_info()
-    |> Keyword.fetch!(:literal_mmap)
-    |> Keyword.fetch!(:supercarrier)
-    |> Keyword.fetch!(:sizes)
-    |> Keyword.fetch!(:total)
+    total =
+      {:allocator, :erts_mmap}
+      |> :erlang.system_info()
+      |> Keyword.fetch!(:literal_mmap)
+      |> Keyword.fetch!(:supercarrier)
+      |> Keyword.fetch!(:sizes)
+      |> Keyword.fetch!(:total)
+
+    {:read, total}
   rescue
-    _error -> @default_cap
+    _error -> {:assumed, @default_cap}
   end
 
   @doc """
@@ -87,7 +95,7 @@ defmodule Hologram.Test.LiteralMonitor do
   """
   @spec format_warning(pos_integer, sample) :: String.t()
   def format_warning(threshold, sample) do
-    %{area: area, cap: cap} = sample
+    %{area: area} = sample
 
     running =
       case sample.running do
@@ -104,6 +112,8 @@ defmodule Hologram.Test.LiteralMonitor do
           "used #{format_mb(used)} MB, free segments #{free_segments}"
       end
 
+    outside_persistent_terms = max(area.blocks_size - sample.persistent_term_memory, 0)
+
     largest_terms =
       Enum.map_join(sample.largest_terms, "", fn {key, size} ->
         "\n    #{format_mb(size)} MB #{inspect(key, limit: 10, printable_limit: 100)}"
@@ -116,10 +126,12 @@ defmodule Hologram.Test.LiteralMonitor do
         "Literal area passed #{threshold}% of its cap: " <>
           "carriers peak #{format_mb(area.carriers_max_ever)} MB " <>
           "(now #{format_mb(area.carriers_size)} MB), " <>
-          "blocks #{format_mb(area.blocks_size)} MB, cap #{format_mb(cap)} MB",
+          "blocks #{format_mb(area.blocks_size)} MB, cap #{format_cap(sample.cap)}",
         "  super carrier: #{super_carrier}",
         "  persistent terms: #{sample.persistent_term_count}, " <>
           "#{format_mb(sample.persistent_term_memory)} MB",
+        "  outside live persistent terms: #{format_mb(outside_persistent_terms)} MB " <>
+          "(module literals and erased persistent terms not yet freed)",
         "  loaded modules: #{sample.loaded_modules}",
         "  running: #{running}",
         "  largest persistent terms:#{largest_terms}",
@@ -132,14 +144,14 @@ defmodule Hologram.Test.LiteralMonitor do
   @doc """
   Returns the line printed when the suite finishes.
   """
-  @spec format_peak({:ok, area} | :error, pos_integer) :: String.t()
+  @spec format_peak({:ok, area} | :error, cap) :: String.t()
   def format_peak({:ok, area}, cap) do
-    "\nLiteral area peak: #{format_mb(area.carriers_max_ever)} MB of #{format_mb(cap)} MB " <>
-      "(blocks now #{format_mb(area.blocks_size)} MB)\n"
+    "\nLiteral area peak: #{format_mb(area.carriers_max_ever)} MB of #{format_cap(cap)}, " <>
+      "blocks now #{format_mb(area.blocks_size)} MB\n"
   end
 
   def format_peak(:error, cap) do
-    "\nLiteral area peak: unknown, of #{format_mb(cap)} MB\n"
+    "\nLiteral area peak: unknown, of #{format_cap(cap)}\n"
   end
 
   @doc """
@@ -243,7 +255,7 @@ defmodule Hologram.Test.LiteralMonitor do
   defp check(state) do
     with {:ok, area} <- read_area(),
          [_threshold | _thresholds] = thresholds <-
-           crossed_thresholds(area.carriers_max_ever, state.cap, state.crossed),
+           crossed_thresholds(area.carriers_max_ever, elem(state.cap, 1), state.crossed),
          {:ok, sample} <- take_sample(area, state) do
       Enum.each(thresholds, &IO.write(:user, format_warning(&1, sample)))
 
@@ -251,6 +263,12 @@ defmodule Hologram.Test.LiteralMonitor do
     else
       _no_warning -> state
     end
+  end
+
+  defp format_cap({:read, bytes}), do: "#{format_mb(bytes)} MB"
+
+  defp format_cap({:assumed, bytes}) do
+    "#{format_mb(bytes)} MB (assumed, the VM reports no cap)"
   end
 
   defp format_mb(bytes) do
