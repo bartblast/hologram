@@ -7543,6 +7543,24 @@ A value changed to `:string` takes the text PostgreSQL gives it in UTC: a dateti
 
 A to-one relationship can become a to-many one and keeps its links. The other way isn't supported, so delete the relationship and add it again.
 
+`update_relationship` with `type:` points a relationship at another entity type:
+
+```elixir
+update_relationship :owner, type: MyApp.Member
+```
+
+The entities keep the IDs they hold, so each ID has to belong to an entity of the new type. If one doesn't, the migration fails and the error says how many don't. A generated migration warns about this in a comment above the line.
+
+To drop the values instead, delete the relationship and add it again:
+
+```elixir
+delete_relationship :owner
+add_relationship :owner, MyApp.Member, optional: true
+```
+
+To make entities of the new type from the values, add the relationship under another name with a `create` backfill, as Moving Values into New Entities below shows, then delete the old one and rename the new one.
+
+
 ##### Deleting Enum Values
 
 `delete_enum_value` fails while any entity still has the value. To move those entities to another value, replace the attribute in one migration:
