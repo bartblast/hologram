@@ -1737,7 +1737,7 @@ Phoenix serves the files in your app's `priv/static` directory. A new Phoenix ap
 
 Apps generated with Phoenix 1.7 build to `priv/static/assets/app.css` and `priv/static/assets/app.js` instead, without the `css` and `js` folders. The examples on this page use the Phoenix 1.8 paths, so use the ones your app builds to.
 
-A new Phoenix app keeps `priv/static/assets` out of git, so a fresh clone or a CI run has no built CSS or JavaScript until `mix assets.build` runs. `mix setup` runs it for you. Outside `dev`, `asset_path/1` knows only the files that were there when the app booted, so in tests a layout calling `asset_path("assets/css/app.css")` raises `Hologram.AssetNotFoundError` until the assets are built. Run `mix assets.build` once after cloning, and in CI before the tests.
+A new Phoenix app keeps `priv/static/assets` out of git, so a fresh clone or a CI run has no built CSS or JavaScript until `mix assets.build` runs. `mix setup` runs it for you. Run `mix assets.build` once after cloning, and in CI before the tests.
 
 Files you add by hand, like images and fonts, go straight into `priv/static`, for example `priv/static/images/logo.svg`. Phoenix serves only the top-level folders and files that `static_paths/0` in `lib/my_app_web.ex` lists. In a new Phoenix app, the list is:
 
@@ -1761,7 +1761,7 @@ In `dev`, `asset_path/1` uses a digested copy only while its content matches the
 
 A path that names no file in `priv/static`, a leading-slash one included, raises `Hologram.AssetNotFoundError`. `asset_path/1` raises the same error in the browser, when a template renders again after an action.
 
-Outside `dev`, `asset_path/1` knows only the files that were in `priv/static` when the app booted. For files written while the app runs, like user uploads, use a plain path such as `/uploads/avatar-42.png`. Every page sends the browser the names of all the files in `priv/static`, uploads included, so it's no place for a file whose name should stay private.
+Outside `dev`, `asset_path/1` knows only the files that were in `priv/static` when the app booted. So if the tests start before the assets are built, a layout that links `assets/css/app.css` raises `Hologram.AssetNotFoundError`. For files written while the app runs, like user uploads, use a plain path such as `/uploads/avatar-42.png`. Every page sends the browser the names of all the files in `priv/static`, uploads included, so it's no place for a file whose name should stay private.
 
 Files at the root of `priv/static`, like `favicon.ico` and `robots.txt`, take a plain path, like `/favicon.ico`. Phoenix checks the first segment of a request's path against `static_paths/0`, and a digested name like `favicon-<digest>.ico` isn't on the list, so the request would get a 404.
 
