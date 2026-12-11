@@ -8,8 +8,10 @@ defmodule Hologram.Application do
   alias Hologram.Entity.Model
   alias Hologram.Policy
   alias Hologram.Policy.Edges
+  alias Hologram.Reflection
   alias Hologram.Runtime.ContentSecurityPolicy
   alias Hologram.Sync.Rules
+  alias Hologram.WriteBatch.Body
 
   @impl Application
   def start(_type, _args) do
@@ -29,6 +31,7 @@ defmodule Hologram.Application do
     # rather than its first request.
     if Hologram.enabled?() do
       ContentSecurityPolicy.validate_config!()
+      validate_write_batch_limit!()
     end
 
     opts = [strategy: :one_for_one, name: Hologram.Supervisor]
@@ -95,6 +98,21 @@ defmodule Hologram.Application do
       [SpawnMark, Hologram.DB.Supervisor]
     else
       []
+    end
+  end
+
+  # The build dir is Hologram's priv dir, which the code server can't place in an escript, say,
+  # where no compile of the app wrote a record either.
+  defp validate_write_batch_limit! do
+    case :code.priv_dir(:hologram) do
+      {:error, _reason} ->
+        :ok
+
+      priv_dir ->
+        priv_dir
+        |> to_string()
+        |> Path.join(Reflection.max_write_batch_size_file_name())
+        |> Body.validate_compiled_limit!()
     end
   end
 end

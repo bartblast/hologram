@@ -68,6 +68,8 @@ defmodule Hologram.Reflection do
 
   @ignored_modules [Kernel.SpecialForms]
 
+  @max_write_batch_size_file_name "max_write_batch_size.txt"
+
   @module_info_plt_dump_file_name "module_info.plt"
 
   @page_digest_plt_dump_file_name "page_digest.plt"
@@ -1044,6 +1046,15 @@ defmodule Hologram.Reflection do
   end
 
   def module?(_term), do: false
+
+  @doc """
+  Returns the name of the file in the build dir that records the write batch limit the runtime
+  bundle was compiled with (see `Hologram.max_write_batch_size/0`).
+  """
+  @spec max_write_batch_size_file_name() :: String.t()
+  def max_write_batch_size_file_name do
+    @max_write_batch_size_file_name
+  end
 
   @doc """
   Returns the module info PLT dump file name.

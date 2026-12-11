@@ -1735,6 +1735,10 @@ defmodule Hologram.ReflectionTest do
     end
   end
 
+  test "max_write_batch_size_file_name/0" do
+    assert max_write_batch_size_file_name() == "max_write_batch_size.txt"
+  end
+
   test "module_info_plt_dump_file_name/0" do
     assert module_info_plt_dump_file_name() == "module_info.plt"
   end

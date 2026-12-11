@@ -359,6 +359,50 @@ defmodule HologramTest do
     end
   end
 
+  describe "max_write_batch_size/0" do
+    # IMPORTANT!
+    # The same default is pinned by "maxBatchSize" in test/javascript/config_test.mjs.
+    # Always update both together.
+    test "defaults to 8,000,000 when the config key is not set" do
+      assert max_write_batch_size() == 8_000_000
+    end
+
+    test "is the configured value" do
+      put_app_env(:sync, max_write_batch_size: 1_000_000)
+
+      assert max_write_batch_size() == 1_000_000
+    end
+
+    test "takes any positive integer" do
+      put_app_env(:sync, max_write_batch_size: 1)
+      assert max_write_batch_size() == 1
+
+      put_app_env(:sync, max_write_batch_size: 50_000_000)
+      assert max_write_batch_size() == 50_000_000
+    end
+
+    test "raises for zero" do
+      put_app_env(:sync, max_write_batch_size: 0)
+
+      assert_raise ArgumentError,
+                   "config :hologram, :sync, max_write_batch_size: expects a positive integer, got: 0",
+                   fn -> max_write_batch_size() end
+    end
+
+    test "raises for a value that isn't an integer" do
+      put_app_env(:sync, max_write_batch_size: "1000000")
+
+      assert_raise ArgumentError, ~r/got: "1000000"$/, fn -> max_write_batch_size() end
+    end
+
+    test "ignores the key outside the :sync config" do
+      Application.put_env(:hologram, :max_write_batch_size, 1_000_000)
+      on_exit(fn -> Application.delete_env(:hologram, :max_write_batch_size) end)
+
+      assert max_write_batch_size() == 8_000_000
+    end
+  end
+
   describe "mix_project?/0" do
     test "is true in a Mix project" do
       assert mix_project?()

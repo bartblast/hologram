@@ -80,7 +80,7 @@ export function assertBatchLimit(callable) {
 
     assertBoxedError(
       callable,
-      "Hologram.BatchTooLargeError",
+      "Hologram.WriteBatchTooLargeError",
       `this action's writes are too big to send: ${size} bytes, and the limit is ${size - 1} bytes - make them in smaller actions`,
     );
 
