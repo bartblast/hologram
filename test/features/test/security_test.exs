@@ -148,6 +148,7 @@ defmodule HologramFeatureTests.SecurityTest do
       session
       |> focus_tab(held_tab)
       |> await_script(@connected_script)
+      |> await_script(@mounted_script)
 
       kept_session_id = current_session_id(session)
 
