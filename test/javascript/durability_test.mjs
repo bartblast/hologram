@@ -5568,7 +5568,10 @@ describe("Durability", () => {
 
     // The other tabs hold the same rows out of the same store, and are told to let go the way a
     // server resync tells everyone - one judgement, made once, for the group.
+    // Naming the types this bundle syncs, as every frame told to the group does.
     it("tells the group to start over when it refuses the stored rows", async () => {
+      globalThis.Hologram.sync.syncedTypes = ["MyApp.Task"];
+
       sinon.stub(Durability, "clear");
 
       const posting = sinon.stub(Tabs, "post");
@@ -5584,6 +5587,7 @@ describe("Durability", () => {
         frame: {reason: "no place to resume from"},
         kind: "frame",
         lazyTypes: [],
+        syncedTypes: ["MyApp.Task"],
       });
     });
 
@@ -5607,6 +5611,7 @@ describe("Durability", () => {
         frame: {reason: "somebody else is logged in"},
         kind: "frame",
         lazyTypes: [],
+        syncedTypes: undefined,
       });
     });
 

@@ -1565,13 +1565,14 @@ export default class Durability {
       // at once. Every tab hearing this was mounted for this tab's user and took none of those
       // rows (see above), so what it holds is its own page's, which a refill keeps readable.
       //
-      // Naming this bundle's lazy types, as every frame told to the group does (see
-      // SyncStream.tell).
+      // Naming this bundle's lazy types and synced types, as every frame told to the group does
+      // (see SyncStream.tell).
       Tabs.post({
         event: "sync_resync",
         frame: {reason: refusal},
         kind: "frame",
         lazyTypes: LocalDatabase.lazyTypes(),
+        syncedTypes: globalThis.Hologram.sync?.syncedTypes,
       });
     }
 
