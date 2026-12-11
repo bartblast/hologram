@@ -30,6 +30,15 @@ defmodule Hologram.DB.SchemaReconciler do
   # rest of the run.
   @rename_ops [:rename_enum_type, :rename_index, :rename_table]
 
+  @typedoc """
+  A hologram_system layout step: the layout version it produces, and either the SQL statements
+  that produce it or a plain, non-unique index to build on one of the system tables.
+  """
+  @type system_upgrade ::
+          {pos_integer, list(String.t())}
+          | {pos_integer,
+             {:index, %{table: String.t(), name: String.t(), columns: list(String.t())}}}
+
   # Adds the labels of the given entity types that the enum of the oplog's entity_type column doesn't
   # have yet. Nothing removes or renames one, since the rows of a type that was renamed or deleted
   # keep its old name.
@@ -176,13 +185,13 @@ defmodule Hologram.DB.SchemaReconciler do
   the ones upgrade_system_tables!/1 would run. The steps follow the context (see
   system_schema_version/1). The marker has to exist.
   """
-  @spec pending_system_upgrades(%{atom => any}) :: list({pos_integer, list(String.t())})
+  @spec pending_system_upgrades(%{atom => any}) :: list(system_upgrade)
   def pending_system_upgrades(context) do
     stored_version = read_marker().system_schema_version
 
     context
     |> system_upgrades()
-    |> Enum.filter(fn {version, _statements} -> version > stored_version end)
+    |> Enum.filter(fn {version, _change} -> version > stored_version end)
   end
 
   @doc """
@@ -300,9 +309,12 @@ defmodule Hologram.DB.SchemaReconciler do
   end
 
   @doc """
-  Returns the hologram_system layout steps, in order, as {version, statements} - each step's
-  version is the layout its statements produce, and the last one's is the running layout (see
-  system_schema_version/1).
+  Returns the hologram_system layout steps, in order - each step's version is the layout it
+  produces, and the last one's is the running layout (see system_schema_version/1). A step is
+  either {version, statements}, a list of SQL statements, or {version, {:index, %{table: table,
+  name: name, columns: columns}}}, a plain, non-unique index on the given columns of the given
+  hologram_system table. The index's name is what finds it again at boot, so it stays within
+  PostgreSQL's 63 bytes, which would otherwise truncate it.
 
   Empty until a release after the data layer's first one changes a system table. Layout 1 is what
   the first release ships, and no database before it is carried forward: until then a change goes
@@ -310,10 +322,12 @@ defmodule Hologram.DB.SchemaReconciler do
 
   After it, a release that changes the system tables adds one step, numbered one above the last,
   so the versions run 2, 3 and on. Step N brings layout N - 1 to N, and the same change goes into
-  the bookkeeping DDL, so a claim builds the latest layout directly. At boot a step's statements
-  run in a transaction of their own (see upgrade_system_tables!/1), and for a test database in
-  reconciliation's transaction (see reconcile/1), so none of them can be CONCURRENTLY, and a
-  step's locks hold until that transaction commits. And the marker table, with every column
+  the bookkeeping DDL, so a claim builds the latest layout directly. At boot a statement step's
+  statements run in a transaction of their own (see upgrade_system_tables!/1), and for a test
+  database in reconciliation's transaction (see reconcile/1), so none of them can be
+  CONCURRENTLY, and a step's locks hold until that transaction commits. An index step builds its
+  index CONCURRENTLY at boot, so writes to the table go on while it builds, and plainly in
+  reconciliation's transaction. And the marker table, with every column
   read_marker/0 selects, stays readable at every layout in both directions: the marker is read before any step
   runs, and an earlier release reads it to refuse a newer layout.
 
@@ -322,7 +336,7 @@ defmodule Hologram.DB.SchemaReconciler do
   one boots. Once it is, steps have to be additive: new tables, and new columns that are nullable
   or have a default.
   """
-  @spec system_schema_upgrades() :: list({pos_integer, list(String.t())})
+  @spec system_schema_upgrades() :: list(system_upgrade)
   def system_schema_upgrades, do: []
 
   @doc """
@@ -345,7 +359,7 @@ defmodule Hologram.DB.SchemaReconciler do
 
     case last_step do
       nil -> 1
-      {version, _statements} -> version
+      {version, _change} -> version
     end
   end
 
@@ -369,11 +383,19 @@ defmodule Hologram.DB.SchemaReconciler do
 
   @doc """
   Carries the connected database's hologram_system tables to the running layout at boot, one step
-  at a time (see pending_system_upgrades/1): each step's statements run in a transaction of their
-  own, which records the step's version in the marker, and once it commits an info line names
-  the version. Returns the versions applied - empty for a database at the running layout. A
+  at a time (see pending_system_upgrades/1), each recording its version in the marker, and once
+  a step is recorded an info line names the version. Returns the versions applied - empty for a
+  database at the running layout.
+
+  A statement step's statements run in a transaction of their own, which records its version. A
   statement the database refuses raises, naming the step's version, and rolls back that step
   alone: the steps before it stay committed and logged.
+
+  An index step builds its index CONCURRENTLY, outside any transaction, after an info line saying
+  the build can take a while, then records its version. An index of the step's name left invalid
+  by a build that crashed is dropped and built again, and a valid one - built by a node that died
+  before recording the step - is kept as it is. A build or drop the database refuses raises,
+  naming the step's version.
 
   Runs on the caller's session, with no transaction open. The caller holds a lock no other boot
   can hold beside it - the migrator's migration lock - so a node that saw a pending step before
@@ -383,8 +405,8 @@ defmodule Hologram.DB.SchemaReconciler do
   def upgrade_system_tables!(context) do
     context
     |> pending_system_upgrades()
-    |> Enum.map(fn {version, statements} ->
-      {:ok, :ok} = Connection.transaction(fn -> run_upgrade_step!(version, statements) end)
+    |> Enum.map(fn {version, _change} = step ->
+      run_boot_upgrade_step!(step)
       log_system_upgrades([version])
 
       version
@@ -734,6 +756,10 @@ defmodule Hologram.DB.SchemaReconciler do
     :ok
   end
 
+  defp drop_system_index_statement(name) do
+    ~s(DROP INDEX CONCURRENTLY "#{Mapper.system_schema()}".#{Mapper.quote_identifier(name)})
+  end
+
   defp execute_statements(statements) do
     Enum.each(statements, fn statement ->
       {:ok, _result} = Connection.query(statement)
@@ -1022,6 +1048,14 @@ defmodule Hologram.DB.SchemaReconciler do
     :ok
   end
 
+  # Records the given system table layout version in the marker.
+  defp record_system_schema_version(version) do
+    statement = ~s(UPDATE "#{Mapper.system_schema()}"."database" SET "system_schema_version" = $1)
+    {:ok, _result} = Connection.query(statement, [version])
+
+    :ok
+  end
+
   defp register(kind, table_name, name) do
     statement = """
     INSERT INTO "#{Mapper.system_schema()}"."reconciled_schema_object"
@@ -1035,15 +1069,76 @@ defmodule Hologram.DB.SchemaReconciler do
     :ok
   end
 
-  # Runs an upgrade step's statements and records its version in the marker, in the caller's
-  # transaction.
-  defp run_upgrade_step!(version, statements) do
-    Enum.each(statements, &execute_upgrade_statement!(&1, version))
+  # Runs an upgrade step at boot, on a session with no transaction open (see
+  # upgrade_system_tables!/1).
+  defp run_boot_upgrade_step!({version, {:index, index}}) do
+    case system_index_validity(index.name) do
+      :valid ->
+        :ok
 
-    statement = ~s(UPDATE "#{Mapper.system_schema()}"."database" SET "system_schema_version" = $1)
-    {:ok, _result} = Connection.query(statement, [version])
+      validity ->
+        Logger.info(
+          ~s(Hologram: building index "#{index.name}" on the system tables for layout version #{version}, which can take a while)
+        )
 
+        if validity == :invalid do
+          index.name
+          |> drop_system_index_statement()
+          |> execute_upgrade_statement!(version)
+        end
+
+        index
+        |> system_index_statement(true)
+        |> execute_upgrade_statement!(version)
+    end
+
+    record_system_schema_version(version)
+  end
+
+  defp run_boot_upgrade_step!({version, statements}) do
+    {:ok, :ok} = Connection.transaction(fn -> run_upgrade_step!({version, statements}) end)
     :ok
+  end
+
+  # Runs an upgrade step and records its version in the marker, in the caller's transaction.
+  defp run_upgrade_step!({version, {:index, index}}) do
+    index
+    |> system_index_statement(false)
+    |> execute_upgrade_statement!(version)
+
+    record_system_schema_version(version)
+  end
+
+  defp run_upgrade_step!({version, statements}) do
+    Enum.each(statements, &execute_upgrade_statement!(&1, version))
+    record_system_schema_version(version)
+  end
+
+  # The statement building an index step's index - CONCURRENTLY at boot, plainly in a transaction.
+  defp system_index_statement(index, concurrently?) do
+    columns = Enum.map_join(index.columns, ", ", &Mapper.quote_identifier/1)
+
+    concurrently = if concurrently?, do: "CONCURRENTLY ", else: ""
+
+    ~s[CREATE INDEX #{concurrently}#{Mapper.quote_identifier(index.name)} ON "#{Mapper.system_schema()}".#{Mapper.quote_identifier(index.table)} (#{columns})]
+  end
+
+  # Whether hologram_system has an index of the given name, and whether it's valid: :absent,
+  # :invalid (left by a CONCURRENTLY build that failed) or :valid.
+  defp system_index_validity(name) do
+    statement = """
+    SELECT i."indisvalid"
+    FROM pg_catalog.pg_index i
+    JOIN pg_catalog.pg_class c ON c."oid" = i."indexrelid"
+    JOIN pg_catalog.pg_namespace n ON n."oid" = c."relnamespace"
+    WHERE n."nspname" = $1 AND c."relname" = $2
+    """
+
+    case Connection.query(statement, [Mapper.system_schema(), name]) do
+      {:ok, %{rows: []}} -> :absent
+      {:ok, %{rows: [[false]]}} -> :invalid
+      {:ok, %{rows: [[true]]}} -> :valid
+    end
   end
 
   # Control-plane bookkeeping DDL - static and framework-owned, never model-derived. A change to
@@ -1502,13 +1597,13 @@ defmodule Hologram.DB.SchemaReconciler do
   end
 
   # Runs every pending system upgrade step in the caller's transaction, each recording its version in
-  # the marker. Returns the versions applied, for log_system_upgrades/1 once the transaction
-  # commits.
+  # the marker - an index step builds its index without CONCURRENTLY, which a transaction refuses.
+  # Returns the versions applied, for log_system_upgrades/1 once the transaction commits.
   defp upgrade_in_transaction!(context) do
     context
     |> pending_system_upgrades()
-    |> Enum.map(fn {version, statements} ->
-      run_upgrade_step!(version, statements)
+    |> Enum.map(fn {version, _change} = step ->
+      run_upgrade_step!(step)
       version
     end)
   end

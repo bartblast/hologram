@@ -504,6 +504,34 @@ defmodule Hologram.Migrator.DevBootTest do
       end)
     end
 
+    test "builds an index step's index", %{scratch: scratch} do
+      route(scratch, fn ->
+        :ok = claim!(Map.put(@context, :system_upgrades, []))
+
+        probe_step = {2, [~s{CREATE TABLE "hologram_system"."upgrade_probe" ("id" integer)}]}
+
+        index_step =
+          {3, {:index, %{table: "upgrade_probe", name: "upgrade_probe_id_$idx", columns: ["id"]}}}
+
+        context = Map.put(@context, :system_upgrades, [probe_step, index_step])
+
+        assert claim!(context) == :ok
+
+        statement = """
+        SELECT pg_catalog.pg_get_indexdef(i."indexrelid"), i."indisvalid"
+        FROM pg_catalog.pg_index i
+        WHERE i."indexrelid" = '"hologram_system"."upgrade_probe_id_$idx"'::pg_catalog.regclass
+        """
+
+        assert {:ok, %{rows: [[indexdef, true]]}} = Connection.query(statement)
+
+        assert indexdef ==
+                 ~s[CREATE INDEX "upgrade_probe_id_$idx" ON hologram_system.upgrade_probe USING btree (id)]
+
+        assert SchemaReconciler.read_marker().system_schema_version == 3
+      end)
+    end
+
     test "leaves a database schema reconciliation manages as it is", %{scratch: scratch} do
       route(scratch, fn ->
         SchemaReconciler.ensure_managed!(%{otp_app: "hologram", env: "dev"})

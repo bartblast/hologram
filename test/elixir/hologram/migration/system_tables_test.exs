@@ -25,6 +25,30 @@ defmodule Hologram.Migration.SystemTablesTest do
   # again.
   @probe_step {2, [~s{CREATE TABLE "hologram_system"."upgrade_probe" ("id" integer)}]}
 
+  # An index step standing in for a later release's, on the probe step's table.
+  @index_step {3,
+               {:index, %{table: "upgrade_probe", name: "upgrade_probe_id_$idx", columns: ["id"]}}}
+
+  # The definition PostgreSQL gives the index step's index: a plain btree, not unique.
+  @index_def ~s[CREATE INDEX "upgrade_probe_id_$idx" ON hologram_system.upgrade_probe USING btree (id)]
+
+  # The index step's index: its OID, definition and validity, or nil when there's none.
+  defp index_info do
+    statement = """
+    SELECT i."indexrelid"::int8, pg_catalog.pg_get_indexdef(i."indexrelid"), i."indisvalid"
+    FROM pg_catalog.pg_index i
+    WHERE i."indexrelid" = pg_catalog.to_regclass('"hologram_system"."upgrade_probe_id_$idx"')
+    """
+
+    case Connection.query(statement) do
+      {:ok, %{rows: []}} ->
+        nil
+
+      {:ok, %{rows: [[oid, definition, valid?]]}} ->
+        %{oid: oid, definition: definition, valid?: valid?}
+    end
+  end
+
   defp migration(version, ops) do
     %{version: version, path: "app/migrations/#{version}.ex", ops: ops}
   end
@@ -161,6 +185,182 @@ defmodule Hologram.Migration.SystemTablesTest do
         assert_error RuntimeError, expected_msg, fn ->
           run(chain, model, Map.put(@context, :system_upgrades, [{2, []}]))
         end
+      end)
+    end
+  end
+
+  describe "run/3 with an index step" do
+    # The probe step's table exists and the marker is at 2, so the index step is the one pending.
+    setup %{chain: chain, model: model, scratch: scratch} do
+      route(scratch, fn ->
+        :ok = run(chain, model, Map.put(@context, :system_upgrades, [@probe_step]))
+      end)
+
+      [context: Map.put(@context, :system_upgrades, [@probe_step, @index_step])]
+    end
+
+    test "builds the index and records its layout", %{
+      chain: chain,
+      context: context,
+      model: model,
+      scratch: scratch
+    } do
+      route(scratch, fn ->
+        log = capture_info_log(fn -> assert run(chain, model, context) == :ok end)
+
+        assert %{definition: @index_def, valid?: true} = index_info()
+        assert SchemaReconciler.read_marker().system_schema_version == 3
+
+        assert log =~
+                 ~s(Hologram: building index "upgrade_probe_id_$idx" on the system tables for ) <>
+                   "layout version 3, which can take a while"
+
+        assert log =~ "Hologram: upgraded the system tables to layout version 3"
+
+        # The next boot finds the layout current, so it builds nothing.
+        log = capture_info_log(fn -> assert run(chain, model, context) == :ok end)
+
+        refute log =~ "layout version"
+      end)
+    end
+
+    test "doesn't block writes to the table while it builds", %{
+      chain: chain,
+      context: context,
+      model: model,
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      # An open transaction that wrote to the table, which a CONCURRENTLY build waits for.
+      writer =
+        hold_in_transaction(
+          scratch_opts,
+          ~s{INSERT INTO "hologram_system"."upgrade_probe" VALUES (1)}
+        )
+
+      assert_receive {:holding, writer_pid}, 5_000
+
+      booter =
+        Task.async(fn ->
+          {:ok, session} = Postgrex.start_link(scratch_opts)
+          route(session, fn -> run(chain, model, context) end)
+        end)
+
+      wait_for_blocked_sessions(scratch_opts, 1)
+
+      # A plain CREATE INDEX would hold a lock that queues this insert behind the build, which
+      # waits on the writer, so it would time out.
+      {:ok, session} = Postgrex.start_link(scratch_opts)
+
+      Postgrex.transaction(session, fn connection ->
+        Postgrex.query!(connection, "SET LOCAL lock_timeout = '2s'", [])
+
+        Postgrex.query!(
+          connection,
+          ~s{INSERT INTO "hologram_system"."upgrade_probe" VALUES (2)},
+          []
+        )
+      end)
+
+      send(writer_pid, :release)
+
+      assert Task.await(writer) == {:ok, :ok}
+      assert Task.await(booter, 30_000) == :ok
+
+      route(scratch, fn ->
+        assert %{definition: @index_def, valid?: true} = index_info()
+        assert SchemaReconciler.read_marker().system_schema_version == 3
+      end)
+    end
+
+    test "finishes a build a crashed one left", %{
+      chain: chain,
+      context: context,
+      model: model,
+      scratch: scratch
+    } do
+      route(scratch, fn ->
+        # A unique build over repeated rows fails and leaves an invalid index under the step's name.
+        {:ok, _result} =
+          Connection.query(~s{INSERT INTO "hologram_system"."upgrade_probe" VALUES (1), (1)})
+
+        {:error, %Postgrex.Error{postgres: %{code: :unique_violation}}} =
+          Connection.query(
+            ~s{CREATE UNIQUE INDEX CONCURRENTLY "upgrade_probe_id_$idx" ON "hologram_system"."upgrade_probe" ("id")}
+          )
+
+        assert %{valid?: false} = index_info()
+
+        assert run(chain, model, context) == :ok
+
+        assert %{definition: @index_def, valid?: true} = index_info()
+        assert SchemaReconciler.read_marker().system_schema_version == 3
+      end)
+    end
+
+    test "records an index a node built before it died", %{
+      chain: chain,
+      context: context,
+      model: model,
+      scratch: scratch
+    } do
+      route(scratch, fn ->
+        {:ok, _result} =
+          Connection.query(
+            ~s{CREATE INDEX "upgrade_probe_id_$idx" ON "hologram_system"."upgrade_probe" ("id")}
+          )
+
+        %{oid: oid} = index_info()
+
+        log = capture_info_log(fn -> assert run(chain, model, context) == :ok end)
+
+        assert %{oid: ^oid, definition: @index_def, valid?: true} = index_info()
+        assert SchemaReconciler.read_marker().system_schema_version == 3
+        refute log =~ "building index"
+        assert log =~ "Hologram: upgraded the system tables to layout version 3"
+      end)
+    end
+
+    test "raises naming the layout version of an index the database refuses to build", %{
+      chain: chain,
+      model: model,
+      scratch: scratch
+    } do
+      route(scratch, fn ->
+        index_step =
+          {3, {:index, %{table: "upgrade_probe", name: "upgrade_probe_id_$idx", columns: ["x"]}}}
+
+        context = Map.put(@context, :system_upgrades, [@probe_step, index_step])
+
+        capture_info_log(fn ->
+          assert_error RuntimeError,
+                       "upgrading the system tables to layout version 3 failed - " <>
+                         ~s[ERROR 42703 (undefined_column) column "x" does not exist],
+                       fn -> run(chain, model, context) end
+        end)
+
+        assert SchemaReconciler.read_marker().system_schema_version == 2
+      end)
+    end
+
+    test "keeps a recorded index when a later step fails", %{
+      chain: chain,
+      model: model,
+      scratch: scratch
+    } do
+      route(scratch, fn ->
+        context =
+          Map.put(@context, :system_upgrades, [@probe_step, @index_step, {4, ["SELECT 1 / 0"]}])
+
+        capture_info_log(fn ->
+          assert_error RuntimeError,
+                       "upgrading the system tables to layout version 4 failed - " <>
+                         "ERROR 22012 (division_by_zero) division by zero",
+                       fn -> run(chain, model, context) end
+        end)
+
+        assert %{definition: @index_def, valid?: true} = index_info()
+        assert SchemaReconciler.read_marker().system_schema_version == 3
       end)
     end
   end
