@@ -1729,7 +1729,7 @@ The layout component is always assigned a component ID (cid) of `"layout"`. This
 
 ### Assets
 
-Your app's static files, like stylesheets, images, fonts and media, live in `priv/static`, and Phoenix serves them. The `asset_path/1` function builds their URLs, and it's available in every page and component. Hologram builds and serves its own JavaScript bundles separately, as the Bundling documentation describes.
+Your app's static files, like stylesheets, images, fonts and media, live in `priv/static`, and Phoenix serves them. The `asset_path/1` function builds their paths, like `/assets/css/app.css`, and it's available in every page and component. Hologram builds and serves its own JavaScript bundles separately, as the Bundling documentation describes.
 
 #### Where Static Files Live
 
