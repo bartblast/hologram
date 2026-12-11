@@ -123,10 +123,15 @@ defmodule Hologram.Migration.SystemTablesTest do
       ORDER BY c."relname"
       """,
       enums: """
-      SELECT t."typname", array_agg(e."enumlabel"::text ORDER BY e."enumsortorder")
+      SELECT t."typname",
+        coalesce(
+          array_agg(e."enumlabel"::text ORDER BY e."enumsortorder")
+            FILTER (WHERE e."enumlabel" IS NOT NULL),
+          '{}'
+        )
       FROM pg_catalog.pg_type t
-      JOIN pg_catalog.pg_enum e ON e."enumtypid" = t."oid"
-      WHERE t."typnamespace" = 'hologram_system'::regnamespace
+      LEFT JOIN pg_catalog.pg_enum e ON e."enumtypid" = t."oid"
+      WHERE t."typnamespace" = 'hologram_system'::regnamespace AND t."typtype" = 'e'
       GROUP BY t."typname"
       ORDER BY t."typname"
       """,
