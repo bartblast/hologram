@@ -1312,13 +1312,21 @@ defmodule Hologram.Migration.Generator do
 
   defp kept_id_lines(_op, _models, _born), do: []
 
-  defp job_actor_lines(op, {replayed, _current_model}) do
+  defp job_actor_lines(%{changes: changes} = op, {replayed, current_model}) do
     {_name, old_type, _opts} = member(replayed, op, op.name)
+    target = changes[:type]
 
-    [
+    note =
       "Jobs keep the user they act as, so this is refused while a #{inspect(op.entity_type)} " <>
         "acts as a #{inspect(old_type)} - delete those jobs before this migration runs."
-    ]
+
+    # A user entity type renamed keeps the jobs' ids pointing at the same rows.
+    if not is_map_key(current_model.entity_types, old_type) and
+         not is_map_key(replayed.entity_types, target) do
+      ["If #{inspect(target)} isn't #{inspect(old_type)} renamed:", note]
+    else
+      [note]
+    end
   end
 
   defp retarget_lines(%{changes: changes} = op, {replayed, current_model}) do

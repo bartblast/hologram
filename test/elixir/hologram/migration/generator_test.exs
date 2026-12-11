@@ -2276,6 +2276,44 @@ defmodule Hologram.Migration.GeneratorTest do
       refute written =~ "The rows keep the ids"
     end
 
+    test "writes a job's actor note as conditional when the user entity type may be renamed" do
+      opts = opts!("kept_ids_job_actor_rename")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Account do
+             add_attribute :name, :string
+           end
+
+           set_user_entity_type MyApp.Account
+
+           create_entity_type #{inspect(JobModule1)} do
+             add_relationship :actor, MyApp.Account, optional: true
+           end
+           """}
+        ])
+
+      current = %{
+        model(%{
+          JobModule1 => %{relationships: [{:actor, MyApp.Member, [optional: true]}]},
+          MyApp.Member => %{attributes: [{:name, :string, []}]}
+        })
+        | user_entity_type: MyApp.Member
+      }
+
+      assert {:ok, path, [_line_1, _line_2]} = amend(migrations, nil, current, opts)
+
+      written = File.read!(path)
+
+      assert written =~
+               """
+                   # If MyApp.Member isn't MyApp.Account renamed:
+                   # Jobs keep the user they act as, so this is refused while a
+               """
+    end
+
     test "formats the file with the given formatter" do
       opts =
         "formatter"
