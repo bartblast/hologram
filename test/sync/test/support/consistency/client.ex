@@ -706,7 +706,7 @@ defmodule HologramSyncTests.Consistency.Client do
       answered_at: answered_at,
       attempts: attempt,
       body: body,
-      status: String.to_existing_atom(status)
+      status: answer_status(status)
     }
 
     if claimed?(body), do: put_answered(state, seq, answered_at)
@@ -728,6 +728,10 @@ defmodule HologramSyncTests.Consistency.Client do
       seq: seq
     })
   end
+
+  # Spelled out, as no loaded module may have the answer's atom yet.
+  defp answer_status("confirmed"), do: :confirmed
+  defp answer_status("rejected"), do: :rejected
 
   # A refusal for the clock or the build comes before the batch is claimed, so it can come before
   # another send of the batch commits, while every other answer comes after the batch's commit or
