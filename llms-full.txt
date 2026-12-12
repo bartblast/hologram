@@ -1729,7 +1729,7 @@ The layout component is always assigned a component ID (cid) of `"layout"`. This
 
 ### Assets
 
-Your app's static files, like stylesheets, images, fonts and media, live in `priv/static`. The `asset_path/1` function builds their paths, like `/assets/css/app.css`, and it's available in every page and component. You don't link Hologram's own JavaScript bundles with it. Hologram builds and serves them itself, as the Bundling documentation describes.
+Your app's static files, like stylesheets, images, fonts and media, live in `priv/static`. To link one from a page or component, pass its path inside `priv/static` to `asset_path/1`, like `asset_path("assets/css/app.css")`. In a release it returns the path of a copy with a hash of the file's content in its name, so browsers never show a stale cached copy after a deploy. You don't link Hologram's own JavaScript bundles with it. Hologram builds and serves them itself, as the Bundling documentation describes.
 
 #### Where Static Files Live
 
@@ -1739,11 +1739,7 @@ A new Phoenix app keeps its built stylesheets and JavaScript out of git, so a fr
 
 #### Linking Assets with asset_path/1
 
-Pass `asset_path/1` the file's path relative to `priv/static`, without a leading slash:
-
-```elixir
-asset_path("assets/css/app.css")
-```
+The path you pass to `asset_path/1` has no leading slash.
 
 Use `asset_path/1` instead of writing the path yourself. For a release, run `mix assets.deploy` before `mix release`. It gives each file a copy whose name includes a hash of its content, like `app-<hash>.css`. The name changes whenever the file does, so after a deploy browsers download the new file instead of showing a cached old one. `asset_path/1` returns that copy's path, like `/assets/css/app-<hash>.css`. Without those copies, as in development, it returns `/assets/css/app.css`.
 
