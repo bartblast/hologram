@@ -1739,7 +1739,7 @@ Phoenix serves only the top-level folders and files that `static_paths/0` in `li
 
 #### Linking a Stylesheet
 
-Link your stylesheet in the layout's `<head>`, next to `Hologram.UI.Runtime`:
+Link your stylesheet in the layout's `<head>`:
 
 ```elixir
 defmodule MyApp.MainLayout do
