@@ -20,16 +20,19 @@ import Type from "../../../assets/js/type.mjs";
 import {defineModule1Fixture} from "./fixtures/router/helpers/module_1.mjs";
 import {defineModule2Fixture} from "./fixtures/router/helpers/module_2.mjs";
 import {defineModule5Fixture} from "./fixtures/router/helpers/module_5.mjs";
+import {defineModule6Fixture} from "./fixtures/router/helpers/module_6.mjs";
 
 defineRuntimeGlobals();
 
 defineModule1Fixture();
 defineModule2Fixture();
 defineModule5Fixture();
+defineModule6Fixture();
 
 const module1 = Type.alias("Hologram.Test.Fixtures.Router.Helpers.Module1");
 const module2 = Type.alias("Hologram.Test.Fixtures.Router.Helpers.Module2");
 const module5 = Type.alias("Hologram.Test.Fixtures.Router.Helpers.Module5");
+const module6 = Type.alias("Hologram.Test.Fixtures.Router.Helpers.Module6");
 
 const module5Path = "/hologram-test-fixtures-router-helpers-module5";
 
@@ -79,6 +82,21 @@ describe("defineElixirHologramRouterHelpersModule", () => {
 
       const expected = Type.bitstring(
         "/hologram-test-fixtures-router-helpers-module2/abc/123",
+      );
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("route param whose name starts with another route param's name", () => {
+      const params = Type.keywordList([
+        [Type.atom("id"), Type.integer(1)],
+        [Type.atom("id_slug"), Type.bitstring("journey")],
+      ]);
+
+      const result = page_path(module6, params);
+
+      const expected = Type.bitstring(
+        "/hologram-test-fixtures-router-helpers-module6/1/journey",
       );
 
       assert.deepStrictEqual(result, expected);
