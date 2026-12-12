@@ -1795,7 +1795,7 @@ A stylesheet can't call `asset_path/1`, so it loads fonts with a plain path in a
 In `dev`, Hologram picks up files you add while the app runs. Elsewhere, `asset_path/1` knows only the files that were in `priv/static` when the app booted. That matters in two cases:
 
 - Tests. A new Phoenix app keeps its built stylesheets and JavaScript out of git, so a fresh clone has none. If the tests start without them, a layout that links `assets/css/app.css` raises this error. Run `mix assets.build` after cloning, and in CI before the tests. `mix setup` runs it too.
-- Files written while the app runs, like user uploads. Link them with a plain path, such as `/uploads/avatar-42.png`.
+- Files written while the app runs, like user uploads. `asset_path/1` never knows about them, in `dev` either, so link them with a plain path, such as `/uploads/avatar-42.png`.
 
 Templates render in the browser too, after an action, and `asset_path/1` raises the same error there. To make it work in the browser, every page carries the names of all the files in `priv/static`, user uploads included. Don't keep a file there if its name should stay private.
 
