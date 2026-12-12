@@ -2455,14 +2455,16 @@ defmodule Hologram.DB.EntityOperationsTest do
         )
     end
 
-    test "answers a row another writer restored already, as it stands, and logs nothing" do
+    test "refuses a row another writer restored from the same delete, and writes nothing" do
       {:ok, created} = create(Module2.new(%{c: "kept"}))
       deleted = delete_and_read_back(Module2, created.id)
 
       {:ok, first} = restore(deleted)
       effects_before = oplog_effects()
 
-      assert restore(deleted) == {:ok, first}
+      assert restore(deleted) == {:error, :standing}
+
+      assert get(Module2, created.id) == first
       assert oplog_effects() == effects_before
     end
 
@@ -2488,7 +2490,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       {:ok, standing} = restore(delete_and_read_back(Module2, created.id))
       effects_before = oplog_effects()
 
-      assert restore(deleted) == {:error, :deleted_again}
+      assert restore(deleted) == {:error, :standing}
 
       assert get(Module2, created.id) == standing
       assert oplog_effects() == effects_before

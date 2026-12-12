@@ -236,17 +236,19 @@ defmodule Hologram.DB.EntityOperations do
   # create written at its updated_at, its last edit. No creator grants: the roles granted on the
   # row when it was created were never revoked, so they hold again.
   #
-  # A row already standing under the id is left as it is and answered, so two writers restoring one
-  # row at once both end with it. The insert waits for the other's to commit, and the read takes the
-  # row FOR KEY SHARE, like a reference to it would, so it stays until the caller's transaction ends.
-  # The values are judged as a create's are, and a refusal, like a unique value taken since or a
-  # to-one target that's gone too, rolls back whatever this wrote. The refusal names what refused
-  # first, not every field that would: a caller asks only whether the row came back. A row deleted
-  # again since it was read, standing again or not, is refused with :deleted_again, for the caller
-  # to read it once more.
+  # A row already standing under the id is left as it is and refused with :standing, whoever brought
+  # it back and from whichever delete, so the caller rolls back what it restored for it and reads
+  # the row as it stands: since, it can have dropped a reference the caller restored a target for.
+  # The insert waits for the other's to commit. The row put back is read FOR KEY SHARE, like a
+  # reference to it would, so it stays until the caller's transaction ends. The values are judged as
+  # a create's are, and a refusal, like a unique value taken since or a to-one target that's gone
+  # too, rolls back whatever this wrote. The refusal names what refused first, not every field that
+  # would: a caller asks only whether the row came back. A row deleted again since it was read is
+  # refused with :deleted_again, for the caller to read it once more.
   @doc false
   @spec restore({struct, pos_integer}) ::
-          {:ok, struct} | {:error, %{atom => list(atom | {atom, any})} | :deleted_again}
+          {:ok, struct}
+          | {:error, %{atom => list(atom | {atom, any})} | :deleted_again | :standing}
   def restore({entity, delete_seq}) do
     entity_type = entity.__struct__
 
@@ -265,12 +267,12 @@ defmodule Hologram.DB.EntityOperations do
 
       # The conflict clause skips only a row under the same id. Two writers restoring a row with
       # another unique value at once both pass that check before either inserts, and the second then
-      # waits for the first and is refused on the other value - by the row it was restoring, which is
-      # read here once the refusal is rolled back.
+      # waits for the first and is refused on the other value - by the row it was restoring, which
+      # stands then, as a row found standing at the insert does.
       {:error, %Postgrex.Error{} = refusal} ->
-        case get(entity_type, entity.id, lock: :key_share) do
+        case get(entity_type, entity.id) do
           nil -> {:error, write_violations!(entity_type, refusal)}
-          row -> {:ok, row}
+          _row -> {:error, :standing}
         end
 
       {:error, violations} ->
@@ -1170,29 +1172,24 @@ defmodule Hologram.DB.EntityOperations do
     {stamped_entity, result} =
       insert(entity, ~s| ON CONFLICT ("id") DO NOTHING|, entity.__meta__.revisions, times)
 
-    with [[seq]] <- result.rows do
-      effect = create_effect(stamped_entity, seq)
+    case result.rows do
+      [[seq]] ->
+        deleted_again!(entity, delete_seq)
 
-      Oplog.append([%{effect | written_at: stamped_entity.updated_at}])
+        effect = create_effect(stamped_entity, seq)
+
+        Oplog.append([%{effect | written_at: stamped_entity.updated_at}])
+
+        get(entity.__struct__, entity.id, lock: :key_share)
+
+      [] ->
+        Connection.rollback(:standing)
     end
-
-    # Gone again only when a delete committed between the two statements.
-    row =
-      case get(entity.__struct__, entity.id, lock: :key_share) do
-        nil -> Connection.rollback(%{id: [:not_found]})
-        row -> row
-      end
-
-    deleted_again!(entity, delete_seq)
-
-    row
   end
 
   # The delete the row was read from is read without a lock, so others can bring the row back, edit
   # it and delete it again before the insert: the row would then come back older than that delete.
-  # A row another writer brought back from that newer delete is refused the same way, so the caller
-  # doesn't take it, and keep what it restored for it, as one restored from the delete it read.
-  # Checked once the row is held, after which no other delete of it can land.
+  # Checked once the insert holds the id, after which no other delete of it can land.
   defp deleted_again!(%{__struct__: entity_type, id: id}, delete_seq) do
     if Oplog.last_delete_seq(entity_type, id) != delete_seq,
       do: Connection.rollback(:deleted_again)
