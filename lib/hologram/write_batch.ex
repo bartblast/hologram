@@ -1759,14 +1759,17 @@ defmodule Hologram.WriteBatch do
   defp weigh_against_delete(stamp, entity),
     do: if(stamp > entity.__meta__.stamp, do: :newer, else: :older_than_delete)
 
+  # Each target is checked for absence only when its turn comes: one the row points at twice, or
+  # that an earlier target's chain brought back, is there by then.
   defp restore_chain(%entity_type{id: id} = entity, copy_seq, restoring) do
     entity_type
     |> to_one_targets(id, Map.from_struct(entity))
-    |> Enum.filter(&absent?/1)
     |> Enum.reduce_while(:ok, fn target, :ok ->
-      case restore_deleted(target, copy_seq, restoring) do
-        {:ok, _row} -> {:cont, :ok}
-        {:error, _reason} -> {:halt, :error}
+      with true <- absent?(target),
+           {:error, _reason} <- restore_deleted(target, copy_seq, restoring) do
+        {:halt, :error}
+      else
+        _present_or_restored -> {:cont, :ok}
       end
     end)
   end

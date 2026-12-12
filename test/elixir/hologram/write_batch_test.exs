@@ -4317,6 +4317,28 @@ defmodule Hologram.WriteBatchTest do
       assert EntityOperations.get(Subtask, subtask_id)
     end
 
+    test "brings back a row of a chain that two rows of the chain point at" do
+      project = create_project()
+
+      task =
+        %{origin_id: project.id, project_id: project.id}
+        |> Todo.new()
+        |> DB.create!()
+
+      copy = copy_cursor()
+      :ok = EntityOperations.delete(Todo, task.id)
+      :ok = EntityOperations.delete(Project, project.id)
+      subtask_id = Entity.generate_id()
+
+      write = create_write(Subtask, subtask_id, %{"task_id" => task.id})
+
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope([write], copy: copy), server())
+
+      assert EntityOperations.get(Project, project.id)
+      assert EntityOperations.get(Todo, task.id)
+      assert EntityOperations.get(Subtask, subtask_id)
+    end
+
     test "brings back nothing of a chain one of whose rows can't come back" do
       project = create_project(%{code: "taken"})
       task = create_task(project)
