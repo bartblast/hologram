@@ -122,7 +122,7 @@ For additional details beyond these rules, see deps/hologram/llms-full.txt or ht
 
 ## Assets
 
-- Link static files with `asset_path("assets/css/app.css")`. The path is relative to `priv/static`, with no leading slash. **Never** hardcode `/assets/...`, since `asset_path/1` returns the digested file name after `mix phx.digest`.
+- Link static files with `asset_path("assets/css/app.css")`. The path is relative to `priv/static`, with no leading slash. **Never** hardcode `/assets/...`, since in a release `asset_path/1` returns a copy whose name includes a hash of its content.
 - `asset_path/1` raises `Hologram.AssetNotFoundError` for a file that isn't in `priv/static`.
 - Outside `dev`, `asset_path/1` knows only the files present at boot. Link files written at runtime, like user uploads, with a plain path.
 - Link stylesheets in the layout's `<head>`: `<link rel="stylesheet" href={asset_path("assets/css/app.css")} />`.

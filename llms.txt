@@ -20,7 +20,7 @@
 - [Components](https://hologram.page/docs/components): Reusable UI building blocks, props, state, derived fields, stateful vs stateless, slots, templates, event handling
 - [Pages](https://hologram.page/docs/pages): Route entry points, server-side rendering, routing and parameters, query parameters and defaults, showing data, ending the request from init/3, differences from regular components
 - [Layouts](https://hologram.page/docs/layouts): Root components that wrap page content, specifying layouts, layout templates
-- [Assets](https://hologram.page/docs/assets): Where static files live, asset_path/1 and digested file names, linking stylesheets, images, fonts and media, absolute URLs, Tailwind, live reload of assets
+- [Assets](https://hologram.page/docs/assets): Where static files live, asset_path/1 and file names with content hashes, linking stylesheets, images, fonts and media, absolute URLs, Tailwind, live reload of assets
 - [Events](https://hologram.page/docs/events): User interaction handling, event types, event data, binding syntax, event targets, window and document events, keyboard key filters, debouncing, throttling, firing once, the native default, stopping propagation, event flow
 - [Actions](https://hologram.page/docs/actions): Client-side operations, state updates, action parameters and results, targets, delays, execution order, writing data, leaving the page before an action finishes
 - [Commands](https://hologram.page/docs/commands): Server-side operations, command parameters and results, reading and writing data, async execution, command targets, leaving the page before the reply
