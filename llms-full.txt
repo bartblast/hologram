@@ -1764,7 +1764,7 @@ defmodule MyApp.MainLayout do
 end
 ```
 
-`asset_path/1` takes the file's path inside `priv/static`, without a leading slash, and returns the path the browser loads the file from.
+`asset_path/1` takes the file's path inside `priv/static`, without a leading slash, and returns the path the browser loads it from, which starts with a slash. When you write a path yourself, without `asset_path/1`, start it with a slash too, like `/favicon.ico`.
 
 #### Paths in a Release
 
