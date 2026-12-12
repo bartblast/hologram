@@ -79,7 +79,17 @@ excluded_tags = ExUnit.configuration()[:exclude]
 # takes a few ms on an idle machine and can pass 100 ms, assert_receive's default, on a busy one.
 # assert_receive returns as soon as the message arrives, so passing tests don't wait longer, and
 # refute_receive keeps its own 100 ms.
-ExUnit.start(exclude: exclude_opts, assert_receive_timeout: 1_000)
+#
+# Hologram.Test.LiteralMonitor warns when the VM's literal area nears its cap, and prints its peak
+# after the summary. A --formatter on the command line replaces the formatters list, which drops the
+# warnings but not the peak.
+ExUnit.start(
+  exclude: exclude_opts,
+  assert_receive_timeout: 1_000,
+  formatters: [Hologram.Test.LiteralMonitor | ExUnit.configuration()[:formatters]]
+)
+
+ExUnit.after_suite(&Hologram.Test.LiteralMonitor.print_peak/1)
 
 # The library's own project declares no application callback, so nothing else starts the spawn
 # mark for the run, and a session marks the processes it starts whether or not a run has a
