@@ -45,6 +45,7 @@ defmodule Hologram.WriteBatch do
   alias Hologram.Reflection
   alias Hologram.Runtime.Serializer
   alias Hologram.Server
+  alias Hologram.Sync.Cursor
   alias Hologram.Sync.FinalSeq
   alias Hologram.Sync.Lens
   alias Hologram.Sync.Lens.StandIn
@@ -178,10 +179,32 @@ defmodule Hologram.WriteBatch do
 
   # A job's framework fields don't count when its delete is weighed: no app code can write them, so
   # there's no edit to keep, and a job kept for one of them could run again after a retry.
-  defp apply_delete(write, row, index) do
+  defp apply_delete(write, row, index, batch) do
     case Merge.resolve_delete(write.base_revisions, write.stamp, weighed_revisions(row)) do
-      :delete -> {run_delete(write, index), nil}
+      :delete -> run_delete(write, index, batch)
       :drop -> {lost_values(write, stored_columns(row)), :row}
+    end
+  end
+
+  defp apply_edges(write, followers, index, batch) do
+    edges =
+      [Write.edge_op(write)]
+      |> Map.new()
+      |> Map.merge(edge_ops(followers))
+
+    write.entity_type
+    |> edge_targets(edges)
+    |> restore_targets(batch)
+
+    result =
+      write
+      |> Write.to_entity()
+      |> put_edges(edges)
+      |> Writer.update(edge_stamp: write.stamp)
+
+    case result do
+      :ok -> {%{}, nil}
+      {:error, violations} -> Connection.rollback({:rejected, index, violations})
     end
   end
 
@@ -247,9 +270,10 @@ defmodule Hologram.WriteBatch do
       references = widened_references(envelope.writes, translation)
       last_serial = if references != [], do: Oplog.last_serial()
 
+      {answer, dropped} = apply_writes(envelope.writes, envelope.copy)
+
       result =
-        envelope.writes
-        |> apply_writes()
+        answer
         |> put_unmoved(references, last_serial)
         |> put_untranslated_values(translation)
 
@@ -257,7 +281,8 @@ defmodule Hologram.WriteBatch do
         envelope.replica_id,
         envelope.seq,
         result,
-        recorded_translation(translation)
+        recorded_translation(translation),
+        MapSet.to_list(dropped)
       )
 
       result
@@ -309,6 +334,30 @@ defmodule Hologram.WriteBatch do
     end
   end
 
+  defp apply_update(write, row, followers, index, batch) do
+    edges = edge_ops(followers)
+
+    {changes, lost} =
+      Merge.resolve(write.new_data, write.base_revisions, write.stamp, row.__meta__.revisions)
+
+    restore_targets(
+      to_one_targets(write.entity_type, write.entity_id, changes) ++
+        edge_targets(write.entity_type, edges),
+      batch
+    )
+
+    amounts = Map.new(write.attribute_ops, fn {name, {:increment, amount}} -> {name, amount} end)
+
+    unjudged = Writer.check_update!(row, write.new_data, amounts, edges, write.stamp)
+    check_values(write, index)
+
+    apply_changes(write, changes, edges, index)
+
+    # A column whose stated value no rule could judge doesn't come back: what stands in it was
+    # never shown to be this user's to read.
+    {lost_values(write, lost), replacement_columns(lost -- unjudged)}
+  end
+
   # Each clause answers what the write LOST - nothing, or the values a newer edit kept it from
   # setting - and what of the row to answer in their place: nothing, the columns it lost, the ones a
   # cancel is about, or the whole row. The answer itself is read off the row once the batch is done,
@@ -328,13 +377,17 @@ defmodule Hologram.WriteBatch do
          %Write{op: :create, entity_type: RoleGrant} = write,
          _followers,
          index,
-         created_rows
+         batch
        ) do
-    apply_grant(write, index, created_rows, 1)
+    apply_grant(write, index, batch.created, 1)
   end
 
-  defp apply_write(%Write{op: :create} = write, _followers, index, _created_rows) do
+  defp apply_write(%Write{op: :create} = write, _followers, index, batch) do
     revisions = made_revisions(write)
+
+    write.entity_type
+    |> to_one_targets(write.entity_id, write.new_data)
+    |> restore_targets(batch)
 
     result =
       write
@@ -356,24 +409,14 @@ defmodule Hologram.WriteBatch do
   # The write is judged before the merge, by every field its call names - its own and its
   # followers' edges: whether it is refused must not turn on which of its values lose to another
   # writer's, and a write whose every value loses still answers with the columns it lost to, and
-  # still applies its call's edges.
-  defp apply_write(%Write{op: :update} = write, followers, index, _created_rows) do
-    row = lock_row(write, index)
-    edges = edge_ops(followers)
-
-    amounts = Map.new(write.attribute_ops, fn {name, {:increment, amount}} -> {name, amount} end)
-
-    unjudged = Writer.check_update!(row, write.new_data, amounts, edges, write.stamp)
-    check_values(write, index)
-
-    {changes, lost} =
-      Merge.resolve(write.new_data, write.base_revisions, write.stamp, row.__meta__.revisions)
-
-    apply_changes(write, changes, edges, index)
-
-    # A column whose stated value no rule could judge doesn't come back: what stands in it was
-    # never shown to be this user's to read.
-    {lost_values(write, lost), replacement_columns(lost -- unjudged)}
+  # still applies its call's edges. The merge is worked out first only to know which targets the
+  # write leaves its row pointing at: one deleted after the writer's copy comes back before anything
+  # reads it.
+  defp apply_write(%Write{op: :update} = write, followers, index, batch) do
+    case lock_row(write, index, batch) do
+      :dropped -> {dropped_values(write), :dropped}
+      row -> apply_update(write, row, followers, index, batch)
+    end
   end
 
   # A revocation is judged against the grant as the store holds it, locked for the batch: the
@@ -385,7 +428,7 @@ defmodule Hologram.WriteBatch do
          %Write{op: :delete, entity_type: RoleGrant} = write,
          _followers,
          _index,
-         _created_rows
+         _batch
        ) do
     # The gate runs before the lookup, asked about the grant the write states rather than about
     # the row: a grant's id is derived from its grant, so a delete of any grant is something every
@@ -405,7 +448,7 @@ defmodule Hologram.WriteBatch do
   # lost to, which is an answer for whoever may delete it and read the row, not for whoever knows
   # the id. A user is refused before the lookup, so the answer is the same whether or not the row is
   # there.
-  defp apply_write(%Write{op: :delete} = write, _followers, index, _created_rows) do
+  defp apply_write(%Write{op: :delete} = write, _followers, index, batch) do
     if Reflection.user_entity?(write.entity_type) do
       raise Hologram.AccessDeniedError, message: Validator.user_delete_message(write.entity_type)
     end
@@ -418,14 +461,14 @@ defmodule Hologram.WriteBatch do
       row ->
         Writer.check_delete!(row)
 
-        apply_delete(write, row, index)
+        apply_delete(write, row, index, batch)
     end
   end
 
   # A cancel sets nothing of its sender's, so there is nothing to merge. The writer locks the row,
   # judges the cancel by the rules, and leaves a job that has ended as it is. Either way the answer is
   # the status and when the job ended, as the browser knows neither.
-  defp apply_write(%Write{op: :cancel} = write, _followers, _index, _created_rows) do
+  defp apply_write(%Write{op: :cancel} = write, _followers, _index, _batch) do
     :ok =
       write
       |> Write.to_entity()
@@ -437,36 +480,43 @@ defmodule Hologram.WriteBatch do
   # An edge leading its call carries the call's other edges with it, so they are judged together
   # against the row before any of them lands. The browser stamps a call once, so the leading edge's
   # stamp is the others' too.
-  defp apply_write(%Write{op: op} = write, followers, index, _created_rows)
+  defp apply_write(%Write{op: op} = write, followers, index, batch)
        when op in [:add_relationship, :delete_relationship] do
-    lock_row(write, index)
-
-    result =
-      write
-      |> Write.to_entity()
-      |> put_edges(edge_ops(followers))
-      |> Writer.update(edge_stamp: write.stamp)
-
-    case result do
-      :ok -> {%{}, nil}
-      {:error, violations} -> Connection.rollback({:rejected, index, violations})
+    case lock_row(write, index, batch) do
+      :dropped -> {dropped_values(write), :dropped}
+      _row -> apply_edges(write, followers, index, batch)
     end
   end
 
-  defp apply_writes(writes) do
+  # Beside what each write lost and what its answer says, the batch keeps the place in this log its
+  # writer's copy stood at, read once for every write (see copy_place/1), and what its writes did so
+  # far that a later write is judged by: the rows it created and the rows whose delete it dropped.
+  # Those rows come back beside the answer, for the batch's record to keep: a later batch of the same
+  # replica judges a delete by them too.
+  defp apply_writes(writes, copy) do
     verdicts =
       writes
       |> calls()
       |> Enum.reduce(
-        %{created: MapSet.new(), overridden_values: %{}, specs: %{}},
+        %{
+          copy_place: copy_place(copy),
+          created: MapSet.new(),
+          dropped: MapSet.new(),
+          dropped_writes: MapSet.new(),
+          overridden_values: %{},
+          specs: %{}
+        },
         &collect_verdicts/2
       )
 
-    %{
+    answer = %{
       "status" => "confirmed",
       "overridden_values" => verdicts.overridden_values,
-      "replacement_values" => readable_replacement_values(verdicts.specs, writes)
+      "replacement_values" =>
+        readable_replacement_values(verdicts.specs, writes, verdicts.dropped_writes)
     }
+
+    {answer, verdicts.dropped}
   end
 
   # Each call as its leading write, that write's position and the same_call writes after it. The
@@ -530,13 +580,16 @@ defmodule Hologram.WriteBatch do
   # The index is a string because the answer is stored as jsonb and sent as JSON, where an object's
   # keys are strings whatever they started as.
   defp collect_verdicts({write, index, followers}, verdicts) do
-    {lost, spec} = apply_write(write, followers, index, verdicts.created)
+    {lost, spec} = apply_write(write, followers, index, verdicts)
     key = Integer.to_string(index)
 
     verdicts
     |> put_created(write)
+    |> put_dropped(write, spec)
     |> put_verdict(:overridden_values, key, lost)
-    |> put_verdict(:specs, key, spec)
+    |> put_dropped_followers(followers, index, spec)
+    |> put_verdict(:specs, key, if(spec == :dropped, do: nil, else: spec))
+    |> put_dropped_write(index, spec)
   rescue
     # A denial is the one refusal the executor RAISES rather than returns, because on the server it
     # is a programming error to write what the acting user may not. Here it is an ordinary answer:
@@ -723,10 +776,84 @@ defmodule Hologram.WriteBatch do
     recorded_answer(batch, raw, actor_id) || {:ok, answer}
   end
 
-  defp lock_row(write, index) do
+  # The row an update or an edge write acts on, locked for the batch. One deleted after the writer's
+  # copy, by someone else, comes back like a row a write points at (see restore_targets/2) when the
+  # write is newer than the delete, and the write applies to it. When the delete is the newer, the
+  # write loses to it the way it loses to a newer edit: :dropped, and the batch goes on. A row that
+  # can't come back - and one this writer's own replica deleted, which it knew was gone - refuses
+  # the write as before.
+  #
+  # A row another write brought back since is weighed against the same delete, so a write the delete
+  # beats is dropped whether it came before the row's return or after. The restored row's revisions,
+  # all the delete's, would hold back only its values: not its moves or edges, nor the checks that
+  # can refuse the batch.
+  defp lock_row(write, index, batch) do
     case EntityOperations.get(write.entity_type, write.entity_id, lock: :update) do
-      nil -> Connection.rollback({:rejected, index, :entity_not_found})
-      row -> row
+      nil -> restore_written(write, index, batch)
+      row -> weigh_standing(row, write, batch)
+    end
+  end
+
+  defp weigh_standing(row, write, batch),
+    do: if(older_than_delete?(write, batch), do: :dropped, else: row)
+
+  # Whether a delete after the writer's copy, of the kind that brings a row back, is at least as new
+  # as the write.
+  defp older_than_delete?(%Write{entity_id: id, entity_type: entity_type, stamp: stamp}, batch) do
+    %{replica_id: replica_id} = Ref.get()
+
+    with true <- stamp != nil,
+         copy_seq when copy_seq != nil <- copy_seq(batch.copy_place),
+         %{written_at: deleted_at} <-
+           Oplog.last_delete_after(entity_type, id, copy_seq, Model.digest(), replica_id) do
+      stamp <= DateTime.to_unix(deleted_at, :microsecond)
+    else
+      _no_newer_delete -> false
+    end
+  end
+
+  # Weighed only once the row would come back, so a write the delete beats is dropped quietly only
+  # where a newer one would have restored it, and anything else answers as a row that isn't there.
+  # The row is read once more before that answer: a concurrent batch can have brought it back since
+  # the first read, which found nothing to lock and so held nothing back. A row found then is weighed
+  # like one found at first.
+  defp restore_written(%Write{entity_id: id, entity_type: entity_type} = write, index, batch) do
+    with copy_seq when copy_seq != nil <- copy_seq(batch.copy_place),
+         {:ok, _row} <- restore_deleted({entity_type, id}, copy_seq, [], write.stamp) do
+      EntityOperations.get(entity_type, id, lock: :update)
+    else
+      {:error, :older_than_delete} ->
+        :dropped
+
+      _not_restored ->
+        case EntityOperations.get(entity_type, id, lock: :update) do
+          nil -> Connection.rollback({:rejected, index, :entity_not_found})
+          row -> weigh_standing(row, write, batch)
+        end
+    end
+  end
+
+  # Everything a write the delete of its row beat had set, so that a browser that has the row again
+  # by the time the answer comes, from a frame of whoever brought it back, applies none of it: an
+  # edge under its relationship, an update's values under their names and its moves under
+  # "$attribute_ops", the way a browser reads an answer.
+  defp dropped_values(%Write{op: op} = write)
+       when op in [:add_relationship, :delete_relationship],
+       do: %{Atom.to_string(write.relationship) => write.target_id}
+
+  defp dropped_values(%Write{attribute_ops: attribute_ops} = write) do
+    values = lost_values(write, Map.keys(write.new_data))
+
+    if attribute_ops == %{} do
+      values
+    else
+      Map.put(
+        values,
+        "$attribute_ops",
+        Map.new(attribute_ops, fn {name, {:increment, amount}} ->
+          {Atom.to_string(name), %{"increment" => Codec.encode_wire(amount, :integer)}}
+        end)
+      )
     end
   end
 
@@ -786,7 +913,7 @@ defmodule Hologram.WriteBatch do
         [untranslated_values, translation.info.unwritten, unchanged_values(translation)],
         lost,
         fn unsaved, acc ->
-          Map.merge(acc, unsaved, fn _position, named, more -> Map.merge(named, more) end)
+          Map.merge(acc, unsaved, fn _position, named, more -> merge_answered(named, more) end)
         end
       )
 
@@ -798,6 +925,24 @@ defmodule Hologram.WriteBatch do
   end
 
   defp old_answer(answer, _translation), do: answer
+
+  # The moves go under "$attribute_ops" by their names in the old model, like the values.
+  defp old_value("$attribute_ops", ops, names, _sent),
+    do: {"$attribute_ops", Map.new(ops, fn {name, op} -> {Map.get(names, name, name), op} end)}
+
+  defp old_value(name, value, names, sent) do
+    old_name = Map.get(names, name, name)
+
+    {old_name, Map.get(sent, old_name, value)}
+  end
+
+  # Two answers for one write, with the moves of both kept.
+  defp merge_answered(values, more) do
+    Map.merge(values, more, fn
+      "$attribute_ops", ops, more_ops -> Map.merge(ops, more_ops)
+      _name, _value, more_value -> more_value
+    end)
+  end
 
   # What the writes sent back unchanged. The browser keeps the value it held, with its revision.
   defp unchanged_values(%{info: info, sent: sent}) do
@@ -817,7 +962,7 @@ defmodule Hologram.WriteBatch do
     names = Map.get(info.names, position, %{})
     filled = Map.get(info.filled, position, [])
     {moved, own} = Enum.split_with(lost, fn {key, _values} -> is_map_key(info.moved, key) end)
-    own_values = Enum.reduce(own, %{}, fn {_key, values}, acc -> Map.merge(acc, values) end)
+    own_values = Enum.reduce(own, %{}, fn {_key, values}, acc -> merge_answered(acc, values) end)
 
     sent =
       case sent_write(sent_writes, position) do
@@ -839,9 +984,7 @@ defmodule Hologram.WriteBatch do
     |> then(&Map.take(sent, &1))
     |> Map.merge(
       for {name, value} <- own_values, name not in filled, into: %{} do
-        old_name = Map.get(names, name, name)
-
-        {old_name, Map.get(sent, old_name, value)}
+        old_value(name, value, names, sent)
       end
     )
   end
@@ -1045,6 +1188,40 @@ defmodule Hologram.WriteBatch do
 
   defp put_created(verdicts, _write), do: verdicts
 
+  # A delete answered with the whole row is one that lost, and leaves the row standing.
+  defp put_dropped(
+         verdicts,
+         %Write{entity_id: entity_id, entity_type: entity_type, op: :delete},
+         :row
+       ) do
+    Map.update!(verdicts, :dropped, &MapSet.put(&1, {entity_type, entity_id}))
+  end
+
+  defp put_dropped(verdicts, _write, _spec), do: verdicts
+
+  # A write the delete of its row beat moved nothing, so no answer takes its moves off the row.
+  defp put_dropped_write(verdicts, index, :dropped),
+    do: Map.update!(verdicts, :dropped_writes, &MapSet.put(&1, index))
+
+  defp put_dropped_write(verdicts, _index, _spec), do: verdicts
+
+  # A call's edges land or go together, so the edges following a dropped write are dropped with it,
+  # each answered under its own place, which is where the browser looks for it.
+  defp put_dropped_followers(verdicts, followers, index, :dropped) do
+    followers
+    |> Enum.with_index(index + 1)
+    |> Enum.reduce(verdicts, fn {follower, follower_index}, verdicts ->
+      put_verdict(
+        verdicts,
+        :overridden_values,
+        Integer.to_string(follower_index),
+        dropped_values(follower)
+      )
+    end)
+  end
+
+  defp put_dropped_followers(verdicts, _followers, _index, _spec), do: verdicts
+
   # Only an answer that can carry a row names the digest of the sync tokens. A row it carries is
   # numbered by the log: one the batch reads as it runs, or a grant a replay reads again (see
   # current_answer/3). The columns of an update or a cancel carry no numbers, and the browser takes
@@ -1185,16 +1362,32 @@ defmodule Hologram.WriteBatch do
   # only while the row was hidden never comes back either. Read where each row is still locked by
   # its write, so what the answer says is what the batch commits. Only a cancel that found no row
   # holds no lock: a job created under that id in between is answered as it stands.
-  defp readable_replacement_values(specs, writes) do
+  defp readable_replacement_values(specs, writes, dropped_writes) do
     actor_id = Context.actor_user_id()
 
     specs
     |> Enum.map(fn {key, spec} ->
-      [write | later_writes] = Enum.drop(writes, String.to_integer(key))
-      {key, readable_entry(write, spec, later_writes, actor_id)}
+      position = String.to_integer(key)
+      [write | later_writes] = Enum.drop(writes, position)
+
+      applied_later_writes = applied_writes(later_writes, position + 1, dropped_writes)
+
+      {key, readable_entry(write, spec, applied_later_writes, actor_id)}
     end)
     |> Enum.reject(fn {_key, entry} -> entry == nil end)
     |> Map.new()
+  end
+
+  # The given writes, the first at the given place in the batch, without the ones the batch dropped.
+  # Most batches drop none, and then the writes are taken as they are, with no pass over them.
+  defp applied_writes(writes, first_index, dropped_writes) do
+    if MapSet.size(dropped_writes) == 0 do
+      writes
+    else
+      for {write, index} <- Enum.with_index(writes, first_index),
+          not MapSet.member?(dropped_writes, index),
+          do: write
+    end
   end
 
   defp readable_entry(
@@ -1537,16 +1730,192 @@ defmodule Hologram.WriteBatch do
     end
   end
 
-  defp run_delete(write, index) do
+  # A delete refused only by rows pointed at its row after the writer's copy - by someone else, or by
+  # a delete of its writer's that lost - loses to them the way it loses to an edit made since: the
+  # row stays, answered whole, and the batch goes on. A writer who saw what refuses it is refused, as
+  # is one whose copy this server can't place. The delete's own statement was undone with it, and
+  # the row stays locked by its read, so nothing can point at it meanwhile.
+  defp run_delete(write, index, batch) do
     result =
       write
       |> Write.to_entity()
       |> Writer.delete()
 
     case result do
-      :ok -> %{}
-      {:error, reason} -> Connection.rollback({:rejected, index, reason})
+      :ok ->
+        {%{}, nil}
+
+      {:error, {:referenced_by, _referrer} = reason} ->
+        if blocked_only_by_unseen?(write, batch),
+          do: {%{}, :row},
+          else: Connection.rollback({:rejected, index, reason})
     end
+  end
+
+  # The row itself is among what points at it when it points at itself, and that never refuses its
+  # delete: its edges go first, and its own reference goes with it. A row whose own delete by the
+  # same writer lost, in this batch or in one processed after the copy, was unseen too: the writer
+  # took it for gone. One processed before the copy's place most likely had its answer by then,
+  # which a writer gets before its copy passes it - the time of a batch and the time of a place come
+  # from clocks that can differ by a little, and a miss there refuses the delete.
+  defp blocked_only_by_unseen?(%Write{entity_id: id, entity_type: entity_type}, batch) do
+    case batch.copy_place do
+      nil ->
+        false
+
+      {copy_seq, _transaction_id, copy_at} ->
+        %{replica_id: replica_id} = Ref.get()
+
+        referrers =
+          entity_type
+          |> EntityOperations.referrers(id)
+          |> Enum.reject(&match?({_kind, ^entity_type, _relationship, ^id}, &1))
+
+        writers = Oplog.reference_writers_after(referrers, id, copy_seq, replica_id)
+
+        rest =
+          referrers
+          |> Enum.reject(&set_by_other?(&1, writers, replica_id))
+          |> Enum.map(fn {_kind, type, _relationship, referrer_id} -> {type, referrer_id} end)
+          |> Enum.uniq()
+          |> Enum.reject(&MapSet.member?(batch.dropped, &1))
+
+        referrers != [] and
+          (rest == [] or
+             Record.dropped_since(rest, replica_id, DateTime.from_unix!(copy_at, :microsecond)) ==
+               rest)
+    end
+  end
+
+  # A row pointing at the deleted one was unseen by its writer when the reference was last set after
+  # the copy, by a write of no batch of the writer's replica - one of those is the writer's own even
+  # when its copy hasn't caught up with it. What else changed on the row, and who changed it, doesn't
+  # count.
+  defp set_by_other?(referrer, writers, replica_id) do
+    Map.has_key?(writers, referrer) and writers[referrer] != replica_id
+  end
+
+  # The place the writer's copy stood at, when it's one in this log: under the digest of the sync
+  # tokens it has now, at an entry it still holds. Anything else, no copy included, is nil.
+  defp copy_place(nil), do: nil
+
+  defp copy_place(copy) do
+    with {:ok, place, sync_tokens_digest, _policy_digest, _types_digest, _rebuild_seq} <-
+           Cursor.decode(copy),
+         true <- sync_tokens_digest == Oplog.sync_tokens_digest(),
+         true <- Oplog.holds_place?(place) do
+      place
+    else
+      _no_place -> nil
+    end
+  end
+
+  defp copy_seq({seq, _transaction_id, _at}), do: seq
+
+  defp copy_seq(nil), do: nil
+
+  # A write pointing at a row deleted after its writer's copy brings the row back, as the delete
+  # left it, before anything reads it: the writer still held it, so the write is no mistake, and
+  # refusing it would lose the write. Each comes back in a savepoint of its own with the rows it
+  # points at that were deleted after the copy too, and only when the acting user may read it once
+  # it's back. A row that can't come back - deleted at or before the copy, under another model or
+  # by a batch of the writer's own replica, which knew it was gone, a unique value taken since, a
+  # target that can't come back, a row the user may not read - leaves nothing behind, and the write
+  # is refused as before, for a target that isn't there. Neither does a job, whose framework fields
+  # would come back and could have it run again, nor a user, whose deleted account would be one to
+  # sign in to again. A row's to-many edges don't come back: their targets may be gone. Nothing is
+  # asked of a batch whose copy has no place in this log, no copy included.
+  defp restore_targets([], _batch), do: :ok
+
+  defp restore_targets(_targets, %{copy_place: nil}), do: :ok
+
+  defp restore_targets(targets, batch) do
+    copy_seq = copy_seq(batch.copy_place)
+
+    targets
+    |> Enum.filter(&absent?/1)
+    |> Enum.each(&restore_deleted(&1, copy_seq, []))
+  end
+
+  # Read like the writer reads a target, so a row found stays until the batch ends.
+  defp absent?({entity_type, id}),
+    do: EntityOperations.get(entity_type, id, lock: :key_share) == nil
+
+  # The given ones are the rows whose restore led here, so a chain that leads back to one of them
+  # ends rather than going round. Given the stamp of a write of the row itself, the row stays only
+  # when the write is newer than its delete: an older one is answered as such, with nothing restored.
+  # A row deleted again while it came back is read once more, from the newer delete. One another
+  # writer brought back meanwhile isn't restored, and what its chain restored is rolled back: the
+  # caller reads it as the row that stands.
+  defp restore_deleted(target, copy_seq, restoring, stamp \\ nil) do
+    case restore_deleted_once(target, copy_seq, restoring, stamp) do
+      {:error, :deleted_again} -> restore_deleted(target, copy_seq, restoring, stamp)
+      result -> result
+    end
+  end
+
+  defp restore_deleted_once({entity_type, id} = target, copy_seq, restoring, stamp) do
+    Connection.transaction(fn ->
+      %{replica_id: replica_id} = Ref.get()
+
+      with false <-
+             Reflection.job?(entity_type) or Reflection.user_entity?(entity_type) or
+               target in restoring,
+           {entity, _delete_seq} = deleted <-
+             EntityOperations.deleted_since(entity_type, id, copy_seq, replica_id),
+           :ok <- restore_chain(entity, copy_seq, [target | restoring]),
+           {:ok, row} <- EntityOperations.restore(deleted),
+           true <- Auth.can?(Context.actor_user_id(), :read, row),
+           :newer <- weigh_against_delete(stamp, entity) do
+        row
+      else
+        :older_than_delete -> Connection.rollback(:older_than_delete)
+        {:error, :deleted_again} -> Connection.rollback(:deleted_again)
+        _not_restored -> Connection.rollback(:not_restored)
+      end
+    end)
+  end
+
+  defp weigh_against_delete(nil, _entity), do: :newer
+
+  defp weigh_against_delete(stamp, entity),
+    do: if(stamp > entity.__meta__.stamp, do: :newer, else: :older_than_delete)
+
+  # Each target is checked for absence only when its turn comes: one the row points at twice, or
+  # that an earlier target's chain brought back, is there by then. One whose restore fails is read
+  # once more, as a concurrent batch can have brought it back since.
+  defp restore_chain(%entity_type{id: id} = entity, copy_seq, restoring) do
+    entity_type
+    |> to_one_targets(id, Map.from_struct(entity))
+    |> Enum.reduce_while(:ok, fn target, :ok ->
+      with true <- absent?(target),
+           {:error, _reason} <- restore_deleted(target, copy_seq, restoring),
+           true <- absent?(target) do
+        {:halt, :error}
+      else
+        _present_or_restored -> {:cont, :ok}
+      end
+    end)
+  end
+
+  # The rows the given values point at through to-one references, one of the row's own type with
+  # its id aside: the row isn't there yet when it's being created. An id that isn't one is left to
+  # the writer, which refuses it.
+  defp to_one_targets(entity_type, own_id, values) do
+    for {name, target_type, _opts} <- entity_type.__relationships__(),
+        not is_list(target_type),
+        target_id = Map.get(values, String.to_existing_atom("#{name}_id")),
+        target_id != nil,
+        not (target_type == entity_type and target_id == own_id),
+        Validator.attribute_value_valid?(target_id, :id),
+        do: {target_type, target_id}
+  end
+
+  # The rows the given edges add links to.
+  defp edge_targets(entity_type, edges) do
+    for {{relationship, target_id}, :add} <- edges,
+        Validator.attribute_value_valid?(target_id, :id),
+        do: {Entity.related_type(entity_type, relationship), target_id}
   end
 
   # Every column the row holds a revision of, which is every column a delete would have taken.

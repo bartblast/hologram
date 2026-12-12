@@ -18,6 +18,7 @@ defmodule HologramFeatureTests.Helpers do
   alias Hologram.Sync.Session
   alias Hologram.Test.FeatureHelpers
   alias HologramFeatureTests.Entities.Account
+  alias HologramFeatureTests.Entities.Album
   alias HologramFeatureTests.Entities.Badge
   alias HologramFeatureTests.Entities.Bench
   alias HologramFeatureTests.Entities.Binder
@@ -74,6 +75,7 @@ defmodule HologramFeatureTests.Helpers do
   alias HologramFeatureTests.Entities.Todo
   alias HologramFeatureTests.Entities.Tool
   alias HologramFeatureTests.Entities.Topic
+  alias HologramFeatureTests.Entities.Track
   alias HologramFeatureTests.Entities.Trip
   alias HologramFeatureTests.Entities.User
   alias HologramFeatureTests.Entities.Vault
@@ -2024,6 +2026,7 @@ defmodule HologramFeatureTests.Helpers do
     tables =
       [
         Account,
+        Album,
         Badge,
         Bench,
         Binder,
@@ -2087,6 +2090,7 @@ defmodule HologramFeatureTests.Helpers do
         Todo,
         Tool,
         Topic,
+        Track,
         Trip,
         UpdateMemo,
         User,

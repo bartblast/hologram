@@ -24,6 +24,7 @@ defmodule Hologram.DB.EntityOperations do
   alias Hologram.Entity
   alias Hologram.Entity.Derived
   alias Hologram.Entity.Metadata
+  alias Hologram.Entity.Model
   alias Hologram.Entity.Validator
   alias Hologram.MisuseError
   alias Hologram.Policy
@@ -193,6 +194,92 @@ defmodule Hologram.DB.EntityOperations do
     end
   end
 
+  # The row of the given type and id as the newest delete with a seq above the given one removed it,
+  # for a row that is gone: its fields, and its created_at and updated_at as it last held them. Every
+  # settable field's revision is the delete's stamp, so once restore/1 puts the row back, an edit made
+  # before the delete loses against it and one made after it wins, whatever order they arrive in. The
+  # metadata's stamp is the delete's too, for a caller to weigh an edit of a type with no settable
+  # fields against it. Returned with the delete's seq, which restore/1 checks is still the newest.
+  # Nil when the row stands, when no delete sits above the seq, when the newest was written under
+  # another model or by a batch of the given replica, whose writer knew the row was gone, or when a
+  # value it kept doesn't read back as its field's type.
+  @doc false
+  @spec deleted_since(module, String.t(), non_neg_integer, String.t()) ::
+          {struct, pos_integer} | nil
+  def deleted_since(entity_type, id, seq, replica_id) do
+    with nil <- get(entity_type, id),
+         %{old_data: old_data, seq: delete_seq, written_at: deleted_at} <-
+           Oplog.last_delete_after(entity_type, id, seq, Model.digest(), replica_id),
+         {:ok, fields} <- decode_deleted(entity_type, old_data) do
+      revision = DateTime.to_unix(deleted_at, :microsecond)
+
+      revisions =
+        for column <- persisted_columns(entity_type),
+            Revisions.settable?(column),
+            into: %{},
+            do: {field_name(column), revision}
+
+      entity =
+        struct!(
+          entity_type,
+          Map.merge(fields, %{id: id, __meta__: %Metadata{revisions: revisions, stamp: revision}})
+        )
+
+      {entity, delete_seq}
+    else
+      _not_deleted -> nil
+    end
+  end
+
+  # Puts a row deleted_since/4 returned back, under its id, with the values, the created_at and
+  # updated_at and the revisions it carries, and new server times and numbers. The log records a
+  # create written at its updated_at, its last edit. No creator grants: the roles granted on the
+  # row when it was created were never revoked, so they hold again.
+  #
+  # A row already standing under the id is left as it is and refused with :standing, whoever brought
+  # it back and from whichever delete, so the caller rolls back what it restored for it and reads
+  # the row as it stands: since, it can have dropped a reference the caller restored a target for.
+  # The insert waits for the other's to commit. The row put back is read FOR KEY SHARE, like a
+  # reference to it would, so it stays until the caller's transaction ends. The values are judged as
+  # a create's are, and a refusal, like a unique value taken since or a to-one target that's gone
+  # too, rolls back whatever this wrote. The refusal names what refused first, not every field that
+  # would: a caller asks only whether the row came back. A row deleted again since it was read is
+  # refused with :deleted_again, for the caller to read it once more.
+  @doc false
+  @spec restore({struct, pos_integer}) ::
+          {:ok, struct}
+          | {:error, %{atom => list(atom | {atom, any})} | :deleted_again | :standing}
+  def restore({entity, delete_seq}) do
+    entity_type = entity.__struct__
+
+    result =
+      case Entity.validate(entity) do
+        :ok ->
+          Connection.transaction(fn -> insert_restored(entity, delete_seq) end)
+
+        {:error, violations} ->
+          {:error, violations}
+      end
+
+    case result do
+      {:ok, row} ->
+        {:ok, row}
+
+      # The conflict clause skips only a row under the same id. Two writers restoring a row with
+      # another unique value at once both pass that check before either inserts, and the second then
+      # waits for the first and is refused on the other value - by the row it was restoring, which
+      # stands then, as a row found standing at the insert does.
+      {:error, %Postgrex.Error{} = refusal} ->
+        case get(entity_type, entity.id) do
+          nil -> {:error, write_violations!(entity_type, refusal)}
+          _row -> {:error, :standing}
+        end
+
+      {:error, violations} ->
+        {:error, violations}
+    end
+  end
+
   # Takes the options of add_relationship/5.
   @doc false
   @spec delete_relationship(module, String.t(), atom, String.t(), keyword) :: :ok
@@ -286,6 +373,47 @@ defmodule Hologram.DB.EntityOperations do
     %{columns: columns} = Map.fetch!(DB.mapping(), entity_type)
 
     Enum.reject(columns, &Mapper.derived?/1)
+  end
+
+  # Every row that points at the row with the given id now, over every relationship of every type
+  # whose target is the given type: a to-one by its reference, a to-many by an edge. What can refuse
+  # the row's delete, all of it rather than the first the database names.
+  @doc false
+  @spec referrers(module, String.t()) :: list({:reference | :edge, module, atom, String.t()})
+  # sobelow_skip ["SQL.Query"]
+  def referrers(entity_type, id) do
+    validate_id!(id)
+
+    mapping = DB.mapping()
+    %{table: table} = Map.fetch!(mapping, entity_type)
+    encoded_id = Codec.encode(id, :id)
+
+    mapping
+    |> Enum.sort_by(fn {referrer_type, _entry} -> inspect(referrer_type) end)
+    |> Enum.flat_map(fn {referrer_type, entry} ->
+      references =
+        for %{references: ^table, source: {:relationship, relationship}} = column <-
+              entry.columns,
+            [referrer_id] <-
+              referrer_rows(
+                ~s|SELECT "id" FROM #{qualified_table(entry.table)} | <>
+                  ~s|WHERE #{Mapper.quote_identifier(column.name)} = $1 ORDER BY "id"|,
+                encoded_id
+              ),
+            do: {:reference, referrer_type, relationship, Codec.decode(referrer_id, :id)}
+
+      edges =
+        for %{target_table: ^table} = join_table <- entry.join_tables,
+            [source_id] <-
+              referrer_rows(
+                ~s|SELECT "source_id" FROM #{qualified_table(join_table.name)} | <>
+                  ~s|WHERE "target_id" = $1 ORDER BY "source_id"|,
+                encoded_id
+              ),
+            do: {:edge, referrer_type, join_table.relationship, Codec.decode(source_id, :id)}
+
+      references ++ edges
+    end)
   end
 
   # The rows of a set relationship of the row with the given id, as stored and in id order: an
@@ -906,8 +1034,9 @@ defmodule Hologram.DB.EntityOperations do
 
   defp field_name(%{source: {:relationship, name}}), do: String.to_existing_atom("#{name}_id")
 
+  # Given times, the row takes its created_at and updated_at from them rather than from the stamp.
   # sobelow_skip ["SQL.Query"]
-  defp insert(entity, conflict_clause, given_revisions \\ %{}) do
+  defp insert(entity, conflict_clause, given_revisions \\ %{}, times \\ nil) do
     entity_type = entity.__struct__
     %{table: table, columns: columns} = Map.fetch!(DB.mapping(), entity_type)
 
@@ -918,6 +1047,11 @@ defmodule Hologram.DB.EntityOperations do
 
     now = written_at(stamp)
     server_now = server_written_at(entity.__meta__.stamp, now)
+
+    %{created_at: created_at, updated_at: updated_at} =
+      times || %{created_at: now, updated_at: now}
+
+    created_revision = DateTime.to_unix(created_at, :microsecond)
 
     column_revisions =
       for column <- columns,
@@ -932,12 +1066,12 @@ defmodule Hologram.DB.EntityOperations do
     # the row IS.
     stamped_entity = %{
       entity
-      | created_at: now,
+      | created_at: created_at,
         server_created_at: server_now,
         server_created_seq: nil,
         server_updated_at: server_now,
         server_updated_seq: nil,
-        updated_at: now,
+        updated_at: updated_at,
         __meta__: %Metadata{revisions: revisions}
     }
 
@@ -945,11 +1079,11 @@ defmodule Hologram.DB.EntityOperations do
       columns
       |> Enum.reject(&Mapper.sequence?/1)
       |> Enum.map(fn
-        # A column without a given revision has created_at as its own, so it isn't listed - see
-        # Hologram.DB.Revisions.
+        # A column whose revision is the row's created_at, like one without a given revision on a
+        # create, isn't listed - see Hologram.DB.Revisions.
         %{source: :revisions} ->
           for {column, revision} <- column_revisions,
-              revision != stamp,
+              revision != created_revision,
               into: %{},
               do: {column.name, revision}
 
@@ -1030,6 +1164,51 @@ defmodule Hologram.DB.EntityOperations do
       [] ->
         :present
     end
+  end
+
+  defp insert_restored(entity, delete_seq) do
+    times = Map.take(entity, [:created_at, :updated_at])
+
+    {stamped_entity, result} =
+      insert(entity, ~s| ON CONFLICT ("id") DO NOTHING|, entity.__meta__.revisions, times)
+
+    case result.rows do
+      [[seq]] ->
+        deleted_again!(entity, delete_seq)
+
+        effect = create_effect(stamped_entity, seq)
+
+        Oplog.append([%{effect | written_at: stamped_entity.updated_at}])
+
+        get(entity.__struct__, entity.id, lock: :key_share)
+
+      [] ->
+        Connection.rollback(:standing)
+    end
+  end
+
+  # The delete the row was read from is read without a lock, so others can bring the row back, edit
+  # it and delete it again before the insert: the row would then come back older than that delete.
+  # Checked once the insert holds the id, after which no other delete of it can land.
+  defp deleted_again!(%{__struct__: entity_type, id: id}, delete_seq) do
+    if Oplog.last_delete_seq(entity_type, id) != delete_seq,
+      do: Connection.rollback(:deleted_again)
+  end
+
+  # The fields a delete kept in the log, from their JSON form: every settable one, and the row's
+  # created_at and updated_at.
+  defp decode_deleted(entity_type, old_data) do
+    entity_type
+    |> persisted_columns()
+    |> Enum.filter(&(Revisions.settable?(&1) or &1.name in ["created_at", "updated_at"]))
+    |> Enum.reduce_while({:ok, %{}}, fn column, {:ok, fields} ->
+      name = field_name(column)
+
+      case Codec.decode_json(old_data[Atom.to_string(name)], column.type) do
+        {:ok, value} -> {:cont, {:ok, Map.put(fields, name, value)}}
+        :error -> {:halt, :error}
+      end
+    end)
   end
 
   # Whether another row holds the key the write would leave the row with: the values it sets,
@@ -1313,6 +1492,13 @@ defmodule Hologram.DB.EntityOperations do
     for {name, _value} <- sorted_changes,
         match?({:relationship, _name}, columns_by_field[name].source),
         do: name
+  end
+
+  defp referrer_rows(statement, encoded_id) do
+    case Connection.query(statement, [encoded_id]) do
+      {:ok, %Postgrex.Result{rows: rows}} -> rows
+      {:error, error} -> raise error
+    end
   end
 
   defp reference_taken?(table, columns, relationship_name, target_id, id) do

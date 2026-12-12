@@ -13,6 +13,10 @@ defmodule Hologram.DB.Oplog do
   # names the rows a move took the row away from, which are rows to look at again, and those are
   # read afresh like any other.
   #
+  # What a delete removed is read back whole for one thing: bringing the row back, when a writer
+  # points at it after it was deleted (see last_delete_after/5). Its values go into the row, not to
+  # a client, and the row reaches the wire like any other, so its server-only values stay behind.
+  #
   # A migration dropping fields logs an update per row that held a value in them, with an empty
   # new_data and those values in old_data. One filling or converting fields logs an update per row
   # it wrote, with the values the row holds once it's done, and only the old references it knows
@@ -110,6 +114,9 @@ defmodule Hologram.DB.Oplog do
   for good, and what an attribute is allowed to show is a fact about the model NOW, which the wire
   applies when a row reaches it. Nothing reads a value from here to send it - the readers below
   take the KEYS, to know what moved, and the old references, to know which rows to look at again.
+  The one that reads values back, `last_delete_after/5`, reads them to put a deleted row back,
+  which then reaches the wire like any other row.
+
   The acting user is read from the ambient context. A write without one records none: a visitor's,
   one server code makes outside a session, the framework's own. A write under a user id no user
   entity can have records none either.
@@ -729,6 +736,149 @@ defmodule Hologram.DB.Oplog do
   end
 
   @doc """
+  Returns the newest delete of the row of the given entity type and id with a seq above the given
+  one, as `%{old_data: old_data, seq: seq, written_at: written_at}`, the old data as stored, with
+  string keys. Nil when there is none, when the newest was written under a model other than the
+  one of the given digest, whose fields this node may not read the way they were written, or when
+  a batch of the given replica wrote it: that writer knew the row was gone. A server write, which
+  names no replica, is any writer's to bring back.
+
+  The newest by seq, and the seq doesn't say whether the row stands now: an insert takes its serial
+  before it waits for a delete of the same id, so a delete can sit above the create that outlived it.
+  A caller asking of a standing row takes that row for one the delete's writer brought back, so a
+  create racing a delete of its own id can have a write older than the delete dropped from it.
+
+  Read for a row a writer pointed at after it was deleted, to bring it back as it was, and for a row
+  a writer updates, to weigh the write against a delete it never saw: a range scan of the index on
+  the log's entity_id and seq, from the seq up.
+  """
+  @spec last_delete_after(module, String.t(), non_neg_integer, String.t(), String.t()) ::
+          %{old_data: map, seq: pos_integer, written_at: DateTime.t()} | nil
+  def last_delete_after(entity_type, id, seq, data_model_digest, replica_id) do
+    system_schema = Mapper.system_schema()
+
+    # Compared as text, so a type the column's enum doesn't have matches nothing instead of raising.
+    statement = """
+    SELECT "delete"."seq", "delete"."old_data", "delete"."written_at"
+    FROM (
+      SELECT "seq", "old_data", "written_at", "data_model_id", "replica_id"
+      FROM "#{system_schema}"."oplog"
+      WHERE "seq" > $3 AND "op" = 'delete' AND "entity_type"::text = $1 AND "entity_id" = $2
+      ORDER BY "seq" DESC
+      LIMIT 1
+    ) AS "delete"
+    JOIN "#{system_schema}"."data_model" AS "model"
+      ON "model"."id" = "delete"."data_model_id" AND "model"."digest" = $4
+    WHERE "delete"."replica_id" IS DISTINCT FROM $5
+    """
+
+    params = [
+      Codec.encode_enum_value(entity_type),
+      Codec.encode(id, :id),
+      seq,
+      ModelHistory.encode_digest(data_model_digest),
+      Codec.encode(replica_id, :uuid)
+    ]
+
+    case Connection.query!(statement, params) do
+      %Postgrex.Result{rows: []} ->
+        nil
+
+      %Postgrex.Result{rows: [[delete_seq, old_data, written_at]]} ->
+        %{old_data: old_data, seq: delete_seq, written_at: written_at}
+    end
+  end
+
+  @doc """
+  Returns the seq of the newest delete of the row of the given entity type and id, whoever wrote it
+  and under whichever model. Nil when the log holds none.
+
+  Read once a row last_delete_after/5 found comes back, to tell whether another delete of it landed
+  in between: a range scan of the index on the log's entity_id and seq, from the top down.
+  """
+  @spec last_delete_seq(module, String.t()) :: pos_integer | nil
+  def last_delete_seq(entity_type, id) do
+    # Compared as text, so a type the column's enum doesn't have matches nothing instead of raising.
+    statement = """
+    SELECT "seq" FROM "#{Mapper.system_schema()}"."oplog"
+    WHERE "op" = 'delete' AND "entity_type"::text = $1 AND "entity_id" = $2
+    ORDER BY "seq" DESC
+    LIMIT 1
+    """
+
+    case Connection.query!(statement, [
+           Codec.encode_enum_value(entity_type),
+           Codec.encode(id, :id)
+         ]) do
+      %Postgrex.Result{rows: []} -> nil
+      %Postgrex.Result{rows: [[seq]]} -> seq
+    end
+  end
+
+  @doc """
+  Returns, for each of the given references to the row with the given id, the replica whose batch
+  last set it with a seq above the given one - nil for a server write - keyed by the reference. A
+  reference set at or below the seq only is left out.
+
+  A reference is `{:reference, entity_type, relationship, id}` for a to-one, set by a create or an
+  update of the row with that id whose new data holds the row's id in the relationship's field -
+  an update only when the field held something else before it, or when a batch of the given
+  replica sent it, since that replica's writer pointed the row there again - and
+  `{:edge, entity_type, relationship, id}` for an edge, set by an `:add_relationship` from that row.
+
+  Read for a delete of the row its references refuse, to tell the references set since a place from
+  the ones a writer at that place could have seen. One statement for all of them, reading each
+  row's entries from the place up, through the index on the log's entity_id and seq.
+  """
+  @spec reference_writers_after(
+          list({:reference | :edge, module, atom, String.t()}),
+          String.t(),
+          non_neg_integer,
+          String.t()
+        ) :: %{{:reference | :edge, module, atom, String.t()} => String.t() | nil}
+  def reference_writers_after([], _target_id, _seq, _replica_id), do: %{}
+
+  def reference_writers_after(references, target_id, seq, replica_id) do
+    # Compared as text, so a type the column's enum doesn't have matches nothing instead of raising.
+    # An update holds in its old data the references it changed, so one that sent a reference
+    # unchanged, with other fields, set nothing, unless the given replica sent it. A migration's
+    # fill holds only the ones it filled in where they were nil, so a fill that repointed rows
+    # counts as setting nothing, which refuses a delete rather than dropping it.
+    statement = """
+    SELECT DISTINCT ON (r."index") r."index", o."replica_id"
+    FROM unnest($1::text[], $2::uuid[], $3::jsonb[], $4::text[])
+      WITH ORDINALITY AS r("entity_type", "entity_id", "data", "field", "index")
+    JOIN "#{Mapper.system_schema()}"."oplog" AS o
+      ON o."seq" > $5 AND o."entity_type"::text = r."entity_type" AND o."entity_id" = r."entity_id"
+        AND o."new_data" @> r."data"
+        AND CASE WHEN r."field" IS NULL THEN o."op" = 'add_relationship'
+          ELSE o."op" = 'create'
+            OR (o."op" = 'update' AND (o."old_data" ? r."field" OR o."replica_id" = $6)) END
+    ORDER BY r."index", o."seq" DESC
+    """
+
+    params = [
+      Enum.map(references, fn {_kind, type, _relationship, _id} ->
+        Codec.encode_enum_value(type)
+      end),
+      Enum.map(references, fn {_kind, _type, _relationship, id} -> Codec.encode(id, :id) end),
+      Enum.map(references, &reference_data(&1, target_id)),
+      Enum.map(references, &reference_field/1),
+      seq,
+      Codec.encode(replica_id, :uuid)
+    ]
+
+    {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, params)
+
+    # A row with thousands of edges has thousands of references, each found by its index.
+    by_index = List.to_tuple(references)
+
+    Map.new(rows, fn [index, replica_id] ->
+      {elem(by_index, index - 1), Codec.decode(replica_id, :uuid)}
+    end)
+  end
+
+  @doc """
   Returns every committed effect with a seq above `sent_through` or in one of the given ranges of
   seqs, each a `{first, last}` pair, inclusive, in seq order. A reader sending effects as they
   commit names what it has sent so far: the highest seq it sent, and the seqs below it it hasn't
@@ -1006,6 +1156,18 @@ defmodule Hologram.DB.Oplog do
 
     :ok
   end
+
+  defp reference_data({:reference, _type, relationship, _id}, target_id) do
+    %{"#{relationship}_id" => target_id}
+  end
+
+  defp reference_data({:edge, _type, relationship, _id}, target_id) do
+    %{"relationship" => relationship, "target_id" => target_id}
+  end
+
+  defp reference_field({:reference, _type, relationship, _id}), do: "#{relationship}_id"
+
+  defp reference_field({:edge, _type, _relationship, _id}), do: nil
 
   defp pair(%{relationship: relationship, target_id: target_id}) do
     %{relationship: relationship, target_id: target_id}

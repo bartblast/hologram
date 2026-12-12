@@ -6469,7 +6469,7 @@ case DB.delete(task) do
 end
 ```
 
-It deletes the entity and its to-many links. An entity another one still points at, through a to-one or a to-many link, isn't deleted. The error names the type and the relationship of the first one found, so delete those or point them elsewhere first, in the same transaction. On the server, deleting an entity that isn't there returns `:ok`. In an action, deleting one the browser doesn't hold returns `{:error, :entity_not_found}`.
+It deletes the entity and its to-many links. An entity another one still points at, through a to-one or a to-many link, isn't deleted. The error names the type and the relationship of the first one found, so delete those or point them elsewhere first, in the same transaction. In an action, a delete blocked only by links the user's browser never showed loses as a conflict instead, as Conflicts below describes. On the server, deleting an entity that isn't there returns `:ok`. In an action, deleting one the browser doesn't hold returns `{:error, :entity_not_found}`.
 
 Users can't be deleted yet, so `DB.delete` raises a `Hologram.MisuseError` for the user entity type.
 
@@ -6592,6 +6592,13 @@ Two users can change the same entity, each from the copy their browser holds, an
 - A field both changed takes the newer edit, by when it was made, not when it reached the server. An edit made offline at 10:00 and sent at noon loses to one made at 11:00.
 - Counter moves add up, since each write sends an amount.
 - A delete goes through unless someone changed the entity with an edit made later than the delete, which the deleting user never saw. Then the entity stays, every field of it.
+- A delete also loses when the entities still pointing at the entity, through a to-one or a to-many link, are all ones the deleting user never saw point there: links someone else set after their copy, and entities whose own delete lost, in the same action or an earlier one. Say a user deletes a project and both its tasks while offline, and meanwhile another user edits one of the tasks. That task stays, so the project it's in stays too, and the other task is gone.
+- An edit of an entity deleted after the editing user's copy brings it back when the edit is newer than the delete, and loses when it's older, even when someone else's edit brought it back first.
+- A write that points at an entity deleted after the writer's copy brings it back too, like a task created in a project someone deleted while its creator was offline. The project comes back with its attributes and to-one links, and the entities those links point at come back the same way if they're gone too. Its to-many links don't come back. Role grants on it are in force again, since deleting an entity leaves its grants in place.
+
+An entity comes back only to a writer who may read it, and only from someone else's delete. A delete from the same browser isn't undone by its own later writes. Jobs and users never come back, and neither does an entity with a unique value another entity has taken since, or one deleted before the data model last changed. In those cases, and for an entity deleted before the writer's copy, the write fails as before, with `:not_found` or `:entity_not_found`. A delete blocked by an entity the deleting user saw pointing at it fails too, with `{:referenced_by, ...}`. The rules in `allow :delete` come first, so with `allow :delete, when: none(tasks)`, a task someone else added after the deleting user's copy fails the delete as not allowed, instead of making it lose as a conflict.
+
+The server goes by the copy the browser says it holds, so a user who may read an entity and point at it can bring it back with a client that claims an old copy. Deleting it again works like the first time.
 
 An edit that loses isn't an error. The browser that made it shows the winning value once the server answers. A write on the server counts as made when it runs. The time of a browser's edit comes from its clock, and Sync and Offline covers how far off a clock may be.
 
@@ -6603,7 +6610,7 @@ Besides the reasons Entities lists, a write can fail with reasons only the serve
 
 - `:unique` - the field is unique on its own, with `unique: true`, and another entity already has the same value in it. For a to-one, another entity already points at the same entity.
 - `{:unique, fields}` - the field is part of a unique key, which makes several fields unique together, and another entity already has the same values in all of them. `fields` lists the key's fields, and each of them gets this reason, like `slug: [unique: [:workspace_id, :slug]]`.
-- `:not_found` - a to-one points at an entity that doesn't exist.
+- `:not_found` - a to-one points at an entity that doesn't exist. In an action, an entity someone else deleted after the browser's copy can come back instead, as Conflicts says.
 
 The server checks a unique value at the moment of the write, so a value that was free when you looked can be taken by the time you write. Handle the error the write returns, rather than checking first.
 

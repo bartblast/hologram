@@ -33,6 +33,7 @@ export default class Writes {
     return {
       actor_key: batch.actorKey,
       batch_id: batch.id,
+      copy: batch.copy,
       data_model_digest: dataModelDigest,
       instance_id: App.instanceId,
       replica_id: replica.id,

@@ -11,6 +11,7 @@ defmodule Hologram.DB.EntityOperationsTest do
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
+  alias Hologram.DB.Oplog
   alias Hologram.DB.SetLock
   alias Hologram.Entity
   alias Hologram.Entity.Metadata
@@ -46,6 +47,9 @@ defmodule Hologram.DB.EntityOperationsTest do
   alias Hologram.Test.Fixtures.Role
 
   @key_range 4_294_967_296
+
+  # The replica a lookup is made for, which wrote none of the deletes it finds.
+  @replica_id "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e11"
 
   # The advisory locks the calling session holds on sets, by mode, under the keys they are named by.
   defp advisory_locks do
@@ -2099,6 +2103,102 @@ defmodule Hologram.DB.EntityOperationsTest do
     end
   end
 
+  describe "deleted_since/4" do
+    test "returns the row as the newest delete above the seq removed it" do
+      {:ok, created} =
+        %{a: true, b: 7, c: "first"}
+        |> Module2.new()
+        |> create()
+
+      :ok = update(Module2, created.id, %{c: "edited"})
+      updated = get(Module2, created.id)
+
+      seq = Oplog.last_serial()
+
+      :ok = delete(Module2, created.id)
+
+      {"delete", deleted_at, _server_written_at} =
+        created.id
+        |> effect_times()
+        |> List.last()
+
+      revision = DateTime.to_unix(deleted_at, :microsecond)
+
+      {entity, delete_seq} = deleted_since(Module2, created.id, seq, @replica_id)
+
+      assert delete_seq == Oplog.last_delete_seq(Module2, created.id)
+
+      assert %Module2{a: true, b: 7, c: "edited"} = entity
+      assert entity.id == created.id
+      assert entity.created_at == created.created_at
+      assert entity.updated_at == updated.updated_at
+
+      assert entity.__meta__ == %Metadata{
+               revisions: %{a: revision, b: revision, c: revision},
+               stamp: revision
+             }
+    end
+
+    test "reads a to-one reference back" do
+      {:ok, target} = create(Module1.new())
+
+      {:ok, created} =
+        %{c_id: target.id}
+        |> Module3.new()
+        |> create()
+
+      :ok = delete(Module3, created.id)
+
+      assert {%Module3{c_id: c_id, b_id: nil}, _delete_seq} =
+               deleted_since(Module3, created.id, 0, @replica_id)
+
+      assert c_id == target.id
+    end
+
+    test "returns nothing for a row deleted only at or below the seq" do
+      {:ok, created} = create(Module2.new(%{c: "gone"}))
+      :ok = delete(Module2, created.id)
+
+      assert deleted_since(Module2, created.id, Oplog.last_serial(), @replica_id) == nil
+    end
+
+    test "returns nothing for a row created again since its delete" do
+      {:ok, created} = create(Module2.new(%{c: "gone"}))
+      :ok = delete(Module2, created.id)
+      {:ok, _again} = create(Module2.new(%{id: created.id, c: "back"}))
+
+      assert deleted_since(Module2, created.id, 0, @replica_id) == nil
+    end
+
+    test "returns nothing when the newest delete was written under another model" do
+      {:ok, created} = create(Module2.new(%{c: "gone"}))
+      :ok = delete(Module2, created.id)
+
+      {:ok, %Postgrex.Result{num_rows: 1}} =
+        Connection.query(
+          ~s|UPDATE "hologram_system"."oplog" SET "data_model_id" = 0 | <>
+            ~s|WHERE "entity_id" = $1 AND "op" = 'delete'|,
+          [Codec.encode(created.id, :id)]
+        )
+
+      assert deleted_since(Module2, created.id, 0, @replica_id) == nil
+    end
+
+    test "returns nothing when a value the delete kept doesn't read back as its field's type" do
+      {:ok, created} = create(Module2.new(%{c: "gone"}))
+      :ok = delete(Module2, created.id)
+
+      {:ok, %Postgrex.Result{num_rows: 1}} =
+        Connection.query(
+          ~s|UPDATE "hologram_system"."oplog" SET "old_data" = "old_data" \|\| '{"b": "seven"}' | <>
+            ~s|WHERE "entity_id" = $1 AND "op" = 'delete'|,
+          [Codec.encode(created.id, :id)]
+        )
+
+      assert deleted_since(Module2, created.id, 0, @replica_id) == nil
+    end
+  end
+
   describe "get/3" do
     test "locks the row for no key update with lock: :no_key_update" do
       {:ok, created_entity} = create(Module1.new())
@@ -2285,6 +2385,140 @@ defmodule Hologram.DB.EntityOperationsTest do
       related_rows(Module26, general.id, :messages)
 
       refute "RowShareLock" in relation_lock_modes(Module28)
+    end
+  end
+
+  describe "restore/1" do
+    defp delete_and_read_back(entity_type, id) do
+      :ok = delete(entity_type, id)
+
+      deleted_since(entity_type, id, 0, @replica_id)
+    end
+
+    test "puts the row back with its values, times and revisions" do
+      {:ok, %{id: id}} = create(Module2.new(%{a: true, b: 7, c: "kept"}))
+      created = get(Module2, id)
+      deleted = delete_and_read_back(Module2, id)
+      wait_until_clock_advances_past(created.server_created_at)
+
+      assert {:ok, restored} = restore(deleted)
+
+      assert restored == get(Module2, created.id)
+      assert %Module2{a: true, b: 7, c: "kept"} = restored
+      assert restored.created_at == created.created_at
+      assert restored.updated_at == created.updated_at
+      assert restored.__meta__.revisions == elem(deleted, 0).__meta__.revisions
+      assert restored.server_created_seq > created.server_created_seq
+      assert restored.server_updated_seq == restored.server_created_seq
+      assert DateTime.after?(restored.server_created_at, created.server_created_at)
+    end
+
+    test "records a create written at the row's updated_at" do
+      {:ok, created} = create(Module2.new(%{a: true, b: 7, c: "kept"}))
+      :ok = update(Module2, created.id, %{c: "edited"})
+      updated = get(Module2, created.id)
+      deleted = delete_and_read_back(Module2, created.id)
+
+      {:ok, restored} = restore(deleted)
+
+      times = effect_times(created.id)
+
+      assert List.last(times) == {"create", updated.updated_at, restored.server_created_at}
+
+      assert List.last(oplog_effects()) == %{
+               entity_id: created.id,
+               entity_type: "Hologram.Test.Fixtures.Entity.Module2",
+               new_data: %{"a" => true, "b" => 7, "c" => "edited"},
+               old_data: nil,
+               op: "create"
+             }
+    end
+
+    test "grants no creator roles" do
+      {:ok, user} = create(Module14.new(%{email: "restorer@example.com"}))
+
+      {:ok, resource} = Context.with_actor(user.id, fn -> create(PolicyModule1.new()) end)
+      deleted = delete_and_read_back(PolicyModule1, resource.id)
+
+      {:ok, %Postgrex.Result{num_rows: 2}} =
+        Connection.query(
+          ~s|DELETE FROM "hologram_data"."hologram_role_grant" WHERE "entity_id" = $1|,
+          [Codec.encode(resource.id, :id)]
+        )
+
+      assert {:ok, _restored} = Context.with_actor(user.id, fn -> restore(deleted) end)
+
+      {:ok, %Postgrex.Result{rows: [[0]]}} =
+        Connection.query(
+          ~s|SELECT count(*) FROM "hologram_data"."hologram_role_grant" WHERE "entity_id" = $1|,
+          [Codec.encode(resource.id, :id)]
+        )
+    end
+
+    test "refuses a row another writer restored from the same delete, and writes nothing" do
+      {:ok, created} = create(Module2.new(%{c: "kept"}))
+      deleted = delete_and_read_back(Module2, created.id)
+
+      {:ok, first} = restore(deleted)
+      effects_before = oplog_effects()
+
+      assert restore(deleted) == {:error, :standing}
+
+      assert get(Module2, created.id) == first
+      assert oplog_effects() == effects_before
+    end
+
+    test "refuses a row deleted again since it was read, and writes nothing" do
+      {:ok, created} = create(Module2.new(%{c: "kept"}))
+      deleted = delete_and_read_back(Module2, created.id)
+      {:ok, _restored} = restore(deleted)
+      :ok = update(Module2, created.id, %{c: "edited"})
+      :ok = delete(Module2, created.id)
+      effects_before = oplog_effects()
+
+      assert restore(deleted) == {:error, :deleted_again}
+
+      assert get(Module2, created.id) == nil
+      assert oplog_effects() == effects_before
+    end
+
+    test "refuses a row another writer restored from a newer delete, and writes nothing" do
+      {:ok, created} = create(Module2.new(%{c: "kept"}))
+      deleted = delete_and_read_back(Module2, created.id)
+      {:ok, _restored} = restore(deleted)
+      :ok = update(Module2, created.id, %{c: "edited"})
+      {:ok, standing} = restore(delete_and_read_back(Module2, created.id))
+      effects_before = oplog_effects()
+
+      assert restore(deleted) == {:error, :standing}
+
+      assert get(Module2, created.id) == standing
+      assert oplog_effects() == effects_before
+    end
+
+    test "refuses a unique value another row took since, and writes nothing" do
+      {:ok, created} = create(Module19.new(%{slug: "taken"}))
+      deleted = delete_and_read_back(Module19, created.id)
+      {:ok, _other} = create(Module19.new(%{slug: "taken"}))
+      effects_before = oplog_effects()
+
+      assert restore(deleted) == {:error, %{slug: [:unique]}}
+
+      assert get(Module19, created.id) == nil
+      assert oplog_effects() == effects_before
+    end
+
+    test "refuses a row whose to-one target is gone too, and writes nothing" do
+      {:ok, target} = create(Module1.new())
+      {:ok, created} = create(Module3.new(%{c_id: target.id}))
+      deleted = delete_and_read_back(Module3, created.id)
+      :ok = delete(Module1, target.id)
+      effects_before = oplog_effects()
+
+      assert restore(deleted) == {:error, %{c_id: [:not_found]}}
+
+      assert get(Module3, created.id) == nil
+      assert oplog_effects() == effects_before
     end
   end
 
