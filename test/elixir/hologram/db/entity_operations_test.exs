@@ -2395,6 +2395,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       {:ok, %{id: id}} = create(Module2.new(%{a: true, b: 7, c: "kept"}))
       created = get(Module2, id)
       deleted = delete_and_read_back(Module2, id)
+      wait_until_clock_advances_past(created.server_created_at)
 
       assert {:ok, restored} = restore(deleted)
 
