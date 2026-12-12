@@ -1288,6 +1288,31 @@ defmodule Hologram.WriteBatchTest do
       assert answer["replacement_values"]["0"]["count"] == 1
     end
 
+    test "answers the row a dropped delete lost to with the moves of a later dropped write of the batch" do
+      row = create_counter(5)
+      copy = copy_cursor()
+      older_stamp = stamp_above(row)
+      deleted_stamp = older_stamp + 1_000
+      :ok = EntityOperations.delete(Module20, row.id, stamp: deleted_stamp)
+
+      restore = update_write(Module20, row.id, %{"label" => "back"}, stamp: deleted_stamp + 1_000)
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope([restore], copy: copy), server())
+
+      delete = delete_write(Module20, row.id, stamp: older_stamp)
+
+      moved =
+        update_write(Module20, row.id, nil,
+          attribute_ops: %{"count" => %{"increment" => 1}},
+          stamp: older_stamp + 1
+        )
+
+      assert {:ok, answer} = run(envelope([delete, moved], copy: copy), server())
+
+      assert EntityOperations.get(Module20, row.id).count == 5
+
+      assert answer["replacement_values"]["0"]["count"] == 5
+    end
+
     test "adds up increments from two batches authored against one value" do
       row = create_counter(1)
 

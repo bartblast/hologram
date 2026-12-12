@@ -502,6 +502,7 @@ defmodule Hologram.WriteBatch do
           copy_place: copy_place(copy),
           created: MapSet.new(),
           dropped: MapSet.new(),
+          dropped_writes: MapSet.new(),
           overridden_values: %{},
           specs: %{}
         },
@@ -511,7 +512,8 @@ defmodule Hologram.WriteBatch do
     answer = %{
       "status" => "confirmed",
       "overridden_values" => verdicts.overridden_values,
-      "replacement_values" => readable_replacement_values(verdicts.specs, writes)
+      "replacement_values" =>
+        readable_replacement_values(verdicts.specs, writes, verdicts.dropped_writes)
     }
 
     {answer, verdicts.dropped}
@@ -587,6 +589,7 @@ defmodule Hologram.WriteBatch do
     |> put_verdict(:overridden_values, key, lost)
     |> put_dropped_followers(followers, index, spec)
     |> put_verdict(:specs, key, if(spec == :dropped, do: nil, else: spec))
+    |> put_dropped_write(index, spec)
   rescue
     # A denial is the one refusal the executor RAISES rather than returns, because on the server it
     # is a programming error to write what the acting user may not. Here it is an ordinary answer:
@@ -1196,6 +1199,12 @@ defmodule Hologram.WriteBatch do
 
   defp put_dropped(verdicts, _write, _spec), do: verdicts
 
+  # A write the delete of its row beat moved nothing, so no answer takes its moves off the row.
+  defp put_dropped_write(verdicts, index, :dropped),
+    do: Map.update!(verdicts, :dropped_writes, &MapSet.put(&1, index))
+
+  defp put_dropped_write(verdicts, _index, _spec), do: verdicts
+
   # A call's edges land or go together, so the edges following a dropped write are dropped with it,
   # each answered under its own place, which is where the browser looks for it.
   defp put_dropped_followers(verdicts, followers, index, :dropped) do
@@ -1353,13 +1362,20 @@ defmodule Hologram.WriteBatch do
   # only while the row was hidden never comes back either. Read where each row is still locked by
   # its write, so what the answer says is what the batch commits. Only a cancel that found no row
   # holds no lock: a job created under that id in between is answered as it stands.
-  defp readable_replacement_values(specs, writes) do
+  defp readable_replacement_values(specs, writes, dropped_writes) do
     actor_id = Context.actor_user_id()
 
     specs
     |> Enum.map(fn {key, spec} ->
-      [write | later_writes] = Enum.drop(writes, String.to_integer(key))
-      {key, readable_entry(write, spec, later_writes, actor_id)}
+      position = String.to_integer(key)
+      [write | later_writes] = Enum.drop(writes, position)
+
+      applied_later_writes =
+        for {later_write, index} <- Enum.with_index(later_writes, position + 1),
+            not MapSet.member?(dropped_writes, index),
+            do: later_write
+
+      {key, readable_entry(write, spec, applied_later_writes, actor_id)}
     end)
     |> Enum.reject(fn {_key, entry} -> entry == nil end)
     |> Map.new()
