@@ -1735,7 +1735,7 @@ Static files, like stylesheets, images and fonts, live in your app's `priv/stati
 
 Hologram runs inside a Phoenix app, and Phoenix handles the static files. It builds your stylesheets and JavaScript into `priv/static` and serves the files from there. Files that need no build step, like images, you put there yourself. The Phoenix asset management guide (https://hexdocs.pm/phoenix/asset_management.html) has the details.
 
-Phoenix serves only the top-level folders and files that `static_paths/0` in `lib/my_app_web.ex` lists. When you add a new top-level folder to `priv/static`, add it to that list too.
+Phoenix serves only the top-level folders and files that `static_paths/0` in `lib/my_app_web.ex` lists, through the `only` option of `Plug.Static` (https://hexdocs.pm/plug/Plug.Static.html). When you add a new top-level folder to `priv/static`, add it to that list too.
 
 #### Linking a Stylesheet
 
