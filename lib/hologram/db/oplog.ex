@@ -745,10 +745,12 @@ defmodule Hologram.DB.Oplog do
 
   The newest by seq, and the seq doesn't say whether the row stands now: an insert takes its serial
   before it waits for a delete of the same id, so a delete can sit above the create that outlived it.
-  A caller asks this of a row it found gone.
+  A caller asking of a standing row takes that row for one the delete's writer brought back, so a
+  create racing a delete of its own id can have a write older than the delete dropped from it.
 
-  Read for a row a writer pointed at after it was deleted, to bring it back as it was: a range scan
-  of the index on the log's entity_id and seq, from the seq up, run only for that.
+  Read for a row a writer pointed at after it was deleted, to bring it back as it was, and for a row
+  a writer updates, to weigh the write against a delete it never saw: a range scan of the index on
+  the log's entity_id and seq, from the seq up.
   """
   @spec last_delete_after(module, String.t(), non_neg_integer, String.t(), String.t()) ::
           %{old_data: map, seq: pos_integer, written_at: DateTime.t()} | nil

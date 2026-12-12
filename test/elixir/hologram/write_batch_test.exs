@@ -4565,6 +4565,166 @@ defmodule Hologram.WriteBatchTest do
       assert %Project{name: "renamed"} = EntityOperations.get(Project, project.id)
     end
 
+    test "drops the moves of a write the delete is newer than on a row another write brought back" do
+      row = create_counter(5)
+      copy = copy_cursor()
+      older_stamp = stamp_above(row)
+      deleted_stamp = older_stamp + 1_000
+      :ok = EntityOperations.delete(Module20, row.id, stamp: deleted_stamp)
+
+      restore = update_write(Module20, row.id, %{"label" => "back"}, stamp: deleted_stamp + 1_000)
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope([restore], copy: copy), server())
+
+      write =
+        update_write(Module20, row.id, nil,
+          attribute_ops: %{"count" => %{"increment" => 1}},
+          stamp: older_stamp
+        )
+
+      assert {:ok, %{"status" => "confirmed", "overridden_values" => overridden_values}} =
+               run(envelope([write], copy: copy), server())
+
+      assert overridden_values == %{
+               "0" => %{"$attribute_ops" => %{"count" => %{"increment" => 1}}}
+             }
+
+      assert %Module20{count: 5, label: "back"} = EntityOperations.get(Module20, row.id)
+    end
+
+    test "applies the moves of a write newer than the delete on a row another write brought back" do
+      row = create_counter(5)
+      copy = copy_cursor()
+      deleted_stamp = stamp_above(row)
+      :ok = EntityOperations.delete(Module20, row.id, stamp: deleted_stamp)
+
+      restore = update_write(Module20, row.id, %{"label" => "back"}, stamp: deleted_stamp + 1_000)
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope([restore], copy: copy), server())
+
+      write =
+        update_write(Module20, row.id, nil,
+          attribute_ops: %{"count" => %{"increment" => 1}},
+          stamp: deleted_stamp + 1
+        )
+
+      assert {:ok, %{"status" => "confirmed", "overridden_values" => %{}}} =
+               run(envelope([write], copy: copy), server())
+
+      assert %Module20{count: 6} = EntityOperations.get(Module20, row.id)
+    end
+
+    test "drops a write the delete is newer than on a row a write of the same batch brought back" do
+      row = create_counter(5)
+      copy = copy_cursor()
+      older_stamp = stamp_above(row)
+      deleted_stamp = older_stamp + 1_000
+      :ok = EntityOperations.delete(Module20, row.id, stamp: deleted_stamp)
+
+      writes = [
+        update_write(Module20, row.id, %{"label" => "back"}, stamp: deleted_stamp + 1_000),
+        update_write(Module20, row.id, nil,
+          attribute_ops: %{"count" => %{"increment" => 1}},
+          stamp: older_stamp
+        )
+      ]
+
+      assert {:ok, %{"status" => "confirmed", "overridden_values" => overridden_values}} =
+               run(envelope(writes, copy: copy), server())
+
+      assert overridden_values == %{
+               "1" => %{"$attribute_ops" => %{"count" => %{"increment" => 1}}}
+             }
+
+      assert %Module20{count: 5, label: "back"} = EntityOperations.get(Module20, row.id)
+    end
+
+    test "drops a value write the delete is newer than on a row another write brought back" do
+      row = create_counter(5)
+      copy = copy_cursor()
+      older_stamp = stamp_above(row)
+      deleted_stamp = older_stamp + 1_000
+      :ok = EntityOperations.delete(Module20, row.id, stamp: deleted_stamp)
+
+      restore = update_write(Module20, row.id, %{"views" => 9}, stamp: deleted_stamp + 1_000)
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope([restore], copy: copy), server())
+
+      write = update_write(Module20, row.id, %{"label" => "older"}, stamp: older_stamp)
+
+      assert run(envelope([write], copy: copy), server()) ==
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{"0" => %{"label" => "older"}},
+                  "replacement_values" => %{}
+                }}
+
+      assert %Module20{label: nil, views: 9} = EntityOperations.get(Module20, row.id)
+    end
+
+    test "applies the moves of a write without a copy on a row brought back after its delete" do
+      row = create_counter(5)
+      copy = copy_cursor()
+      older_stamp = stamp_above(row)
+      deleted_stamp = older_stamp + 1_000
+      :ok = EntityOperations.delete(Module20, row.id, stamp: deleted_stamp)
+
+      restore = update_write(Module20, row.id, %{"label" => "back"}, stamp: deleted_stamp + 1_000)
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope([restore], copy: copy), server())
+
+      write =
+        update_write(Module20, row.id, nil,
+          attribute_ops: %{"count" => %{"increment" => 1}},
+          stamp: older_stamp
+        )
+
+      assert {:ok, %{"status" => "confirmed", "overridden_values" => %{}}} =
+               run(envelope([write]), server())
+
+      assert %Module20{count: 6} = EntityOperations.get(Module20, row.id)
+    end
+
+    test "drops an edge write the delete is newer than on a row another write brought back" do
+      board = DB.create!(Board.new())
+      project = create_project()
+      copy = copy_cursor()
+      older_stamp = stamp_above(board)
+      deleted_stamp = older_stamp + 1_000
+      :ok = EntityOperations.delete(Board, board.id, stamp: deleted_stamp)
+
+      restore = update_write(Board, board.id, %{"name" => "back"}, stamp: deleted_stamp + 1_000)
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope([restore], copy: copy), server())
+
+      writes = [
+        update_write(Board, board.id, %{"name" => "older"}, stamp: older_stamp),
+        same_call(
+          edge_write("add_relationship", Board, board.id, "projects", project.id,
+            stamp: older_stamp
+          )
+        )
+      ]
+
+      assert {:ok, %{"status" => "confirmed", "overridden_values" => overridden_values}} =
+               run(envelope(writes, copy: copy), server())
+
+      assert overridden_values == %{
+               "0" => %{"name" => "older"},
+               "1" => %{"projects" => project.id}
+             }
+
+      assert %Board{name: "back"} = EntityOperations.get(Board, board.id)
+      assert count_edges(Board, :projects, board.id, project.id) == 0
+
+      edge =
+        edge_write("add_relationship", Board, board.id, "projects", project.id,
+          stamp: older_stamp
+        )
+
+      assert {:ok,
+              %{"status" => "confirmed", "overridden_values" => %{"0" => %{"projects" => _id}}}} =
+               run(envelope([edge], copy: copy), server())
+
+      assert count_edges(Board, :projects, board.id, project.id) == 0
+    end
+
     test "brings back a row deleted after the copy that an edge write newer than the delete edits" do
       board =
         %{name: "kept"}

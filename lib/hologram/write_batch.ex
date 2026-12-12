@@ -488,17 +488,18 @@ defmodule Hologram.WriteBatch do
     end
   end
 
-  # Beside what each write lost and what its answer says, the batch keeps the sync position its writer's
-  # copy stood at, as sent, and what its writes did so far that a later write is judged by: the rows it
-  # created and the rows whose delete it dropped. Those rows come back beside the answer, for the
-  # batch's record to keep: a later batch of the same replica judges a delete by them too.
+  # Beside what each write lost and what its answer says, the batch keeps the place in this log its
+  # writer's copy stood at, read once for every write (see copy_place/1), and what its writes did so
+  # far that a later write is judged by: the rows it created and the rows whose delete it dropped.
+  # Those rows come back beside the answer, for the batch's record to keep: a later batch of the same
+  # replica judges a delete by them too.
   defp apply_writes(writes, copy) do
     verdicts =
       writes
       |> calls()
       |> Enum.reduce(
         %{
-          copy: copy,
+          copy_place: copy_place(copy),
           created: MapSet.new(),
           dropped: MapSet.new(),
           overridden_values: %{},
@@ -778,10 +779,33 @@ defmodule Hologram.WriteBatch do
   # write loses to it the way it loses to a newer edit: :dropped, and the batch goes on. A row that
   # can't come back - and one this writer's own replica deleted, which it knew was gone - refuses
   # the write as before.
+  #
+  # A row another write brought back since is weighed against the same delete, so a write the delete
+  # beats is dropped whether it came before the row's return or after. The restored row's revisions,
+  # all the delete's, would hold back only its values: not its moves or edges, nor the checks that
+  # can refuse the batch.
   defp lock_row(write, index, batch) do
     case EntityOperations.get(write.entity_type, write.entity_id, lock: :update) do
-      nil -> restore_written(write, index, batch)
-      row -> row
+      nil ->
+        restore_written(write, index, batch)
+
+      row ->
+        if older_than_delete?(write, batch), do: :dropped, else: row
+    end
+  end
+
+  # Whether a delete after the writer's copy, of the kind that brings a row back, is at least as new
+  # as the write.
+  defp older_than_delete?(%Write{entity_id: id, entity_type: entity_type, stamp: stamp}, batch) do
+    %{replica_id: replica_id} = Ref.get()
+
+    with true <- stamp != nil,
+         copy_seq when copy_seq != nil <- copy_seq(batch.copy_place),
+         %{written_at: deleted_at} <-
+           Oplog.last_delete_after(entity_type, id, copy_seq, Model.digest(), replica_id) do
+      stamp <= DateTime.to_unix(deleted_at, :microsecond)
+    else
+      _no_newer_delete -> false
     end
   end
 
@@ -790,7 +814,7 @@ defmodule Hologram.WriteBatch do
   # The row is read once more before that answer: a concurrent batch can have brought it back since
   # the first read, which found nothing to lock and so held nothing back.
   defp restore_written(%Write{entity_id: id, entity_type: entity_type} = write, index, batch) do
-    with copy_seq when copy_seq != nil <- copy_seq(batch.copy),
+    with copy_seq when copy_seq != nil <- copy_seq(batch.copy_place),
          {:ok, _row} <- restore_deleted({entity_type, id}, copy_seq, [], write.stamp) do
       EntityOperations.get(entity_type, id, lock: :update)
     else
@@ -1707,7 +1731,7 @@ defmodule Hologram.WriteBatch do
   # which a writer gets before its copy passes it - the time of a batch and the time of a place come
   # from clocks that can differ by a little, and a miss there refuses the delete.
   defp blocked_only_by_unseen?(%Write{entity_id: id, entity_type: entity_type}, batch) do
-    case copy_place(batch.copy) do
+    case batch.copy_place do
       nil ->
         false
 
@@ -1758,12 +1782,9 @@ defmodule Hologram.WriteBatch do
     end
   end
 
-  defp copy_seq(copy) do
-    case copy_place(copy) do
-      {seq, _transaction_id, _at} -> seq
-      nil -> nil
-    end
-  end
+  defp copy_seq({seq, _transaction_id, _at}), do: seq
+
+  defp copy_seq(nil), do: nil
 
   # A write pointing at a row deleted after its writer's copy brings the row back, as the delete
   # left it, before anything reads it: the writer still held it, so the write is no mistake, and
@@ -1775,20 +1796,17 @@ defmodule Hologram.WriteBatch do
   # is refused as before, for a target that isn't there. Neither does a job, whose framework fields
   # would come back and could have it run again, nor a user, whose deleted account would be one to
   # sign in to again. A row's to-many edges don't come back: their targets may be gone. Nothing is
-  # asked of a batch that names no copy, and the copy is placed only once a target is found gone.
+  # asked of a batch whose copy has no place in this log, no copy included.
   defp restore_targets([], _batch), do: :ok
 
-  defp restore_targets(_targets, %{copy: nil}), do: :ok
+  defp restore_targets(_targets, %{copy_place: nil}), do: :ok
 
   defp restore_targets(targets, batch) do
-    absent = Enum.filter(targets, &absent?/1)
+    copy_seq = copy_seq(batch.copy_place)
 
-    with [_target | _rest] <- absent,
-         copy_seq when copy_seq != nil <- copy_seq(batch.copy) do
-      Enum.each(absent, &restore_deleted(&1, copy_seq, []))
-    end
-
-    :ok
+    targets
+    |> Enum.filter(&absent?/1)
+    |> Enum.each(&restore_deleted(&1, copy_seq, []))
   end
 
   # Read like the writer reads a target, so a row found stays until the batch ends.
