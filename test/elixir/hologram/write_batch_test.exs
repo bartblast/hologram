@@ -4342,7 +4342,7 @@ defmodule Hologram.WriteBatchTest do
       assert EntityOperations.get(Subtask, subtask_id)
     end
 
-    test "brings back a row of a chain that two rows of the chain point at" do
+    test "brings back a row of a chain that a row of the chain points at through two references" do
       project = create_project()
 
       task =
@@ -4359,8 +4359,13 @@ defmodule Hologram.WriteBatchTest do
 
       assert {:ok, %{"status" => "confirmed"}} = run(envelope([write], copy: copy), server())
 
+      project_id = project.id
+
       assert EntityOperations.get(Project, project.id)
-      assert EntityOperations.get(Todo, task.id)
+
+      assert %Todo{origin_id: ^project_id, project_id: ^project_id} =
+               EntityOperations.get(Todo, task.id)
+
       assert EntityOperations.get(Subtask, subtask_id)
     end
 
