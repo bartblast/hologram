@@ -1835,7 +1835,9 @@ defmodule Hologram.WriteBatch do
   # The given ones are the rows whose restore led here, so a chain that leads back to one of them
   # ends rather than going round. Given the stamp of a write of the row itself, the row stays only
   # when the write is newer than its delete: an older one is answered as such, with nothing restored.
-  # A row deleted again while it came back is read once more, from the newer delete.
+  # A row deleted again while it came back, or brought back by another writer from that newer delete,
+  # is read once more: from the newer delete, or as the row that stands, with what its chain restored
+  # rolled back.
   defp restore_deleted(target, copy_seq, restoring, stamp \\ nil) do
     case restore_deleted_once(target, copy_seq, restoring, stamp) do
       {:error, :deleted_again} -> restore_deleted(target, copy_seq, restoring, stamp)

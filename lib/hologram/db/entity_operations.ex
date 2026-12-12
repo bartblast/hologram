@@ -242,7 +242,8 @@ defmodule Hologram.DB.EntityOperations do
   # The values are judged as a create's are, and a refusal, like a unique value taken since or a
   # to-one target that's gone too, rolls back whatever this wrote. The refusal names what refused
   # first, not every field that would: a caller asks only whether the row came back. A row deleted
-  # again since it was read is refused with :deleted_again, for the caller to read it once more.
+  # again since it was read, standing again or not, is refused with :deleted_again, for the caller
+  # to read it once more.
   @doc false
   @spec restore({struct, pos_integer}) ::
           {:ok, struct} | {:error, %{atom => list(atom | {atom, any})} | :deleted_again}
@@ -1170,23 +1171,28 @@ defmodule Hologram.DB.EntityOperations do
       insert(entity, ~s| ON CONFLICT ("id") DO NOTHING|, entity.__meta__.revisions, times)
 
     with [[seq]] <- result.rows do
-      deleted_again!(entity, delete_seq)
-
       effect = create_effect(stamped_entity, seq)
 
       Oplog.append([%{effect | written_at: stamped_entity.updated_at}])
     end
 
     # Gone again only when a delete committed between the two statements.
-    case get(entity.__struct__, entity.id, lock: :key_share) do
-      nil -> Connection.rollback(%{id: [:not_found]})
-      row -> row
-    end
+    row =
+      case get(entity.__struct__, entity.id, lock: :key_share) do
+        nil -> Connection.rollback(%{id: [:not_found]})
+        row -> row
+      end
+
+    deleted_again!(entity, delete_seq)
+
+    row
   end
 
   # The delete the row was read from is read without a lock, so others can bring the row back, edit
   # it and delete it again before the insert: the row would then come back older than that delete.
-  # Checked once the insert holds the id, after which no other delete of it can land.
+  # A row another writer brought back from that newer delete is refused the same way, so the caller
+  # doesn't take it, and keep what it restored for it, as one restored from the delete it read.
+  # Checked once the row is held, after which no other delete of it can land.
   defp deleted_again!(%{__struct__: entity_type, id: id}, delete_seq) do
     if Oplog.last_delete_seq(entity_type, id) != delete_seq,
       do: Connection.rollback(:deleted_again)
