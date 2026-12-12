@@ -1832,7 +1832,7 @@ In `dev`, Hologram watches `priv/static` and updates open tabs when a file chang
 - A `.css` change swaps the stylesheets in open tabs, without reloading the page.
 - A `.js`, `.png`, `.jpeg`, `.jpg`, `.gif` or `.svg` change reloads open tabs.
 - Creating, removing or renaming a folder reloads open tabs.
-- A change to any other file, like a font, a `.webp` image or an `.ico`, updates what `asset_path/1` returns but leaves open tabs as they are. Reload the page to see it.
+- A change to any other file, like a font, a `.webp` image or an `.ico`, keeps `asset_path/1` up to date but leaves open tabs as they are. Reload the page to see it.
 
 Changes in the `uploads` folder are ignored.
 
