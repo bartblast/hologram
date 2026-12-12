@@ -786,13 +786,13 @@ defmodule Hologram.WriteBatch do
   # can refuse the batch.
   defp lock_row(write, index, batch) do
     case EntityOperations.get(write.entity_type, write.entity_id, lock: :update) do
-      nil ->
-        restore_written(write, index, batch)
-
-      row ->
-        if older_than_delete?(write, batch), do: :dropped, else: row
+      nil -> restore_written(write, index, batch)
+      row -> weigh_standing(row, write, batch)
     end
   end
+
+  defp weigh_standing(row, write, batch),
+    do: if(older_than_delete?(write, batch), do: :dropped, else: row)
 
   # Whether a delete after the writer's copy, of the kind that brings a row back, is at least as new
   # as the write.
@@ -812,7 +812,8 @@ defmodule Hologram.WriteBatch do
   # Weighed only once the row would come back, so a write the delete beats is dropped quietly only
   # where a newer one would have restored it, and anything else answers as a row that isn't there.
   # The row is read once more before that answer: a concurrent batch can have brought it back since
-  # the first read, which found nothing to lock and so held nothing back.
+  # the first read, which found nothing to lock and so held nothing back. A row found then is weighed
+  # like one found at first.
   defp restore_written(%Write{entity_id: id, entity_type: entity_type} = write, index, batch) do
     with copy_seq when copy_seq != nil <- copy_seq(batch.copy_place),
          {:ok, _row} <- restore_deleted({entity_type, id}, copy_seq, [], write.stamp) do
@@ -822,8 +823,10 @@ defmodule Hologram.WriteBatch do
         :dropped
 
       _not_restored ->
-        EntityOperations.get(entity_type, id, lock: :update) ||
-          Connection.rollback({:rejected, index, :entity_not_found})
+        case EntityOperations.get(entity_type, id, lock: :update) do
+          nil -> Connection.rollback({:rejected, index, :entity_not_found})
+          row -> weigh_standing(row, write, batch)
+        end
     end
   end
 
