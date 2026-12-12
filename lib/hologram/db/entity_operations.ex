@@ -237,9 +237,11 @@ defmodule Hologram.DB.EntityOperations do
   # row FOR KEY SHARE, like a reference to it would, so it stays until the caller's transaction ends.
   # The values are judged as a create's are, and a refusal, like a unique value taken since or a
   # to-one target that's gone too, rolls back whatever this wrote. The refusal names what refused
-  # first, not every field that would: a caller asks only whether the row came back.
+  # first, not every field that would: a caller asks only whether the row came back. A row deleted
+  # again since it was read is refused with :deleted_again, for the caller to read it once more.
   @doc false
-  @spec restore(struct) :: {:ok, struct} | {:error, %{atom => list(atom | {atom, any})}}
+  @spec restore(struct) ::
+          {:ok, struct} | {:error, %{atom => list(atom | {atom, any})} | :deleted_again}
   def restore(entity) do
     entity_type = entity.__struct__
 
@@ -1164,6 +1166,8 @@ defmodule Hologram.DB.EntityOperations do
       insert(entity, ~s| ON CONFLICT ("id") DO NOTHING|, entity.__meta__.revisions, times)
 
     with [[seq]] <- result.rows do
+      deleted_again!(entity)
+
       effect = create_effect(stamped_entity, seq)
 
       Oplog.append([%{effect | written_at: stamped_entity.updated_at}])
@@ -1173,6 +1177,20 @@ defmodule Hologram.DB.EntityOperations do
     case get(entity.__struct__, entity.id, lock: :key_share) do
       nil -> Connection.rollback(%{id: [:not_found]})
       row -> row
+    end
+  end
+
+  # The delete the row was read from is read without a lock, so others can bring the row back, edit
+  # it and delete it again before the insert: the row would then come back older than that delete.
+  # Checked once the insert holds the id, after which no other delete of it can land.
+  defp deleted_again!(%{__struct__: entity_type, id: id, __meta__: %{stamp: stamp}}) do
+    case Oplog.last_delete_written_at(entity_type, id) do
+      %DateTime{} = written_at ->
+        if DateTime.to_unix(written_at, :microsecond) != stamp,
+          do: Connection.rollback(:deleted_again)
+
+      nil ->
+        Connection.rollback(:deleted_again)
     end
   end
 

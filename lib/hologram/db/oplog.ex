@@ -790,6 +790,32 @@ defmodule Hologram.DB.Oplog do
   end
 
   @doc """
+  Returns when the newest delete of the row of the given entity type and id was written, whoever
+  wrote it and under whichever model. Nil when the log holds none.
+
+  Read once a row last_delete_after/5 found comes back, to tell whether another delete of it landed
+  in between: a range scan of the index on the log's entity_id and seq, from the top down.
+  """
+  @spec last_delete_written_at(module, String.t()) :: DateTime.t() | nil
+  def last_delete_written_at(entity_type, id) do
+    # Compared as text, so a type the column's enum doesn't have matches nothing instead of raising.
+    statement = """
+    SELECT "written_at" FROM "#{Mapper.system_schema()}"."oplog"
+    WHERE "op" = 'delete' AND "entity_type"::text = $1 AND "entity_id" = $2
+    ORDER BY "seq" DESC
+    LIMIT 1
+    """
+
+    case Connection.query!(statement, [
+           Codec.encode_enum_value(entity_type),
+           Codec.encode(id, :id)
+         ]) do
+      %Postgrex.Result{rows: []} -> nil
+      %Postgrex.Result{rows: [[written_at]]} -> written_at
+    end
+  end
+
+  @doc """
   Returns, for each of the given references to the row with the given id, the replica whose batch
   last set it with a seq above the given one - nil for a server write - keyed by the reference. A
   reference set at or below the seq only is left out.

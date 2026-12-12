@@ -1210,6 +1210,38 @@ defmodule Hologram.DB.OplogTest do
     end
   end
 
+  describe "last_delete_written_at/2" do
+    test "returns when the newest delete of the row was written, whoever wrote it" do
+      seed_delete(200, @entity_id, %{written_at: ~U[2026-01-15 09:00:00.000000Z]})
+
+      seed(201, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{
+        data_model_id: 0,
+        replica_id: @replica_id_1,
+        write_batch_seq: 1,
+        written_at: @written_at
+      })
+
+      # Newer, but not a delete, of another row and of another type.
+      seed(202, "create", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      seed_delete(203, @target_id, %{})
+      seed(204, "delete", "Hologram.Test.Fixtures.Entity.Module14", @entity_id)
+
+      assert last_delete_written_at(Module2, @entity_id) == @written_at
+    end
+
+    test "returns nothing for a row the log holds no delete of" do
+      seed(200, "create", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+
+      assert last_delete_written_at(Module2, @entity_id) == nil
+    end
+
+    test "returns nothing of a type the log can't hold" do
+      seed_delete(200, @entity_id, %{})
+
+      assert last_delete_written_at(MyApp.NeverCompiled, @entity_id) == nil
+    end
+  end
+
   describe "reference_writers_after/4" do
     test "returns nothing for no references" do
       assert reference_writers_after([], @target_id, 0, @replica_id_1) == %{}

@@ -1819,7 +1819,15 @@ defmodule Hologram.WriteBatch do
   # The given ones are the rows whose restore led here, so a chain that leads back to one of them
   # ends rather than going round. Given the stamp of a write of the row itself, the row stays only
   # when the write is newer than its delete: an older one is answered as such, with nothing restored.
-  defp restore_deleted({entity_type, id} = target, copy_seq, restoring, stamp \\ nil) do
+  # A row deleted again while it came back is read once more, from the newer delete.
+  defp restore_deleted(target, copy_seq, restoring, stamp \\ nil) do
+    case restore_deleted_once(target, copy_seq, restoring, stamp) do
+      {:error, :deleted_again} -> restore_deleted(target, copy_seq, restoring, stamp)
+      result -> result
+    end
+  end
+
+  defp restore_deleted_once({entity_type, id} = target, copy_seq, restoring, stamp) do
     Connection.transaction(fn ->
       %{replica_id: replica_id} = Ref.get()
 
@@ -1834,6 +1842,7 @@ defmodule Hologram.WriteBatch do
         row
       else
         :older_than_delete -> Connection.rollback(:older_than_delete)
+        {:error, :deleted_again} -> Connection.rollback(:deleted_again)
         _not_restored -> Connection.rollback(:not_restored)
       end
     end)
