@@ -1764,11 +1764,11 @@ defmodule MyApp.MainLayout do
 end
 ```
 
-`asset_path/1` takes the file's path inside `priv/static`, without a leading slash, and returns the path the browser loads the file from. In development that's `/assets/css/app.css`.
+`asset_path/1` takes the file's path inside `priv/static`, without a leading slash, and returns the path the browser loads the file from.
 
 #### Paths in a Release
 
-In a release, `asset_path/1` returns a different path. Before `mix release` you run `mix assets.deploy`, which gives each file a copy with a hash of its content in its name. `asset_path("assets/css/app.css")` then returns that copy's path, like `/assets/css/app-<hash>.css`. The name changes whenever the file does, so after a deploy browsers download the new file instead of showing an old one from their cache. A path you write by hand, like `/assets/css/app.css`, doesn't get that, so always link with `asset_path/1`.
+Before `mix release` you run `mix assets.deploy`, which gives each file a copy with a hash of its content in its name. In a release, `asset_path("assets/css/app.css")` returns that copy's path, like `/assets/css/app-<hash>.css`. The name changes whenever the file does, so after a deploy browsers download the new file instead of showing an old one from their cache. A path you write by hand, like `/assets/css/app.css`, doesn't get that, so always link with `asset_path/1`.
 
 Files at the root of `priv/static`, like `favicon.ico`, are the exception. Link them with a plain path, like `/favicon.ico`. Their copies get names like `favicon-<hash>.ico`, which `static_paths/0` doesn't list, so Phoenix wouldn't serve them.
 
