@@ -1370,15 +1370,24 @@ defmodule Hologram.WriteBatch do
       position = String.to_integer(key)
       [write | later_writes] = Enum.drop(writes, position)
 
-      applied_later_writes =
-        for {later_write, index} <- Enum.with_index(later_writes, position + 1),
-            not MapSet.member?(dropped_writes, index),
-            do: later_write
+      applied_later_writes = applied_writes(later_writes, position + 1, dropped_writes)
 
       {key, readable_entry(write, spec, applied_later_writes, actor_id)}
     end)
     |> Enum.reject(fn {_key, entry} -> entry == nil end)
     |> Map.new()
+  end
+
+  # The given writes, the first at the given place in the batch, without the ones the batch dropped.
+  # Most batches drop none, and then the writes are taken as they are, with no pass over them.
+  defp applied_writes(writes, first_index, dropped_writes) do
+    if MapSet.size(dropped_writes) == 0 do
+      writes
+    else
+      for {write, index} <- Enum.with_index(writes, first_index),
+          not MapSet.member?(dropped_writes, index),
+          do: write
+    end
   end
 
   defp readable_entry(
