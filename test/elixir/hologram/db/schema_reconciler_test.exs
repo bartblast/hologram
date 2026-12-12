@@ -1097,7 +1097,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       end
     end
 
-    test "gives the oplog no index but the one of its key" do
+    test "gives the oplog no index but the one of its key and the one of a row's entries" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
 
@@ -1115,7 +1115,11 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       {:ok, %{rows: rows}} = Connection.query(statement)
 
-      assert rows == [["oplog_$pk", "btree", "seq"]]
+      assert rows == [
+               ["oplog_$pk", "btree", "seq"],
+               ["oplog_entity_id_seq_$idx", "btree", "entity_id"],
+               ["oplog_entity_id_seq_$idx", "btree", "seq"]
+             ]
     end
 
     test "gives the oplog its columns in order" do
@@ -1325,7 +1329,8 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                ["replacement_values", "jsonb", false],
                ["rejection_write_index", "integer", false],
                ["rejection_reason", "text", false],
-               ["rejected_writes", "jsonb", false]
+               ["rejected_writes", "jsonb", false],
+               ["dropped_deletes", "jsonb", false]
              ]
     end
 
@@ -1443,6 +1448,10 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                [
                  "rejected_writes",
                  "The writes of a rejected batch as they arrived, without the rest of the message."
+               ],
+               [
+                 "dropped_deletes",
+                 "The deletes the batch dropped, each as its entity type and ID, because they lost to a newer edit or to an entity pointed at the deleted one after the browser's copy. Empty when it dropped none."
                ]
              ]
     end

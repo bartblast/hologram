@@ -386,7 +386,25 @@ defmodule Hologram.DB.SchemaReconciler do
          END
          $body$
          """
-       ]}
+       ]},
+      # The deletes each confirmed batch dropped. Written out, not read from Mapper, since a
+      # released step never changes.
+      {3,
+       [
+         """
+         ALTER TABLE "hologram_system"."write_batch" ADD COLUMN "dropped_deletes" jsonb
+         """,
+         """
+         COMMENT ON COLUMN "hologram_system"."write_batch"."dropped_deletes" IS
+         'The deletes the batch dropped, each as its entity type and ID, because they lost to a newer edit or to an entity pointed at the deleted one after the browser''s copy. Empty when it dropped none.'
+         """
+       ]},
+      # A row's entries from a seq up, which a write batch reads when a delete or a write points
+      # past the writer's copy (see `Hologram.DB.Oplog.last_delete_after/5` and
+      # `Hologram.DB.Oplog.reference_writers_after/4`).
+      {4,
+       {:index,
+        %{table: "oplog", name: "oplog_entity_id_seq_$idx", columns: ["entity_id", "seq"]}}}
     ]
   end
 
@@ -1498,6 +1516,10 @@ defmodule Hologram.DB.SchemaReconciler do
       COMMENT ON COLUMN "#{system_schema}"."oplog"."old_data" IS
       'What the change replaced or removed. All fields the app declared and the entity''s four times for a delete, the old values of the changed references for an update that changed any (for an update a migration made by filling fields, only the ones of to-ones it added or filled only where they held nil, which were nil), the values the dropped fields held for an update a migration made by dropping fields, relationship and target_id for a delete_relationship. Empty for a create and an add_relationship. The entity''s ID is left out.'
       """,
+      # A row's entries from a seq up (see system_schema_upgrades/0's step 4).
+      """
+      CREATE INDEX "oplog_entity_id_seq_$idx" ON "#{system_schema}"."oplog" ("entity_id", "seq")
+      """,
       # One row, which all nodes share, holding one of the sync tokens (see
       # `Hologram.DB.Oplog.sync_tokens_digest/0`). It's renewed when PostgreSQL may have lost
       # writes: after a crash, on a promoted standby, after a physical backup of a running server is
@@ -1552,6 +1574,7 @@ defmodule Hologram.DB.SchemaReconciler do
         "rejection_write_index" integer,
         "rejection_reason" text,
         "rejected_writes" jsonb,
+        "dropped_deletes" jsonb,
         CONSTRAINT "write_batch_$pk" PRIMARY KEY ("id"),
         CONSTRAINT "write_batch_replica_id_seq_$uidx" UNIQUE ("replica_id", "seq"),
         CONSTRAINT "write_batch_status_$check" CHECK (
@@ -1618,6 +1641,10 @@ defmodule Hologram.DB.SchemaReconciler do
       """
       COMMENT ON COLUMN "#{system_schema}"."write_batch"."rejected_writes" IS
       'The writes of a rejected batch as they arrived, without the rest of the message.'
+      """,
+      """
+      COMMENT ON COLUMN "#{system_schema}"."write_batch"."dropped_deletes" IS
+      'The deletes the batch dropped, each as its entity type and ID, because they lost to a newer edit or to an entity pointed at the deleted one after the browser''s copy. Empty when it dropped none.'
       """,
       """
       CREATE TYPE "#{system_schema}"."reconciled_schema_object_kind_$enum"
