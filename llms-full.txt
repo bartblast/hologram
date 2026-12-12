@@ -1801,7 +1801,7 @@ Templates render in the browser too, after an action, and `asset_path/1` raises 
 
 #### Absolute URLs
 
-`asset_path/1` returns a path, not a full URL. Some places need the full URL, like an Open Graph image, an email or a feed. Hologram has no helper for that, so put your site's URL in front of the path:
+`asset_path/1` returns a path, not a full URL. Some places need the full URL, like an Open Graph image, an email or a feed. Hologram has no helper for that yet, so put your site's URL in front of the path:
 
 ```html
 <meta property="og:image" content={"https://example.com" <> asset_path("images/og.png")} />
