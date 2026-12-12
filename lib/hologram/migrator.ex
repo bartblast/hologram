@@ -448,8 +448,8 @@ defmodule Hologram.Migrator do
   belonging to another app or env, a database managed by schema reconciliation outside dev, or
   system tables at a newer layout than the running one (see Hologram.DB.SchemaReconciler.system_schema_version/1, which reads the context's
   optional :system_upgrades). It never upgrades the system tables of a database it finds managed -
-  that is Hologram.DB.SchemaReconciler.upgrade_system_tables!/1, which run/3 runs next in the same
-  transaction.
+  that is Hologram.DB.SchemaReconciler.upgrade_system_tables!/1, which run/3 runs next, once this
+  transaction has committed.
 
   The migration lock is the caller's to hold - run/3 takes it before this runs and keeps it
   for the whole procedure. That exclusion is what makes a virgin database safe, since it is
@@ -2476,16 +2476,13 @@ defmodule Hologram.Migrator do
   # A dev database schema reconciliation manages is refused here too: only the dev boot leaves it
   # for a rebuild.
   defp run_locked(migrations, mapping, context) do
-    {:ok, upgraded} =
-      Connection.transaction(fn ->
-        if ensure_managed!(context) == :rebuild_needed do
-          raise_reconciliation_managed!()
-        end
+    {:ok, status} = Connection.transaction(fn -> ensure_managed!(context) end)
 
-        SchemaReconciler.upgrade_system_tables!(context)
-      end)
+    if status == :rebuild_needed do
+      raise_reconciliation_managed!()
+    end
 
-    SchemaReconciler.log_system_upgrades(upgraded)
+    SchemaReconciler.upgrade_system_tables!(context)
 
     applied = applied_versions()
 

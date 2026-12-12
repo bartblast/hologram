@@ -6304,6 +6304,26 @@ describe("Batches", () => {
       assert.equal(Batches.open("todos").target, "todos");
     });
 
+    it("stamps the place the copy stood at", () => {
+      SyncStream.syncCursor = "cursor-1";
+
+      try {
+        const batch = Batches.open("todos");
+
+        SyncStream.syncCursor = "cursor-2";
+
+        assert.equal(batch.copy, "cursor-1");
+      } finally {
+        SyncStream.syncCursor = null;
+      }
+    });
+
+    it("stamps no copy when the client holds no place yet", () => {
+      SyncStream.syncCursor = null;
+
+      assert.isNull(Batches.open("todos").copy);
+    });
+
     it("puts the batch in the overlay at once, so an action reads its own writes", () => {
       Batches.open("todos");
       wrote("t1");

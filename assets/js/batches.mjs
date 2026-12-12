@@ -1120,12 +1120,14 @@ export default class Batches {
   }
 
   // Stamped with its user here rather than at seal: an action can be suspended across a login, and
-  // what it wrote before and after that is still the work of the user who started it.
+  // what it wrote before and after that is still the work of the user who started it. The copy is
+  // stamped here for the same reason: the action read the rows as they stood when it started.
   static open(target) {
     const batch = new Batch(target);
 
     batch.actorKey = LocalDatabase.actorKey ?? null;
     batch.actorKeyChanges = LocalDatabase.actorKeyChanges;
+    batch.copy = SyncStream.syncCursor;
 
     Batches.#running = batch;
     Overlay.push(batch);

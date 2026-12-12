@@ -19,6 +19,7 @@ describe("Writes", () => {
 
     const batch = {
       actorKey: "i42",
+      copy: "cursor-1",
       id: "4fXPgrMlrHtYA9xPEmAuCe",
       seq: 7,
       writes: [
@@ -120,6 +121,7 @@ describe("Writes", () => {
       assert.deepStrictEqual(JSON.parse(sentBody()), {
         actor_key: "i42",
         batch_id: "4fXPgrMlrHtYA9xPEmAuCe",
+        copy: "cursor-1",
         data_model_digest: "test-data-model-digest",
         instance_id: "test-instance-id",
         replica_id: "test-replica-id",
@@ -183,6 +185,17 @@ describe("Writes", () => {
 
       assert.property(body, "actor_key");
       assert.isNull(body.actor_key);
+    });
+
+    it("sends a batch made against no copy with a null copy", async () => {
+      responding({overridden_values: {}, status: "confirmed"});
+
+      await Writes.send({...batch, copy: null});
+
+      const body = JSON.parse(sentBody());
+
+      assert.property(body, "copy");
+      assert.isNull(body.copy);
     });
 
     it("sends a big integer as its digits", async () => {
