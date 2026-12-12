@@ -786,13 +786,19 @@ defmodule Hologram.WriteBatch do
 
   # Weighed only once the row would come back, so a write the delete beats is dropped quietly only
   # where a newer one would have restored it, and anything else answers as a row that isn't there.
+  # The row is read once more before that answer: a concurrent batch can have brought it back since
+  # the first read, which found nothing to lock and so held nothing back.
   defp restore_written(%Write{entity_id: id, entity_type: entity_type} = write, index, batch) do
     with copy_seq when copy_seq != nil <- copy_seq(batch.copy),
          {:ok, _row} <- restore_deleted({entity_type, id}, copy_seq, [], write.stamp) do
       EntityOperations.get(entity_type, id, lock: :update)
     else
-      {:error, :older_than_delete} -> :dropped
-      _not_restored -> Connection.rollback({:rejected, index, :entity_not_found})
+      {:error, :older_than_delete} ->
+        :dropped
+
+      _not_restored ->
+        EntityOperations.get(entity_type, id, lock: :update) ||
+          Connection.rollback({:rejected, index, :entity_not_found})
     end
   end
 
