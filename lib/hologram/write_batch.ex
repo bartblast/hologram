@@ -414,7 +414,7 @@ defmodule Hologram.WriteBatch do
   # reads it.
   defp apply_write(%Write{op: :update} = write, followers, index, batch) do
     case lock_row(write, index, batch) do
-      :dropped -> {%{}, nil}
+      :dropped -> {dropped_values(write), :dropped}
       row -> apply_update(write, row, followers, index, batch)
     end
   end
@@ -483,7 +483,7 @@ defmodule Hologram.WriteBatch do
   defp apply_write(%Write{op: op} = write, followers, index, batch)
        when op in [:add_relationship, :delete_relationship] do
     case lock_row(write, index, batch) do
-      :dropped -> {%{}, nil}
+      :dropped -> {dropped_values(write), :dropped}
       _row -> apply_edges(write, followers, index, batch)
     end
   end
@@ -584,7 +584,8 @@ defmodule Hologram.WriteBatch do
     |> put_created(write)
     |> put_dropped(write, spec)
     |> put_verdict(:overridden_values, key, lost)
-    |> put_verdict(:specs, key, spec)
+    |> put_dropped_followers(followers, index, spec)
+    |> put_verdict(:specs, key, if(spec == :dropped, do: nil, else: spec))
   rescue
     # A denial is the one refusal the executor RAISES rather than returns, because on the server it
     # is a programming error to write what the acting user may not. Here it is an ordinary answer:
@@ -802,6 +803,30 @@ defmodule Hologram.WriteBatch do
     end
   end
 
+  # Everything a write the delete of its row beat had set, so that a browser that has the row again
+  # by the time the answer comes, from a frame of whoever brought it back, applies none of it: an
+  # edge under its relationship, an update's values under their names and its moves under
+  # "$attribute_ops", the way a browser reads an answer.
+  defp dropped_values(%Write{op: op} = write)
+       when op in [:add_relationship, :delete_relationship],
+       do: %{Atom.to_string(write.relationship) => write.target_id}
+
+  defp dropped_values(%Write{attribute_ops: attribute_ops} = write) do
+    values = lost_values(write, Map.keys(write.new_data))
+
+    if attribute_ops == %{} do
+      values
+    else
+      Map.put(
+        values,
+        "$attribute_ops",
+        Map.new(attribute_ops, fn {name, {:increment, amount}} ->
+          {Atom.to_string(name), %{"increment" => Codec.encode_wire(amount, :integer)}}
+        end)
+      )
+    end
+  end
+
   # What the write tried to set and did not, spelled as the client sent it. This is the only place
   # a losing value survives: it never reached the row, so it is in no log, and a batch that was
   # CONFIRMED keeps no writes. A dropped revocation answers the grant it stated. Any other dropped
@@ -858,7 +883,7 @@ defmodule Hologram.WriteBatch do
         [untranslated_values, translation.info.unwritten, unchanged_values(translation)],
         lost,
         fn unsaved, acc ->
-          Map.merge(acc, unsaved, fn _position, named, more -> Map.merge(named, more) end)
+          Map.merge(acc, unsaved, fn _position, named, more -> merge_answered(named, more) end)
         end
       )
 
@@ -870,6 +895,24 @@ defmodule Hologram.WriteBatch do
   end
 
   defp old_answer(answer, _translation), do: answer
+
+  # The moves go under "$attribute_ops" by their names in the old model, like the values.
+  defp old_value("$attribute_ops", ops, names, _sent),
+    do: {"$attribute_ops", Map.new(ops, fn {name, op} -> {Map.get(names, name, name), op} end)}
+
+  defp old_value(name, value, names, sent) do
+    old_name = Map.get(names, name, name)
+
+    {old_name, Map.get(sent, old_name, value)}
+  end
+
+  # Two answers for one write, with the moves of both kept.
+  defp merge_answered(values, more) do
+    Map.merge(values, more, fn
+      "$attribute_ops", ops, more_ops -> Map.merge(ops, more_ops)
+      _name, _value, more_value -> more_value
+    end)
+  end
 
   # What the writes sent back unchanged. The browser keeps the value it held, with its revision.
   defp unchanged_values(%{info: info, sent: sent}) do
@@ -889,7 +932,7 @@ defmodule Hologram.WriteBatch do
     names = Map.get(info.names, position, %{})
     filled = Map.get(info.filled, position, [])
     {moved, own} = Enum.split_with(lost, fn {key, _values} -> is_map_key(info.moved, key) end)
-    own_values = Enum.reduce(own, %{}, fn {_key, values}, acc -> Map.merge(acc, values) end)
+    own_values = Enum.reduce(own, %{}, fn {_key, values}, acc -> merge_answered(acc, values) end)
 
     sent =
       case sent_write(sent_writes, position) do
@@ -911,9 +954,7 @@ defmodule Hologram.WriteBatch do
     |> then(&Map.take(sent, &1))
     |> Map.merge(
       for {name, value} <- own_values, name not in filled, into: %{} do
-        old_name = Map.get(names, name, name)
-
-        {old_name, Map.get(sent, old_name, value)}
+        old_value(name, value, names, sent)
       end
     )
   end
@@ -1127,6 +1168,23 @@ defmodule Hologram.WriteBatch do
   end
 
   defp put_dropped(verdicts, _write, _spec), do: verdicts
+
+  # A call's edges land or go together, so the edges following a dropped write are dropped with it,
+  # each answered under its own place, which is where the browser looks for it.
+  defp put_dropped_followers(verdicts, followers, index, :dropped) do
+    followers
+    |> Enum.with_index(index + 1)
+    |> Enum.reduce(verdicts, fn {follower, follower_index}, verdicts ->
+      put_verdict(
+        verdicts,
+        :overridden_values,
+        Integer.to_string(follower_index),
+        dropped_values(follower)
+      )
+    end)
+  end
+
+  defp put_dropped_followers(verdicts, _followers, _index, _spec), do: verdicts
 
   # Only an answer that can carry a row names the digest of the sync tokens. A row it carries is
   # numbered by the log: one the batch reads as it runs, or a grant a replay reads again (see

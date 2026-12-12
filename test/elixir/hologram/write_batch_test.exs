@@ -4556,7 +4556,10 @@ defmodule Hologram.WriteBatchTest do
         )
       ]
 
-      assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes, copy: copy), server())
+      assert {:ok, %{"status" => "confirmed", "overridden_values" => overridden_values}} =
+               run(envelope(writes, copy: copy), server())
+
+      assert overridden_values == %{"0" => %{"title" => "edited"}}
 
       assert EntityOperations.get(Todo, task.id) == nil
       assert %Project{name: "renamed"} = EntityOperations.get(Project, project.id)
@@ -4584,9 +4587,60 @@ defmodule Hologram.WriteBatchTest do
       assert count_edges(Board, :projects, board.id, project.id) == 1
     end
 
+    test "answers the moves of a dropped update of a row deleted after the copy" do
+      row = create_counter(5)
+      copy = copy_cursor()
+      deleted_stamp = stamp_above(row)
+      :ok = EntityOperations.delete(Module20, row.id, stamp: deleted_stamp)
+
+      write =
+        update_write(Module20, row.id, %{"label" => "edited"},
+          attribute_ops: %{"count" => %{"increment" => 1}},
+          stamp: deleted_stamp
+        )
+
+      assert {:ok, %{"status" => "confirmed", "overridden_values" => overridden_values}} =
+               run(envelope([write], copy: copy), server())
+
+      assert overridden_values == %{
+               "0" => %{
+                 "$attribute_ops" => %{"count" => %{"increment" => 1}},
+                 "label" => "edited"
+               }
+             }
+
+      assert EntityOperations.get(Module20, row.id) == nil
+    end
+
+    test "answers the edges of the call of a dropped update of a row deleted after the copy" do
+      board = DB.create!(Board.new())
+      project = create_project()
+      copy = copy_cursor()
+      deleted_stamp = stamp_above(board)
+      :ok = EntityOperations.delete(Board, board.id, stamp: deleted_stamp)
+
+      writes = [
+        update_write(Board, board.id, %{"name" => "renamed"}, stamp: deleted_stamp),
+        same_call(
+          edge_write("add_relationship", Board, board.id, "projects", project.id,
+            stamp: deleted_stamp
+          )
+        )
+      ]
+
+      assert {:ok, %{"status" => "confirmed", "overridden_values" => overridden_values}} =
+               run(envelope(writes, copy: copy), server())
+
+      assert overridden_values == %{
+               "0" => %{"name" => "renamed"},
+               "1" => %{"projects" => project.id}
+             }
+    end
+
     test "drops an edge write of a row deleted after the copy that the delete is newer than" do
       board = DB.create!(Board.new())
       project = create_project()
+      other_project = create_project()
       copy = copy_cursor()
       deleted_stamp = stamp_above(board)
       :ok = EntityOperations.delete(Board, board.id, stamp: deleted_stamp)
@@ -4595,13 +4649,24 @@ defmodule Hologram.WriteBatchTest do
         edge_write("add_relationship", Board, board.id, "projects", project.id,
           stamp: deleted_stamp
         ),
+        same_call(
+          edge_write("add_relationship", Board, board.id, "projects", other_project.id,
+            stamp: deleted_stamp
+          )
+        ),
         update_write(Project, project.id, %{"name" => "renamed"},
           base_revisions: base_revisions(project),
           stamp: stamp_above(project)
         )
       ]
 
-      assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes, copy: copy), server())
+      assert {:ok, %{"status" => "confirmed", "overridden_values" => overridden_values}} =
+               run(envelope(writes, copy: copy), server())
+
+      assert overridden_values == %{
+               "0" => %{"projects" => project.id},
+               "1" => %{"projects" => other_project.id}
+             }
 
       assert EntityOperations.get(Board, board.id) == nil
       assert %Project{name: "renamed"} = EntityOperations.get(Project, project.id)
