@@ -1850,9 +1850,10 @@ defmodule Hologram.WriteBatch do
       with false <-
              Reflection.job?(entity_type) or Reflection.user_entity?(entity_type) or
                target in restoring,
-           %{} = entity <- EntityOperations.deleted_since(entity_type, id, copy_seq, replica_id),
+           {entity, _delete_seq} = deleted <-
+             EntityOperations.deleted_since(entity_type, id, copy_seq, replica_id),
            :ok <- restore_chain(entity, copy_seq, [target | restoring]),
-           {:ok, row} <- EntityOperations.restore(entity),
+           {:ok, row} <- EntityOperations.restore(deleted),
            true <- Auth.can?(Context.actor_user_id(), :read, row),
            :newer <- weigh_against_delete(stamp, entity) do
         row

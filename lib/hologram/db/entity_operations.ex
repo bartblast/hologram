@@ -199,15 +199,16 @@ defmodule Hologram.DB.EntityOperations do
   # settable field's revision is the delete's stamp, so once restore/1 puts the row back, an edit made
   # before the delete loses against it and one made after it wins, whatever order they arrive in. The
   # metadata's stamp is the delete's too, for a caller to weigh an edit of a type with no settable
-  # fields against it.
+  # fields against it. Returned with the delete's seq, which restore/1 checks is still the newest.
   # Nil when the row stands, when no delete sits above the seq, when the newest was written under
   # another model or by a batch of the given replica, whose writer knew the row was gone, or when a
   # value it kept doesn't read back as its field's type.
   @doc false
-  @spec deleted_since(module, String.t(), non_neg_integer, String.t()) :: struct | nil
+  @spec deleted_since(module, String.t(), non_neg_integer, String.t()) ::
+          {struct, pos_integer} | nil
   def deleted_since(entity_type, id, seq, replica_id) do
     with nil <- get(entity_type, id),
-         %{old_data: old_data, written_at: deleted_at} <-
+         %{old_data: old_data, seq: delete_seq, written_at: deleted_at} <-
            Oplog.last_delete_after(entity_type, id, seq, Model.digest(), replica_id),
          {:ok, fields} <- decode_deleted(entity_type, old_data) do
       revision = DateTime.to_unix(deleted_at, :microsecond)
@@ -218,10 +219,13 @@ defmodule Hologram.DB.EntityOperations do
             into: %{},
             do: {field_name(column), revision}
 
-      struct!(
-        entity_type,
-        Map.merge(fields, %{id: id, __meta__: %Metadata{revisions: revisions, stamp: revision}})
-      )
+      entity =
+        struct!(
+          entity_type,
+          Map.merge(fields, %{id: id, __meta__: %Metadata{revisions: revisions, stamp: revision}})
+        )
+
+      {entity, delete_seq}
     else
       _not_deleted -> nil
     end
@@ -240,15 +244,15 @@ defmodule Hologram.DB.EntityOperations do
   # first, not every field that would: a caller asks only whether the row came back. A row deleted
   # again since it was read is refused with :deleted_again, for the caller to read it once more.
   @doc false
-  @spec restore(struct) ::
+  @spec restore({struct, pos_integer}) ::
           {:ok, struct} | {:error, %{atom => list(atom | {atom, any})} | :deleted_again}
-  def restore(entity) do
+  def restore({entity, delete_seq}) do
     entity_type = entity.__struct__
 
     result =
       case Entity.validate(entity) do
         :ok ->
-          Connection.transaction(fn -> insert_restored(entity) end)
+          Connection.transaction(fn -> insert_restored(entity, delete_seq) end)
 
         {:error, violations} ->
           {:error, violations}
@@ -1159,14 +1163,14 @@ defmodule Hologram.DB.EntityOperations do
     end
   end
 
-  defp insert_restored(entity) do
+  defp insert_restored(entity, delete_seq) do
     times = Map.take(entity, [:created_at, :updated_at])
 
     {stamped_entity, result} =
       insert(entity, ~s| ON CONFLICT ("id") DO NOTHING|, entity.__meta__.revisions, times)
 
     with [[seq]] <- result.rows do
-      deleted_again!(entity)
+      deleted_again!(entity, delete_seq)
 
       effect = create_effect(stamped_entity, seq)
 
@@ -1183,15 +1187,9 @@ defmodule Hologram.DB.EntityOperations do
   # The delete the row was read from is read without a lock, so others can bring the row back, edit
   # it and delete it again before the insert: the row would then come back older than that delete.
   # Checked once the insert holds the id, after which no other delete of it can land.
-  defp deleted_again!(%{__struct__: entity_type, id: id, __meta__: %{stamp: stamp}}) do
-    case Oplog.last_delete_written_at(entity_type, id) do
-      %DateTime{} = written_at ->
-        if DateTime.to_unix(written_at, :microsecond) != stamp,
-          do: Connection.rollback(:deleted_again)
-
-      nil ->
-        Connection.rollback(:deleted_again)
-    end
+  defp deleted_again!(%{__struct__: entity_type, id: id}, delete_seq) do
+    if Oplog.last_delete_seq(entity_type, id) != delete_seq,
+      do: Connection.rollback(:deleted_again)
   end
 
   # The fields a delete kept in the log, from their JSON form: every settable one, and the row's

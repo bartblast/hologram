@@ -2124,7 +2124,9 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       revision = DateTime.to_unix(deleted_at, :microsecond)
 
-      entity = deleted_since(Module2, created.id, seq, @replica_id)
+      {entity, delete_seq} = deleted_since(Module2, created.id, seq, @replica_id)
+
+      assert delete_seq == Oplog.last_serial()
 
       assert %Module2{a: true, b: 7, c: "edited"} = entity
       assert entity.id == created.id
@@ -2147,7 +2149,9 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       :ok = delete(Module3, created.id)
 
-      assert %Module3{c_id: c_id, b_id: nil} = deleted_since(Module3, created.id, 0, @replica_id)
+      assert {%Module3{c_id: c_id, b_id: nil}, _delete_seq} =
+               deleted_since(Module3, created.id, 0, @replica_id)
+
       assert c_id == target.id
     end
 
@@ -2403,7 +2407,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert %Module2{a: true, b: 7, c: "kept"} = restored
       assert restored.created_at == created.created_at
       assert restored.updated_at == created.updated_at
-      assert restored.__meta__.revisions == deleted.__meta__.revisions
+      assert restored.__meta__.revisions == elem(deleted, 0).__meta__.revisions
       assert restored.server_created_seq > created.server_created_seq
       assert restored.server_updated_seq == restored.server_created_seq
       assert DateTime.after?(restored.server_created_at, created.server_created_at)
