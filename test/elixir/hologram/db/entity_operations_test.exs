@@ -2126,7 +2126,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       {entity, delete_seq} = deleted_since(Module2, created.id, seq, @replica_id)
 
-      assert delete_seq == Oplog.last_serial()
+      assert delete_seq == Oplog.last_delete_seq(Module2, created.id)
 
       assert %Module2{a: true, b: 7, c: "edited"} = entity
       assert entity.id == created.id
