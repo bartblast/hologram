@@ -1739,7 +1739,7 @@ A new Phoenix app keeps its built stylesheets and JavaScript out of git, so a fr
 
 #### Linking Assets with asset_path/1
 
-Pass the path without a leading slash. For a release, run `mix assets.deploy` before `mix release`. It makes the copies with a hash in their names. Then `asset_path("assets/css/app.css")` then returns a path like `/assets/css/app-<hash>.css`. Without those copies, as in development, it returns `/assets/css/app.css`.
+Pass the path without a leading slash. For a release, run `mix assets.deploy` before `mix release`. It makes the copies with a hash in their names. Then `asset_path("assets/css/app.css")` returns a path like `/assets/css/app-<hash>.css`. Without those copies, as in development, it returns `/assets/css/app.css`.
 
 If no file in `priv/static` matches the path, for example because it starts with a slash, `asset_path/1` raises `Hologram.AssetNotFoundError`. Templates also render again in the browser after an action, and `asset_path/1` raises the same error there.
 
