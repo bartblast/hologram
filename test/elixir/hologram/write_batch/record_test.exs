@@ -283,7 +283,7 @@ defmodule Hologram.WriteBatch.RecordTest do
       project = {Module14, Entity.generate_id()}
       task_1 = {Module15, Entity.generate_id()}
       task_2 = {Module15, Entity.generate_id()}
-      time = DateTime.utc_now(:microsecond)
+      time = ~U[2020-01-01 00:00:00.000000Z]
 
       confirmed_dropping(@replica_id, 1, [task_1])
       confirmed_dropping(@replica_id, 2, [project])
@@ -303,7 +303,7 @@ defmodule Hologram.WriteBatch.RecordTest do
 
     test "leaves out another replica's batch" do
       task = {Module15, Entity.generate_id()}
-      time = DateTime.utc_now(:microsecond)
+      time = ~U[2020-01-01 00:00:00.000000Z]
 
       confirmed_dropping(@other_replica_id, 1, [task])
 
@@ -312,7 +312,7 @@ defmodule Hologram.WriteBatch.RecordTest do
 
     test "leaves out a row of another type with the same id" do
       id = Entity.generate_id()
-      time = DateTime.utc_now(:microsecond)
+      time = ~U[2020-01-01 00:00:00.000000Z]
 
       confirmed_dropping(@replica_id, 1, [{Module14, id}])
 
