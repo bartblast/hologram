@@ -38,6 +38,8 @@ defmodule Hologram.Sync.FinalSeqTest do
       put_back({FinalSeq, :doubts}, doubts_before)
     end)
 
+    # Neither is written in place: a cell published under the same digest and run would be.
+    :persistent_term.erase({FinalSeq, :published})
     :persistent_term.erase({FinalSeq, :doubts})
     put_doubt_counter(Instance.default())
 
