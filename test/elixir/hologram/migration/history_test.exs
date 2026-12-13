@@ -172,6 +172,26 @@ defmodule Hologram.Migration.HistoryTest do
       assert positions(build(%{}, migrations), readded) == :error
     end
 
+    # The release dropped the first two files, but the first still records the third's digest.
+    test "places no bare data model digest a recorded version without a file has too" do
+      migrations = [
+        %{ops: @create, version: "20260103000000000"},
+        %{ops: [@add_note], version: "20260104000000000"}
+      ]
+
+      recorded = %{
+        "20260101000000000" => "h1",
+        "20260102000000000" => "h2",
+        "20260103000000000" => "h1",
+        "20260104000000000" => "h4"
+      }
+
+      history = build(recorded, migrations)
+
+      assert positions(history, "h1") == :error
+      assert positions(history, "h4") == {:ok, ["20260104000000000"]}
+    end
+
     test "places no recorded version the release has no file for" do
       history = build(%{"20260101000000000" => "h1"}, [])
 

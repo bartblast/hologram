@@ -78,9 +78,9 @@ defmodule Hologram.Migration.History do
   one point, listed as the one version it stands for.
 
   A bundle built before client digests carries the bare data model digest of its point instead. The
-  history places that digest too while only one point has it, under either of its two digests. When
-  more do, the files between them may have swapped or re-added names, which it can't tell from the
-  digest, so it places it nowhere.
+  history places that digest too while only one point has it, under either of its two digests,
+  counting the recorded versions the release has no file for. When more do, the files between them
+  may have swapped or re-added names, which it can't tell from the digest, so it places it nowhere.
 
   The history also holds the digest of the data model all the files fold to, which is the running
   model's when the release is consistent, and the client digest of a build with all of them.
@@ -118,15 +118,23 @@ defmodule Hologram.Migration.History do
       end)
 
     data_model_digest = Model.digest(model)
+    filed = MapSet.new(migrations, & &1.version)
+
+    # A recorded version the release has no file for still holds its digest, so it counts.
+    holders =
+      Enum.reduce(recorded, bare, fn {version, digest}, acc ->
+        Map.update(acc, digest, MapSet.new([version]), &MapSet.put(&1, version))
+      end)
 
     %{
       applied: applied,
       bare_positions:
         for(
-          {digest, versions} <- bare,
-          MapSet.size(versions) == 1,
+          {digest, versions} <- holders,
+          [version] <- [MapSet.to_list(versions)],
+          MapSet.member?(filed, version),
           into: %{},
-          do: {digest, MapSet.to_list(versions)}
+          do: {digest, [version]}
         ),
       client_digest: client_digest(data_model_digest, Enum.map(migrations, & &1.version)),
       data_model_digest: data_model_digest,
