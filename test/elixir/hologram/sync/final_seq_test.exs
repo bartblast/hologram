@@ -759,6 +759,46 @@ defmodule Hologram.Sync.FinalSeqTest do
       refute_received {:called, _limit}
     end
 
+    test "pins no digest when a doubt is added while it runs under a pin of 0" do
+      :ok = publish_checked(0, @sync_tokens_digest)
+
+      assert with_pinned(fn ->
+               with_limit(fn limit ->
+                 doubt(Instance.default(), @other_run)
+                 send(self(), {:called, limit})
+               end)
+
+               :ok = vouch(@run, doubts())
+
+               {current(), sync_tokens_digest()}
+             end) == {0, nil}
+
+      assert_received {:called, 0}
+      refute_received {:called, _limit}
+    end
+
+    test "pins no digest under a pin of 0 a doubt was added to before it" do
+      :ok = publish_checked(0, @sync_tokens_digest)
+
+      assert with_pinned(fn ->
+               doubt(Instance.default(), @other_run)
+               :ok = vouch(@run, doubts())
+               with_limit(fn _limit -> :read end)
+
+               {current(), sync_tokens_digest()}
+             end) == {0, nil}
+    end
+
+    test "keeps the digest of a pin of 0 when no doubt is added" do
+      :ok = publish_checked(0, @sync_tokens_digest)
+
+      assert with_pinned(fn ->
+               with_limit(fn _limit -> :read end)
+
+               {current(), sync_tokens_digest()}
+             end) == {0, @sync_tokens_digest}
+    end
+
     test "calls the function once under a pin of a given limit" do
       :ok = publish_checked(4_216, @sync_tokens_digest)
 

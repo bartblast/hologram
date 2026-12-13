@@ -254,7 +254,9 @@ defmodule Hologram.Sync.FinalSeq do
   it: then it calls it again with 0 and returns what that returns, and pins 0 and no digest when a
   pin is set. Under a pin of the published pair whose doubt count has moved since it was taken, it
   pins 0 and no digest first and calls it once with 0. A limit of 0 hides every number anyway, so
-  it's called once. So the function has to be one that can run twice, like a read.
+  it's called once, and under a pin of the published pair it pins 0 and no digest once a doubt was
+  added before it returns, since the digest it pinned may be gone. So the function has to be one
+  that can run twice, like a read.
 
   For a function that runs a statement under the limit: the statement can wait for a connection
   long enough for the server to restart, and then run on one that opened in the new run, which adds
@@ -264,13 +266,14 @@ defmodule Hologram.Sync.FinalSeq do
   def with_limit(fun) do
     case current_state() do
       {seq, _sync_tokens_digest, doubts} when is_integer(doubts) and seq > 0 ->
-        if doubted_since?(doubts) do
-          call_unchecked(fun)
-        else
-          result = fun.(seq)
+        if doubted_since?(doubts), do: call_unchecked(fun), else: call_checked(fun, seq, doubts)
 
-          if doubted_since?(doubts), do: call_unchecked(fun), else: result
-        end
+      {0, _sync_tokens_digest, doubts} when is_integer(doubts) ->
+        result = fun.(0)
+
+        if Process.get(@pin_key) && doubted_since?(doubts), do: put_unchecked_pin()
+
+        result
 
       {seq, _sync_tokens_digest, _doubts} ->
         fun.(seq)
@@ -322,6 +325,13 @@ defmodule Hologram.Sync.FinalSeq do
       pin ->
         pin
     end
+  end
+
+  # Calls the function with the limit, and again with 0 when a doubt was added while it ran.
+  defp call_checked(fun, seq, doubts) do
+    result = fun.(seq)
+
+    if doubted_since?(doubts), do: call_unchecked(fun), else: result
   end
 
   # Pins 0 and no digest when a pin is set, and calls the function with 0.

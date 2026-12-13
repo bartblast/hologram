@@ -66,7 +66,7 @@ defmodule Hologram.DB.QueryRunnerFinalLimitTest do
   defp blocked_on_checkout?(task) do
     case Process.info(task.pid, [:status, :current_stacktrace]) do
       [status: :waiting, current_stacktrace: stacktrace] ->
-        Enum.any?(stacktrace, &match?({FinalSeq, :with_limit, _arity, _location}, &1)) and
+        Enum.any?(stacktrace, &match?({FinalSeq, _function, _arity, _location}, &1)) and
           Enum.any?(stacktrace, &match?({DBConnection, :checkout, _arity, _location}, &1))
 
       _running_or_gone ->
