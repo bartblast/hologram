@@ -35,6 +35,12 @@ defmodule Hologram.ExJsConsistency.ComprehensionTest do
 
       assert result == [{1, 1}, {1, 11}, {2, 2}, {2, 12}]
     end
+
+    test "a match in a generator's enumerable doesn't drop items" do
+      result = for z <- elem({y, y} = {[1, 3], [1, 3]}, 0), do: z
+
+      assert result == [1, 3]
+    end
   end
 
   describe "bitstring generator" do
@@ -113,6 +119,12 @@ defmodule Hologram.ExJsConsistency.ComprehensionTest do
         end
 
       assert error.original == {:bad_generator, [1, 2]}
+    end
+
+    test "a match in the source doesn't drop items" do
+      result = for <<b <- elem({y, y} = {<<1, 2>>, <<1, 2>>}, 0)>>, do: b
+
+      assert result == [1, 2]
     end
   end
 

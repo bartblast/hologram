@@ -2896,7 +2896,8 @@ export default class Interpreter {
     }
 
     if (qualifier.type === "bitstring_generator") {
-      const source = qualifier.body(context);
+      // A match in the source stays pending on a throwaway copy: later qualifiers can't see it.
+      const source = qualifier.body(Interpreter.cloneContext(context));
 
       if (!Type.isBitstring(source)) {
         Erlang["error/1"](Type.tuple([Type.atom("bad_generator"), source]));
@@ -2939,7 +2940,10 @@ export default class Interpreter {
       return;
     }
 
-    const list = Elixir_Enum["to_list/1"](qualifier.body(context)).data;
+    // A match in the source stays pending on a throwaway copy: later qualifiers can't see it.
+    const list = Elixir_Enum["to_list/1"](
+      qualifier.body(Interpreter.cloneContext(context)),
+    ).data;
 
     for (const item of list) {
       const contextClone = Interpreter.cloneContext(context);
@@ -2990,7 +2994,8 @@ export default class Interpreter {
     }
 
     if (qualifier.type === "bitstring_generator") {
-      const source = await qualifier.body(context);
+      // A match in the source stays pending on a throwaway copy: later qualifiers can't see it.
+      const source = await qualifier.body(Interpreter.cloneContext(context));
 
       if (!Type.isBitstring(source)) {
         Erlang["error/1"](Type.tuple([Type.atom("bad_generator"), source]));
@@ -3033,7 +3038,10 @@ export default class Interpreter {
       return;
     }
 
-    const list = Elixir_Enum["to_list/1"](await qualifier.body(context)).data;
+    // A match in the source stays pending on a throwaway copy: later qualifiers can't see it.
+    const list = Elixir_Enum["to_list/1"](
+      await qualifier.body(Interpreter.cloneContext(context)),
+    ).data;
 
     for (const item of list) {
       const contextClone = Interpreter.cloneContext(context);

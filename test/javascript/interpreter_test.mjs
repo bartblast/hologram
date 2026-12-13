@@ -422,6 +422,42 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("a match in a generator's enumerable doesn't drop items", async () => {
+      // for z <- elem({y, y} = {[1, 3], [1, 3]}, 0), do: z
+
+      const list = Type.list([Type.integer(1), Type.integer(3)]);
+
+      const generator = {
+        type: "generator",
+        match: Type.variablePattern("z"),
+        guards: [],
+        body: async (context) =>
+          Erlang["element/2"](
+            Type.integer(1),
+            Interpreter.matchOperator(
+              Type.tuple([list, list]),
+              Type.tuple([
+                Type.variablePattern("y"),
+                Type.variablePattern("y"),
+              ]),
+              context,
+            ),
+          ),
+      };
+
+      const result = await Interpreter.asyncComprehension(
+        [generator],
+        Type.list(),
+        false,
+        async (context) => context.vars.z,
+        context,
+      );
+
+      assert.deepStrictEqual(result, list);
+      assert.notProperty(context.vars, "y");
+      assert.notProperty(context.vars, "__matched__");
+    });
+
     it("removes duplicate results when the unique flag is set", async () => {
       // for x <- [1, 2, 1], uniq: true, do: x
 
@@ -2052,6 +2088,42 @@ describe("Interpreter", () => {
 
         Elixir_Enum["to_list/1"].restore();
       });
+
+      it("a match in a generator's enumerable doesn't drop items", () => {
+        // for z <- elem({y, y} = {[1, 3], [1, 3]}, 0), do: z
+
+        const list = Type.list([Type.integer(1), Type.integer(3)]);
+
+        const generator = {
+          type: "generator",
+          match: Type.variablePattern("z"),
+          guards: [],
+          body: (context) =>
+            Erlang["element/2"](
+              Type.integer(1),
+              Interpreter.matchOperator(
+                Type.tuple([list, list]),
+                Type.tuple([
+                  Type.variablePattern("y"),
+                  Type.variablePattern("y"),
+                ]),
+                context,
+              ),
+            ),
+        };
+
+        const result = Interpreter.comprehension(
+          [generator],
+          Type.list(),
+          false,
+          (context) => context.vars.z,
+          context,
+        );
+
+        assert.deepStrictEqual(result, list);
+        assert.notProperty(context.vars, "y");
+        assert.notProperty(context.vars, "__matched__");
+      });
     });
 
     describe("bitstring generator", () => {
@@ -2477,6 +2549,50 @@ describe("Interpreter", () => {
             Type.list([Type.integer(1), Type.integer(2)]),
           ]),
         );
+      });
+
+      it("a match in the source doesn't drop items", () => {
+        // for <<b <- elem({y, y} = {<<1, 2>>, <<1, 2>>}, 0)>>, do: b
+
+        const bitstring = Type.bitstring([
+          Type.bitstringSegment(Type.integer(1), {type: "integer"}),
+          Type.bitstringSegment(Type.integer(2), {type: "integer"}),
+        ]);
+
+        const generator = {
+          type: "bitstring_generator",
+          match: Type.bitstringPattern([
+            Type.bitstringSegment(Type.variablePattern("b"), {type: "integer"}),
+          ]),
+          body: (context) =>
+            Erlang["element/2"](
+              Type.integer(1),
+              Interpreter.matchOperator(
+                Type.tuple([bitstring, bitstring]),
+                Type.tuple([
+                  Type.variablePattern("y"),
+                  Type.variablePattern("y"),
+                ]),
+                context,
+              ),
+            ),
+        };
+
+        const result = Interpreter.comprehension(
+          [generator],
+          Type.list(),
+          false,
+          (context) => context.vars.b,
+          context,
+        );
+
+        assert.deepStrictEqual(
+          result,
+          Type.list([Type.integer(1), Type.integer(2)]),
+        );
+
+        assert.notProperty(context.vars, "y");
+        assert.notProperty(context.vars, "__matched__");
       });
     });
 
