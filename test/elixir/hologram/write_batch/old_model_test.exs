@@ -287,6 +287,53 @@ defmodule Hologram.WriteBatch.OldModelTest do
     assert %{phase: "draft", signer: "ann"} = EntityOperations.get(Task, task.id)
   end
 
+  # A bundle of a Hologram from before client digests sends the bare digest of its model.
+  test "lands an old update from a bundle built before client digests under its current name" do
+    task = create_task()
+    batch = envelope([update_write(task, %{"stage" => "review"})], data_model_digest: @old_digest)
+
+    assert {:ok, %{"status" => "confirmed"}} = run(batch, server())
+
+    assert EntityOperations.get(Task, task.id).phase == "review"
+  end
+
+  # Its bare digest is the running model's, and a bundle of either point sends it, one with a
+  # task's phase and signer the other way around.
+  test "refuses the batch of a bundle built before client digests whose digest two points have" do
+    swap =
+      for {from, to} <- [phase: :middle, signer: :phase, middle: :signer],
+          do: %{op: :rename_attribute, entity_type: Task, from: from, to: to}
+
+    migrations = [
+      %{
+        ops: [
+          %{op: :create_entity_type, entity_type: Task},
+          %{op: :add_attribute, entity_type: Task, name: :phase, type: :string, opts: []},
+          %{op: :add_attribute, entity_type: Task, name: :signer, type: :string, opts: []}
+        ],
+        version: @old_version
+      },
+      %{ops: swap, version: @current_version}
+    ]
+
+    recorded = %{@old_version => Model.digest(), @current_version => Model.digest()}
+    history = %{History.build(recorded, migrations) | data_model_digest: Model.digest()}
+
+    :persistent_term.put({History, :history, Model.digest()}, {:ok, history})
+
+    :persistent_term.put(
+      {History, :client_digest, Model.digest()},
+      History.client_digest(Model.digest(), [@old_version, @current_version])
+    )
+
+    task = create_task()
+    batch = envelope([update_write(task, %{"phase" => "ann"})], data_model_digest: Model.digest())
+
+    assert run(batch, server()) == rejected(nil, :unknown_data_model)
+
+    assert EntityOperations.get(Task, task.id).phase == "draft"
+  end
+
   test "lands an old edge of a renamed relationship under its current name" do
     task = create_task()
     label = DB.create!(Label.new())

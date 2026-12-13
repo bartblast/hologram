@@ -228,6 +228,16 @@ defmodule Hologram.Sync.HandshakeTest do
       assert Lens.old_attribute(lens, Module2, :c) == :title
     end
 
+    # A bundle of a Hologram from before client digests sends the bare digest of its model.
+    test "serves a client built before client digests through a lens" do
+      stand_history()
+
+      assert {:sync, MyApp.BoardPage, nil, @policy_digest, false, %{lens: lens, types: [Module2]}} =
+               check(old_greeting(%{data_model_digest: "0ld"}))
+
+      assert Lens.old_attribute(lens, Module2, :c) == :title
+    end
+
     # The current rules name what the current model calls things, and would be judged over rows in
     # the client's shape.
     test "never says an old client's rules are behind" do
@@ -341,6 +351,21 @@ defmodule Hologram.Sync.HandshakeTest do
 
       assert Lens.old_attribute(lens, Module2, :title) == :subtitle
       assert Lens.old_attribute(lens, Module2, :subtitle) == :title
+    end
+
+    # The table records the running model's digest for both points, and a bundle of either one
+    # from before client digests sends it bare.
+    test "reloads a client built before client digests across a swap that keeps the model digest" do
+      stand_swap()
+
+      {:ok, %{migrations: migrations}} = :persistent_term.get({History, :history, Model.digest()})
+      recorded = %{@old_version => Model.digest(), @current_version => Model.digest()}
+      history = %{Lens.history(recorded, migrations) | data_model_digest: Model.digest()}
+
+      :persistent_term.put({History, :history, Model.digest()}, {:ok, history})
+
+      assert check(old_greeting(%{data_model_digest: Model.digest()})) ==
+               {:reload, :data_model_digest}
     end
 
     test "serves a client sending the running build's client digest as current" do

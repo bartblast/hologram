@@ -18,6 +18,7 @@ defmodule Hologram.Migration.History do
 
   @type t :: %{
           applied: %{String.t() => DateTime.t()},
+          bare_positions: %{String.t() => list(String.t())},
           client_digest: String.t(),
           data_model_digest: String.t(),
           migrations: list(%{atom => any}),
@@ -48,6 +49,9 @@ defmodule Hologram.Migration.History do
   migration that ends at a model of the same digest - two attributes swapping names through a
   temporary one, or one deleted and added again - still gives its bundles a digest of their own.
   With no versions it is the data model digest itself. It has a data model digest's shape.
+
+  It travels as `data_model_digest`, a name kept from before it held the versions. To the bundle it
+  is the build's name, which it compares and sends back, and only the server reads anything from it.
   """
   @spec client_digest(String.t(), list(String.t())) :: String.t()
   def client_digest(data_model_digest, []), do: data_model_digest
@@ -73,6 +77,11 @@ defmodule Hologram.Migration.History do
   placed. A recorded version the release has no file for is placed nowhere. A client digest names
   one point, listed as the one version it stands for.
 
+  A bundle built before client digests carries the bare data model digest of its point instead. The
+  history places that digest too while only one point has it, under either of its two digests. When
+  more do, the files between them may have swapped or re-added names, which it can't tell from the
+  digest, so it places it nowhere.
+
   The history also holds the digest of the data model all the files fold to, which is the running
   model's when the release is consistent, and the client digest of a build with all of them.
   """
@@ -82,26 +91,43 @@ defmodule Hologram.Migration.History do
           %{String.t() => DateTime.t()}
         ) :: t
   def build(recorded, migrations, applied \\ %{}) do
-    {model, _versions, positions} =
-      Enum.reduce(migrations, {Model.empty(), [], %{}}, fn migration, {model, versions, acc} ->
+    {model, _versions, positions, bare} =
+      Enum.reduce(migrations, {Model.empty(), [], %{}, %{}}, fn migration, acc ->
+        {model, versions, positions, bare} = acc
         folded = Model.fold(model, migration.ops)
         versions = [migration.version | versions]
         digests = [Model.digest(folded) | List.wrap(Map.get(recorded, migration.version))]
 
-        acc =
+        positions =
           Enum.reduce(
             digests,
-            acc,
+            positions,
             &Map.put(&2, client_digest(&1, versions), [migration.version])
           )
 
-        {folded, versions, acc}
+        bare =
+          Enum.reduce(
+            digests,
+            bare,
+            &Map.update(&2, &1, MapSet.new([migration.version]), fn kept ->
+              MapSet.put(kept, migration.version)
+            end)
+          )
+
+        {folded, versions, positions, bare}
       end)
 
     data_model_digest = Model.digest(model)
 
     %{
       applied: applied,
+      bare_positions:
+        for(
+          {digest, versions} <- bare,
+          MapSet.size(versions) == 1,
+          into: %{},
+          do: {digest, MapSet.to_list(versions)}
+        ),
       client_digest: client_digest(data_model_digest, Enum.map(migrations, & &1.version)),
       data_model_digest: data_model_digest,
       migrations: migrations,
@@ -154,10 +180,18 @@ defmodule Hologram.Migration.History do
 
   @doc """
   Returns the versions the given digest stands for in the history, the latest first, or `:error`
-  when it names no point of it.
+  when it names no point of it. A bare data model digest from a bundle built before client digests
+  is placed as `build/3` says.
   """
+  # The bare digests serve only bundles of a Hologram from before client digests, whose tabs and
+  # queued writes would otherwise find no point. A client digest is a hash of the model digest with
+  # the versions, so it never equals a bare one.
   @spec positions(t, String.t()) :: {:ok, list(String.t())} | :error
-  def positions(history, data_model_digest), do: Map.fetch(history.positions, data_model_digest)
+  def positions(history, digest) do
+    with :error <- Map.fetch(history.positions, digest) do
+      Map.fetch(history.bare_positions, digest)
+    end
+  end
 
   @doc """
   Returns the model a bundle built at the given version read, and the migrations after it, or

@@ -137,10 +137,46 @@ defmodule Hologram.Migration.HistoryTest do
                {:ok, ["20260102000000000"]}
     end
 
+    test "places a bare data model digest that only one point has, under either of its digests" do
+      history = history()
+
+      assert positions(history, "h2") == {:ok, ["20260102000000000"]}
+      assert positions(history, "h4") == {:ok, ["20260104000000000"]}
+
+      assert positions(history, digest_of([@create, [@to_score]])) ==
+               {:ok, ["20260102000000000"]}
+    end
+
+    # The first and the third file record one digest: a rename and its reverse in between.
+    test "places no bare data model digest two points have" do
+      history = history()
+
+      assert positions(history, "h1") == :error
+      assert positions(history, digest_of([@create])) == :error
+    end
+
+    # A bundle of the first point and one of the second send one bare digest, and the second file
+    # gave `note` new values, which the digest can't tell.
+    test "places no bare data model digest of a point before an attribute was deleted and added back" do
+      create = [%{op: :create_entity_type, entity_type: Module39}, @add_note]
+      readd = [%{op: :delete_attribute, entity_type: Module39, name: :note}, @add_note]
+
+      migrations = [
+        %{ops: create, version: "20260101000000000"},
+        %{ops: readd, version: "20260102000000000"}
+      ]
+
+      readded = digest_of([create, readd])
+
+      assert digest_of([create]) == readded
+      assert positions(build(%{}, migrations), readded) == :error
+    end
+
     test "places no recorded version the release has no file for" do
       history = build(%{"20260101000000000" => "h1"}, [])
 
       assert history.positions == %{}
+      assert history.bare_positions == %{}
     end
 
     test "holds the client digest of a build with every file" do
