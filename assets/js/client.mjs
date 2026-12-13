@@ -13,6 +13,7 @@ import IdentityBroadcast from "./identity_broadcast.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
 import Interpreter from "./interpreter.mjs";
 import Serializer from "./serializer.mjs";
+import Sse from "./sse.mjs";
 import Type from "./type.mjs";
 import Utils from "./utils.mjs";
 
@@ -22,6 +23,12 @@ export default class Client {
   static IDENTITY_ASK_DELAYS_MS = [0, 100, 250, 500, 1000, 2000];
 
   static #identitySettling = null;
+
+  // The recovery of a refused command under way, if any (see #recoverToken).
+  static #recovery = null;
+
+  // What #readRefusal answers once the page is reloading.
+  static #RELOADING = Symbol("reloading");
 
   // The tag the last reply that joined a settlement under way named (see settleIdentity).
   static #namedWhileSettling = null;
@@ -327,35 +334,204 @@ export default class Client {
   // destination. A command the user triggered passes the displayed page's epoch, a command an
   // action put passes that action's. The default reads the registry when the command is sent,
   // never when the reply arrives. The reply's self echoes are not stamped with it: see below.
-  // Deps: [:maps.get/2]
+  //
+  // A command the CSRF check refused because the browser moved to another session of the same user,
+  // which another tab loading at the same time can cause, is sent once more after the tab takes the
+  // session's token and reattaches its stream under it (see #recoverToken). One whose browser moved
+  // to another user reloads the page instead, so a command never runs as someone else than the user
+  // the page shows.
   static async sendCommand(command, epoch = Hologram.registryEpoch) {
     // Read once, so that the reply is compared with the identity its own payload named.
     const sentIdentity = Hologram.dataLayer?.commandIdentity() ?? null;
 
+    // Serialized once: a command sent again goes as it went the first time, to the module it was
+    // sent to even when the user has navigated since.
+    const body = Serializer.serialize(
+      $.buildCommandPayload(command, sentIdentity),
+      "server",
+    );
+
+    const refusal = await $.#postCommand(
+      command,
+      epoch,
+      sentIdentity,
+      body,
+      true,
+    );
+
+    if (refusal !== null) {
+      await $.#recoverToken(refusal);
+      await $.#postCommand(command, epoch, sentIdentity, body, false);
+    }
+  }
+
+  // Asks the sync session with the given token to run the given ops (see LazyQueries), which it
+  // answers over the stream, unless it took one replacing it: `number` is the request's own, and
+  // `replaces` the numbers of the ones it replaces. Answers the status of the reply, or null when
+  // none came.
+  //
+  // A request the CSRF check refused because the browser moved to another session of the same user
+  // moves the tab onto that session as a refused command does (see #recoverToken), and answers null,
+  // so that LazyQueries asks again: the stream reattached under the session starts a sync session
+  // of its own, which is asked for everything. One whose browser moved to another user reloads the
+  // page, and answers null too.
+  static async sendSyncOps(token, {number, replaces}, ops) {
+    const controller = new AbortController();
+
+    // Read when sent, so that a refusal is recovered from only while the tab still holds it.
+    const sentToken = globalThis.Hologram.csrfToken;
+
+    const headers = {
+      "Content-Type": "application/json",
+      "X-Csrf-Token": sentToken,
+    };
+
+    // The user the page on screen acts for, which a refusal by the CSRF check is answered by.
+    const sentSeal = globalThis.Hologram.pageUserSeal;
+
+    if (sentSeal) {
+      headers["X-Hologram-User-Seal"] = sentSeal;
+    }
+
     const opts = {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Csrf-Token": globalThis.Hologram.csrfToken,
-      },
-      body: Serializer.serialize(
-        $.buildCommandPayload(command, sentIdentity),
-        "server",
-      ),
+      headers,
+      body: Utils.stringifyWellFormed({
+        instance_id: App.instanceId,
+        number,
+        ops,
+        replaces,
+        token,
+      }),
+      signal: controller.signal,
     };
+
+    const deadline = setTimeout(
+      () => controller.abort(),
+      Config.writeTimeoutMs,
+    );
+
+    let identity = null;
+    let refusal = null;
+
+    try {
+      const response = await fetch("/hologram/sync", opts);
+
+      identity = $.observeIdentity(response);
+
+      if (response.ok) {
+        return response.status;
+      }
+
+      refusal = $.#readRefusal(response, sentToken, sentSeal, identity);
+
+      if (refusal === null) {
+        return response.status;
+      }
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(deadline);
+
+      if (identity !== null) {
+        $.catchUpIdentity(identity);
+      }
+    }
+
+    if (refusal !== $.#RELOADING) {
+      await $.#recoverToken(refusal);
+    }
+
+    return null;
+  }
+
+  // Takes in the reply to a request sent from outside the client with the given CSRF token and user
+  // seal, which the server refused, as the dev database notice's run is, the way a refused command's reply is
+  // taken in. Answers "resend" once the tab has moved onto the session the browser holds now, the
+  // CSRF check having refused the request because the browser moved to it, so that the request may
+  // go once more with the tab's token, or once the page holds another seal than the request went
+  // with (see #readRefusal), "reloading" when the browser moved to another user and the page
+  // reloads, and "failed" for any other refusal. Only the first refusal of a request may
+  // recover: mayRecover is false for the reply to one sent again, which answers "failed" unless it
+  // reloads.
+  static async takeRefusal(response, sentToken, mayRecover, sentSeal) {
+    let identity = null;
+    let refusal = null;
+
+    try {
+      identity = $.observeIdentity(response);
+
+      refusal = $.#readRefusal(response, sentToken, sentSeal, identity);
+    } finally {
+      if (identity !== null) {
+        $.catchUpIdentity(identity);
+      }
+    }
+
+    if (refusal === $.#RELOADING) {
+      return "reloading";
+    }
+
+    if (refusal === null || !mayRecover) {
+      return "failed";
+    }
+
+    await $.#recoverToken(refusal);
+
+    return "resend";
+  }
+
+  static whenConnected(timeoutMs) {
+    return Connection.whenConnected(timeoutMs);
+  }
+
+  // Sends a command's request and takes in its reply. Answers the refusal to recover from when the
+  // CSRF check refused it, the browser having moved to another session of the same user, and
+  // mayRecover allows it, and null otherwise.
+  // Deps: [:maps.get/2]
+  static async #postCommand(command, epoch, sentIdentity, body, mayRecover) {
+    // Read when sent, so that a command sent again goes with the token and the seal it was
+    // recovered with.
+    const sentToken = globalThis.Hologram.csrfToken;
+
+    const headers = {
+      "Content-Type": "application/json",
+      "X-Csrf-Token": sentToken,
+    };
+
+    // The user the page on screen acts for, which a refusal by the CSRF check is answered by.
+    const sentSeal = globalThis.Hologram.pageUserSeal;
+
+    if (sentSeal) {
+      headers["X-Hologram-User-Seal"] = sentSeal;
+    }
 
     // Checked once the reply is taken in, whatever came of it: the new stream's handshake presents
     // the receipts the reply added.
     let identity = null;
 
     try {
-      const response = await fetch("/hologram/command", opts);
+      const response = await fetch("/hologram/command", {
+        method: "POST",
+        headers,
+        body,
+      });
 
       // Read before the status: a command turned away can still have come with another identity
       // than the one the client knew, and this reply is where the client learns of it.
       identity = $.observeIdentity(response);
 
       if (!response.ok) {
+        const refusal = $.#readRefusal(response, sentToken, sentSeal, identity);
+
+        if (refusal === $.#RELOADING) {
+          return null;
+        }
+
+        if (refusal !== null && mayRecover) {
+          return refusal;
+        }
+
         $.#failCommand(response.status);
       }
 
@@ -404,7 +580,26 @@ export default class Client {
           );
         }
 
-        return;
+        return null;
+      }
+
+      // The command ran as the user the reply's seal names, which a command that signs a user in
+      // makes another one than the page's period was rendered for. The page on screen acts for that
+      // user from now on. Taken only here, past the identity check: a reply made for another
+      // identity is dropped, and the page goes on acting for the user it acted for. So is the seal
+      // of a reply whose period isn't the one lasting now, which the check above doesn't see when
+      // the command named no identity: the tab had moved past its identity when it arrived, or
+      // moved on while its body was on its way. Nor is the seal of a reply whose page has been left:
+      // the page mounted since was answered for a user of its own, which a login kept in a session
+      // entry of the app's can change without the period moving on.
+      const userSeal = response.headers.get(IdentityTracker.SEAL_HEADER);
+
+      if (
+        userSeal !== null &&
+        identity.period === IdentityTracker.period &&
+        !Hologram.isPageLeft(epoch)
+      ) {
+        globalThis.Hologram.pageUserSeal = userSeal;
       }
 
       if (replyIdentity) {
@@ -429,6 +624,8 @@ export default class Client {
           Hologram.schedulePushedAction(action, chunks);
         }
       }
+
+      return null;
     } catch (error) {
       if (error instanceof HologramRuntimeError) {
         throw error;
@@ -442,55 +639,90 @@ export default class Client {
     }
   }
 
-  // Asks the sync session with the given token to run the given ops (see LazyQueries), which it
-  // answers over the stream, unless it took one replacing it: `number` is the request's own, and
-  // `replaces` the numbers of the ones it replaces. Answers the status of the reply, or null when
-  // none came.
-  static async sendSyncOps(token, {number, replaces}, ops) {
-    const controller = new AbortController();
-
-    const opts = {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Csrf-Token": globalThis.Hologram.csrfToken,
-      },
-      body: Utils.stringifyWellFormed({
-        instance_id: App.instanceId,
-        number,
-        ops,
-        replaces,
-        token,
-      }),
-      signal: controller.signal,
-    };
-
-    const deadline = setTimeout(
-      () => controller.abort(),
-      Config.writeTimeoutMs,
-    );
-
-    let identity = null;
-
-    try {
-      const response = await fetch("/hologram/sync", opts);
-
-      identity = $.observeIdentity(response);
-
-      return response.status;
-    } catch {
+  // Reads what a refused command's reply says to do about it: #RELOADING once the page is reloading,
+  // the browser having moved to another user, a refusal to recover from (see #recoverToken) when
+  // it moved to another session of the same user, and null for any other refusal. Takes the seal
+  // the request went with and what observeIdentity answered for the reply.
+  //
+  // The page reloads only while it still holds the seal the request was sent with. One mounted
+  // since, or told of its user by a reply since, holds another seal, which the refusal says nothing
+  // about: it can name the same user, each seal being encrypted anew, or the one the page acts for
+  // now. The request is sent once more with it then, for the server to answer for the page as it
+  // is, as a refusal to recover from with no token to take (see #recoverToken).
+  //
+  // A refusal to recover from names the identity the browser's session holds now, the server
+  // having made the token for the session the request's cookie carried. Its tag is taken in even
+  // when it reads as no newer than the tab's, which the session the browser kept gives when it
+  // started before the tab's own, rather than waiting for the server to be asked: until the tracker
+  // holds that tag, the stream's handshake and the reply of the command sent again are turned away
+  // as made for another identity. The answer of the settlement already under way names the same
+  // tag. The identity observeIdentity answered is updated to match, so that the stream catches up
+  // with it at once (see catchUpIdentity).
+  static #readRefusal(response, sentToken, sentSeal, identity) {
+    if (response.status !== 403) {
       return null;
-    } finally {
-      clearTimeout(deadline);
-
-      if (identity !== null) {
-        $.catchUpIdentity(identity);
-      }
     }
+
+    if (response.headers.get("hologram-user-changed") === "true") {
+      if (globalThis.Hologram.pageUserSeal !== sentSeal) {
+        return {sentToken, token: null};
+      }
+
+      Hologram.reloadBrowserLocation();
+
+      return $.#RELOADING;
+    }
+
+    const token = response.headers.get("hologram-csrf-token");
+
+    if (token === null) {
+      return null;
+    }
+
+    if (identity.period === IdentityTracker.SUPERSEDED) {
+      identity.period = IdentityTracker.takeResponse(response);
+      identity.settling = null;
+
+      IdentityBroadcast.confirm(response.headers.get(IdentityTracker.HEADER), {
+        moved: true,
+      });
+    }
+
+    return {sentToken, token};
   }
 
-  static whenConnected(timeoutMs) {
-    return Connection.whenConnected(timeoutMs);
+  // Moves the tab onto the session the browser holds now, for a request the CSRF check refused
+  // because the browser moved to it (see sendCommand, sendSyncOps and takeRefusal): reattaches the
+  // stream, which the server attaches the tab's instance under, then takes the session's token, so
+  // that the command sent again passes the instance check too. The token is taken last: a command
+  // sent with it before the instance is attached would pass the CSRF check and fail the instance
+  // check, which isn't recovered from, while one sent with the old token is refused by the CSRF
+  // check and waits here.
+  // Refusals that overlap share one recovery: one that finds the token changed since its command
+  // was sent, another recovery having taken it, goes straight to sending again. One with no token
+  // has nothing to move onto, and goes straight to sending again too (see #readRefusal).
+  static async #recoverToken({sentToken, token}) {
+    if (token === null) {
+      return;
+    }
+
+    while ($.#recovery !== null) {
+      await $.#recovery;
+    }
+
+    if (globalThis.Hologram.csrfToken !== sentToken) {
+      return;
+    }
+
+    $.#recovery = (async () => {
+      await Sse.reattach();
+
+      globalThis.Hologram.csrfToken = token;
+    })().finally(() => {
+      $.#recovery = null;
+    });
+
+    await $.#recovery;
   }
 
   static async #settle() {

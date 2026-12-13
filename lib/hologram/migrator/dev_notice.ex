@@ -13,7 +13,8 @@ defmodule Hologram.Migrator.DevNotice do
   alias Hologram.Runtime.PlugConnUtils
   alias Hologram.Runtime.Session
 
-  # The id of the element carrying the CSRF token the notice's script sends.
+  # The id of the element carrying the CSRF token the notice's script sends, and the seal of the
+  # user the document was answered for (see Hologram.Runtime.Session.seal_user/1).
   @slot_id "hologram-database-notice"
 
   @script_path Path.join([__DIR__, "..", "..", "..", "assets", "js", "database_notice.mjs"])
@@ -21,13 +22,14 @@ defmodule Hologram.Migrator.DevNotice do
   @external_resource @script_path
 
   # The script that mounts the notice, inlined in the document: the notice's own module, which a
-  # tab with the runtime shows over its page too, and the call that mounts it with the slot's token.
+  # tab with the runtime shows over its page too, and the call that mounts it with what the slot
+  # carries.
   @script File.read!(@script_path) <>
             """
 
             DatabaseNotice.mount(
               document,
-              document.getElementById("#{@slot_id}").dataset.csrfToken,
+              DatabaseNotice.documentSession(document.getElementById("#{@slot_id}")),
             );
             """
 
@@ -69,6 +71,9 @@ defmodule Hologram.Migrator.DevNotice do
 
     conn = Session.init(conn_with_csrf_token)
 
+    # The run sends it back, so that a refusal by the CSRF check can tell whether the user changed.
+    user_seal = Session.seal_user(conn)
+
     csp_nonce = ContentSecurityPolicy.generate_nonce()
 
     # Every policy a response carries is enforced, so none set before may stay beside this one.
@@ -79,7 +84,7 @@ defmodule Hologram.Migrator.DevNotice do
     |> Plug.Conn.put_resp_header("content-security-policy", content_security_policy(csp_nonce))
     |> Plug.Conn.put_resp_header("cache-control", "no-store")
     |> Plug.Conn.put_resp_content_type("text/html")
-    |> Plug.Conn.send_resp(503, document(masked_csrf_token, csp_nonce))
+    |> Plug.Conn.send_resp(503, document(masked_csrf_token, user_seal, csp_nonce))
     |> Plug.Conn.halt()
   end
 
@@ -96,11 +101,14 @@ defmodule Hologram.Migrator.DevNotice do
   end
 
   @doc """
-  Returns the notice document: the slot the notice mounts in, carrying the given masked CSRF token,
-  and the script that mounts it, stamped with the given nonce.
+  Returns the notice document: the slot the notice mounts in, carrying the given masked CSRF token
+  and user seal, and the script that mounts it, stamped with the given nonce. The seal lets a run
+  the CSRF check refused, because another tab loading at the same time left the browser on another
+  session, be answered with that session's token (see
+  `Hologram.Controller.handle_dev_database_run_request/1`).
   """
-  @spec document(String.t(), String.t()) :: String.t()
-  def document(csrf_token, csp_nonce) do
+  @spec document(String.t(), String.t(), String.t()) :: String.t()
+  def document(csrf_token, user_seal, csp_nonce) do
     """
     <!DOCTYPE html>
     <html lang="en">
@@ -110,7 +118,7 @@ defmodule Hologram.Migrator.DevNotice do
         <title>Dev database out of step</title>
       </head>
       <body>
-        <div id="#{@slot_id}" data-csrf-token="#{escape(csrf_token)}"></div>
+        <div id="#{@slot_id}" data-csrf-token="#{escape(csrf_token)}" data-user-seal="#{escape(user_seal)}"></div>
         <script type="module" nonce="#{escape(csp_nonce)}">#{@script}</script>
       </body>
     </html>
