@@ -273,7 +273,8 @@ defmodule HologramSyncTests.Consistency.ClientTest do
     assert Client.store(client)[Board][board.id]["name"] == "while away"
   end
 
-  # The reload comes right after the write, so the first send is still in flight and lost.
+  # The first send's commit is held until the reload has run, so its answer comes to a client that
+  # no longer waits for it.
   test "a client reloading keeps its queue and sends the batch again", %{
     users: [member | _users]
   } do
@@ -283,9 +284,12 @@ defmodule HologramSyncTests.Consistency.ClientTest do
     assert Checks.await_converged(client, member.id, 5_000) == :ok
 
     [board] = read_where(Board, :name, "open")
+    hold_batch_commits()
 
     assert Client.write(client, [{Board, board.id, "before reload"}]) == 1
+    assert_receive {:commit_held, holder}, 5_000
     Client.reload(client)
+    send(holder, :release)
     assert await(fn -> Client.settled?(client) end)
 
     assert %{batches: [%{answer: %{attempts: 2, status: :confirmed}, seq: 1}]} =
@@ -1288,6 +1292,24 @@ defmodule HologramSyncTests.Consistency.ClientTest do
 
   defp install_batch_hook(history) do
     Application.put_env(:hologram, :__write_batch_before_commit__, Writer.batch_hook(history))
+    on_exit(fn -> Application.delete_env(:hologram, :__write_batch_before_commit__) end)
+  end
+
+  # Each batch commit waits for a :release from the test, after telling it which process holds it.
+  defp hold_batch_commits do
+    test = self()
+
+    hold = fn _envelope ->
+      send(test, {:commit_held, self()})
+
+      receive do
+        :release -> :ok
+      after
+        5_000 -> :ok
+      end
+    end
+
+    Application.put_env(:hologram, :__write_batch_before_commit__, hold)
     on_exit(fn -> Application.delete_env(:hologram, :__write_batch_before_commit__) end)
   end
 
