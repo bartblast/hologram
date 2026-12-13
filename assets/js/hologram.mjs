@@ -597,6 +597,10 @@ export default class Hologram {
             // it is sealed as the action returned rather than dropped with the result.
             Hologram.dataLayer?.closeBatch();
 
+            // A batch of a user who logged out during the await was stamped when it opened, so the
+            // close sets it aside, and the flush sends only the acting user's writes.
+            Hologram.dataLayer?.flush();
+
             globalThis.Hologram.isProfilingEnabled = false;
 
             console.warn(
@@ -4393,85 +4397,93 @@ export default class Hologram {
     // the action.
     Hologram.dataLayer?.closeBatch();
 
-    let nextAction = Erlang_Maps["get/2"](
-      Type.atom("next_action"),
-      resultComponentStruct,
-    );
-
-    const nextPage = Erlang_Maps["get/2"](
-      Type.atom("next_page"),
-      resultComponentStruct,
-    );
-
-    let nextCommand = Erlang_Maps["get/2"](
-      Type.atom("next_command"),
-      resultComponentStruct,
-    );
-
-    if (!Type.isNil(nextCommand)) {
-      if (Type.isNil(Erlang_Maps["get/2"](Type.atom("target"), nextCommand))) {
-        nextCommand = Erlang_Maps["put/3"](
-          Type.atom("target"),
-          target,
-          nextCommand,
-        );
-      }
-
-      // A next command belongs to the page its action belonged to, like a next action below, so
-      // its reply is dropped if that page has been left by the time it lands. An action that was
-      // awaiting while someone logged in or out sends none: the server would run it as the new
-      // user, with what the action had for the previous one.
-      if ($.#isOfCurrentUser(epoch, actorKeyChanges)) {
-        Client.sendCommand(nextCommand, epoch);
-      } else {
-        console.warn(
-          "Hologram: dropped a command an action sent after the logged-in user changed:",
-          Interpreter.inspect(
-            Erlang_Maps["get/2"](Type.atom("name"), nextCommand),
-          ),
-        );
-      }
-    }
-
-    let savedComponentStruct = Erlang_Maps["put/3"](
-      Type.atom("next_action"),
-      Type.nil(),
-      resultComponentStruct,
-    );
-
-    savedComponentStruct = Erlang_Maps["put/3"](
-      Type.atom("next_command"),
-      Type.nil(),
-      savedComponentStruct,
-    );
-
-    ComponentRegistry.putComponentStruct(target, savedComponentStruct);
-
-    globalThis.Hologram.isProfilingEnabled = false;
-
-    console.log(
-      "Hologram: action",
-      `:${name.value}`,
-      "executed in",
-      PerformanceTimer.diff(startTime),
-    );
-
+    let nextAction;
+    let nextPage;
     let renderError;
 
     try {
-      Hologram.render();
-    } catch (error) {
-      if (!Hologram.dataLayer?.isRenderedForPreviousUser) {
-        throw error;
+      nextAction = Erlang_Maps["get/2"](
+        Type.atom("next_action"),
+        resultComponentStruct,
+      );
+
+      nextPage = Erlang_Maps["get/2"](
+        Type.atom("next_page"),
+        resultComponentStruct,
+      );
+
+      let nextCommand = Erlang_Maps["get/2"](
+        Type.atom("next_command"),
+        resultComponentStruct,
+      );
+
+      if (!Type.isNil(nextCommand)) {
+        if (
+          Type.isNil(Erlang_Maps["get/2"](Type.atom("target"), nextCommand))
+        ) {
+          nextCommand = Erlang_Maps["put/3"](
+            Type.atom("target"),
+            target,
+            nextCommand,
+          );
+        }
+
+        // A next command belongs to the page its action belonged to, like a next action below, so
+        // its reply is dropped if that page has been left by the time it lands. An action that was
+        // awaiting while someone logged in or out sends none: the server would run it as the new
+        // user, with what the action had for the previous one.
+        if ($.#isOfCurrentUser(epoch, actorKeyChanges)) {
+          Client.sendCommand(nextCommand, epoch);
+        } else {
+          console.warn(
+            "Hologram: dropped a command an action sent after the logged-in user changed:",
+            Interpreter.inspect(
+              Erlang_Maps["get/2"](Type.atom("name"), nextCommand),
+            ),
+          );
+        }
       }
 
-      // The page can't render for the user the tab moved to, say after a logout, and this action may
-      // be the one that leaves it. So what it asks for next is done before the error is raised.
-      renderError = error;
-    }
+      let savedComponentStruct = Erlang_Maps["put/3"](
+        Type.atom("next_action"),
+        Type.nil(),
+        resultComponentStruct,
+      );
 
-    // After the render rather than before it: what the user sees does not wait on the network.
-    Hologram.dataLayer?.flush();
+      savedComponentStruct = Erlang_Maps["put/3"](
+        Type.atom("next_command"),
+        Type.nil(),
+        savedComponentStruct,
+      );
+
+      ComponentRegistry.putComponentStruct(target, savedComponentStruct);
+
+      globalThis.Hologram.isProfilingEnabled = false;
+
+      console.log(
+        "Hologram: action",
+        `:${name.value}`,
+        "executed in",
+        PerformanceTimer.diff(startTime),
+      );
+
+      try {
+        Hologram.render();
+      } catch (error) {
+        if (!Hologram.dataLayer?.isRenderedForPreviousUser) {
+          throw error;
+        }
+
+        // The page can't render for the user the tab moved to, say after a logout, and this action
+        // may be the one that leaves it. So what it asks for next is done before the error is
+        // raised.
+        renderError = error;
+      }
+    } finally {
+      // After the render rather than before it: what the user sees does not wait on the network.
+      // And in a finally, so that a sealed batch is sent whatever raises after the seal.
+      Hologram.dataLayer?.flush();
+    }
 
     if (!Type.isNil(nextAction)) {
       if (Type.isNil(Erlang_Maps["get/2"](Type.atom("target"), nextAction))) {
