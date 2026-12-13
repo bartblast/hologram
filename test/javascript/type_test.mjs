@@ -603,6 +603,70 @@ describe("Type", () => {
       assert.equal(result, "map(atom(a):integer(1),atom(b):integer(2))");
     });
 
+    it("encodes boxed pid value as map key", () => {
+      const pid = Type.pid("my_node@my_host", [0, 11, 222], "server");
+      const result = Type.encodeMapKey(pid);
+
+      assert.equal(result, "pid(server,0.11.222,my_node@my_host)");
+    });
+
+    it("encodes boxed pid values that differ in a segment, the node or the origin as different map keys", () => {
+      const pid = Type.pid("my_node@my_host", [0, 11, 222], "server");
+      const pidOtherSegment = Type.pid(
+        "my_node@my_host",
+        [0, 11, 223],
+        "server",
+      );
+      const pidOtherNode = Type.pid(
+        "other_node@my_host",
+        [0, 11, 222],
+        "server",
+      );
+      const pidOtherOrigin = Type.pid(
+        "my_node@my_host",
+        [0, 11, 222],
+        "client",
+      );
+
+      assert.equal(
+        Type.encodeMapKey(pid),
+        "pid(server,0.11.222,my_node@my_host)",
+      );
+
+      assert.equal(
+        Type.encodeMapKey(pidOtherSegment),
+        "pid(server,0.11.223,my_node@my_host)",
+      );
+
+      assert.equal(
+        Type.encodeMapKey(pidOtherNode),
+        "pid(server,0.11.222,other_node@my_host)",
+      );
+
+      assert.equal(
+        Type.encodeMapKey(pidOtherOrigin),
+        "pid(client,0.11.222,my_node@my_host)",
+      );
+    });
+
+    it("encodes boxed port value as map key", () => {
+      const port = Type.port("my_node@my_host", [0, 11], "server");
+      const result = Type.encodeMapKey(port);
+
+      assert.equal(result, "port(server,0.11,my_node@my_host)");
+    });
+
+    it("encodes a boxed pid and a boxed port with the same fields as different map keys", () => {
+      const pid = Type.pid("my_node@my_host", [0, 11], "server");
+      const port = Type.port("my_node@my_host", [0, 11], "server");
+
+      assert.equal(Type.encodeMapKey(pid), "pid(server,0.11,my_node@my_host)");
+      assert.equal(
+        Type.encodeMapKey(port),
+        "port(server,0.11,my_node@my_host)",
+      );
+    });
+
     it("reference type", () => {
       ERTS.nodeTable.reset();
 
@@ -1543,6 +1607,25 @@ describe("Type", () => {
       const expectedData = {
         "list(s7:yes,sir)": [key1, Type.integer(1)],
         "list(s3:yes,s2:ir)": [key2, Type.integer(2)],
+      };
+
+      const expected = {type: "map", data: expectedData};
+
+      assert.deepStrictEqual(Type.map(inputData), expected);
+    });
+
+    it("keeps different pid keys apart", () => {
+      const pid1 = Type.pid("my_node@my_host", [0, 11, 222], "server");
+      const pid2 = Type.pid("my_node@my_host", [0, 11, 223], "server");
+
+      const inputData = [
+        [pid1, Type.integer(1)],
+        [pid2, Type.integer(2)],
+      ];
+
+      const expectedData = {
+        "pid(server,0.11.222,my_node@my_host)": [pid1, Type.integer(1)],
+        "pid(server,0.11.223,my_node@my_host)": [pid2, Type.integer(2)],
       };
 
       const expected = {type: "map", data: expectedData};
