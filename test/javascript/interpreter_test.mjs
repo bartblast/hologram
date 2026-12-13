@@ -3337,11 +3337,40 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(result, expected);
     });
 
-    it("constructs improper list when the tail is not a list", () => {
+    it("constructs an improper list when the tail param is not a list", () => {
       const head = Type.integer(1);
       const tail = Type.atom("abc");
       const result = Interpreter.consOperator(head, tail);
       const expected = Type.improperList([Type.integer(1), Type.atom("abc")]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("constructs an improper list when the tail param is an improper list", () => {
+      const head = Type.integer(1);
+      const tail = Type.improperList([Type.integer(2), Type.integer(3)]);
+      const result = Interpreter.consOperator(head, tail);
+
+      const expected = Type.improperList([
+        Type.integer(1),
+        Type.integer(2),
+        Type.integer(3),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("constructs an improper list when the tail param is a nested cons with a non-list tail", () => {
+      const result = Interpreter.consOperator(
+        Type.integer(1),
+        Interpreter.consOperator(Type.integer(2), Type.integer(3)),
+      );
+
+      const expected = Type.improperList([
+        Type.integer(1),
+        Type.integer(2),
+        Type.integer(3),
+      ]);
 
       assert.deepStrictEqual(result, expected);
     });
