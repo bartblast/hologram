@@ -7,6 +7,20 @@ import Interpreter from "./interpreter.mjs";
 import Serializer from "./serializer.mjs";
 import Utils from "./utils.mjs";
 
+const TERM_TYPES = new Set([
+  "anonymous_function",
+  "atom",
+  "bitstring",
+  "float",
+  "integer",
+  "list",
+  "map",
+  "pid",
+  "port",
+  "reference",
+  "tuple",
+]);
+
 export default class Type {
   static actionStruct(data = {}) {
     let {name, params, target, delay} = data;
@@ -57,6 +71,11 @@ export default class Type {
 
   static atom(value) {
     return {type: "atom", value: value};
+  }
+
+  // Returns the atom's text, e.g. "Elixir.MyModule" for an alias.
+  static atomToString(atom) {
+    return atom.value;
   }
 
   // A string is text unless an encoding says otherwise, the default Buffer.from() has as well.
@@ -195,6 +214,24 @@ export default class Type {
     ]);
   }
 
+  // Returns the list [head | tail]. A list tail gets the head in front, so [1 | [2 | 3]] is
+  // [1, 2 | 3]; any other tail makes the improper list [head | tail].
+  static cons(head, tail) {
+    if (Type.isList(tail)) {
+      if (tail.data.length === 0) {
+        return Type.list([head]);
+      }
+
+      return {
+        type: "list",
+        data: [head, ...tail.data],
+        isProper: tail.isProper,
+      };
+    }
+
+    return Type.improperList([head, tail]);
+  }
+
   static consPattern(head, tail) {
     return {type: "cons_pattern", head: head, tail: tail};
   }
@@ -237,6 +274,11 @@ export default class Type {
     return {type: "float", value: value};
   }
 
+  // Returns the float as a JS number.
+  static floatToNumber(float) {
+    return float.value;
+  }
+
   static functionCapture(
     capturedModule,
     capturedFunction,
@@ -274,6 +316,17 @@ export default class Type {
     }
 
     return {type: "integer", value: value};
+  }
+
+  // Returns the integer as a BigInt, for BigInt arithmetic.
+  static integerToBigInt(integer) {
+    return integer.value;
+  }
+
+  // Returns the integer as a JS number, for indexes, sizes and Math. Beyond 2^53 it loses
+  // precision, but comparing against a small constant, e.g. integerToNumber(x) === 1, stays exact.
+  static integerToNumber(integer) {
+    return Number(integer.value);
   }
 
   static isAlias(term) {
@@ -336,6 +389,10 @@ export default class Type {
     return term.type === "cons_pattern";
   }
 
+  static isEmptyList(term) {
+    return Type.isList(term) && term.data.length === 0;
+  }
+
   static isFalse(term) {
     return Type.isAtom(term) && term.value === "false";
   }
@@ -375,6 +432,10 @@ export default class Type {
 
   static isMap(term) {
     return term.type === "map";
+  }
+
+  static isMatchPattern(term) {
+    return term.type === "match_pattern";
   }
 
   static isMatchPlaceholder(term) {
@@ -464,6 +525,55 @@ export default class Type {
     return Type.list(data.map((item) => Type.tuple(item)));
   }
 
+  // Returns what is left after count cells: the list itself for 0, the empty list or the
+  // improper tail after every head. Dropping more than the heads is the caller's bug.
+  static listDrop(list, count) {
+    if (count === 0) {
+      return list;
+    }
+
+    const length = list.data.length;
+
+    if (list.isProper) {
+      return Type.list(list.data.slice(count));
+    }
+
+    if (count === length - 1) {
+      return list.data[length - 1];
+    }
+
+    return Type.improperList(list.data.slice(count));
+  }
+
+  // Returns the first element of a non-empty list. On an empty list it's the caller's bug.
+  static listHead(list) {
+    return list.data[0];
+  }
+
+  // Returns a single-pass iterator over the items listToArray gives: an improper list
+  // yields its tail last. Use it to walk a whole list instead of repeated listTail.
+  static listItems(list) {
+    return list.data.values();
+  }
+
+  // Returns the number of items listToArray gives (an improper list counts its tail).
+  static listLength(list) {
+    return list.data.length;
+  }
+
+  // Returns the rest after the head, the way tl/1 does: a proper list, the tail term of a
+  // 2-item improper list, or an improper list of the rest. On an empty list it's the caller's
+  // bug. It copies today, so walk lists with listItems and skip cells with listDrop.
+  static listTail(list) {
+    return Type.listDrop(list, 1);
+  }
+
+  // Returns the items as an array, an improper list as its heads then its tail.
+  // The array may be the list's own storage, so callers must not mutate it.
+  static listToArray(list) {
+    return list.data;
+  }
+
   static map(data = []) {
     const hashTableWithMetadata = data.reduce((acc, [key, value]) => {
       acc[Type.encodeMapKey(key)] = [key, value];
@@ -471,6 +581,66 @@ export default class Type {
     }, {});
 
     return {type: "map", data: hashTableWithMetadata};
+  }
+
+  // Returns a new map without the key, leaving the given map unchanged.
+  // A missing key returns the given map itself.
+  static mapDelete(map, key) {
+    const encodedKey = Type.encodeMapKey(key);
+
+    if (!(encodedKey in map.data)) {
+      return map;
+    }
+
+    const newMap = Type.cloneMap(map);
+    delete newMap.data[encodedKey];
+
+    return newMap;
+  }
+
+  // Returns the [key, value] pairs as an array, in no particular order.
+  // The pairs may be the map's own storage, so callers must not mutate them.
+  static mapEntries(map) {
+    return Object.values(map.data);
+  }
+
+  // Returns the value under the key, or undefined when the key is missing.
+  static mapGet(map, key) {
+    return map.data[Type.encodeMapKey(key)]?.[1];
+  }
+
+  // Returns true when the map has the key.
+  static mapHas(map, key) {
+    return Type.encodeMapKey(key) in map.data;
+  }
+
+  // Returns the keys as an array, in no particular order.
+  static mapKeys(map) {
+    return Object.values(map.data).map(([key, _value]) => key);
+  }
+
+  // Returns a new map with the keys of both maps, map2 winning on shared keys.
+  // Both given maps are left unchanged.
+  static mapMerge(map1, map2) {
+    return {type: "map", data: {...map1.data, ...map2.data}};
+  }
+
+  // Returns a new map with the key set to the value, leaving the given map unchanged.
+  static mapPut(map, key, value) {
+    const newMap = Type.cloneMap(map);
+    newMap.data[Type.encodeMapKey(key)] = [key, value];
+
+    return newMap;
+  }
+
+  // Returns the number of keys.
+  static mapSize(map) {
+    return Object.keys(map.data).length;
+  }
+
+  // Returns the values as an array, in no particular order.
+  static mapValues(map) {
+    return Object.values(map.data).map(([_key, value]) => value);
   }
 
   static matchPattern(left, right) {
@@ -511,6 +681,13 @@ export default class Type {
 
   static nil() {
     return Type.atom("nil");
+  }
+
+  // Returns an integer or float term's value as a JS number or BigInt, only for <, >, <= and >=
+  // between number terms (JS orders numbers and BigInts exactly across both).
+  // Never use it for === or arithmetic, where the two kinds don't mix.
+  static numberValue(term) {
+    return term.value;
   }
 
   static pid(node, segments, origin = "server") {
@@ -560,6 +737,30 @@ export default class Type {
 
   static tuple(data = []) {
     return {type: "tuple", data: data};
+  }
+
+  // Returns the element at a 0-based index, unlike element/2. Out of range is the caller's bug.
+  static tupleGet(tuple, index) {
+    return tuple.data[index];
+  }
+
+  // Returns the number of elements.
+  static tupleSize(tuple) {
+    return tuple.data.length;
+  }
+
+  // Returns the elements as an array.
+  // The array may be the tuple's own storage, so callers must not mutate it.
+  static tupleToArray(tuple) {
+    return tuple.data;
+  }
+
+  // Returns the term's type name, e.g. "atom" or "tuple", for switch statements that dispatch
+  // on it, or undefined for anything that is not a term (null, JS values, pattern nodes).
+  static typeOf(value) {
+    const type = value?.type;
+
+    return TERM_TYPES.has(type) ? type : undefined;
   }
 
   static variablePattern(name) {
