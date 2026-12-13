@@ -12,12 +12,14 @@ defmodule Hologram.WriteBatch.OldModelTest do
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
+  alias Hologram.DB.Oplog
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Migration.History
   alias Hologram.Migration.Value
   alias Hologram.Runtime.Serializer
   alias Hologram.Server
+  alias Hologram.Sync.Cursor
   alias Hologram.Sync.Lens
   alias Hologram.Test.Fixtures.Entity.Module1
   alias Hologram.Test.Fixtures.Entity.Module14
@@ -674,6 +676,63 @@ defmodule Hologram.WriteBatch.OldModelTest do
 
     assert EntityOperations.get(Task, task.id).phase == "review"
     assert run(raw, server()) == answer
+  end
+
+  test "answers the moves of a dropped old update under their old names, with the left out ones" do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_digest, @current_version => Model.digest()},
+      {[%{op: :add_attribute, entity_type: Task, name: :score, type: :integer, opts: []}],
+       [%{op: :delete_attribute, entity_type: Task, name: :score}]}
+    )
+
+    task = create_task(%{phase: "draft", count: 0})
+    {entry, _run} = Oplog.last_entry_through(Oplog.last_serial())
+
+    copy =
+      entry
+      |> Oplog.place()
+      |> Cursor.encode(Oplog.sync_tokens_digest(), "0", "0", 0)
+
+    deleted_stamp = stamp_above(task)
+    :ok = EntityOperations.delete(Task, task.id, stamp: deleted_stamp)
+
+    write =
+      task
+      |> update_write(%{"stage" => "review"}, stamp: deleted_stamp)
+      |> Map.put("attribute_ops", %{
+        "score" => %{"increment" => 2},
+        "tally" => %{"increment" => 1}
+      })
+
+    raw =
+      [write]
+      |> envelope()
+      |> Map.put("copy", copy)
+
+    {answer, _log} = with_log(fn -> run(raw, server()) end)
+
+    untranslated_values = %{"0" => %{"$attribute_ops" => %{"score" => %{"increment" => 2}}}}
+
+    assert answer ==
+             {:ok,
+              %{
+                "status" => "confirmed",
+                "overridden_values" => %{
+                  "0" => %{
+                    "$attribute_ops" => %{
+                      "score" => %{"increment" => 2},
+                      "tally" => %{"increment" => 1}
+                    },
+                    "stage" => "review"
+                  }
+                },
+                "replacement_values" => %{},
+                "untranslated_values" => untranslated_values
+              }}
+
+    assert EntityOperations.get(Task, task.id) == nil
   end
 
   test "confirms an old batch whose left out value holds a NUL, and answers a resend" do

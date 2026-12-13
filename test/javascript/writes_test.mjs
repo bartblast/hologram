@@ -19,6 +19,7 @@ describe("Writes", () => {
 
     const batch = {
       actorKey: "i42",
+      copy: "cursor-1",
       id: "4fXPgrMlrHtYA9xPEmAuCe",
       seq: 7,
       writes: [
@@ -120,6 +121,7 @@ describe("Writes", () => {
       assert.deepStrictEqual(JSON.parse(sentBody()), {
         actor_key: "i42",
         batch_id: "4fXPgrMlrHtYA9xPEmAuCe",
+        copy: "cursor-1",
         data_model_digest: "test-data-model-digest",
         instance_id: "test-instance-id",
         replica_id: "test-replica-id",
@@ -183,6 +185,17 @@ describe("Writes", () => {
 
       assert.property(body, "actor_key");
       assert.isNull(body.actor_key);
+    });
+
+    it("sends a batch made against no copy with a null copy", async () => {
+      responding({overridden_values: {}, status: "confirmed"});
+
+      await Writes.send({...batch, copy: null});
+
+      const body = JSON.parse(sentBody());
+
+      assert.property(body, "copy");
+      assert.isNull(body.copy);
     });
 
     it("sends a big integer as its digits", async () => {
@@ -309,8 +322,9 @@ describe("Writes", () => {
     });
 
     // The same bytes would be refused again on every resend, so it is final. A proxy answers it with
-    // a page of its own, so nothing in the body is an answer.
-    it("answers a rejection of the whole batch for a 413, reading no body", async () => {
+    // a page of its own, so nothing in the body is an answer. The size is the request's, for the
+    // console line.
+    it("answers a rejection of the whole batch for a 413 with the request's size, reading no body", async () => {
       responding("<html>413 Request Entity Too Large</html>", 413);
 
       const response = await globalThis.fetch();
@@ -321,11 +335,23 @@ describe("Writes", () => {
       assert.deepStrictEqual(await Writes.send(batch), {
         rejection_reason: Serializer.serialize(Type.atom("batch_too_large")),
         rejection_write_index: null,
+        request_size: Writes.encodePayload(batch).byteLength,
+        server_limit: null,
         status: "rejected",
       });
 
       sinon.assert.notCalled(response.json);
       sinon.assert.notCalled(response.text);
+    });
+
+    // The server's own 413 names its batch limit, a proxy's doesn't.
+    it("answers a 413 with the batch limit the server names", async () => {
+      responding({}, 413);
+
+      const response = await globalThis.fetch();
+      response.headers.set("hologram-write-batch-limit", "984576");
+
+      assert.equal((await Writes.send(batch)).server_limit, 984_576);
     });
 
     it("clears the deadline once the answer is read", async () => {

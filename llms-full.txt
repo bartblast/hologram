@@ -1719,11 +1719,131 @@ defmodule MyApp.MainLayout do
 end
 ```
 
+To link a stylesheet or other static files from the `<head>`, see the Assets documentation.
+
 Like any component, a layout can't end the request. A status set in its `init/3` raises `Hologram.MisuseError`. Set it in the page's `init/3` (see the Pages documentation) or in the page's middleware.
 
 #### Component ID
 
 The layout component is always assigned a component ID (cid) of `"layout"`. This is important to remember when targeting actions or commands at the layout component.
+
+### Assets
+
+Static files, like stylesheets, images and fonts, live in your app's `priv/static` directory. To link one from a template, call `asset_path/1` with the file's path inside that directory. Every page and component can call it.
+
+#### Where Static Files Live
+
+Hologram runs inside a Phoenix app, and Phoenix handles the static files. It builds your stylesheets and JavaScript into `priv/static` and serves the files from there. Files that need no build step, like images, you put there yourself. The Phoenix asset management guide (https://hexdocs.pm/phoenix/asset_management.html) has the details.
+
+Phoenix serves only the top-level folders and files that `static_paths/0` in `lib/my_app_web.ex` lists, through the `only` option of `Plug.Static` (https://hexdocs.pm/plug/Plug.Static.html). When you add a new top-level folder to `priv/static`, add it to that list too.
+
+#### Linking a Stylesheet
+
+Link your stylesheet in the layout's `<head>`:
+
+```elixir
+defmodule MyApp.MainLayout do
+  use Hologram.Component
+
+  prop :page_title, :string
+
+  def template do
+    ~HOLO"""
+    <html>
+      <head>
+        <title>{@page_title}</title>
+        <link rel="stylesheet" href={asset_path("assets/css/app.css")} />
+        <Hologram.UI.Runtime />
+      </head>
+      <body>
+        <slot />
+      </body>
+    </html>
+    """
+  end
+end
+```
+
+`asset_path/1` takes the file's path inside `priv/static`, without a leading slash, and returns the path the browser loads it from.
+
+#### Paths in a Release
+
+Before `mix release` you run `mix assets.deploy`, which gives each file a copy with a hash of its content in its name. In a release, `asset_path("assets/css/app.css")` returns that copy's path, like `/assets/css/app-<hash>.css`. The name changes whenever the file does, so after a deploy browsers download the new file instead of showing an old one from their cache. A path you write by hand, like `/assets/css/app.css`, doesn't get that, so always link with `asset_path/1`.
+
+Files at the root of `priv/static`, like `favicon.ico`, are the exception. Link them with a plain path, like `/favicon.ico`. Their copies get names like `favicon-<hash>.ico`, which `static_paths/0` doesn't list, so Phoenix wouldn't serve them.
+
+#### Images, Fonts and Media
+
+Images and media files work the same way:
+
+```html
+<img src={asset_path("images/logo.svg")} alt="Logo" />
+
+<video controls>
+  <source src={asset_path("media/intro.mp4")} type="video/mp4" />
+</video>
+```
+
+A new Phoenix app's `static_paths/0` lists `images` but not `media`, so add `media` for the video to load.
+
+A stylesheet can't call `asset_path/1`, so it loads fonts with a plain path in a CSS `url()`, like `url("/fonts/inter.woff2")`.
+
+#### Missing Files
+
+`asset_path/1` raises `Hologram.AssetNotFoundError` when no file in `priv/static` matches the path you gave it. A path with a leading slash never matches.
+
+In `dev`, Hologram picks up files you add while the app runs. Elsewhere, `asset_path/1` knows only the files that were in `priv/static` when the app booted. That matters in two cases:
+
+- Tests. A new Phoenix app keeps its built stylesheets and JavaScript out of git, so a fresh clone has none. If the tests start without them, a layout that links `assets/css/app.css` raises this error. Run `mix assets.build` after cloning, and in CI before the tests. `mix setup` runs it too.
+- Files written while the app runs, like user uploads. `asset_path/1` never knows about them, in `dev` either, so link them with a plain path, such as `/uploads/avatar-42.png`.
+
+Templates render in the browser too, after an action, and `asset_path/1` raises the same error there. To make it work in the browser, every page carries the names of all the files in `priv/static`, user uploads included. Don't keep a file there if its name should stay private.
+
+#### Absolute URLs
+
+`asset_path/1` returns a path, not a full URL. Some places need the full URL, like an Open Graph image, an email or a feed. Hologram has no helper for that yet, so put your site's URL in front of the path:
+
+```html
+<meta property="og:image" content={"https://example.com" <> asset_path("images/og.png")} />
+```
+
+To avoid hardcoding the host, use `MyAppWeb.Endpoint.url()`. It only works on the server, so call it in the page's `init/3` and pass the result to the layout through state:
+
+```elixir
+layout MyApp.MainLayout
+
+state :og_image_url, :string
+
+def init(_params, component, _server) do
+  put_state(component, :og_image_url, MyAppWeb.Endpoint.url() <> asset_path("images/og.png"))
+end
+```
+
+The layout declares a matching `og_image_url` prop and renders it with `content={@og_image_url}`.
+
+#### Tailwind
+
+New Phoenix apps come with Tailwind set up. If your pages and components are in the `app` directory, your stylesheet needs the `@source "../../app";` line from the "Configure Tailwind for the App Directory" step on the Installation page.
+
+#### Live Reload
+
+In `dev`, Hologram watches `priv/static` and updates open tabs when a file changes:
+
+- A `.css` change swaps the stylesheets in open tabs, without reloading the page.
+- A `.js`, `.png`, `.jpeg`, `.jpg`, `.gif` or `.svg` change reloads open tabs.
+- Creating, removing or renaming a folder reloads open tabs.
+- A change to any other file, like a font, a `.webp` image or an `.ico`, keeps `asset_path/1` up to date but leaves open tabs as they are. Reload the page to see it.
+
+Changes in the `uploads` folder are ignored.
+
+The stylesheet swap covers only `<link rel="stylesheet">` elements that load from your app's own origin, and skips any with the `data-no-reload` attribute. Hologram turns off Phoenix's own live reload on its pages, so the `live_reload` patterns in your endpoint config don't apply to them.
+
+#### Related
+
+- Bundling: how Hologram builds its own JavaScript. You don't link it yourself, `Hologram.UI.Runtime` loads it.
+- JavaScript Interop: importing your own JavaScript from `assets/js`, see "Path Resolution".
+- Security: the `style_src` nonce rules for `<link>` and `<style>`, see "Content Security Policy".
+- Deploying: building the release.
 
 ### Events
 
@@ -6469,7 +6589,7 @@ case DB.delete(task) do
 end
 ```
 
-It deletes the entity and its to-many links. An entity another one still points at, through a to-one or a to-many link, isn't deleted. The error names the type and the relationship of the first one found, so delete those or point them elsewhere first, in the same transaction. On the server, deleting an entity that isn't there returns `:ok`. In an action, deleting one the browser doesn't hold returns `{:error, :entity_not_found}`.
+It deletes the entity and its to-many links. An entity another one still points at, through a to-one or a to-many link, isn't deleted. The error names the type and the relationship of the first one found, so delete those or point them elsewhere first, in the same transaction. In an action, a delete blocked only by links the user's browser never showed loses as a conflict instead, as Conflicts below describes. On the server, deleting an entity that isn't there returns `:ok`. In an action, deleting one the browser doesn't hold returns `{:error, :entity_not_found}`.
 
 Users can't be deleted yet, so `DB.delete` raises a `Hologram.MisuseError` for the user entity type.
 
@@ -6524,7 +6644,7 @@ Every write an action makes goes into one batch, which the browser sends when th
 
 Batches go to the server one at a time, in the order they were made, so a batch can change an entity that an earlier one creates. While the browser is offline, they wait, and Sync and Offline covers what happens then.
 
-A batch can hold 8,000,000 bytes of writes, counted as the JSON the browser sends. No setting changes the limit. A write that would take the batch over it raises a `Hologram.BatchTooLargeError` in the action and adds nothing to the batch. Rescue it to tell the user, here with a `notes` attribute on `Task`:
+A batch can hold 8,000,000 bytes of writes by default, counted as the JSON the browser sends. `max_write_batch_size` under `:sync` lowers or raises the limit, as Configuration describes. A write that would take the batch over the limit raises a `Hologram.WriteBatchTooLargeError` in the action and adds nothing to the batch. Rescue it to tell the user, here with a `notes` attribute on `Task`:
 
 ```elixir
 def action(:save_notes, %{task_id: task_id, notes: notes}, component) do
@@ -6533,7 +6653,7 @@ def action(:save_notes, %{task_id: task_id, notes: notes}, component) do
     {:error, _violations} -> put_state(component, :message, "These notes aren't valid")
   end
 rescue
-  Hologram.BatchTooLargeError -> put_state(component, :message, "These notes are too long to save")
+  Hologram.WriteBatchTooLargeError -> put_state(component, :message, "These notes are too long to save")
 end
 ```
 
@@ -6592,6 +6712,13 @@ Two users can change the same entity, each from the copy their browser holds, an
 - A field both changed takes the newer edit, by when it was made, not when it reached the server. An edit made offline at 10:00 and sent at noon loses to one made at 11:00.
 - Counter moves add up, since each write sends an amount.
 - A delete goes through unless someone changed the entity with an edit made later than the delete, which the deleting user never saw. Then the entity stays, every field of it.
+- A delete also loses when the entities still pointing at the entity, through a to-one or a to-many link, are all ones the deleting user never saw point there: links someone else set after their copy, and entities whose own delete lost, in the same action or an earlier one. Say a user deletes a project and both its tasks while offline, and meanwhile another user edits one of the tasks. That task stays, so the project it's in stays too, and the other task is gone.
+- An edit of an entity deleted after the editing user's copy brings it back when the edit is newer than the delete, and loses when it's older, even when someone else's edit brought it back first.
+- A write that points at an entity deleted after the writer's copy brings it back too, like a task created in a project someone deleted while its creator was offline. The project comes back with its attributes and to-one links, and the entities those links point at come back the same way if they're gone too. Its to-many links don't come back. Role grants on it are in force again, since deleting an entity leaves its grants in place.
+
+An entity comes back only to a writer who may read it, and only from someone else's delete. A delete from the same browser isn't undone by its own later writes. Jobs and users never come back, and neither does an entity with a unique value another entity has taken since, or one deleted before the data model last changed. In those cases, and for an entity deleted before the writer's copy, the write fails as before, with `:not_found` or `:entity_not_found`. A delete blocked by an entity the deleting user saw pointing at it fails too, with `{:referenced_by, ...}`. The rules in `allow :delete` come first, so with `allow :delete, when: none(tasks)`, a task someone else added after the deleting user's copy fails the delete as not allowed, instead of making it lose as a conflict.
+
+The server goes by the copy the browser says it holds, so a user who may read an entity and point at it can bring it back with a client that claims an old copy. Deleting it again works like the first time.
 
 An edit that loses isn't an error. The browser that made it shows the winning value once the server answers. A write on the server counts as made when it runs. The time of a browser's edit comes from its clock, and Sync and Offline covers how far off a clock may be.
 
@@ -6603,7 +6730,7 @@ Besides the reasons Entities lists, a write can fail with reasons only the serve
 
 - `:unique` - the field is unique on its own, with `unique: true`, and another entity already has the same value in it. For a to-one, another entity already points at the same entity.
 - `{:unique, fields}` - the field is part of a unique key, which makes several fields unique together, and another entity already has the same values in all of them. `fields` lists the key's fields, and each of them gets this reason, like `slug: [unique: [:workspace_id, :slug]]`.
-- `:not_found` - a to-one points at an entity that doesn't exist.
+- `:not_found` - a to-one points at an entity that doesn't exist. In an action, an entity someone else deleted after the browser's copy can come back instead, as Conflicts says.
 
 The server checks a unique value at the moment of the write, so a value that was free when you looked can be taken by the time you write. Handle the error the write returns, rather than checking first.
 
@@ -6616,7 +6743,7 @@ DB.create!(task)
 
 Use them where a failed write is a bug, like seeds, scripts and tests. In app code, use the versions that return errors and handle them with `case`.
 
-Both versions raise a `Hologram.AccessDeniedError` when the access rules refuse a write, and a `Hologram.MisuseError` for a call that can't work, like an update with no recorded changes or a role grant written with `DB.create`. In an action, both raise a `Hologram.BatchTooLargeError` for a write that makes the batch too big, as One Action, One Batch shows. A job is created with `Job.create`, which Jobs covers.
+Both versions raise a `Hologram.AccessDeniedError` when the access rules refuse a write, and a `Hologram.MisuseError` for a call that can't work, like an update with no recorded changes or a role grant written with `DB.create`. In an action, both raise a `Hologram.WriteBatchTooLargeError` for a write that makes the batch too big, as One Action, One Batch shows. A job is created with `Job.create`, which Jobs covers.
 
 When the database itself fails on the server, like when the connection is lost, the data layer's functions raise a `Hologram.DatabaseError`. That goes for reads, writes, transactions and role changes. Only `DB.sql` returns it, as `{:error, error}`. Rescue it where your code can do something about the failure:
 
@@ -7213,7 +7340,7 @@ config :hologram, :sync, pool_size: 4
 
 `pool_size` takes a positive number, so the smallest pool is 1. Count these connections against the database's connection limit. Deploying lists all the connections a server opens.
 
-Hologram reads the `:sync` settings when the app boots, so they work from `config/runtime.exs` too.
+Hologram reads the `:sync` settings when the app boots, so they work from `config/runtime.exs` too. The exception is `max_write_batch_size`, which compiling puts into the browser's bundle, so it goes in `config/config.exs`, as Configuration describes.
 
 #### Rebuilding Local Databases
 
@@ -7320,9 +7447,9 @@ Batches go to the server one at a time, in the order they were made. When one ge
 
 Apart from the writes kept after a deploy because the server can't tell what they mean, a batch the server refuses is final. The browser undoes its writes, as Writing Data describes, and doesn't send it again. A refusal comes from the server checking the batch, or from a proxy that finds it too big, never from a send that didn't get through.
 
-Hologram stops a batch that gets too big in the action that makes it, as Writing Data describes, so only a proxy in front of the app with a lower limit refuses one for its size. When the proxy answers 413, the browser drops the batch, undoes its writes and doesn't store a copy. The app isn't told yet. The batches behind it go. A proxy that cuts the connection instead looks like being offline, so the batch stays in the queue and the ones behind it wait.
+Hologram stops a batch that gets too big in the action that makes it, as Writing Data describes. So only two things refuse a batch for its size: a proxy in front of the app with a lower limit, and the server when the app lowered `max_write_batch_size` after the browser queued the batch, or while a tab opened before that deploy still checks against the old limit. Either answers 413, and the browser drops the batch, undoes its writes and doesn't store a copy. The browser console says how big the request was, how big a request the proxy has to let through, and that lowering `max_write_batch_size` under `:sync` is the other way out. It leaves the request's size out when a tab running an older Hologram version passed the answer on. When the server refused the request itself, it says instead that no proxy setting lets the request through, and that a tab which loaded with a higher `max_write_batch_size` than the server's checks its batches against that one until it reloads. The app isn't told yet. The batches behind it go. A proxy that cuts the connection instead looks like being offline, so the batch stays in the queue and the ones behind it wait.
 
-To avoid both, let request bodies of at least 8,064,000 bytes through to `/hologram/write`. That's 8,000,000 for the writes and 64,000 for the rest of the request. nginx allows 1 MB by default, and `client_max_body_size` raises it. The request body limit in the app's own endpoint doesn't apply to this path. Hologram reads the body itself, so the browser sends it without a `Content-Type` header, which makes `Plug.Parsers` leave it unread. Nothing in front of the app may add that header. The app's parsers would read the body first, and no batch would get through.
+To avoid both, let request bodies of at least 8,064,000 bytes through to `/hologram/write`. That's 8,000,000 for the writes, the default of `max_write_batch_size`, and 64,000 for the rest of the request. With a higher `max_write_batch_size`, add 64,000 to it. nginx allows 1 MB by default, and its `client_max_body_size` directive raises it. If the proxy's limit has to stay lower, set `max_write_batch_size` 64,000 bytes below it, so actions stop a batch before the proxy would refuse it. For nginx's default of 1 MB, which is 1,048,576 bytes, that's at most 984,576. The request body limit in the app's own endpoint doesn't apply to this path. Hologram reads the body itself, so the browser sends it without a `Content-Type` header, which makes `Plug.Parsers` leave it unread. Nothing in front of the app may add that header. The app's parsers would read the body first, and no batch would get through.
 
 Writes can wait offline for days, with no limit on how many or how long. What can end them is the browser clearing the site's storage, which Safari does to a site not visited for seven days. Hologram asks the browser to keep the storage when the browser allows that without asking the user, and an app the user installed to the home screen keeps its storage.
 
@@ -8515,6 +8642,8 @@ In `dev`, when the database doesn't match the data model, every page shows a but
 - A release built as `dev` or `test` boots only when `HOLOGRAM_ENV` names that same environment.
 - A release built as any other environment refuses to boot when `HOLOGRAM_ENV` names `dev` or `test`.
 
+Run `mix assets.deploy` before `mix release`. It minifies your assets and gives each file a copy with a hash of its content in its name, which `asset_path/1` then links. The Dockerfile that `mix phx.gen.release --docker` generates already runs it. See the Assets documentation.
+
 #### Protecting the Production Database
 
 Hologram has several checks that keep a mistake from changing or deleting production data:
@@ -8535,7 +8664,7 @@ There's no migration step to add to a deploy. The app applies the migrations the
 
 **Rolling deploys with a migration**
 
-For now, old and new servers shouldn't run side by side when a deploy has a new migration or upgrades Hologram. The first new server changes the tables as it boots, and requests to servers still running the old code can then fail, for example on a renamed attribute or a new required one.
+For now, old and new servers shouldn't run side by side when a deploy has a new migration or upgrades Hologram. The first new server changes the tables as it boots, and requests to servers still running the old code can then fail, for example on a renamed attribute or a new required one. A Hologram upgrade can also change Hologram's own tables. Once a new server has changed them, the app can't go back to an earlier Hologram release without restoring the database, even if that server then fails to start.
 
 This is temporary. The next release will handle rolling deploys automatically, with nothing for you to do. Other deploys can already replace servers one at a time.
 
@@ -8557,7 +8686,7 @@ The indexes your queries need aren't part of this. The app builds them in the ba
 
 #### Rolling Back
 
-If the deploy had no migration, you can go back to the previous release. If it had one that changed the tables, the previous release refuses to boot, since the database no longer matches its data model. Migrations don't run backwards, so undo the change in the entity types, generate a new migration and deploy that. Values a migration deleted are gone, and only a backup has them.
+If the deploy had no migration, you can go back to the previous release. If it had one that changed the tables, the previous release refuses to boot, since the database no longer matches its data model. Migrations don't run backwards, so undo the change in the entity types, generate a new migration and deploy that. Values a migration deleted are gone, and only a backup has them. A Hologram upgrade whose release notes say it changes Hologram's own tables is an exception, even with no migration. To go back from it, restore the database from a backup taken before the deploy.
 
 #### Connection Count
 
@@ -9396,7 +9525,7 @@ A package's components share the page's refs with the app. See the "Refs Are Pag
 
 Hologram is configured under the `:hologram` key in your config files, and reads a few things from environment variables. Almost everything is optional. The defaults are chosen so that a new app needs no configuration in development. Outside `dev` and `test`, an app needs `SECRET_KEY_BASE`, and the `database` settings if it has entities.
 
-**Note:** These settings belong in `config/config.exs`, or in an environment-specific file such as `config/prod.exs`. The compiler reads them while it builds the client bundles, so changing one requires recompiling, not just restarting - and setting one in `config/runtime.exs` has no effect on a release, whose bundles were compiled long before that file is evaluated. The exceptions are `content_security_policy`, `database` and `sync`, which work from `config/runtime.exs` too.
+**Note:** These settings belong in `config/config.exs`, or in an environment-specific file such as `config/prod.exs`. The compiler reads them while it builds the client bundles, so changing one requires recompiling, not just restarting - and setting one in `config/runtime.exs` has no effect on a release, whose bundles were compiled long before that file is evaluated. The exceptions, which work from `config/runtime.exs` too, are `content_security_policy`, `database` and every `sync` key but `max_write_batch_size`.
 
 #### Client Diagnostics
 
@@ -9481,8 +9610,21 @@ See the Database Setup documentation for the details.
 
 How the server keeps browsers in sync. The keys:
 
+- `max_write_batch_size` - how many bytes the writes of one action may take, counted as the JSON the browser sends, 8,000,000 by default.
 - `pool_size` - how many database connections each server opens for first loads and catch-ups, 4 by default.
 - `rebuild_local_databases` - whether every browser downloads its data again, `false` by default.
+
+`max_write_batch_size` sets the limit in the browser and on the server. A write that would take an action's batch past it raises a `Hologram.WriteBatchTooLargeError`, and the server refuses a request over the limit plus 64,000 bytes for the rest of the request. The default is the same as the default length of Phoenix's `Plug.Parsers`, and like that one, it can be raised. It takes any positive integer, and any other value raises an `ArgumentError`.
+
+```elixir
+config :hologram, :sync, max_write_batch_size: 984_576
+```
+
+Lower it when a proxy in front of the app refuses bigger requests. A request carries up to 64,000 bytes besides the writes, so set it that much below the proxy's limit, like 984,576 for nginx's default of 1 MB. Lowering it also refuses batches whose request is over the new limit plus 64,000 bytes when browsers queued them before the change, or when tabs opened before the deploy made them, since those tabs keep checking against the old limit. A higher limit lets one write request take more of the server's memory while the server reads it.
+
+Unlike the other `:sync` settings, `max_write_batch_size` belongs in `config/config.exs`, not `config/runtime.exs`. Compiling puts it into the runtime bundle, where the browser checks batches against it. When the server reads a different value, the app refuses to start with an error that names both. See One Action, One Batch in the Writing Data documentation and Offline Writes and Retries in the Sync and Offline documentation.
+
+`pool_size` takes a positive number, so the smallest pool is 1. Count these connections against the database's connection limit.
 
 ```elixir
 config :hologram, :sync, pool_size: 4

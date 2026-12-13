@@ -1087,6 +1087,367 @@ defmodule Hologram.DB.OplogTest do
     end
   end
 
+  # Entries of other rows than the ones a test reads, so the log holds enough rows for the planner
+  # to weigh its indexes as it would on a log in use.
+  defp seed_other_rows(count) do
+    statement = """
+    INSERT INTO "hologram_system"."oplog"
+      ("written_at", "server_written_at", "authority", "data_model_id", "op", "entity_type",
+       "entity_id")
+    SELECT now(), now(), 'framework', 0, 'update', 'Hologram.Test.Fixtures.Entity.Module2',
+      gen_random_uuid()
+    FROM generate_series(1, $1)
+    """
+
+    {:ok, _result} = Connection.query(statement, [count])
+  end
+
+  # How many scans of the index on the log's entity_id and seq this transaction has made.
+  defp entity_id_seq_index_scans do
+    statement = """
+    SELECT pg_catalog.pg_stat_get_xact_numscans(
+      '"hologram_system"."oplog_entity_id_seq_$idx"'::pg_catalog.regclass
+    )
+    """
+
+    {:ok, %Postgrex.Result{rows: [[scans]]}} = Connection.query(statement)
+
+    scans
+  end
+
+  describe "last_delete_after/5" do
+    defp seed_delete(transaction_id, entity_id, columns) do
+      model_id = ModelHistory.model_id(Model.digest())
+
+      seed(
+        transaction_id,
+        "delete",
+        "Hologram.Test.Fixtures.Entity.Module2",
+        entity_id,
+        Map.merge(%{data_model_id: model_id}, columns)
+      )
+    end
+
+    test "returns the newest delete of the row above the seq" do
+      seq = seed_delete(200, @entity_id, %{old_data: %{c: "at the seq"}})
+
+      seed_delete(201, @entity_id, %{old_data: %{c: "older"}})
+
+      newest_seq =
+        seed_delete(202, @entity_id, %{old_data: %{c: "newest"}, written_at: @written_at})
+
+      # Newer, but not a delete, of another row and of another type.
+      seed(203, "create", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      seed_delete(204, @target_id, %{old_data: %{c: "other row"}})
+      seed(205, "delete", "Hologram.Test.Fixtures.Entity.Module14", @entity_id)
+
+      assert last_delete_after(Module2, @entity_id, seq, Model.digest(), @replica_id_1) == %{
+               old_data: %{"c" => "newest"},
+               seq: newest_seq,
+               written_at: @written_at
+             }
+    end
+
+    test "returns nothing for a row deleted only at or below the seq" do
+      seed_delete(200, @entity_id, %{old_data: %{c: "below"}})
+      seq = seed_delete(201, @entity_id, %{old_data: %{c: "at"}})
+
+      assert last_delete_after(Module2, @entity_id, seq, Model.digest(), @replica_id_1) == nil
+    end
+
+    test "returns nothing when the newest delete was written under another model" do
+      seed_delete(200, @entity_id, %{old_data: %{c: "older"}})
+
+      seed(201, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{data_model_id: 0})
+
+      assert last_delete_after(Module2, @entity_id, 0, Model.digest(), @replica_id_1) == nil
+    end
+
+    test "returns nothing when a batch of the given replica wrote the newest delete" do
+      seed_delete(200, @entity_id, %{
+        old_data: %{c: "older"},
+        replica_id: @replica_id_2,
+        write_batch_seq: 1
+      })
+
+      seed_delete(201, @entity_id, %{
+        old_data: %{c: "own"},
+        replica_id: @replica_id_1,
+        write_batch_seq: 1
+      })
+
+      assert last_delete_after(Module2, @entity_id, 0, Model.digest(), @replica_id_1) == nil
+    end
+
+    test "returns a delete another replica wrote" do
+      seq =
+        seed_delete(200, @entity_id, %{
+          old_data: %{c: "theirs"},
+          replica_id: @replica_id_2,
+          write_batch_seq: 1
+        })
+
+      assert %{seq: ^seq} =
+               last_delete_after(Module2, @entity_id, 0, Model.digest(), @replica_id_1)
+    end
+
+    test "returns nothing of a type the log can't hold" do
+      seed_delete(200, @entity_id, %{old_data: %{c: "gone"}})
+
+      assert last_delete_after(MyApp.NeverCompiled, @entity_id, 0, Model.digest(), @replica_id_1) ==
+               nil
+    end
+
+    test "reads the row's entries through the index on the log's entity_id and seq" do
+      seed_other_rows(5_000)
+      seed_delete(200, @entity_id, %{old_data: %{c: "gone"}})
+      scans = entity_id_seq_index_scans()
+
+      assert %{old_data: %{"c" => "gone"}} =
+               last_delete_after(Module2, @entity_id, 0, Model.digest(), @replica_id_1)
+
+      assert entity_id_seq_index_scans() > scans
+    end
+  end
+
+  describe "last_delete_seq/2" do
+    test "returns the seq of the newest delete of the row, whoever wrote it" do
+      seed_delete(200, @entity_id, %{written_at: @written_at})
+
+      newest_seq =
+        seed(201, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{
+          data_model_id: 0,
+          replica_id: @replica_id_1,
+          write_batch_seq: 1,
+          written_at: @written_at
+        })
+
+      # Newer, but not a delete, of another row and of another type.
+      seed(202, "create", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      seed_delete(203, @target_id, %{})
+      seed(204, "delete", "Hologram.Test.Fixtures.Entity.Module14", @entity_id)
+
+      assert last_delete_seq(Module2, @entity_id) == newest_seq
+    end
+
+    test "returns nothing for a row the log holds no delete of" do
+      seed(200, "create", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+
+      assert last_delete_seq(Module2, @entity_id) == nil
+    end
+
+    test "returns nothing of a type the log can't hold" do
+      seed_delete(200, @entity_id, %{})
+
+      assert last_delete_seq(MyApp.NeverCompiled, @entity_id) == nil
+    end
+  end
+
+  describe "reference_writers_after/4" do
+    test "returns nothing for no references" do
+      assert reference_writers_after([], @target_id, 0, @replica_id_1) == %{}
+    end
+
+    test "reads each row's entries through the index on the log's entity_id and seq" do
+      reference = {:reference, Module2, :c, Hologram.Entity.generate_id()}
+      {:reference, _type, _relationship, referrer_id} = reference
+
+      seed_other_rows(5_000)
+
+      seed(200, "create", "Hologram.Test.Fixtures.Entity.Module2", referrer_id, %{
+        new_data: %{c_id: @target_id}
+      })
+
+      scans = entity_id_seq_index_scans()
+
+      assert reference_writers_after([reference], @target_id, 0, @replica_id_1) == %{
+               reference => nil
+             }
+
+      assert entity_id_seq_index_scans() > scans
+    end
+
+    test "returns the replica of the newest entry above the seq that set each reference" do
+      reference = {:reference, Module2, :c, Hologram.Entity.generate_id()}
+      {:reference, _type, _relationship, referrer_id} = reference
+      edge = {:edge, Module2, :d, Hologram.Entity.generate_id()}
+      {:edge, _type, _relationship, edge_source_id} = edge
+
+      seq =
+        seed(
+          200,
+          "update",
+          "Hologram.Test.Fixtures.Entity.Module2",
+          Hologram.Entity.generate_id()
+        )
+
+      seed(201, "create", "Hologram.Test.Fixtures.Entity.Module2", referrer_id, %{
+        new_data: %{c_id: @target_id},
+        replica_id: @replica_id_2,
+        write_batch_seq: 1
+      })
+
+      seed(202, "update", "Hologram.Test.Fixtures.Entity.Module2", referrer_id, %{
+        new_data: %{c_id: @target_id},
+        old_data: %{c_id: nil},
+        replica_id: @replica_id_1,
+        write_batch_seq: 1
+      })
+
+      # Newer, but it sets another field, so it isn't what pointed the row at the target.
+      seed(203, "update", "Hologram.Test.Fixtures.Entity.Module2", referrer_id, %{
+        new_data: %{a: "edited"},
+        replica_id: @replica_id_3,
+        write_batch_seq: 1
+      })
+
+      # Sets nothing, a removal's pair being its old data.
+      seed(204, "delete_relationship", "Hologram.Test.Fixtures.Entity.Module2", edge_source_id, %{
+        old_data: %{relationship: "d", target_id: @target_id},
+        replica_id: @replica_id_3,
+        write_batch_seq: 1
+      })
+
+      seed(205, "add_relationship", "Hologram.Test.Fixtures.Entity.Module2", edge_source_id, %{
+        new_data: %{relationship: "d", target_id: @target_id}
+      })
+
+      # Newer, and holding the pair each reference is matched by, but of the other kind of op.
+      seed(206, "update", "Hologram.Test.Fixtures.Entity.Module2", edge_source_id, %{
+        new_data: %{relationship: "d", target_id: @target_id},
+        replica_id: @replica_id_3,
+        write_batch_seq: 1
+      })
+
+      seed(207, "add_relationship", "Hologram.Test.Fixtures.Entity.Module2", referrer_id, %{
+        new_data: %{c_id: @target_id},
+        replica_id: @replica_id_3,
+        write_batch_seq: 1
+      })
+
+      # Newer, and setting the field, but on a row of another type with the same id.
+      seed(208, "update", "Hologram.Test.Fixtures.Entity.Module14", referrer_id, %{
+        new_data: %{c_id: @target_id},
+        old_data: %{c_id: nil},
+        replica_id: @replica_id_3,
+        write_batch_seq: 1
+      })
+
+      assert reference_writers_after([reference, edge], @target_id, seq, @replica_id_1) == %{
+               reference => @replica_id_1,
+               edge => nil
+             }
+    end
+
+    test "passes over an update that sent the reference with the value it held" do
+      reference = {:reference, Module2, :c, Hologram.Entity.generate_id()}
+      {:reference, _type, _relationship, referrer_id} = reference
+
+      seq =
+        seed(
+          200,
+          "update",
+          "Hologram.Test.Fixtures.Entity.Module2",
+          Hologram.Entity.generate_id()
+        )
+
+      seed(201, "create", "Hologram.Test.Fixtures.Entity.Module2", referrer_id, %{
+        new_data: %{c_id: @target_id},
+        replica_id: @replica_id_1,
+        write_batch_seq: 1
+      })
+
+      seed(202, "update", "Hologram.Test.Fixtures.Entity.Module2", referrer_id, %{
+        new_data: %{a: "edited", c_id: @target_id},
+        replica_id: @replica_id_2,
+        write_batch_seq: 1
+      })
+
+      # Changed another reference, not this one.
+      seed(203, "update", "Hologram.Test.Fixtures.Entity.Module2", referrer_id, %{
+        new_data: %{c_id: @target_id, d_id: @entity_id},
+        old_data: %{d_id: nil},
+        replica_id: @replica_id_3,
+        write_batch_seq: 1
+      })
+
+      assert reference_writers_after([reference], @target_id, seq, @replica_id_1) == %{
+               reference => @replica_id_1
+             }
+    end
+
+    test "takes an update of the given replica that sent the reference with the value it held" do
+      reference = {:reference, Module2, :c, Hologram.Entity.generate_id()}
+      {:reference, _type, _relationship, referrer_id} = reference
+
+      seq =
+        seed(
+          200,
+          "update",
+          "Hologram.Test.Fixtures.Entity.Module2",
+          Hologram.Entity.generate_id()
+        )
+
+      seed(201, "update", "Hologram.Test.Fixtures.Entity.Module2", referrer_id, %{
+        new_data: %{c_id: @target_id},
+        old_data: %{c_id: nil},
+        replica_id: @replica_id_2,
+        write_batch_seq: 1
+      })
+
+      seed(202, "update", "Hologram.Test.Fixtures.Entity.Module2", referrer_id, %{
+        new_data: %{c_id: @target_id},
+        replica_id: @replica_id_1,
+        write_batch_seq: 1
+      })
+
+      assert reference_writers_after([reference], @target_id, seq, @replica_id_1) == %{
+               reference => @replica_id_1
+             }
+    end
+
+    test "leaves out a reference set only at or below the seq, or above it to another row" do
+      reference = {:reference, Module2, :c, Hologram.Entity.generate_id()}
+      {:reference, _type, _relationship, referrer_id} = reference
+      edge = {:edge, Module2, :d, Hologram.Entity.generate_id()}
+      {:edge, _type, _relationship, edge_source_id} = edge
+
+      seed(200, "create", "Hologram.Test.Fixtures.Entity.Module2", referrer_id, %{
+        new_data: %{c_id: @target_id},
+        replica_id: @replica_id_1,
+        write_batch_seq: 1
+      })
+
+      seq =
+        seed(201, "add_relationship", "Hologram.Test.Fixtures.Entity.Module2", edge_source_id, %{
+          new_data: %{relationship: "d", target_id: @target_id},
+          replica_id: @replica_id_1,
+          write_batch_seq: 1
+        })
+
+      seed(202, "update", "Hologram.Test.Fixtures.Entity.Module2", referrer_id, %{
+        new_data: %{c_id: @entity_id},
+        replica_id: @replica_id_2,
+        write_batch_seq: 1
+      })
+
+      seed(203, "add_relationship", "Hologram.Test.Fixtures.Entity.Module2", edge_source_id, %{
+        new_data: %{relationship: "d", target_id: @entity_id},
+        replica_id: @replica_id_2,
+        write_batch_seq: 1
+      })
+
+      # The pair of an edge of another relationship, to the same row.
+      seed(204, "add_relationship", "Hologram.Test.Fixtures.Entity.Module2", edge_source_id, %{
+        new_data: %{relationship: "e", target_id: @target_id},
+        replica_id: @replica_id_2,
+        write_batch_seq: 1
+      })
+
+      assert reference_writers_after([reference, edge], @target_id, seq, @replica_id_1) == %{}
+    end
+  end
+
   describe "read_unsent/2" do
     test "returns nothing when nothing was written above the highest sent" do
       assert read_unsent(last_serial(), []) == []

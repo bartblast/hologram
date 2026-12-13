@@ -1,14 +1,22 @@
 "use strict";
 
 export default class Config {
+  // How many bytes a write request may take on the server on top of the JSON of its batch's writes,
+  // for the ids, the token and the data model digest.
+  // IMPORTANT: @envelope_size in Hologram.WriteBatch.Body is the hand-ported twin, pinned on both
+  // tiers - always update both together ("envelope_size/0" in
+  // test/elixir/hologram/write_batch/body_test.exs, "batchEnvelopeSize" in
+  // test/javascript/config_test.mjs).
+  static batchEnvelopeSize = 64_000;
+
   static clientFetchTimeoutMs = 3000;
   static fetchPageTimeoutMs = 3000;
 
-  // How many bytes the JSON of a batch's writes may take. A write that would take the batch over it
-  // is refused in the action that makes it.
-  // IMPORTANT: @max_batch_size in Hologram.WriteBatch.Body is the hand-ported twin, pinned on both
-  // tiers - always update both together ("max_batch_size/0" in
-  // test/elixir/hologram/write_batch/body_test.exs, "maxBatchSize" in test/javascript/config_test.mjs).
+  // How many bytes the JSON of a batch's writes may take when the runtime bundle carries no limit of
+  // the app's (see batchLimit()): the default of max_write_batch_size under :sync.
+  // IMPORTANT: @default_max_write_batch_size in lib/hologram.ex is the hand-ported twin, pinned on
+  // both tiers - always update both together ("max_write_batch_size/0" in
+  // test/elixir/hologram_test.exs, "maxBatchSize" in test/javascript/config_test.mjs).
   static maxBatchSize = 8_000_000;
 
   // How long a write POST may go unanswered before the client gives up on it, on top of the time
@@ -24,4 +32,11 @@ export default class Config {
   // Hologram.WriteBatch.Body), and this one is above it since a lower number makes a dead connection
   // hold the queue longer (33 minutes for 8 MB at this one).
   static writeUploadBytesPerSecond = 4_000;
+
+  // How many bytes the JSON of a batch's writes may take, as the app set it with
+  // max_write_batch_size under :sync, which the runtime bundle carries. A write that would take the
+  // batch over it is refused in the action that makes it.
+  static batchLimit() {
+    return globalThis.Hologram.config?.maxBatchSize ?? Config.maxBatchSize;
+  }
 }
