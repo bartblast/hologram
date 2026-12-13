@@ -1239,6 +1239,7 @@ export default class Hologram {
     const bootData = JSON.parse(block.textContent);
 
     globalThis.Hologram.assetManifest = bootData.assetManifest;
+    globalThis.Hologram.chunksDigest = bootData.chunksDigest;
     globalThis.Hologram.csrfToken = bootData.csrfToken;
     globalThis.Hologram.identityTag = bootData.identityTag;
     globalThis.Hologram.initialChunkDigests = bootData.chunks;

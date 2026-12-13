@@ -2,6 +2,7 @@ defmodule Hologram.Compiler do
   @moduledoc false
 
   alias Hologram.Auth.RoleGrant
+  alias Hologram.Commons.CryptographicUtils
   alias Hologram.Commons.FileUtils
   alias Hologram.Commons.PathUtils
   alias Hologram.Commons.PLT
@@ -680,6 +681,11 @@ defmodule Hologram.Compiler do
     * `{:page, page}` - the digests of the chunks a page preloads, sorted: the ones its own types
       need and the ones the given shared types need. A page that preloads none has an empty list.
 
+    * `:chunks_digest` - a digest of the build's chunks: the first 16 bytes of the SHA-256 of
+      their digests, sorted and joined with commas, as lowercase hex. It changes when any chunk's
+      code does, and a build with no chunks has one too. The document sends it to the client,
+      which stamps page snapshots with it.
+
   A chunk's digest names its file (see `Hologram.Router.Helpers.chunk_bundle_path/1`).
 
   Takes the chunks' bundle infos by signature (see `bundle/4`), each page's types (see
@@ -721,7 +727,18 @@ defmodule Hologram.Compiler do
         {{:page, page}, digests}
       end)
 
-    chunk_registry_plt = PLT.start(items: type_items ++ page_items, supervisor: opts[:supervisor])
+    chunks_digest =
+      bundle_infos_by_signature
+      |> Map.values()
+      |> Enum.map(& &1.digest)
+      |> Enum.uniq()
+      |> Enum.sort()
+      |> Enum.join(",")
+      |> CryptographicUtils.short_digest(16)
+
+    items = [{:chunks_digest, chunks_digest} | type_items ++ page_items]
+
+    chunk_registry_plt = PLT.start(items: items, supervisor: opts[:supervisor])
 
     chunk_registry_plt_dump_path =
       Path.join([opts[:build_dir], Reflection.chunk_registry_plt_dump_file_name()])

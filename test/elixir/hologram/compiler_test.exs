@@ -5,6 +5,7 @@ defmodule Hologram.CompilerTest do
   import Hologram.Compiler
 
   alias Hologram.Auth.RoleGrant
+  alias Hologram.Commons.CryptographicUtils
   alias Hologram.Commons.PLT
   alias Hologram.Commons.SystemUtils
   alias Hologram.Compiler
@@ -4642,7 +4643,9 @@ defmodule Hologram.CompilerTest do
     } do
       {plt, _dump_path} = build_chunk_registry_plt(bundle_infos_by_signature, %{}, [], opts)
 
-      assert PLT.get_all(plt) == %{
+      assert plt
+             |> PLT.get_all()
+             |> Map.delete(:chunks_digest) == %{
                {:type, Date} => [
                  "AAAAAAAA",
                  "BBBBBBBB"
@@ -4650,6 +4653,51 @@ defmodule Hologram.CompilerTest do
                {:type, DateTime} => ["BBBBBBBB"],
                {:type, Time} => ["CCCCCCCC"]
              }
+    end
+
+    test "holds a digest of the build's chunks", %{
+      bundle_infos_by_signature: bundle_infos_by_signature,
+      opts: opts
+    } do
+      {plt, _dump_path} = build_chunk_registry_plt(bundle_infos_by_signature, %{}, [], opts)
+
+      assert PLT.get(plt, :chunks_digest) ==
+               {:ok, CryptographicUtils.short_digest("AAAAAAAA,BBBBBBBB,CCCCCCCC", 16)}
+    end
+
+    test "gives the same chunks the same digest whatever signatures hold them", %{opts: opts} do
+      bundle_infos_by_signature_1 = %{
+        MapSet.new([Date]) => %{bundle_name: "chunk", digest: "AAAAAAAA", entry_name: "59b80f19"},
+        MapSet.new([Time]) => %{bundle_name: "chunk", digest: "CCCCCCCC", entry_name: "a6274391"}
+      }
+
+      bundle_infos_by_signature_2 = %{
+        MapSet.new([Date]) => %{bundle_name: "chunk", digest: "CCCCCCCC", entry_name: "59b80f19"},
+        MapSet.new([Time]) => %{bundle_name: "chunk", digest: "AAAAAAAA", entry_name: "a6274391"}
+      }
+
+      {plt_1, _dump_path} = build_chunk_registry_plt(bundle_infos_by_signature_1, %{}, [], opts)
+      {plt_2, _dump_path} = build_chunk_registry_plt(bundle_infos_by_signature_2, %{}, [], opts)
+
+      assert PLT.get!(plt_1, :chunks_digest) == PLT.get!(plt_2, :chunks_digest)
+    end
+
+    test "gives the build another digest when a chunk's code changes", %{
+      bundle_infos_by_signature: bundle_infos_by_signature,
+      opts: opts
+    } do
+      {plt_1, _dump_path} = build_chunk_registry_plt(bundle_infos_by_signature, %{}, [], opts)
+
+      changed = put_in(bundle_infos_by_signature[MapSet.new([Time])].digest, "DDDDDDDD")
+      {plt_2, _dump_path} = build_chunk_registry_plt(changed, %{}, [], opts)
+
+      assert PLT.get!(plt_1, :chunks_digest) != PLT.get!(plt_2, :chunks_digest)
+    end
+
+    test "gives a build with no chunks a digest", %{opts: opts} do
+      {plt, _dump_path} = build_chunk_registry_plt(%{}, %{}, [], opts)
+
+      assert PLT.get(plt, :chunks_digest) == {:ok, CryptographicUtils.short_digest("", 16)}
     end
 
     test "returns the path of the dump in the build dir", %{

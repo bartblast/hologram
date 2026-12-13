@@ -13508,6 +13508,7 @@ describe("Hologram", () => {
   describe("readBootData()", () => {
     const fieldNames = [
       "assetManifest",
+      "chunksDigest",
       "csrfToken",
       "identityTag",
       "initialChunkDigests",
@@ -13522,6 +13523,7 @@ describe("Hologram", () => {
       JSON.stringify({
         assetManifest: {"hologram/runtime.js": "/hologram/runtime-AAAA.js"},
         chunks: ["CCCCCCCC"],
+        chunksDigest: "my_chunks_digest",
         csrfToken: "my_csrf_token",
         identityTag: "my_identity_tag",
         instanceId: instanceId,
@@ -13577,6 +13579,7 @@ describe("Hologram", () => {
         "hologram/runtime.js": "/hologram/runtime-AAAA.js",
       });
 
+      assert.equal(globalThis.Hologram.chunksDigest, "my_chunks_digest");
       assert.equal(globalThis.Hologram.csrfToken, "my_csrf_token");
       assert.equal(globalThis.Hologram.identityTag, "my_identity_tag");
 
