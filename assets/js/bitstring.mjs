@@ -405,8 +405,7 @@ export default class Bitstring {
       return segment.value;
     }
 
-    // For bitstrings "unit" is always 1, so we can use just "size"
-    return $.takeChunk(segment.value, 0, Number(segment.size.value));
+    return $.takeChunk(segment.value, 0, $.calculateSegmentBitCount(segment));
   }
 
   static fromSegmentWithFloatValue(segment) {

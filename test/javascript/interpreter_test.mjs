@@ -6343,6 +6343,39 @@ describe("Interpreter", () => {
         );
       });
 
+      // <<"ab"::binary-size(2), rest::binary>> = "abc"
+      it("sized binary segment takes its size in bytes", () => {
+        const myBitstring = Type.bitstring("abc");
+
+        const result = Interpreter.matchOperator(
+          myBitstring,
+          Type.bitstringPattern([
+            Type.bitstringSegment(Type.bitstring("ab"), {
+              type: "binary",
+              size: Type.integer(2),
+            }),
+            Type.bitstringSegment(Type.variablePattern("rest"), {
+              type: "binary",
+            }),
+          ]),
+          context,
+        );
+
+        assertBoxedStrictEqual(result, myBitstring);
+
+        assertBoxedStrictEqual(
+          context.vars.__matched__.rest,
+          Type.bitstring("c"),
+        );
+
+        assert.deepStrictEqual(context.vars, {
+          a: Type.integer(9),
+          __matched__: {
+            rest: context.vars.__matched__.rest,
+          },
+        });
+      });
+
       describe("last segment matching", () => {
         // <<prefix::size(8), rest::binary>> = "hello"
         it("last binary segment without size consumes all remaining bits", () => {
