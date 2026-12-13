@@ -26,24 +26,27 @@ defmodule Hologram.Sync.FinalSeqTest do
     |> Task.await()
   end
 
-  # The cell is put back whole, so the run it names and the count it was vouched at stay too.
+  # The cell is put back whole, so the run it names and the count it was vouched at stay too. So is
+  # the counter: each test doubts a counter of its own, which leaves the one the cell was vouched at
+  # where it was, so the cell stays checked for the modules run after this one.
   setup do
     published_before = :persistent_term.get({FinalSeq, :published}, nil)
+    doubts_before = :persistent_term.get({FinalSeq, :doubts}, nil)
 
     on_exit(fn ->
-      if published_before do
-        :persistent_term.put({FinalSeq, :published}, published_before)
-      else
-        :persistent_term.erase({FinalSeq, :published})
-      end
+      put_back({FinalSeq, :published}, published_before)
+      put_back({FinalSeq, :doubts}, doubts_before)
     end)
 
-    # A run that excludes the database tests starts no database, which is what makes the counter.
+    :persistent_term.erase({FinalSeq, :doubts})
     put_doubt_counter(Instance.default())
 
     # A cell a round has vouched for, which publish/1 keeps.
     publish_checked(0, nil)
   end
+
+  defp put_back(key, nil), do: :persistent_term.erase(key)
+  defp put_back(key, value), do: :persistent_term.put(key, value)
 
   # Publishes the limit under the run and vouches for it, as a checked round of the dispatcher does.
   defp publish_checked(seq, sync_tokens_digest) do
