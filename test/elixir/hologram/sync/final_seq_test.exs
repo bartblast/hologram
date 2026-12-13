@@ -253,9 +253,10 @@ defmodule Hologram.Sync.FinalSeqTest do
     end
 
     test "publishes nothing final with no digest" do
-      :ok = publish(4_216, @sync_tokens_digest, nil)
+      :ok = publish_checked(4_216, @sync_tokens_digest)
       :ok = publish(0, nil, nil)
 
+      assert published() == 0
       assert {current(), sync_tokens_digest()} == {0, nil}
     end
 
