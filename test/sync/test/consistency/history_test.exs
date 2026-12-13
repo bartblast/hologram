@@ -21,4 +21,28 @@ defmodule HologramSyncTests.Consistency.HistoryTest do
 
     assert writers == [:first, :second, :third]
   end
+
+  # Every answer comes after the batch's commit, and a resend's can come before the first send's.
+  test "gives a write batch its earliest answer time as its commit time" do
+    history = start_supervised!(History)
+
+    :ok = History.put_committed(history, %{committed_at: 5, lock_order: 1, writer: :writer})
+
+    for {lock_order, batch} <- [{2, {"r-1", 1}}, {3, {"r-1", 2}}] do
+      entry = %{batch: batch, committed_at: nil, lock_order: lock_order, writer: {:batch, batch}}
+
+      :ok = History.put_committed(history, entry)
+    end
+
+    :ok = History.put_answered(history, {"r-1", 1}, 30)
+    :ok = History.put_answered(history, {"r-1", 1}, 20)
+    :ok = History.put_answered(history, {"r-1", 1}, 40)
+
+    committed_ats =
+      history
+      |> History.entries()
+      |> Enum.map(& &1.committed_at)
+
+    assert committed_ats == [5, 20, :infinity]
+  end
 end

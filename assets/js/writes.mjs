@@ -32,6 +32,7 @@ export default class Writes {
   ) {
     return {
       actor_key: batch.actorKey,
+      answered_through: batch.answeredThrough,
       batch_id: batch.id,
       copy: batch.copy,
       data_model_digest: dataModelDigest,

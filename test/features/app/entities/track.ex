@@ -3,6 +3,7 @@ defmodule HologramFeatureTests.Entities.Track do
 
   alias HologramFeatureTests.Entities.Album
 
+  attribute :tag, :string, optional: true, server_only: true
   attribute :title, :string
 
   relationship :album, Album

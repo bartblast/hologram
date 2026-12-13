@@ -8725,6 +8725,8 @@ In session mode, also check these settings:
 - **Idle transaction timeout** - turn it off. A migration can keep a transaction open without sending anything while it works out values, and a pooler that closes the connection then fails the boot.
 - **TCP keepalives** toward PostgreSQL - keep them on and short. When a server disappears without closing its connections, the locks of its jobs stay until PostgreSQL notices, and the jobs can't run again before that. On a direct connection Hologram sets this up itself, and it takes about a minute.
 
+The pooler also has to close the app's connection when it loses its own connection to PostgreSQL, as PgBouncer does, rather than move it to another server. Hologram checks for a restart or a failover when a connection opens.
+
 #### Several Servers
 
 Any number of servers can share one database. They all serve pages, sync browsers and run jobs, and there's no main server to choose. When one of them writes, the others hear about it from the database and send the change to their own browsers.
@@ -8778,7 +8780,7 @@ REFRESH MATERIALIZED VIEW hologram_system.sync_token_renewed_on_dump_restore;
 
 You can run it with the app stopped or running. Every browser then downloads its data again.
 
-Every browser also downloads its entities again after PostgreSQL crashes, or when a standby takes over from the main database. With PostgreSQL's default settings a crash loses no confirmed write, but Hologram can't tell, so it refills to be safe. A standby that replicates asynchronously, the default on most hosts, can be a few moments behind, and writes the server confirmed in that window are lost as after a restore. With synchronous replication, set with PostgreSQL's `synchronous_standby_names`, a failover to that standby loses none, at the cost of slower writes. Either way it needs nothing from you, but expect the load of every browser downloading its entities again. A normal restart of PostgreSQL loses nothing, so browsers just catch up.
+Every browser also downloads its entities again after PostgreSQL crashes, or when a standby takes over from the main database. With PostgreSQL's default settings a crash loses no confirmed write, but Hologram can't tell, so it refills to be safe. A standby that replicates asynchronously, the default on most hosts, can be a few moments behind, and writes the server confirmed in that window are lost as after a restore. With synchronous replication, set with PostgreSQL's `synchronous_standby_names`, a failover to that standby loses none, at the cost of slower writes. Either way it needs nothing from you, but expect the load of every browser downloading its entities again. A normal restart of PostgreSQL loses nothing, so browsers just catch up. Right after PostgreSQL restarts, crashes, fails over or is restored, `server_created_seq` and `server_updated_seq` read as `nil` for a moment, until the server has checked that no write was lost.
 
 The app has to connect to the main database, not to a read replica, and it can't send its reads to a replica yet.
 

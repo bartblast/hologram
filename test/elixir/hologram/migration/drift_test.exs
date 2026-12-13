@@ -541,4 +541,68 @@ defmodule Hologram.Migration.DriftTest do
       end)
     end
   end
+
+  # A column moved off its enum type by hand, onto another, while a new column took the type: the
+  # type is a replaced one, which a converging diff renames aside. The boot applies only renames,
+  # so it must not rename this one, which nothing after it would finish.
+  describe "run/3 with an enum type a hand edit moved a column off" do
+    test "renames no enum type and refuses with the drift message", %{
+      chain: chain,
+      model: model,
+      scratch: scratch
+    } do
+      add_status =
+        migration("20260814091522000", [
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :status,
+            type: :enum,
+            opts: [values: [:done, :todo], optional: true],
+            line: 3
+          }
+        ])
+
+      status_chain = Enum.concat(chain, [add_status])
+      status_model = Model.fold(model, add_status.ops)
+
+      route(scratch, fn ->
+        :ok = run(status_chain, status_model, @context)
+
+        for statement <- [
+              ~s{CREATE TYPE "hologram_data"."my_app_task_other_$enum" AS ENUM ('done', 'todo')},
+              ~s{ALTER TABLE "hologram_data"."my_app_task" ALTER COLUMN "status" TYPE "hologram_data"."my_app_task_other_$enum" USING "status"::text::"hologram_data"."my_app_task_other_$enum"},
+              ~s{ALTER TABLE "hologram_data"."my_app_task" ADD COLUMN "phase" "hologram_data"."my_app_task_status_$enum"}
+            ] do
+          {:ok, _result} = Connection.query(statement)
+        end
+
+        expected_msg =
+          normalize_newlines("""
+          schema drift detected - the database does not match the data model:
+            * column "phase" on table "my_app_task" is not derived from the data model
+            * enum type "my_app_task_status_$enum" declared by the data model is missing
+            * column "status" on table "my_app_task" does not match its declaration
+            * enum type "my_app_task_other_$enum" is not derived from the data model
+            * enum type "my_app_task_status_$enum" is not derived from the data model
+          hologram_data is derived from the data model - restore what is missing, remove what was added by hand, or express the change as a migration\
+          """)
+
+        assert_error RuntimeError, expected_msg, fn ->
+          run(status_chain, status_model, @context)
+        end
+
+        {:ok, %{rows: rows}} =
+          Connection.query("""
+          SELECT t."typname"
+          FROM pg_catalog.pg_type t
+          JOIN pg_catalog.pg_namespace n ON n.oid = t."typnamespace"
+          WHERE n."nspname" = 'hologram_data' AND t."typtype" = 'e'
+          ORDER BY t."typname"
+          """)
+
+        assert rows == [["my_app_task_other_$enum"], ["my_app_task_status_$enum"]]
+      end)
+    end
+  end
 end
