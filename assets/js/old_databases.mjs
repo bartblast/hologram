@@ -132,10 +132,14 @@ export default class OldDatabases {
 
       Batches.listRejected(batch, answer);
 
-      console.warn(
-        "Hologram: a write queued before an update was refused",
-        Interpreter.inspect(batch.rejectionReason),
-      );
+      if (Batches.refusalAtom(answer) === "batch_too_large") {
+        Batches.warnTooLarge(record.seq, answer);
+      } else {
+        console.warn(
+          "Hologram: a write queued before an update was refused",
+          Interpreter.inspect(batch.rejectionReason),
+        );
+      }
     }
 
     // A tab of the old bundle that opened during the send holds the batch, and waits for the lead

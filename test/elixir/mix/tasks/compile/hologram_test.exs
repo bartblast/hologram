@@ -1695,6 +1695,63 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
   end
 
+  describe "write batch limit file" do
+    test "records the write batch limit the runtime bundle was built with", %{opts: opts} do
+      put_app_env(:sync, max_write_batch_size: 1_000_000)
+
+      path = Path.join(opts[:build_dir], Reflection.max_write_batch_size_file_name())
+      File.rm(path)
+
+      assert run(opts) == :ok
+
+      assert File.read!(path) == "1000000"
+    end
+
+    test "records the limit when the runtime bundle is kept", %{opts: opts} do
+      run(opts)
+
+      path = Path.join(opts[:build_dir], Reflection.max_write_batch_size_file_name())
+      File.write!(path, "1")
+
+      # A data model change compiles again and keeps the runtime bundle.
+      Cache.put_data_layer(%{
+        cache_state().data_layer
+        | sync_constants_js: "globalThis.Hologram.sync = {model: {}};"
+      })
+
+      {record_built, recorded_built} = record_calls()
+
+      assert count_built_bundles(fn -> run(Keyword.put(opts, :bundles_built, record_built)) end) ==
+               0
+
+      assert recorded_built.() == [[:data_model]]
+      assert File.read!(path) == "8000000"
+    end
+
+    test "records no compile inputs when it can't write the limit", %{opts: opts} do
+      path = Path.join(opts[:build_dir], Reflection.max_write_batch_size_file_name())
+      File.rm(path)
+      # A folder in its place makes the write fail.
+      File.mkdir_p!(path)
+      on_exit(fn -> File.rm_rf(path) end)
+
+      assert_raise File.RenameError, fn -> run(opts) end
+
+      refute opts[:build_dir]
+             |> Path.join(Reflection.compile_inputs_dump_file_name())
+             |> File.exists?()
+    end
+
+    test "replaces a limit another build recorded", %{opts: opts} do
+      path = Path.join(opts[:build_dir], Reflection.max_write_batch_size_file_name())
+      File.write!(path, "1")
+
+      assert run(opts) == :ok
+
+      assert File.read!(path) == "8000000"
+    end
+  end
+
   describe "compiler skipping" do
     setup do
       # A validation with Hologram off fills the model caches from the beams.

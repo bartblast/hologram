@@ -8,6 +8,7 @@ defmodule Hologram.Migration.Renderer do
   alias Hologram.DB.QueryCompiler
   alias Hologram.DB.Schema
   alias Hologram.Entity.Model
+  alias Hologram.Job
   alias Hologram.Migration.Value
   alias Hologram.Migration.Value.Check
   alias Hologram.Migration.Value.SQL
@@ -1233,18 +1234,72 @@ defmodule Hologram.Migration.Renderer do
     pre_type = relationship_type(pre_model, op.entity_type, op.name)
     post_type = relationship_type(post_model, op.entity_type, op.name)
 
-    case {pre_type, post_type} do
-      {[_target], to_one} when not is_list(to_one) ->
-        raise_narrowing!(op)
+    physical_ops =
+      case {pre_type, post_type} do
+        {[_target], to_one} when not is_list(to_one) ->
+          raise_narrowing!(op)
 
-      {to_one, [_target]} when not is_list(to_one) ->
-        widen_ops(op, pre_model, post_model)
+        {to_one, [_target]} when not is_list(to_one) ->
+          widen_ops(op, pre_model, post_model)
 
-      _same_cardinality ->
-        pre_model
-        |> term()
-        |> Schema.diff(term(post_model), renames: false)
-    end
+        _same_cardinality ->
+          pre_model
+          |> term()
+          |> Schema.diff(term(post_model), renames: false)
+      end
+
+    if unwrap_type(pre_type) == unwrap_type(post_type),
+      do: physical_ops,
+      else: mark_retarget(physical_ops, op, unwrap_type(pre_type), post_model)
+  end
+
+  # A change of target keeps the ids the rows hold, so the op that first makes the new target's
+  # key guard them is marked for the check that each id is one of the new target's. With the
+  # same cardinality that is the re-added key - the op's own diff adds no other. A widening
+  # adds the join table's keys before any link is in it, so it is the move of the ids into it.
+  defp mark_retarget(physical_ops, op, old_target, post_model) do
+    {_name, post_type, opts} = relationship_member(post_model, op.entity_type, op.name)
+    target = unwrap_type(post_type)
+    cardinality = if is_list(post_type), do: :many, else: :one
+
+    mark = %{
+      entity_type: op.entity_type,
+      name: op.name,
+      line: op[:line],
+      old_target: old_target,
+      target: target,
+      cardinality: cardinality,
+      optional: if(cardinality == :one, do: opts[:optional] == true),
+      job_actor: job_actor?(post_model, op.entity_type, op.name, target)
+    }
+
+    widens? = Enum.any?(physical_ops, &(&1.op == :widen_to_many))
+
+    Enum.map(physical_ops, fn
+      %{op: :widen_to_many} = physical ->
+        references = Map.fetch!(derive_mapping(post_model), target).table
+        Map.put(physical, :retarget, Map.put(mark, :references, references))
+
+      %{op: :add_foreign_key} = physical when not widens? ->
+        Map.put(physical, :retarget, Map.put(mark, :references, physical.references))
+
+      physical ->
+        physical
+    end)
+  end
+
+  # A job type's actor, told from the model rather than the code, since the file names the job type
+  # as it was then: the framework's :actor, pointing at the user entity type, on a type holding
+  # every framework attribute - names an ordinary entity type may declare too, but not all of them.
+  defp job_actor?(model, entity_type, name, target) do
+    attribute_names =
+      model.entity_types
+      |> Map.fetch!(entity_type)
+      |> Map.fetch!(:attributes)
+      |> Enum.map(&elem(&1, 0))
+
+    name == :actor and target == model.user_entity_type and
+      Job.framework_attribute_names() -- attribute_names == []
   end
 
   defp retarget?(%{op: :update_relationship} = op), do: Keyword.has_key?(op.changes, :type)
@@ -1258,11 +1313,20 @@ defmodule Hologram.Migration.Renderer do
   end
 
   defp relationship_type(model, entity_type, name) do
+    {_name, type, _opts} = relationship_member(model, entity_type, name)
+    type
+  end
+
+  defp relationship_member(model, entity_type, name) do
     model.entity_types
     |> Map.fetch!(entity_type)
     |> Map.fetch!(:relationships)
-    |> Enum.find_value(fn {member_name, type, _opts} -> member_name == name && type end)
+    |> Enum.find(fn {member_name, _type, _opts} -> member_name == name end)
   end
+
+  defp unwrap_type([type]), do: type
+
+  defp unwrap_type(type), do: type
 
   defp raise_narrowing!(op) do
     raise Hologram.CompileError,

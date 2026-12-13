@@ -67,10 +67,17 @@ defmodule Hologram.WriteBatch.Record do
   @doc """
   Records the confirmation the given batch got, with each NUL spelled as U+FFFD, in the caller's
   transaction, and returns :ok. A batch from an older data model comes with its translation, which
-  is how it was rewritten for the current one.
+  is how it was rewritten for the current one. The deletes the batch dropped are recorded too, each
+  as its entity type and id, for a later batch of the same replica to find (see dropped_since/3).
   """
-  @spec complete!(String.t(), non_neg_integer, map, map | nil) :: :ok
-  def complete!(replica_id, seq, %{"status" => "confirmed"} = answer, translation \\ nil) do
+  @spec complete!(String.t(), non_neg_integer, map, map | nil, list({module, String.t()})) :: :ok
+  def complete!(
+        replica_id,
+        seq,
+        %{"status" => "confirmed"} = answer,
+        translation \\ nil,
+        dropped_deletes \\ []
+      ) do
     statement = """
     UPDATE "#{Mapper.system_schema()}"."write_batch"
     SET
@@ -79,7 +86,8 @@ defmodule Hologram.WriteBatch.Record do
       "translation" = $4,
       "untranslated_values" = $5,
       "overridden_values" = $6,
-      "replacement_values" = $7
+      "replacement_values" = $7,
+      "dropped_deletes" = $8
     WHERE "replica_id" = $1 AND "seq" = $2
     """
 
@@ -90,7 +98,8 @@ defmodule Hologram.WriteBatch.Record do
       encode_json(translation),
       encode_json(answer["untranslated_values"]),
       encode_json(answer["overridden_values"]),
-      encode_json(answer["replacement_values"])
+      encode_json(answer["replacement_values"]),
+      encode_dropped_deletes(dropped_deletes)
     ]
 
     # Answering a batch that was never claimed is a broken invariant rather than something a
@@ -98,6 +107,44 @@ defmodule Hologram.WriteBatch.Record do
     {:ok, %Postgrex.Result{num_rows: 1}} = Connection.query(statement, params)
 
     :ok
+  end
+
+  @doc """
+  Returns those of the given rows, each as its entity type and id, whose delete a batch of the given
+  replica dropped and that was processed after the given time, in the order given.
+
+  Read for a delete of the row they point at, which they refuse: a writer whose earlier batch lost
+  their delete didn't see them stay. Through the replica's key, so it reads that replica's batches
+  only.
+  """
+  @spec dropped_since(list({module, String.t()}), String.t(), DateTime.t()) ::
+          list({module, String.t()})
+  def dropped_since([], _replica_id, _time), do: []
+
+  def dropped_since(rows, replica_id, time) do
+    statement = """
+    SELECT "row"."index"
+    FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS "row" ("entity_type", "id", "index")
+    WHERE EXISTS (
+      SELECT 1 FROM "#{Mapper.system_schema()}"."write_batch"
+      WHERE "replica_id" = $3 AND "processed_at" > $4
+        AND "dropped_deletes" @> jsonb_build_array(jsonb_build_array("row"."entity_type", "row"."id"))
+    )
+    ORDER BY "row"."index"
+    """
+
+    params = [
+      Enum.map(rows, fn {entity_type, _id} -> Codec.encode_enum_value(entity_type) end),
+      Enum.map(rows, fn {_entity_type, id} -> id end),
+      Codec.encode(replica_id, :uuid),
+      time
+    ]
+
+    {:ok, %Postgrex.Result{rows: found}} = Connection.query(statement, params)
+
+    by_index = List.to_tuple(rows)
+
+    Enum.map(found, fn [index] -> elem(by_index, index - 1) end)
   end
 
   @doc """
@@ -276,6 +323,14 @@ defmodule Hologram.WriteBatch.Record do
       "rejection_write_index" => rejection_write_index,
       "status" => "rejected"
     }
+  end
+
+  # Sorted, so the same deletes are always recorded alike.
+  defp encode_dropped_deletes(dropped_deletes) do
+    dropped_deletes
+    |> Enum.map(fn {entity_type, id} -> [Codec.encode_enum_value(entity_type), id] end)
+    |> Enum.sort()
+    |> encode_json()
   end
 
   defp encode_json(value) when value in [%{}, []], do: nil

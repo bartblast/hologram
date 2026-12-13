@@ -2210,10 +2210,24 @@ defmodule Hologram.Controller do
       end
 
     conn
+    |> put_write_batch_limit_header(reason)
     |> Plug.Conn.put_status(status)
     |> Controller.text(message)
     |> Plug.Conn.halt()
   end
+
+  # Names the server's batch limit on its own 413, so a browser can tell it from a proxy's - which
+  # carries none - and say what to change: a tab opened before a deploy lowered the limit still
+  # checks its batches against the old one.
+  defp put_write_batch_limit_header(conn, :too_large) do
+    Plug.Conn.put_resp_header(
+      conn,
+      "hologram-write-batch-limit",
+      Integer.to_string(Hologram.max_write_batch_size())
+    )
+  end
+
+  defp put_write_batch_limit_header(conn, _reason), do: conn
 
   # Transport only: what a batch becomes is Hologram.WriteBatch's, the spelling of its answer
   # included - so that a repeated batch is answered with what its first arrival produced, only the
