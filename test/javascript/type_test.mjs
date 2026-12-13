@@ -1835,6 +1835,275 @@ describe("Type", () => {
     });
   });
 
+  const sortedByKey = (items, keyOf = (item) => item) =>
+    [...items].sort((a, b) =>
+      Type.encodeMapKey(keyOf(a)).localeCompare(Type.encodeMapKey(keyOf(b))),
+    );
+
+  const abMap = Type.map([
+    [Type.atom("a"), Type.integer(1)],
+    [Type.atom("b"), Type.integer(2)],
+  ]);
+
+  const mixedKeysMap = Type.map([
+    [Type.integer(1), Type.atom("int")],
+    [Type.float(2.0), Type.atom("float")],
+    [Type.tuple([Type.atom("t"), Type.integer(3)]), Type.atom("tuple")],
+    [Type.map([[Type.atom("k"), Type.integer(4)]]), Type.atom("map")],
+  ]);
+
+  describe("mapDelete()", () => {
+    it("empty map", () => {
+      const emptyMap = Type.map();
+      assert.equal(Type.mapDelete(emptyMap, Type.atom("a")), emptyMap);
+    });
+
+    it("removes the key", () => {
+      const result = Type.mapDelete(abMap, Type.atom("a"));
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.atom("b"), Type.integer(2)]]),
+      );
+    });
+
+    it("leaves the given map unchanged", () => {
+      const before = structuredClone(abMap);
+      Type.mapDelete(abMap, Type.atom("a"));
+
+      assert.deepStrictEqual(abMap, before);
+    });
+
+    it("returns the same map for a missing key", () => {
+      assert.equal(Type.mapDelete(abMap, Type.atom("c")), abMap);
+    });
+  });
+
+  describe("mapEntries()", () => {
+    it("empty map", () => {
+      assert.deepStrictEqual(Type.mapEntries(Type.map()), []);
+    });
+
+    it("non-empty map", () => {
+      assert.deepStrictEqual(
+        sortedByKey(Type.mapEntries(abMap), ([key, _value]) => key),
+        [
+          [Type.atom("a"), Type.integer(1)],
+          [Type.atom("b"), Type.integer(2)],
+        ],
+      );
+    });
+  });
+
+  describe("mapGet()", () => {
+    it("empty map", () => {
+      assert.isUndefined(Type.mapGet(Type.map(), Type.atom("a")));
+    });
+
+    it("existing key", () => {
+      assert.deepStrictEqual(
+        Type.mapGet(abMap, Type.atom("b")),
+        Type.integer(2),
+      );
+    });
+
+    it("missing key", () => {
+      assert.isUndefined(Type.mapGet(abMap, Type.atom("c")));
+    });
+
+    it("integer key", () => {
+      assert.deepStrictEqual(
+        Type.mapGet(mixedKeysMap, Type.integer(1)),
+        Type.atom("int"),
+      );
+    });
+
+    it("float key", () => {
+      assert.deepStrictEqual(
+        Type.mapGet(mixedKeysMap, Type.float(2.0)),
+        Type.atom("float"),
+      );
+    });
+
+    it("integer and float keys are different keys", () => {
+      assert.isUndefined(Type.mapGet(mixedKeysMap, Type.float(1.0)));
+      assert.isUndefined(Type.mapGet(mixedKeysMap, Type.integer(2)));
+    });
+
+    it("tuple key", () => {
+      const key = Type.tuple([Type.atom("t"), Type.integer(3)]);
+
+      assert.deepStrictEqual(
+        Type.mapGet(mixedKeysMap, key),
+        Type.atom("tuple"),
+      );
+    });
+
+    it("map key", () => {
+      const key = Type.map([[Type.atom("k"), Type.integer(4)]]);
+      assert.deepStrictEqual(Type.mapGet(mixedKeysMap, key), Type.atom("map"));
+    });
+  });
+
+  describe("mapHas()", () => {
+    it("empty map", () => {
+      assert.isFalse(Type.mapHas(Type.map(), Type.atom("a")));
+    });
+
+    it("existing key", () => {
+      assert.isTrue(Type.mapHas(abMap, Type.atom("a")));
+    });
+
+    it("missing key", () => {
+      assert.isFalse(Type.mapHas(abMap, Type.atom("c")));
+    });
+
+    it("keys of different types", () => {
+      assert.isTrue(Type.mapHas(mixedKeysMap, Type.integer(1)));
+      assert.isTrue(Type.mapHas(mixedKeysMap, Type.float(2.0)));
+      assert.isFalse(Type.mapHas(mixedKeysMap, Type.float(1.0)));
+      assert.isFalse(Type.mapHas(mixedKeysMap, Type.integer(2)));
+
+      assert.isTrue(
+        Type.mapHas(
+          mixedKeysMap,
+          Type.tuple([Type.atom("t"), Type.integer(3)]),
+        ),
+      );
+
+      assert.isTrue(
+        Type.mapHas(
+          mixedKeysMap,
+          Type.map([[Type.atom("k"), Type.integer(4)]]),
+        ),
+      );
+    });
+  });
+
+  describe("mapKeys()", () => {
+    it("empty map", () => {
+      assert.deepStrictEqual(Type.mapKeys(Type.map()), []);
+    });
+
+    it("non-empty map", () => {
+      assert.deepStrictEqual(sortedByKey(Type.mapKeys(abMap)), [
+        Type.atom("a"),
+        Type.atom("b"),
+      ]);
+    });
+  });
+
+  describe("mapMerge()", () => {
+    it("disjoint keys", () => {
+      const map2 = Type.map([[Type.atom("c"), Type.integer(3)]]);
+
+      assert.deepStrictEqual(
+        Type.mapMerge(abMap, map2),
+        Type.map([
+          [Type.atom("a"), Type.integer(1)],
+          [Type.atom("b"), Type.integer(2)],
+          [Type.atom("c"), Type.integer(3)],
+        ]),
+      );
+    });
+
+    it("shared keys take the value from the second map", () => {
+      const map2 = Type.map([
+        [Type.atom("b"), Type.integer(20)],
+        [Type.atom("c"), Type.integer(3)],
+      ]);
+
+      assert.deepStrictEqual(
+        Type.mapMerge(abMap, map2),
+        Type.map([
+          [Type.atom("a"), Type.integer(1)],
+          [Type.atom("b"), Type.integer(20)],
+          [Type.atom("c"), Type.integer(3)],
+        ]),
+      );
+    });
+
+    it("empty first map", () => {
+      assert.deepStrictEqual(Type.mapMerge(Type.map(), abMap), abMap);
+    });
+
+    it("empty second map", () => {
+      assert.deepStrictEqual(Type.mapMerge(abMap, Type.map()), abMap);
+    });
+
+    it("leaves both given maps unchanged", () => {
+      const map2 = Type.map([[Type.atom("b"), Type.integer(20)]]);
+      const map1Before = structuredClone(abMap);
+      const map2Before = structuredClone(map2);
+
+      Type.mapMerge(abMap, map2);
+
+      assert.deepStrictEqual(abMap, map1Before);
+      assert.deepStrictEqual(map2, map2Before);
+    });
+  });
+
+  describe("mapPut()", () => {
+    it("empty map", () => {
+      assert.deepStrictEqual(
+        Type.mapPut(Type.map(), Type.atom("a"), Type.integer(1)),
+        Type.map([[Type.atom("a"), Type.integer(1)]]),
+      );
+    });
+
+    it("adds a missing key", () => {
+      assert.deepStrictEqual(
+        Type.mapPut(abMap, Type.atom("c"), Type.integer(3)),
+        Type.map([
+          [Type.atom("a"), Type.integer(1)],
+          [Type.atom("b"), Type.integer(2)],
+          [Type.atom("c"), Type.integer(3)],
+        ]),
+      );
+    });
+
+    it("replaces the value of an existing key", () => {
+      assert.deepStrictEqual(
+        Type.mapPut(abMap, Type.atom("a"), Type.integer(10)),
+        Type.map([
+          [Type.atom("a"), Type.integer(10)],
+          [Type.atom("b"), Type.integer(2)],
+        ]),
+      );
+    });
+
+    it("leaves the given map unchanged", () => {
+      const before = structuredClone(abMap);
+      Type.mapPut(abMap, Type.atom("a"), Type.integer(10));
+
+      assert.deepStrictEqual(abMap, before);
+    });
+  });
+
+  describe("mapSize()", () => {
+    it("empty map", () => {
+      assert.equal(Type.mapSize(Type.map()), 0);
+    });
+
+    it("non-empty map", () => {
+      assert.equal(Type.mapSize(abMap), 2);
+    });
+  });
+
+  describe("mapValues()", () => {
+    it("empty map", () => {
+      assert.deepStrictEqual(Type.mapValues(Type.map()), []);
+    });
+
+    it("non-empty map", () => {
+      const values = Type.mapValues(abMap).sort((a, b) =>
+        a.value < b.value ? -1 : 1,
+      );
+
+      assert.deepStrictEqual(values, [Type.integer(1), Type.integer(2)]);
+    });
+  });
+
   it("matchPlaceholder()", () => {
     assert.deepStrictEqual(Type.matchPlaceholder(), {
       type: "match_placeholder",

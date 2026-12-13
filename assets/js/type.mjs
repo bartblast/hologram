@@ -544,6 +544,66 @@ export default class Type {
     return {type: "map", data: hashTableWithMetadata};
   }
 
+  // Returns a new map without the key, leaving the given map unchanged.
+  // A missing key returns the given map itself.
+  static mapDelete(map, key) {
+    const encodedKey = Type.encodeMapKey(key);
+
+    if (!(encodedKey in map.data)) {
+      return map;
+    }
+
+    const newMap = Type.cloneMap(map);
+    delete newMap.data[encodedKey];
+
+    return newMap;
+  }
+
+  // Returns the [key, value] pairs as an array, in no particular order.
+  // The pairs may be the map's own storage, so callers must not mutate them.
+  static mapEntries(map) {
+    return Object.values(map.data);
+  }
+
+  // Returns the value under the key, or undefined when the key is missing.
+  static mapGet(map, key) {
+    return map.data[Type.encodeMapKey(key)]?.[1];
+  }
+
+  // Returns true when the map has the key.
+  static mapHas(map, key) {
+    return Type.encodeMapKey(key) in map.data;
+  }
+
+  // Returns the keys as an array, in no particular order.
+  static mapKeys(map) {
+    return Object.values(map.data).map(([key, _value]) => key);
+  }
+
+  // Returns a new map with the keys of both maps, map2 winning on shared keys.
+  // Both given maps are left unchanged.
+  static mapMerge(map1, map2) {
+    return {type: "map", data: {...map1.data, ...map2.data}};
+  }
+
+  // Returns a new map with the key set to the value, leaving the given map unchanged.
+  static mapPut(map, key, value) {
+    const newMap = Type.cloneMap(map);
+    newMap.data[Type.encodeMapKey(key)] = [key, value];
+
+    return newMap;
+  }
+
+  // Returns the number of keys.
+  static mapSize(map) {
+    return Object.keys(map.data).length;
+  }
+
+  // Returns the values as an array, in no particular order.
+  static mapValues(map) {
+    return Object.values(map.data).map(([_key, value]) => value);
+  }
+
   static matchPattern(left, right) {
     return {type: "match_pattern", left: left, right: right};
   }
