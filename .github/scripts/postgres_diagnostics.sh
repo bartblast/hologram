@@ -203,11 +203,12 @@ collect() {
   unended="$(printf '%s\n' "$entries" | unended_waits)"
 
   # Anchored on "LOG:  duration:", so the STATEMENT and DETAIL lines that follow don't match. Read
-  # from whole entries, since a DO block's advisory lock call comes after its first line.
+  # from whole entries, since a DO block's advisory lock call comes after its first line. A
+  # function definition only names the lock in its body, so a slow one still counts.
   durations="$(
     printf '%s\n' "$entries" |
       { grep -E 'LOG:  duration: [0-9.]+ ms' || true; } |
-      { grep -v 'pg_advisory' || true; } |
+      awk '!/pg_advisory/ || /CREATE (OR REPLACE )?FUNCTION/' |
       sed -E 's/^(.*LOG:  duration: ([0-9.]+) ms.*)$/\2 \1/' |
       over_threshold
   )"
