@@ -1599,8 +1599,9 @@ defmodule Hologram.Compiler do
   @doc """
   Returns the client config the runtime bundle sets as `globalThis.Hologram.config`: whether the
   error overlay is on, whether live reload is (it runs in dev only, and in test, so that the feature
-  tests can drive it, as the SSE stream's live reload subscription does), and whether client stack
-  traces are. `liveReload` lets the client load a page afresh when it holds that page's code in an
+  tests can drive it, as the SSE stream's live reload subscription does), the most bytes the JSON
+  of an action's writes may take (see `Hologram.max_write_batch_size/0`), and whether client stack
+  traces are on. `liveReload` lets the client load a page afresh when it holds that page's code in an
   older version (see live_reload.mjs). The runtime bundle carries it as written here, so the
   compile task keeps a runtime bundle only while this is what it was built with.
   """
@@ -1609,6 +1610,7 @@ defmodule Hologram.Compiler do
     live_reload? = Hologram.env() in [:dev, :test]
 
     "{errorOverlay: #{Hologram.client_error_overlay?()}, liveReload: #{live_reload?}, " <>
+      "maxBatchSize: #{Hologram.max_write_batch_size()}, " <>
       "stacktraces: #{Hologram.client_stacktraces?()}}"
   end
 

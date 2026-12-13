@@ -10,9 +10,14 @@ defmodule HologramSyncTests.Consistency.Writer do
   # it lets its locks go, so the next writer to get the lock sees every earlier commit: commits
   # happen in lock order, and each state read under the lock is exactly the state its commit leaves.
   # It's taken with a plain query at the transaction's top level.
+  #
+  # A browser's write batch commits in the server's own transaction, which `batch_hook/1` joins to
+  # the history: the run installs it as the write path's last step before the commit, where it reads
+  # under the same lock what a writer reads.
 
   alias Hologram.DB
   alias Hologram.DB.Connection
+  alias Hologram.WriteBatch.Envelope
   alias HologramSyncTests.Consistency.History
   alias HologramSyncTests.Consistency.Model
 
@@ -23,6 +28,33 @@ defmodule HologramSyncTests.Consistency.Writer do
   the transaction open after it, in milliseconds.
   """
   @type op :: {String.t(), (-> any), non_neg_integer}
+
+  @doc """
+  Returns the function the run installs as `:__write_batch_before_commit__`, which adds each write
+  batch the server lands to the given history as committed, read under the commit lock as a writer's
+  transaction is.
+
+  The entry's writer is `"batch <replica_id>/<seq>"`, spelled for the trace as a writer's name is,
+  and its `:batch` is `{replica_id, seq}`. Its ops spell each write as `client_<op> <type> <id>`
+  followed by each field it sets and the value, so the checks find the rows it names - text values,
+  as the simulated clients write, since an edge's target or a map value isn't spelled. It's added
+  before the commit, with no commit time: `History.entries/1` gives it the batch's earliest answer
+  time, which comes after the commit.
+  """
+  @spec batch_hook(pid) :: (Envelope.t() -> :ok)
+  def batch_hook(history) do
+    fn %Envelope{replica_id: replica_id, seq: seq, writes: writes} ->
+      committed =
+        Map.merge(read_under_lock(), %{
+          batch: {replica_id, seq},
+          committed_at: nil,
+          ops: Enum.map(writes, &describe_write/1),
+          writer: "batch #{replica_id}/#{seq}"
+        })
+
+      History.put_committed(history, committed)
+    end
+  end
 
   @doc """
   Runs the given operations in one transaction for the given writer, and adds it to the history as
@@ -85,6 +117,25 @@ defmodule HologramSyncTests.Consistency.Writer do
       Process.sleep(hold_ms)
     end)
 
+    entry = read_under_lock()
+
+    before_commit.()
+
+    {:ok, entry}
+  end
+
+  defp describe_write(write) do
+    fields =
+      write.new_data
+      |> Enum.sort()
+      |> Enum.map_join(fn {field, value} -> " #{field} #{value}" end)
+
+    "client_#{write.op} #{inspect(write.entity_type)} #{write.entity_id}#{fields}"
+  end
+
+  # The transaction's last statements, shared by a writer and a batch: the commit lock, then the
+  # serials its log entries hold and the state it leaves.
+  defp read_under_lock do
     {:ok, _result} = Connection.query("SELECT pg_advisory_xact_lock($1)", [@lock_key])
     after_lock_at = System.monotonic_time()
     # Strictly increasing across processes, unlike the monotonic time, which two reads can share.
@@ -99,17 +150,12 @@ defmodule HologramSyncTests.Consistency.Writer do
         []
       )
 
-    state = Model.snapshot()
-
-    before_commit.()
-
-    {:ok,
-     %{
-       after_lock_at: after_lock_at,
-       lock_order: lock_order,
-       max_seq: max_seq,
-       min_seq: min_seq,
-       state: state
-     }}
+    %{
+      after_lock_at: after_lock_at,
+      lock_order: lock_order,
+      max_seq: max_seq,
+      min_seq: min_seq,
+      state: Model.snapshot()
+    }
   end
 end

@@ -1,6 +1,8 @@
 defmodule Hologram.DB.Schema do
   @moduledoc false
 
+  alias Hologram.DB.Mapper
+
   # Stand-in for the actual side of tables that exist only in the target - every
   # target foreign key and index then diffs as an add.
   @absent_table %{columns: %{}, primary_key: nil, foreign_keys: %{}, indexes: %{}}
@@ -10,8 +12,8 @@ defmodule Hologram.DB.Schema do
   # constructive ops after in dependency order. Enum value adds and rebuilds share one phase -
   # a given type emits either, never both. An enum type drops after the column alters, since
   # PostgreSQL refuses to drop a type a column still uses. A replaced type, a name another column
-  # takes over, has to be gone before its create, so its column converts and it drops ahead of
-  # the creates.
+  # takes over, is renamed aside with the renames, so it is an actual-only type by then: its
+  # columns alter off it with the others, and it drops after them.
   @phases %{
     rename_table: 0,
     rename_enum_type: 0,
@@ -20,8 +22,6 @@ defmodule Hologram.DB.Schema do
     drop_index: 2,
     drop_column: 3,
     drop_table: 4,
-    alter_replaced_enum_column: 5,
-    drop_replaced_enum_type: 6,
     create_enum_type: 7,
     add_enum_value: 8,
     rebuild_enum_type: 8,
@@ -67,8 +67,17 @@ defmodule Hologram.DB.Schema do
   to append at the tail) - anything else (removal, reorder) emits :rebuild_enum_type
   carrying the new values and the columns using the type. A name-keyed diff cannot
   detect value renames - they surface as rebuilds. A name both sides hold with no column
-  keeping it is a replaced type, one column leaving it and another taking the name: it
-  emits :drop_enum_type plus :create_enum_type, whatever the values.
+  keeping it is a replaced type, one column leaving it and another taking the name, whatever
+  the values. Unless aside: false, it is moved aside first: it emits :rename_enum_type to the
+  name with the "$old" suffix, and the rest of the diff runs on the actual term as that rename
+  leaves it - :create_enum_type for the name, an :alter_column off the moved type for each
+  column the target keeps, and :drop_enum_type of the moved type after those alters. A column
+  can then move off a type onto any other, the one another column leaves included, in a swap
+  or a chain, since every target type exists by the time the alters run. aside: false, for a
+  caller that only describes the diff or keeps only its renames, emits :drop_enum_type plus
+  :create_enum_type for the name instead, an op list no caller may apply. A type whose aside
+  name the actual term already holds, which only a hand edit makes, stays as with aside: false,
+  so the type holding that name diffs as one nothing derives.
 
   With renames: true, the default, a pairing pass runs first and recognises an object
   whose name changed while its definition didn't. A join table only in the actual term
@@ -87,29 +96,40 @@ defmodule Hologram.DB.Schema do
   its renames in model ops, so its renderer pairs nothing by definition.
 
   The op list is ordered by apply phase - the renames first (tables, then enum types,
-  then indexes), then destructive kinds in reverse dependency order, constructive kinds
-  after in dependency order (drop_foreign_key, drop_index, drop_column, drop_table, the
-  conversions off a replaced enum type and its drop, create_enum_type, enum value changes,
-  create_table, add_column, alter_column, drop_enum_type, rename_constraint, add_foreign_key,
+  then indexes, then the replaced enum types moved aside), then destructive kinds in reverse
+  dependency order, constructive kinds after in dependency order (drop_foreign_key,
+  drop_index, drop_column, drop_table, create_enum_type, enum value changes, create_table,
+  add_column, alter_column, drop_enum_type, rename_constraint, add_foreign_key,
   create_index) - and alphabetically by table and name within each phase, so the same terms
   always produce the same op sequence.
+
+  An :alter_column moving a column from one enum type to another - its before type an enum type
+  of the actual term as the renames and the aside pass leave it, its after type a different enum
+  type of the target - carries :values, the target type's values. PostgreSQL has no cast between
+  two enum types, so the move converts through text, and its rows are checked against these
+  values: the target type may not exist yet when the diff is checked.
   """
   @spec diff(%{atom => any}, %{atom => any}, keyword) :: list(%{atom => any})
   def diff(actual, target, opts \\ []) do
-    {rename_ops, actual} =
+    {rename_ops, renamed} =
       if Keyword.get(opts, :renames, true),
         do: pair_renames(actual, target),
         else: {[], actual}
 
-    replaced = replaced_enum_types(actual, target)
+    {aside_ops, actual} =
+      if Keyword.get(opts, :aside, true),
+        do: move_enum_types_aside(renamed, target),
+        else: {[], renamed}
 
     ops =
       table_ops(actual.tables, target.tables) ++
         column_ops(actual.tables, target.tables) ++
         constraint_index_ops(actual.tables, target.tables) ++
-        enum_ops(actual, target, replaced)
+        enum_ops(actual, target)
 
-    Enum.sort_by(rename_ops ++ ops, &phase(&1, replaced))
+    (rename_ops ++ aside_ops ++ ops)
+    |> Enum.map(&stamp_enum_move(&1, actual, target))
+    |> Enum.sort_by(&@phases[&1.op])
   end
 
   @doc """
@@ -324,8 +344,10 @@ defmodule Hologram.DB.Schema do
      }}
   end
 
-  defp enum_ops(actual, target, replaced) do
-    standing = Map.drop(actual.enum_types, MapSet.to_list(replaced))
+  # A replaced type is still in the term only with aside: false, or when a hand edit took its aside
+  # name - otherwise the aside pass renamed it.
+  defp enum_ops(actual, target) do
+    standing = Map.drop(actual.enum_types, replaced_enum_types(actual, target))
 
     drops =
       actual.enum_types
@@ -507,6 +529,22 @@ defmodule Hologram.DB.Schema do
     |> Enum.sort()
   end
 
+  # A replaced type takes the name a rebuild uses for its temporary, which never clashes, since a
+  # replaced type is never rebuilt in the same diff. Its columns follow it to that name. A name a
+  # hand edit already took isn't taken over, so that type still diffs as one nothing derives.
+  defp move_enum_types_aside(actual, target) do
+    ops =
+      actual
+      |> replaced_enum_types(target)
+      |> Enum.sort()
+      |> Enum.map(
+        &%{op: :rename_enum_type, from: &1, to: Mapper.fit_identifier([&1], [], "$old")}
+      )
+      |> Enum.reject(&Map.has_key?(actual.enum_types, &1.to))
+
+    {ops, Enum.reduce(ops, actual, &rename_enum_type_in_term/2)}
+  end
+
   # An enum type pairs through the columns that use it: an actual type only in the actual
   # term and a target type only in the target pair when every column both sides share by
   # table and name that has the actual type in the actual term has the target type in the
@@ -639,16 +677,6 @@ defmodule Hologram.DB.Schema do
     {table_ops ++ enum_type_ops ++ index_ops, renamed}
   end
 
-  defp phase(%{op: :alter_column, before: %{type: type}} = op, replaced) do
-    if type in replaced, do: @phases.alter_replaced_enum_column, else: @phases[op.op]
-  end
-
-  defp phase(%{op: :drop_enum_type, enum_type: type} = op, replaced) do
-    if type in replaced, do: @phases.drop_replaced_enum_type, else: @phases[op.op]
-  end
-
-  defp phase(op, _replaced), do: @phases[op.op]
-
   defp pk_rename_ops(_table, nil, _target_pk), do: []
 
   defp pk_rename_ops(table, actual_pk, target_pk) do
@@ -673,6 +701,17 @@ defmodule Hologram.DB.Schema do
     end
   end
 
+  defp rename_enum_type_in_term(%{from: from, to: to}, term) do
+    {values, enum_types} = Map.pop!(term.enum_types, from)
+
+    tables =
+      Map.new(term.tables, fn {table, definition} ->
+        {table, %{definition | columns: retype_columns(definition.columns, from, to)}}
+      end)
+
+    %{term | enum_types: Map.put(enum_types, to, values), tables: tables}
+  end
+
   # A type no column carries across has nothing to keep, so it isn't a change of values even when
   # the name stays: the column that had it leaves or converts, and another takes the name.
   defp replaced_enum_types(actual, target) do
@@ -682,9 +721,27 @@ defmodule Hologram.DB.Schema do
         actual_columns != [],
         target_columns = enum_type_columns(name, target.tables),
         not Enum.any?(actual_columns, &(&1 in target_columns)),
-        into: MapSet.new(),
         do: name
   end
+
+  defp retype_columns(columns, from, to) do
+    Map.new(columns, fn
+      {column, %{type: ^from} = definition} -> {column, %{definition | type: to}}
+      column_entry -> column_entry
+    end)
+  end
+
+  defp stamp_enum_move(%{op: :alter_column, before: before, after: after_} = op, actual, target)
+       when before.type != after_.type do
+    if Map.has_key?(actual.enum_types, before.type) and
+         Map.has_key?(target.enum_types, after_.type) do
+      Map.put(op, :values, target.enum_types[after_.type])
+    else
+      op
+    end
+  end
+
+  defp stamp_enum_move(op, _actual, _target), do: op
 
   defp subsequence?([], _list), do: true
 

@@ -132,10 +132,14 @@ export default class OldDatabases {
 
       Batches.listRejected(batch, answer);
 
-      console.warn(
-        "Hologram: a write queued before an update was refused",
-        Interpreter.inspect(batch.rejectionReason),
-      );
+      if (Batches.refusalAtom(answer) === "batch_too_large") {
+        Batches.warnTooLarge(record.seq, answer);
+      } else {
+        console.warn(
+          "Hologram: a write queued before an update was refused",
+          Interpreter.inspect(batch.rejectionReason),
+        );
+      }
     }
 
     // A tab of the old bundle that opened during the send holds the batch, and waits for the lead
@@ -315,8 +319,14 @@ export default class OldDatabases {
           spare.seq++;
           isOwnPair = false;
 
+          // Nor its answered-through number, counted in the same numbering: the server falls back to
+          // the copy for what the writer saw.
           answer = await Batches.answerFor(
-            Batch.fromRecord({...record, seq: spare.seq}),
+            Batch.fromRecord({
+              ...record,
+              answeredThrough: null,
+              seq: spare.seq,
+            }),
             {dataModelDigest, replica: spare.replica},
           );
         }

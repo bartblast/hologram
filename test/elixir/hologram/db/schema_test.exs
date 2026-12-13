@@ -49,6 +49,20 @@ defmodule Hologram.DB.SchemaTest do
     diff(term.(actual_index), term.(target_index))
   end
 
+  defp status_alter(actual_type, actual_enum_types, target_type, target_enum_types) do
+    term = fn type, enum_types ->
+      columns =
+        Map.put(@task_table.columns, "status", %{type: type, collation: nil, null: true})
+
+      %{tables: %{"task" => %{@task_table | columns: columns}}, enum_types: enum_types}
+    end
+
+    actual_type
+    |> term.(actual_enum_types)
+    |> diff(term.(target_type, target_enum_types), renames: false)
+    |> Enum.find(&(&1.op == :alter_column))
+  end
+
   defp table(entity_type, table_name) do
     [entity_type]
     |> Mapper.derive!([])
@@ -789,6 +803,26 @@ defmodule Hologram.DB.SchemaTest do
     end
   end
 
+  describe "diff/2 - enum moves" do
+    test "stamps the target values on an alter between two enum types" do
+      op = status_alter("a", %{"a" => ["todo"]}, "b", %{"b" => ["todo", "done"]})
+
+      assert op.values == ["todo", "done"]
+    end
+
+    test "stamps no values on an alter from an enum type to text" do
+      op = status_alter("a", %{"a" => ["todo"]}, "text", %{})
+
+      refute Map.has_key?(op, :values)
+    end
+
+    test "stamps no values on an alter from a type that isn't an enum type to an enum type" do
+      op = status_alter("int4", %{}, "b", %{"b" => ["todo"]})
+
+      refute Map.has_key?(op, :values)
+    end
+  end
+
   describe "diff/2 - phase ordering" do
     test "orders ops across all kinds by the apply-phase sequence" do
       actual_task_table =
@@ -1174,12 +1208,151 @@ defmodule Hologram.DB.SchemaTest do
         enum_types: %{"task_item_status_$enum" => ["x", "y"]}
       }
 
+      assert [
+               %{
+                 op: :rename_enum_type,
+                 from: "task_item_status_$enum",
+                 to: "task_item_status_$enum_$old"
+               },
+               %{op: :create_enum_type, enum_type: "task_item_status_$enum", values: ["x", "y"]},
+               %{op: :create_table, table: "task_item"},
+               %{
+                 op: :alter_column,
+                 table: "task",
+                 column: "item_status",
+                 before: %{type: "task_item_status_$enum_$old"},
+                 after: %{type: "text"}
+               } = alter_op,
+               %{op: :drop_enum_type, enum_type: "task_item_status_$enum_$old"}
+             ] = diff(actual, target, renames: false)
+
+      refute Map.has_key?(alter_op, :values)
+    end
+
+    test "moves a column off an enum type whose name a new column takes" do
+      enum_column = fn enum_type -> %{type: enum_type, collation: nil, null: false} end
+
+      actual = status_term("task_a_$enum", ["todo", "done"])
+
+      target =
+        "task_b_$enum"
+        |> status_term(["todo", "done"])
+        |> put_in([:tables, "task", :columns, "phase"], enum_column.("task_a_$enum"))
+        |> put_in([:enum_types, "task_a_$enum"], ["x"])
+
+      assert diff(actual, target) == [
+               %{op: :rename_enum_type, from: "task_a_$enum", to: "task_a_$enum_$old"},
+               %{op: :create_enum_type, enum_type: "task_a_$enum", values: ["x"]},
+               %{op: :create_enum_type, enum_type: "task_b_$enum", values: ["todo", "done"]},
+               %{
+                 op: :add_column,
+                 table: "task",
+                 column: "phase",
+                 definition: enum_column.("task_a_$enum")
+               },
+               %{
+                 op: :alter_column,
+                 table: "task",
+                 column: "status",
+                 before: enum_column.("task_a_$enum_$old"),
+                 after: enum_column.("task_b_$enum"),
+                 values: ["todo", "done"]
+               },
+               %{op: :drop_enum_type, enum_type: "task_a_$enum_$old"}
+             ]
+    end
+
+    test "moves both enum types aside for a swap of two columns' types" do
+      enum_column = fn enum_type -> %{type: enum_type, collation: nil, null: false} end
+
+      swap_term = fn status_type, phase_type ->
+        status_type
+        |> status_term(["todo"])
+        |> put_in([:tables, "task", :columns, "phase"], enum_column.(phase_type))
+        |> put_in([:enum_types, phase_type], ["x"])
+      end
+
+      actual = swap_term.("task_a_$enum", "task_b_$enum")
+      target = swap_term.("task_b_$enum", "task_a_$enum")
+
+      assert diff(actual, target) == [
+               %{op: :rename_enum_type, from: "task_a_$enum", to: "task_a_$enum_$old"},
+               %{op: :rename_enum_type, from: "task_b_$enum", to: "task_b_$enum_$old"},
+               %{op: :create_enum_type, enum_type: "task_a_$enum", values: ["x"]},
+               %{op: :create_enum_type, enum_type: "task_b_$enum", values: ["todo"]},
+               %{
+                 op: :alter_column,
+                 table: "task",
+                 column: "phase",
+                 before: enum_column.("task_b_$enum_$old"),
+                 after: enum_column.("task_a_$enum"),
+                 values: ["x"]
+               },
+               %{
+                 op: :alter_column,
+                 table: "task",
+                 column: "status",
+                 before: enum_column.("task_a_$enum_$old"),
+                 after: enum_column.("task_b_$enum"),
+                 values: ["todo"]
+               },
+               %{op: :drop_enum_type, enum_type: "task_a_$enum_$old"},
+               %{op: :drop_enum_type, enum_type: "task_b_$enum_$old"}
+             ]
+    end
+
+    test "moves no enum type aside onto a name a hand edit took" do
+      enum_column = fn enum_type -> %{type: enum_type, collation: nil, null: false} end
+
+      actual =
+        "task_a_$enum"
+        |> status_term(["todo"])
+        |> put_in([:enum_types, "task_a_$enum_$old"], ["stale"])
+
+      target =
+        "task_b_$enum"
+        |> status_term(["todo"])
+        |> put_in([:tables, "task", :columns, "phase"], enum_column.("task_a_$enum"))
+        |> put_in([:enum_types, "task_a_$enum"], ["x"])
+
+      op_kinds_and_types =
+        actual
+        |> diff(target)
+        |> Enum.map(&{&1.op, Map.get(&1, :enum_type)})
+
+      assert op_kinds_and_types == [
+               {:create_enum_type, "task_a_$enum"},
+               {:create_enum_type, "task_b_$enum"},
+               {:add_column, nil},
+               {:alter_column, nil},
+               {:drop_enum_type, "task_a_$enum"},
+               {:drop_enum_type, "task_a_$enum_$old"}
+             ]
+    end
+
+    test "moves no enum type aside with aside: false" do
+      enum_column = fn enum_type -> %{type: enum_type, collation: nil, null: false} end
+
+      actual = status_term("task_a_$enum", ["todo"])
+
+      target =
+        "task_b_$enum"
+        |> status_term(["todo"])
+        |> put_in([:tables, "task", :columns, "phase"], enum_column.("task_a_$enum"))
+        |> put_in([:enum_types, "task_a_$enum"], ["x"])
+
       op_kinds =
         actual
-        |> diff(target, renames: false)
+        |> diff(target, aside: false)
         |> Enum.map(& &1.op)
 
-      assert op_kinds == [:alter_column, :drop_enum_type, :create_enum_type, :create_table]
+      assert op_kinds == [
+               :create_enum_type,
+               :create_enum_type,
+               :add_column,
+               :alter_column,
+               :drop_enum_type
+             ]
     end
 
     test "keeps a type changing values while its column stays on it" do
