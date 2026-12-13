@@ -3072,6 +3072,11 @@ export default class Hologram {
     );
   }
 
+  // Whether the page the given epoch names is gone (see #hasPageBeenLeft).
+  static isPageLeft(epoch) {
+    return $.#hasPageBeenLeft(epoch);
+  }
+
   // Whether the page an epoch names is gone: left for another page, or never mounted because its
   // navigation failed. The one definition behind every drop - the queue's, a command's, an
   // asynchronous action's result - so that they cannot disagree about it. Equality means the page

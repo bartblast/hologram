@@ -12400,6 +12400,39 @@ describe("Hologram", () => {
     });
   });
 
+  describe("isPageLeft()", () => {
+    let originalDomEpoch, originalRegistryEpoch;
+
+    beforeEach(() => {
+      originalDomEpoch = Hologram.domEpoch;
+      originalRegistryEpoch = Hologram.registryEpoch;
+
+      Hologram.domEpoch = 3;
+      Hologram.registryEpoch = 3;
+    });
+
+    afterEach(() => {
+      Hologram.domEpoch = originalDomEpoch;
+      Hologram.registryEpoch = originalRegistryEpoch;
+    });
+
+    it("is false for the page on screen", () => {
+      assert.isFalse(Hologram.isPageLeft(3));
+    });
+
+    it("is true for a page left for another one", () => {
+      Hologram.registryEpoch = 4;
+
+      assert.isTrue(Hologram.isPageLeft(3));
+    });
+
+    it("is true for a page whose navigation failed", () => {
+      Hologram.deadEpochs.add(3);
+
+      assert.isTrue(Hologram.isPageLeft(3));
+    });
+  });
+
   describe("isDocumentSnapshotRestorable()", () => {
     const errorPageModule = Type.atom("Elixir.MyApp.ErrorPage1");
     const pageModule = Type.atom("Elixir.MyApp.Page1");

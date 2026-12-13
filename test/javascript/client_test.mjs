@@ -1842,6 +1842,40 @@ describe("Client", () => {
         assert.equal(globalThis.Hologram.pageUserSeal, "seal-2");
       });
 
+      // A login kept in a session entry of the app's changes the user without the period moving
+      // on, and the page mounted since was answered for a user of its own.
+      it("is kept for an accepted reply whose page was left while its body was on its way", async () => {
+        globalThis.Hologram.pageUserSeal = "seal-1";
+
+        let answerBody;
+
+        sinon.stub(globalThis, "fetch").resolves({
+          ...reply({"hologram-user-seal": "seal-1"}),
+          json: () =>
+            new Promise((resolve) => {
+              answerBody = resolve;
+            }),
+        });
+
+        const sending = Client.sendCommand(command);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        Hologram.registryEpoch = 4;
+        globalThis.Hologram.pageUserSeal = "seal-2";
+
+        answerBody({
+          action: serialized(Type.nil()),
+          selfEchoes: serialized(Type.list()),
+          status: 1,
+          subReceiptAdds: serialized(Type.list()),
+          subReceiptDrops: serialized(Type.list()),
+        });
+
+        await sending;
+
+        assert.equal(globalThis.Hologram.pageUserSeal, "seal-2");
+      });
+
       it("is kept for an accepted reply with no seal", async () => {
         globalThis.Hologram.pageUserSeal = "seal-1";
         sinon.stub(globalThis, "fetch").resolves(reply({}));

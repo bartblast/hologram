@@ -589,10 +589,16 @@ export default class Client {
       // identity is dropped, and the page goes on acting for the user it acted for. So is the seal
       // of a reply whose period isn't the one lasting now, which the check above doesn't see when
       // the command named no identity: the tab had moved past its identity when it arrived, or
-      // moved on while its body was on its way.
+      // moved on while its body was on its way. Nor is the seal of a reply whose page has been left:
+      // the page mounted since was answered for a user of its own, which a login kept in a session
+      // entry of the app's can change without the period moving on.
       const userSeal = response.headers.get(IdentityTracker.SEAL_HEADER);
 
-      if (userSeal !== null && identity.period === IdentityTracker.period) {
+      if (
+        userSeal !== null &&
+        identity.period === IdentityTracker.period &&
+        !Hologram.isPageLeft(epoch)
+      ) {
         globalThis.Hologram.pageUserSeal = userSeal;
       }
 
