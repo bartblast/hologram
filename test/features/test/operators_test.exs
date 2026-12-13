@@ -39,6 +39,20 @@ defmodule HologramFeatureTests.OperatorsTest do
       |> assert_text(css("#result"), inspect(-@integer_a))
     end
 
+    feature "unary - (zero)", %{session: session} do
+      session
+      |> visit(OperatorsPage)
+      |> click(css("button[id='unary-_zero']"))
+      |> assert_text(css("#result"), ~r/^-0\.0$/)
+    end
+
+    feature "unary - (negative zero)", %{session: session} do
+      session
+      |> visit(OperatorsPage)
+      |> click(css("button[id='unary-_negative_zero']"))
+      |> assert_text(css("#result"), ~r/^0\.0$/)
+    end
+
     feature "+", %{session: session} do
       session
       |> visit(OperatorsPage)
