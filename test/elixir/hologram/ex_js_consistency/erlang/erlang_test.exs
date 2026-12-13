@@ -4142,6 +4142,35 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.div(0, 5) === 0
     end
 
+    test "divides an integer above JS Number.MAX_SAFE_INTEGER" do
+      # Number.MAX_SAFE_INTEGER == 9_007_199_254_740_991
+      assert :erlang.div(9_007_199_254_740_993, 3) === 3_002_399_751_580_331
+    end
+
+    test "truncates toward zero for a negative integer above JS Number.MAX_SAFE_INTEGER" do
+      # Number.MAX_SAFE_INTEGER == 9_007_199_254_740_991
+      assert :erlang.div(-1_208_925_819_614_629_174_706_176, 3) ===
+               -402_975_273_204_876_391_568_725
+    end
+
+    test "divides by a divisor above JS Number.MAX_SAFE_INTEGER" do
+      # Number.MAX_SAFE_INTEGER == 9_007_199_254_740_991
+      assert :erlang.div(1_208_925_819_614_629_174_706_176, 1_152_921_504_606_846_977) ===
+               1_048_575
+    end
+
+    test "returns 0 when an integer above JS Number.MAX_SAFE_INTEGER is divided by a larger one" do
+      # Number.MAX_SAFE_INTEGER == 9_007_199_254_740_991
+      assert :erlang.div(9_007_199_254_740_995, 9_007_199_254_740_996) === 0
+    end
+
+    test "divides integers above the float range" do
+      dividend = Integer.pow(2, 2000)
+      divisor = Integer.pow(2, 1990)
+
+      assert :erlang.div(dividend, divisor) === 1024
+    end
+
     test "raises ArithmeticError when dividing by zero" do
       assert_error ArithmeticError, "bad argument in arithmetic expression: div(5, 0)", fn ->
         assert :erlang.div(5, 0)

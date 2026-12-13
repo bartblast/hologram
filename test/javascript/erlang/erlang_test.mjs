@@ -6023,6 +6023,58 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.integer(0));
     });
 
+    it("divides an integer above JS Number.MAX_SAFE_INTEGER", () => {
+      // Number.MAX_SAFE_INTEGER == 9_007_199_254_740_991
+      const result = testedFun(
+        Type.integer(9_007_199_254_740_993n),
+        Type.integer(3),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(3_002_399_751_580_331n));
+    });
+
+    it("truncates toward zero for a negative integer above JS Number.MAX_SAFE_INTEGER", () => {
+      // Number.MAX_SAFE_INTEGER == 9_007_199_254_740_991
+      const result = testedFun(
+        Type.integer(-1_208_925_819_614_629_174_706_176n),
+        Type.integer(3),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.integer(-402_975_273_204_876_391_568_725n),
+      );
+    });
+
+    it("divides by a divisor above JS Number.MAX_SAFE_INTEGER", () => {
+      // Number.MAX_SAFE_INTEGER == 9_007_199_254_740_991
+      const result = testedFun(
+        Type.integer(1_208_925_819_614_629_174_706_176n),
+        Type.integer(1_152_921_504_606_846_977n),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(1_048_575));
+    });
+
+    it("returns 0 when an integer above JS Number.MAX_SAFE_INTEGER is divided by a larger one", () => {
+      // Number.MAX_SAFE_INTEGER == 9_007_199_254_740_991
+      const result = testedFun(
+        Type.integer(9_007_199_254_740_995n),
+        Type.integer(9_007_199_254_740_996n),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("divides integers above the float range", () => {
+      const result = testedFun(
+        Type.integer(2n ** 2000n),
+        Type.integer(2n ** 1990n),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(1024));
+    });
+
     it("raises ArithmeticError when dividing by zero", () => {
       assertBoxedError(
         () => testedFun(Type.integer(5), Type.integer(0)),
