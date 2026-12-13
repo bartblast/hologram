@@ -8,7 +8,9 @@ defmodule Hologram.Test.LiteralMonitor do
   # the area's peak once the formatters have printed their summary.
   #
   # Thresholds are checked against the area's peak over the VM's whole life, which no read resets,
-  # so a spike between two samples isn't missed. The peak since the last read would be reset by any
+  # so a spike between two samples isn't missed. They're also checked when a test or module
+  # finishes, before it leaves the running list, so a warning names the test that passed the
+  # threshold even when it finishes before the next sample. The peak since the last read would be reset by any
   # other caller of the allocator info, like :erlang.memory/0. The VM's peak includes the load
   # before the suite started, so a warning at the first sample may come from that load.
   #
@@ -241,6 +243,13 @@ defmodule Hologram.Test.LiteralMonitor do
   end
 
   @impl GenServer
+  def handle_cast({finished, _test_or_module} = event, state)
+      when finished in [:test_finished, :module_finished] do
+    state = check(state)
+
+    {:noreply, %{state | running: track(state.running, event)}}
+  end
+
   def handle_cast(event, state) do
     {:noreply, %{state | running: track(state.running, event)}}
   end

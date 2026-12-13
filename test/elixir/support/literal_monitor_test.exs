@@ -1,5 +1,6 @@
 defmodule Hologram.Test.LiteralMonitorTest do
   use Hologram.Test.BasicCase, async: true
+  import ExUnit.CaptureIO
   import Hologram.Test.LiteralMonitor
 
   alias Hologram.Test.LiteralMonitor
@@ -180,6 +181,42 @@ defmodule Hologram.Test.LiteralMonitorTest do
     test "without the area read" do
       assert format_peak(:error, {:read, 1_024 * @mb}) ==
                "\nLiteral area peak: unknown, of 1024.0 MB\n"
+    end
+  end
+
+  describe "handle_cast/2" do
+    test "warns with a finishing test still running" do
+      test = test_struct(MyModule, :"test a")
+      running = track(new_running(), {:test_started, test})
+      state = %{cap: {:read, 1}, crossed: [], running: running}
+
+      output =
+        capture_io(:user, fn ->
+          assert {:noreply, new_state} =
+                   LiteralMonitor.handle_cast({:test_finished, test}, state)
+
+          assert new_state.crossed == [50, 75, 90]
+          assert new_state.running == new_running()
+        end)
+
+      assert output =~ "running: MyModule :\"test a\""
+    end
+
+    test "warns with a finishing module still running" do
+      module = test_module(MyModule)
+      running = track(new_running(), {:module_started, module})
+      state = %{cap: {:read, 1}, crossed: [], running: running}
+
+      output =
+        capture_io(:user, fn ->
+          assert {:noreply, new_state} =
+                   LiteralMonitor.handle_cast({:module_finished, module}, state)
+
+          assert new_state.crossed == [50, 75, 90]
+          assert new_state.running == new_running()
+        end)
+
+      assert output =~ "running: MyModule\n"
     end
   end
 
