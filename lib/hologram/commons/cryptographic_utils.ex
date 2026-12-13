@@ -2,9 +2,10 @@ defmodule Hologram.Commons.CryptographicUtils do
   @moduledoc false
 
   alias Plug.Crypto.KeyGenerator
+  alias Plug.Crypto.MessageEncryptor
   alias Plug.Crypto.MessageVerifier
 
-  # In seconds, the default of Phoenix.Token.sign/4.
+  # In seconds, the default of Phoenix.Token.sign/4 and Plug.Crypto.encrypt/4.
   @token_max_age 86_400
 
   @doc """
@@ -72,6 +73,20 @@ defmodule Hologram.Commons.CryptographicUtils do
     |> :crypto.mac(:sha256, key, data)
     |> binary_part(0, bytes)
     |> Base.encode16(case: :lower)
+  end
+
+  @doc """
+  Encrypts the given data into the same token `Plug.Crypto.encrypt/4` gives with its default
+  options, so `Plug.Crypto.decrypt/4` reads it, with the format pinned as `sign_token/3` pins it.
+  """
+  @spec encrypt_token(String.t(), String.t(), term) :: String.t()
+  def encrypt_token(key_base, salt, data) do
+    secret = KeyGenerator.generate(key_base, salt, cache: Plug.Crypto.Keys)
+
+    # OS time, since Plug.Crypto.decrypt/4 checks the token's age against it.
+    {data, System.os_time(:millisecond), @token_max_age}
+    |> :erlang.term_to_binary(minor_version: 2)
+    |> MessageEncryptor.encrypt(secret, "")
   end
 
   @doc """
