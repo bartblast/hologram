@@ -1238,7 +1238,7 @@ describe("Hologram", () => {
 
               assert.deepStrictEqual(executedActionNames(), ["test_action"]);
               sinon.assert.notCalled(fetchPageStub);
-              sinon.assert.notCalled(flushStub);
+              sinon.assert.calledOnce(flushStub);
             });
           }
         });
@@ -1338,6 +1338,34 @@ describe("Hologram", () => {
         sinon.assert.callOrder(renderStub, flushStub);
       });
 
+      it("sends the action's writes when the render of its result raises", () => {
+        writing("t1");
+        renderStub.throws(new Error("boom"));
+
+        assert.throw(
+          () => Hologram.executeAction(actionFor(registered(cid1))),
+          "boom",
+        );
+
+        assert.equal(Batches.pending.length, 1);
+        sinon.assert.calledOnce(flushStub);
+      });
+
+      it("sends the action's writes when something before the render raises", () => {
+        writing("t1");
+        registered(cid1);
+
+        sinon
+          .stub(ComponentRegistry, "putComponentStruct")
+          .throws(new Error("boom"));
+
+        assert.throw(() => Hologram.executeAction(actionFor(cid1)), "boom");
+
+        assert.equal(Batches.pending.length, 1);
+        sinon.assert.calledOnce(flushStub);
+        sinon.assert.notCalled(renderStub);
+      });
+
       it("takes back what an action wrote before it raised", () => {
         callNamedFunctionStub.callsFake(() => {
           Batches.current().append({
@@ -1410,6 +1438,38 @@ describe("Hologram", () => {
           assert.equal(Batches.pending.length, 1);
           assert.isNull(Batches.current());
           sinon.assert.notCalled(renderStub);
+        } finally {
+          Hologram.domEpoch = 0;
+          Hologram.registryEpoch = 0;
+        }
+      });
+
+      it("sends an async action's writes when its page has been left before it resolves", async () => {
+        let settle;
+
+        callNamedFunctionStub.callsFake(() => {
+          Batches.current().append({
+            entity_id: "t1",
+            entity_type: "MyApp.Task",
+            op: "delete",
+            stamp: 1,
+          });
+
+          return new Promise((resolve) => (settle = resolve));
+        });
+
+        sinon.stub(console, "warn");
+
+        const promise = Hologram.executeAction(actionFor(registered(cid1)), 0);
+
+        Hologram.domEpoch = 1;
+        Hologram.registryEpoch = 1;
+
+        try {
+          settle(Type.componentStruct({state: Type.map()}));
+          await promise;
+
+          sinon.assert.calledOnce(flushStub);
         } finally {
           Hologram.domEpoch = 0;
           Hologram.registryEpoch = 0;
