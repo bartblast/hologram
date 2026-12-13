@@ -6343,18 +6343,18 @@ describe("Interpreter", () => {
         );
       });
 
-      // x = <<255, 254>>; <<^x::binary, rest::binary>> = <<255, 254, 1>>
-      it("pinned binary segment that isn't valid UTF-8, text already read", () => {
-        const pinnedValue = Bitstring.fromBytes([255, 254]);
-        Bitstring.maybeSetTextFromBytes(pinnedValue);
-        assert.isFalse(pinnedValue.text);
+      // No Elixir code builds this segment (a pinned binary gets size(byte_size(x))), so it's built by hand
+      it("binary segment without size before the last segment, value that isn't valid UTF-8, text already read", () => {
+        const segmentValue = Bitstring.fromBytes([255, 254]);
+        Bitstring.maybeSetTextFromBytes(segmentValue);
+        assert.isFalse(segmentValue.text);
 
         const myBitstring = Bitstring.fromBytes([255, 254, 1]);
 
         const result = Interpreter.matchOperator(
           myBitstring,
           Type.bitstringPattern([
-            Type.bitstringSegment(pinnedValue, {type: "binary"}),
+            Type.bitstringSegment(segmentValue, {type: "binary"}),
             Type.bitstringSegment(Type.variablePattern("rest"), {
               type: "binary",
             }),
