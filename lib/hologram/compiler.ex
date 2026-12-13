@@ -3251,7 +3251,8 @@ defmodule Hologram.Compiler do
 
   @doc """
   Raises a compilation error if any page module lacks a specified route or layout, has a route that is
-  not a string, or names a status another error page names. An error page has no route to check. The
+  not a string or has an empty segment (a leading slash and one trailing slash are fine), or names a
+  status another error page names. An error page has no route to check. The
   route, the layout and the statuses come from the pages' entries in the given module info PLT. A page
   is asked only for what its entry does not hold (a route built at runtime, say).
 
@@ -7242,7 +7243,17 @@ defmodule Hologram.Compiler do
 
   defp validate_page_route(page_module, route), do: validate_page_route_type(page_module, route)
 
-  defp validate_page_route_type(_page_module, route) when is_binary(route), do: :ok
+  defp validate_page_route_type(page_module, route) when is_binary(route) do
+    if route_has_empty_segment?(route) do
+      module_name = Reflection.module_name(page_module)
+
+      raise Hologram.CompileError,
+        message:
+          "page '#{module_name}' has a route with an empty segment: #{inspect(route)} (remove the extra slash to fix it)"
+    end
+
+    :ok
+  end
 
   defp validate_page_route_type(page_module, route) do
     module_name = Reflection.module_name(page_module)
@@ -7250,6 +7261,24 @@ defmodule Hologram.Compiler do
     raise Hologram.CompileError,
       message:
         "page '#{module_name}' has a route that is not a string: #{inspect(route)} (pass a string to the route/1 macro to fix it)"
+  end
+
+  # The leading slash and one trailing slash are allowed, the same way the router matches request
+  # paths.
+  defp route_has_empty_segment?(route) do
+    after_leading_slash =
+      case String.split(route, "/") do
+        ["" | rest] -> rest
+        segments -> segments
+      end
+
+    segments =
+      case List.last(after_leading_slash) do
+        "" -> List.delete_at(after_leading_slash, -1)
+        _last -> after_leading_slash
+      end
+
+    "" in segments
   end
 
   defp validate_prop_usage({component_module, prop_entries, has_spread?}, module) do
