@@ -633,6 +633,22 @@ export default class Type {
     return {type: "tuple", data: data};
   }
 
+  // Returns the element at a 0-based index, unlike element/2. Out of range is the caller's bug.
+  static tupleGet(tuple, index) {
+    return tuple.data[index];
+  }
+
+  // Returns the number of elements.
+  static tupleSize(tuple) {
+    return tuple.data.length;
+  }
+
+  // Returns the elements as an array.
+  // The array may be the tuple's own storage, so callers must not mutate it.
+  static tupleToArray(tuple) {
+    return tuple.data;
+  }
+
   static variablePattern(name) {
     return {type: "variable_pattern", name: name};
   }

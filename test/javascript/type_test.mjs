@@ -2071,6 +2071,44 @@ describe("Type", () => {
     });
   });
 
+  describe("tupleGet()", () => {
+    it("first element", () => {
+      const tuple = Type.tuple([Type.integer(1), Type.atom("a")]);
+      assert.deepStrictEqual(Type.tupleGet(tuple, 0), Type.integer(1));
+    });
+
+    it("last element", () => {
+      const tuple = Type.tuple([Type.integer(1), Type.atom("a")]);
+      assert.deepStrictEqual(Type.tupleGet(tuple, 1), Type.atom("a"));
+    });
+  });
+
+  describe("tupleSize()", () => {
+    it("empty tuple", () => {
+      assert.equal(Type.tupleSize(Type.tuple()), 0);
+    });
+
+    it("non-empty tuple", () => {
+      const tuple = Type.tuple([Type.integer(1), Type.atom("a")]);
+      assert.equal(Type.tupleSize(tuple), 2);
+    });
+  });
+
+  describe("tupleToArray()", () => {
+    it("empty tuple", () => {
+      assert.deepStrictEqual(Type.tupleToArray(Type.tuple()), []);
+    });
+
+    it("non-empty tuple", () => {
+      const tuple = Type.tuple([Type.integer(1), Type.atom("a")]);
+
+      assert.deepStrictEqual(Type.tupleToArray(tuple), [
+        Type.integer(1),
+        Type.atom("a"),
+      ]);
+    });
+  });
+
   it("variablePattern()", () => {
     const result = Type.variablePattern("test");
     const expected = {type: "variable_pattern", name: "test"};
