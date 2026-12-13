@@ -9214,6 +9214,16 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Bitstring.fromBytes([1, 2, 3, 4]));
     });
 
+    it("binary that isn't valid UTF-8, text already read, and text binary", () => {
+      const bin = Bitstring.fromBytes([255, 254]);
+      Bitstring.maybeSetTextFromBytes(bin);
+      assert.isFalse(bin.text);
+
+      const result = list_to_binary(Type.list([bin, Type.bitstring("a")]));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([255, 254, 97]));
+    });
+
     it("nested list", () => {
       const result = list_to_binary(
         Type.list([

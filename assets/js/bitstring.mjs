@@ -179,9 +179,10 @@ export default class Bitstring {
       return bitstrings[0];
     }
 
-    // Fast path: if all bitstrings are text-based join them
+    // Fast path: if all bitstrings hold decoded text join them
+    // (text is false once the bytes failed to decode, so only a string takes it)
     // Notice: this also covers the case when an empty array is given (an empty bitstring is returned)
-    if (bitstrings.every((bs) => bs.text !== null)) {
+    if (bitstrings.every((bs) => typeof bs.text === "string")) {
       const text = bitstrings.map((bs) => bs.text).join("");
       return $.fromText(text);
     }

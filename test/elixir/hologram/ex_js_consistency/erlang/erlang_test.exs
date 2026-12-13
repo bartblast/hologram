@@ -6023,6 +6023,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.list_to_binary([<<1, 2>>, <<3, 4>>]) == <<1, 2, 3, 4>>
     end
 
+    test "binary that isn't valid UTF-8, text already read, and text binary" do
+      assert :erlang.list_to_binary([<<255, 254>>, "a"]) == <<255, 254, 97>>
+    end
+
     test "nested list" do
       assert :erlang.list_to_binary([[1, 2], [3, 4]]) == <<1, 2, 3, 4>>
     end
