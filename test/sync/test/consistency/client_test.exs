@@ -322,6 +322,12 @@ defmodule HologramSyncTests.Consistency.ClientTest do
 
     assert %{batches: [%{answer: %{attempts: 2, status: :confirmed}, seq: 1}]} =
              Client.batches(client)
+
+    # A reload that closes a stream means the client reconnected first, and the test covered
+    # nothing.
+    refute client
+           |> Client.events()
+           |> Enum.any?(&match?(%{kind: :closed, cause: :reload}, &1))
   end
 
   # The frames are sent by hand once both batches are in, so their applied_seq is the test's own.
