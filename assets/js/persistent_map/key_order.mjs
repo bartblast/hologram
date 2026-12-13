@@ -173,7 +173,10 @@ export default class KeyOrder {
   }
 
   // Maps compare by size, then by their keys in ascending order, then by the
-  // values in that key order.
+  // values in that key order. Today's maps can hold two keys that key order
+  // calls equal (separately evaluated captures of one function get different
+  // uniqs), so the sort breaks key ties by value, to keep the result
+  // independent of the stored entry order.
   static #compareMaps(map1, map2) {
     const entries1 = Object.values(map1.data);
     const entries2 = Object.values(map2.data);
@@ -182,9 +185,12 @@ export default class KeyOrder {
       return entries1.length < entries2.length ? -1 : 1;
     }
 
-    const byKey = ([key1], [key2]) => KeyOrder.compareNested(key1, key2);
-    entries1.sort(byKey);
-    entries2.sort(byKey);
+    const byKeyThenValue = ([key1, value1], [key2, value2]) =>
+      KeyOrder.compareNested(key1, key2) ||
+      KeyOrder.compareNested(value1, value2);
+
+    entries1.sort(byKeyThenValue);
+    entries2.sort(byKeyThenValue);
 
     for (let i = 0; i < entries1.length; ++i) {
       const keyOrder = KeyOrder.compareNested(entries1[i][0], entries2[i][0]);

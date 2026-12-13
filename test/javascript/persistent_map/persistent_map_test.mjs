@@ -1,6 +1,10 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {
+  assert,
+  contextFixture,
+  defineRuntimeGlobals,
+} from "../support/helpers.mjs";
 
 import AtomOrder from "../../../assets/js/persistent_map/atom_order.mjs";
 import FlatMap from "../../../assets/js/persistent_map/flat_map.mjs";
@@ -9,6 +13,8 @@ import PersistentMap from "../../../assets/js/persistent_map/persistent_map.mjs"
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
+
+const context = contextFixture();
 
 const atom = Type.atom;
 const float = Type.float;
@@ -122,6 +128,27 @@ describe("PersistentMap", () => {
         assert.deepStrictEqual(PersistentMap.get(map, float(1.0)), atom("b"));
         assert.isUndefined(PersistentMap.get(map, integer(count)));
         assert.isUndefined(PersistentMap.get(map, float(2.0)));
+      }
+    });
+
+    it("finds a map key whose tied keys are stored in another order", () => {
+      const capture1 = Type.functionCapture("Enum", "reverse", 1, [], context);
+      const capture2 = Type.functionCapture("Enum", "reverse", 1, [], context);
+
+      const key1 = Type.map([
+        [capture1, integer(1)],
+        [capture2, integer(2)],
+      ]);
+
+      const key2 = Type.map([
+        [capture2, integer(2)],
+        [capture1, integer(1)],
+      ]);
+
+      for (const count of [3, 40]) {
+        const map = PersistentMap.put(fromIntegers(count), key1, atom("x"));
+
+        assert.deepStrictEqual(PersistentMap.get(map, key2), atom("x"));
       }
     });
   });
