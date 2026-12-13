@@ -2033,12 +2033,14 @@ defmodule Hologram.Sync.DispatcherTest do
 
       assert :sys.get_state(dispatcher).unchecked_retry_next_ms == nil
 
+      # A first delay no look scheduled with it can end before the state is read.
+      :sys.replace_state(dispatcher, &%{&1 | unchecked_retry_ms: :timer.seconds(30)})
+
       Agent.update(checked_agent, fn _checked -> false end)
       wake(dispatcher)
 
-      # The look just scheduled waits the first delay, so the next one would wait twice that. The
-      # state is read right after the round the wake starts, since the dispatcher takes its messages in turn.
-      assert :sys.get_state(dispatcher).unchecked_retry_next_ms == 40
+      # The look just scheduled waits the first delay, so the next one would wait twice that.
+      assert :sys.get_state(dispatcher).unchecked_retry_next_ms == :timer.seconds(60)
 
       settle(dispatcher)
     end
