@@ -319,11 +319,21 @@ describe("KeyOrder", () => {
       ]);
     });
 
-    it("orders references by id word count when the shared words are equal", () => {
-      assertBefore(
-        Type.reference("a@host", 0, [1, 2]),
+    it("orders references with fewer id words first", () => {
+      assertInOrder([
+        Type.reference("a@host", 0, [9, 9]),
         Type.reference("a@host", 0, [1, 2, 0]),
-      );
+        Type.reference("a@host", 0, [0, 0, 1]),
+      ]);
+    });
+
+    it("orders references with different id word counts transitively", () => {
+      const a = Type.reference("a@host", 0, [1, 0]);
+      const b = Type.reference("a@host", 0, [0, 0, 2]);
+      const c = Type.reference("a@host", 0, [2, 0, 1]);
+
+      assertInOrder([a, c, b]);
+      assertBefore(a, b);
     });
 
     describe("compares equal terms built separately as equal", () => {

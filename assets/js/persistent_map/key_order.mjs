@@ -81,15 +81,21 @@ export default class KeyOrder {
     }
   }
 
-  // Both lists hold numbers. Compares from the last item down, then by length.
+  // Both lists hold numbers. Compares by length, then from the last item down.
+  // Comparing the length first keeps the order transitive: starting from the
+  // last shared item would start at a different index for each pair.
   static #compareArraysFromLast(array1, array2) {
-    for (let i = Math.min(array1.length, array2.length) - 1; i >= 0; --i) {
+    if (array1.length !== array2.length) {
+      return array1.length < array2.length ? -1 : 1;
+    }
+
+    for (let i = array1.length - 1; i >= 0; --i) {
       if (array1[i] !== array2[i]) {
         return array1[i] < array2[i] ? -1 : 1;
       }
     }
 
-    return KeyOrder.#compareValues(array1.length, array2.length);
+    return 0;
   }
 
   // -0.0 and 0.0 are different keys, and -0.0 comes first.
