@@ -249,6 +249,8 @@ defmodule Hologram.Test.SyncClient do
   @spec post_write_batch(String.t(), session, map, non_neg_integer) ::
           {:ok, pos_integer, any} | {:error, any}
   def post_write_batch(base_url, session, batch, timeout_ms) do
+    {:ok, _apps} = Application.ensure_all_started(:inets)
+
     body =
       session
       |> write_batch_body(batch)
