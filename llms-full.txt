@@ -2898,7 +2898,7 @@ Hologram restores a page only under the URL it was left at, query string include
 
 After a login or a logout, Back and forward don't restore a page left before it. The page renders the way a fresh visit would, so its middleware runs, and a page whose middleware requires a login redirects.
 
-After a deploy, Back and forward don't restore a page left before it when the deploy changed the code that page runs on: its own code, the runtime, the data model or struct code. The page renders fresh instead. A page the deploy removed or renamed loads its URL from the server, like a full page load.
+Back and forward restore a page only into the code it was left on. A tab keeps the code it loaded until it reloads, so its pages keep restoring after a deploy. Once it has loaded the new code, a page left before the deploy renders fresh when the deploy changed that page's code. A change to the runtime, the data model or any struct makes every such page render fresh. A page the deploy removed or renamed loads its URL from the server, like a full page load.
 
 ##### Benefits
 
