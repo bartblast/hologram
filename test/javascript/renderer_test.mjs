@@ -15099,7 +15099,7 @@ describe("Renderer", () => {
       assertBoxedError(
         () => render(element("noscript", [componentNode("Module214")])),
         "Hologram.MisuseError",
-        "<noscript> rendered by Hologram.Test.Fixtures.Template.Renderer.Module214 can't be inside the <noscript> rendered by a template, since the browser's HTML parser ends the outer <noscript> at its end tag",
+        "<noscript> rendered by Hologram.Test.Fixtures.Template.Renderer.Module214 can't be inside the <noscript> rendered by a template, since the browser's HTML parser ends the outer <noscript> at the inner one's end tag",
       );
     });
 
@@ -15111,7 +15111,7 @@ describe("Renderer", () => {
             element("noscript", [element("svg", [componentNode("Module214")])]),
           ),
         "Hologram.MisuseError",
-        "<noscript> rendered by Hologram.Test.Fixtures.Template.Renderer.Module214 can't be inside the <noscript> rendered by a template, since the browser's HTML parser ends the outer <noscript> at its end tag",
+        "<noscript> rendered by Hologram.Test.Fixtures.Template.Renderer.Module214 can't be inside the <noscript> rendered by a template, since the browser's HTML parser ends the outer <noscript> at the inner one's end tag",
       );
     });
 

@@ -200,7 +200,8 @@ defmodule Hologram.Template.Nesting do
   # so a noscript inside one, in any namespace, ends the outer one early and what follows it is
   # parsed as elements.
   def check_element("noscript", _attrs, [%{scopes: %{noscript?: true}} | _ancestors] = ancestors) do
-    {:error, outermost_noscript_index(ancestors), "ends the outer <noscript> at its end tag"}
+    {:error, outermost_noscript_index(ancestors),
+     "ends the outer <noscript> at the inner one's end tag"}
   end
 
   # Nothing else below a <noscript> is checked: with scripting on the browser reads its content as

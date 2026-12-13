@@ -5729,7 +5729,7 @@ defmodule Hologram.Template.DOMTest do
 
     test "refuses a noscript element inside a noscript element" do
       assert_error Hologram.TemplateSyntaxError,
-                   "<noscript> can't be inside <noscript>, since the browser's HTML parser ends the outer <noscript> at its end tag: " <>
+                   "<noscript> can't be inside <noscript>, since the browser's HTML parser ends the outer <noscript> at the inner one's end tag: " <>
                      "<noscript> on line 1 and <noscript> on line 2 of lib/a.ex",
                    fn ->
                      build_markup(
@@ -5740,7 +5740,7 @@ defmodule Hologram.Template.DOMTest do
 
     test "refuses a noscript element inside a noscript element past a component" do
       assert_error Hologram.TemplateSyntaxError,
-                   "<noscript> can't be inside <noscript>, since the browser's HTML parser ends the outer <noscript> at its end tag: " <>
+                   "<noscript> can't be inside <noscript>, since the browser's HTML parser ends the outer <noscript> at the inner one's end tag: " <>
                      "<noscript> on line 1 and <noscript> on line 1 of lib/a.ex",
                    fn ->
                      build_markup(
@@ -5751,7 +5751,7 @@ defmodule Hologram.Template.DOMTest do
 
     test "refuses a noscript element in SVG inside a noscript element" do
       assert_error Hologram.TemplateSyntaxError,
-                   "<noscript> can't be inside <noscript>, since the browser's HTML parser ends the outer <noscript> at its end tag: " <>
+                   "<noscript> can't be inside <noscript>, since the browser's HTML parser ends the outer <noscript> at the inner one's end tag: " <>
                      "<noscript> on line 1 and <noscript> on line 1 of lib/a.ex",
                    fn ->
                      build_markup(

@@ -295,7 +295,7 @@ describe("Nesting", () => {
           [],
           ancestors(["body", "noscript", "div"]),
         ),
-        error(1, "ends the outer <noscript> at its end tag"),
+        error(1, "ends the outer <noscript> at the inner one's end tag"),
       );
     });
 
@@ -306,7 +306,7 @@ describe("Nesting", () => {
           [],
           ancestors(["body", "noscript", "svg"]),
         ),
-        error(1, "ends the outer <noscript> at its end tag"),
+        error(1, "ends the outer <noscript> at the inner one's end tag"),
       );
     });
 

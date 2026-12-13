@@ -4946,7 +4946,7 @@ defmodule Hologram.Template.RendererTest do
       node = {:element, "noscript", [], [{:component, Module214, [], []}]}
 
       assert_error Hologram.MisuseError,
-                   "<noscript> rendered by Hologram.Test.Fixtures.Template.Renderer.Module214 can't be inside the <noscript> rendered by a template, since the browser's HTML parser ends the outer <noscript> at its end tag",
+                   "<noscript> rendered by Hologram.Test.Fixtures.Template.Renderer.Module214 can't be inside the <noscript> rendered by a template, since the browser's HTML parser ends the outer <noscript> at the inner one's end tag",
                    fn -> render_tree(node, @env, @server) end
     end
 
@@ -4956,7 +4956,7 @@ defmodule Hologram.Template.RendererTest do
         {:element, "noscript", [], [{:element, "svg", [], [{:component, Module214, [], []}]}]}
 
       assert_error Hologram.MisuseError,
-                   "<noscript> rendered by Hologram.Test.Fixtures.Template.Renderer.Module214 can't be inside the <noscript> rendered by a template, since the browser's HTML parser ends the outer <noscript> at its end tag",
+                   "<noscript> rendered by Hologram.Test.Fixtures.Template.Renderer.Module214 can't be inside the <noscript> rendered by a template, since the browser's HTML parser ends the outer <noscript> at the inner one's end tag",
                    fn -> render_tree(node, @env, @server) end
     end
 

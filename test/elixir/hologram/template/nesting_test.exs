@@ -208,12 +208,12 @@ defmodule Hologram.Template.NestingTest do
 
     test "noscript below noscript" do
       assert check_element("noscript", [], ancestors(~w(body noscript div))) ==
-               {:error, 1, "ends the outer <noscript> at its end tag"}
+               {:error, 1, "ends the outer <noscript> at the inner one's end tag"}
     end
 
     test "noscript in SVG below noscript" do
       assert check_element("noscript", [], ancestors(~w(body noscript svg))) ==
-               {:error, 1, "ends the outer <noscript> at its end tag"}
+               {:error, 1, "ends the outer <noscript> at the inner one's end tag"}
     end
 
     test "noscript below a noscript in SVG" do

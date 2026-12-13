@@ -410,7 +410,7 @@ export default class Nesting {
       return tagName === "noscript"
         ? Nesting.#error(
             Nesting.#outermostNoscriptIndex(ancestors),
-            "ends the outer <noscript> at its end tag",
+            "ends the outer <noscript> at the inner one's end tag",
           )
         : null;
     }
