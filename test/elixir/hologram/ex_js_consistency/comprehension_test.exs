@@ -41,6 +41,14 @@ defmodule Hologram.ExJsConsistency.ComprehensionTest do
 
       assert result == [1, 3]
     end
+
+    test "a match in a later generator's enumerable doesn't reach later qualifiers" do
+      y = 5
+
+      result = for x <- [1], z <- elem({y, y} = {[x], [x]}, 0), do: {z, y}
+
+      assert result == [{1, 5}]
+    end
   end
 
   describe "bitstring generator" do

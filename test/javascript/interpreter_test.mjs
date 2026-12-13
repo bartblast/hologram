@@ -458,6 +458,56 @@ describe("Interpreter", () => {
       assert.notProperty(context.vars, "__matched__");
     });
 
+    it("a match in a later generator's enumerable doesn't reach later qualifiers", async () => {
+      // y = 5
+      // for x <- [1], z <- elem({y, y} = {[x], [x]}, 0), do: {z, y}
+
+      context = contextFixture({vars: {y: Type.integer(5)}});
+
+      const generator1 = {
+        type: "generator",
+        match: Type.variablePattern("x"),
+        guards: [],
+        body: async (_context) => Type.list([Type.integer(1)]),
+      };
+
+      const generator2 = {
+        type: "generator",
+        match: Type.variablePattern("z"),
+        guards: [],
+        body: async (context) =>
+          Erlang["element/2"](
+            Type.integer(1),
+            Interpreter.matchOperator(
+              Type.tuple([
+                Type.list([context.vars.x]),
+                Type.list([context.vars.x]),
+              ]),
+              Type.tuple([
+                Type.variablePattern("y"),
+                Type.variablePattern("y"),
+              ]),
+              context,
+            ),
+          ),
+      };
+
+      const result = await Interpreter.asyncComprehension(
+        [generator1, generator2],
+        Type.list(),
+        false,
+        async (context) => Type.tuple([context.vars.z, context.vars.y]),
+        context,
+      );
+
+      const expected = Type.list([
+        Type.tuple([Type.integer(1), Type.integer(5)]),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+      assert.deepStrictEqual(context.vars, {y: Type.integer(5)});
+    });
+
     it("removes duplicate results when the unique flag is set", async () => {
       // for x <- [1, 2, 1], uniq: true, do: x
 
@@ -2123,6 +2173,56 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(result, list);
         assert.notProperty(context.vars, "y");
         assert.notProperty(context.vars, "__matched__");
+      });
+
+      it("a match in a later generator's enumerable doesn't reach later qualifiers", () => {
+        // y = 5
+        // for x <- [1], z <- elem({y, y} = {[x], [x]}, 0), do: {z, y}
+
+        context = contextFixture({vars: {y: Type.integer(5)}});
+
+        const generator1 = {
+          type: "generator",
+          match: Type.variablePattern("x"),
+          guards: [],
+          body: (_context) => Type.list([Type.integer(1)]),
+        };
+
+        const generator2 = {
+          type: "generator",
+          match: Type.variablePattern("z"),
+          guards: [],
+          body: (context) =>
+            Erlang["element/2"](
+              Type.integer(1),
+              Interpreter.matchOperator(
+                Type.tuple([
+                  Type.list([context.vars.x]),
+                  Type.list([context.vars.x]),
+                ]),
+                Type.tuple([
+                  Type.variablePattern("y"),
+                  Type.variablePattern("y"),
+                ]),
+                context,
+              ),
+            ),
+        };
+
+        const result = Interpreter.comprehension(
+          [generator1, generator2],
+          Type.list(),
+          false,
+          (context) => Type.tuple([context.vars.z, context.vars.y]),
+          context,
+        );
+
+        const expected = Type.list([
+          Type.tuple([Type.integer(1), Type.integer(5)]),
+        ]);
+
+        assert.deepStrictEqual(result, expected);
+        assert.deepStrictEqual(context.vars, {y: Type.integer(5)});
       });
     });
 
