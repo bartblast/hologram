@@ -535,6 +535,31 @@ export default class Interpreter {
     }
   }
 
+  // Registers the async version of a ported Erlang function that calls
+  // callbacks, which waiting code calls so that a callback awaiting a task is
+  // waited for. It's keyed "<fun>@async/<arity>" next to the port, frames name
+  // the port itself, and it isn't exported, so apply/3 and
+  // function_exported?/3 see only the port, as on the server.
+  static defineAsyncErlangFunction(
+    moduleExName,
+    functionName,
+    arity,
+    jsFunction,
+  ) {
+    const moduleJsName = Interpreter.moduleJsName(moduleExName);
+
+    Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName, "erlang");
+
+    globalThis[moduleJsName][`${functionName}@async/${arity}`] =
+      Interpreter.#buildFrameTrackingWrapper(
+        moduleExName,
+        functionName,
+        arity,
+        null,
+        jsFunction,
+      );
+  }
+
   static defineElixirFunction(
     moduleExName,
     functionName,

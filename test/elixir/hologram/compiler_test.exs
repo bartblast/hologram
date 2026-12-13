@@ -4429,6 +4429,27 @@ defmodule Hologram.CompilerTest do
       assert String.contains?(result, ~s/Interpreter.defineErlangFunction("lists", "reverse", 1/)
     end
 
+    test "renders the async version of an async ported Erlang function right after it", %{
+      ir_plt: ir_plt
+    } do
+      mfas = [{:lists, :map, 2}]
+
+      result = build_chunk_js(mfas, ir_plt, PLT.start(), MapSet.new(), js_dir: @js_dir)
+
+      function_def = Encoder.encode_erlang_function(:lists, :map, 2, @erlang_js_dir)
+      async_function_def = Encoder.encode_async_erlang_function(:lists, :map, 2, @erlang_js_dir)
+
+      assert String.contains?(result, function_def <> "\n\n" <> async_function_def)
+    end
+
+    test "renders no async version of a ported Erlang function that has none", %{ir_plt: ir_plt} do
+      mfas = [{:lists, :reverse, 1}]
+
+      result = build_chunk_js(mfas, ir_plt, PLT.start(), MapSet.new(), js_dir: @js_dir)
+
+      refute String.contains?(result, "defineAsyncErlangFunction")
+    end
+
     test "has no timing code", %{ir_plt: ir_plt} do
       mfas = [{Module22, :my_fun, 0}]
 
@@ -8302,6 +8323,43 @@ defmodule Hologram.CompilerTest do
       mfas_by_signature = %{MapSet.new([Date]) => [{String.Chars.Date, :to_string, 1}]}
 
       assert merge_held_chunks(mfas_by_signature, MapSet.new([Time])) == mfas_by_signature
+    end
+  end
+
+  describe "get_async_erlang_function_js/4" do
+    test "function with an async version" do
+      result =
+        get_async_erlang_function_js(:erlang_fixture, :with_async, 1, @fixtures_compiler_dir)
+
+      expected =
+        normalize_newlines("""
+        async (fun) => {
+            return await fun(1);
+          }\
+        """)
+
+      assert normalize_newlines(result) == expected
+    end
+
+    test "function without an async version" do
+      result =
+        get_async_erlang_function_js(:erlang_fixture, :no_comments, 1, @fixtures_compiler_dir)
+
+      assert result == nil
+    end
+
+    test "module file doesn't exist" do
+      result = get_async_erlang_function_js(:non_existing_module, :some_fun, 1, @erlang_js_dir)
+      assert result == nil
+    end
+
+    test "every async ported Erlang function has its async version" do
+      missing =
+        Enum.reject(CallGraph.async_ported_erlang_mfas(), fn {module, function, arity} ->
+          get_async_erlang_function_js(module, function, arity, @erlang_js_dir)
+        end)
+
+      assert missing == []
     end
   end
 

@@ -386,6 +386,16 @@ defmodule Hologram.Compiler.CallGraph do
     {{:uri_string, :parse, 1}, {:unicode, :characters_to_binary, 1}}
   ]
 
+  # Ported Erlang functions that call callbacks. Each has an async version in its JS file, between
+  # "// Start async <fun>/<arity>" and "// End async <fun>/<arity>" markers, which awaits the
+  # callbacks. Waiting code calls it, so a callback that awaits a task is waited for, and it's
+  # rendered right after the port wherever the port is. An async version calls nothing the port
+  # doesn't, so it has no "Deps" comment of its own.
+  @async_ported_erlang_mfas [
+    {:lists, :foldl, 3},
+    {:lists, :map, 2}
+  ]
+
   # These functions are transpiled manually for at least one of the following reasons:
   # * the transpiled output is too large
   # * the transpiled output is deeply nested
@@ -1579,6 +1589,12 @@ defmodule Hologram.Compiler.CallGraph do
         :error
     end
   end
+
+  @doc """
+  Returns the list of ported Erlang MFAs that have an async version, which awaits their callbacks.
+  """
+  @spec async_ported_erlang_mfas :: [mfa]
+  def async_ported_erlang_mfas, do: @async_ported_erlang_mfas
 
   @doc """
   Returns the list of Elixir MFAs that are manually ported to JavaScript.

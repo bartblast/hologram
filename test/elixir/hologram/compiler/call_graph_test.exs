@@ -4437,6 +4437,13 @@ defmodule Hologram.Compiler.CallGraphTest do
     assert defined_module_names == ported_module_names
   end
 
+  test "async_ported_erlang_mfas/0" do
+    result = async_ported_erlang_mfas()
+
+    assert {:lists, :foldl, 3} in result
+    assert {:lists, :map, 2} in result
+  end
+
   test "manually_ported_elixir_mfas/0" do
     result = manually_ported_elixir_mfas()
 

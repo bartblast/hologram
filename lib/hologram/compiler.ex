@@ -2014,18 +2014,31 @@ defmodule Hologram.Compiler do
   """
   @spec get_erlang_function_js(module, atom, non_neg_integer, T.file_path()) :: String.t() | nil
   def get_erlang_function_js(module, function, arity, erlang_js_dir) do
-    file_path =
-      if module == :erlang do
-        "#{erlang_js_dir}/erlang.mjs"
-      else
-        "#{erlang_js_dir}/#{module}.mjs"
-      end
+    key = "#{function}/#{arity}"
+    extract_erlang_function_js(module, erlang_js_dir, key, key)
+  end
 
-    if File.exists?(file_path) do
-      extract_erlang_function_js(file_path, function, arity)
-    else
-      nil
-    end
+  @doc """
+  Extracts JavaScript source code for the async version of the given ported Erlang function: the
+  one that awaits its callbacks, between the `// Start async <fun>/<arity>` and
+  `// End async <fun>/<arity>` markers, keyed `"<fun>@async/<arity>"`.
+
+  Returns nil if the file or the async version doesn't exist.
+
+  ## Examples
+
+      iex> get_async_erlang_function_js(:lists, :map, 2, "/path/to/erlang")
+      "async (fun, list) => { ... }"
+  """
+  @spec get_async_erlang_function_js(module, atom, non_neg_integer, T.file_path()) ::
+          String.t() | nil
+  def get_async_erlang_function_js(module, function, arity, erlang_js_dir) do
+    extract_erlang_function_js(
+      module,
+      erlang_js_dir,
+      "async #{function}/#{arity}",
+      "#{function}@async/#{arity}"
+    )
   end
 
   @doc """
@@ -4211,20 +4224,20 @@ defmodule Hologram.Compiler do
     {Enum.map(occurrences, &put_ref_loop(&1, {:for, module})), body_memo}
   end
 
-  defp extract_erlang_function_js(file_path, function, arity) do
-    key = "#{function}/#{arity}"
-    start_marker = "// Start #{key}"
-    end_marker = "// End #{key}"
+  defp extract_erlang_function_js(module, erlang_js_dir, marker_key, key) do
+    file_path = "#{erlang_js_dir}/#{module}.mjs"
+    start_marker = "// Start #{marker_key}"
+    end_marker = "// End #{marker_key}"
 
     # Matches: start_marker, optional // comment lines, "key": <captured body>, end_marker
     regex =
       ~r/#{Regex.escape(start_marker)}\s+(?:\/\/[^\n]*\s+)*"#{Regex.escape(key)}":\s+(.+),\s+#{Regex.escape(end_marker)}/s
 
-    file_contents = File.read!(file_path)
-
-    case Regex.run(regex, file_contents) do
-      [_full_capture, js] -> js
-      nil -> nil
+    with {:ok, file_contents} <- File.read(file_path),
+         [_full_capture, js] <- Regex.run(regex, file_contents) do
+      js
+    else
+      _not_found -> nil
     end
   end
 
@@ -6871,11 +6884,24 @@ defmodule Hologram.Compiler do
     |> Jason.encode!()
   end
 
+  # A port that calls callbacks has an async version too, which waiting code calls, so it's
+  # rendered right after the port wherever the port is.
   defp render_erlang_function_defs(mfas, ir_plt, erlang_js_dir) do
+    async_ported_mfas = MapSet.new(CallGraph.async_ported_erlang_mfas())
+
     mfas
     |> filter_erlang_mfas(ir_plt)
-    |> TaskUtils.map_concurrently(fn {module, function, arity} ->
-      Encoder.encode_erlang_function(module, function, arity, erlang_js_dir)
+    |> TaskUtils.map_concurrently(fn {module, function, arity} = mfa ->
+      function_def = Encoder.encode_erlang_function(module, function, arity, erlang_js_dir)
+
+      if MapSet.member?(async_ported_mfas, mfa) do
+        async_function_def =
+          Encoder.encode_async_erlang_function(module, function, arity, erlang_js_dir)
+
+        function_def <> "\n\n" <> async_function_def
+      else
+        function_def
+      end
     end)
     |> Enum.join("\n\n")
   end

@@ -3347,6 +3347,101 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("defineAsyncErlangFunction()", () => {
+    beforeEach(() => {
+      Interpreter.defineErlangFunction("aaa_bbb", "my_fun_a", 1, () =>
+        Type.atom("sync"),
+      );
+
+      Interpreter.defineAsyncErlangFunction(
+        "aaa_bbb",
+        "my_fun_a",
+        1,
+        async () => Type.atom("async"),
+      );
+    });
+
+    afterEach(() => {
+      delete globalThis.Erlang_Aaa_Bbb;
+    });
+
+    it("initiates the module global var if it is not initiated yet", () => {
+      Interpreter.defineAsyncErlangFunction("ddd", "my_fun_d", 3, async () =>
+        Type.atom("ok"),
+      );
+
+      assert.isDefined(globalThis.Erlang_Ddd);
+      assert.isDefined(globalThis.Erlang_Ddd["my_fun_d@async/3"]);
+
+      // cleanup
+      delete globalThis.Erlang_Ddd;
+    });
+
+    it("defines the function under the async key, next to the port", async () => {
+      const result = await globalThis.Erlang_Aaa_Bbb["my_fun_a@async/1"](
+        Type.integer(1),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("async"));
+
+      assert.deepStrictEqual(
+        globalThis.Erlang_Aaa_Bbb["my_fun_a/1"](Type.integer(1)),
+        Type.atom("sync"),
+      );
+    });
+
+    it("doesn't export the function", () => {
+      assert.deepStrictEqual(
+        globalThis.Erlang_Aaa_Bbb.__exports__,
+        new Set(["my_fun_a/1"]),
+      );
+    });
+
+    describe("frame tracking", () => {
+      beforeEach(() => {
+        CallStack.reset();
+        globalThis.Hologram.config = {stacktraces: true};
+      });
+
+      afterEach(() => {
+        globalThis.Hologram.config = {stacktraces: false};
+      });
+
+      it("pushes the port's frame until the function's promise settles", async () => {
+        let framesDuringCall;
+
+        Interpreter.defineAsyncErlangFunction(
+          "aaa_bbb",
+          "my_fun_b",
+          2,
+          async () => {
+            await Promise.resolve();
+            framesDuringCall = CallStack.snapshot();
+            return Type.atom("ok");
+          },
+        );
+
+        await globalThis.Erlang_Aaa_Bbb["my_fun_b@async/2"](
+          Type.integer(1),
+          Type.integer(2),
+        );
+
+        assert.deepStrictEqual(framesDuringCall, [
+          {
+            module: "aaa_bbb",
+            function: "my_fun_b",
+            arityOrArgs: 2,
+            file: null,
+            line: null,
+            errorInfo: null,
+          },
+        ]);
+
+        assert.deepStrictEqual(CallStack.snapshot(), []);
+      });
+    });
+  });
+
   describe("defineElixirFunction()", () => {
     afterEach(() => {
       ERTS.moduleMetadata = {};

@@ -7,6 +7,11 @@ import Type from "../type.mjs";
 // If the given ported Erlang function calls other Erlang functions, then list such dependencies in the "Deps" comment (see :erlang./=/2 for an example).
 // Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
 
+// A ported function that calls callbacks may have an async version, keyed "<fun>@async/<arity>" between
+// "// Start async <fun>/<arity>" and "// End async <fun>/<arity>" markers (see :lists.map/2 for an example).
+// It awaits each callback, so a callback that awaits a task is waited for, and otherwise mirrors the port's checks and raises.
+// It calls nothing the port doesn't, so it has no "Deps" comment. List it in Hologram.Compiler.CallGraph.async_ported_erlang_mfas/0.
+
 const Erlang_Lists = {
   // Mirrors the server's private do_flatten/2, threading the flattened
   // continuation through the recursion the way the Erlang clauses do: nested
@@ -272,6 +277,42 @@ const Erlang_Lists = {
   },
   // End foldl/3
   // Deps: []
+
+  // Start async foldl/3
+  "foldl@async/3": async (fun, initialAcc, list) => {
+    if (!Type.isAnonymousFunction(fun) || fun.arity !== 2) {
+      Interpreter.raiseFunctionClauseError("lists", "foldl", 3, [
+        fun,
+        initialAcc,
+        list,
+      ]);
+    }
+
+    if (!Type.isList(list)) {
+      Interpreter.raiseCaseClauseError(list);
+    }
+
+    const properLength = list.isProper
+      ? list.data.length
+      : list.data.length - 1;
+
+    let acc = initialAcc;
+
+    for (let i = 0; i < properLength; i++) {
+      acc = await Interpreter.callAnonymousFunction(fun, [list.data[i], acc]);
+    }
+
+    if (!list.isProper) {
+      Interpreter.raiseFunctionClauseError("lists", "foldl_1", 3, [
+        fun,
+        acc,
+        list.data.at(-1),
+      ]);
+    }
+
+    return acc;
+  },
+  // End async foldl/3
 
   // Start foldr/3
   "foldr/3": (fun, initialAcc, list) => {
@@ -677,6 +718,38 @@ const Erlang_Lists = {
   },
   // End map/2
   // Deps: []
+
+  // Start async map/2
+  "map@async/2": async (fun, list) => {
+    if (!Type.isAnonymousFunction(fun) || fun.arity !== 1) {
+      Interpreter.raiseFunctionClauseError("lists", "map", 2, [fun, list]);
+    }
+
+    if (!Type.isList(list)) {
+      Interpreter.raiseCaseClauseError(list);
+    }
+
+    const properLength = list.isProper
+      ? list.data.length
+      : list.data.length - 1;
+
+    const mapped = [];
+
+    // One callback at a time, in order, as the server runs them.
+    for (let i = 0; i < properLength; i++) {
+      mapped.push(await Interpreter.callAnonymousFunction(fun, [list.data[i]]));
+    }
+
+    if (!list.isProper) {
+      Interpreter.raiseFunctionClauseError("lists", "map_1", 2, [
+        fun,
+        list.data.at(-1),
+      ]);
+    }
+
+    return Type.list(mapped);
+  },
+  // End async map/2
 
   // Start mapfoldl/3
   "mapfoldl/3": (fun, initialAcc, list) => {
