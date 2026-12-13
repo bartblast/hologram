@@ -80,7 +80,7 @@ export function assertBatchLimit(callable) {
 
     assertBoxedError(
       callable,
-      "Hologram.BatchTooLargeError",
+      "Hologram.WriteBatchTooLargeError",
       `this action's writes are too big to send: ${size} bytes, and the limit is ${size - 1} bytes - make them in smaller actions`,
     );
 
@@ -724,7 +724,16 @@ function defineElixirHologramRouterHelpersModule() {
 
           ensureValueType(value);
 
-          path = path.replaceAll(`:${key.value}`, encode(value));
+          const paramSegment = `:${key.value}`;
+          const encodedValue = encode(value);
+
+          path = path
+            .split("/")
+            .map((segment) =>
+              segment === paramSegment ? encodedValue : segment,
+            )
+            .join("/");
+
           continue;
         }
 

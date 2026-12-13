@@ -6,6 +6,7 @@ defmodule Hologram.Sync.FinalLimitTest do
   alias Hologram.Sync.FinalLimit
 
   @run "run-1"
+  @written_at DateTime.to_unix(~U[2026-11-24 00:00:00Z], :microsecond)
 
   defp entry(seq),
     do: %{seq: seq, server_written_at: ~U[2026-11-24 00:00:00Z], transaction_id: seq * 10}
@@ -300,6 +301,33 @@ defmodule Hologram.Sync.FinalLimitTest do
     end
   end
 
+  describe "drop_below/2" do
+    test "drops the waiting rounds with a highest serial below the seq, and keeps the rest" do
+      state =
+        new()
+        |> advance(5, [])
+        |> advance(10, ["a"])
+        |> advance(20, ["a", "b"])
+        |> drop_below(15)
+
+      assert waiting?(state)
+      assert limit(state) == 5
+
+      # The round at 10 would be over with "a" gone, so a limit still at 5 means it was dropped.
+      assert limit(advance(state, 20, ["b"])) == 5
+      assert limit(advance(state, 20, [])) == 20
+    end
+
+    test "keeps a waiting round with a highest serial at the seq" do
+      state =
+        new()
+        |> advance(10, ["a"])
+        |> drop_below(10)
+
+      assert waiting?(state)
+    end
+  end
+
   describe "holders/1" do
     test "returns no saves when no round waits" do
       assert holders(new()) == MapSet.new()
@@ -361,6 +389,39 @@ defmodule Hologram.Sync.FinalLimitTest do
       state = advance(new(), 10, [], last_entry_through: &{nil_entry(&1), @run})
 
       assert place(state) == {0, 0, 0}
+    end
+  end
+
+  describe "start_place/2" do
+    test "returns the last entry below the lowest serial a running save can still commit" do
+      assert start_place({20, 12, @run}, &{entry(&1), @run}) ==
+               {{11, 110, @written_at}, @run}
+    end
+
+    test "returns the entry at the highest serial when no save is running" do
+      assert start_place({20, nil, @run}, &{entry(&1), @run}) ==
+               {{20, 200, @written_at}, @run}
+    end
+
+    test "reads no higher than the highest serial, below a lowest serial handed out after it" do
+      assert start_place({20, 25, @run}, &{entry(&1), @run}) ==
+               {{20, 200, @written_at}, @run}
+    end
+
+    test "returns nothing while a running save hasn't told its lowest serial" do
+      assert start_place({20, :unknown, @run}, &{entry(&1), @run}) == nil
+    end
+
+    test "returns nothing when the two reads were in different runs" do
+      assert start_place({20, nil, nil}, &{entry(&1), @run}) == nil
+    end
+
+    test "returns nothing when the log was read in another run" do
+      assert start_place({20, nil, @run}, &{entry(&1), "run-2"}) == nil
+    end
+
+    test "returns the place before the first entry while the log holds none" do
+      assert start_place({0, nil, @run}, &{nil_entry(&1), @run}) == {{0, 0, 0}, @run}
     end
   end
 end

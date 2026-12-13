@@ -9,6 +9,7 @@ import {
 
 import Bitstring from "../../../../assets/js/bitstring.mjs";
 import Elixir_Hologram_Entity, {
+  datetimeServerMayAccept,
   defineStructFunctions,
   typeValid,
 } from "../../../../assets/js/elixir/hologram/entity.mjs";
@@ -997,6 +998,102 @@ describe("Elixir_Hologram_Entity", () => {
         "Hologram.MisuseError",
         ":nope is not a map or a keyword list of entity field values",
       );
+    });
+  });
+
+  describe("datetimeServerMayAccept()", () => {
+    const withField = (struct, name, value) => {
+      const key = Type.encodeMapKey(Type.atom(name));
+
+      return {
+        ...struct,
+        data: {...struct.data, [key]: [Type.atom(name), value]},
+      };
+    };
+
+    const without = (struct, name) => {
+      const data = {...struct.data};
+
+      delete data[Type.encodeMapKey(Type.atom(name))];
+
+      return {...struct, data};
+    };
+
+    const datetime = boxedDateTime(2026, 7, 17);
+
+    it("is true for a well-formed datetime", () => {
+      assert.isTrue(datetimeServerMayAccept(datetime));
+    });
+
+    it("is true for a datetime in another calendar", () => {
+      assert.isTrue(
+        datetimeServerMayAccept(
+          withField(datetime, "calendar", Type.alias("MyApp.OtherCalendar")),
+        ),
+      );
+    });
+
+    it("doesn't read the zone, which neither of the server's clause heads names", () => {
+      for (const name of ["time_zone", "zone_abbr"]) {
+        assert.isTrue(datetimeServerMayAccept(without(datetime, name)), name);
+      }
+    });
+
+    it("is false when an offset is dropped or isn't an integer", () => {
+      for (const name of ["std_offset", "utc_offset"]) {
+        assert.isFalse(datetimeServerMayAccept(without(datetime, name)), name);
+
+        assert.isFalse(
+          datetimeServerMayAccept(withField(datetime, name, Type.float(0.5))),
+          name,
+        );
+      }
+    });
+
+    it("is false for a value that isn't a datetime", () => {
+      assert.isFalse(datetimeServerMayAccept(boxedDate(2026, 7, 17)));
+
+      assert.isFalse(datetimeServerMayAccept(without(datetime, "__struct__")));
+    });
+
+    it("is false for a datetime with a field the clause head names dropped", () => {
+      for (const name of [
+        "calendar",
+        "day",
+        "hour",
+        "microsecond",
+        "minute",
+        "month",
+        "second",
+        "year",
+      ]) {
+        assert.isFalse(datetimeServerMayAccept(without(datetime, name)), name);
+      }
+    });
+
+    it("is false for a datetime with a field that isn't an integer", () => {
+      for (const name of ["day", "hour", "minute", "month", "second", "year"]) {
+        assert.isFalse(
+          datetimeServerMayAccept(withField(datetime, name, Type.float(1.0))),
+          name,
+        );
+      }
+    });
+
+    it("is false for a microsecond that isn't a pair of integers", () => {
+      for (const microsecond of [
+        Type.integer(0),
+        Type.tuple([Type.integer(0)]),
+        Type.tuple([Type.integer(0), Type.integer(6), Type.integer(0)]),
+        Type.tuple([Type.float(0.0), Type.integer(6)]),
+        Type.tuple([Type.integer(0), Type.float(6.0)]),
+      ]) {
+        assert.isFalse(
+          datetimeServerMayAccept(
+            withField(datetime, "microsecond", microsecond),
+          ),
+        );
+      }
     });
   });
 

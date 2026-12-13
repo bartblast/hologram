@@ -11,6 +11,7 @@ import {
 
 import App from "../../assets/js/app.mjs";
 import Batches from "../../assets/js/batches.mjs";
+import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Config from "../../assets/js/config.mjs";
 import DataLayer from "../../assets/js/data_layer.mjs";
@@ -776,6 +777,280 @@ describe("Sse", () => {
       await Sse.reconnect();
 
       assert.equal(globalThis.EventSource.callCount, 1);
+    });
+  });
+
+  describe("reattach()", () => {
+    let clock;
+
+    // What the promise has answered so far, without waiting for it.
+    const watch = (promise) => {
+      const state = {isSettled: false, opened: undefined};
+
+      promise.then((opened) => {
+        state.isSettled = true;
+        state.opened = opened;
+      });
+
+      return state;
+    };
+
+    // Each stream its own object, so a test can tell which one opened.
+    const streams = [];
+
+    beforeEach(async () => {
+      clock = sinon.useFakeTimers();
+
+      sinon.stub(Logger, "debug");
+      sinon.stub(Math, "random").returns(0.5);
+
+      streams.length = 0;
+
+      globalThis.EventSource = sinon.stub().callsFake(() => {
+        const stream = {
+          ...mockEventSource,
+          close: sinon.spy(function () {
+            this.readyState = 2;
+          }),
+          listeners: {},
+          readyState: 0,
+        };
+
+        streams.push(stream);
+
+        return stream;
+      });
+
+      globalThis.EventSource.CLOSED = 2;
+
+      stubHandshakeResponse();
+
+      Sse.start();
+      await clock.tickAsync(0);
+      streams[0].onopen({});
+    });
+
+    // Settles any waiter a failed assertion left, so none answers into the next test.
+    afterEach(() => {
+      Sse.suspend();
+      clock.restore();
+    });
+
+    it("closes the stream and opens a new one", async () => {
+      Sse.reattach();
+      await clock.tickAsync(0);
+
+      sinon.assert.calledOnce(streams[0].close);
+      assert.equal(streams.length, 2);
+    });
+
+    it("answers true once the new stream opens", async () => {
+      const reattaching = watch(Sse.reattach());
+      await clock.tickAsync(0);
+
+      assert.isFalse(reattaching.isSettled);
+
+      streams[1].onopen({});
+      await clock.tickAsync(0);
+
+      assert.isTrue(reattaching.opened);
+    });
+
+    // The data layer reconnects as it follows the identity, and the stream that counts is the one
+    // that replaced the reattach's.
+    it("waits for the stream of a connect that replaced its own handshake", async () => {
+      let answerFirst;
+
+      fetchStub.onSecondCall().returns(
+        new Promise((resolve) => {
+          answerFirst = resolve;
+        }),
+      );
+
+      const reattaching = watch(Sse.reattach());
+
+      Sse.reconnect();
+      await clock.tickAsync(0);
+
+      answerFirst(await fetchStub.firstCall.returnValue);
+      await clock.tickAsync(0);
+
+      assert.isFalse(reattaching.isSettled);
+      assert.equal(streams.length, 2);
+
+      streams[1].onopen({});
+      await clock.tickAsync(0);
+
+      assert.isTrue(reattaching.opened);
+    });
+
+    it("waits for the stream of a connect that replaced its own stream", async () => {
+      const reattaching = watch(Sse.reattach());
+      await clock.tickAsync(0);
+
+      Sse.reconnect();
+      await clock.tickAsync(0);
+
+      assert.isFalse(reattaching.isSettled);
+      sinon.assert.calledOnce(streams[1].close);
+
+      streams[2].onopen({});
+      await clock.tickAsync(0);
+
+      assert.isTrue(reattaching.opened);
+    });
+
+    // The server was busy, say: the retry's stream is the one that counts.
+    it("waits for the stream of the retry after a refused handshake", async () => {
+      fetchStub.onSecondCall().resolves({ok: false, status: 503});
+
+      const reattaching = watch(Sse.reattach());
+      await clock.tickAsync(0);
+
+      assert.isFalse(reattaching.isSettled);
+      assert.equal(streams.length, 1);
+
+      await clock.tickAsync(Sse.computeReconnectDelay(1));
+
+      assert.isFalse(reattaching.isSettled);
+      assert.equal(streams.length, 2);
+
+      streams[1].onopen({});
+      await clock.tickAsync(0);
+
+      assert.isTrue(reattaching.opened);
+    });
+
+    it("waits for the stream of the retry after a handshake that throws", async () => {
+      fetchStub.onSecondCall().rejects(new Error("network down"));
+
+      const reattaching = watch(Sse.reattach());
+      await clock.tickAsync(0);
+
+      assert.isFalse(reattaching.isSettled);
+
+      await clock.tickAsync(Sse.computeReconnectDelay(1));
+
+      streams[1].onopen({});
+      await clock.tickAsync(0);
+
+      assert.isTrue(reattaching.opened);
+    });
+
+    it("waits for the stream of the retry after one that died before it opened", async () => {
+      const reattaching = watch(Sse.reattach());
+      await clock.tickAsync(0);
+
+      streams[1].onerror({type: "error"});
+      await clock.tickAsync(0);
+
+      assert.isFalse(reattaching.isSettled);
+
+      await clock.tickAsync(Sse.computeReconnectDelay(1));
+
+      streams[2].onopen({});
+      await clock.tickAsync(0);
+
+      assert.isTrue(reattaching.opened);
+    });
+
+    it("answers false once the deadline passes with every retry refused", async () => {
+      stubHandshakeResponse({ok: false, status: 503});
+
+      const reattaching = watch(Sse.reattach());
+
+      await clock.tickAsync(Config.reattachTimeoutMs - 1);
+      assert.isFalse(reattaching.isSettled);
+
+      await clock.tickAsync(1);
+      assert.isFalse(reattaching.opened);
+    });
+
+    // A cookie behind the identity the tab follows: the follow opens a stream later, once the
+    // server says who the tab is.
+    it("answers false when the data layer's handshake opens nothing", async () => {
+      setDataLayer();
+
+      sinon.stub(DataLayer, "takeHandshake").returns(false);
+
+      const opened = await Sse.reattach();
+
+      assert.isFalse(opened);
+      assert.equal(streams.length, 1);
+    });
+
+    it("answers false when the page is left before the stream opens", async () => {
+      const reattaching = watch(Sse.reattach());
+      await clock.tickAsync(0);
+
+      Sse.suspend();
+      await clock.tickAsync(0);
+
+      assert.isFalse(reattaching.opened);
+    });
+
+    it("answers false at once on a page that has been left", async () => {
+      Sse.suspend();
+
+      const opened = await Sse.reattach();
+
+      assert.isFalse(opened);
+      assert.equal(fetchStub.callCount, 1);
+    });
+
+    it("answers false at once, opening nothing, before the page asked for the stream", async () => {
+      Sse.suspend();
+      Sse.isSuspended = false;
+      Sse.isStarted = false;
+
+      const opened = await Sse.reattach();
+
+      assert.isFalse(opened);
+      assert.equal(fetchStub.callCount, 1);
+    });
+
+    it("answers false once the deadline passes with the handshake unanswered", async () => {
+      fetchStub.returns(new Promise(() => {}));
+
+      const reattaching = watch(Sse.reattach());
+
+      await clock.tickAsync(Config.reattachTimeoutMs - 1);
+      assert.isFalse(reattaching.isSettled);
+
+      await clock.tickAsync(1);
+      assert.isFalse(reattaching.opened);
+    });
+
+    it("answers false once the deadline passes with the stream still connecting", async () => {
+      const reattaching = watch(Sse.reattach());
+
+      await clock.tickAsync(Config.reattachTimeoutMs);
+
+      assert.isFalse(reattaching.opened);
+      assert.equal(streams.length, 2);
+      sinon.assert.notCalled(streams[1].close);
+    });
+
+    it("keeps its answer when the stream opens after the deadline", async () => {
+      const reattaching = watch(Sse.reattach());
+
+      await clock.tickAsync(Config.reattachTimeoutMs);
+      streams[1].onopen({});
+      await clock.tickAsync(0);
+
+      assert.isFalse(reattaching.opened);
+    });
+
+    it("answers every caller waiting when the stream opens", async () => {
+      const first = watch(Sse.reattach());
+      const second = watch(Sse.reattach());
+      await clock.tickAsync(0);
+
+      streams.at(-1).onopen({});
+      await clock.tickAsync(0);
+
+      assert.isTrue(first.opened);
+      assert.isTrue(second.opened);
     });
   });
 
@@ -2919,23 +3194,69 @@ describe("Sse", () => {
   });
 
   describe("database_mismatch event", () => {
-    it("shows the dev database notice over the page, with the page's CSRF token", async () => {
+    it("shows the dev database notice over the page, with the page's token and seal as they are when read", async () => {
       stubHandshakeResponse();
       const mountStub = sinon.stub(DatabaseNotice, "mount");
       sinon.stub(LiveReload, "hideErrorOverlay");
 
       const originalCsrfToken = globalThis.Hologram.csrfToken;
+      const originalPageUserSeal = globalThis.Hologram.pageUserSeal;
+
       globalThis.Hologram.csrfToken = "page-token";
+      globalThis.Hologram.pageUserSeal = "page-seal";
 
       try {
         await Sse.connect();
 
         Sse.eventSource.listeners.database_mismatch({data: ""});
 
-        sinon.assert.calledOnceWithExactly(mountStub, document, "page-token");
+        sinon.assert.calledOnce(mountStub);
+
+        const [doc, session] = mountStub.firstCall.args;
+
+        assert.strictEqual(doc, document);
+        assert.equal(session.csrfToken(), "page-token");
+        assert.equal(session.userSeal(), "page-seal");
+
+        globalThis.Hologram.csrfToken = "token-2";
+        globalThis.Hologram.pageUserSeal = "seal-2";
+
+        assert.equal(session.csrfToken(), "token-2");
+        assert.equal(session.userSeal(), "seal-2");
       } finally {
         globalThis.Hologram.csrfToken = originalCsrfToken;
+        globalThis.Hologram.pageUserSeal = originalPageUserSeal;
       }
+    });
+
+    it("has the client take in a refusal of the notice's run", async () => {
+      stubHandshakeResponse();
+      const mountStub = sinon.stub(DatabaseNotice, "mount");
+      sinon.stub(LiveReload, "hideErrorOverlay");
+
+      const takeRefusalStub = sinon
+        .stub(Client, "takeRefusal")
+        .resolves("resend");
+
+      await Sse.connect();
+
+      Sse.eventSource.listeners.database_mismatch({data: ""});
+
+      const [, session] = mountStub.firstCall.args;
+      const response = new Response(null, {status: 403});
+
+      assert.equal(
+        await session.takeRefusal(response, "token-1", true, "seal-1"),
+        "resend",
+      );
+
+      sinon.assert.calledOnceWithExactly(
+        takeRefusalStub,
+        response,
+        "token-1",
+        true,
+        "seal-1",
+      );
     });
 
     // It comes in place of a compiled event, so a compilation error the code no longer has goes,

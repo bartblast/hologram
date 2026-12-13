@@ -1,4 +1,4 @@
-defmodule Hologram.BatchTooLargeError do
+defmodule Hologram.WriteBatchTooLargeError do
   @moduledoc """
   Raised in the browser when a write would make the writes of the running action too big to send to
   the server in one batch.

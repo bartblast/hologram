@@ -600,6 +600,32 @@ defmodule Hologram.WriteBatch.EnvelopeTest do
       end
     end
 
+    test "parses a batch without a copy into an envelope without one" do
+      assert {:ok, %Envelope{copy: nil}} = parse(raw([]))
+    end
+
+    test "keeps the copy as sent" do
+      for value <- ["", "not a cursor", "c1.abc"] do
+        batch =
+          []
+          |> raw()
+          |> Map.put("copy", value)
+
+        assert {:ok, %Envelope{copy: ^value}} = parse(batch)
+      end
+    end
+
+    test "refuses a copy that is not a string" do
+      for value <- [1, true, %{}, []] do
+        batch =
+          []
+          |> raw()
+          |> Map.put("copy", value)
+
+        assert parse(batch) == {:error, "copy must be a string"}
+      end
+    end
+
     test "refuses an instance id that is not a string" do
       assert parse(%{raw([]) | "instance_id" => 1}) == {:error, "instance_id must be a string"}
     end

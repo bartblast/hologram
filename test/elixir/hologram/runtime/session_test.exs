@@ -192,6 +192,159 @@ defmodule Hologram.Runtime.SessionTest do
     end
   end
 
+  describe "seal_user/1 and compare_user_seal/2" do
+    @user_seal_secret "hologram user seal"
+
+    defp compare_seal_of(seal_session, session) do
+      seal = seal_user(conn_with_session(seal_session))
+
+      session
+      |> conn_with_session()
+      |> compare_user_seal(seal)
+    end
+
+    # The digest a seal of the given session holds, for sealing it another way.
+    defp user_digest_of(session) do
+      seal = seal_user(conn_with_session(session))
+
+      {:ok, digest} = Plug.Crypto.decrypt(Hologram.secret_key_base(), @user_seal_secret, seal)
+
+      digest
+    end
+
+    test "compares as the same user for the conn it was made from" do
+      session = %{@session_id_key => "session-1", @user_id_key => 42}
+
+      assert compare_seal_of(session, session) == :same_user
+    end
+
+    test "compares as the same user for a conn with no user and the same app entries" do
+      session = %{@session_id_key => "session-1", "cart" => ["book"]}
+
+      assert compare_seal_of(session, session) == :same_user
+    end
+
+    # The tab moves onto the session the browser kept, so the session ID doesn't name the user.
+    test "compares as the same user for the same user ID in another session" do
+      assert compare_seal_of(
+               %{@session_id_key => "session-1", @user_id_key => 42},
+               %{@session_id_key => "session-2", @user_id_key => 42}
+             ) == :same_user
+    end
+
+    test "compares as another user for another user ID" do
+      assert compare_seal_of(
+               %{@session_id_key => "session-1", @user_id_key => 42},
+               %{@session_id_key => "session-1", @user_id_key => 43}
+             ) == :other_user
+    end
+
+    test "compares as another user for a user ID against no user ID" do
+      assert compare_seal_of(
+               %{@session_id_key => "session-1"},
+               %{@session_id_key => "session-1", @user_id_key => 42}
+             ) == :other_user
+    end
+
+    # An app can keep its login in a session key of its own.
+    test "compares as another user for different app entries with no user ID" do
+      assert compare_seal_of(
+               %{@session_id_key => "session-1", "current_user" => "alice"},
+               %{@session_id_key => "session-1", "current_user" => "bob"}
+             ) == :other_user
+    end
+
+    test "is not affected by the CSRF tokens or the identity stamp" do
+      assert compare_seal_of(
+               %{
+                 @identity_stamp_key => 123,
+                 @session_id_key => "session-1",
+                 "_csrf_token" => "plug-token-1",
+                 "hologram_csrf_token" => "hologram-token-1",
+                 "cart" => ["book"]
+               },
+               %{
+                 @identity_stamp_key => 456,
+                 @session_id_key => "session-2",
+                 "_csrf_token" => "plug-token-2",
+                 "hologram_csrf_token" => "hologram-token-2",
+                 "cart" => ["book"]
+               }
+             ) == :same_user
+    end
+
+    # A flash is set and read on its own, with no change of user.
+    test "is not affected by Phoenix's flash" do
+      assert compare_seal_of(
+               %{@session_id_key => "session-1", "phoenix_flash" => %{"info" => "Saved"}},
+               %{@session_id_key => "session-1"}
+             ) == :same_user
+    end
+
+    # So page scripts can't link a user across sessions or devices.
+    test "makes a different seal every time" do
+      conn = conn_with_session(%{@session_id_key => "session-1", @user_id_key => 42})
+
+      refute seal_user(conn) == seal_user(conn)
+    end
+
+    test "makes seals of one length whatever the user" do
+      short_conn = conn_with_session(%{@user_id_key => 1})
+      long_conn = conn_with_session(%{"profile" => String.duplicate("x", 1_000)})
+
+      assert byte_size(seal_user(short_conn)) == byte_size(seal_user(long_conn))
+    end
+
+    test "compares nil as invalid" do
+      assert compare_user_seal(conn_with_empty_session(), nil) == :invalid
+    end
+
+    test "compares a value that isn't a binary as invalid" do
+      assert compare_user_seal(conn_with_empty_session(), 123) == :invalid
+    end
+
+    test "compares garbage as invalid" do
+      assert compare_user_seal(conn_with_empty_session(), "garbage") == :invalid
+    end
+
+    test "compares a tampered seal as invalid" do
+      conn = conn_with_session(%{@user_id_key => 42})
+      seal = seal_user(conn)
+
+      [prefix, encoded] = String.split(seal, ".")
+      {:ok, bytes} = Base.url_decode64(encoded, padding: false)
+      <<head::binary-size(40), byte, rest::binary>> = bytes
+      tampered_bytes = <<head::binary, Bitwise.bxor(byte, 1), rest::binary>>
+      tampered_seal = prefix <> "." <> Base.url_encode64(tampered_bytes, padding: false)
+
+      assert compare_user_seal(conn, tampered_seal) == :invalid
+    end
+
+    test "compares a seal made with another key as invalid" do
+      session = %{@user_id_key => 42}
+      other_key = String.duplicate("k", 64)
+      seal = Plug.Crypto.encrypt(other_key, @user_seal_secret, user_digest_of(session))
+
+      assert compare_user_seal(conn_with_session(session), seal) == :invalid
+    end
+
+    # A tab open for days still has to be told whether its user is the same.
+    test "compares a seal made long ago" do
+      session = %{@user_id_key => 42}
+      two_days_ago = System.os_time(:second) - 2 * 86_400
+
+      seal =
+        Plug.Crypto.encrypt(
+          Hologram.secret_key_base(),
+          @user_seal_secret,
+          user_digest_of(session),
+          signed_at: two_days_ago
+        )
+
+      assert compare_user_seal(conn_with_session(session), seal) == :same_user
+    end
+  end
+
   describe "init/1" do
     test "mints a UUIDv4 session ID when absent" do
       conn = init(conn_with_empty_session())
