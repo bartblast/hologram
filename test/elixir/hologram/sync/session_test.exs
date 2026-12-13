@@ -434,6 +434,19 @@ defmodule Hologram.Sync.SessionTest do
     end
   end
 
+  # The numbers claimed by the frames received so far that name a row of the given id, in the order
+  # they came.
+  defp claims_naming(id) do
+    receive do
+      {:sync_deltas, _cursor, deltas, claim, _final_seq} ->
+        if Enum.any?(deltas, &(&1.id == id)),
+          do: [claim | claims_naming(id)],
+          else: claims_naming(id)
+    after
+      0 -> []
+    end
+  end
+
   # The next ready frame, as {key, ids, deltas}, with the deltas a query's read sent before it.
   defp await_ready(acc \\ []) do
     receive do
@@ -1884,6 +1897,65 @@ defmodule Hologram.Sync.SessionTest do
 
       assert_receive {:sync_deltas, last_cursor, [_last], _seq, last_final}
       assert {last_cursor, last_final} == {cursor_at(301), 301}
+    end
+
+    # The client holds the parent and the pair as of the place it came back from, before its batch 4
+    # wrote the parent. The first chunk restates the pair's far end and tells the pair again, filed
+    # under the parent, and only the second chunk restates the parent with the batch in it.
+    test "tells a pair under a row the catch-up hasn't restated yet claiming no number", %{
+      kept: kept,
+      parent: parent
+    } do
+      put_sync_limits(rows_per_frame: 1)
+
+      :ok = EntityOperations.add_relationship(PolicyParent, parent.id, :children, kept.id)
+
+      gap = [
+        logged(:update, PolicyModule1, kept.id, %{"public" => true}, 301),
+        logged(:update, PolicyParent, parent.id, %{}, 302, ref(@replica_id, 4))
+      ]
+
+      start_session!(applied_seq: 4, gap: gap, replica_id: @replica_id)
+
+      parent_frames =
+        for {:sync_deltas, _cursor, deltas, _applied_seq, _final_seq} = frame <-
+              frames_through_all(),
+            Enum.any?(deltas, &(&1.id == parent.id)),
+            do: frame
+
+      assert [
+               {:sync_deltas, _pair_cursor, [%{id: pair_id, op: :put_relationship}], nil,
+                _pair_final_seq},
+               {:sync_deltas, _row_cursor, [%{id: row_id, op: :put_entity}], 4, _row_final_seq}
+             ] = parent_frames
+
+      assert {pair_id, row_id} == {parent.id, parent.id}
+    end
+
+    # A part read around the catch-up, with a serial at or below the edge read after it, is judged
+    # without trusting what the client holds. It holds batch 4, which wrote the far end of a pair
+    # filed under the parent, and tells the pair again under the parent it didn't read.
+    test "tells a pair under a row a part read around the catch-up didn't read claiming no number",
+         %{added: added, kept: kept, parent: parent} do
+      :ok = EntityOperations.add_relationship(PolicyParent, parent.id, :children, added.id)
+
+      session =
+        start_session!(
+          applied_seq: 4,
+          gap: [logged(:update, PolicyModule1, kept.id, %{"public" => true}, 301)],
+          replica_id: @replica_id
+        )
+
+      frames_through_all()
+
+      route(
+        [live_effect(:update, PolicyModule1, added.id, %{"public" => true}, ref(@replica_id, 4))],
+        302
+      )
+
+      await_live(session)
+
+      assert claims_naming(parent.id) == [nil]
     end
   end
 
