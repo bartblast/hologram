@@ -4,6 +4,7 @@ defmodule HologramFeatureTests.Helpers do
 
   alias Hologram.Assets.PageDigestRegistry
   alias Hologram.Auth.RoleGrant
+  alias Hologram.Commons.PLT
   alias Hologram.DB
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
@@ -1334,6 +1335,40 @@ defmodule HologramFeatureTests.Helpers do
     """
 
     Browser.execute_script(session, script)
+  end
+
+  @doc """
+  Serves the page under another digest, as the server does once a rebuild or a deploy changed its
+  code: its bundle is copied under the new digest (same code, a new name) and the registry names
+  the copy. Both are undone when the test exits.
+  """
+  @spec give_page_another_digest(module) :: :ok
+  def give_page_another_digest(page_module) do
+    table_name = PageDigestRegistry.ets_table_name()
+    plt = %PLT{table_name: table_name, table_ref: :ets.whereis(table_name)}
+
+    old_digest = PageDigestRegistry.lookup(page_module)
+
+    # 5 random bytes encode to 8 chars of esbuild's base32 alphabet, the shape of a real digest.
+    new_digest =
+      5
+      |> :crypto.strong_rand_bytes()
+      |> Base.encode32()
+
+    old_bundle_path = page_bundle_file_path(page_module, old_digest)
+    new_bundle_path = page_bundle_file_path(page_module, new_digest)
+
+    File.cp!(old_bundle_path, new_bundle_path)
+    File.cp!(old_bundle_path <> ".gz", new_bundle_path <> ".gz")
+    File.cp!(old_bundle_path <> ".map", new_bundle_path <> ".map")
+    PLT.put(plt, page_module, new_digest)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      PLT.put(plt, page_module, old_digest)
+      File.rm(new_bundle_path)
+      File.rm(new_bundle_path <> ".gz")
+      File.rm(new_bundle_path <> ".map")
+    end)
   end
 
   def go_back(session) do
@@ -2771,6 +2806,17 @@ defmodule HologramFeatureTests.Helpers do
 
   # The seq of the place a cursor names, its first dot-separated segment, or -1 for no place yet,
   # as mid-fill.
+  # The file the page's bundle with the given digest is served from, in the dir the compiler writes
+  # the bundles to.
+  defp page_bundle_file_path(page_module, digest) do
+    bundle_file_name =
+      page_module
+      |> RouterHelpers.page_bundle_path(digest)
+      |> Path.basename()
+
+    Path.join(Reflection.bundles_dir(), bundle_file_name)
+  end
+
   defp place_seq(nil), do: -1
 
   defp place_seq(cursor) do
