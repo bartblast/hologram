@@ -307,6 +307,37 @@ defmodule Hologram.Sync.FinalSeqTest do
     end
   end
 
+  describe "dropped?/0" do
+    test "is false with no pin" do
+      refute dropped?()
+    end
+
+    test "is false under a pin of the published pair a doubt was added to" do
+      :ok = publish_checked(4_216, @sync_tokens_digest)
+
+      refute with_pinned(fn ->
+               doubt(Instance.default(), @other_run)
+               dropped?()
+             end)
+    end
+
+    test "is true once a statement runs under a pin after a doubt" do
+      :ok = publish_checked(4_216, @sync_tokens_digest)
+
+      assert with_pinned(fn ->
+               doubt(Instance.default(), @other_run)
+               with_limit(fn _limit -> :read end)
+               dropped?()
+             end)
+
+      refute dropped?()
+    end
+
+    test "is false under a pin of a given limit" do
+      refute with_pinned(17, fn -> dropped?() end)
+    end
+  end
+
   describe "doubt/2" do
     test "adds nothing for the run the limit was published under" do
       :ok = publish(4_216, @sync_tokens_digest, @run)

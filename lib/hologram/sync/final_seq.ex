@@ -103,6 +103,16 @@ defmodule Hologram.Sync.FinalSeq do
   end
 
   @doc """
+  Returns whether the calling process's pin was replaced by 0 and no digest, because a statement
+  run under a pin of the published pair found the limit doubted (see `with_limit/1`). The numbers
+  read under the pin before that came from the server as it was before the doubt, while the page
+  names no digest, so a page under such a pin carries none of them (see
+  `Hologram.Sync.Carry.take/1`).
+  """
+  @spec dropped?() :: boolean
+  def dropped?, do: match?({_seq, _sync_tokens_digest, :unchecked}, Process.get(@pin_key))
+
+  @doc """
   Adds one to the doubt count of the given instance unless the given server run, read on a
   connection as it opened, is the one the published limit was worked out or checked in. Nil, for a
   run that couldn't be read, adds one, as does a published limit of no run or nothing published.

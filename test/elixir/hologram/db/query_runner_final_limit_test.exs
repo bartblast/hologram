@@ -11,6 +11,7 @@ defmodule Hologram.DB.QueryRunnerFinalLimitTest do
   alias Hologram.DB.Mapper
   alias Hologram.DB.Oplog
   alias Hologram.Query.Stage
+  alias Hologram.Sync.Carry
   alias Hologram.Sync.FinalSeq
   alias Hologram.Test.Fixtures.Entity.Module2
 
@@ -71,6 +72,65 @@ defmodule Hologram.DB.QueryRunnerFinalLimitTest do
 
       _running_or_gone ->
         false
+    end
+  end
+
+  # A page's render: one row at or below the limit, one above it, read under one pin, the doubt
+  # given found before the rows are taken, or nothing when none is.
+  defp carry_in_task(shown, hidden, doubt) do
+    read_in_task(fn -> FinalSeq.with_pinned(fn -> carry_page(shown, hidden, doubt) end) end)
+  end
+
+  defp carry_page(shown, hidden, doubt) do
+    Carry.start()
+
+    for row <- [shown, hidden] do
+      row
+      |> term()
+      |> run(@mapping)
+      |> Carry.collect()
+    end
+
+    if doubt do
+      FinalSeq.doubt(Instance.default(), doubt)
+      FinalSeq.with_limit(fn _limit -> :read end)
+    end
+
+    %{put_entity: %{"Hologram.Test.Fixtures.Entity.Module2" => carried}} = Carry.take(nil)
+
+    Map.new(carried, &{&1.id, &1})
+  end
+
+  defp create_above_limit! do
+    created =
+      %{a: false, c: "plum"}
+      |> Module2.new()
+      |> DB.create!()
+
+    DB.read(Module2, created.id)
+  end
+
+  test "carries the numbers of a page's rows under its pin", %{row: row} do
+    above = create_above_limit!()
+
+    task = carry_in_task(row, above, nil)
+    carried = Task.await(task)
+
+    assert carried[row.id].server_created_seq == row.server_created_seq
+    assert carried[above.id][:"$waiting"].server_created_seq == above.server_created_seq
+  end
+
+  # The rows read before the doubt came from the server as it was, while the page names no digest.
+  test "carries no number of a page's rows once a statement finds the limit doubted", %{row: row} do
+    above = create_above_limit!()
+
+    task = carry_in_task(row, above, @other_run)
+    carried = Task.await(task)
+
+    for id <- [row.id, above.id] do
+      assert carried[id].server_created_seq == nil
+      assert carried[id].server_updated_seq == nil
+      refute Map.has_key?(carried[id], :"$waiting")
     end
   end
 
