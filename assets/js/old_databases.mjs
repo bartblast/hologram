@@ -319,8 +319,14 @@ export default class OldDatabases {
           spare.seq++;
           isOwnPair = false;
 
+          // Nor its answered-through number, counted in the same numbering: the server falls back to
+          // the copy for what the writer saw.
           answer = await Batches.answerFor(
-            Batch.fromRecord({...record, seq: spare.seq}),
+            Batch.fromRecord({
+              ...record,
+              answeredThrough: null,
+              seq: spare.seq,
+            }),
             {dataModelDigest, replica: spare.replica},
           );
         }

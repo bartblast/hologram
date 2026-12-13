@@ -1492,6 +1492,17 @@ describe("OldDatabases", () => {
       assert.deepStrictEqual(await queuedIds(), []);
     });
 
+    // Counted in its own pair's numbering, which says nothing under the spare one.
+    it("sends a batch without its answered-through number", async () => {
+      await holdOpen();
+
+      await seed(OLD_NAME, [{...record("b4", 4), answeredThrough: 3}], {});
+
+      await OldDatabases.drain();
+
+      assert.isNull(sendStub.firstCall.args[0].answeredThrough);
+    });
+
     it("sends a batch whose pair the server refused", async () => {
       await holdOpen();
 
