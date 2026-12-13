@@ -15752,6 +15752,251 @@ describe("Renderer", () => {
     });
   });
 
+  describe("noscript content", () => {
+    const textNode = (text) =>
+      Type.tuple([Type.atom("text"), Type.bitstring(text)]);
+
+    const expressionNode = (value) =>
+      Type.tuple([Type.atom("expression"), Type.tuple([value])]);
+
+    const commentNode = (childrenDom) =>
+      Type.tuple([Type.atom("public_comment"), Type.list(childrenDom)]);
+
+    const componentNode = (moduleName) =>
+      Type.tuple([
+        Type.atom("component"),
+        Type.alias(`Hologram.Test.Fixtures.Template.Renderer.${moduleName}`),
+        Type.list(),
+        Type.list(),
+      ]);
+
+    const textAttribute = (name, value) =>
+      Type.tuple([
+        Type.bitstring(name),
+        Type.keywordList([[Type.atom("text"), Type.bitstring(value)]]),
+      ]);
+
+    const booleanAttribute = (name) =>
+      Type.tuple([Type.bitstring(name), Type.list()]);
+
+    const expressionAttribute = (name, value) =>
+      Type.tuple([
+        Type.bitstring(name),
+        Type.keywordList([[Type.atom("expression"), Type.tuple([value])]]),
+      ]);
+
+    const actionSpecDom = Type.list([
+      Type.tuple([Type.atom("text"), Type.bitstring("my_action")]),
+    ]);
+
+    const elementWith = (tagName, attrsDom = [], childrenDom = []) =>
+      Type.tuple([
+        Type.atom("element"),
+        Type.bitstring(tagName),
+        Type.list(attrsDom),
+        Type.list(childrenDom),
+      ]);
+
+    const noscript = (childrenDom) => elementWith("noscript", [], childrenDom);
+
+    const render = (node) =>
+      Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+
+    const noscriptVnode = (children) =>
+      vnode("noscript", {attrs: {}, on: {}}, children);
+
+    beforeEach(() => {
+      Renderer.dragBindings = [];
+      Renderer.listenerBindings = [];
+      Renderer.reachBindings = [];
+      Renderer.resizeBindings = [];
+    });
+
+    it("renders an image inside it as the text the server prints", () => {
+      // <noscript><img src="/pixel.gif" /></noscript>
+      const result = render(
+        noscript([elementWith("img", [textAttribute("src", "/pixel.gif")])]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        noscriptVnode(['<img src="/pixel.gif" />']),
+      );
+    });
+
+    it("renders the same from a tree the server rendered", () => {
+      // <noscript><img src="/pixel.gif" /></noscript>
+      const result = Renderer.renderTree(
+        Renderer.decodeTree([
+          ["noscript", [], [["img", ["src", "/pixel.gif"], []]]],
+        ]),
+      );
+
+      assert.deepStrictEqual(
+        result.children[0].children[0],
+        noscriptVnode(['<img src="/pixel.gif" />']),
+      );
+    });
+
+    it("encodes text and attribute values as the server does", () => {
+      // <noscript><a title="&<>&quot;'">&<>"'</a></noscript>
+      const result = render(
+        noscript([
+          elementWith(
+            "a",
+            [textAttribute("title", `&<>"'`)],
+            [textNode(`&<>"'`)],
+          ),
+        ]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        noscriptVnode([
+          '<a title="&amp;&lt;&gt;&quot;&#39;">&amp;&lt;&gt;&quot;&#39;</a>',
+        ]),
+      );
+    });
+
+    it("prints nested elements, void elements, bare attributes, comments, expressions and components", () => {
+      // <noscript>
+      //   a {"b & c"}<div class="x" hidden><p>d<br /></p></div><!-- e --><Module1 />
+      // </noscript>
+      const result = render(
+        noscript([
+          textNode("a "),
+          expressionNode(Type.bitstring("b & c")),
+          elementWith(
+            "div",
+            [textAttribute("class", "x"), booleanAttribute("hidden")],
+            [elementWith("p", [], [textNode("d"), elementWith("br")])],
+          ),
+          commentNode([textNode(" e ")]),
+          componentNode("Module1"),
+        ]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        noscriptVnode([
+          'a b &amp; c<div class="x" hidden><p>d<br /></p></div><!-- e --><div>abc</div>',
+        ]),
+      );
+    });
+
+    it("prints a script's src and code and a style's code raw", () => {
+      // <noscript><script src="/a.js"></script><script>1 < 2</script><style>a > b {}</style></noscript>
+      const result = render(
+        noscript([
+          elementWith("script", [textAttribute("src", "/a.js")]),
+          elementWith("script", [], [textNode("1 < 2")]),
+          elementWith("style", [], [textNode("a > b {}")]),
+        ]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        noscriptVnode([
+          '<script src="/a.js"></script><script>1 < 2</script><style>a > b {}</style>',
+        ]),
+      );
+    });
+
+    it("prints a controlled value and a checked checkbox", () => {
+      // <noscript><input value={"a&b"} /><input type="checkbox" checked={true} /><input value="" /></noscript>
+      const result = render(
+        noscript([
+          elementWith("input", [
+            expressionAttribute("value", Type.bitstring("a&b")),
+          ]),
+          elementWith("input", [
+            textAttribute("type", "checkbox"),
+            expressionAttribute("checked", Type.boolean(true)),
+          ]),
+          elementWith("input", [
+            textAttribute("type", "checkbox"),
+            expressionAttribute("checked", Type.boolean(false)),
+          ]),
+          elementWith("input", [textAttribute("value", "")]),
+        ]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        noscriptVnode([
+          '<input value="a&amp;b" /><input type="checkbox" checked /><input type="checkbox" /><input value />',
+        ]),
+      );
+    });
+
+    it("leaves no binding from inside it, and a binding after it gets the slot key an empty one gives", () => {
+      // <div>
+      //   <noscript>
+      //     <div $resize="my_action" $reach_bottom="my_action" $click_outside="my_action" $drop="my_action"></div>
+      //     <window $key_down="my_action" />
+      //   </noscript>
+      //   <window $key_up="my_action" />
+      // </div>
+      const result = render(
+        elementWith(
+          "div",
+          [],
+          [
+            noscript([
+              elementWith("div", [
+                Type.tuple([Type.bitstring("$resize"), actionSpecDom]),
+                Type.tuple([Type.bitstring("$reach_bottom"), actionSpecDom]),
+                Type.tuple([Type.bitstring("$click_outside"), actionSpecDom]),
+                Type.tuple([Type.bitstring("$drop"), actionSpecDom]),
+              ]),
+              elementWith("window", [
+                Type.tuple([Type.bitstring("$key_down"), actionSpecDom]),
+              ]),
+            ]),
+            elementWith("window", [
+              Type.tuple([Type.bitstring("$key_up"), actionSpecDom]),
+            ]),
+          ],
+        ),
+      );
+
+      assert.deepStrictEqual(result.children, [noscriptVnode(["<div></div>"])]);
+
+      assert.deepStrictEqual(Renderer.dragBindings, []);
+      assert.deepStrictEqual(Renderer.reachBindings, []);
+      assert.deepStrictEqual(Renderer.resizeBindings, []);
+
+      assert.equal(Renderer.listenerBindings.length, 1);
+      assert.equal(Renderer.listenerBindings[0].key, "bubble:keyup");
+      assert.equal(Renderer.listenerBindings[0].slotKey, 0);
+    });
+
+    it("keeps a ref inside it claimed, resolving to no element after the patch", () => {
+      // <div><noscript><div $ref={:search}></div></noscript></div>
+      const result = render(
+        elementWith(
+          "div",
+          [],
+          [
+            noscript([
+              elementWith("div", [
+                expressionAttribute("$ref", Type.atom("search")),
+              ]),
+            ]),
+          ],
+        ),
+      );
+
+      const patch = init([attributesModule, eventListenersModule]);
+      patch(document.createElement("div"), result);
+
+      assert.deepStrictEqual(
+        Renderer.resolveRefBindings(),
+        new Map([[Type.encodeMapKey(Type.atom("search")), undefined]]),
+      );
+    });
+  });
+
   // IMPORTANT!
   // Keep client-side Renderer "elements that can only hold text" and server-side Renderer "elements that
   // can only hold text" unit tests consistent.

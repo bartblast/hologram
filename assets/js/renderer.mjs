@@ -405,6 +405,26 @@ const VALUE_SANITIZATION_ATTRS = [
   "value",
 ];
 
+// The elements that have no children and no end tag, printed as "<tag ... />".
+//
+// WARNING: must match @void_elems in Hologram.Template.Renderer.
+const VOID_ELEMENTS = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "param",
+  "source",
+  "track",
+  "wbr",
+]);
+
 export default class Renderer {
   // Capture-phase drag listeners collected during the current render: an element's is a
   // {vnode, eventName, handler}, since its live DOM node exists only after the patch, with the
@@ -1235,6 +1255,19 @@ export default class Renderer {
     }
 
     return isOpen ? "namespace_dependent" : "none";
+  }
+
+  // The lengths of the per-render binding lists that hold a vnode or a target to resolve after the
+  // patch, for #truncateBindings to cut them back to. refBindings isn't among them: the server
+  // claims a ref wherever it sits, so the client keeps the claim, and a ref whose element never
+  // gets a DOM node looks up as null.
+  static #bindingCounts() {
+    return {
+      drag: $.dragBindings.length,
+      listener: $.listenerBindings.length,
+      reach: $.reachBindings.length,
+      resize: $.resizeBindings.length,
+    };
   }
 
   // Builds one event binding from a "$"-prefixed attribute, shared by element and window bindings.
@@ -3919,6 +3952,115 @@ export default class Renderer {
     );
   }
 
+  // Based on print_attribute/1
+  //
+  // A valueless attribute and an empty one both arrive as true and print bare, as the server prints
+  // both. A value that isn't valid UTF-8 arrives as false and prints bare too.
+  static #printNoscriptAttribute(name, value) {
+    return typeof value === "string" && value !== ""
+      ? `${name}="${$.#escapeCommentText(value)}"`
+      : name;
+  }
+
+  // Based on print_attributes/1
+  //
+  // The attributes #renderElement moved out of attrs - a controlled value or checked and a script's
+  // src - print after the others.
+  static #printNoscriptAttributes(data) {
+    const attributes = Object.entries(data.attrs).map(([name, value]) =>
+      $.#printNoscriptAttribute(name, value),
+    );
+
+    if (data.hologramFormInputValue !== undefined) {
+      attributes.push(
+        $.#printNoscriptAttribute("value", data.hologramFormInputValue),
+      );
+    }
+
+    if (data.hologramFormInputChecked === true) {
+      attributes.push("checked");
+    }
+
+    if (typeof data.hologramScript?.src === "string") {
+      attributes.push(
+        $.#printNoscriptAttribute("src", data.hologramScript.src),
+      );
+    }
+
+    return attributes.map((attribute) => ` ${attribute}`).join("");
+  }
+
+  // Based on print_node/3
+  //
+  // Prints a node of a noscript's rendered content as the HTML the server prints it to, which is
+  // the text the browser holds inside the noscript after parsing the server's page with scripting
+  // on. The noscript's direct children are strings and vnodes, the deeper text is text vnodes, and
+  // an entry that is neither, like the false a value that isn't valid UTF-8 renders to, prints
+  // nothing.
+  //
+  // The text can still differ from what the page holds, which only makes the boot patch rewrite
+  // the inert text:
+  // - a controlled value or checked, a script's src and an autofocus from $focused print after the
+  //   other attributes, where the server prints them in template order
+  // - a controlled checked prints bare whatever its value
+  // - the server stamps a CSP nonce on a script, link or style
+  // - of two attributes with one name only the last is here
+  // - a doctype renders to nothing, and a <hologram-fill> prints as an element, not as its fill
+  // - the server escapes the code of a script or a style inside svg or math
+  // - a value that isn't valid UTF-8 prints as nothing, a bare attribute or no src, where the
+  //   server prints its bytes
+  // - the parser turns a carriage return in text into a line feed
+  //
+  // WARNING: must match print_node/3 and print_attributes/1 on the server.
+  static #printNoscriptNode(node) {
+    if (typeof node === "string") {
+      return $.#escapeCommentText(node);
+    }
+
+    if (node === null || typeof node !== "object") {
+      return "";
+    }
+
+    if (node.sel === undefined) {
+      return typeof node.text === "string"
+        ? $.#escapeCommentText(node.text)
+        : "";
+    }
+
+    // The comment's text was escaped where #renderPublicComment built it.
+    if (node.sel === "!") {
+      return `<!--${node.text}-->`;
+    }
+
+    const {data, sel} = node;
+    const attributesHtml = $.#printNoscriptAttributes(data);
+
+    if (VOID_ELEMENTS.has(sel)) {
+      return `<${sel}${attributesHtml} />`;
+    }
+
+    let childrenHtml;
+
+    // A script's code was moved out of its children (see #renderElement), and a style's children
+    // are its code already: both print raw, as the server prints a raw text element's text.
+    if (sel === "script") {
+      childrenHtml = data.hologramScript.code ?? "";
+    } else if (sel === "style") {
+      childrenHtml = (node.children ?? [])
+        .map((child) => (typeof child.text === "string" ? child.text : ""))
+        .join("");
+    } else {
+      childrenHtml = $.#printNoscriptNodes(node.children ?? []);
+    }
+
+    return `<${sel}${attributesHtml}>${childrenHtml}</${sel}>`;
+  }
+
+  // Based on print_node/3 (list case)
+  static #printNoscriptNodes(nodes) {
+    return nodes.map((node) => $.#printNoscriptNode(node)).join("");
+  }
+
   // Based on put_key_scope_level/2
   //
   // A new scope rather than a changed one, since the scope a component was given is shared with
@@ -4671,6 +4813,14 @@ export default class Renderer {
 
     const childrenDom = dom.data[3];
 
+    const isNoscript = currentTagName === "noscript";
+
+    // A noscript's content becomes text below, so its elements never get DOM nodes, and nothing
+    // inside it may leave a binding the render loop resolves against a live node after the patch.
+    // A <window> or <document> tag inside it attaches nothing either: with scripting on the browser
+    // never parsed it. The children still render, so their checks and ref claims match the server's.
+    const bindingCounts = isNoscript ? $.#bindingCounts() : null;
+
     // The element is one node of whatever children list it sits in, so a loop item's key reaches
     // the element and stops there: its children are rendered without a key scope, as
     // render_tree/3's element clause renders them on the server.
@@ -4685,6 +4835,10 @@ export default class Renderer {
       null,
       childrenAncestors,
     );
+
+    if (isNoscript) {
+      $.#truncateBindings(bindingCounts);
+    }
 
     // Checked on the rendered children rather than where the value is interpolated, since the value
     // can get here through a nested element, which doesn't carry this tag name, and the browser
@@ -4713,6 +4867,16 @@ export default class Renderer {
     // The element's children are complete here, whatever nesting of blocks, loops and components
     // produced them, so this is where a repeated key is settled against the rest of the list.
     childrenVdom = Vdom.finalizeChildren(childrenVdom);
+
+    // With scripting on, the browser's parser reads a noscript's content as raw text, so the live
+    // noscript holds one text node with the markup the server printed, and nothing in it loads. The
+    // noscript renders that text too: the boot patch then finds what the page holds, and a
+    // navigation creates no element inside it, so no image or iframe there is fetched. An empty
+    // noscript holds no text node at all.
+    if (isNoscript) {
+      const html = $.#printNoscriptNodes(childrenVdom);
+      childrenVdom = html === "" ? [] : [html];
+    }
 
     const data = {attrs: attrsVdom, on: eventListenersVdom};
 
@@ -5521,6 +5685,16 @@ export default class Renderer {
     );
 
     return throttle === null ? null : Number(throttle.value);
+  }
+
+  // Cuts the per-render binding lists back to the lengths #bindingCounts recorded. A listener
+  // binding's slot key is the list's length when it was pushed, so the bindings after a noscript
+  // get the slot keys an empty noscript gives them, the same on every render.
+  static #truncateBindings(counts) {
+    $.dragBindings.length = counts.drag;
+    $.listenerBindings.length = counts.listener;
+    $.reachBindings.length = counts.reach;
+    $.resizeBindings.length = counts.resize;
   }
 
   // Deps: [:maps.get/2]
