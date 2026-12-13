@@ -95,6 +95,78 @@ function errorFrame(module, functionName, args, errorInfo = null) {
   };
 }
 
+// Builds an anonymous function whose body returns a promise. The earlier an
+// integer 1-3 first argument is in a list, the later the promise resolves, so a
+// port that doesn't wait for each callback before the next one gets the order
+// wrong. Each call logs its start and end to calls.
+function asyncFunFixture(paramNames, body, calls = []) {
+  return Type.anonymousFunction(
+    paramNames.length,
+    [
+      {
+        params: (_context) =>
+          paramNames.map((name) => Type.variablePattern(name)),
+        guards: [],
+        body: async (context) => {
+          const first = context.vars[paramNames[0]];
+          calls.push(["start", first]);
+
+          const delay = Type.isInteger(first) ? 4 - Number(first.value) : 0;
+          await new Promise((resolve) => setTimeout(resolve, delay));
+
+          calls.push(["end", first]);
+
+          return body(context);
+        },
+      },
+    ],
+    contextFixture(),
+  );
+}
+
+function syncFunFixture(paramNames, body) {
+  return Type.anonymousFunction(
+    paramNames.length,
+    [
+      {
+        params: (_context) =>
+          paramNames.map((name) => Type.variablePattern(name)),
+        guards: [],
+        body,
+      },
+    ],
+    contextFixture(),
+  );
+}
+
+async function catchAsync(callable) {
+  try {
+    await callable();
+  } catch (e) {
+    return e;
+  }
+
+  return null;
+}
+
+const callsInOrder = (elems) =>
+  elems.flatMap((elem) => [
+    ["start", elem],
+    ["end", elem],
+  ]);
+
+const funArity1 = syncFunFixture(["x"], (context) => context.vars.x);
+
+// Pairs keyed by integer, with ties, for checking the order sorts put equal
+// elements in.
+const keyedPairsWithTies = Type.list([
+  Type.tuple([integer1, atomA]),
+  Type.tuple([integer0, atomB]),
+  Type.tuple([integer1, atomC]),
+  Type.tuple([integer0, atomD]),
+  Type.tuple([integer1, atomE]),
+]);
+
 const ertsErrorInfo = () =>
   Type.map([[Type.atom("module"), Type.atom("erl_erts_errors")]]);
 
@@ -384,6 +456,101 @@ describe("Erlang_Lists", () => {
     });
   });
 
+  // The server has no async version, so these have no Elixir consistency
+  // tests: the sync version's tests cover the behavior the two share.
+  describe("all@async/2", () => {
+    const all = Erlang_Lists["all@async/2"];
+    const calls = [];
+
+    const isOdd = (context) =>
+      Type.boolean(Number(context.vars.x.value) % 2 === 1);
+
+    const fun = syncFunFixture(["x"], isOdd);
+    const asyncFun = asyncFunFixture(["x"], isOdd, calls);
+    const asyncTrueFun = asyncFunFixture(
+      ["x"],
+      () => Type.boolean(true),
+      calls,
+    );
+
+    beforeEach(() => {
+      calls.length = 0;
+    });
+
+    it("returns true for empty list", async () => {
+      assertBoxedTrue(await all(asyncFun, emptyList));
+    });
+
+    it("returns false with a callback that returns a value", async () => {
+      assertBoxedFalse(await all(fun, list2));
+    });
+
+    it("waits for each callback that returns a promise, in order", async () => {
+      assertBoxedTrue(await all(asyncTrueFun, properList));
+
+      assert.deepStrictEqual(
+        calls,
+        callsInOrder([integer1, integer2, integer3]),
+      );
+    });
+
+    it("stops at the first callback that resolves to false", async () => {
+      assertBoxedFalse(await all(asyncFun, properList));
+
+      assert.deepStrictEqual(calls, callsInOrder([integer1, integer2]));
+    });
+
+    it("raises FunctionClauseError if the first argument is not an anonymous function", async () => {
+      await assertBoxedErrorAsync(
+        () => all(atomAbc, properList),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.all/2", [atomAbc, properList]),
+      );
+    });
+
+    it("raises FunctionClauseError if the first argument is an anonymous function with arity different than 1", async () => {
+      await assertBoxedErrorAsync(
+        () => all(funArity2, properList),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.all/2", [funArity2, properList]),
+      );
+    });
+
+    it("raises CaseClauseError if the second argument is not a list", async () => {
+      await assertBoxedErrorAsync(
+        () => all(asyncFun, atomAbc),
+        "CaseClauseError",
+        buildCaseClauseErrorMsg(atomAbc),
+      );
+    });
+
+    it("raises FunctionClauseError after the proper part if the second argument is an improper list", async () => {
+      await assertBoxedErrorAsync(
+        () => all(asyncTrueFun, improperList),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.all_1/2", [asyncTrueFun, integer3]),
+      );
+
+      assert.deepStrictEqual(calls, callsInOrder([integer1, integer2]));
+    });
+
+    it("error frame carries args", async () => {
+      const caught = await catchAsync(() => all(atomAbc, properList));
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        errorFrame("lists", "all", Type.list([atomAbc, properList])),
+      ]);
+    });
+
+    it("error frame carries the improper tail in args", async () => {
+      const caught = await catchAsync(() => all(asyncTrueFun, improperList));
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        errorFrame("lists", "all_1", Type.list([asyncTrueFun, integer3])),
+      ]);
+    });
+  });
+
   describe("any/2", () => {
     const any = Erlang_Lists["any/2"];
 
@@ -645,6 +812,105 @@ describe("Erlang_Lists", () => {
     });
   });
 
+  // The server has no async version, so these have no Elixir consistency
+  // tests: the sync version's tests cover the behavior the two share.
+  describe("any@async/2", () => {
+    const any = Erlang_Lists["any@async/2"];
+    const calls = [];
+
+    const isEven = (context) =>
+      Type.boolean(Number(context.vars.x.value) % 2 === 0);
+
+    const fun = syncFunFixture(["x"], isEven);
+    const asyncFun = asyncFunFixture(["x"], isEven, calls);
+
+    const asyncFalseFun = asyncFunFixture(
+      ["x"],
+      () => Type.boolean(false),
+      calls,
+    );
+
+    beforeEach(() => {
+      calls.length = 0;
+    });
+
+    it("returns false for empty list", async () => {
+      assertBoxedFalse(await any(asyncFun, emptyList));
+    });
+
+    it("returns true with a callback that returns a value", async () => {
+      assertBoxedTrue(await any(fun, list2));
+    });
+
+    it("waits for each callback that returns a promise, in order", async () => {
+      assertBoxedFalse(await any(asyncFalseFun, properList));
+
+      assert.deepStrictEqual(
+        calls,
+        callsInOrder([integer1, integer2, integer3]),
+      );
+    });
+
+    it("stops at the first callback that resolves to true", async () => {
+      assertBoxedTrue(await any(asyncFun, properList));
+
+      assert.deepStrictEqual(calls, callsInOrder([integer1, integer2]));
+    });
+
+    it("raises FunctionClauseError if the first argument is not an anonymous function", async () => {
+      await assertBoxedErrorAsync(
+        () => any(atomAbc, properList),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.any/2", [atomAbc, properList]),
+      );
+    });
+
+    it("raises FunctionClauseError if the first argument is an anonymous function with arity different than 1", async () => {
+      await assertBoxedErrorAsync(
+        () => any(funArity2, properList),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.any/2", [funArity2, properList]),
+      );
+    });
+
+    it("raises CaseClauseError if the second argument is not a list", async () => {
+      await assertBoxedErrorAsync(
+        () => any(asyncFun, atomAbc),
+        "CaseClauseError",
+        buildCaseClauseErrorMsg(atomAbc),
+      );
+    });
+
+    it("raises FunctionClauseError after the proper part if the second argument is an improper list", async () => {
+      await assertBoxedErrorAsync(
+        () => any(asyncFalseFun, improperList),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.any_1/2", [
+          asyncFalseFun,
+          integer3,
+        ]),
+      );
+
+      assert.deepStrictEqual(calls, callsInOrder([integer1, integer2]));
+    });
+
+    it("error frame carries args", async () => {
+      const caught = await catchAsync(() => any(atomAbc, properList));
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        errorFrame("lists", "any", Type.list([atomAbc, properList])),
+      ]);
+    });
+
+    it("error frame carries the improper tail in args", async () => {
+      const caught = await catchAsync(() => any(asyncFalseFun, improperList));
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        errorFrame("lists", "any_1", Type.list([asyncFalseFun, integer3])),
+      ]);
+    });
+  });
+
   describe("duplicate/2", () => {
     const duplicate = Erlang_Lists["duplicate/2"];
 
@@ -817,6 +1083,100 @@ describe("Erlang_Lists", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         errorFrame("lists", "filter", Type.list([atomAbc, list])),
+      ]);
+    });
+  });
+
+  // The server has no async version, so these have no Elixir consistency
+  // tests: the sync version's tests cover the behavior the two share.
+  describe("filter@async/2", () => {
+    const filter = Erlang_Lists["filter@async/2"];
+    const calls = [];
+
+    const isOdd = (context) =>
+      Type.boolean(Number(context.vars.x.value) % 2 === 1);
+
+    const fun = syncFunFixture(["x"], isOdd);
+    const asyncFun = asyncFunFixture(["x"], isOdd, calls);
+
+    beforeEach(() => {
+      calls.length = 0;
+    });
+
+    it("filters empty list", async () => {
+      assert.deepStrictEqual(await filter(asyncFun, emptyList), emptyList);
+    });
+
+    it("filters non-empty list with a callback that returns a value", async () => {
+      assert.deepStrictEqual(
+        await filter(fun, properList),
+        Type.list([integer1, integer3]),
+      );
+    });
+
+    it("waits for each callback that returns a promise, in order", async () => {
+      assert.deepStrictEqual(
+        await filter(asyncFun, properList),
+        Type.list([integer1, integer3]),
+      );
+
+      assert.deepStrictEqual(
+        calls,
+        callsInOrder([integer1, integer2, integer3]),
+      );
+    });
+
+    it("raises FunctionClauseError if the first argument is not an anonymous function", async () => {
+      await assertBoxedErrorAsync(
+        () => filter(atomAbc, properList),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.filter/2", [atomAbc, properList]),
+      );
+    });
+
+    it("raises FunctionClauseError if the first argument is an anonymous function with arity different than 1", async () => {
+      await assertBoxedErrorAsync(
+        () => filter(funArity2, properList),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.filter/2", [funArity2, properList]),
+      );
+    });
+
+    it("raises ErlangError if the second argument is not a list", async () => {
+      await assertBoxedErrorAsync(
+        () => filter(asyncFun, atomAbc),
+        "ErlangError",
+        buildErlangErrorMsg("{:bad_generator, :abc}"),
+      );
+    });
+
+    it("raises ErlangError without calling the callback if the second argument is an improper list", async () => {
+      await assertBoxedErrorAsync(
+        () => filter(asyncFun, improperList),
+        "ErlangError",
+        buildErlangErrorMsg("{:bad_generator, 3}"),
+      );
+
+      assert.deepStrictEqual(calls, []);
+    });
+
+    it("raises ErlangError if a callback resolves to a non-boolean", async () => {
+      const badFun = asyncFunFixture(["x"], (context) => context.vars.x, calls);
+
+      await assertBoxedErrorAsync(
+        () => filter(badFun, properList),
+        "ErlangError",
+        buildErlangErrorMsg("{:bad_filter, 1}"),
+      );
+
+      assert.deepStrictEqual(calls, callsInOrder([integer1]));
+    });
+
+    it("error frame carries args", async () => {
+      const caught = await catchAsync(() => filter(atomAbc, properList));
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        errorFrame("lists", "filter", Type.list([atomAbc, properList])),
       ]);
     });
   });
@@ -1059,6 +1419,116 @@ describe("Erlang_Lists", () => {
       } catch (e) {
         caught = e;
       }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        errorFrame(
+          "erlang",
+          "++",
+          Type.list([atomAbc, emptyList]),
+          ertsErrorInfo(),
+        ),
+      ]);
+    });
+  });
+
+  // The server has no async version, so these have no Elixir consistency
+  // tests: the sync version's tests cover the behavior the two share.
+  describe("flatmap@async/2", () => {
+    const flatmap = Erlang_Lists["flatmap@async/2"];
+    const calls = [];
+
+    const duplicate = (context) => Type.list([context.vars.x, context.vars.x]);
+
+    const fun = syncFunFixture(["x"], duplicate);
+    const asyncFun = asyncFunFixture(["x"], duplicate, calls);
+
+    beforeEach(() => {
+      calls.length = 0;
+    });
+
+    it("maps empty list", async () => {
+      assert.deepStrictEqual(await flatmap(asyncFun, emptyList), emptyList);
+    });
+
+    it("maps non-empty list with a callback that returns a value", async () => {
+      assert.deepStrictEqual(
+        await flatmap(fun, list2),
+        Type.list([integer1, integer1, integer2, integer2]),
+      );
+    });
+
+    it("waits for each callback that returns a promise, in order", async () => {
+      assert.deepStrictEqual(
+        await flatmap(asyncFun, properList),
+        Type.list([integer1, integer1, integer2, integer2, integer3, integer3]),
+      );
+
+      assert.deepStrictEqual(
+        calls,
+        callsInOrder([integer1, integer2, integer3]),
+      );
+    });
+
+    it("raises FunctionClauseError if the first argument is not an anonymous function", async () => {
+      await assertBoxedErrorAsync(
+        () => flatmap(atomAbc, properList),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.flatmap/2", [atomAbc, properList]),
+      );
+    });
+
+    it("raises FunctionClauseError if the first argument is an anonymous function with arity different than 1", async () => {
+      await assertBoxedErrorAsync(
+        () => flatmap(funArity2, properList),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.flatmap/2", [
+          funArity2,
+          properList,
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError if the second argument is not a list", async () => {
+      await assertBoxedErrorAsync(
+        () => flatmap(asyncFun, atomAbc),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.flatmap_1/2", [asyncFun, atomAbc]),
+      );
+    });
+
+    it("raises FunctionClauseError without calling the callback if the second argument is an improper list", async () => {
+      await assertBoxedErrorAsync(
+        () => flatmap(asyncFun, improperList),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.flatmap_1/2", [asyncFun, integer3]),
+      );
+
+      assert.deepStrictEqual(calls, []);
+    });
+
+    it("raises ArgumentError after all callbacks if a callback resolves to a non-list", async () => {
+      const badFun = asyncFunFixture(["x"], (context) => context.vars.x, calls);
+
+      await assertBoxedErrorAsync(
+        () => flatmap(badFun, list2),
+        "ArgumentError",
+        "argument error",
+      );
+
+      assert.deepStrictEqual(calls, callsInOrder([integer1, integer2]));
+    });
+
+    it("error frame carries args", async () => {
+      const caught = await catchAsync(() => flatmap(atomAbc, properList));
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        errorFrame("lists", "flatmap", Type.list([atomAbc, properList])),
+      ]);
+    });
+
+    it("error frame carries the concat operands and error_info for a bad callback result", async () => {
+      const badFun = asyncFunFixture(["x"], (_context) => atomAbc);
+      const caught = await catchAsync(() => flatmap(badFun, list1));
 
       assert.deepStrictEqual(caught.stacktrace, [
         errorFrame(
@@ -1879,6 +2349,110 @@ describe("Erlang_Lists", () => {
     });
   });
 
+  // The server has no async version, so these have no Elixir consistency
+  // tests: the sync version's tests cover the behavior the two share.
+  describe("foldr@async/3", () => {
+    const foldr = Erlang_Lists["foldr@async/3"];
+    const calls = [];
+    const acc = Type.list();
+
+    const prepend = (context) =>
+      Type.list([context.vars.elem, ...context.vars.acc.data]);
+
+    const fun = syncFunFixture(["elem", "acc"], prepend);
+    const asyncFun = asyncFunFixture(["elem", "acc"], prepend, calls);
+
+    beforeEach(() => {
+      calls.length = 0;
+    });
+
+    it("reduces empty list", async () => {
+      assert.deepStrictEqual(await foldr(asyncFun, acc, emptyList), acc);
+    });
+
+    it("reduces non-empty list with a callback that returns a value", async () => {
+      assert.deepStrictEqual(await foldr(fun, acc, list2), list2);
+    });
+
+    it("waits for each callback that returns a promise, from the last element", async () => {
+      assert.deepStrictEqual(
+        await foldr(asyncFun, acc, properList),
+        properList,
+      );
+
+      assert.deepStrictEqual(
+        calls,
+        callsInOrder([integer3, integer2, integer1]),
+      );
+    });
+
+    it("raises FunctionClauseError if the first argument is not an anonymous function", async () => {
+      await assertBoxedErrorAsync(
+        () => foldr(atomAbc, acc, properList),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.foldr/3", [
+          atomAbc,
+          acc,
+          properList,
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError if the first argument is an anonymous function with arity different than 2", async () => {
+      await assertBoxedErrorAsync(
+        () => foldr(funArity1, acc, properList),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.foldr/3", [
+          funArity1,
+          acc,
+          properList,
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError if the third argument is not a list", async () => {
+      await assertBoxedErrorAsync(
+        () => foldr(asyncFun, acc, atomAbc),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.foldr_1/3", [
+          asyncFun,
+          acc,
+          atomAbc,
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError without calling the callback if the third argument is an improper list", async () => {
+      await assertBoxedErrorAsync(
+        () => foldr(asyncFun, acc, improperList),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.foldr_1/3", [
+          asyncFun,
+          acc,
+          integer3,
+        ]),
+      );
+
+      assert.deepStrictEqual(calls, []);
+    });
+
+    it("error frame carries args", async () => {
+      const caught = await catchAsync(() => foldr(atomAbc, acc, properList));
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        errorFrame("lists", "foldr", Type.list([atomAbc, acc, properList])),
+      ]);
+    });
+
+    it("error frame carries the initial accumulator and the improper tail in args", async () => {
+      const caught = await catchAsync(() => foldr(asyncFun, acc, improperList));
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        errorFrame("lists", "foldr_1", Type.list([asyncFun, acc, integer3])),
+      ]);
+    });
+  });
+
   describe("foreach/2", () => {
     const foreach = Erlang_Lists["foreach/2"];
 
@@ -2008,6 +2582,106 @@ describe("Erlang_Lists", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         errorFrame("lists", "foreach_1", Type.list([fun, integer3])),
+      ]);
+    });
+  });
+
+  // The server has no async version, so these have no Elixir consistency
+  // tests: the sync version's tests cover the behavior the two share.
+  describe("foreach@async/2", () => {
+    const foreach = Erlang_Lists["foreach@async/2"];
+    const calls = [];
+
+    const fun = syncFunFixture(["x"], (context) => {
+      calls.push(["sync", context.vars.x]);
+      return atomAbc;
+    });
+
+    const asyncFun = asyncFunFixture(["x"], (_context) => atomAbc, calls);
+
+    beforeEach(() => {
+      calls.length = 0;
+    });
+
+    it("returns :ok for empty list", async () => {
+      assert.deepStrictEqual(
+        await foreach(asyncFun, emptyList),
+        Type.atom("ok"),
+      );
+      assert.deepStrictEqual(calls, []);
+    });
+
+    it("calls a callback that returns a value for each element", async () => {
+      assert.deepStrictEqual(await foreach(fun, list2), Type.atom("ok"));
+
+      assert.deepStrictEqual(calls, [
+        ["sync", integer1],
+        ["sync", integer2],
+      ]);
+    });
+
+    it("waits for each callback that returns a promise, in order", async () => {
+      assert.deepStrictEqual(
+        await foreach(asyncFun, properList),
+        Type.atom("ok"),
+      );
+
+      assert.deepStrictEqual(
+        calls,
+        callsInOrder([integer1, integer2, integer3]),
+      );
+    });
+
+    it("raises FunctionClauseError if the first argument is not an anonymous function", async () => {
+      await assertBoxedErrorAsync(
+        () => foreach(atomAbc, properList),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.foreach/2", [atomAbc, properList]),
+      );
+    });
+
+    it("raises FunctionClauseError if the first argument is an anonymous function with arity different than 1", async () => {
+      await assertBoxedErrorAsync(
+        () => foreach(funArity2, properList),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.foreach/2", [
+          funArity2,
+          properList,
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError if the second argument is not a list", async () => {
+      await assertBoxedErrorAsync(
+        () => foreach(asyncFun, atomAbc),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.foreach_1/2", [asyncFun, atomAbc]),
+      );
+    });
+
+    it("raises FunctionClauseError after the proper part if the second argument is an improper list", async () => {
+      await assertBoxedErrorAsync(
+        () => foreach(asyncFun, improperList),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.foreach_1/2", [asyncFun, integer3]),
+      );
+
+      assert.deepStrictEqual(calls, callsInOrder([integer1, integer2]));
+    });
+
+    it("error frame carries args", async () => {
+      const caught = await catchAsync(() => foreach(atomAbc, properList));
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        errorFrame("lists", "foreach", Type.list([atomAbc, properList])),
+      ]);
+    });
+
+    it("error frame carries the improper tail in args", async () => {
+      const caught = await catchAsync(() => foreach(asyncFun, improperList));
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        errorFrame("lists", "foreach_1", Type.list([asyncFun, integer3])),
       ]);
     });
   });
@@ -3825,6 +4499,145 @@ describe("Erlang_Lists", () => {
     });
   });
 
+  // The server has no async version, so these have no Elixir consistency
+  // tests: the sync version's tests cover the behavior the two share.
+  describe("mapfoldl@async/3", () => {
+    const mapfoldl = Erlang_Lists["mapfoldl@async/3"];
+    const calls = [];
+    const acc = Type.integer(0);
+
+    // Maps each element to its double and sums the elements.
+    const doubleAndSum = (context) =>
+      Type.tuple([
+        Erlang["*/2"](context.vars.elem, Type.integer(2)),
+        Erlang["+/2"](context.vars.elem, context.vars.acc),
+      ]);
+
+    const fun = syncFunFixture(["elem", "acc"], doubleAndSum);
+    const asyncFun = asyncFunFixture(["elem", "acc"], doubleAndSum, calls);
+
+    beforeEach(() => {
+      calls.length = 0;
+    });
+
+    it("maps and folds empty list", async () => {
+      assert.deepStrictEqual(
+        await mapfoldl(asyncFun, acc, emptyList),
+        Type.tuple([emptyList, acc]),
+      );
+    });
+
+    it("maps and folds non-empty list with a callback that returns a value", async () => {
+      assert.deepStrictEqual(
+        await mapfoldl(fun, acc, list2),
+        Type.tuple([Type.list([integer2, integer4]), integer3]),
+      );
+    });
+
+    it("waits for each callback that returns a promise, in order", async () => {
+      assert.deepStrictEqual(
+        await mapfoldl(asyncFun, acc, properList),
+        Type.tuple([
+          Type.list([integer2, integer4, Type.integer(6)]),
+          Type.integer(6),
+        ]),
+      );
+
+      assert.deepStrictEqual(
+        calls,
+        callsInOrder([integer1, integer2, integer3]),
+      );
+    });
+
+    it("raises FunctionClauseError if the first argument is not an anonymous function", async () => {
+      await assertBoxedErrorAsync(
+        () => mapfoldl(atomAbc, acc, properList),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.mapfoldl/3", [
+          atomAbc,
+          acc,
+          properList,
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError if the first argument is an anonymous function with arity different than 2", async () => {
+      await assertBoxedErrorAsync(
+        () => mapfoldl(funArity1, acc, properList),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.mapfoldl/3", [
+          funArity1,
+          acc,
+          properList,
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError if the third argument is not a list", async () => {
+      await assertBoxedErrorAsync(
+        () => mapfoldl(asyncFun, acc, atomAbc),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.mapfoldl_1/3", [
+          asyncFun,
+          acc,
+          atomAbc,
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError with the folded accumulator if the third argument is an improper list", async () => {
+      await assertBoxedErrorAsync(
+        () => mapfoldl(asyncFun, acc, improperList),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.mapfoldl_1/3", [
+          asyncFun,
+          integer3,
+          integer3,
+        ]),
+      );
+
+      assert.deepStrictEqual(calls, callsInOrder([integer1, integer2]));
+    });
+
+    it("raises MatchError at the first callback that resolves to a non-pair", async () => {
+      const badFun = asyncFunFixture(
+        ["elem", "acc"],
+        (_context) => atomAbc,
+        calls,
+      );
+
+      await assertBoxedErrorAsync(
+        () => mapfoldl(badFun, acc, properList),
+        "MatchError",
+        buildMatchErrorMsg(atomAbc),
+      );
+
+      assert.deepStrictEqual(calls, callsInOrder([integer1]));
+    });
+
+    it("error frame carries args", async () => {
+      const caught = await catchAsync(() => mapfoldl(atomAbc, acc, properList));
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        errorFrame("lists", "mapfoldl", Type.list([atomAbc, acc, properList])),
+      ]);
+    });
+
+    it("error frame carries the folded accumulator and the improper tail in args", async () => {
+      const caught = await catchAsync(() =>
+        mapfoldl(asyncFun, acc, improperList),
+      );
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        errorFrame(
+          "lists",
+          "mapfoldl_1",
+          Type.list([asyncFun, integer3, integer3]),
+        ),
+      ]);
+    });
+  });
+
   describe("max/1", () => {
     const max = Erlang_Lists["max/1"];
     const shuffle = (array) => array.sort(() => Math.random() - 0.5);
@@ -5041,6 +5854,40 @@ describe("Erlang_Lists", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("keeps equal elements in order for a less-or-equal fun", () => {
+      const lessOrEqualKey = syncFunFixture(["a", "b"], (context) =>
+        Erlang["=</2"](context.vars.a.data[0], context.vars.b.data[0]),
+      );
+
+      assert.deepStrictEqual(
+        sort(lessOrEqualKey, keyedPairsWithTies),
+        Type.list([
+          Type.tuple([integer0, atomB]),
+          Type.tuple([integer0, atomD]),
+          Type.tuple([integer1, atomA]),
+          Type.tuple([integer1, atomC]),
+          Type.tuple([integer1, atomE]),
+        ]),
+      );
+    });
+
+    it("reverses equal elements for a less-than fun", () => {
+      const lessKey = syncFunFixture(["a", "b"], (context) =>
+        Erlang["</2"](context.vars.a.data[0], context.vars.b.data[0]),
+      );
+
+      assert.deepStrictEqual(
+        sort(lessKey, keyedPairsWithTies),
+        Type.list([
+          Type.tuple([integer0, atomD]),
+          Type.tuple([integer0, atomB]),
+          Type.tuple([integer1, atomE]),
+          Type.tuple([integer1, atomC]),
+          Type.tuple([integer1, atomA]),
+        ]),
+      );
+    });
+
     it("raises BadFunctionError if the first argument is not a function", () => {
       const expectedMessage = "expected a function, got: :abc";
       const list = Type.list([integer1, integer2]);
@@ -5172,6 +6019,174 @@ describe("Erlang_Lists", () => {
           "fsplit_1",
           Type.list([integer2, integer1, fun, integer3, emptyList, emptyList]),
         ),
+      ]);
+    });
+  });
+
+  // The server has no async version, so these have no Elixir consistency
+  // tests: the sync version's tests cover the behavior the two share.
+  describe("sort@async/2", () => {
+    const sort = Erlang_Lists["sort@async/2"];
+
+    const lessOrEqualKey = (context) =>
+      Erlang["=</2"](context.vars.a.data[0], context.vars.b.data[0]);
+
+    const lessKey = (context) =>
+      Erlang["</2"](context.vars.a.data[0], context.vars.b.data[0]);
+
+    const lessOrEqual = (context) =>
+      Erlang["=</2"](context.vars.a, context.vars.b);
+
+    it("sorts empty list", async () => {
+      const fun = asyncFunFixture(["a", "b"], lessOrEqual);
+
+      assert.deepStrictEqual(await sort(fun, emptyList), emptyList);
+    });
+
+    it("sorts list with a callback that returns a value", async () => {
+      const fun = syncFunFixture(["a", "b"], lessOrEqual);
+      const list = Type.list([integer3, integer1, integer2]);
+
+      assert.deepStrictEqual(await sort(fun, list), properList);
+    });
+
+    it("waits for each callback that returns a promise", async () => {
+      const fun = asyncFunFixture(["a", "b"], lessOrEqual);
+
+      const list = Type.list([
+        integer3,
+        integer1,
+        integer2,
+        integer3,
+        integer1,
+      ]);
+
+      assert.deepStrictEqual(
+        await sort(fun, list),
+        Type.list([integer1, integer1, integer2, integer3, integer3]),
+      );
+    });
+
+    it("keeps equal elements in order for a less-or-equal fun, as the server does", async () => {
+      const fun = asyncFunFixture(["a", "b"], lessOrEqualKey);
+
+      assert.deepStrictEqual(
+        await sort(fun, keyedPairsWithTies),
+        Type.list([
+          Type.tuple([integer0, atomB]),
+          Type.tuple([integer0, atomD]),
+          Type.tuple([integer1, atomA]),
+          Type.tuple([integer1, atomC]),
+          Type.tuple([integer1, atomE]),
+        ]),
+      );
+    });
+
+    it("reverses equal elements for a less-than fun, as the server does", async () => {
+      const fun = asyncFunFixture(["a", "b"], lessKey);
+
+      assert.deepStrictEqual(
+        await sort(fun, keyedPairsWithTies),
+        Type.list([
+          Type.tuple([integer0, atomD]),
+          Type.tuple([integer0, atomB]),
+          Type.tuple([integer1, atomE]),
+          Type.tuple([integer1, atomC]),
+          Type.tuple([integer1, atomA]),
+        ]),
+      );
+    });
+
+    it("raises BadFunctionError if the first argument is not a function", async () => {
+      await assertBoxedErrorAsync(
+        () => sort(atomAbc, list2),
+        "BadFunctionError",
+        "expected a function, got: :abc",
+      );
+    });
+
+    it("raises BadArityError if the first argument is a function with wrong arity", async () => {
+      await assertBoxedErrorAsync(
+        () => sort(funArity1, list2),
+        "BadArityError",
+        /with arity 1 called with 2 arguments \(\d+, \d+\)/,
+      );
+    });
+
+    it("raises FunctionClauseError if the second argument is not a list", async () => {
+      const fun = asyncFunFixture(["a", "b"], lessOrEqual);
+
+      await assertBoxedErrorAsync(
+        () => sort(fun, atomAbc),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.sort/2", [fun, atomAbc]),
+      );
+    });
+
+    it("raises FunctionClauseError if the second argument is an improper list with 2 elements", async () => {
+      const fun = asyncFunFixture(["a", "b"], lessOrEqual);
+      const list = Type.improperList([integer1, integer2]);
+
+      await assertBoxedErrorAsync(
+        () => sort(fun, list),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.sort/2", [fun, list]),
+      );
+    });
+
+    it("raises FunctionClauseError in fsplit_1 after awaiting the first comparison if it's true", async () => {
+      const fun = asyncFunFixture(["a", "b"], lessOrEqual);
+
+      await assertBoxedErrorAsync(
+        () => sort(fun, improperList),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.fsplit_1/6", [
+          integer2,
+          integer1,
+          fun,
+          integer3,
+          emptyList,
+          emptyList,
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError in fsplit_2 after awaiting the first comparison if it's false", async () => {
+      const fun = asyncFunFixture(["a", "b"], (_context) =>
+        Type.boolean(false),
+      );
+
+      await assertBoxedErrorAsync(
+        () => sort(fun, improperList),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.fsplit_2/6", [
+          integer2,
+          integer1,
+          fun,
+          integer3,
+          emptyList,
+          emptyList,
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError in fsplit_1 without args if the second argument is an improper list with more than 2 proper elements", async () => {
+      const fun = asyncFunFixture(["a", "b"], lessOrEqual);
+      const list = Type.improperList([integer1, integer2, integer3, integer4]);
+
+      await assertBoxedErrorAsync(
+        () => sort(fun, list),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.fsplit_1/6"),
+      );
+    });
+
+    it("error frame carries args", async () => {
+      const fun = asyncFunFixture(["a", "b"], lessOrEqual);
+      const caught = await catchAsync(() => sort(fun, atomAbc));
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        errorFrame("lists", "sort", Type.list([fun, atomAbc])),
       ]);
     });
   });

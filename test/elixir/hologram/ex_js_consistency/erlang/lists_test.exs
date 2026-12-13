@@ -2682,6 +2682,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ListsTest do
       assert :lists.sort(fun, [3, 1, 4, 2]) == [4, 3, 2, 1]
     end
 
+    test "keeps equal elements in order for a less-or-equal fun" do
+      fun = fn {a, _}, {b, _} -> a <= b end
+      list = [{1, :a}, {0, :b}, {1, :c}, {0, :d}, {1, :e}]
+
+      assert :lists.sort(fun, list) == [{0, :b}, {0, :d}, {1, :a}, {1, :c}, {1, :e}]
+    end
+
+    test "reverses equal elements for a less-than fun" do
+      fun = fn {a, _}, {b, _} -> a < b end
+      list = [{1, :a}, {0, :b}, {1, :c}, {0, :d}, {1, :e}]
+
+      assert :lists.sort(fun, list) == [{0, :d}, {0, :b}, {1, :e}, {1, :c}, {1, :a}]
+    end
+
     test "raises BadFunctionError if the first argument is not a function" do
       expected_msg = "expected a function, got: :abc"
 

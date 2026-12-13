@@ -392,8 +392,16 @@ defmodule Hologram.Compiler.CallGraph do
   # rendered right after the port wherever the port is. An async version calls nothing the port
   # doesn't, so it has no "Deps" comment of its own.
   @async_ported_erlang_mfas [
+    {:lists, :all, 2},
+    {:lists, :any, 2},
+    {:lists, :filter, 2},
+    {:lists, :flatmap, 2},
     {:lists, :foldl, 3},
-    {:lists, :map, 2}
+    {:lists, :foldr, 3},
+    {:lists, :foreach, 2},
+    {:lists, :map, 2},
+    {:lists, :mapfoldl, 3},
+    {:lists, :sort, 2}
   ]
 
   # These functions are transpiled manually for at least one of the following reasons:
