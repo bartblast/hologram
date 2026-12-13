@@ -300,6 +300,30 @@ defmodule HologramSyncTests.Consistency.ClientTest do
     assert Client.failures(client) == []
   end
 
+  # The stream ends on its own while the send waits for its commit, then the page reloads, which
+  # loses that send as it would with the stream still open.
+  test "a client reloading after its stream ended sends the batch in flight again", %{
+    users: [member | _users]
+  } do
+    client = start_client(member.id)
+
+    Client.connect(client)
+    assert Checks.await_converged(client, member.id, 5_000) == :ok
+
+    [board] = read_where(Board, :name, "open")
+    hold_batch_commits()
+
+    assert Client.write(client, [{Board, board.id, "after stream end"}]) == 1
+    assert_receive {:commit_held, holder}, 5_000
+    send(client, {:http, {request_id(client), :stream_end, []}})
+    Client.reload(client)
+    send(holder, :release)
+    assert await(fn -> Client.settled?(client) end)
+
+    assert %{batches: [%{answer: %{attempts: 2, status: :confirmed}, seq: 1}]} =
+             Client.batches(client)
+  end
+
   # The frames are sent by hand once both batches are in, so their applied_seq is the test's own.
   test "a client records the fields a frame names as holding its batches", %{
     users: [member | _users]

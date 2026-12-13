@@ -384,6 +384,7 @@ defmodule HologramSyncTests.Consistency.Client do
     reloaded =
       state
       |> close(:reload)
+      |> lose_send(:reload)
       |> cancel_reconnect()
       |> restore()
       |> Map.merge(%{awaiting: MapSet.new(), synced_all: false, synced_types: MapSet.new()})
@@ -515,7 +516,7 @@ defmodule HologramSyncTests.Consistency.Client do
   # A cut while the client waits to reconnect takes that reconnect back, so it's recorded too: the
   # run reads a client's return as the first connect after its cut.
   defp cut_stream(%{stream: nil} = state),
-    do: event(cancel_reconnect(state), :closed, %{cause: :cut})
+    do: event(lose_send(cancel_reconnect(state), :cut), :closed, %{cause: :cut})
 
   defp cut_stream(state), do: cancel_reconnect(close(state, :cut))
 
@@ -556,8 +557,9 @@ defmodule HologramSyncTests.Consistency.Client do
     event(lose_send(closed, reason), :closed, %{cause: reason})
   end
 
-  # A cut or a reload loses the send in flight, which the next open makes again. A stream ending on
-  # its own leaves it, as a browser's post outlives its stream. A stalled queue stays stalled.
+  # A cut or a reload loses the send in flight, which the next open makes again, whether or not the
+  # stream had already ended. A stream ending on its own leaves it, as a browser's post outlives its
+  # stream. A stalled queue stays stalled.
   defp lose_send(%{sending: {_seq, _attempt}} = state, reason) when reason in [:cut, :reload],
     do: %{state | sending: nil}
 
