@@ -356,6 +356,7 @@ defmodule HologramSyncTests.Consistency.Run do
             dead,
             &%{client: &1.name, failure: dead_failure(&1.pid)}
           ) ++
+          unread_batches(reports, unknown) ++
           for(
             report <- reports,
             %{kind: :failure} = failure <- report.events,
@@ -400,6 +401,16 @@ defmodule HologramSyncTests.Consistency.Run do
       {_client, report}, {reports, dead} -> {[report | reports], dead}
     end)
     |> then(fn {reports, dead} -> {Enum.reverse(reports), Enum.reverse(dead)} end)
+  end
+
+  # A client that came back after failing to tell its batches had them left out of check 5, so it
+  # counts as a failure of its own. One that stayed dead is a failure already.
+  defp unread_batches(reports, unknown) do
+    for %{batches: %{replica_id: replica_id}} = report <- reports,
+        replica_id != nil,
+        MapSet.member?(unknown, replica_id) do
+      %{client: report.name, failure: "stopped answering when its batches were read"}
+    end
   end
 
   # A client still alive stopped answering - stuck in a callback - and one that died says why.
