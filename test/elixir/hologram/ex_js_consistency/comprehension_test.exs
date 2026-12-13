@@ -122,6 +122,27 @@ defmodule Hologram.ExJsConsistency.ComprehensionTest do
 
       assert result == [1, 2, 3]
     end
+
+    test "binds variables that later filters and the mapper can use" do
+      result = for x <- [1, 2], y = x * 2, y < 3, do: {x, y}
+
+      assert result == [{1, 2}]
+    end
+
+    test "binds variables that a later generator can use" do
+      result = for x <- [1, 2], y = x, z <- [y], do: z
+
+      assert result == [1, 2]
+    end
+
+    test "a variable a filter binds shadows the outer one only inside the comprehension" do
+      y = 100
+
+      result = for x <- [1, 2], y = x * 2, do: y
+
+      assert result == [2, 4]
+      assert y == 100
+    end
   end
 
   describe "reducer" do
@@ -177,6 +198,15 @@ defmodule Hologram.ExJsConsistency.ComprehensionTest do
         end
 
       assert result == 306
+    end
+
+    test "filters bind variables that later filters and the reducer clauses can use" do
+      result =
+        for x <- [1, 2], y = x * 2, y < 3, reduce: 0 do
+          acc -> acc + y
+        end
+
+      assert result == 2
     end
 
     test "dispatches to the clause matching the accumulator" do

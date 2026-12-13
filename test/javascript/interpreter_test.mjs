@@ -381,6 +381,47 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("binds variables that later filters and the mapper can use", async () => {
+      // for x <- [1, 2], y = x * 2, y < 3, do: {x, y}
+
+      const generator = {
+        type: "generator",
+        match: Type.variablePattern("x"),
+        guards: [],
+        body: async (_context) => Type.list([Type.integer(1), Type.integer(2)]),
+      };
+
+      const filter1 = {
+        type: "filter",
+        filter: async (context) =>
+          Interpreter.matchOperator(
+            Erlang["*/2"](context.vars.x, Type.integer(2)),
+            Type.variablePattern("y"),
+            context,
+          ),
+      };
+
+      const filter2 = {
+        type: "filter",
+        filter: async (context) =>
+          Erlang["</2"](context.vars.y, Type.integer(3)),
+      };
+
+      const result = await Interpreter.asyncComprehension(
+        [generator, filter1, filter2],
+        Type.list(),
+        false,
+        async (context) => Type.tuple([context.vars.x, context.vars.y]),
+        context,
+      );
+
+      const expected = Type.list([
+        Type.tuple([Type.integer(1), Type.integer(2)]),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
     it("removes duplicate results when the unique flag is set", async () => {
       // for x <- [1, 2, 1], uniq: true, do: x
 
@@ -2815,6 +2856,123 @@ describe("Interpreter", () => {
 
         assert.deepStrictEqual(result, expected);
       });
+
+      it("binds variables that later filters and the mapper can use", () => {
+        // for x <- [1, 2], y = x * 2, y < 3, do: {x, y}
+
+        const generator = {
+          type: "generator",
+          match: Type.variablePattern("x"),
+          guards: [],
+          body: (_context) => Type.list([Type.integer(1), Type.integer(2)]),
+        };
+
+        const filter1 = {
+          type: "filter",
+          filter: (context) =>
+            Interpreter.matchOperator(
+              Erlang["*/2"](context.vars.x, Type.integer(2)),
+              Type.variablePattern("y"),
+              context,
+            ),
+        };
+
+        const filter2 = {
+          type: "filter",
+          filter: (context) => Erlang["</2"](context.vars.y, Type.integer(3)),
+        };
+
+        const result = Interpreter.comprehension(
+          [generator, filter1, filter2],
+          Type.list(),
+          false,
+          (context) => Type.tuple([context.vars.x, context.vars.y]),
+          context,
+        );
+
+        const expected = Type.list([
+          Type.tuple([Type.integer(1), Type.integer(2)]),
+        ]);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("binds variables that a later generator can use", () => {
+        // for x <- [1, 2], y = x, z <- [y], do: z
+
+        const generator1 = {
+          type: "generator",
+          match: Type.variablePattern("x"),
+          guards: [],
+          body: (_context) => Type.list([Type.integer(1), Type.integer(2)]),
+        };
+
+        const filter = {
+          type: "filter",
+          filter: (context) =>
+            Interpreter.matchOperator(
+              context.vars.x,
+              Type.variablePattern("y"),
+              context,
+            ),
+        };
+
+        const generator2 = {
+          type: "generator",
+          match: Type.variablePattern("z"),
+          guards: [],
+          body: (context) => Type.list([context.vars.y]),
+        };
+
+        const result = Interpreter.comprehension(
+          [generator1, filter, generator2],
+          Type.list(),
+          false,
+          (context) => context.vars.z,
+          context,
+        );
+
+        const expected = Type.list([Type.integer(1), Type.integer(2)]);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("a variable a filter binds shadows the outer one only inside the comprehension", () => {
+        // y = 100
+        // for x <- [1, 2], y = x * 2, do: y
+
+        context = contextFixture({vars: {y: Type.integer(100)}});
+
+        const generator = {
+          type: "generator",
+          match: Type.variablePattern("x"),
+          guards: [],
+          body: (_context) => Type.list([Type.integer(1), Type.integer(2)]),
+        };
+
+        const filter = {
+          type: "filter",
+          filter: (context) =>
+            Interpreter.matchOperator(
+              Erlang["*/2"](context.vars.x, Type.integer(2)),
+              Type.variablePattern("y"),
+              context,
+            ),
+        };
+
+        const result = Interpreter.comprehension(
+          [generator, filter],
+          Type.list(),
+          false,
+          (context) => context.vars.y,
+          context,
+        );
+
+        const expected = Type.list([Type.integer(2), Type.integer(4)]);
+
+        assert.deepStrictEqual(result, expected);
+        assert.deepStrictEqual(context.vars, {y: Type.integer(100)});
+      });
     });
 
     describe("unique", () => {
@@ -3164,6 +3322,49 @@ describe("Interpreter", () => {
       );
 
       assert.deepStrictEqual(result, Type.integer(306));
+    });
+
+    it("filters bind variables that later filters and the reducer clauses can use", () => {
+      // for x <- [1, 2], y = x * 2, y < 3, reduce: 0 do
+      //   acc -> acc + y
+      // end
+
+      const generator = {
+        type: "generator",
+        match: Type.variablePattern("x"),
+        guards: [],
+        body: (_context) => Type.list([Type.integer(1), Type.integer(2)]),
+      };
+
+      const filter1 = {
+        type: "filter",
+        filter: (context) =>
+          Interpreter.matchOperator(
+            Erlang["*/2"](context.vars.x, Type.integer(2)),
+            Type.variablePattern("y"),
+            context,
+          ),
+      };
+
+      const filter2 = {
+        type: "filter",
+        filter: (context) => Erlang["</2"](context.vars.y, Type.integer(3)),
+      };
+
+      const clause = {
+        match: Type.variablePattern("acc"),
+        guards: [],
+        body: (context) => Erlang["+/2"](context.vars.acc, context.vars.y),
+      };
+
+      const result = Interpreter.comprehensionReduce(
+        [generator, filter1, filter2],
+        Type.integer(0),
+        [clause],
+        context,
+      );
+
+      assert.deepStrictEqual(result, Type.integer(2));
     });
 
     it("dispatches to the clause matching the accumulator", () => {

@@ -2886,6 +2886,9 @@ export default class Interpreter {
 
     if (qualifier.type === "filter") {
       if (Type.isTruthy(qualifier.filter(context))) {
+        // Commits in place: the context is the per-item clone the generator made.
+        Interpreter.updateVarsToMatchedValues(context);
+
         Interpreter.#walkComprehension(qualifiers, index + 1, context, onLeaf);
       }
 
@@ -2972,6 +2975,9 @@ export default class Interpreter {
 
     if (qualifier.type === "filter") {
       if (Type.isTruthy(await qualifier.filter(context))) {
+        // Commits in place: the context is the per-item clone the generator made.
+        Interpreter.updateVarsToMatchedValues(context);
+
         await Interpreter.#asyncWalkComprehension(
           qualifiers,
           index + 1,
