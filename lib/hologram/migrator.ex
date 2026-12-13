@@ -1269,9 +1269,10 @@ defmodule Hologram.Migrator do
 
     actual = actual_schema()
 
+    # No aside: a replaced enum type moved aside here would be committed with nothing after it.
     renames =
       actual
-      |> Schema.diff(expected)
+      |> Schema.diff(expected, aside: false)
       |> Enum.filter(&(&1.op in @rename_ops))
 
     if renames != [] do
@@ -1537,8 +1538,9 @@ defmodule Hologram.Migrator do
     actual = actual_schema()
     plan_names = IndexPlan.owned_index_names(actual)
 
+    # No aside: a replaced enum type moved aside would be described under a name nobody chose.
     actual
-    |> Schema.diff(Schema.from_mapping(mapping))
+    |> Schema.diff(Schema.from_mapping(mapping), aside: false)
     |> Enum.reject(&(&1.op == :drop_index and MapSet.member?(plan_names, &1.index)))
   end
 
