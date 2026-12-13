@@ -2044,6 +2044,31 @@ defmodule Hologram.Sync.DispatcherTest do
 
       settle(dispatcher)
     end
+
+    # A first delay no look scheduled with it can end during the test, so the look stays pending.
+    test "starts the wait over when it's checked while a look is pending" do
+      {:ok, checked_agent} = Agent.start_link(fn -> false end)
+
+      dispatcher =
+        start_dispatcher!(
+          final_checked: fn -> Agent.get(checked_agent, & &1) end,
+          unchecked_retry_ms: :timer.seconds(30)
+        )
+
+      wait_until(fn ->
+        :sys.get_state(dispatcher).unchecked_retry_next_ms == :timer.seconds(60)
+      end)
+
+      Agent.update(checked_agent, fn _checked -> true end)
+      wake(dispatcher)
+
+      state = :sys.get_state(dispatcher)
+
+      assert state.recheck_scheduled
+      assert state.unchecked_retry_next_ms == nil
+
+      settle(dispatcher)
+    end
   end
 
   defp flush_rechecks(dispatcher) do

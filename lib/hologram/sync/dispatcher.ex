@@ -731,7 +731,11 @@ defmodule Hologram.Sync.Dispatcher do
     end
   end
 
-  defp schedule_recheck(state), do: state
+  # A look already scheduled stays the only one, but a limit checked meanwhile still starts the wait
+  # over, so a doubt added before that look comes waits the first delay again.
+  defp schedule_recheck(state) do
+    if state.limit_checked.(), do: %{state | unchecked_retry_next_ms: nil}, else: state
+  end
 
   defp schedule_recheck_in(state, interval_ms) do
     Process.send_after(self(), :recheck, interval_ms)
