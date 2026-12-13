@@ -7,6 +7,20 @@ import Interpreter from "./interpreter.mjs";
 import Serializer from "./serializer.mjs";
 import Utils from "./utils.mjs";
 
+const TERM_TYPES = new Set([
+  "anonymous_function",
+  "atom",
+  "bitstring",
+  "float",
+  "integer",
+  "list",
+  "map",
+  "pid",
+  "port",
+  "reference",
+  "tuple",
+]);
+
 export default class Type {
   static actionStruct(data = {}) {
     let {name, params, target, delay} = data;
@@ -57,6 +71,11 @@ export default class Type {
 
   static atom(value) {
     return {type: "atom", value: value};
+  }
+
+  // Returns the atom's text, e.g. "Elixir.MyModule" for an alias.
+  static atomToString(atom) {
+    return atom.value;
   }
 
   // A string is text unless an encoding says otherwise, the default Buffer.from() has as well.
@@ -255,6 +274,11 @@ export default class Type {
     return {type: "float", value: value};
   }
 
+  // Returns the float as a JS number.
+  static floatToNumber(float) {
+    return float.value;
+  }
+
   static functionCapture(
     capturedModule,
     capturedFunction,
@@ -292,6 +316,17 @@ export default class Type {
     }
 
     return {type: "integer", value: value};
+  }
+
+  // Returns the integer as a BigInt, for BigInt arithmetic.
+  static integerToBigInt(integer) {
+    return integer.value;
+  }
+
+  // Returns the integer as a JS number, for indexes, sizes and Math. Beyond 2^53 it loses
+  // precision, but comparing against a small constant, e.g. integerToNumber(x) === 1, stays exact.
+  static integerToNumber(integer) {
+    return Number(integer.value);
   }
 
   static isAlias(term) {
@@ -397,6 +432,10 @@ export default class Type {
 
   static isMap(term) {
     return term.type === "map";
+  }
+
+  static isMatchPattern(term) {
+    return term.type === "match_pattern";
   }
 
   static isMatchPlaceholder(term) {
@@ -644,6 +683,13 @@ export default class Type {
     return Type.atom("nil");
   }
 
+  // Returns an integer or float term's value as a JS number or BigInt, only for <, >, <= and >=
+  // between number terms (JS orders numbers and BigInts exactly across both).
+  // Never use it for === or arithmetic, where the two kinds don't mix.
+  static numberValue(term) {
+    return term.value;
+  }
+
   static pid(node, segments, origin = "server") {
     return {type: "pid", node: node, origin: origin, segments: segments};
   }
@@ -707,6 +753,14 @@ export default class Type {
   // The array may be the tuple's own storage, so callers must not mutate it.
   static tupleToArray(tuple) {
     return tuple.data;
+  }
+
+  // Returns the term's type name, e.g. "atom" or "tuple", for switch statements that dispatch
+  // on it, or undefined for anything that is not a term (null, JS values, pattern nodes).
+  static typeOf(value) {
+    const type = value?.type;
+
+    return TERM_TYPES.has(type) ? type : undefined;
   }
 
   static variablePattern(name) {

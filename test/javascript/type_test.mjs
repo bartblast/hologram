@@ -95,6 +95,16 @@ describe("Type", () => {
     assert.deepStrictEqual(result, expected);
   });
 
+  describe("atomToString()", () => {
+    it("plain atom", () => {
+      assert.equal(Type.atomToString(Type.atom("abc")), "abc");
+    });
+
+    it("alias", () => {
+      assert.equal(Type.atomToString(Type.alias("Aaa.Bbb")), "Elixir.Aaa.Bbb");
+    });
+  });
+
   describe("bitstring()", () => {
     it("builds bitstring from string value", () => {
       const result = Type.bitstring("abc");
@@ -715,6 +725,20 @@ describe("Type", () => {
     assert.deepStrictEqual(result, expected);
   });
 
+  describe("floatToNumber()", () => {
+    it("positive float", () => {
+      assert.equal(Type.floatToNumber(Type.float(1.5)), 1.5);
+    });
+
+    it("negative float", () => {
+      assert.equal(Type.floatToNumber(Type.float(-2.25)), -2.25);
+    });
+
+    it("negative zero", () => {
+      assert.isTrue(Object.is(Type.floatToNumber(Type.float(-0.0)), -0));
+    });
+  });
+
   it("functionCapture()", () => {
     ERTS.funSequence.reset();
 
@@ -789,6 +813,38 @@ describe("Type", () => {
       const expected = {type: "integer", value: 1n};
 
       assert.deepStrictEqual(result, expected);
+    });
+  });
+
+  describe("integerToBigInt()", () => {
+    it("positive integer", () => {
+      assert.equal(Type.integerToBigInt(Type.integer(123)), 123n);
+    });
+
+    it("negative integer", () => {
+      assert.equal(Type.integerToBigInt(Type.integer(-123)), -123n);
+    });
+
+    it("integer beyond 2^53", () => {
+      const value = 2n ** 60n + 1n;
+      assert.equal(Type.integerToBigInt(Type.integer(value)), value);
+    });
+  });
+
+  describe("integerToNumber()", () => {
+    it("positive integer", () => {
+      assert.equal(Type.integerToNumber(Type.integer(123)), 123);
+    });
+
+    it("negative integer", () => {
+      assert.equal(Type.integerToNumber(Type.integer(-123)), -123);
+    });
+
+    it("integer beyond 2^53 loses precision", () => {
+      const result = Type.integerToNumber(Type.integer(2n ** 60n + 1n));
+
+      assert.equal(result, Number(2n ** 60n + 1n));
+      assert.equal(result, 2 ** 60);
     });
   });
 
@@ -1189,6 +1245,21 @@ describe("Type", () => {
     it("returns false if the term is not a map", () => {
       const term = Type.atom("abc");
       assert.isFalse(Type.isMap(term));
+    });
+  });
+
+  describe("isMatchPattern()", () => {
+    it("returns true if the given object is a match pattern", () => {
+      const pattern = Type.matchPattern(
+        Type.variablePattern("x"),
+        Type.integer(1),
+      );
+
+      assert.isTrue(Type.isMatchPattern(pattern));
+    });
+
+    it("returns false if the given object is not a match pattern", () => {
+      assert.isFalse(Type.isMatchPattern(Type.atom("abc")));
     });
   });
 
@@ -2200,6 +2271,33 @@ describe("Type", () => {
     assert.deepStrictEqual(Type.nil(), Type.atom("nil"));
   });
 
+  describe("numberValue()", () => {
+    it("orders an integer against a float", () => {
+      const integer = Type.numberValue(Type.integer(1));
+      const float = Type.numberValue(Type.float(1.5));
+
+      assert.isTrue(integer < float);
+      assert.isTrue(float > integer);
+      assert.isFalse(integer >= float);
+    });
+
+    it("orders an integer against an equal float", () => {
+      const integer = Type.numberValue(Type.integer(2));
+      const float = Type.numberValue(Type.float(2.0));
+
+      assert.isTrue(integer <= float);
+      assert.isTrue(integer >= float);
+    });
+
+    it("orders an integer beyond 2^53 against a float", () => {
+      const integer = Type.numberValue(Type.integer(2n ** 60n + 1n));
+      const float = Type.numberValue(Type.float(2 ** 60));
+
+      assert.isTrue(integer > float);
+      assert.isFalse(integer <= float);
+    });
+  });
+
   it("pid()", () => {
     const result = Type.pid("my_node@my_host", [0, 11, 222], "client");
 
@@ -2375,6 +2473,85 @@ describe("Type", () => {
         Type.integer(1),
         Type.atom("a"),
       ]);
+    });
+  });
+
+  describe("typeOf()", () => {
+    it("anonymous function", () => {
+      const term = Type.anonymousFunction(
+        "dummyArity",
+        "dummyClauses",
+        "dummyContext",
+      );
+
+      assert.equal(Type.typeOf(term), "anonymous_function");
+    });
+
+    it("atom", () => {
+      assert.equal(Type.typeOf(Type.atom("abc")), "atom");
+    });
+
+    it("bitstring", () => {
+      assert.equal(Type.typeOf(Type.bitstring("abc")), "bitstring");
+    });
+
+    it("float", () => {
+      assert.equal(Type.typeOf(Type.float(1.5)), "float");
+    });
+
+    it("integer", () => {
+      assert.equal(Type.typeOf(Type.integer(1)), "integer");
+    });
+
+    it("list", () => {
+      assert.equal(Type.typeOf(Type.list([Type.integer(1)])), "list");
+    });
+
+    it("map", () => {
+      assert.equal(Type.typeOf(Type.map()), "map");
+    });
+
+    it("pid", () => {
+      const term = Type.pid("my_node@my_host", [0, 11, 222]);
+      assert.equal(Type.typeOf(term), "pid");
+    });
+
+    it("port", () => {
+      const term = Type.port("nonode@nohost", [0, 11]);
+      assert.equal(Type.typeOf(term), "port");
+    });
+
+    it("reference", () => {
+      const term = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+      assert.equal(Type.typeOf(term), "reference");
+    });
+
+    it("tuple", () => {
+      assert.equal(Type.typeOf(Type.tuple([Type.integer(1)])), "tuple");
+    });
+
+    it("null", () => {
+      assert.isUndefined(Type.typeOf(null));
+    });
+
+    it("undefined", () => {
+      assert.isUndefined(Type.typeOf(undefined));
+    });
+
+    it("JS string", () => {
+      assert.isUndefined(Type.typeOf("atom"));
+    });
+
+    it("JS array", () => {
+      assert.isUndefined(Type.typeOf([Type.atom("abc")]));
+    });
+
+    it("plain object", () => {
+      assert.isUndefined(Type.typeOf({a: 1}));
+    });
+
+    it("pattern node", () => {
+      assert.isUndefined(Type.typeOf(Type.variablePattern("x")));
     });
   });
 
