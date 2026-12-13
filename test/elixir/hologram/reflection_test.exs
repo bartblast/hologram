@@ -141,6 +141,22 @@ defmodule Hologram.ReflectionTest do
     end)
   end
 
+  # Takes Mix's consolidation dir off the code path, as it is during mix compile until Mix puts it there,
+  # and puts it back when the test exits. Returns the dir.
+  defp take_consolidation_dir_off_code_path do
+    consolidation_dir = Path.expand(Mix.Project.consolidation_path())
+
+    # The test build consolidates protocols.
+    assert File.dir?(consolidation_dir)
+
+    Code.delete_path(consolidation_dir)
+    on_exit(fn -> Code.prepend_path(consolidation_dir) end)
+
+    refute String.to_charlist(consolidation_dir) in :code.get_path()
+
+    consolidation_dir
+  end
+
   # Leaves the beam on a code path added for the test, so that the module exists on disk only.
   defp write_unloaded_beam(module, tmp_subdir, bytecode) do
     ebin_dir = Path.join([tmp_dir(), "tests", "reflection", tmp_subdir, "ebin"])
@@ -1141,6 +1157,15 @@ defmodule Hologram.ReflectionTest do
       assert list_consolidated_beams()[Enumerable] == beam_path
     end
 
+    test "lists the consolidated beams of Mix's consolidation dir while it's off the code path" do
+      consolidation_dir = take_consolidation_dir_off_code_path()
+
+      assert list_consolidated_beams()[Enumerable] ==
+               consolidation_dir
+               |> Path.join("Elixir.Enumerable.beam")
+               |> String.to_charlist()
+    end
+
     test "takes a module from the first consolidated directory on the code path" do
       base_dir = Path.join([tmp_dir(), "tests", "reflection", "list_consolidated_beams_0"])
       first_dir = Path.join([base_dir, "first", "consolidated"])
@@ -1219,6 +1244,17 @@ defmodule Hologram.ReflectionTest do
 
       # The test build consolidates protocols.
       assert :string.find(beam_path, ~c"/consolidated/") != :nomatch
+
+      assert {Enumerable, beam_path} in list_editable_beams()
+    end
+
+    test "lists a consolidated protocol from its consolidated beam while the consolidated dir is off the code path" do
+      consolidation_dir = take_consolidation_dir_off_code_path()
+
+      beam_path =
+        consolidation_dir
+        |> Path.join("Elixir.Enumerable.beam")
+        |> String.to_charlist()
 
       assert {Enumerable, beam_path} in list_editable_beams()
     end
