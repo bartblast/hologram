@@ -38,10 +38,21 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.draft && 'draft-' || '' }}${{ (github.event_name == 'push' && github.run_id) || github.event.pull_request.number || github.ref_name }}
   cancel-in-progress: true
 
+# - Every job and test step has a time limit, so a hung job ends instead of running until
+#   GitHub's 6 hour default, holding a runner and hiding its log.
+# - A test step that passes its limit fails, so the diagnostics steps after it still run. A job
+#   that passes its limit is cancelled and skips them, which is why each job limit leaves room
+#   after its test step.
+# - A step limit is twice the step's longest successful time, rounded up to a multiple of 5,
+#   at least 10. A job limit is the larger of twice the job's longest successful time and its
+#   step limit plus 10, rounded up to a multiple of 5, at least 20.
+# - The job limit also caps the retries of the deps download steps.
+# - Raise a limit when a job or step grows close to it.
 jobs:
   lib_tests:
     runs-on: ${{ matrix.os }}
     if: ${{ !github.event.pull_request.draft }}
+    timeout-minutes: 40
     name: Lib Tests on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
     strategy:
       fail-fast: false
@@ -163,15 +174,18 @@ jobs:
       - name: Run lib Elixir tests
         env:
           ELIXIR_ERL_OPTIONS: ${{ runner.os == 'Linux' && '+MIscs 4096' || '' }}
+        timeout-minutes: 30
         run: mix test --warnings-as-errors --exclude consistency --exclude compile_task --exclude database
 
       # Step: Execute lib JavaScript tests.
       - name: Run lib JavaScript tests
+        timeout-minutes: 10
         run: mix test.js
 
   lib_compile_task_tests:
     runs-on: ${{ matrix.os }}
     if: ${{ !github.event.pull_request.draft }}
+    timeout-minutes: 45
     name: Lib Compile Task Tests on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}
     strategy:
       fail-fast: false
@@ -252,11 +266,13 @@ jobs:
       # --exclude database tells the suite's test helper not to boot the database, so this job
       # needs no server.
       - name: Run lib compile task tests
+        timeout-minutes: 35
         run: mix test --warnings-as-errors --exclude database test/elixir/mix/tasks/compile/hologram_test.exs
 
   lib_database_tests:
     runs-on: ${{ matrix.os }}
     if: ${{ !github.event.pull_request.draft }}
+    timeout-minutes: 40
     name: Lib Database Tests (partition ${{ matrix.partition }} of ${{ matrix.partitions }}) on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}
     strategy:
       fail-fast: false
@@ -665,6 +681,7 @@ jobs:
       # Mix sorts the test files and deals them out in turn across the partitions, selecting
       # this runner's share with MIX_TEST_PARTITION.
       - name: Run lib database tests
+        timeout-minutes: 30
         run: mix test --warnings-as-errors --only database --partitions ${{ matrix.partitions }}
 
       # Step: On failure, put the server's whole log next to the samples. The Windows server
@@ -688,6 +705,7 @@ jobs:
   lib_checks:
     runs-on: ubuntu-latest
     if: ${{ !github.event.pull_request.draft }}
+    timeout-minutes: 20
     name: Lib Checks on ubuntu-latest, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
     strategy:
       fail-fast: false
@@ -860,11 +878,13 @@ jobs:
       # Step: Execute lib Elixir consistency tests. --exclude database tells the suite's test
       # helper not to boot the database, so this job needs no server.
       - name: Run lib Elixir consistency tests
+        timeout-minutes: 10
         run: mix test --warnings-as-errors --only consistency --exclude database
 
   feature_tests:
     runs-on: ubuntu-latest
     if: ${{ !github.event.pull_request.draft }}
+    timeout-minutes: 35
     name: Feature Tests (partition ${{ matrix.partition }}) on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
     defaults:
       run:
@@ -1068,6 +1088,7 @@ jobs:
       # picked up without a list to maintain. Must stay in sync with the partition
       # matrix above.
       - name: Run feature tests app Elixir tests
+        timeout-minutes: 25
         run: mix test --warnings-as-errors --partitions 8
 
       # Step: Archive the browser screenshots of tests that failed.
@@ -1095,6 +1116,7 @@ jobs:
     # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    timeout-minutes: 20
     name: Feature Tests over HTTPS on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
     defaults:
       run:
@@ -1198,6 +1220,7 @@ jobs:
       # the suite doesn't touch the transport and runs over HTTP/1.1 in feature_tests. The
       # codebase checks run there too, so this job repeats none of them.
       - name: Run feature tests app Elixir tests over HTTPS
+        timeout-minutes: 10
         run: mix test --warnings-as-errors test/commands_test.exs test/realtime_test.exs test/sse_response_test.exs
 
       # Step: Archive the browser screenshots of tests that failed.
@@ -1225,6 +1248,7 @@ jobs:
     # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    timeout-minutes: 20
     name: Cluster Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
     defaults:
       run:
@@ -1368,6 +1392,7 @@ jobs:
 
       # Step: Execute cluster tests app Elixir tests.
       - name: Run cluster tests app Elixir tests
+        timeout-minutes: 10
         run: mix test --warnings-as-errors
 
       # Step: Archive the browser screenshots of tests that failed.
@@ -1394,6 +1419,7 @@ jobs:
     # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    timeout-minutes: 20
     name: Cowboy Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
     defaults:
       run:
@@ -1549,6 +1575,7 @@ jobs:
 
       # Step: Execute cowboy tests app Elixir tests.
       - name: Run cowboy tests app Elixir tests
+        timeout-minutes: 10
         run: mix test --warnings-as-errors
 
       # Step: Archive the browser screenshots of tests that failed.
@@ -1575,6 +1602,7 @@ jobs:
     # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    timeout-minutes: 20
     name: Ecosystem Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
     defaults:
       run:
@@ -1710,6 +1738,7 @@ jobs:
 
       # Step: Execute ecosystem tests app Elixir tests.
       - name: Run ecosystem tests app Elixir tests
+        timeout-minutes: 10
         run: mix test --warnings-as-errors
 
       # Step: Archive the browser screenshots of tests that failed.
@@ -1736,6 +1765,7 @@ jobs:
     # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    timeout-minutes: 20
     name: Minimal Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
     defaults:
       run:
@@ -1871,6 +1901,7 @@ jobs:
 
       # Step: Execute minimal tests app Elixir tests.
       - name: Run minimal tests app Elixir tests
+        timeout-minutes: 10
         run: mix test --warnings-as-errors
   sync_tests:
     runs-on: ubuntu-latest
@@ -1879,6 +1910,7 @@ jobs:
     # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    timeout-minutes: 20
     name: Sync Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
     defaults:
       run:
@@ -2022,6 +2054,7 @@ jobs:
 
       # Step: Execute sync tests app Elixir tests.
       - name: Run sync tests app Elixir tests
+        timeout-minutes: 10
         run: mix test --warnings-as-errors
 
       # Step: Archive the randomized consistency run's trace when it failed.
@@ -2039,6 +2072,7 @@ jobs:
     # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    timeout-minutes: 20
     name: Umbrella Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
     defaults:
       run:
@@ -2193,6 +2227,7 @@ jobs:
 
       # Step: Execute umbrella tests app Elixir tests.
       - name: Run umbrella tests app Elixir tests
+        timeout-minutes: 10
         run: mix test --warnings-as-errors
 
       # Step: Archive the browser screenshots of tests that failed.
