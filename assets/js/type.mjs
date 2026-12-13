@@ -195,6 +195,24 @@ export default class Type {
     ]);
   }
 
+  // Returns the list [head | tail]. A list tail gets the head in front, so [1 | [2 | 3]] is
+  // [1, 2 | 3]; any other tail makes the improper list [head | tail].
+  static cons(head, tail) {
+    if (Type.isList(tail)) {
+      if (tail.data.length === 0) {
+        return Type.list([head]);
+      }
+
+      return {
+        type: "list",
+        data: [head, ...tail.data],
+        isProper: tail.isProper,
+      };
+    }
+
+    return Type.improperList([head, tail]);
+  }
+
   static consPattern(head, tail) {
     return {type: "cons_pattern", head: head, tail: tail};
   }
@@ -336,6 +354,10 @@ export default class Type {
     return term.type === "cons_pattern";
   }
 
+  static isEmptyList(term) {
+    return Type.isList(term) && term.data.length === 0;
+  }
+
   static isFalse(term) {
     return Type.isAtom(term) && term.value === "false";
   }
@@ -462,6 +484,55 @@ export default class Type {
 
   static keywordList(data = []) {
     return Type.list(data.map((item) => Type.tuple(item)));
+  }
+
+  // Returns what is left after count cells: the list itself for 0, the empty list or the
+  // improper tail after every head. Dropping more than the heads is the caller's bug.
+  static listDrop(list, count) {
+    if (count === 0) {
+      return list;
+    }
+
+    const length = list.data.length;
+
+    if (list.isProper) {
+      return Type.list(list.data.slice(count));
+    }
+
+    if (count === length - 1) {
+      return list.data[length - 1];
+    }
+
+    return Type.improperList(list.data.slice(count));
+  }
+
+  // Returns the first element of a non-empty list. On an empty list it's the caller's bug.
+  static listHead(list) {
+    return list.data[0];
+  }
+
+  // Returns a single-pass iterator over the items listToArray gives: an improper list
+  // yields its tail last. Use it to walk a whole list instead of repeated listTail.
+  static listItems(list) {
+    return list.data.values();
+  }
+
+  // Returns the number of items listToArray gives (an improper list counts its tail).
+  static listLength(list) {
+    return list.data.length;
+  }
+
+  // Returns the rest after the head, the way tl/1 does: a proper list, the tail term of a
+  // 2-item improper list, or an improper list of the rest. On an empty list it's the caller's
+  // bug. It copies today, so walk lists with listItems and skip cells with listDrop.
+  static listTail(list) {
+    return Type.listDrop(list, 1);
+  }
+
+  // Returns the items as an array, an improper list as its heads then its tail.
+  // The array may be the list's own storage, so callers must not mutate it.
+  static listToArray(list) {
+    return list.data;
   }
 
   static map(data = []) {
