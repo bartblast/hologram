@@ -772,13 +772,14 @@ defmodule Hologram.Policy.EdgesTest do
     end
   end
 
-  # The cache is one term for the whole node, so these leave it empty, for the next read to derive
-  # the project's real index.
+  # The cache is one term for the whole node, and it is derived from the model cache, which an
+  # earlier test may have left holding something other than the project's model. So these empty
+  # both before and after, for the next read to derive the project's real index.
   describe "index/1" do
     setup do
-      on_exit(&reset_caches/0)
+      on_exit(&reset_model_caches/0)
 
-      reset_caches()
+      reset_model_caches()
     end
 
     test "derives the index of the project's compiled data model" do
@@ -874,9 +875,9 @@ defmodule Hologram.Policy.EdgesTest do
 
   describe "index/2" do
     setup do
-      on_exit(&reset_caches/0)
+      on_exit(&reset_model_caches/0)
 
-      reset_caches()
+      reset_model_caches()
     end
 
     @paths_by_type %{Related.Module1 => [{[:place], Related.Module2, [:city]}]}
@@ -940,9 +941,9 @@ defmodule Hologram.Policy.EdgesTest do
 
   describe "reset_index_cache/0" do
     setup do
-      on_exit(&reset_caches/0)
+      on_exit(&reset_model_caches/0)
 
-      reset_caches()
+      reset_model_caches()
     end
 
     test "drops the cached index" do
@@ -979,12 +980,5 @@ defmodule Hologram.Policy.EdgesTest do
     for {{{Hologram.Policy.Edges, :stand_ins_index}, _verdicts?, _paths} = key, _index} <-
           :persistent_term.get(),
         do: key
-  end
-
-  # The index is derived from the model cache, which an earlier test may have left holding
-  # something other than the project's model.
-  defp reset_caches do
-    Model.reset_caches()
-    reset_index_cache()
   end
 end

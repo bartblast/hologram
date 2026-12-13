@@ -208,7 +208,7 @@ defmodule Hologram.Entity.ModelTest do
 
   describe "current/0" do
     setup do
-      on_exit(&reset_caches/0)
+      on_exit(&reset_model_caches/0)
 
       reset_caches()
     end
@@ -3037,6 +3037,20 @@ defmodule Hologram.Entity.ModelTest do
       assert_error Hologram.CompileError, expected_msg, fn -> fold(model, ops) end
     end
 
+    test "accepts a user entity type change whose grants an earlier piece deleted" do
+      model =
+        empty()
+        |> fold([
+          %{op: :create_entity_type, entity_type: MyApp.Account, line: 3},
+          %{op: :create_entity_type, entity_type: MyApp.User, line: 4}
+        ])
+        |> Map.put(:user_entity_type, MyApp.User)
+
+      ops = [%{op: :set_user_entity_type, entity_type: MyApp.Account, line: 5}]
+
+      assert fold(model, ops, grants_deleted: true).user_entity_type == MyApp.Account
+    end
+
     test "raises when the user entity type is removed without deleting the grants" do
       model =
         empty()
@@ -3694,7 +3708,7 @@ defmodule Hologram.Entity.ModelTest do
 
   describe "identified/0" do
     setup do
-      on_exit(&reset_caches/0)
+      on_exit(&reset_model_caches/0)
 
       reset_caches()
     end
@@ -3750,7 +3764,7 @@ defmodule Hologram.Entity.ModelTest do
 
   describe "put_facts/3" do
     setup do
-      on_exit(&reset_caches/0)
+      on_exit(&reset_model_caches/0)
 
       reset_caches()
     end
@@ -3954,7 +3968,7 @@ defmodule Hologram.Entity.ModelTest do
     end
 
     test "says a build declaring no entity type has no data model" do
-      on_exit(&reset_caches/0)
+      on_exit(&reset_model_caches/0)
 
       put_facts([], [], nil)
 

@@ -2,7 +2,7 @@ defmodule HologramFeatureTests.WriteQueuePage do
   use Hologram.Page
   use Hologram.DB
 
-  alias Hologram.BatchTooLargeError
+  alias Hologram.WriteBatchTooLargeError
   alias HologramFeatureTests.Components.ActionWrites.Todos
   alias HologramFeatureTests.Entities.Todo
   alias HologramFeatureTests.Entities.User
@@ -77,16 +77,17 @@ defmodule HologramFeatureTests.WriteQueuePage do
     put_state(component, :result, "created_#{todo.title}")
   end
 
-  # One title alone is over the batch limit, so the write is refused in the browser.
+  # One title alone is over the batch limit the app sets in its config, though under the default
+  # one, so the write is refused in the browser only if the setting reached it.
   def action(:create_oversized, _params, component) do
     {:ok, _todo} =
-      %{title: String.duplicate("x", 8_000_000)}
+      %{title: String.duplicate("x", 2_000_001)}
       |> Todo.new()
       |> DB.create()
 
     put_state(component, :result, "created_oversized")
   rescue
-    error in BatchTooLargeError ->
+    error in WriteBatchTooLargeError ->
       put_state(component, :result, error.message)
   end
 

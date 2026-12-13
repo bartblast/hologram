@@ -20,6 +20,7 @@ import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import HttpTransport from "../../assets/js/http_transport.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
+import Sse from "../../assets/js/sse.mjs";
 import Type from "../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -1083,6 +1084,373 @@ describe("Client", () => {
       assert.equal(IdentityTracker.tag, "2.tag-2");
       sinon.assert.calledOnce(Hologram.dataLayer.catchUpIdentity);
     });
+
+    it("sends the seal of the user the page acts for", async () => {
+      globalThis.Hologram.pageUserSeal = "seal-1";
+
+      await Client.sendSyncOps("my_token", REQUEST, OPS);
+
+      assert.deepStrictEqual(fetching.firstCall.args[1].headers, {
+        "Content-Type": "application/json",
+        "X-Csrf-Token": "test-csrf-token-123",
+        "X-Hologram-User-Seal": "seal-1",
+      });
+    });
+
+    describe("refused after the browser moved to another session", () => {
+      let reattachStub, reloadStub;
+
+      beforeEach(() => {
+        globalThis.Hologram.pageUserSeal = "seal-1";
+        reattachStub = sinon.stub(Sse, "reattach").resolves(true);
+        reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
+      });
+
+      it("reattaches the stream, takes the session's token and answers null, so that it's asked again", async () => {
+        fetching.resolves(
+          new Response(null, {
+            headers: {"hologram-csrf-token": "token-2"},
+            status: 403,
+          }),
+        );
+
+        assert.isNull(await Client.sendSyncOps("my_token", REQUEST, OPS));
+
+        sinon.assert.calledOnce(reattachStub);
+        sinon.assert.calledOnce(fetching);
+        assert.equal(globalThis.Hologram.csrfToken, "token-2");
+        sinon.assert.notCalled(reloadStub);
+      });
+
+      it("answers null only once the stream has reattached", async () => {
+        let reattached;
+
+        reattachStub.returns(new Promise((resolve) => (reattached = resolve)));
+
+        fetching.resolves(
+          new Response(null, {
+            headers: {"hologram-csrf-token": "token-2"},
+            status: 403,
+          }),
+        );
+
+        let answered = false;
+
+        const answering = Client.sendSyncOps("my_token", REQUEST, OPS).then(
+          (status) => {
+            answered = true;
+            return status;
+          },
+        );
+
+        await waitForEventLoop();
+        assert.isFalse(answered);
+
+        reattached(true);
+        assert.isNull(await answering);
+      });
+
+      it("takes in the refusal's identity before it recovers", async () => {
+        IdentityTracker.init("1.tag-1");
+
+        fetching.resolves(
+          new Response(null, {
+            headers: {
+              "hologram-csrf-token": "token-2",
+              [IdentityTracker.HEADER]: "2.tag-2",
+            },
+            status: 403,
+          }),
+        );
+
+        await Client.sendSyncOps("my_token", REQUEST, OPS);
+
+        assert.equal(IdentityTracker.tag, "2.tag-2");
+        sinon.assert.calledOnce(Hologram.dataLayer.catchUpIdentity);
+
+        assert.isTrue(
+          Hologram.dataLayer.catchUpIdentity.firstCall.calledBefore(
+            reattachStub.firstCall,
+          ),
+        );
+      });
+
+      it("reloads the page and answers null when the browser moved to another user", async () => {
+        fetching.resolves(
+          new Response(null, {
+            headers: {"hologram-user-changed": "true"},
+            status: 403,
+          }),
+        );
+
+        assert.isNull(await Client.sendSyncOps("my_token", REQUEST, OPS));
+
+        sinon.assert.calledOnce(reloadStub);
+        sinon.assert.notCalled(reattachStub);
+        assert.equal(globalThis.Hologram.csrfToken, "test-csrf-token-123");
+      });
+
+      // The refusal is about the seal the request went with, not the one the page holds now: the
+      // request is asked again with it (see LazyQueries).
+      it("answers null without reloading when the page holds another seal than the request went with", async () => {
+        globalThis.Hologram.pageUserSeal = "seal-1";
+
+        fetching.callsFake(async () => {
+          globalThis.Hologram.pageUserSeal = "seal-2";
+
+          return new Response(null, {
+            headers: {"hologram-user-changed": "true"},
+            status: 403,
+          });
+        });
+
+        assert.isNull(await Client.sendSyncOps("my_token", REQUEST, OPS));
+
+        sinon.assert.notCalled(reloadStub);
+        sinon.assert.notCalled(reattachStub);
+      });
+
+      it("answers the status of a refusal with no token to recover with", async () => {
+        fetching.resolves(new Response(null, {status: 403}));
+
+        assert.equal(await Client.sendSyncOps("my_token", REQUEST, OPS), 403);
+
+        sinon.assert.notCalled(reattachStub);
+        sinon.assert.notCalled(reloadStub);
+      });
+
+      it("doesn't reattach again when another recovery took a token since it was sent", async () => {
+        let reattached;
+
+        reattachStub.returns(new Promise((resolve) => (reattached = resolve)));
+
+        fetching.resolves(
+          new Response(null, {
+            headers: {"hologram-csrf-token": "token-2"},
+            status: 403,
+          }),
+        );
+
+        const first = Client.sendSyncOps("my_token", REQUEST, OPS);
+        const second = Client.sendSyncOps("my_token", REQUEST, OPS);
+        await waitForEventLoop();
+
+        reattached(true);
+
+        assert.isNull(await first);
+        assert.isNull(await second);
+        sinon.assert.calledOnce(reattachStub);
+        assert.equal(globalThis.Hologram.csrfToken, "token-2");
+      });
+    });
+  });
+
+  describe("takeRefusal()", () => {
+    let originalDataLayer, originalHologram, reattachStub, reloadStub;
+
+    const refused = (headers = {}, status = 403) =>
+      new Response(null, {headers, status});
+
+    beforeEach(() => {
+      originalHologram = globalThis.Hologram;
+      globalThis.Hologram = {csrfToken: "token-1", pageUserSeal: "seal-1"};
+
+      originalDataLayer = Hologram.dataLayer;
+      Hologram.dataLayer = {catchUpIdentity: sinon.spy()};
+
+      reattachStub = sinon.stub(Sse, "reattach").resolves(true);
+      reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
+    });
+
+    afterEach(() => {
+      sinon.restore();
+
+      globalThis.Hologram = originalHologram;
+      Hologram.dataLayer = originalDataLayer;
+
+      IdentityTracker.documentPeriod = null;
+      IdentityTracker.period = null;
+      IdentityTracker.periods = new Set();
+      IdentityTracker.tag = null;
+    });
+
+    it("reattaches the stream, takes the session's token and answers resend", async () => {
+      const outcome = await Client.takeRefusal(
+        refused({"hologram-csrf-token": "token-2"}),
+        "token-1",
+        true,
+        "seal-1",
+      );
+
+      assert.equal(outcome, "resend");
+      sinon.assert.calledOnce(reattachStub);
+      assert.equal(globalThis.Hologram.csrfToken, "token-2");
+      sinon.assert.notCalled(reloadStub);
+    });
+
+    it("answers resend only once the stream has reattached", async () => {
+      let reattached;
+
+      reattachStub.returns(new Promise((resolve) => (reattached = resolve)));
+
+      let answered = false;
+
+      const answering = Client.takeRefusal(
+        refused({"hologram-csrf-token": "token-2"}),
+        "token-1",
+        true,
+        "seal-1",
+      ).then((outcome) => {
+        answered = true;
+        return outcome;
+      });
+
+      await waitForEventLoop();
+      assert.isFalse(answered);
+
+      reattached(true);
+      assert.equal(await answering, "resend");
+    });
+
+    it("takes in the refusal's identity before it recovers", async () => {
+      IdentityTracker.init("1.tag-1");
+
+      await Client.takeRefusal(
+        refused({
+          "hologram-csrf-token": "token-2",
+          [IdentityTracker.HEADER]: "2.tag-2",
+        }),
+        "token-1",
+        true,
+        "seal-1",
+      );
+
+      assert.equal(IdentityTracker.tag, "2.tag-2");
+      sinon.assert.calledOnce(Hologram.dataLayer.catchUpIdentity);
+
+      assert.isTrue(
+        Hologram.dataLayer.catchUpIdentity.firstCall.calledBefore(
+          reattachStub.firstCall,
+        ),
+      );
+    });
+
+    it("takes in the identity of a refusal no newer than what the client knows and recovers without waiting for it to settle", async () => {
+      IdentityTracker.init("2.tag-2");
+
+      sinon.stub(Client, "settleIdentity").returns(new Promise(() => {}));
+
+      const outcome = await Client.takeRefusal(
+        refused({
+          "hologram-csrf-token": "token-2",
+          [IdentityTracker.HEADER]: "1.tag-1",
+        }),
+        "token-1",
+        true,
+        "seal-1",
+      );
+
+      assert.equal(outcome, "resend");
+      assert.equal(IdentityTracker.tag, "1.tag-1");
+      sinon.assert.calledOnce(Hologram.dataLayer.catchUpIdentity);
+      sinon.assert.calledOnce(reattachStub);
+    });
+
+    it("reloads the page and answers reloading when the browser moved to another user", async () => {
+      const outcome = await Client.takeRefusal(
+        refused({"hologram-user-changed": "true"}),
+        "token-1",
+        true,
+        "seal-1",
+      );
+
+      assert.equal(outcome, "reloading");
+      sinon.assert.calledOnce(reloadStub);
+      sinon.assert.notCalled(reattachStub);
+      assert.equal(globalThis.Hologram.csrfToken, "token-1");
+    });
+
+    it("reloads the page when a request sent again finds the browser moved to another user", async () => {
+      const outcome = await Client.takeRefusal(
+        refused({"hologram-user-changed": "true"}),
+        "token-2",
+        false,
+        "seal-1",
+      );
+
+      assert.equal(outcome, "reloading");
+      sinon.assert.calledOnce(reloadStub);
+    });
+
+    // The refusal is about the seal the request went with, which can name the same user as the
+    // page's, each seal being encrypted anew, or another one.
+    it("answers resend without reloading when the page holds another seal than the request went with", async () => {
+      globalThis.Hologram.pageUserSeal = "seal-2";
+
+      const outcome = await Client.takeRefusal(
+        refused({"hologram-user-changed": "true"}),
+        "token-1",
+        true,
+        "seal-1",
+      );
+
+      assert.equal(outcome, "resend");
+      sinon.assert.notCalled(reloadStub);
+      sinon.assert.notCalled(reattachStub);
+      assert.equal(globalThis.Hologram.csrfToken, "token-1");
+    });
+
+    it("answers failed for a refusal with no token to recover with", async () => {
+      const outcome = await Client.takeRefusal(
+        refused(),
+        "token-1",
+        true,
+        "seal-1",
+      );
+
+      assert.equal(outcome, "failed");
+      sinon.assert.notCalled(reattachStub);
+      sinon.assert.notCalled(reloadStub);
+    });
+
+    it("answers failed for a refusal with another status", async () => {
+      const outcome = await Client.takeRefusal(
+        refused({"hologram-csrf-token": "token-2"}, 500),
+        "token-1",
+        true,
+        "seal-1",
+      );
+
+      assert.equal(outcome, "failed");
+      sinon.assert.notCalled(reattachStub);
+    });
+
+    it("answers failed without recovering for the refusal of a request sent again", async () => {
+      const outcome = await Client.takeRefusal(
+        refused({"hologram-csrf-token": "token-3"}),
+        "token-2",
+        false,
+        "seal-1",
+      );
+
+      assert.equal(outcome, "failed");
+      sinon.assert.notCalled(reattachStub);
+      assert.equal(globalThis.Hologram.csrfToken, "token-1");
+    });
+
+    it("answers resend without reattaching when another recovery took a token since it was sent", async () => {
+      globalThis.Hologram.csrfToken = "token-2";
+
+      const outcome = await Client.takeRefusal(
+        refused({"hologram-csrf-token": "token-2"}),
+        "token-1",
+        true,
+        "seal-1",
+      );
+
+      assert.equal(outcome, "resend");
+      sinon.assert.notCalled(reattachStub);
+    });
   });
 
   describe("sendCommand()", () => {
@@ -1367,6 +1735,662 @@ describe("Client", () => {
 
       assert.instanceOf(thrownError, HologramRuntimeError);
       assert.equal(IdentityTracker.tag, "2.tag-2");
+    });
+
+    // A refusal by the CSRF check is answered according to the user the seal names.
+    describe("the seal of the user the page acts for", () => {
+      const reply = (headers, {ok = true, status = 200} = {}) => ({
+        headers: new Headers(headers),
+        ok,
+        status,
+        json: sinon.stub().resolves({
+          action: serialized(Type.nil()),
+          selfEchoes: serialized(Type.list()),
+          status: 1,
+          subReceiptAdds: serialized(Type.list()),
+          subReceiptDrops: serialized(Type.list()),
+        }),
+      });
+
+      it("is sent with the command when the page has one", async () => {
+        globalThis.Hologram.pageUserSeal = "seal-1";
+        fetchStub = sinon.stub(globalThis, "fetch").resolves(reply({}));
+
+        await Client.sendCommand(command);
+
+        assert.deepStrictEqual(fetchStub.firstCall.args[1].headers, {
+          "Content-Type": "application/json",
+          "X-Csrf-Token": "test-csrf-token-123",
+          "X-Hologram-User-Seal": "seal-1",
+        });
+      });
+
+      it("is not sent when the page has none", async () => {
+        globalThis.Hologram.pageUserSeal = null;
+        fetchStub = sinon.stub(globalThis, "fetch").resolves(reply({}));
+
+        await Client.sendCommand(command);
+
+        assert.notProperty(
+          fetchStub.firstCall.args[1].headers,
+          "X-Hologram-User-Seal",
+        );
+      });
+
+      // A command that signs a user in leaves the page acting for that user.
+      it("is replaced by the one of an accepted reply", async () => {
+        globalThis.Hologram.pageUserSeal = "seal-1";
+
+        sinon
+          .stub(globalThis, "fetch")
+          .resolves(reply({"hologram-user-seal": "seal-2"}));
+
+        await Client.sendCommand(command);
+
+        assert.equal(globalThis.Hologram.pageUserSeal, "seal-2");
+      });
+
+      // The tab moved on to a newer identity while the reply was on its way, and the page on screen
+      // acts for that one.
+      it("is kept for an accepted reply made for an older identity", async () => {
+        IdentityTracker.tag = "2.tag-2";
+        globalThis.Hologram.pageUserSeal = "seal-2";
+
+        sinon.stub(globalThis, "fetch").resolves(
+          reply({
+            "hologram-identity-tag": "1.tag-1",
+            "hologram-user-seal": "seal-1",
+          }),
+        );
+
+        await Client.sendCommand(command);
+
+        assert.equal(globalThis.Hologram.pageUserSeal, "seal-2");
+      });
+
+      // A page mounted for another user while the reply's body was on its way, and the page on
+      // screen acts for that one.
+      it("is kept for an accepted reply whose period ended while its body was on its way", async () => {
+        globalThis.Hologram.pageUserSeal = "seal-1";
+
+        let answerBody;
+
+        sinon.stub(globalThis, "fetch").resolves({
+          ...reply({"hologram-user-seal": "seal-1"}),
+          json: () =>
+            new Promise((resolve) => {
+              answerBody = resolve;
+            }),
+        });
+
+        const sending = Client.sendCommand(command);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        IdentityTracker.observe("2.tag-2");
+        globalThis.Hologram.pageUserSeal = "seal-2";
+
+        answerBody({
+          action: serialized(Type.nil()),
+          selfEchoes: serialized(Type.list()),
+          status: 1,
+          subReceiptAdds: serialized(Type.list()),
+          subReceiptDrops: serialized(Type.list()),
+        });
+
+        await sending;
+
+        assert.equal(globalThis.Hologram.pageUserSeal, "seal-2");
+      });
+
+      // A login kept in a session entry of the app's changes the user without the period moving
+      // on, and the page mounted since was answered for a user of its own.
+      it("is kept for an accepted reply whose page was left while its body was on its way", async () => {
+        globalThis.Hologram.pageUserSeal = "seal-1";
+
+        let answerBody;
+
+        sinon.stub(globalThis, "fetch").resolves({
+          ...reply({"hologram-user-seal": "seal-1"}),
+          json: () =>
+            new Promise((resolve) => {
+              answerBody = resolve;
+            }),
+        });
+
+        const sending = Client.sendCommand(command);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        Hologram.registryEpoch = 4;
+        globalThis.Hologram.pageUserSeal = "seal-2";
+
+        answerBody({
+          action: serialized(Type.nil()),
+          selfEchoes: serialized(Type.list()),
+          status: 1,
+          subReceiptAdds: serialized(Type.list()),
+          subReceiptDrops: serialized(Type.list()),
+        });
+
+        await sending;
+
+        assert.equal(globalThis.Hologram.pageUserSeal, "seal-2");
+      });
+
+      it("is kept for an accepted reply with no seal", async () => {
+        globalThis.Hologram.pageUserSeal = "seal-1";
+        sinon.stub(globalThis, "fetch").resolves(reply({}));
+
+        await Client.sendCommand(command);
+
+        assert.equal(globalThis.Hologram.pageUserSeal, "seal-1");
+      });
+
+      // The command didn't run, so the page acts for whom it did before.
+      it("is kept for a refused reply", async () => {
+        globalThis.Hologram.pageUserSeal = "seal-1";
+
+        sinon
+          .stub(globalThis, "fetch")
+          .resolves(
+            reply({"hologram-user-seal": "seal-2"}, {ok: false, status: 403}),
+          );
+
+        let thrownError = null;
+
+        try {
+          await Client.sendCommand(command);
+        } catch (error) {
+          thrownError = error;
+        }
+
+        assert.instanceOf(thrownError, HologramRuntimeError);
+        assert.equal(globalThis.Hologram.pageUserSeal, "seal-1");
+      });
+    });
+
+    // The browser moved to another session, which another tab loading at the same time can cause.
+    describe("a refusal by the CSRF check", () => {
+      const accepted = () => ({
+        headers: new Headers(),
+        ok: true,
+        status: 200,
+        json: sinon.stub().resolves({
+          action: serialized(
+            Type.actionStruct({name: Type.atom("next_action")}),
+          ),
+          selfEchoes: serialized(Type.list()),
+          status: 1,
+          subReceiptAdds: serialized(Type.list()),
+          subReceiptDrops: serialized(Type.list()),
+        }),
+      });
+
+      const refused = (headers = {}) => ({
+        headers: new Headers(headers),
+        ok: false,
+        status: 403,
+      });
+
+      const sameUser = (token = "token-2", headers = {}) =>
+        refused({"hologram-csrf-token": token, ...headers});
+
+      const sendFailure = (promise) =>
+        promise.then(
+          () => null,
+          (error) => error,
+        );
+
+      let reattachStub, reloadStub;
+
+      beforeEach(() => {
+        globalThis.Hologram.pageUserSeal = "seal-1";
+        reattachStub = sinon.stub(Sse, "reattach").resolves(true);
+        reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
+      });
+
+      it("takes the session's token, reattaches the stream and sends the command again with it", async () => {
+        fetchStub = sinon.stub(globalThis, "fetch");
+        fetchStub.onFirstCall().resolves(sameUser());
+        fetchStub.onSecondCall().resolves(accepted());
+
+        await Client.sendCommand(command);
+
+        assert.equal(globalThis.Hologram.csrfToken, "token-2");
+        sinon.assert.calledOnce(reattachStub);
+        sinon.assert.calledTwice(fetchStub);
+        assert.isTrue(
+          reattachStub.firstCall.calledBefore(fetchStub.secondCall),
+        );
+
+        const [first, second] = fetchStub.args.map(([, opts]) => opts);
+
+        assert.equal(second.body, first.body);
+
+        assert.deepStrictEqual(second.headers, {
+          "Content-Type": "application/json",
+          "X-Csrf-Token": "token-2",
+          "X-Hologram-User-Seal": "seal-1",
+        });
+
+        sinon.assert.calledOnceWithExactly(
+          schedulePushedActionStub,
+          Type.actionStruct({name: Type.atom("next_action")}),
+          [],
+          3,
+        );
+      });
+
+      it("sends the command again once the stream has reattached", async () => {
+        let reattached;
+
+        reattachStub.returns(new Promise((resolve) => (reattached = resolve)));
+
+        fetchStub = sinon.stub(globalThis, "fetch");
+        fetchStub.onFirstCall().resolves(sameUser());
+        fetchStub.onSecondCall().resolves(accepted());
+
+        const sending = Client.sendCommand(command);
+        await waitForEventLoop();
+
+        sinon.assert.calledOnce(fetchStub);
+
+        reattached(true);
+        await sending;
+
+        sinon.assert.calledTwice(fetchStub);
+      });
+
+      // The command fails then at the instance check, as it does without a recovery.
+      it("sends the command again when no stream opened", async () => {
+        reattachStub.resolves(false);
+
+        fetchStub = sinon.stub(globalThis, "fetch");
+        fetchStub.onFirstCall().resolves(sameUser());
+        fetchStub.onSecondCall().resolves(refused());
+
+        const error = await sendFailure(Client.sendCommand(command));
+
+        assert.instanceOf(error, HologramRuntimeError);
+        assert.equal(error.message, "command failed: 403");
+        sinon.assert.calledTwice(fetchStub);
+
+        // The token is the session's all the same, so the next command passes the CSRF check once
+        // the stream comes back.
+        assert.equal(
+          fetchStub.secondCall.args[1].headers["X-Csrf-Token"],
+          "token-2",
+        );
+
+        assert.equal(globalThis.Hologram.csrfToken, "token-2");
+      });
+
+      // The server made the token for the session the browser holds, so the refusal names its
+      // identity. Until the tracker holds that tag, the handshake and the reply would be turned away.
+      it("takes the identity of a refusal no newer than what the client knows without waiting for it to settle", async () => {
+        const originalDataLayer = Hologram.dataLayer;
+        const catchingUp = sinon.spy();
+
+        Hologram.dataLayer = {
+          catchUpIdentity: catchingUp,
+          commandIdentity: () => null,
+        };
+
+        try {
+          IdentityTracker.observe("2.tag-2");
+
+          // Never answers: the recovery doesn't wait for it.
+          const settleStub = sinon
+            .stub(Client, "settleIdentity")
+            .returns(new Promise(() => {}));
+
+          fetchStub = sinon.stub(globalThis, "fetch");
+
+          fetchStub.onFirstCall().resolves(
+            sameUser("token-2", {
+              [IdentityTracker.HEADER]: "1.tag-1",
+              [IdentityTracker.SEAL_HEADER]: "seal-2",
+            }),
+          );
+
+          fetchStub.onSecondCall().resolves(accepted());
+
+          await Client.sendCommand(command);
+
+          sinon.assert.calledOnceWithExactly(settleStub, "1.tag-1");
+          assert.equal(IdentityTracker.tag, "1.tag-1");
+          assert.equal(
+            IdentityTracker.sealOf(IdentityTracker.period),
+            "seal-2",
+          );
+
+          sinon.assert.calledOnce(reattachStub);
+          sinon.assert.calledTwice(fetchStub);
+          sinon.assert.calledTwice(catchingUp);
+          sinon.assert.calledOnce(schedulePushedActionStub);
+        } finally {
+          Hologram.dataLayer = originalDataLayer;
+        }
+      });
+
+      // A refusal with no token is no proof the browser holds the session it names, so the client
+      // asks for the identity to settle instead of taking it.
+      it("fails without waiting for the identity of a refusal no newer than what the client knows to settle when the refusal carries no token", async () => {
+        IdentityTracker.observe("2.tag-2");
+
+        const settleStub = sinon
+          .stub(Client, "settleIdentity")
+          .returns(new Promise(() => {}));
+
+        fetchStub = sinon
+          .stub(globalThis, "fetch")
+          .resolves(refused({[IdentityTracker.HEADER]: "1.tag-1"}));
+
+        const error = await sendFailure(Client.sendCommand(command));
+
+        assert.equal(error.message, "command failed: 403");
+        assert.equal(IdentityTracker.tag, "2.tag-2");
+        sinon.assert.calledOnceWithExactly(settleStub, "1.tag-1");
+        sinon.assert.notCalled(reattachStub);
+      });
+
+      it("reloads the page when the browser moved to another user", async () => {
+        fetchStub = sinon
+          .stub(globalThis, "fetch")
+          .resolves(refused({"hologram-user-changed": "true"}));
+
+        await Client.sendCommand(command);
+
+        sinon.assert.calledOnce(reloadStub);
+        sinon.assert.calledOnce(fetchStub);
+        sinon.assert.notCalled(reattachStub);
+        assert.equal(globalThis.Hologram.csrfToken, "test-csrf-token-123");
+      });
+
+      // The refusal is about the seal the command went with, not the one the page holds now, which
+      // can name the same user, each seal being encrypted anew, or another one.
+      it("sends the command again with the page's seal when the page holds another seal than it went with", async () => {
+        globalThis.Hologram.pageUserSeal = "seal-1";
+
+        fetchStub = sinon.stub(globalThis, "fetch");
+
+        fetchStub.onFirstCall().callsFake(async () => {
+          globalThis.Hologram.pageUserSeal = "seal-2";
+
+          return refused({"hologram-user-changed": "true"});
+        });
+
+        fetchStub.onSecondCall().resolves(accepted());
+
+        await Client.sendCommand(command);
+
+        sinon.assert.calledTwice(fetchStub);
+        sinon.assert.notCalled(reloadStub);
+        sinon.assert.notCalled(reattachStub);
+
+        assert.equal(
+          fetchStub.secondCall.args[1].headers["X-Hologram-User-Seal"],
+          "seal-2",
+        );
+      });
+
+      it("reloads the page when the command sent again with the page's newer seal finds the browser moved to another user", async () => {
+        globalThis.Hologram.pageUserSeal = "seal-1";
+
+        fetchStub = sinon.stub(globalThis, "fetch");
+
+        fetchStub.onFirstCall().callsFake(async () => {
+          globalThis.Hologram.pageUserSeal = "seal-2";
+
+          return refused({"hologram-user-changed": "true"});
+        });
+
+        fetchStub
+          .onSecondCall()
+          .resolves(refused({"hologram-user-changed": "true"}));
+
+        await Client.sendCommand(command);
+
+        sinon.assert.calledTwice(fetchStub);
+        sinon.assert.calledOnce(reloadStub);
+      });
+
+      it("reloads the page when the command sent again finds the browser moved to another user", async () => {
+        fetchStub = sinon.stub(globalThis, "fetch");
+        fetchStub.onFirstCall().resolves(sameUser());
+
+        fetchStub
+          .onSecondCall()
+          .resolves(refused({"hologram-user-changed": "true"}));
+
+        await Client.sendCommand(command);
+
+        sinon.assert.calledOnce(reloadStub);
+      });
+
+      it("fails with no token to recover with", async () => {
+        fetchStub = sinon.stub(globalThis, "fetch").resolves(refused());
+
+        const error = await sendFailure(Client.sendCommand(command));
+
+        assert.instanceOf(error, HologramRuntimeError);
+        assert.equal(error.message, "command failed: 403");
+        sinon.assert.calledOnce(fetchStub);
+        sinon.assert.notCalled(reattachStub);
+        sinon.assert.notCalled(reloadStub);
+        assert.equal(globalThis.Hologram.csrfToken, "test-csrf-token-123");
+      });
+
+      it("doesn't recover from a refusal with another status", async () => {
+        fetchStub = sinon.stub(globalThis, "fetch").resolves({
+          ...sameUser(),
+          status: 500,
+        });
+
+        const error = await sendFailure(Client.sendCommand(command));
+
+        assert.equal(error.message, "command failed: 500");
+        sinon.assert.calledOnce(fetchStub);
+        sinon.assert.notCalled(reattachStub);
+      });
+
+      it("sends the command again only once", async () => {
+        fetchStub = sinon.stub(globalThis, "fetch");
+        fetchStub.onFirstCall().resolves(sameUser("token-2"));
+        fetchStub.onSecondCall().resolves(sameUser("token-3"));
+
+        const error = await sendFailure(Client.sendCommand(command));
+
+        assert.instanceOf(error, HologramRuntimeError);
+        assert.equal(error.message, "command failed: 403");
+        sinon.assert.calledTwice(fetchStub);
+        sinon.assert.calledOnce(reattachStub);
+        assert.equal(globalThis.Hologram.csrfToken, "token-2");
+      });
+
+      it("shares one recovery between refusals that overlap", async () => {
+        let reattached;
+
+        reattachStub.returns(new Promise((resolve) => (reattached = resolve)));
+
+        let refuseFirst, refuseSecond;
+
+        fetchStub = sinon.stub(globalThis, "fetch");
+
+        fetchStub
+          .onCall(0)
+          .returns(new Promise((resolve) => (refuseFirst = resolve)));
+
+        fetchStub
+          .onCall(1)
+          .returns(new Promise((resolve) => (refuseSecond = resolve)));
+
+        fetchStub.onCall(2).resolves(accepted());
+        fetchStub.onCall(3).resolves(accepted());
+
+        const first = Client.sendCommand(command);
+        const second = Client.sendCommand(command);
+
+        refuseFirst(sameUser("token-2"));
+        await waitForEventLoop();
+
+        refuseSecond(sameUser("token-3"));
+        await waitForEventLoop();
+
+        sinon.assert.calledTwice(fetchStub);
+
+        reattached(true);
+        await Promise.all([first, second]);
+
+        sinon.assert.calledOnce(reattachStub);
+        assert.equal(fetchStub.callCount, 4);
+
+        // The token the first refusal took, which the second one found already changed.
+        assert.equal(globalThis.Hologram.csrfToken, "token-2");
+        assert.equal(fetchStub.args[2][1].headers["X-Csrf-Token"], "token-2");
+        assert.equal(fetchStub.args[3][1].headers["X-Csrf-Token"], "token-2");
+      });
+
+      // Sent with the old token, it is refused by the CSRF check rather than the instance check, and
+      // waits for the recovery.
+      it("takes the token only once the stream has reattached", async () => {
+        let reattached, tokenAtReattach;
+
+        reattachStub.callsFake(() => {
+          tokenAtReattach = globalThis.Hologram.csrfToken;
+
+          return new Promise((resolve) => (reattached = resolve));
+        });
+
+        fetchStub = sinon.stub(globalThis, "fetch");
+        fetchStub.onFirstCall().resolves(sameUser());
+        fetchStub.onSecondCall().resolves(accepted());
+
+        const sending = Client.sendCommand(command);
+        await waitForEventLoop();
+
+        assert.equal(tokenAtReattach, "test-csrf-token-123");
+        assert.equal(globalThis.Hologram.csrfToken, "test-csrf-token-123");
+
+        reattached(true);
+        await sending;
+
+        assert.equal(globalThis.Hologram.csrfToken, "token-2");
+      });
+
+      it("recovers a command sent while another one's recovery is under way", async () => {
+        let reattached;
+
+        reattachStub.returns(new Promise((resolve) => (reattached = resolve)));
+
+        fetchStub = sinon.stub(globalThis, "fetch");
+        fetchStub.onCall(0).resolves(sameUser("token-2"));
+        fetchStub.onCall(1).resolves(sameUser("token-3"));
+        fetchStub.onCall(2).resolves(accepted());
+        fetchStub.onCall(3).resolves(accepted());
+
+        const first = Client.sendCommand(command);
+        await waitForEventLoop();
+
+        const second = Client.sendCommand(command);
+        await waitForEventLoop();
+
+        assert.equal(
+          fetchStub.args[1][1].headers["X-Csrf-Token"],
+          "test-csrf-token-123",
+        );
+
+        reattached(true);
+        await Promise.all([first, second]);
+
+        sinon.assert.calledOnce(reattachStub);
+        assert.equal(fetchStub.callCount, 4);
+        assert.equal(fetchStub.args[2][1].headers["X-Csrf-Token"], "token-2");
+        assert.equal(fetchStub.args[3][1].headers["X-Csrf-Token"], "token-2");
+      });
+
+      // Its reply would otherwise be turned away as made for another identity.
+      it("takes its own refusal's identity when another recovery took a token since it was sent", async () => {
+        let refuseSecond;
+
+        fetchStub = sinon.stub(globalThis, "fetch");
+        fetchStub.onCall(0).resolves(sameUser("token-2"));
+
+        fetchStub
+          .onCall(1)
+          .returns(new Promise((resolve) => (refuseSecond = resolve)));
+
+        fetchStub.onCall(2).resolves(accepted());
+        fetchStub.onCall(3).resolves(accepted());
+
+        const first = Client.sendCommand(command);
+        const second = Client.sendCommand(command);
+
+        await first;
+
+        IdentityTracker.observe("3.tag-3");
+
+        // Never answers: the command isn't held back by it.
+        sinon.stub(Client, "settleIdentity").returns(new Promise(() => {}));
+
+        refuseSecond(sameUser("token-3", {"hologram-identity-tag": "2.tag-2"}));
+        await second;
+
+        assert.equal(IdentityTracker.tag, "2.tag-2");
+        assert.equal(fetchStub.callCount, 4);
+      });
+
+      // The stream may have missed the change the refusal was made under.
+      it("checks the stream against the identity the refusal names", async () => {
+        const originalDataLayer = Hologram.dataLayer;
+        const catchingUp = sinon.spy();
+
+        Hologram.dataLayer = {
+          catchUpIdentity: catchingUp,
+          commandIdentity: () => null,
+        };
+
+        try {
+          fetchStub = sinon.stub(globalThis, "fetch");
+          fetchStub.onFirstCall().resolves(sameUser());
+          fetchStub.onSecondCall().resolves(accepted());
+
+          await Client.sendCommand(command);
+
+          sinon.assert.calledTwice(catchingUp);
+        } finally {
+          Hologram.dataLayer = originalDataLayer;
+        }
+      });
+
+      it("sends the command again without reattaching when another recovery took a token since it was sent", async () => {
+        let refuseSecond;
+
+        fetchStub = sinon.stub(globalThis, "fetch");
+        fetchStub.onCall(0).resolves(sameUser("token-2"));
+
+        fetchStub
+          .onCall(1)
+          .returns(new Promise((resolve) => (refuseSecond = resolve)));
+
+        fetchStub.onCall(2).resolves(accepted());
+        fetchStub.onCall(3).resolves(accepted());
+
+        // Sent with the first token, while the other command's refusal is on its way.
+        const first = Client.sendCommand(command);
+        const second = Client.sendCommand(command);
+
+        await first;
+
+        sinon.assert.calledOnce(reattachStub);
+
+        refuseSecond(sameUser("token-3"));
+        await second;
+
+        sinon.assert.calledOnce(reattachStub);
+        assert.equal(fetchStub.callCount, 4);
+        assert.equal(globalThis.Hologram.csrfToken, "token-2");
+        assert.equal(fetchStub.args[3][1].headers["X-Csrf-Token"], "token-2");
+      });
     });
 
     // The stream may have missed the change the reply was made under.
@@ -1759,6 +2783,23 @@ describe("Client", () => {
 
           sinon.assert.notCalled(following);
           sinon.assert.notCalled(warning);
+        });
+
+        // The page goes on acting for the user it acted for, so a later refusal by the CSRF check
+        // is answered for that user.
+        it("keeps the seal of the user the page acts for", async () => {
+          IdentityTracker.observe("3.tag-3");
+          globalThis.Hologram.pageUserSeal = "seal-1";
+
+          const fetchStub = stubReply({identity});
+          const response = await fetchStub();
+
+          response.headers.set("hologram-user-seal", "seal-2");
+
+          await Client.sendCommand(command);
+
+          assertDropped();
+          assert.equal(globalThis.Hologram.pageUserSeal, "seal-1");
         });
 
         describe("when the reply names none", () => {

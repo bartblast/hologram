@@ -392,7 +392,10 @@ defmodule Hologram.Entity.Model do
   folding a file piece by piece after folding it whole - a piece cannot tell an entity type
   an earlier piece created from one that predates the file. The other two hold for each
   piece on its own: a piece is applied on its own, and one that deletes a target or changes
-  the user entity type without its cleanup would apply in the wrong order.
+  the user entity type without its cleanup would apply in the wrong order. A piece folded
+  after one that deletes the role grants has its cleanup applied already, which
+  `grants_deleted: true` says. Only the renderer passes it, for the pieces of one file: the
+  runs of a dev draft commit apart, so a grant delete in one run never covers a later run.
   """
   @spec fold(%{atom => any}, list(%{atom => any}), keyword) :: %{atom => any}
   def fold(model, ops, opts \\ []) do
@@ -414,7 +417,7 @@ defmodule Hologram.Entity.Model do
       |> validate_filled_adds!()
     end
 
-    validate_grant_deletes!(model, ops)
+    validate_grant_deletes!(model, ops, Keyword.get(opts, :grants_deleted, false))
 
     folded
   end
@@ -1384,8 +1387,8 @@ defmodule Hologram.Entity.Model do
   #
   # Walks the ops rather than comparing the entering and folded terms: a rename inside the
   # same file changes the user entity type without moving a row, and is exempt for that reason.
-  defp validate_grant_deletes!(model, ops) do
-    deletes_grants? = Enum.any?(ops, &(&1.op == :delete_role_grants))
+  defp validate_grant_deletes!(model, ops, grants_deleted?) do
+    deletes_grants? = grants_deleted? or Enum.any?(ops, &(&1.op == :delete_role_grants))
 
     # The fold is for its raise - the user entity type it threads is scaffolding, not a result.
     _final_user_entity_type =

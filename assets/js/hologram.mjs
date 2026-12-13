@@ -1242,10 +1242,22 @@ export default class Hologram {
     globalThis.Hologram.instanceId = bootData.instanceId;
     globalThis.Hologram.replicaId = bootData.replicaId;
     globalThis.Hologram.replicaToken = bootData.replicaToken;
+    globalThis.Hologram.userSeal = bootData.userSeal;
 
     $.#bootData = bootData;
     $.#bootDataBlock = block;
     $.#serverError = bootData.serverError ?? null;
+  }
+
+  // Made public to make tests easier
+  //
+  // Starts the identity tracker on the identity the server rendered the document for, and the seal
+  // of its user, from the boot data: the responses that follow are compared with it.
+  static initIdentity() {
+    IdentityTracker.init(
+      globalThis.Hologram.identityTag,
+      globalThis.Hologram.userSeal,
+    );
   }
 
   // Made public to make tests easier
@@ -3060,6 +3072,11 @@ export default class Hologram {
     );
   }
 
+  // Whether the page the given epoch names is gone (see #hasPageBeenLeft).
+  static isPageLeft(epoch) {
+    return $.#hasPageBeenLeft(epoch);
+  }
+
   // Whether the page an epoch names is gone: left for another page, or never mounted because its
   // navigation failed. The one definition behind every drop - the queue's, a command's, an
   // asynchronous action's result - so that they cannot disagree about it. Equality means the page
@@ -3205,9 +3222,7 @@ export default class Hologram {
       true,
     );
 
-    // The identity the server rendered the document for, which the responses that follow are
-    // compared with.
-    IdentityTracker.init(globalThis.Hologram.identityTag);
+    $.initIdentity();
 
     // Recorded before anything is awaited: a jump to a #fragment can come at any point from here
     // on. Neither branch below changes the URL, and a snapshot restored at boot is of the page the
@@ -3744,6 +3759,7 @@ export default class Hologram {
     Hologram.#requestedPage = mountData.requestedPage;
 
     $.pageIdentityPeriod = mountData.identityPeriod ?? null;
+    $.#recordPageUserSeal($.pageIdentityPeriod);
     $.#recordReceiptsPeriod($.pageIdentityPeriod);
 
     // A page whose code the tab holds keeps it, whatever digest the server serves it under now.
@@ -4506,6 +4522,12 @@ export default class Hologram {
     }
   }
 
+  // The page on screen acts for the user its period's responses were made for, whose seal its
+  // commands carry, so that a command refused by the CSRF check is answered according to that user.
+  static #recordPageUserSeal(identityPeriod) {
+    globalThis.Hologram.pageUserSeal = IdentityTracker.sealOf(identityPeriod);
+  }
+
   // The receipts the page brought were issued for the identity it was rendered for, and a page
   // that came with no period leaves it to the last handshake (see Sse.receiptsPeriod).
   static #recordReceiptsPeriod(identityPeriod) {
@@ -4837,6 +4859,7 @@ export default class Hologram {
     Hologram.#requestedPage = requestedPage ?? null;
 
     $.pageIdentityPeriod = identityPeriod;
+    $.#recordPageUserSeal(identityPeriod);
     $.#recordReceiptsPeriod(identityPeriod);
 
     $.#scrollPosition = scrollPosition;

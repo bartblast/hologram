@@ -2,7 +2,8 @@ defmodule Hologram.WriteBatch.Envelope do
   @moduledoc false
 
   # A batch as it arrived, checked and decoded: the batch's own id, the replica's identity and
-  # sequence number, the model it was built against, and its writes as Write structs.
+  # sequence number, the model it was built against, the sync position the writer's copy stood at,
+  # and its writes as Write structs.
   #
   # Everything a client sends is checked HERE, against this build's own model - a type it does not
   # have, a field a client may not write, a value that is not that field's spelling - so what the
@@ -34,6 +35,7 @@ defmodule Hologram.WriteBatch.Envelope do
   @ops "create, update, delete, cancel, add_relationship, delete_relationship"
 
   defstruct batch_id: nil,
+            copy: nil,
             data_model_digest: nil,
             instance_id: nil,
             replica_id: nil,
@@ -42,6 +44,7 @@ defmodule Hologram.WriteBatch.Envelope do
 
   @type t :: %__MODULE__{
           batch_id: String.t() | nil,
+          copy: String.t() | nil,
           data_model_digest: String.t() | nil,
           instance_id: String.t() | nil,
           replica_id: String.t() | nil,
@@ -117,9 +120,11 @@ defmodule Hologram.WriteBatch.Envelope do
          {:ok, instance_id} <- string(raw, "instance_id"),
          {:ok, replica_id} <- replica_id(raw),
          {:ok, seq} <- seq(raw),
-         {:ok, data_model_digest} <- data_model_digest(raw) do
+         {:ok, data_model_digest} <- data_model_digest(raw),
+         {:ok, copy} <- copy(raw) do
       envelope = %__MODULE__{
         batch_id: batch_id,
+        copy: copy,
         data_model_digest: data_model_digest,
         instance_id: instance_id,
         replica_id: replica_id,
@@ -210,6 +215,18 @@ defmodule Hologram.WriteBatch.Envelope do
     case Map.get(entry, "claim") do
       nil -> :ok
       _claim -> {:error, "a write claims nothing - the server judges it by what it does"}
+    end
+  end
+
+  # The sync position the writer's copy stood at when the batch was opened, as the browser holds it,
+  # or nil when it had none yet. It's kept as sent: one this server can't decode, or that's from
+  # another sync setup, is read as no copy when it's needed, since an old browser can hold it
+  # honestly.
+  defp copy(raw) do
+    case Map.get(raw, "copy") do
+      nil -> {:ok, nil}
+      value when is_binary(value) -> {:ok, value}
+      _other -> {:error, "copy must be a string"}
     end
   end
 

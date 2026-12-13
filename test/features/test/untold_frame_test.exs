@@ -123,8 +123,6 @@ defmodule HologramFeatureTests.UntoldFrameTest do
     |> Folder.new()
     |> DB.create!()
 
-    await_log_settled()
-
     leading =
       session
       |> visit(SyncPage)

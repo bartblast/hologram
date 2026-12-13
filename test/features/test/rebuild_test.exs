@@ -24,8 +24,9 @@ defmodule HologramFeatureTests.RebuildTest do
   # stream brings, so the browser is left with a wrong row, and the table holds the right one. A
   # stream cut afterwards has the browser come back with its place, as after a deploy.
   #
-  # The log is settled before the first visit: a place below the log's newest change would have
-  # the browser sent everything again with no rebuild asked for, or sent the rows it lacks.
+  # The first visit waits for the server to read the log: a place below the log's newest change
+  # would have the browser sent everything again with no rebuild asked for, or sent the rows it
+  # lacks.
 
   # How long a second tab's runtime is held, which is how long it is starting after its page was
   # rendered.
@@ -195,7 +196,6 @@ defmodule HologramFeatureTests.RebuildTest do
   # A tab of the given page, with its store rebuilt: alpha is the only row, with 5 votes.
   defp open_rebuilt_tab(session, page_module) do
     create_todo(%{title: "alpha"})
-    await_log_settled()
 
     session =
       session
@@ -217,7 +217,6 @@ defmodule HologramFeatureTests.RebuildTest do
 
   feature "puts an open tab's rows right", %{session: session} do
     Enum.each(["alpha", "beta", "gamma"], &create_todo(%{title: &1}))
-    await_log_settled()
 
     gamma = take_row("gamma")
 
@@ -276,7 +275,6 @@ defmodule HologramFeatureTests.RebuildTest do
   } do
     create_todo(%{title: "alpha"})
     create_todo(%{done: true, title: "beta"})
-    await_log_settled()
 
     session
     |> visit(QuerySnapshotPage)
@@ -304,7 +302,6 @@ defmodule HologramFeatureTests.RebuildTest do
   # order, under the identity the browser kept.
   feature "sends the writes made before the rebuild", %{session: session} do
     create_todo(%{title: "alpha"})
-    await_log_settled()
 
     session =
       session
@@ -348,7 +345,6 @@ defmodule HologramFeatureTests.RebuildTest do
   # The tab that follows has no stream of its own, so it is told through the tab that leads.
   feature "puts the rows of every tab right", %{session: session} do
     Enum.each(["alpha", "beta"], &create_todo(%{title: &1}))
-    await_log_settled()
 
     leading =
       session
@@ -468,7 +464,6 @@ defmodule HologramFeatureTests.RebuildTest do
   # presented under its current number for the right one.
   feature "puts right a row of a lazy type", %{session: session} do
     shoe = create_shoe("wrong")
-    await_log_settled()
 
     session =
       session

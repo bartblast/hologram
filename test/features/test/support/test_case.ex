@@ -14,7 +14,7 @@ defmodule HologramFeatureTests.TestCase do
 
       import Hologram.Commons.KernelUtils, only: [inspect: 1]
       import Hologram.Commons.TestUtils
-      import Hologram.Test.FeatureHelpers
+      import Hologram.Test.FeatureHelpers, except: [visit: 2, visit: 3]
       import HologramFeatureTests.Helpers
 
       import Wallaby.Browser,

@@ -181,7 +181,8 @@ defmodule Hologram.Template.RendererDerivedTest do
         self_echoes: [],
         server_error: nil,
         sub_receipt_adds: [],
-        sub_receipt_drops: []
+        sub_receipt_drops: [],
+        user_seal: "test-user-seal"
       })
 
     print_dom(result.tree, fills: %{"boot_data" => boot_data_element(boot_data, nil)})

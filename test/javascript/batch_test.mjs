@@ -1,9 +1,11 @@
 "use strict";
 
-import {assert} from "./support/helpers.mjs";
+import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
 
 import Batch from "../../assets/js/batch.mjs";
 import Config from "../../assets/js/config.mjs";
+
+defineRuntimeGlobals();
 
 describe("Batch", () => {
   const NOTE = "MyApp.Note";
@@ -31,6 +33,26 @@ describe("Batch", () => {
 
       afterEach(() => {
         Config.maxBatchSize = maxBatchSize;
+      });
+
+      describe("set by the app", () => {
+        afterEach(() => {
+          delete globalThis.Hologram.config.maxBatchSize;
+        });
+
+        it("holds the batch to it when it is below the server's", () => {
+          const batch = new Batch("notes");
+          const writes = [create("n1"), create("n2")];
+          globalThis.Hologram.config.maxBatchSize = sizeOf(writes) - 1;
+
+          assert.isNull(batch.append(writes[0]));
+          assert.equal(batch.append(writes[1]), sizeOf(writes));
+
+          globalThis.Hologram.config.maxBatchSize = sizeOf(writes);
+
+          assert.isNull(batch.append(writes[1]));
+          assert.deepStrictEqual(batch.writes, writes);
+        });
       });
 
       it("adds writes that take it exactly to the limit", () => {
@@ -154,6 +176,7 @@ describe("Batch", () => {
   describe("fromRecord()", () => {
     const record = {
       actorKey: "u1",
+      copy: "cursor-1",
       id: "4fXPgrMlrHtYA9xPEmAuCe",
       seq: 4,
       syncedWriteIndexes: [1],
@@ -164,6 +187,7 @@ describe("Batch", () => {
       const batch = Batch.fromRecord(record);
 
       assert.equal(batch.actorKey, "u1");
+      assert.equal(batch.copy, "cursor-1");
       assert.equal(batch.id, "4fXPgrMlrHtYA9xPEmAuCe");
       assert.equal(batch.seq, 4);
       assert.equal(batch.state, "pending");
@@ -174,6 +198,13 @@ describe("Batch", () => {
 
       // Already written down, so the sender has nothing to wait for before shipping it.
       assert.isUndefined(await batch.recorded);
+    });
+
+    // A record an older bundle kept.
+    it("reads a record with no copy as one made against none", () => {
+      const {copy: _copy, ...older} = record;
+
+      assert.isNull(Batch.fromRecord(older).copy);
     });
 
     // The page that opened it is gone, and so is the component its cid named.
@@ -289,11 +320,21 @@ describe("Batch", () => {
 
       assert.deepStrictEqual(Object.keys(batch.record()), [
         "actorKey",
+        "copy",
         "id",
         "seq",
         "syncedWriteIndexes",
         "writes",
       ]);
+    });
+
+    it("keeps the copy", () => {
+      const batch = new Batch("notes");
+
+      batch.copy = "cursor-1";
+      batch.seal(4);
+
+      assert.equal(batch.record().copy, "cursor-1");
     });
 
     it("keeps the id", () => {
