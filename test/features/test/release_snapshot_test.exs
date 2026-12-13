@@ -47,6 +47,25 @@ defmodule HologramFeatureTests.ReleaseSnapshotTest do
       |> assert_text(css("#count"), "0")
     end
 
+    # The control for the test above: a reload within one release keeps restoring the earlier
+    # entries from the snapshots in storage.
+    feature "restores its state after a reload when the server serves its page under the same digest",
+            %{session: session} do
+      session
+      |> visit(Page1)
+      |> increment_to_3()
+      |> click(link("Page 2 link"))
+      |> assert_page(Page2)
+      |> mark_document()
+      |> reload()
+      |> wait_for_unmarked_document()
+      |> await_page_mount(Page2)
+      |> disable_live_reload()
+      |> go_back()
+      |> assert_page(Page1)
+      |> assert_text(css("#count"), "3")
+    end
+
     # The runtime path the document's asset manifest names is what a snapshot is stamped with, so
     # naming another one while leaving the page stamps the snapshot as taken with another runtime.
     feature "renders it fresh when its snapshot was taken with another runtime", %{

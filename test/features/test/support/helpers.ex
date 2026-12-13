@@ -2804,8 +2804,6 @@ defmodule HologramFeatureTests.Helpers do
     end
   end
 
-  # The seq of the place a cursor names, its first dot-separated segment, or -1 for no place yet,
-  # as mid-fill.
   # The file the page's bundle with the given digest is served from, in the dir the compiler writes
   # the bundles to.
   defp page_bundle_file_path(page_module, digest) do
@@ -2817,6 +2815,8 @@ defmodule HologramFeatureTests.Helpers do
     Path.join(Reflection.bundles_dir(), bundle_file_name)
   end
 
+  # The seq of the place a cursor names, its first dot-separated segment, or -1 for no place yet,
+  # as mid-fill.
   defp place_seq(nil), do: -1
 
   defp place_seq(cursor) do

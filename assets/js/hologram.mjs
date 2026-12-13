@@ -2990,7 +2990,7 @@ export default class Hologram {
       return mount(true, [], $.#loadSnapshotChunks(pageSnapshot));
     }
 
-    // Whether the failure callback ran: the request's promise reports the same failure.
+    // Whether the failure callback ran through: the request's promise reports the same failure.
     let hasFailed = false;
 
     try {
@@ -3034,17 +3034,17 @@ export default class Hologram {
         // socket. Nothing says the snapshot can be restored, so the entry is loaded afresh, the way
         // a snapshot that cannot be read back is.
         () => {
-          hasFailed = true;
-
-          // The scripts required and the mount waiting are the later navigation's by now.
-          if (isSuperseded()) {
-            return null;
+          // When superseded, the scripts required and the mount waiting are the later navigation's.
+          if (!isSuperseded()) {
+            // The mount that would have closed this transition is never going to run.
+            $.deadEpochs.add(epoch);
+            $.#loadAfresh(navigation, null);
           }
 
-          // The mount that would have closed this transition is never going to run.
-          $.deadEpochs.add(epoch);
-
-          return $.#loadAfresh(navigation, null);
+          // Last, so that a throw from this callback itself still surfaces: with the socket down,
+          // the request calls it inside its promise's executor, which turns the throw into the
+          // promise's failure.
+          hasFailed = true;
         },
       );
     } catch (error) {
