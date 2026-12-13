@@ -23,6 +23,11 @@ export default class SubscriptionReceiptRegistry {
     return claim;
   }
 
+  // Whether the registry holds a receipt for the given Hologram-typed channel and cid.
+  static has(channel, cid) {
+    return $.entries.has(Type.encodeMapKey(Type.tuple([channel, cid])));
+  }
+
   // Removes the dropped {channel, cid} keys (idempotent if absent), then adds
   // the new {channel, cid, token} entries (overwriting any existing entry for
   // the same key). Entries not mentioned in either list are left in place.

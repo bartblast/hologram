@@ -551,6 +551,7 @@ export default class Client {
         action,
         chunks = [],
         identity: replyIdentity,
+        selfEchoChannels: serializedSelfEchoChannels,
         selfEchoes: serializedSelfEchoes,
         status,
         subReceiptAdds: serializedSubReceiptAdds,
@@ -628,14 +629,29 @@ export default class Client {
       // may have survived a navigation (a layout's, say), and nowhere when its target is not on
       // that page, the way SSE skips a pushed action for a cid the page does not hold. The server
       // picked the targets from the subscriptions the command was sent with, so one of them can
-      // be a component only the page since left had.
-      for (const action of selfEchoes.data) {
+      // be a component only the page since left had, or one the page mounted since holds without
+      // the subscription. So an echo also needs the receipt for its {channel, target}, checked
+      // after the merge so that a subscription the command itself made passes. A reply from a
+      // server of an earlier release names no channels, and its echoes get the target check alone.
+      const selfEchoChannels =
+        serializedSelfEchoChannels === undefined
+          ? null
+          : Deserializer.deserialize(serializedSelfEchoChannels).data;
+
+      selfEchoes.data.forEach((action, index) => {
         const target = Erlang_Maps["get/2"](Type.atom("target"), action);
 
-        if (ComponentRegistry.isCidRegistered(target)) {
+        if (
+          ComponentRegistry.isCidRegistered(target) &&
+          (selfEchoChannels === null ||
+            App.subscriptionReceiptRegistry.has(
+              selfEchoChannels[index],
+              target,
+            ))
+        ) {
           Hologram.schedulePushedAction(action, chunks);
         }
-      }
+      });
 
       return null;
     } catch (error) {

@@ -1774,6 +1774,7 @@ defmodule Hologram.ControllerTest do
       assert response == %{
                "action" => serialized_term(nil),
                "chunks" => [],
+               "selfEchoChannels" => serialized_term([]),
                "selfEchoes" => serialized_term([]),
                "status" => 1,
                "subReceiptAdds" => serialized_term([]),
@@ -2772,6 +2773,34 @@ defmodule Hologram.ControllerTest do
                    params: %{text: "hi"},
                    target: "my_target_1"
                  }
+               ])
+    end
+
+    test "sets the selfEchoChannels field to the self-echoes' channels, aligned by index" do
+      # Two broadcasts on two channels, each subscribed under the target cid.
+      payload = %{
+        instance_id: "my-instance-id",
+        module: Module6,
+        name: :my_command_self_echo_two_channels,
+        params: %{},
+        sub_receipts: [
+          Receipt.issue(:room_a, "my_target_1", "my-instance-id", nil),
+          Receipt.issue(:room_b, "my_target_1", "my-instance-id", nil)
+        ],
+        target: "my_target_1"
+      }
+
+      conn = execute_command_request(payload)
+
+      %{"selfEchoChannels" => self_echo_channels, "selfEchoes" => self_echoes} =
+        Jason.decode!(conn.resp_body)
+
+      assert self_echo_channels == serialized_term([:room_b, :room_a])
+
+      assert self_echoes ==
+               serialized_term([
+                 %Component.Action{name: :second, params: %{}, target: "my_target_1"},
+                 %Component.Action{name: :first, params: %{}, target: "my_target_1"}
                ])
     end
 

@@ -157,6 +157,12 @@ defmodule Hologram.Test.Fixtures.Controller.Module6 do
     put_broadcast(server, :room_a, :test_action, text: "hi")
   end
 
+  def command(:my_command_self_echo_two_channels, _params, server) do
+    server
+    |> put_broadcast(:room_b, :second)
+    |> put_broadcast(:room_a, :first)
+  end
+
   def command(:my_command_self_echo_holding_struct, _params, server) do
     server
     |> put_subscription({:instance, server.instance_id})

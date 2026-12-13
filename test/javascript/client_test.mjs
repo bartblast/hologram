@@ -3077,6 +3077,153 @@ describe("Client", () => {
       );
     });
 
+    // The server picked the echoes' targets from the subscriptions the command was sent with. When
+    // the reply names each echo's channel, an echo goes only where the tab holds the receipt for
+    // its {channel, target}: after a navigation the registry answers for the page mounted since,
+    // which can hold the target cid without that subscription.
+    describe("with selfEchoChannels", () => {
+      const roomA = Type.atom("room_a");
+      const roomB = Type.atom("room_b");
+
+      const echo = (name, cid = "my_target") =>
+        Type.actionStruct({
+          name: Type.atom(name),
+          target: Type.bitstring(cid),
+        });
+
+      const receipt = (channel, cid = "my_target") =>
+        Type.tuple([channel, Type.bitstring(cid), Type.bitstring("token")]);
+
+      const stubEchoReply = ({adds = Type.list(), channels, echoes}) => {
+        fetchStub = sinon.stub(globalThis, "fetch").resolves({
+          headers: new Headers(),
+          ok: true,
+          json: sinon.stub().resolves({
+            action: serialized(Type.nil()),
+            selfEchoChannels: serialized(Type.list(channels)),
+            selfEchoes: serialized(Type.list(echoes)),
+            status: 1,
+            subReceiptAdds: serialized(adds),
+            subReceiptDrops: serialized(Type.list()),
+          }),
+        });
+      };
+
+      it("schedules an echo whose {channel, target} the registry holds", async () => {
+        App.subscriptionReceiptRegistry.merge(
+          Type.list([receipt(roomA)]),
+          Type.list(),
+        );
+
+        stubEchoReply({channels: [roomA], echoes: [echo("self_echo")]});
+
+        await Client.sendCommand(command);
+        await waitForEventLoop();
+
+        sinon.assert.calledOnceWithExactly(
+          schedulePushedActionStub,
+          echo("self_echo"),
+          [],
+        );
+      });
+
+      it("skips an echo whose {channel, target} the registry lacks", async () => {
+        App.subscriptionReceiptRegistry.merge(
+          Type.list([receipt(roomB)]),
+          Type.list(),
+        );
+
+        stubEchoReply({
+          channels: [roomA, roomB],
+          echoes: [echo("self_echo_a"), echo("self_echo_b")],
+        });
+
+        await Client.sendCommand(command);
+        await waitForEventLoop();
+
+        sinon.assert.calledOnceWithExactly(
+          schedulePushedActionStub,
+          echo("self_echo_b"),
+          [],
+        );
+      });
+
+      it("schedules an echo for a subscription the same reply adds", async () => {
+        stubEchoReply({
+          adds: Type.list([receipt(roomA)]),
+          channels: [roomA],
+          echoes: [echo("self_echo")],
+        });
+
+        await Client.sendCommand(command);
+        await waitForEventLoop();
+
+        sinon.assert.calledOnceWithExactly(
+          schedulePushedActionStub,
+          echo("self_echo"),
+          [],
+        );
+      });
+
+      it("skips an echo whose target holds the receipt but is not on the page", async () => {
+        App.subscriptionReceiptRegistry.merge(
+          Type.list([receipt(roomA, "left_page_component")]),
+          Type.list(),
+        );
+
+        stubEchoReply({
+          channels: [roomA],
+          echoes: [echo("self_echo", "left_page_component")],
+        });
+
+        await Client.sendCommand(command);
+        await waitForEventLoop();
+
+        sinon.assert.notCalled(schedulePushedActionStub);
+      });
+
+      it("skips an echo whose target is registered but holds no receipt", async () => {
+        stubEchoReply({channels: [roomA], echoes: [echo("self_echo")]});
+
+        await Client.sendCommand(command);
+        await waitForEventLoop();
+
+        sinon.assert.notCalled(schedulePushedActionStub);
+      });
+    });
+
+    // A server of an earlier release sends no selfEchoChannels, and its echoes get the target
+    // check alone.
+    it("schedules an echo for a registered target with no receipt when the reply names no channels", async () => {
+      fetchStub = sinon.stub(globalThis, "fetch").resolves({
+        headers: new Headers(),
+        ok: true,
+        json: sinon.stub().resolves({
+          action: serialized(Type.nil()),
+          selfEchoes: serialized(
+            Type.list([
+              Type.actionStruct({
+                name: Type.atom("self_echo"),
+                target: Type.bitstring("my_target"),
+              }),
+            ]),
+          ),
+          status: 1,
+          subReceiptAdds: serialized(Type.list()),
+          subReceiptDrops: serialized(Type.list()),
+        }),
+      });
+
+      await Client.sendCommand(command);
+      await waitForEventLoop();
+
+      sinon.assert.calledOnceWithExactly(
+        schedulePushedActionStub,
+        Type.actionStruct({name: Type.atom("self_echo"), target: target}),
+        [],
+      );
+    });
+
     it("does not dispatch any self-echo when the selfEchoes field is an empty list", async () => {
       const mockResponse = {
         headers: new Headers(),

@@ -466,12 +466,15 @@ defmodule Hologram.Controller do
       # Snapshot self-echoes before flush_broadcasts/1 clears the queue. Self-echoes
       # reach every component on the originating instance subscribed to the
       # broadcast channel, so they are materialized against the instance-wide
-      # subscription set rather than the cid-scoped server.subscriptions.
-      self_echoes =
-        Realtime.get_self_echoes(
-          processed_server_struct,
+      # subscription set rather than the cid-scoped server.subscriptions. The channels go along,
+      # aligned by index, so that the client delivers an echo only where the tab holds the
+      # subscription when the reply lands (it may have moved to another page meanwhile).
+      {self_echo_channels, self_echoes} =
+        processed_server_struct
+        |> Realtime.get_self_echoes_with_channels(
           instance_subscriptions(bindings, processed_server_struct.__meta__.subscription_ops)
         )
+        |> Enum.unzip()
 
       flushed_server_struct = Realtime.flush_broadcasts(processed_server_struct)
 
@@ -490,6 +493,7 @@ defmodule Hologram.Controller do
         # The chunks the struct types in the action and in the self echoes need, which the client
         # loads before it runs them.
         chunks: ChunkRegistry.lookup_term({next_action, self_echoes}),
+        selfEchoChannels: serialize_to_fragment(self_echo_channels),
         selfEchoes: serialize_to_fragment(self_echoes),
         status: command_status,
         subReceiptAdds: serialize_to_fragment(sub_receipt_adds),

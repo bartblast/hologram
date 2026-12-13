@@ -139,6 +139,42 @@ describe("SubscriptionReceiptRegistry", () => {
     });
   });
 
+  describe("has()", () => {
+    beforeEach(() => {
+      SubscriptionReceiptRegistry.merge(
+        Type.list([receipt(Type.atom("room_a"), "page", "token-a")]),
+        Type.list(),
+      );
+    });
+
+    it("is true for a held {channel, cid}", () => {
+      assert.isTrue(
+        SubscriptionReceiptRegistry.has(
+          Type.atom("room_a"),
+          Type.bitstring("page"),
+        ),
+      );
+    });
+
+    it("is false for another channel under the same cid", () => {
+      assert.isFalse(
+        SubscriptionReceiptRegistry.has(
+          Type.atom("room_b"),
+          Type.bitstring("page"),
+        ),
+      );
+    });
+
+    it("is false for the same channel under another cid", () => {
+      assert.isFalse(
+        SubscriptionReceiptRegistry.has(
+          Type.atom("room_a"),
+          Type.bitstring("layout"),
+        ),
+      );
+    });
+  });
+
   describe("merge() with claims", () => {
     it("leaves the claims alone", () => {
       const claim = SubscriptionReceiptRegistry.claim();
