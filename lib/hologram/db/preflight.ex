@@ -39,8 +39,26 @@ defmodule Hologram.DB.Preflight do
 
   The schema is read only for an op the checks can refuse, so checking a rename, a plain
   index or a safe cast costs no catalog reads.
+
+  An op the renderer marks with :retarget is where a relationship's change of target first
+  makes the new target's foreign key guard the ids the rows hold: the re-added key, or a
+  widening's move of the ids into its join table. A relationship keeps its ids when it changes
+  its target, so each one has to be an id of the new target, and the op is refused naming how
+  many aren't. Counted against the tables as they stand right before the op, so the renames,
+  creates and deletes the file made above it are seen. The mark carries the file's path, which
+  the migrator puts in, and the op's line.
   """
   @spec check!(%{atom => any}) :: :ok
+  def check!(%{retarget: retarget} = op) do
+    count = count_result(missing_id_count_statement(op.table, op.column, retarget.references))
+
+    if count > 0 do
+      raise retarget_message(retarget, op.op, count)
+    end
+
+    :ok
+  end
+
   def check!(op) do
     if refusable?(op) do
       check_op!(op, Introspection.schema(), %{})
@@ -79,13 +97,20 @@ defmodule Hologram.DB.Preflight do
           op.table,
           index.columns,
           op.column,
-          op.after.type,
+          duplicate_check_type(op),
           DDL.not_null_columns(index)
         )
 
       raise_cast_duplicate_keys!(op, index.columns, count_result(statement))
     end)
   end
+
+  # A move between two enum types converts label to label, so it makes no key repeat, but the
+  # rewrite rebuilds an invalid unique index over rows that already repeat its key. PostgreSQL has
+  # no cast between two enum types, so the rows are grouped by their labels as text.
+  defp duplicate_check_type(%{values: _values}), do: "text"
+
+  defp duplicate_check_type(op), do: op.after.type
 
   @doc """
   Validates that filling the NULLs of the given table's column with the given encoded value
@@ -351,7 +376,8 @@ defmodule Hologram.DB.Preflight do
   a create backfill ask the same about the invalid unique indexes that still take writes.
 
   An enum rebuild's removed values exclude the ones an unscoped remap carries: those rows
-  follow the value to its new label rather than losing it.
+  follow the value to its new label rather than losing it. A column moving between two enum
+  types is refused when its rows hold a value the op's :values lack.
   """
   @spec run!(list(%{atom => any}), %{atom => any}, %{module => %{atom => any}}) :: :ok
   def run!(ops, actual, mapping) do
@@ -565,6 +591,19 @@ defmodule Hologram.DB.Preflight do
               "update the rows or re-add the #{pluralize_values(removed_values)}"
     end
   end
+
+  # A move between two enum types takes the rows whose labels the target type holds. The target
+  # values come from the op, since schema reconciliation checks against a read where a type the
+  # diff creates is absent.
+  defp check_enum_move!(op, actual) do
+    missing_values = Map.get(actual.enum_types, op.before.type, []) -- op.values
+
+    if missing_values != [] do
+      check_removed_enum_values!(actual, op.table, op.column, missing_values)
+    end
+  end
+
+  defp check_type_change!(%{values: _values} = op, actual), do: check_enum_move!(op, actual)
 
   defp check_type_change!(op, actual) do
     if op.before.type != op.after.type do
@@ -858,6 +897,20 @@ defmodule Hologram.DB.Preflight do
             "optional: true, or drop the unique declaration before making it required"
   end
 
+  defp missing_id_count_statement(table, column, references) do
+    schema = Mapper.data_schema()
+    column = Mapper.quote_identifier(column)
+
+    """
+    SELECT count(*) FROM "#{schema}".#{Mapper.quote_identifier(table)} AS "$t"
+    WHERE "$t".#{column} IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM "#{schema}".#{Mapper.quote_identifier(references)} AS "$r"
+        WHERE "$r"."id" = "$t".#{column}
+      )
+    """
+  end
+
   defp pluralize_keys(1), do: "key"
 
   defp pluralize_keys(_count), do: "keys"
@@ -869,6 +922,74 @@ defmodule Hologram.DB.Preflight do
   defp pluralize_values([_value]), do: "value"
 
   defp pluralize_values(_values), do: "values"
+
+  defp retarget_message(retarget, physical_op, count) do
+    target = inspect(retarget.target)
+
+    head =
+      "#{retarget_place(retarget)}update_relationship points #{inspect(retarget.name)} of " <>
+        "#{inspect(retarget.entity_type)} at #{target}, but "
+
+    # A job's actor follows the user entity type, so it changes its target when that changes, and
+    # a job acting as a user of the old type can't be pointed at one of the new.
+    if retarget.job_actor do
+      {jobs, act} = if count == 1, do: {"job", "acts"}, else: {"jobs", "act"}
+
+      head <>
+        "#{count} #{jobs} #{act} as a #{inspect(retarget.old_target)} - delete those jobs " <>
+        "before this migration runs"
+    else
+      # A widening counts the rows whose ids it moves into the join table, a to-many the links.
+      links? = physical_op == :add_foreign_key and retarget.cardinality == :many
+
+      {held, holds} =
+        case {links?, count} do
+          {true, 1} -> {"link", "holds"}
+          {true, _count} -> {"links", "hold"}
+          {false, 1} -> {"row", "holds"}
+          {false, _count} -> {"rows", "hold"}
+        end
+
+      head <>
+        "#{count} #{held} #{holds} an id no #{target} has - a relationship keeps the ids it " <>
+        "holds when it changes its target - " <> retarget_ways_out(retarget, links?)
+    end
+  end
+
+  defp retarget_place(%{path: path, line: line}) when is_binary(path) and is_integer(line),
+    do: "#{path}:#{line} - "
+
+  defp retarget_place(%{path: path}) when is_binary(path), do: "#{path} - "
+
+  defp retarget_place(%{line: line}) when is_integer(line), do: "line #{line} - "
+
+  defp retarget_place(_retarget), do: ""
+
+  defp retarget_ways_out(%{cardinality: :many} = retarget, links?) do
+    name = inspect(retarget.name)
+    dropped = if links?, do: "links", else: "values"
+
+    "to drop the #{dropped}, write delete_relationship #{name} and add_relationship #{name}, " <>
+      "[#{inspect(retarget.target)}] in its place"
+  end
+
+  defp retarget_ways_out(%{optional: true} = retarget, _links?) do
+    name = inspect(retarget.name)
+    target = inspect(retarget.target)
+
+    "to drop the values, write delete_relationship #{name} and add_relationship #{name}, " <>
+      "#{target}, optional: true in its place - to make #{target} rows from them, add " <>
+      "the relationship under another name with backfill: create(...), then delete #{name} " <>
+      "and rename the new one to #{name}"
+  end
+
+  defp retarget_ways_out(retarget, _links?) do
+    name = inspect(retarget.name)
+    target = inspect(retarget.target)
+
+    "to give each row a #{target} instead, write delete_relationship #{name} and " <>
+      "add_relationship #{name}, #{target}, backfill: <entity or id> in its place"
+  end
 
   defp repeat_ways_out(:default) do
     "fix the data, keep the attribute optional: true, or drop the unique declaration before " <>

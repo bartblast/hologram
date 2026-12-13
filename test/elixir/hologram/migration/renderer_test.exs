@@ -11,6 +11,17 @@ defmodule Hologram.Migration.RendererTest do
 
   @moved_with_names "the next migration file, under the names things have there"
 
+  @job_attributes [
+    {:actor_kind, :enum, [values: [:user, :visitor, :server]]},
+    {:attempt, :integer, []},
+    {:ended_at, :datetime, [optional: true]},
+    {:error, :string, [optional: true]},
+    {:node, :string, [optional: true]},
+    {:scheduled_at, :datetime, [optional: true]},
+    {:started_at, :datetime, [optional: true]},
+    {:status, :enum, [values: [:queued, :running, :done, :failed, :cancelled]]}
+  ]
+
   # The grant store derives from the user entity type a term holds, so the tests that include it
   # are the ones exercising the store.
   defp model(entities) do
@@ -5762,6 +5773,211 @@ defmodule Hologram.Migration.RendererTest do
              ]
 
       assert [%{fill_number: 2}] = Enum.filter(rendered.transactional, &Map.has_key?(&1, :fill))
+    end
+  end
+
+  describe "render/2, the retarget marks" do
+    setup do
+      pre_model =
+        model(%{
+          MyApp.Stop => %{},
+          MyApp.Trip => %{
+            relationships: [
+              {:owner, MyApp.User, [optional: true]},
+              {:riders, [MyApp.User], []},
+              {:reviewer, MyApp.User, [optional: true]}
+            ]
+          },
+          MyApp.User => %{}
+        })
+
+      [pre_model: pre_model]
+    end
+
+    defp retarget(name, changes, line \\ 3) do
+      %{
+        op: :update_relationship,
+        entity_type: MyApp.Trip,
+        name: name,
+        changes: changes,
+        line: line
+      }
+    end
+
+    defp marked(ops, pre_model) do
+      ops
+      |> render(pre_model)
+      |> Map.fetch!(:transactional)
+      |> Enum.filter(&Map.has_key?(&1, :retarget))
+    end
+
+    test "marks the key a to-one retarget adds", %{pre_model: pre_model} do
+      ops = [retarget(:owner, type: MyApp.Stop, optional: false)]
+
+      assert [%{op: :add_foreign_key, table: "my_app_trip", column: "owner_id"} = op] =
+               marked(ops, pre_model)
+
+      assert op.retarget == %{
+               entity_type: MyApp.Trip,
+               name: :owner,
+               line: 3,
+               old_target: MyApp.User,
+               target: MyApp.Stop,
+               references: "my_app_stop",
+               cardinality: :one,
+               optional: false,
+               job_actor: false
+             }
+    end
+
+    test "marks the join table key a to-many retarget adds", %{pre_model: pre_model} do
+      ops = [retarget(:riders, type: [MyApp.Stop])]
+
+      assert [
+               %{op: :add_foreign_key, table: "my_app_trip_riders_$join", column: "target_id"} =
+                 op
+             ] =
+               marked(ops, pre_model)
+
+      assert op.retarget == %{
+               entity_type: MyApp.Trip,
+               name: :riders,
+               line: 3,
+               old_target: MyApp.User,
+               target: MyApp.Stop,
+               references: "my_app_stop",
+               cardinality: :many,
+               optional: nil,
+               job_actor: false
+             }
+    end
+
+    test "marks the move of the values on a widening to another target", %{pre_model: pre_model} do
+      ops = [retarget(:owner, type: [MyApp.Stop])]
+
+      assert [%{op: :widen_to_many, table: "my_app_trip", column: "owner_id"} = op] =
+               marked(ops, pre_model)
+
+      assert op.retarget == %{
+               entity_type: MyApp.Trip,
+               name: :owner,
+               line: 3,
+               old_target: MyApp.User,
+               target: MyApp.Stop,
+               references: "my_app_stop",
+               cardinality: :many,
+               optional: nil,
+               job_actor: false
+             }
+    end
+
+    test "marks nothing on a widening to the same target", %{pre_model: pre_model} do
+      assert marked([retarget(:owner, type: [MyApp.User])], pre_model) == []
+    end
+
+    test "marks nothing for a type stating the target the relationship has", %{
+      pre_model: pre_model
+    } do
+      ops = [
+        retarget(:owner, [type: MyApp.User], 3),
+        retarget(:reviewer, [type: MyApp.Stop], 4)
+      ]
+
+      assert [%{retarget: %{name: :reviewer, line: 4}}] = marked(ops, pre_model)
+    end
+
+    test "marks an op with no line with a nil line", %{pre_model: pre_model} do
+      op =
+        :owner
+        |> retarget(type: MyApp.Stop)
+        |> Map.delete(:line)
+
+      assert [%{retarget: %{line: nil, optional: true}}] = marked([op], pre_model)
+    end
+
+    test "marks a job type's actor following the user entity type" do
+      pre_model =
+        %{
+          model(%{
+            MyApp.Account => %{},
+            MyApp.Job => %{
+              attributes: @job_attributes,
+              relationships: [{:actor, MyApp.Account, [optional: true]}]
+            },
+            MyApp.Member => %{}
+          })
+          | user_entity_type: MyApp.Account
+        }
+
+      ops = [
+        %{op: :delete_role_grants, line: 3},
+        %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 4},
+        %{
+          op: :update_relationship,
+          entity_type: MyApp.Job,
+          name: :actor,
+          changes: [type: MyApp.Member],
+          line: 5
+        }
+      ]
+
+      assert [%{retarget: %{job_actor: true, old_target: MyApp.Account, target: MyApp.Member}}] =
+               marked(ops, pre_model)
+    end
+
+    test "marks an :actor beside an :actor_kind but not every job attribute as no job's" do
+      pre_model =
+        %{
+          model(%{
+            MyApp.Account => %{},
+            MyApp.Member => %{},
+            MyApp.Trip => %{
+              attributes: [{:actor_kind, :string, []}],
+              relationships: [{:actor, MyApp.Account, [optional: true]}]
+            }
+          })
+          | user_entity_type: MyApp.Account
+        }
+
+      ops = [
+        %{op: :delete_role_grants, line: 3},
+        %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 4},
+        %{
+          op: :update_relationship,
+          entity_type: MyApp.Trip,
+          name: :actor,
+          changes: [type: MyApp.Member],
+          line: 5
+        }
+      ]
+
+      assert [%{retarget: %{job_actor: false}}] = marked(ops, pre_model)
+    end
+
+    test "marks an :actor of a type with no :actor_kind as no job's" do
+      pre_model =
+        %{
+          model(%{
+            MyApp.Account => %{},
+            MyApp.Member => %{},
+            MyApp.Trip => %{relationships: [{:actor, MyApp.Account, [optional: true]}]}
+          })
+          | user_entity_type: MyApp.Account
+        }
+
+      ops = [
+        %{op: :delete_role_grants, line: 3},
+        %{op: :set_user_entity_type, entity_type: MyApp.Member, line: 4},
+        %{
+          op: :update_relationship,
+          entity_type: MyApp.Trip,
+          name: :actor,
+          changes: [type: MyApp.Member],
+          line: 5
+        }
+      ]
+
+      assert [%{retarget: %{job_actor: false}}] = marked(ops, pre_model)
     end
   end
 

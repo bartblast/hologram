@@ -686,6 +686,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
     )
   end
 
+  # Fakes an edit of the module after which it is no longer the entity type, role or policy the
+  # given flag names: the kept entry it replaces has the flag set.
+  defp fake_demotion(module, flag) do
+    %{dumped_at: dumped_at, editable_modules: editable_modules, module_infos: module_infos} =
+      cache_state()
+
+    report_compiled(module)
+    info_before = Map.merge(module_infos[module], %{:digest => "edited", flag => true})
+
+    put_kept_module_infos(%{module_infos | module => info_before}, dumped_at, editable_modules)
+  end
+
   # Fakes an edit of the module in the kept state: the compiler reports it, so its beam is read, and
   # the digest read differs from the kept one.
   defp fake_edit(module) do
@@ -1683,6 +1695,63 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
   end
 
+  describe "write batch limit file" do
+    test "records the write batch limit the runtime bundle was built with", %{opts: opts} do
+      put_app_env(:sync, max_write_batch_size: 1_000_000)
+
+      path = Path.join(opts[:build_dir], Reflection.max_write_batch_size_file_name())
+      File.rm(path)
+
+      assert run(opts) == :ok
+
+      assert File.read!(path) == "1000000"
+    end
+
+    test "records the limit when the runtime bundle is kept", %{opts: opts} do
+      run(opts)
+
+      path = Path.join(opts[:build_dir], Reflection.max_write_batch_size_file_name())
+      File.write!(path, "1")
+
+      # A data model change compiles again and keeps the runtime bundle.
+      Cache.put_data_layer(%{
+        cache_state().data_layer
+        | sync_constants_js: "globalThis.Hologram.sync = {model: {}};"
+      })
+
+      {record_built, recorded_built} = record_calls()
+
+      assert count_built_bundles(fn -> run(Keyword.put(opts, :bundles_built, record_built)) end) ==
+               0
+
+      assert recorded_built.() == [[:data_model]]
+      assert File.read!(path) == "8000000"
+    end
+
+    test "records no compile inputs when it can't write the limit", %{opts: opts} do
+      path = Path.join(opts[:build_dir], Reflection.max_write_batch_size_file_name())
+      File.rm(path)
+      # A folder in its place makes the write fail.
+      File.mkdir_p!(path)
+      on_exit(fn -> File.rm_rf(path) end)
+
+      assert_raise File.RenameError, fn -> run(opts) end
+
+      refute opts[:build_dir]
+             |> Path.join(Reflection.compile_inputs_dump_file_name())
+             |> File.exists?()
+    end
+
+    test "replaces a limit another build recorded", %{opts: opts} do
+      path = Path.join(opts[:build_dir], Reflection.max_write_batch_size_file_name())
+      File.write!(path, "1")
+
+      assert run(opts) == :ok
+
+      assert File.read!(path) == "8000000"
+    end
+  end
+
   describe "compiler skipping" do
     setup do
       # A validation with Hologram off fills the model caches from the beams.
@@ -2300,6 +2369,70 @@ defmodule Mix.Tasks.Compile.HologramTest do
       fake_edit(@unreached_module)
 
       assert count_calls({Compiler, :validate_operations!, 4}, fn -> run(opts) end) == 1
+    end
+
+    test "an edit of a module that stops being an entity type derives the data layer again", %{
+      opts: opts
+    } do
+      run(opts)
+      fake_demotion(@unreached_module, :entity?)
+
+      assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
+    end
+
+    test "an edit of a module that stops being a role derives the data layer again", %{
+      opts: opts
+    } do
+      run(opts)
+      fake_demotion(@unreached_module, :role?)
+
+      assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
+    end
+
+    test "an edit of a module that stops being a policy derives the data layer again", %{
+      opts: opts
+    } do
+      run(opts)
+      fake_demotion(@unreached_module, :policy?)
+
+      assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
+    end
+
+    test "an edit of a module that stops being an entity type resolves the derived definitions again",
+         %{opts: opts} do
+      run(opts)
+      fake_demotion(@unreached_module, :entity?)
+
+      assert count_resolutions(fn -> run(opts) end) == 1
+    end
+
+    # Every module's asks, not only the edited one's: the vocabulary they are judged against moved.
+    test "an edit of a module that stops being an entity type judges every module's operation asks",
+         %{opts: opts} do
+      run(opts)
+      fake_demotion(@unreached_module, :entity?)
+
+      assert trace_calls(
+               [{Compiler, :validate_operations!, [:_, :_, :_, [modules: nil]]}],
+               fn -> run(opts) end
+             ) == [{Compiler, :validate_operations!}]
+    end
+
+    # What the module was is read from the module info dump the cold compile diffs against.
+    test "a cold compile derives the data layer again for a module the dump holds as an entity type",
+         %{opts: opts} do
+      run(opts)
+
+      rewrite_module_info_dump(opts, fn module_infos ->
+        Map.update!(module_infos, @unreached_module, fn info ->
+          %{info | digest: "edited", entity?: true, mtime: info.mtime - 100}
+        end)
+      end)
+
+      Cache.reset()
+      fake_recompile()
+
+      assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
     end
 
     test "an edit of a module no page reaches lists no page's reach", %{opts: opts} do

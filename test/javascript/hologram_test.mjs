@@ -1238,7 +1238,7 @@ describe("Hologram", () => {
 
               assert.deepStrictEqual(executedActionNames(), ["test_action"]);
               sinon.assert.notCalled(fetchPageStub);
-              sinon.assert.notCalled(flushStub);
+              sinon.assert.calledOnce(flushStub);
             });
           }
         });
@@ -1338,6 +1338,34 @@ describe("Hologram", () => {
         sinon.assert.callOrder(renderStub, flushStub);
       });
 
+      it("sends the action's writes when the render of its result raises", () => {
+        writing("t1");
+        renderStub.throws(new Error("boom"));
+
+        assert.throw(
+          () => Hologram.executeAction(actionFor(registered(cid1))),
+          "boom",
+        );
+
+        assert.equal(Batches.pending.length, 1);
+        sinon.assert.calledOnce(flushStub);
+      });
+
+      it("sends the action's writes when something before the render raises", () => {
+        writing("t1");
+        registered(cid1);
+
+        sinon
+          .stub(ComponentRegistry, "putComponentStruct")
+          .throws(new Error("boom"));
+
+        assert.throw(() => Hologram.executeAction(actionFor(cid1)), "boom");
+
+        assert.equal(Batches.pending.length, 1);
+        sinon.assert.calledOnce(flushStub);
+        sinon.assert.notCalled(renderStub);
+      });
+
       it("takes back what an action wrote before it raised", () => {
         callNamedFunctionStub.callsFake(() => {
           Batches.current().append({
@@ -1410,6 +1438,38 @@ describe("Hologram", () => {
           assert.equal(Batches.pending.length, 1);
           assert.isNull(Batches.current());
           sinon.assert.notCalled(renderStub);
+        } finally {
+          Hologram.domEpoch = 0;
+          Hologram.registryEpoch = 0;
+        }
+      });
+
+      it("sends an async action's writes when its page has been left before it resolves", async () => {
+        let settle;
+
+        callNamedFunctionStub.callsFake(() => {
+          Batches.current().append({
+            entity_id: "t1",
+            entity_type: "MyApp.Task",
+            op: "delete",
+            stamp: 1,
+          });
+
+          return new Promise((resolve) => (settle = resolve));
+        });
+
+        sinon.stub(console, "warn");
+
+        const promise = Hologram.executeAction(actionFor(registered(cid1)), 0);
+
+        Hologram.domEpoch = 1;
+        Hologram.registryEpoch = 1;
+
+        try {
+          settle(Type.componentStruct({state: Type.map()}));
+          await promise;
+
+          sinon.assert.calledOnce(flushStub);
         } finally {
           Hologram.domEpoch = 0;
           Hologram.registryEpoch = 0;
@@ -11786,6 +11846,57 @@ describe("Hologram", () => {
         }
       });
 
+      // Its commands carry the seal, which the server answers a refusal by the CSRF check by.
+      it("acts for the user of the period it was restored for", async () => {
+        const originalPageUserSeal = globalThis.Hologram.pageUserSeal;
+        globalThis.Hologram.pageUserSeal = "seal-of-the-page-left";
+
+        IdentityTracker.observeResponse({
+          headers: new Headers({
+            "hologram-identity-tag": "2.tag-2",
+            "hologram-user-seal": "seal-2",
+          }),
+        });
+
+        seedSnapshot("history-identity-12", {
+          identityPeriod: IdentityTracker.period,
+        });
+
+        try {
+          await Hologram.handlePopstateEvent({state: "history-identity-12"});
+          await flushPromises();
+
+          assert.strictEqual(App.instanceId, "restored-instance");
+          assert.equal(globalThis.Hologram.pageUserSeal, "seal-2");
+        } finally {
+          globalThis.Hologram.pageUserSeal = originalPageUserSeal;
+          Sse.receiptsPeriod = null;
+        }
+      });
+
+      // A period begun by a tag alone, say one another tab broadcast, names no user yet.
+      it("acts for no known user when its period has no seal", async () => {
+        const originalPageUserSeal = globalThis.Hologram.pageUserSeal;
+        globalThis.Hologram.pageUserSeal = "seal-of-the-page-left";
+
+        IdentityTracker.observe("2.tag-2");
+
+        seedSnapshot("history-identity-13", {
+          identityPeriod: IdentityTracker.period,
+        });
+
+        try {
+          await Hologram.handlePopstateEvent({state: "history-identity-13"});
+          await flushPromises();
+
+          assert.strictEqual(App.instanceId, "restored-instance");
+          assert.isNull(globalThis.Hologram.pageUserSeal);
+        } finally {
+          globalThis.Hologram.pageUserSeal = originalPageUserSeal;
+          Sse.receiptsPeriod = null;
+        }
+      });
+
       // An entry with no id is taken for the page on screen only under its path.
       it("records the path the restored page is shown under", async () => {
         const originalPagePath = Hologram.pagePath;
@@ -11865,6 +11976,32 @@ describe("Hologram", () => {
           Hologram.dataLayer = null;
         }
       });
+    });
+  });
+
+  describe("initIdentity()", () => {
+    let originalIdentityTag, originalUserSeal;
+
+    beforeEach(() => {
+      originalIdentityTag = globalThis.Hologram.identityTag;
+      originalUserSeal = globalThis.Hologram.userSeal;
+    });
+
+    afterEach(() => {
+      globalThis.Hologram.identityTag = originalIdentityTag;
+      globalThis.Hologram.userSeal = originalUserSeal;
+      IdentityTracker.init(null, null);
+    });
+
+    // Its commands carry the seal, which the server answers a refusal by the CSRF check by.
+    it("starts the identity tracker on the boot data's identity and user seal", () => {
+      globalThis.Hologram.identityTag = "1.tag-1";
+      globalThis.Hologram.userSeal = "seal-1";
+
+      Hologram.initIdentity();
+
+      assert.equal(IdentityTracker.tag, "1.tag-1");
+      assert.equal(IdentityTracker.sealOf(IdentityTracker.period), "seal-1");
     });
   });
 
@@ -12320,6 +12457,39 @@ describe("Hologram", () => {
       it("is false when nothing records it", () => {
         assert.isFalse(Hologram.isBackForwardLoad());
       });
+    });
+  });
+
+  describe("isPageLeft()", () => {
+    let originalDomEpoch, originalRegistryEpoch;
+
+    beforeEach(() => {
+      originalDomEpoch = Hologram.domEpoch;
+      originalRegistryEpoch = Hologram.registryEpoch;
+
+      Hologram.domEpoch = 3;
+      Hologram.registryEpoch = 3;
+    });
+
+    afterEach(() => {
+      Hologram.domEpoch = originalDomEpoch;
+      Hologram.registryEpoch = originalRegistryEpoch;
+    });
+
+    it("is false for the page on screen", () => {
+      assert.isFalse(Hologram.isPageLeft(3));
+    });
+
+    it("is true for a page left for another one", () => {
+      Hologram.registryEpoch = 4;
+
+      assert.isTrue(Hologram.isPageLeft(3));
+    });
+
+    it("is true for a page whose navigation failed", () => {
+      Hologram.deadEpochs.add(3);
+
+      assert.isTrue(Hologram.isPageLeft(3));
     });
   });
 
@@ -13343,6 +13513,7 @@ describe("Hologram", () => {
       "initialChunkDigests",
       "initialPageDigest",
       "instanceId",
+      "userSeal",
     ];
 
     let originalFields;
@@ -13355,6 +13526,7 @@ describe("Hologram", () => {
         identityTag: "my_identity_tag",
         instanceId: instanceId,
         pageDigest: "my_page_digest",
+        userSeal: "my_user_seal",
       });
 
     const appendBlock = (instanceId, nonce = null, extraAttrs = {}) => {
@@ -13414,6 +13586,7 @@ describe("Hologram", () => {
 
       assert.equal(globalThis.Hologram.initialPageDigest, "my_page_digest");
       assert.equal(globalThis.Hologram.instanceId, "my_instance_id");
+      assert.equal(globalThis.Hologram.userSeal, "my_user_seal");
     });
 
     it("passes over a block without the document's nonce in favor of the one with it", () => {
@@ -14799,6 +14972,7 @@ describe("Hologram", () => {
       serverError: [[{text: "** (RuntimeError) my message", tone: "banner"}]],
       subReceiptAdds: serialized(Type.list()),
       subReceiptDrops: serialized(Type.list()),
+      userSeal: "seal-1",
     };
 
     const globalFieldNames = [
@@ -14809,6 +14983,8 @@ describe("Hologram", () => {
       "initialChunkDigests",
       "initialPageDigest",
       "instanceId",
+      "pageUserSeal",
+      "userSeal",
     ];
 
     const overlay = () =>
@@ -14826,7 +15002,7 @@ describe("Hologram", () => {
     // The document starts once, and a later run() only mounts its page again, from the boot data
     // read here.
     const runDocument = async () => {
-      IdentityTracker.init(bootData.identityTag);
+      IdentityTracker.init(bootData.identityTag, bootData.userSeal);
       ScriptRegistry.defineLoaded({});
       Hologram.readBootData();
       Hologram.run();
@@ -14984,6 +15160,13 @@ describe("Hologram", () => {
       await runDocument();
 
       assert.isTrue(Hologram.isServedStateMounted);
+    });
+
+    // Its commands carry the seal, which the server answers a refusal by the CSRF check by.
+    it("mounts the page acting for the user the document was rendered for", async () => {
+      await runDocument();
+
+      assert.equal(globalThis.Hologram.pageUserSeal, "seal-1");
     });
 
     // A popstate waits for the start to settle (see handlePopstateEvent()).

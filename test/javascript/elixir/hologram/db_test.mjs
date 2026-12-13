@@ -3802,6 +3802,29 @@ describe("Elixir_Hologram_DB", () => {
       assert.deepStrictEqual(Batches.current().writes, before);
     });
 
+    it("refuses a write over the limit the app set below the server's", () => {
+      const {writes} = Batches.current();
+      const before = [...writes];
+
+      creating(TAG_1, "alpha");
+      const size = Buffer.byteLength(JSON.stringify(writes));
+      writes.length = before.length;
+
+      globalThis.Hologram.config.maxBatchSize = size - 1;
+
+      try {
+        assertBoxedError(
+          () => creating(TAG_1, "alpha"),
+          "Hologram.WriteBatchTooLargeError",
+          `this action's writes are too big to send: ${size} bytes, and the limit is ${size - 1} bytes - make them in smaller actions`,
+        );
+
+        assert.deepStrictEqual(writes, before);
+      } finally {
+        delete globalThis.Hologram.config.maxBatchSize;
+      }
+    });
+
     it("refuses an update by id", () => {
       assertBatchLimit(() =>
         updateById(

@@ -110,6 +110,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   require Logger
 
   alias Hologram.Auth.RoleGrant
+  alias Hologram.Commons.FileUtils
   alias Hologram.Commons.PLT
   alias Hologram.Commons.SystemUtils
   alias Hologram.Commons.TaskUtils
@@ -559,8 +560,14 @@ defmodule Mix.Tasks.Compile.Hologram do
         keep_held_impl_walks(cache.data_layer, kept_page_reach, data_layer_reaching_modules)
 
       # Whether the vocabulary the queries and the operation asks are judged against can have moved
-      # (see data_model_changed?/2).
-      data_model_changed? = data_model_changed?(module_digests_diff, new_module_info_plt)
+      # (see data_model_changed?/4).
+      data_model_changed? =
+        data_model_changed?(
+          module_digests_diff,
+          new_module_info_plt,
+          old_module_info_plt,
+          previous_infos
+        )
 
       # Whether the kept derived definitions can be out of date (see derived_stale?/3).
       derived_stale? = derived_stale?(cache.data_layer, module_digests_diff, data_model_changed?)
@@ -1092,6 +1099,11 @@ defmodule Mix.Tasks.Compile.Hologram do
         |> Enum.concat(data_model_bundle_artifacts(data_model_bundle))
 
       Enum.each(old_build_static_artifacts -- named_build_static_artifacts, &File.rm/1)
+
+      # Before the compile inputs: CompileInputs doesn't track this record, so a compile that
+      # recorded its inputs and then failed to write the record would let the next one skip and
+      # leave a stale limit behind.
+      maybe_write_max_write_batch_size_file(bundles.runtime, build_dir)
 
       # The world as this compile leaves it, for the first compile in the next VM to compare with (see
       # Hologram.Compiler.CompileInputs). None while a page is pending: the next compile must run to
@@ -2239,7 +2251,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # The modules whose callers' asks are judged: every one when nothing was kept, and when the
-  # vocabulary the asks are judged against can have moved (see data_model_changed?/2). Else the
+  # vocabulary the asks are judged against can have moved (see data_model_changed?/4). Else the
   # added and edited modules alone: the rest were judged by the compile that derived the kept data
   # layer, and their IR need not be built again (see Hologram.Compiler.operation_asks/3).
   defp operation_ask_modules(nil, _module_digests_diff, _data_model_changed?), do: nil
@@ -2251,20 +2263,33 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # Whether the vocabulary the queries and the operation asks are judged against can have moved: an
-  # edited, added or removed entity, role or policy module moves it. A removed module's kind cannot
-  # be read any more, so a removal counts. An added or edited module's kind is read from the module
-  # info PLT, which holds this compile's entry for it.
-  defp data_model_changed?(module_digests_diff, module_info_plt) do
+  # edited, added or removed entity, role or policy module moves it, and so does an edited module
+  # that was one before this compile and isn't any more. A removed module's kind cannot be read any
+  # more, so a removal counts. An added or edited module's kind is read from the module info PLT,
+  # which holds this compile's entry for it, and what an edited one was from its previous entry (see
+  # previous_info/3).
+  defp data_model_changed?(
+         module_digests_diff,
+         module_info_plt,
+         old_module_info_plt,
+         previous_infos
+       ) do
     %{added_modules: added, edited_modules: edited, removed_modules: removed} =
       module_digests_diff
 
-    removed != [] or Enum.any?(added ++ edited, &data_model_module?(&1, module_info_plt))
+    removed != [] or Enum.any?(added ++ edited, &data_model_module?(&1, module_info_plt)) or
+      Enum.any?(edited, &data_model_info?(previous_info(&1, old_module_info_plt, previous_infos)))
   end
 
   defp data_model_module?(module, module_info_plt) do
     Reflection.entity?(module, module_info_plt) or Reflection.role?(module, module_info_plt) or
       Reflection.policy?(module, module_info_plt)
   end
+
+  defp data_model_info?({:ok, %{entity?: entity?, role?: role?, policy?: policy?}}),
+    do: entity? or role? or policy?
+
+  defp data_model_info?(_module_info), do: false
 
   # The derived definitions the data layer reads: the kept ones while nothing they were resolved
   # from moved, else resolved again.
@@ -3214,6 +3239,21 @@ defmodule Mix.Tasks.Compile.Hologram do
       Logger.info("Hologram: compiler already running, waiting...")
       :timer.sleep(1_000)
       with_lock(lock_path, fun)
+    end
+  end
+
+  # The batch limit the runtime bundle carries, built now or kept with the client config it was built
+  # with, for the app's boot to check against the one the server reads (see
+  # Hologram.WriteBatch.Body.validate_compiled_limit!/1). A compile with no runtime bundle has no
+  # limit to record.
+  defp maybe_write_max_write_batch_size_file(nil, _build_dir), do: :ok
+
+  defp maybe_write_max_write_batch_size_file(_runtime_bundle_info, build_dir) do
+    content = Integer.to_string(Hologram.max_write_batch_size())
+    path = Path.join(build_dir, Reflection.max_write_batch_size_file_name())
+
+    if File.read(path) != {:ok, content} do
+      FileUtils.write_atomically!(path, content)
     end
   end
 

@@ -2544,17 +2544,19 @@ describe("Batches", () => {
     });
 
     describe("a batch too big to be sent", () => {
-      const tooLarge = () => ({
+      const tooLarge = (requestSize = 1_200_000) => ({
         rejection_reason: Serializer.serialize(Type.atom("batch_too_large")),
         rejection_write_index: null,
+        request_size: requestSize,
         status: "rejected",
       });
 
-      let forgetting, posting;
+      let forgetting, posting, warning;
 
       beforeEach(() => {
         forgetting = sinon.stub(Durability, "forgetBatch");
         posting = sinon.stub(Tabs, "post");
+        warning = sinon.stub(console, "warn");
 
         sendStub.onFirstCall().resolves(tooLarge());
         sendStub.onSecondCall().resolves(confirmed());
@@ -2576,6 +2578,97 @@ describe("Batches", () => {
             seq: 1,
           },
         ]);
+      });
+
+      it("says in the console what a proxy has to let through", async () => {
+        await Batches.flush();
+
+        sinon.assert.calledOnceWithExactly(
+          warning,
+          "Hologram: batch 1 was refused as too big: its request was 1200000 bytes. Let request bodies of at least 8064000 bytes through to /hologram/write, or lower max_write_batch_size under :sync.",
+        );
+      });
+
+      // The biggest request is the app's limit and the envelope.
+      it("counts the batch limit the app set", async () => {
+        globalThis.Hologram.config.maxBatchSize = 2_000_000;
+
+        try {
+          await Batches.flush();
+        } finally {
+          delete globalThis.Hologram.config.maxBatchSize;
+        }
+
+        sinon.assert.calledOnceWithMatch(
+          warning,
+          "Let request bodies of at least 2064000 bytes through",
+        );
+      });
+
+      // A 413 naming no limit is a proxy's or an older server's, so the line can't say who refused it.
+      it("says a request over the tab's limit needs both the proxy and the server", async () => {
+        sendStub.onFirstCall().resolves(tooLarge(9_000_000));
+
+        await Batches.flush();
+
+        sinon.assert.calledOnceWithExactly(
+          warning,
+          "Hologram: batch 1 was refused as too big: its request was 9000000 bytes, more than the 8064000 this tab allows. It gets through only when any proxy in front of the server lets 9000000 bytes through to /hologram/write and the server's max_write_batch_size plus 64,000 covers them too.",
+        );
+      });
+
+      // The server answered the 413 itself, naming a limit lower than this tab's: the tab loaded
+      // before a deploy lowered it, or from a node already on a raised one.
+      it("says a tab with a higher limit than the server's has to reload", async () => {
+        sendStub
+          .onFirstCall()
+          .resolves({...tooLarge(2_000_000), server_limit: 984_576});
+
+        await Batches.flush();
+
+        sinon.assert.calledOnceWithExactly(
+          warning,
+          "Hologram: batch 1 was refused as too big: its request was 2000000 bytes, more than the 1048576 bytes the server accepts, so no proxy setting lets it through. This tab loaded with a higher max_write_batch_size than the server's and checks its batches against it until it reloads.",
+        );
+      });
+
+      // The server answered the 413 itself, with the limit this tab has: the batch was queued
+      // under a higher one.
+      it("asks for no reload when the server's limit is the tab's", async () => {
+        sendStub
+          .onFirstCall()
+          .resolves({...tooLarge(9_000_000), server_limit: 8_000_000});
+
+        await Batches.flush();
+
+        sinon.assert.calledOnceWithExactly(
+          warning,
+          "Hologram: batch 1 was refused as too big: its request was 9000000 bytes, more than the 8064000 bytes the server accepts, so no proxy setting lets it through.",
+        );
+      });
+
+      // Another tab of the browser, the one whose action made the batch among them, is told the
+      // answer the sending tab got.
+      it("says so in a tab told the answer", () => {
+        Batches.settle(1, tooLarge());
+
+        sinon.assert.calledOnceWithMatch(
+          warning,
+          "Hologram: batch 1 was refused as too big",
+        );
+      });
+
+      // A tab of an older build in the group relays an answer that has no request size.
+      it("leaves the request's size out when the answer has none", () => {
+        const answer = tooLarge();
+        delete answer.request_size;
+
+        Batches.settle(1, answer);
+
+        sinon.assert.calledOnceWithExactly(
+          warning,
+          "Hologram: batch 1 was refused as too big. Let request bodies of at least 8064000 bytes through to /hologram/write, or lower max_write_batch_size under :sync.",
+        );
       });
 
       it("lets the batch behind it go", async () => {
@@ -6209,6 +6302,85 @@ describe("Batches", () => {
   describe("open()", () => {
     it("names the component the action ran on", () => {
       assert.equal(Batches.open("todos").target, "todos");
+    });
+
+    it("stamps the place the copy stood at", () => {
+      SyncStream.syncCursor = "cursor-1";
+
+      try {
+        const batch = Batches.open("todos");
+
+        SyncStream.syncCursor = "cursor-2";
+
+        assert.equal(batch.copy, "cursor-1");
+      } finally {
+        SyncStream.syncCursor = null;
+      }
+    });
+
+    it("stamps no copy when the client holds no place yet", () => {
+      SyncStream.syncCursor = null;
+
+      assert.isNull(Batches.open("todos").copy);
+    });
+
+    describe("answeredThrough", () => {
+      const confirmed = {
+        overridden_values: {},
+        replacement_values: {},
+        status: "confirmed",
+      };
+
+      const sealed = (id) => {
+        Batches.open("todos");
+        wrote(id);
+
+        return Batches.close();
+      };
+
+      it("is the highest number seen when no batch is pending", () => {
+        Batches.resumeFrom(5);
+
+        assert.equal(Batches.open("todos").answeredThrough, 5);
+      });
+
+      it("is one below the lowest pending number", () => {
+        Batches.resumeFrom(3);
+
+        sealed("t1");
+        sealed("t2");
+
+        assert.deepStrictEqual(
+          Batches.pending.map((batch) => batch.seq),
+          [4, 5],
+        );
+
+        assert.equal(Batches.open("todos").answeredThrough, 3);
+      });
+
+      // Its number, once it has one, is above every number seen.
+      it("is the highest number seen when the only pending batch has no number yet", () => {
+        Batches.resumeFrom(5);
+
+        const batch = new Batch("todos");
+
+        batch.append(write("t1"));
+        Batches.pending.push(batch);
+
+        assert.isNull(batch.seq);
+        assert.equal(Batches.open("todos").answeredThrough, 5);
+      });
+
+      it("moves past a pending batch once it is settled", () => {
+        sinon.stub(SyncStream, "scheduleRender");
+
+        sealed("t1");
+        sealed("t2");
+
+        Batches.settle(1, confirmed);
+
+        assert.equal(Batches.open("todos").answeredThrough, 1);
+      });
     });
 
     it("puts the batch in the overlay at once, so an action reads its own writes", () => {

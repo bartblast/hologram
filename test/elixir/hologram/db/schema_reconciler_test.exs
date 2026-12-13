@@ -60,6 +60,11 @@ defmodule Hologram.DB.SchemaReconcilerTest do
   @alter_probe_step {3,
                      [~s{ALTER TABLE "hologram_system"."upgrade_probe" ADD COLUMN "note" text}]}
 
+  # An index step standing in for a later release's, on the table the create step makes.
+  @index_probe_step {3,
+                     {:index,
+                      %{table: "upgrade_probe", name: "upgrade_probe_id_$idx", columns: ["id"]}}}
+
   defp drop_hologram_schemas do
     {:ok, _result} = Connection.query(~s(DROP SCHEMA "hologram_system" CASCADE))
     {:ok, _result} = Connection.query(~s(DROP SCHEMA "hologram_data" CASCADE))
@@ -1092,7 +1097,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       end
     end
 
-    test "gives the oplog no index but the one of its key" do
+    test "gives the oplog no index but the one of its key and the one of a row's entries" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
 
@@ -1110,7 +1115,11 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       {:ok, %{rows: rows}} = Connection.query(statement)
 
-      assert rows == [["oplog_$pk", "btree", "seq"]]
+      assert rows == [
+               ["oplog_$pk", "btree", "seq"],
+               ["oplog_entity_id_seq_$idx", "btree", "entity_id"],
+               ["oplog_entity_id_seq_$idx", "btree", "seq"]
+             ]
     end
 
     test "gives the oplog its columns in order" do
@@ -1320,7 +1329,8 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                ["replacement_values", "jsonb", false],
                ["rejection_write_index", "integer", false],
                ["rejection_reason", "text", false],
-               ["rejected_writes", "jsonb", false]
+               ["rejected_writes", "jsonb", false],
+               ["dropped_deletes", "jsonb", false]
              ]
     end
 
@@ -1438,6 +1448,10 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                [
                  "rejected_writes",
                  "The writes of a rejected batch as they arrived, without the rest of the message."
+               ],
+               [
+                 "dropped_deletes",
+                 "The deletes the batch dropped, each as its entity type and ID, because they lost to a newer edit or to an entity pointed at the deleted one after the browser's copy. Empty when it dropped none."
                ]
              ]
     end
@@ -1826,6 +1840,32 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert Regex.scan(~r/upgraded the system tables to layout version (\d+)/, log,
                capture: :all_but_first
              ) == [["2"], ["3"]]
+    end
+
+    test "builds an index step's index in reconciliation's transaction" do
+      reconcile_at_layout_1([Module1])
+
+      context =
+        [Module1]
+        |> reconcile_context()
+        |> Map.put(:system_upgrades, [@create_probe_step, @index_probe_step])
+
+      # The case's transaction is open around the call, so a CONCURRENTLY build would be refused.
+      log = capture_info_log(fn -> reconcile(context) end)
+
+      statement = """
+      SELECT pg_catalog.pg_get_indexdef(i."indexrelid"), i."indisvalid"
+      FROM pg_catalog.pg_index i
+      WHERE i."indexrelid" = '"hologram_system"."upgrade_probe_id_$idx"'::pg_catalog.regclass
+      """
+
+      assert {:ok, %{rows: [[indexdef, true]]}} = Connection.query(statement)
+
+      assert indexdef ==
+               ~s[CREATE INDEX "upgrade_probe_id_$idx" ON hologram_system.upgrade_probe USING btree (id)]
+
+      assert read_marker().system_schema_version == 3
+      assert log =~ "upgraded the system tables to layout version 3"
     end
 
     test "runs only the upgrade steps above the database's layout" do
@@ -2502,6 +2542,131 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       assert log =~
                ~s(Hologram: schema reconciliation dropped enum type "test_fixtures_entity_module4_c_$enum")
+    end
+
+    test "moves a column off an enum type whose name a new column takes" do
+      reconcile(reconcile_context([Module4]))
+      insert_module4_row("y")
+
+      new_column = %{
+        name: "e",
+        type: :enum,
+        sql_type: "test_fixtures_entity_module4_c_$enum",
+        collation: nil,
+        enum_values: ["p"],
+        default: nil,
+        null: true,
+        references: nil,
+        fk_constraint: nil,
+        source: {:attribute, :e}
+      }
+
+      context =
+        [Module4]
+        |> reconcile_context()
+        |> update_mapping_column(
+          Module4,
+          "c",
+          &%{&1 | sql_type: "test_fixtures_entity_module4_status_$enum"}
+        )
+        |> update_in([:mapping, Module4, :columns], &[new_column | &1])
+
+      log = ExUnit.CaptureLog.capture_log(fn -> reconcile(context) end)
+
+      {:ok, %{rows: rows}} =
+        Connection.query(~s{SELECT "c"::text, pg_typeof("c")::text FROM #{@module4_table}})
+
+      assert rows == [["y", ~s(hologram_data."test_fixtures_entity_module4_status_$enum")]]
+      assert Introspection.schema() == expected_schema(context)
+
+      assert log =~
+               ~s(Hologram: schema reconciliation dropped enum type "test_fixtures_entity_module4_c_$enum")
+
+      refute log =~ "$old"
+
+      registry = registry()
+
+      assert {:enum, nil, "test_fixtures_entity_module4_c_$enum"} in registry
+      assert {:enum, nil, "test_fixtures_entity_module4_status_$enum"} in registry
+      refute {:enum, nil, "test_fixtures_entity_module4_c_$enum_$old"} in registry
+    end
+
+    test "refuses moving a column off an enum type whose rows hold a value the new type lacks" do
+      reconcile(reconcile_context([Module4]))
+      insert_module4_row("y")
+
+      new_column = %{
+        name: "e",
+        type: :enum,
+        sql_type: "test_fixtures_entity_module4_c_$enum",
+        collation: nil,
+        enum_values: ["p"],
+        default: nil,
+        null: true,
+        references: nil,
+        fk_constraint: nil,
+        source: {:attribute, :e}
+      }
+
+      context =
+        [Module4]
+        |> reconcile_context()
+        |> update_mapping_column(
+          Module4,
+          "c",
+          &%{&1 | sql_type: "test_fixtures_entity_module4_status_$enum", enum_values: ["x"]}
+        )
+        |> update_in([:mapping, Module4, :columns], &[new_column | &1])
+
+      expected_msg =
+        ~s(found 1 row in "test_fixtures_entity_module4"."c" ) <>
+          "holding removed enum value 'y' - update the rows or re-add the value"
+
+      assert_error RuntimeError, expected_msg, fn -> reconcile(context) end
+
+      enum_types = Introspection.schema().enum_types
+
+      assert Map.has_key?(enum_types, "test_fixtures_entity_module4_c_$enum")
+      refute Map.has_key?(enum_types, "test_fixtures_entity_module4_c_$enum_$old")
+      refute Map.has_key?(enum_types, "test_fixtures_entity_module4_status_$enum")
+    end
+
+    test "refuses a hand-made type holding the name a replaced enum type moves aside to" do
+      reconcile(reconcile_context([Module4]))
+
+      {:ok, _result} =
+        Connection.query(
+          ~s{CREATE TYPE "hologram_data"."test_fixtures_entity_module4_c_$enum_$old" AS ENUM ('z')}
+        )
+
+      new_column = %{
+        name: "e",
+        type: :enum,
+        sql_type: "test_fixtures_entity_module4_c_$enum",
+        collation: nil,
+        enum_values: ["p"],
+        default: nil,
+        null: true,
+        references: nil,
+        fk_constraint: nil,
+        source: {:attribute, :e}
+      }
+
+      context =
+        [Module4]
+        |> reconcile_context()
+        |> update_mapping_column(
+          Module4,
+          "c",
+          &%{&1 | sql_type: "test_fixtures_entity_module4_status_$enum"}
+        )
+        |> update_in([:mapping, Module4, :columns], &[new_column | &1])
+
+      expected_msg =
+        ~s(unknown enum type "test_fixtures_entity_module4_c_$enum_$old" in the hologram_data schema - ) <>
+          "this schema is derived from the data model - move the object to another schema or remove it"
+
+      assert_error RuntimeError, expected_msg, fn -> reconcile(context) end
     end
 
     test "removes the revision key of a column it drops and keeps the others" do
@@ -3852,6 +4017,18 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert upgrade_system_tables!(context) == [2, 3]
       assert probe_columns() == ["id", "note"]
       assert read_marker().system_schema_version == 3
+    end
+
+    test "logs one info line per step" do
+      context = %{system_upgrades: [@create_probe_step, @alter_probe_step]}
+
+      log = capture_info_log(fn -> upgrade_system_tables!(context) end)
+
+      assert Regex.scan(
+               ~r/\[info\] Hologram: upgraded the system tables to layout version (\d+)/,
+               log,
+               capture: :all_but_first
+             ) == [["2"], ["3"]]
     end
 
     test "returns no versions for a database at the running layout" do
