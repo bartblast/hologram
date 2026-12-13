@@ -95,6 +95,16 @@ describe("Type", () => {
     assert.deepStrictEqual(result, expected);
   });
 
+  describe("atomToString()", () => {
+    it("plain atom", () => {
+      assert.equal(Type.atomToString(Type.atom("abc")), "abc");
+    });
+
+    it("alias", () => {
+      assert.equal(Type.atomToString(Type.alias("Aaa.Bbb")), "Elixir.Aaa.Bbb");
+    });
+  });
+
   describe("bitstring()", () => {
     it("builds bitstring from string value", () => {
       const result = Type.bitstring("abc");
@@ -510,6 +520,51 @@ describe("Type", () => {
     });
   });
 
+  describe("cons()", () => {
+    const head = Type.integer(1);
+
+    it("onto an empty list", () => {
+      const result = Type.cons(head, Type.list());
+      assert.deepStrictEqual(result, Type.list([head]));
+    });
+
+    it("onto a proper list", () => {
+      const tail = Type.list([Type.integer(2), Type.integer(3)]);
+      const result = Type.cons(head, tail);
+
+      const expected = Type.list([head, Type.integer(2), Type.integer(3)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("onto an improper list", () => {
+      const tail = Type.improperList([Type.integer(2), Type.integer(3)]);
+      const result = Type.cons(head, tail);
+
+      const expected = Type.improperList([
+        head,
+        Type.integer(2),
+        Type.integer(3),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("onto a non-list term", () => {
+      const result = Type.cons(head, Type.integer(2));
+      const expected = Type.improperList([head, Type.integer(2)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("doesn't mutate the tail", () => {
+      const tail = Type.list([Type.integer(2)]);
+      Type.cons(head, tail);
+
+      assert.deepStrictEqual(tail, Type.list([Type.integer(2)]));
+    });
+  });
+
   it("consPattern()", () => {
     const head = Type.integer(1);
     const tail = Type.list([Type.integer(2), Type.integer(3)]);
@@ -670,6 +725,20 @@ describe("Type", () => {
     assert.deepStrictEqual(result, expected);
   });
 
+  describe("floatToNumber()", () => {
+    it("positive float", () => {
+      assert.equal(Type.floatToNumber(Type.float(1.5)), 1.5);
+    });
+
+    it("negative float", () => {
+      assert.equal(Type.floatToNumber(Type.float(-2.25)), -2.25);
+    });
+
+    it("negative zero", () => {
+      assert.isTrue(Object.is(Type.floatToNumber(Type.float(-0.0)), -0));
+    });
+  });
+
   it("functionCapture()", () => {
     ERTS.funSequence.reset();
 
@@ -744,6 +813,38 @@ describe("Type", () => {
       const expected = {type: "integer", value: 1n};
 
       assert.deepStrictEqual(result, expected);
+    });
+  });
+
+  describe("integerToBigInt()", () => {
+    it("positive integer", () => {
+      assert.equal(Type.integerToBigInt(Type.integer(123)), 123n);
+    });
+
+    it("negative integer", () => {
+      assert.equal(Type.integerToBigInt(Type.integer(-123)), -123n);
+    });
+
+    it("integer beyond 2^53", () => {
+      const value = 2n ** 60n + 1n;
+      assert.equal(Type.integerToBigInt(Type.integer(value)), value);
+    });
+  });
+
+  describe("integerToNumber()", () => {
+    it("positive integer", () => {
+      assert.equal(Type.integerToNumber(Type.integer(123)), 123);
+    });
+
+    it("negative integer", () => {
+      assert.equal(Type.integerToNumber(Type.integer(-123)), -123);
+    });
+
+    it("integer beyond 2^53 loses precision", () => {
+      const result = Type.integerToNumber(Type.integer(2n ** 60n + 1n));
+
+      assert.equal(result, Number(2n ** 60n + 1n));
+      assert.equal(result, 2 ** 60);
     });
   });
 
@@ -979,6 +1080,25 @@ describe("Type", () => {
     });
   });
 
+  describe("isEmptyList()", () => {
+    it("empty list", () => {
+      assert.isTrue(Type.isEmptyList(Type.list()));
+    });
+
+    it("non-empty proper list", () => {
+      assert.isFalse(Type.isEmptyList(Type.list([Type.integer(1)])));
+    });
+
+    it("improper list", () => {
+      const term = Type.improperList([Type.integer(1), Type.integer(2)]);
+      assert.isFalse(Type.isEmptyList(term));
+    });
+
+    it("not a list", () => {
+      assert.isFalse(Type.isEmptyList(Type.atom("abc")));
+    });
+  });
+
   describe("isFalse()", () => {
     it("returns true for boxed false value", () => {
       const arg = Type.atom("false");
@@ -1125,6 +1245,21 @@ describe("Type", () => {
     it("returns false if the term is not a map", () => {
       const term = Type.atom("abc");
       assert.isFalse(Type.isMap(term));
+    });
+  });
+
+  describe("isMatchPattern()", () => {
+    it("returns true if the given object is a match pattern", () => {
+      const pattern = Type.matchPattern(
+        Type.variablePattern("x"),
+        Type.integer(1),
+      );
+
+      assert.isTrue(Type.isMatchPattern(pattern));
+    });
+
+    it("returns false if the given object is not a match pattern", () => {
+      assert.isFalse(Type.isMatchPattern(Type.atom("abc")));
     });
   });
 
@@ -1488,6 +1623,226 @@ describe("Type", () => {
     });
   });
 
+  describe("listDrop()", () => {
+    const properList = Type.list([
+      Type.integer(1),
+      Type.integer(2),
+      Type.integer(3),
+    ]);
+
+    const improperList = Type.improperList([
+      Type.integer(1),
+      Type.integer(2),
+      Type.integer(3),
+    ]);
+
+    it("0 cells of a proper list", () => {
+      assert.strictEqual(Type.listDrop(properList, 0), properList);
+    });
+
+    it("0 cells of an improper list", () => {
+      assert.strictEqual(Type.listDrop(improperList, 0), improperList);
+    });
+
+    it("0 cells of an empty list", () => {
+      const list = Type.list();
+      assert.strictEqual(Type.listDrop(list, 0), list);
+    });
+
+    it("some cells of a proper list", () => {
+      const result = Type.listDrop(properList, 2);
+      assert.deepStrictEqual(result, Type.list([Type.integer(3)]));
+    });
+
+    it("some cells of an improper list", () => {
+      const result = Type.listDrop(improperList, 1);
+      const expected = Type.improperList([Type.integer(2), Type.integer(3)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("all cells of a proper list", () => {
+      assert.deepStrictEqual(Type.listDrop(properList, 3), Type.list());
+    });
+
+    it("all heads of an improper list", () => {
+      assert.deepStrictEqual(Type.listDrop(improperList, 2), Type.integer(3));
+    });
+
+    it("doesn't mutate the list", () => {
+      Type.listDrop(properList, 2);
+
+      const expected = Type.list([
+        Type.integer(1),
+        Type.integer(2),
+        Type.integer(3),
+      ]);
+
+      assert.deepStrictEqual(properList, expected);
+    });
+  });
+
+  describe("listHead()", () => {
+    it("proper list", () => {
+      const list = Type.list([Type.integer(1), Type.integer(2)]);
+      assert.deepStrictEqual(Type.listHead(list), Type.integer(1));
+    });
+
+    it("improper list", () => {
+      const list = Type.improperList([Type.integer(1), Type.integer(2)]);
+      assert.deepStrictEqual(Type.listHead(list), Type.integer(1));
+    });
+  });
+
+  describe("listItems()", () => {
+    it("empty list", () => {
+      assert.deepStrictEqual([...Type.listItems(Type.list())], []);
+    });
+
+    it("proper list", () => {
+      const list = Type.list([Type.integer(1), Type.integer(2)]);
+      const result = [...Type.listItems(list)];
+
+      assert.deepStrictEqual(result, [Type.integer(1), Type.integer(2)]);
+    });
+
+    it("improper list yields its tail last", () => {
+      const list = Type.improperList([
+        Type.integer(1),
+        Type.integer(2),
+        Type.integer(3),
+      ]);
+
+      const result = [...Type.listItems(list)];
+
+      assert.deepStrictEqual(result, [
+        Type.integer(1),
+        Type.integer(2),
+        Type.integer(3),
+      ]);
+    });
+
+    it("works with for...of", () => {
+      const list = Type.list([Type.integer(1), Type.integer(2)]);
+      const result = [];
+
+      for (const item of Type.listItems(list)) {
+        result.push(item);
+      }
+
+      assert.deepStrictEqual(result, [Type.integer(1), Type.integer(2)]);
+    });
+
+    it("is not an array", () => {
+      const list = Type.list([Type.integer(1), Type.integer(2)]);
+      const result = Type.listItems(list);
+
+      assert.isFalse(Array.isArray(result));
+      assert.isUndefined(result.length);
+    });
+  });
+
+  describe("listLength()", () => {
+    it("empty list", () => {
+      assert.strictEqual(Type.listLength(Type.list()), 0);
+    });
+
+    it("proper list", () => {
+      const list = Type.list([Type.integer(1), Type.integer(2)]);
+      assert.strictEqual(Type.listLength(list), 2);
+    });
+
+    it("improper list counts its tail", () => {
+      const list = Type.improperList([
+        Type.integer(1),
+        Type.integer(2),
+        Type.integer(3),
+      ]);
+
+      assert.strictEqual(Type.listLength(list), 3);
+    });
+  });
+
+  describe("listTail()", () => {
+    it("proper list of 1 item", () => {
+      const list = Type.list([Type.integer(1)]);
+      assert.deepStrictEqual(Type.listTail(list), Type.list());
+    });
+
+    it("proper list of more items", () => {
+      const list = Type.list([Type.integer(1), Type.integer(2)]);
+      assert.deepStrictEqual(Type.listTail(list), Type.list([Type.integer(2)]));
+    });
+
+    it("improper list of 2 items", () => {
+      const list = Type.improperList([Type.integer(1), Type.integer(2)]);
+      assert.deepStrictEqual(Type.listTail(list), Type.integer(2));
+    });
+
+    it("improper list of 3 items", () => {
+      const list = Type.improperList([
+        Type.integer(1),
+        Type.integer(2),
+        Type.integer(3),
+      ]);
+
+      const expected = Type.improperList([Type.integer(2), Type.integer(3)]);
+
+      assert.deepStrictEqual(Type.listTail(list), expected);
+    });
+  });
+
+  describe("listToArray()", () => {
+    it("empty list", () => {
+      assert.deepStrictEqual(Type.listToArray(Type.list()), []);
+    });
+
+    it("proper list", () => {
+      const list = Type.list([Type.integer(1), Type.integer(2)]);
+      const result = Type.listToArray(list);
+
+      assert.deepStrictEqual(result, [Type.integer(1), Type.integer(2)]);
+    });
+
+    it("improper list of 2 items", () => {
+      const list = Type.improperList([Type.integer(1), Type.integer(2)]);
+      const result = Type.listToArray(list);
+
+      assert.deepStrictEqual(result, [Type.integer(1), Type.integer(2)]);
+    });
+
+    it("improper list of 3 items", () => {
+      const list = Type.improperList([
+        Type.integer(1),
+        Type.integer(2),
+        Type.integer(3),
+      ]);
+
+      const result = Type.listToArray(list);
+
+      assert.deepStrictEqual(result, [
+        Type.integer(1),
+        Type.integer(2),
+        Type.integer(3),
+      ]);
+    });
+
+    it("round-trips a proper list through list()", () => {
+      const list = Type.list([Type.integer(1), Type.integer(2)]);
+      assert.deepStrictEqual(Type.list(Type.listToArray(list)), list);
+    });
+
+    it("round-trips an improper list through improperList()", () => {
+      const list = Type.improperList([
+        Type.integer(1),
+        Type.integer(2),
+        Type.integer(3),
+      ]);
+
+      assert.deepStrictEqual(Type.improperList(Type.listToArray(list)), list);
+    });
+  });
+
   describe("map()", () => {
     it("returns empty boxed map value", () => {
       const expected = {type: "map", data: {}};
@@ -1548,6 +1903,275 @@ describe("Type", () => {
       const expected = {type: "map", data: expectedData};
 
       assert.deepStrictEqual(Type.map(inputData), expected);
+    });
+  });
+
+  const sortedByKey = (items, keyOf = (item) => item) =>
+    [...items].sort((a, b) =>
+      Type.encodeMapKey(keyOf(a)).localeCompare(Type.encodeMapKey(keyOf(b))),
+    );
+
+  const abMap = Type.map([
+    [Type.atom("a"), Type.integer(1)],
+    [Type.atom("b"), Type.integer(2)],
+  ]);
+
+  const mixedKeysMap = Type.map([
+    [Type.integer(1), Type.atom("int")],
+    [Type.float(2.0), Type.atom("float")],
+    [Type.tuple([Type.atom("t"), Type.integer(3)]), Type.atom("tuple")],
+    [Type.map([[Type.atom("k"), Type.integer(4)]]), Type.atom("map")],
+  ]);
+
+  describe("mapDelete()", () => {
+    it("empty map", () => {
+      const emptyMap = Type.map();
+      assert.equal(Type.mapDelete(emptyMap, Type.atom("a")), emptyMap);
+    });
+
+    it("removes the key", () => {
+      const result = Type.mapDelete(abMap, Type.atom("a"));
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.atom("b"), Type.integer(2)]]),
+      );
+    });
+
+    it("leaves the given map unchanged", () => {
+      const before = structuredClone(abMap);
+      Type.mapDelete(abMap, Type.atom("a"));
+
+      assert.deepStrictEqual(abMap, before);
+    });
+
+    it("returns the same map for a missing key", () => {
+      assert.equal(Type.mapDelete(abMap, Type.atom("c")), abMap);
+    });
+  });
+
+  describe("mapEntries()", () => {
+    it("empty map", () => {
+      assert.deepStrictEqual(Type.mapEntries(Type.map()), []);
+    });
+
+    it("non-empty map", () => {
+      assert.deepStrictEqual(
+        sortedByKey(Type.mapEntries(abMap), ([key, _value]) => key),
+        [
+          [Type.atom("a"), Type.integer(1)],
+          [Type.atom("b"), Type.integer(2)],
+        ],
+      );
+    });
+  });
+
+  describe("mapGet()", () => {
+    it("empty map", () => {
+      assert.isUndefined(Type.mapGet(Type.map(), Type.atom("a")));
+    });
+
+    it("existing key", () => {
+      assert.deepStrictEqual(
+        Type.mapGet(abMap, Type.atom("b")),
+        Type.integer(2),
+      );
+    });
+
+    it("missing key", () => {
+      assert.isUndefined(Type.mapGet(abMap, Type.atom("c")));
+    });
+
+    it("integer key", () => {
+      assert.deepStrictEqual(
+        Type.mapGet(mixedKeysMap, Type.integer(1)),
+        Type.atom("int"),
+      );
+    });
+
+    it("float key", () => {
+      assert.deepStrictEqual(
+        Type.mapGet(mixedKeysMap, Type.float(2.0)),
+        Type.atom("float"),
+      );
+    });
+
+    it("integer and float keys are different keys", () => {
+      assert.isUndefined(Type.mapGet(mixedKeysMap, Type.float(1.0)));
+      assert.isUndefined(Type.mapGet(mixedKeysMap, Type.integer(2)));
+    });
+
+    it("tuple key", () => {
+      const key = Type.tuple([Type.atom("t"), Type.integer(3)]);
+
+      assert.deepStrictEqual(
+        Type.mapGet(mixedKeysMap, key),
+        Type.atom("tuple"),
+      );
+    });
+
+    it("map key", () => {
+      const key = Type.map([[Type.atom("k"), Type.integer(4)]]);
+      assert.deepStrictEqual(Type.mapGet(mixedKeysMap, key), Type.atom("map"));
+    });
+  });
+
+  describe("mapHas()", () => {
+    it("empty map", () => {
+      assert.isFalse(Type.mapHas(Type.map(), Type.atom("a")));
+    });
+
+    it("existing key", () => {
+      assert.isTrue(Type.mapHas(abMap, Type.atom("a")));
+    });
+
+    it("missing key", () => {
+      assert.isFalse(Type.mapHas(abMap, Type.atom("c")));
+    });
+
+    it("keys of different types", () => {
+      assert.isTrue(Type.mapHas(mixedKeysMap, Type.integer(1)));
+      assert.isTrue(Type.mapHas(mixedKeysMap, Type.float(2.0)));
+      assert.isFalse(Type.mapHas(mixedKeysMap, Type.float(1.0)));
+      assert.isFalse(Type.mapHas(mixedKeysMap, Type.integer(2)));
+
+      assert.isTrue(
+        Type.mapHas(
+          mixedKeysMap,
+          Type.tuple([Type.atom("t"), Type.integer(3)]),
+        ),
+      );
+
+      assert.isTrue(
+        Type.mapHas(
+          mixedKeysMap,
+          Type.map([[Type.atom("k"), Type.integer(4)]]),
+        ),
+      );
+    });
+  });
+
+  describe("mapKeys()", () => {
+    it("empty map", () => {
+      assert.deepStrictEqual(Type.mapKeys(Type.map()), []);
+    });
+
+    it("non-empty map", () => {
+      assert.deepStrictEqual(sortedByKey(Type.mapKeys(abMap)), [
+        Type.atom("a"),
+        Type.atom("b"),
+      ]);
+    });
+  });
+
+  describe("mapMerge()", () => {
+    it("disjoint keys", () => {
+      const map2 = Type.map([[Type.atom("c"), Type.integer(3)]]);
+
+      assert.deepStrictEqual(
+        Type.mapMerge(abMap, map2),
+        Type.map([
+          [Type.atom("a"), Type.integer(1)],
+          [Type.atom("b"), Type.integer(2)],
+          [Type.atom("c"), Type.integer(3)],
+        ]),
+      );
+    });
+
+    it("shared keys take the value from the second map", () => {
+      const map2 = Type.map([
+        [Type.atom("b"), Type.integer(20)],
+        [Type.atom("c"), Type.integer(3)],
+      ]);
+
+      assert.deepStrictEqual(
+        Type.mapMerge(abMap, map2),
+        Type.map([
+          [Type.atom("a"), Type.integer(1)],
+          [Type.atom("b"), Type.integer(20)],
+          [Type.atom("c"), Type.integer(3)],
+        ]),
+      );
+    });
+
+    it("empty first map", () => {
+      assert.deepStrictEqual(Type.mapMerge(Type.map(), abMap), abMap);
+    });
+
+    it("empty second map", () => {
+      assert.deepStrictEqual(Type.mapMerge(abMap, Type.map()), abMap);
+    });
+
+    it("leaves both given maps unchanged", () => {
+      const map2 = Type.map([[Type.atom("b"), Type.integer(20)]]);
+      const map1Before = structuredClone(abMap);
+      const map2Before = structuredClone(map2);
+
+      Type.mapMerge(abMap, map2);
+
+      assert.deepStrictEqual(abMap, map1Before);
+      assert.deepStrictEqual(map2, map2Before);
+    });
+  });
+
+  describe("mapPut()", () => {
+    it("empty map", () => {
+      assert.deepStrictEqual(
+        Type.mapPut(Type.map(), Type.atom("a"), Type.integer(1)),
+        Type.map([[Type.atom("a"), Type.integer(1)]]),
+      );
+    });
+
+    it("adds a missing key", () => {
+      assert.deepStrictEqual(
+        Type.mapPut(abMap, Type.atom("c"), Type.integer(3)),
+        Type.map([
+          [Type.atom("a"), Type.integer(1)],
+          [Type.atom("b"), Type.integer(2)],
+          [Type.atom("c"), Type.integer(3)],
+        ]),
+      );
+    });
+
+    it("replaces the value of an existing key", () => {
+      assert.deepStrictEqual(
+        Type.mapPut(abMap, Type.atom("a"), Type.integer(10)),
+        Type.map([
+          [Type.atom("a"), Type.integer(10)],
+          [Type.atom("b"), Type.integer(2)],
+        ]),
+      );
+    });
+
+    it("leaves the given map unchanged", () => {
+      const before = structuredClone(abMap);
+      Type.mapPut(abMap, Type.atom("a"), Type.integer(10));
+
+      assert.deepStrictEqual(abMap, before);
+    });
+  });
+
+  describe("mapSize()", () => {
+    it("empty map", () => {
+      assert.equal(Type.mapSize(Type.map()), 0);
+    });
+
+    it("non-empty map", () => {
+      assert.equal(Type.mapSize(abMap), 2);
+    });
+  });
+
+  describe("mapValues()", () => {
+    it("empty map", () => {
+      assert.deepStrictEqual(Type.mapValues(Type.map()), []);
+    });
+
+    it("non-empty map", () => {
+      const values = Type.mapValues(abMap).sort((a, b) =>
+        a.value < b.value ? -1 : 1,
+      );
+
+      assert.deepStrictEqual(values, [Type.integer(1), Type.integer(2)]);
     });
   });
 
@@ -1645,6 +2269,33 @@ describe("Type", () => {
 
   it("nil()", () => {
     assert.deepStrictEqual(Type.nil(), Type.atom("nil"));
+  });
+
+  describe("numberValue()", () => {
+    it("orders an integer against a float", () => {
+      const integer = Type.numberValue(Type.integer(1));
+      const float = Type.numberValue(Type.float(1.5));
+
+      assert.isTrue(integer < float);
+      assert.isTrue(float > integer);
+      assert.isFalse(integer >= float);
+    });
+
+    it("orders an integer against an equal float", () => {
+      const integer = Type.numberValue(Type.integer(2));
+      const float = Type.numberValue(Type.float(2.0));
+
+      assert.isTrue(integer <= float);
+      assert.isTrue(integer >= float);
+    });
+
+    it("orders an integer beyond 2^53 against a float", () => {
+      const integer = Type.numberValue(Type.integer(2n ** 60n + 1n));
+      const float = Type.numberValue(Type.float(2 ** 60));
+
+      assert.isTrue(integer > float);
+      assert.isFalse(integer <= float);
+    });
   });
 
   it("pid()", () => {
@@ -1784,6 +2435,123 @@ describe("Type", () => {
       const expected = {type: "tuple", data: []};
 
       assert.deepStrictEqual(result, expected);
+    });
+  });
+
+  describe("tupleGet()", () => {
+    it("first element", () => {
+      const tuple = Type.tuple([Type.integer(1), Type.atom("a")]);
+      assert.deepStrictEqual(Type.tupleGet(tuple, 0), Type.integer(1));
+    });
+
+    it("last element", () => {
+      const tuple = Type.tuple([Type.integer(1), Type.atom("a")]);
+      assert.deepStrictEqual(Type.tupleGet(tuple, 1), Type.atom("a"));
+    });
+  });
+
+  describe("tupleSize()", () => {
+    it("empty tuple", () => {
+      assert.equal(Type.tupleSize(Type.tuple()), 0);
+    });
+
+    it("non-empty tuple", () => {
+      const tuple = Type.tuple([Type.integer(1), Type.atom("a")]);
+      assert.equal(Type.tupleSize(tuple), 2);
+    });
+  });
+
+  describe("tupleToArray()", () => {
+    it("empty tuple", () => {
+      assert.deepStrictEqual(Type.tupleToArray(Type.tuple()), []);
+    });
+
+    it("non-empty tuple", () => {
+      const tuple = Type.tuple([Type.integer(1), Type.atom("a")]);
+
+      assert.deepStrictEqual(Type.tupleToArray(tuple), [
+        Type.integer(1),
+        Type.atom("a"),
+      ]);
+    });
+  });
+
+  describe("typeOf()", () => {
+    it("anonymous function", () => {
+      const term = Type.anonymousFunction(
+        "dummyArity",
+        "dummyClauses",
+        "dummyContext",
+      );
+
+      assert.equal(Type.typeOf(term), "anonymous_function");
+    });
+
+    it("atom", () => {
+      assert.equal(Type.typeOf(Type.atom("abc")), "atom");
+    });
+
+    it("bitstring", () => {
+      assert.equal(Type.typeOf(Type.bitstring("abc")), "bitstring");
+    });
+
+    it("float", () => {
+      assert.equal(Type.typeOf(Type.float(1.5)), "float");
+    });
+
+    it("integer", () => {
+      assert.equal(Type.typeOf(Type.integer(1)), "integer");
+    });
+
+    it("list", () => {
+      assert.equal(Type.typeOf(Type.list([Type.integer(1)])), "list");
+    });
+
+    it("map", () => {
+      assert.equal(Type.typeOf(Type.map()), "map");
+    });
+
+    it("pid", () => {
+      const term = Type.pid("my_node@my_host", [0, 11, 222]);
+      assert.equal(Type.typeOf(term), "pid");
+    });
+
+    it("port", () => {
+      const term = Type.port("nonode@nohost", [0, 11]);
+      assert.equal(Type.typeOf(term), "port");
+    });
+
+    it("reference", () => {
+      const term = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+      assert.equal(Type.typeOf(term), "reference");
+    });
+
+    it("tuple", () => {
+      assert.equal(Type.typeOf(Type.tuple([Type.integer(1)])), "tuple");
+    });
+
+    it("null", () => {
+      assert.isUndefined(Type.typeOf(null));
+    });
+
+    it("undefined", () => {
+      assert.isUndefined(Type.typeOf(undefined));
+    });
+
+    it("JS string", () => {
+      assert.isUndefined(Type.typeOf("atom"));
+    });
+
+    it("JS array", () => {
+      assert.isUndefined(Type.typeOf([Type.atom("abc")]));
+    });
+
+    it("plain object", () => {
+      assert.isUndefined(Type.typeOf({a: 1}));
+    });
+
+    it("pattern node", () => {
+      assert.isUndefined(Type.typeOf(Type.variablePattern("x")));
     });
   });
 
