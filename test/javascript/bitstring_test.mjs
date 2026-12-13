@@ -5688,6 +5688,16 @@ describe("Bitstring", () => {
       assert.equal(Bitstring.resolveSegmentSize(segment), 3);
     });
 
+    it("calculates size for binary segment with bitstring value that isn't valid UTF-8, text already read", () => {
+      const value = Bitstring.fromBytes([255, 254]);
+      Bitstring.maybeSetTextFromBytes(value);
+      assert.isFalse(value.text);
+
+      const segment = Type.bitstringSegment(value, {type: "binary"});
+
+      assert.equal(Bitstring.resolveSegmentSize(segment), 2);
+    });
+
     it("returns 64 for float segments by default", () => {
       const segment = Type.bitstringSegment(Type.float(123.45), {
         type: "float",

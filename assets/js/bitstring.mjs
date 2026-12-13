@@ -718,7 +718,8 @@ export default class Bitstring {
         }
 
         // bitstring
-        if (segment.value.text !== null) {
+        // Text is false once the bytes failed to decode, so only a string takes it.
+        if (typeof segment.value.text === "string") {
           return $.calculateTextByteCount(segment.value.text);
         }
 

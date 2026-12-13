@@ -6343,6 +6343,33 @@ describe("Interpreter", () => {
         );
       });
 
+      // x = <<255, 254>>; <<^x::binary, rest::binary>> = <<255, 254, 1>>
+      it("pinned binary segment that isn't valid UTF-8, text already read", () => {
+        const pinnedValue = Bitstring.fromBytes([255, 254]);
+        Bitstring.maybeSetTextFromBytes(pinnedValue);
+        assert.isFalse(pinnedValue.text);
+
+        const myBitstring = Bitstring.fromBytes([255, 254, 1]);
+
+        const result = Interpreter.matchOperator(
+          myBitstring,
+          Type.bitstringPattern([
+            Type.bitstringSegment(pinnedValue, {type: "binary"}),
+            Type.bitstringSegment(Type.variablePattern("rest"), {
+              type: "binary",
+            }),
+          ]),
+          context,
+        );
+
+        assertBoxedStrictEqual(result, myBitstring);
+
+        assertBoxedStrictEqual(
+          context.vars.__matched__.rest,
+          Bitstring.fromBytes([1]),
+        );
+      });
+
       describe("last segment matching", () => {
         // <<prefix::size(8), rest::binary>> = "hello"
         it("last binary segment without size consumes all remaining bits", () => {

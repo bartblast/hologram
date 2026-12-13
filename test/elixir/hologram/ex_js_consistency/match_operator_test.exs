@@ -138,6 +138,14 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
       end
     end
 
+    test "pinned binary segment that isn't valid UTF-8, text already read" do
+      x = <<255, 254>>
+      result = <<^x::binary, rest::binary>> = <<255, 254, 1>>
+
+      assert result == <<255, 254, 1>>
+      assert rest == <<1>>
+    end
+
     test "last binary segment without size consumes all remaining bits" do
       result = <<prefix::size(8), rest::binary>> = "hello"
 
