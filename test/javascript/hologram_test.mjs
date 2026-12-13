@@ -6585,11 +6585,12 @@ describe("Hologram", () => {
             "Hologram.Test.Fixtures.RestoredPage",
           );
 
-          const pageSnapshot = (scrollPosition) => ({
+          const pageSnapshot = (scrollPosition, pageDigest) => ({
             chunkDigests: [],
             componentRegistryEntries: Type.map(),
             identityPeriod: IdentityTracker.period,
             instanceId: "restored-instance",
+            pageDigest: pageDigest,
             pageModule: snapshotModule,
             pageParams: Type.map(),
             scrollPosition: scrollPosition,
@@ -6606,7 +6607,10 @@ describe("Hologram", () => {
           ) => {
             sessionStorage.setItem(
               snapshotKeyOf(historyId),
-              Serializer.serialize(pageSnapshot(scrollPosition), "client"),
+              Serializer.serialize(
+                pageSnapshot(scrollPosition, digest),
+                "client",
+              ),
             );
 
             digestStub.callsFake((_module, onSuccess) => onSuccess(digest));
@@ -7101,6 +7105,7 @@ describe("Hologram", () => {
           componentRegistryEntries: Type.map(),
           identityPeriod: IdentityTracker.period,
           instanceId: "superseded-restore-instance",
+          pageDigest: "superseded-1",
           pageModule: Type.atom(
             "Elixir.Hologram.Test.Fixtures.SupersededRestore",
           ),
@@ -8444,6 +8449,7 @@ describe("Hologram", () => {
           componentRegistryEntries: Type.map(),
           identityPeriod: IdentityTracker.period,
           instanceId: "restored-instance",
+          pageDigest: "restored-1",
           pageModule: snapshotPageModule,
           pageParams: Type.map(),
           scrollPosition: scrollPosition,
@@ -8765,6 +8771,306 @@ describe("Hologram", () => {
           scrollToStub.restore();
           sseStartStub.restore();
         }
+      });
+    });
+
+    // Back or Forward in a tab whose document came from another release than the snapshot, after a
+    // deploy: the snapshot's state is shaped by the code it was taken with.
+    describe("snapshot taken with other code", () => {
+      const manifest = {
+        "hologram/data-model.js": "/hologram/data-model-MODEL1.js",
+        "hologram/runtime.js": "/hologram/runtime-RUNTIME1.js",
+      };
+
+      const flushPromises = () =>
+        new Promise((resolve) => setTimeout(resolve, 0));
+
+      const announce = (digest) => {
+        globalThis.Hologram.pendingScripts = [
+          {define: () => null, digest: digest},
+        ];
+
+        ScriptRegistry.defineLoaded({});
+      };
+
+      const snapshotChunkScripts = () =>
+        Array.from(
+          document.head.querySelectorAll(
+            'script[src="/hologram/chunk-OTHER-CODE.js"]',
+          ),
+        );
+
+      const pageBundleScripts = () =>
+        Array.from(
+          document.head.querySelectorAll('script[src*="OtherCodePage"]'),
+        );
+
+      // Stamped with the code the document runs and the bundle the server serves the page under,
+      // but for the given fields.
+      const seedSnapshot = (historyId, pageModule, fields = {}) => {
+        sessionStorage.setItem(
+          snapshotKeyOf(historyId),
+          Serializer.serialize(
+            {
+              chunkDigests: ["OTHER-CODE"],
+              chunksDigest: "CHUNKS1",
+              componentRegistryEntries: Type.map(),
+              dataModelBundleDigest: "MODEL1",
+              identityPeriod: IdentityTracker.period,
+              instanceId: "restored-instance",
+              pageDigest: "page-1",
+              pageModule: pageModule,
+              pageParams: Type.map(),
+              runtimeDigest: "RUNTIME1",
+              scrollPosition: [0, 0],
+              subscriptionReceipts: [],
+              url: ownUrl(),
+              ...fields,
+            },
+            "client",
+          ),
+        );
+      };
+
+      // A page module the tab holds the code of, under bundle page-1: restored and mounted once.
+      // Registration lasts, so each test registers a module of its own.
+      const registerPage = async (pageModule) => {
+        seedSnapshot(`history-register-${pageModule.value}`, pageModule);
+
+        await Hologram.handlePopstateEvent({
+          state: `history-register-${pageModule.value}`,
+        });
+
+        await flushPromises();
+
+        announce("OTHER-CODE");
+        await flushPromises();
+        announce("page-1");
+        MountGate.settle();
+        frame();
+
+        frame = null;
+        App.instanceId = instanceId;
+        Hologram.isMounting = false;
+        Hologram.isPageShown = false;
+        fetchPageDigestStub.resetHistory();
+        fetchPageStub.resetHistory();
+        ScriptRegistry.statuses.delete("OTHER-CODE");
+
+        document.head
+          .querySelectorAll("script[src^='/hologram/']")
+          .forEach((script) => script.remove());
+      };
+
+      let assetPathEntries,
+        consoleErrorStub,
+        fetchPageDigestStub,
+        fetchPageStub,
+        frame,
+        instanceId,
+        originalAssetManifest,
+        originalChunksDigest,
+        registeredModules,
+        renderStub,
+        scrollToStub,
+        servedDigest,
+        sseStartStub;
+
+      beforeEach(() => {
+        assetPathEntries = AssetPathRegistry.entries;
+        instanceId = App.instanceId;
+        originalAssetManifest = globalThis.Hologram.assetManifest;
+        originalChunksDigest = globalThis.Hologram.chunksDigest;
+        registeredModules = [];
+        servedDigest = "page-1";
+
+        globalThis.Hologram.assetManifest = manifest;
+        globalThis.Hologram.chunksDigest = "CHUNKS1";
+
+        consoleErrorStub = sinon.stub(console, "error");
+        fetchPageStub = sinon.stub(Client, "fetchPage");
+
+        fetchPageDigestStub = sinon
+          .stub(Client, "fetchPageDigest")
+          .callsFake((_pageModule, onSuccess) => {
+            if (onSuccess) {
+              onSuccess(servedDigest);
+            }
+
+            return Promise.resolve(servedDigest);
+          });
+
+        renderStub = sinon.stub(Hologram, "render");
+        scrollToStub = sinon.stub(window, "scrollTo");
+        sseStartStub = sinon.stub(Sse, "start");
+
+        frame = null;
+        window.requestAnimationFrame = (callback) => (frame = callback);
+      });
+
+      afterEach(() => {
+        delete window.requestAnimationFrame;
+        sseStartStub.restore();
+        scrollToStub.restore();
+        renderStub.restore();
+        fetchPageDigestStub.restore();
+        fetchPageStub.restore();
+        consoleErrorStub.restore();
+
+        document.head
+          .querySelectorAll("script[src^='/hologram/']")
+          .forEach((script) => script.remove());
+
+        ScriptRegistry.statuses.clear();
+        MountGate.require([]);
+        MountGate.cancel();
+
+        for (const pageModule of registeredModules) {
+          LiveReload.pageBundleDigests.delete(pageModule.value);
+        }
+
+        globalThis.Hologram.assetManifest = originalAssetManifest;
+        globalThis.Hologram.chunksDigest = originalChunksDigest;
+        AssetPathRegistry.entries = assetPathEntries;
+        sessionStorage.clear();
+        ComponentRegistry.clear();
+        App.instanceId = instanceId;
+        Hologram.isMounting = false;
+        Hologram.isPageShown = false;
+        Hologram.domEpoch = 0;
+        Hologram.registryEpoch = 0;
+      });
+
+      const pageModuleOf = (name) => {
+        const pageModule = Type.atom(
+          `Elixir.Hologram.Test.Fixtures.OtherCodePage${name}`,
+        );
+
+        registeredModules.push(pageModule);
+
+        return pageModule;
+      };
+
+      const assertEntryPageAskedFor = (pageModule) => {
+        assert.strictEqual(App.instanceId, instanceId);
+        assert.isNull(MountGate.pendingMount);
+        assert.deepStrictEqual(snapshotChunkScripts(), []);
+
+        sinon.assert.calledOnce(fetchPageStub);
+
+        assert.deepStrictEqual(
+          fetchPageStub.firstCall.args[0],
+          Type.tuple([pageModule, Type.map()]),
+        );
+      };
+
+      for (const [code, fields] of [
+        ["runtime", {runtimeDigest: "RUNTIME0"}],
+        ["data model", {dataModelBundleDigest: "MODEL0"}],
+        ["chunks digest", {chunksDigest: "CHUNKS0"}],
+      ]) {
+        it(`is passed over, and the entry's page asked for, when taken with another ${code}`, async () => {
+          const pageModule = pageModuleOf(`Other${code.replace(" ", "")}`);
+
+          seedSnapshot(`history-other-${code}`, pageModule, fields);
+
+          await Hologram.handlePopstateEvent({state: `history-other-${code}`});
+          await flushPromises();
+
+          assertEntryPageAskedFor(pageModule);
+        });
+      }
+
+      it("is passed over, and the entry's page asked for, when the tab holds another bundle of a page it has the code of", async () => {
+        const pageModule = pageModuleOf("RegisteredOtherBundle");
+
+        await registerPage(pageModule);
+
+        seedSnapshot("history-registered-other-bundle", pageModule, {
+          pageDigest: "page-0",
+        });
+
+        await Hologram.handlePopstateEvent({
+          state: "history-registered-other-bundle",
+        });
+
+        await flushPromises();
+
+        assertEntryPageAskedFor(pageModule);
+        sinon.assert.notCalled(fetchPageDigestStub);
+      });
+
+      it("is restored at once, with no question to the server, when the tab holds the bundle it was taken with", async () => {
+        const pageModule = pageModuleOf("RegisteredSameBundle");
+
+        await registerPage(pageModule);
+
+        seedSnapshot("history-registered-same-bundle", pageModule);
+
+        // The handler waits for the snapshot's chunks.
+        const restoring = Hologram.handlePopstateEvent({
+          state: "history-registered-same-bundle",
+        });
+
+        await flushPromises();
+
+        assert.strictEqual(snapshotChunkScripts().length, 1);
+
+        announce("OTHER-CODE");
+        await restoring;
+
+        assert.strictEqual(App.instanceId, "restored-instance");
+
+        // Nothing to wait for, so the page mounts right away, with its first render in the frame.
+        assert.isNotNull(frame);
+        frame();
+
+        sinon.assert.notCalled(fetchPageDigestStub);
+        sinon.assert.notCalled(fetchPageStub);
+      });
+
+      it("is passed over, and the entry's page asked for, when the server serves the page under another bundle", async () => {
+        const pageModule = pageModuleOf("UnregisteredOtherBundle");
+        servedDigest = "page-2";
+
+        seedSnapshot("history-unregistered-other-bundle", pageModule);
+
+        await Hologram.handlePopstateEvent({
+          state: "history-unregistered-other-bundle",
+        });
+
+        await flushPromises();
+
+        assertEntryPageAskedFor(pageModule);
+        sinon.assert.calledOnce(fetchPageDigestStub);
+        assert.deepStrictEqual(pageBundleScripts(), []);
+        assert.isNull(LiveReload.heldPageDigest(pageModule));
+      });
+
+      it("is restored when the server serves the page under the bundle it was taken with", async () => {
+        const pageModule = pageModuleOf("UnregisteredSameBundle");
+
+        seedSnapshot("history-unregistered-same-bundle", pageModule);
+
+        await Hologram.handlePopstateEvent({
+          state: "history-unregistered-same-bundle",
+        });
+
+        await flushPromises();
+
+        assert.strictEqual(snapshotChunkScripts().length, 1);
+        assert.strictEqual(pageBundleScripts().length, 1);
+
+        announce("OTHER-CODE");
+        await flushPromises();
+
+        assert.strictEqual(App.instanceId, "restored-instance");
+
+        assert.deepStrictEqual(Array.from(MountGate.requiredDigests), [
+          "page-1",
+        ]);
+
+        sinon.assert.notCalled(fetchPageStub);
       });
     });
 
@@ -9616,6 +9922,7 @@ describe("Hologram", () => {
               componentRegistryEntries: Type.map(),
               identityPeriod: IdentityTracker.period,
               instanceId: "restored-instance",
+              pageDigest: "restored-under-url-1",
               pageModule: restoredPageModule,
               pageParams: Type.map(),
               scrollPosition: [0, 0],
@@ -10129,6 +10436,7 @@ describe("Hologram", () => {
           componentRegistryEntries: Type.map(),
           identityPeriod: identityPeriod,
           instanceId: "restored-instance",
+          pageDigest: "restored-before-first-render-1",
           pageModule: pageModule,
           pageParams: Type.map(),
           scrollPosition: [0, 0],
@@ -10376,6 +10684,7 @@ describe("Hologram", () => {
             componentRegistryEntries: Type.map(),
             identityPeriod: IdentityTracker.period,
             instanceId: snapshotInstanceId,
+            pageDigest: "restored-1",
             pageModule: snapshotPageModule,
             pageParams: Type.map(),
             scrollPosition: [0, 0],
@@ -11235,6 +11544,7 @@ describe("Hologram", () => {
           chunkDigests: [],
           componentRegistryEntries: Type.map(),
           instanceId: "restored-instance",
+          pageDigest: "restored-error-page-1",
           pageModule: errorPageModule,
           pageParams: errorPageParams,
           scrollPosition: [0, 0],
@@ -11459,6 +11769,7 @@ describe("Hologram", () => {
         const pageSnapshot = {
           chunkDigests: [],
           componentRegistryEntries: Type.map(),
+          pageDigest: "restored-for-identity-1",
           ...identityPeriodFields,
           instanceId: "restored-instance",
           pageModule: pageModule,
@@ -11607,7 +11918,8 @@ describe("Hologram", () => {
           );
         });
 
-        // Code of another build can read something else in the field.
+        // Code of another build can read something else in the field, so the snapshot isn't
+        // restored at all.
         for (const [digest, fields] of [
           ["page bundle", {pageDigest: "restored-for-identity-0"}],
           ["runtime", {runtimeDigest: "RUNTIME0"}],
@@ -11617,7 +11929,7 @@ describe("Hologram", () => {
           it(`stay out of a build with another ${digest}`, async () => {
             await restoreStamped(`history-answers-${digest}`, fields);
 
-            sinon.assert.calledOnceWithExactly(dataLayer.restoreAnswers, []);
+            sinon.assert.notCalled(dataLayer.restoreAnswers);
           });
         }
 
