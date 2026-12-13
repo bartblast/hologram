@@ -835,6 +835,32 @@ describe("Client", () => {
       assert.notEqual(payload.identityPeriod, periodBefore);
     });
 
+    // The page's adds and drops were worked out from them, whatever goes into the registry while
+    // the page is on its way.
+    it("hands over the receipts the request claimed with the payload", async () => {
+      const receipt = Type.tuple([
+        Type.atom("room_a"),
+        Type.bitstring("layout"),
+        Type.bitstring("token-a"),
+      ]);
+
+      App.subscriptionReceiptRegistry.merge(Type.list([receipt]), Type.list());
+
+      sinon.stub(globalThis, "fetch").callsFake(async () => {
+        App.subscriptionReceiptRegistry.entries.clear();
+
+        return pageDataResponse({type: "page"});
+      });
+
+      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+
+      const [payload] = onSuccessStub.firstCall.args;
+
+      assert.deepStrictEqual(payload.claimedSubReceipts, [
+        [encodedSubscriptionReceiptKey(Type.atom("room_a"), "layout"), receipt],
+      ]);
+    });
+
     // Its tag is older than the change the stream reported while it was on its way.
     describe("for a response no newer than what the client knows", () => {
       let settling;
@@ -2718,10 +2744,10 @@ describe("Client", () => {
             ":my_command",
           );
 
-          assert.equal(App.subscriptionReceiptRegistry.entries.size, 1);
+          assert.equal(App.subscriptionReceiptRegistry.entries.size, 0);
         };
 
-        it("drops what a superseded reply pushes, keeping its receipts", async () => {
+        it("drops what a superseded reply pushes and the receipts it adds", async () => {
           IdentityTracker.observe("3.tag-3");
 
           stubReply({identity});
@@ -2735,7 +2761,7 @@ describe("Client", () => {
         });
 
         // The header named the latest identity, and another one came before the body did.
-        it("drops what a reply overtaken before its body pushes, keeping its receipts", async () => {
+        it("drops what a reply overtaken before its body pushes and the receipts it adds", async () => {
           const response = await stubReply({identity})();
           const reply = await response.json();
 
@@ -2841,7 +2867,7 @@ describe("Client", () => {
             });
           };
 
-          it("drops what it pushes, keeping its receipts", async () => {
+          it("drops what it pushes and the receipts it adds", async () => {
             stubUnnamedReply({moved: true});
 
             await Client.sendCommand(command);
@@ -3234,6 +3260,63 @@ describe("Client", () => {
       );
 
       assert.equal(stored.data[2].text, "token-b");
+    });
+
+    describe("the receipts of a reply whose page has been left", () => {
+      const keptReceipt = Type.tuple([
+        Type.atom("room_a"),
+        Type.bitstring("layout"),
+        Type.bitstring("token-a"),
+      ]);
+
+      beforeEach(() => {
+        App.subscriptionReceiptRegistry.merge(
+          Type.list([keptReceipt]),
+          Type.list(),
+        );
+
+        fetchStub = sinon.stub(globalThis, "fetch").resolves({
+          headers: new Headers(),
+          ok: true,
+          json: sinon.stub().resolves({
+            action: serialized(Type.nil()),
+            selfEchoes: serialized(Type.list()),
+            status: 1,
+            subReceiptAdds: serialized(
+              Type.list([
+                Type.tuple([
+                  Type.atom("room_b"),
+                  Type.bitstring("layout"),
+                  Type.bitstring("token-b"),
+                ]),
+              ]),
+            ),
+            subReceiptDrops: serialized(
+              Type.list([
+                Type.tuple([Type.atom("room_a"), Type.bitstring("layout")]),
+              ]),
+            ),
+          }),
+        });
+      });
+
+      it("are left out of the registry, which answers for the page mounted since", async () => {
+        await Client.sendCommand(command, 2);
+
+        assert.deepStrictEqual(
+          Array.from(App.subscriptionReceiptRegistry.entries.values()),
+          [keptReceipt],
+        );
+      });
+
+      it("are merged while the page is still the one mounted", async () => {
+        await Client.sendCommand(command, 3);
+
+        assert.deepStrictEqual(
+          Array.from(App.subscriptionReceiptRegistry.entries.keys()),
+          [encodedSubscriptionReceiptKey(Type.atom("room_b"), "layout")],
+        );
+      });
     });
   });
 

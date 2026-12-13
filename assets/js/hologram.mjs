@@ -3858,6 +3858,13 @@ export default class Hologram {
     if (mountData) {
       Hologram.queueSelfEchoes(mountData.selfEchoes);
 
+      // A fetched page's adds and drops were worked out from the receipts its request claimed.
+      // Whatever went into the registry since was the left page's - a late command's reply, or
+      // one made after a prefetch - and the page mounted now holds none of it.
+      if (mountData.claimedSubReceipts) {
+        App.subscriptionReceiptRegistry.populate(mountData.claimedSubReceipts);
+      }
+
       App.subscriptionReceiptRegistry.merge(
         mountData.subReceiptAdds,
         mountData.subReceiptDrops,
@@ -4317,6 +4324,7 @@ export default class Hologram {
     $.#mountData = {
       actorEntityId: payload.actorEntityId,
       actorKey: payload.actorKey,
+      claimedSubReceipts: payload.claimedSubReceipts ?? null,
       componentRegistry: Deserializer.deserialize(payload.componentRegistry),
       identityPeriod: payload.identityPeriod ?? null,
       pageDigest: payload.pageDigest,

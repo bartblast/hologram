@@ -252,6 +252,12 @@ export default class Client {
       const pageModuleName = Interpreter.moduleExName(pageModule);
       const url = `/hologram/page/${pageModuleName}${queryString}`;
 
+      // The receipts the request claims, which the page's adds and drops are worked out from. Taken
+      // together with the payload, so that the two hold the same entries.
+      const claimedSubReceipts = Array.from(
+        App.subscriptionReceiptRegistry.entries.entries(),
+      );
+
       const response = await fetch(url, {
         method: "POST",
         headers: {"Content-Type": "application/json"},
@@ -276,6 +282,9 @@ export default class Client {
 
         // A redirect doesn't name the page it answers for, and a stale one is asked for again.
         payload.fetchedPage = toParam;
+
+        // The mount starts the registry from these (see Hologram.#mountPage).
+        payload.claimedSubReceipts = claimedSubReceipts;
 
         await onSuccess(payload);
       } else {
@@ -551,14 +560,6 @@ export default class Client {
         $.#failCommand(action);
       }
 
-      const subReceiptAdds = Deserializer.deserialize(serializedSubReceiptAdds);
-
-      const subReceiptDrops = Deserializer.deserialize(
-        serializedSubReceiptDrops,
-      );
-
-      App.subscriptionReceiptRegistry.merge(subReceiptAdds, subReceiptDrops);
-
       const nextAction = Deserializer.deserialize(action);
       const selfEchoes = Deserializer.deserialize(serializedSelfEchoes);
 
@@ -581,6 +582,16 @@ export default class Client {
         }
 
         return null;
+      }
+
+      // Past the identity check, so that a reply made for another identity changes no receipts
+      // either. A reply whose page has been left changes none: the registry answers for the page
+      // mounted since, whose subscriptions the left page's command knew nothing of.
+      if (!Hologram.isPageLeft(epoch)) {
+        App.subscriptionReceiptRegistry.merge(
+          Deserializer.deserialize(serializedSubReceiptAdds),
+          Deserializer.deserialize(serializedSubReceiptDrops),
+        );
       }
 
       // The command ran as the user the reply's seal names, which a command that signs a user in

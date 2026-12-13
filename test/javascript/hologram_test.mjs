@@ -6,6 +6,7 @@ import {
   assertBoxedErrorAsync,
   assertRaisedLater,
   defineRuntimeGlobals,
+  encodedSubscriptionReceiptKey,
   errorsRaisedLater,
   registerWebApis,
   setDataLayer,
@@ -7327,6 +7328,134 @@ describe("Hologram", () => {
         } finally {
           serializeSpy.restore();
         }
+      });
+    });
+
+    // The page's adds and drops were worked out from the receipts its request claimed. What went
+    // into the registry since - a late reply of the page left - goes.
+    describe("the receipts the page mounts with", () => {
+      // A module of its own: the mount registers it, and the neighbouring tests rely on theirs not
+      // being registered.
+      const receiptsPageModule = Type.atom(
+        "Elixir.Hologram.Test.Fixtures.ReceiptsPage",
+      );
+
+      const receipt = (channel, token) =>
+        Type.tuple([Type.atom(channel), Type.bitstring("layout"), token]);
+
+      const keptReceipt = receipt("kept", Type.bitstring("token-kept"));
+      const droppedReceipt = receipt(
+        "dropped",
+        Type.bitstring("token-dropped"),
+      );
+      const lateReceipt = receipt("late", Type.bitstring("token-late"));
+      const addedReceipt = receipt("added", Type.bitstring("token-added"));
+
+      const key = (channel) =>
+        encodedSubscriptionReceiptKey(Type.atom(channel), "layout");
+
+      const receiptsPagePayload = (fields = {}) => ({
+        ...payloadFor("receipts-page"),
+        pageModule: serialized(receiptsPageModule),
+        ...fields,
+      });
+
+      // Loads the page and has its bundle announce itself, so that the mount runs, up to its frame.
+      // Only the frame that shows the page runs.
+      const mountPage = async (payload) => {
+        window.requestAnimationFrame = (callback) => {
+          window.requestAnimationFrame = () => {};
+          callback();
+        };
+
+        await Hologram.loadNewPage("/target", payload);
+
+        globalThis.Hologram.pendingScripts = [
+          {define: () => null, digest: payload.pageDigest},
+        ];
+
+        ScriptRegistry.defineLoaded({});
+        MountGate.settle();
+      };
+
+      let assetPathEntries, originalHistoryId, originalPagePath;
+
+      beforeEach(async () => {
+        assetPathEntries = AssetPathRegistry.entries;
+        originalHistoryId = Hologram.historyId;
+        originalPagePath = Hologram.pagePath;
+        globalThis.Hologram.assetManifest = {};
+        sinon.stub(window, "scrollTo");
+        sinon.stub(Sse, "start");
+        seedCurrentPage();
+
+        // What the request claimed, then what a late reply of the page left did meanwhile: an add,
+        // and a drop of a receipt the page mounted now keeps.
+        App.subscriptionReceiptRegistry.entries.clear();
+
+        App.subscriptionReceiptRegistry.merge(
+          Type.list([lateReceipt]),
+          Type.list([
+            Type.tuple([Type.atom("kept"), Type.bitstring("layout")]),
+          ]),
+        );
+
+        await mountPage(
+          receiptsPagePayload({
+            claimedSubReceipts: [
+              [key("kept"), keptReceipt],
+              [key("dropped"), droppedReceipt],
+            ],
+            subReceiptAdds: serialized(Type.list([addedReceipt])),
+            subReceiptDrops: serialized(
+              Type.list([
+                Type.tuple([Type.atom("dropped"), Type.bitstring("layout")]),
+              ]),
+            ),
+          }),
+        );
+      });
+
+      afterEach(() => {
+        window.scrollTo.restore();
+        Sse.start.restore();
+        delete window.requestAnimationFrame;
+        delete globalThis.Hologram.assetManifest;
+        AssetPathRegistry.entries = assetPathEntries;
+        Hologram.historyId = originalHistoryId;
+        Hologram.pagePath = originalPagePath;
+        Hologram.virtualDocument = null;
+        LiveReload.pageBundleDigests.delete(receiptsPageModule.value);
+        removeBundleScripts();
+        sessionStorage.clear();
+        ComponentRegistry.clear();
+        App.subscriptionReceiptRegistry.entries.clear();
+      });
+
+      it("leave out a receipt that went into the registry after the request", () => {
+        assert.isFalse(
+          App.subscriptionReceiptRegistry.entries.has(key("late")),
+        );
+      });
+
+      it("keep a claimed receipt the page keeps", () => {
+        assert.deepStrictEqual(
+          App.subscriptionReceiptRegistry.entries.get(key("kept")),
+          keptReceipt,
+        );
+      });
+
+      it("leave out a claimed receipt the page drops", () => {
+        assert.isFalse(
+          App.subscriptionReceiptRegistry.entries.has(key("dropped")),
+        );
+      });
+
+      it("hold the receipts the page adds", () => {
+        assert.deepStrictEqual(
+          App.subscriptionReceiptRegistry.entries.get(key("added")),
+          addedReceipt,
+        );
       });
     });
 
