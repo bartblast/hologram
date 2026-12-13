@@ -2990,51 +2990,68 @@ export default class Hologram {
       return mount(true, [], $.#loadSnapshotChunks(pageSnapshot));
     }
 
-    await Client.fetchPageDigest(
-      pageModule,
-      (pageDigest) => {
-        // The scripts required and the mount waiting are the later navigation's by now.
-        if (isSuperseded()) {
-          return null;
-        }
+    // Whether the failure callback ran: the request's promise reports the same failure.
+    let hasFailed = false;
 
-        // The snapshot was taken with another bundle of the page than the one the server serves it
-        // under now (see #isSnapshotOutdated), so it gives way to the entry's page, the way a
-        // snapshot that cannot be restored does in mount. The bundle is not asked for: the page the
-        // server renders brings its own.
-        if (pageDigest !== (pageSnapshot.pageDigest ?? null)) {
-          if ($.#isStopped() || $.#entryUrl() !== entryUrl) {
-            return $.#loadAfresh(navigation, null);
+    try {
+      await Client.fetchPageDigest(
+        pageModule,
+        (pageDigest) => {
+          // The scripts required and the mount waiting are the later navigation's by now.
+          if (isSuperseded()) {
+            return null;
           }
 
-          return $.#loadHistoryEntryPage(
-            historyEntryId,
-            pageSnapshot,
-            epoch,
-            navigation,
-          );
-        }
+          // The snapshot was taken with another bundle of the page than the one the server serves
+          // it under now (see #isSnapshotOutdated), so it gives way to the entry's page, the way a
+          // snapshot that cannot be restored does in mount. The bundle is not asked for: the page
+          // the server renders brings its own.
+          if (pageDigest !== (pageSnapshot.pageDigest ?? null)) {
+            if ($.#isStopped() || $.#entryUrl() !== entryUrl) {
+              return $.#loadAfresh(navigation, null);
+            }
 
-        // Asked for before the bundle, so that both load together.
-        const snapshotChunksLoaded = $.#loadSnapshotChunks(pageSnapshot);
+            return $.#loadHistoryEntryPage(
+              historyEntryId,
+              pageSnapshot,
+              epoch,
+              navigation,
+            );
+          }
 
-        LiveReload.recordPageBundle(pageModule, pageDigest);
+          // Asked for before the bundle, so that both load together.
+          const snapshotChunksLoaded = $.#loadSnapshotChunks(pageSnapshot);
 
-        MountGate.require([pageDigest]);
-        $.#requestPageBundle(pageModule, pageDigest);
+          LiveReload.recordPageBundle(pageModule, pageDigest);
 
-        return mount(false, [pageDigest], snapshotChunksLoaded);
-      },
-      (_resp) => {
-        // The mount that would have closed this transition is never going to run.
-        $.deadEpochs.add(epoch);
+          MountGate.require([pageDigest]);
+          $.#requestPageBundle(pageModule, pageDigest);
 
-        throw new HologramRuntimeError(
-          "Failed to fetch page bundle path for: " +
-            Interpreter.inspect(pageModule),
-        );
-      },
-    );
+          return mount(false, [pageDigest], snapshotChunksLoaded);
+        },
+        // The server didn't name the page's bundle: the socket is down, the answer timed out, or
+        // the lookup failed, the page being one a deploy removed or renamed, which closes the
+        // socket. Nothing says the snapshot can be restored, so the entry is loaded afresh, the way
+        // a snapshot that cannot be read back is.
+        () => {
+          hasFailed = true;
+
+          // The scripts required and the mount waiting are the later navigation's by now.
+          if (isSuperseded()) {
+            return null;
+          }
+
+          // The mount that would have closed this transition is never going to run.
+          $.deadEpochs.add(epoch);
+
+          return $.#loadAfresh(navigation, null);
+        },
+      );
+    } catch (error) {
+      if (!hasFailed) {
+        throw error;
+      }
+    }
   }
 
   // Hands a page to the browser: as a new history entry, or in place of the entry the tab is on

@@ -9072,6 +9072,74 @@ describe("Hologram", () => {
 
         sinon.assert.notCalled(fetchPageStub);
       });
+
+      // The socket is down, the answer timed out, or the server's lookup failed, the page being one
+      // a deploy removed or renamed. The stub fails the way Connection.sendRequest does: the
+      // failure callback runs and the promise rejects.
+      describe("when the server can't name the page's bundle", () => {
+        let reloadStub;
+
+        beforeEach(() => {
+          reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
+        });
+
+        afterEach(() => {
+          reloadStub.restore();
+        });
+
+        const failWith = (beforeFail = () => null) =>
+          fetchPageDigestStub.callsFake((_pageModule, _onSuccess, onFail) => {
+            beforeFail();
+            onFail();
+
+            return Promise.reject(new Error("Request failed"));
+          });
+
+        it("loads the entry afresh", async () => {
+          const pageModule = pageModuleOf("UnregisteredLookupFailed");
+
+          failWith();
+          seedSnapshot("history-lookup-failed", pageModule);
+
+          await Hologram.handlePopstateEvent({state: "history-lookup-failed"});
+          await flushPromises();
+
+          const epoch = Hologram.registryEpoch;
+
+          try {
+            sinon.assert.calledOnce(reloadStub);
+            assert.isTrue(Hologram.deadEpochs.has(epoch));
+          } finally {
+            Hologram.deadEpochs.delete(epoch);
+          }
+
+          assert.strictEqual(App.instanceId, instanceId);
+          assert.deepStrictEqual(snapshotChunkScripts(), []);
+          assert.deepStrictEqual(pageBundleScripts(), []);
+          sinon.assert.notCalled(fetchPageStub);
+        });
+
+        it("leaves the tab alone when a later navigation took over meanwhile", async () => {
+          const pageModule = pageModuleOf("UnregisteredLookupFailedSuperseded");
+
+          failWith(() => {
+            Hologram.registryEpoch += 1;
+          });
+
+          seedSnapshot("history-lookup-failed-superseded", pageModule);
+
+          await Hologram.handlePopstateEvent({
+            state: "history-lookup-failed-superseded",
+          });
+
+          await flushPromises();
+
+          sinon.assert.notCalled(reloadStub);
+          sinon.assert.notCalled(fetchPageStub);
+          assert.isFalse(Hologram.deadEpochs.has(Hologram.registryEpoch - 1));
+          assert.strictEqual(App.instanceId, instanceId);
+        });
+      });
     });
 
     // The browser left the document's entry before the runtime listened, and the entry's id isn't
