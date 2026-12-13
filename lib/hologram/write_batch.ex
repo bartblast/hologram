@@ -270,7 +270,7 @@ defmodule Hologram.WriteBatch do
       references = widened_references(envelope.writes, translation)
       last_serial = if references != [], do: Oplog.last_serial()
 
-      {answer, dropped} = apply_writes(envelope.writes, envelope.copy)
+      {answer, dropped} = apply_writes(envelope.writes, envelope.copy, envelope.answered_through)
 
       result =
         answer
@@ -492,13 +492,15 @@ defmodule Hologram.WriteBatch do
   # writer's copy stood at, read once for every write (see copy_place/1), and what its writes did so
   # far that a later write is judged by: the rows it created and the rows whose delete it dropped.
   # Those rows come back beside the answer, for the batch's record to keep: a later batch of the same
-  # replica judges a delete by them too.
-  defp apply_writes(writes, copy) do
+  # replica judges a delete by them too. It also keeps up to which of its replica's batches the
+  # writer had the answers, when the batch says.
+  defp apply_writes(writes, copy, answered_through) do
     verdicts =
       writes
       |> calls()
       |> Enum.reduce(
         %{
+          answered_through: answered_through,
           copy_place: copy_place(copy),
           created: MapSet.new(),
           dropped: MapSet.new(),
@@ -1754,10 +1756,14 @@ defmodule Hologram.WriteBatch do
 
   # The row itself is among what points at it when it points at itself, and that never refuses its
   # delete: its edges go first, and its own reference goes with it. A row whose own delete by the
-  # same writer lost, in this batch or in one processed after the copy, was unseen too: the writer
-  # took it for gone. One processed before the copy's place most likely had its answer by then,
-  # which a writer gets before its copy passes it - the time of a batch and the time of a place come
-  # from clocks that can differ by a little, and a miss there refuses the delete.
+  # same writer lost, in this batch or in an earlier one whose answer the writer didn't have when the
+  # action opened this batch, was unseen too: the writer took it for gone. Once the answer is there,
+  # the row is back on the writer's screen, so they saw it. A batch that doesn't say which answers
+  # its writer had falls back to a guess: a drop by a batch processed after the copy's time was
+  # unseen. That guess misses when the clocks of a batch and of a place differ by a little, or when
+  # a frame moved the copy past a batch before its answer arrived, and a miss refuses the delete.
+  # A drop recorded under the replica the writer had before a pair switch is found by neither, since
+  # only the current replica's batches are read, so it refuses the delete.
   defp blocked_only_by_unseen?(%Write{entity_id: id, entity_type: entity_type}, batch) do
     case batch.copy_place do
       nil ->
@@ -1780,10 +1786,13 @@ defmodule Hologram.WriteBatch do
           |> Enum.uniq()
           |> Enum.reject(&MapSet.member?(batch.dropped, &1))
 
-        referrers != [] and
-          (rest == [] or
-             Record.dropped_since(rest, replica_id, DateTime.from_unix!(copy_at, :microsecond)) ==
-               rest)
+        since =
+          case batch.answered_through do
+            nil -> {:time, DateTime.from_unix!(copy_at, :microsecond)}
+            answered_through -> {:seq, answered_through}
+          end
+
+        referrers != [] and (rest == [] or Record.dropped_since(rest, replica_id, since) == rest)
     end
   end
 
