@@ -1025,8 +1025,8 @@ defmodule Hologram.Realtime.SSETest do
 
       send(
         self(),
-        {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [], "test-user-id", nil, self(),
-         make_ref()}
+        {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [], "test-user-id", self(),
+         {make_ref(), nil}}
       )
 
       process_message(conn, nil, nil)
@@ -1045,13 +1045,13 @@ defmodule Hologram.Realtime.SSETest do
 
       send(
         self(),
-        {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [], "test-user-id", nil, self(),
-         waiter_ref}
+        {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [], "test-user-id", self(),
+         {waiter_ref, nil}}
       )
 
       process_message(conn, nil, nil)
 
-      assert_receive {:apply_deltas_remote_reply, ^instance_id, ^waiter_ref,
+      assert_receive {:apply_deltas_remote_reply, ^instance_id, {^waiter_ref, nil},
                       {[{:room_a, "page"}], []}}
     end
 
@@ -1073,12 +1073,12 @@ defmodule Hologram.Realtime.SSETest do
       send(
         self(),
         {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [{:room_b, "page"}],
-         "test-user-id", nil, self(), waiter_ref}
+         "test-user-id", self(), {waiter_ref, nil}}
       )
 
       process_message(conn, nil, nil)
 
-      assert_receive {:apply_deltas_remote_reply, ^instance_id, ^waiter_ref, {[], []}}
+      assert_receive {:apply_deltas_remote_reply, ^instance_id, {^waiter_ref, nil}, {[], []}}
     end
 
     test "registers the binding once when the same request is delivered twice" do
@@ -1089,8 +1089,8 @@ defmodule Hologram.Realtime.SSETest do
       waiter_ref = make_ref()
 
       request =
-        {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [], "test-user-id", nil, self(),
-         waiter_ref}
+        {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [], "test-user-id", self(),
+         {waiter_ref, nil}}
 
       send(self(), request)
       send(self(), request)
@@ -1105,10 +1105,10 @@ defmodule Hologram.Realtime.SSETest do
 
       # The first answer carries the applied deltas, the duplicate answers filtered-empty
       # - and the requester drops whichever arrives after its waiter is gone.
-      assert_receive {:apply_deltas_remote_reply, ^instance_id, ^waiter_ref,
+      assert_receive {:apply_deltas_remote_reply, ^instance_id, {^waiter_ref, nil},
                       {[{:room_a, "page"}], []}}
 
-      assert_receive {:apply_deltas_remote_reply, ^instance_id, ^waiter_ref, {[], []}}
+      assert_receive {:apply_deltas_remote_reply, ^instance_id, {^waiter_ref, nil}, {[], []}}
 
       refute_receive {:sub, :room_a}
     end
@@ -1121,8 +1121,8 @@ defmodule Hologram.Realtime.SSETest do
 
       send(
         self(),
-        {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [], "test-user-id", nil, self(),
-         make_ref()}
+        {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [], "test-user-id", self(),
+         {make_ref(), nil}}
       )
 
       process_message(conn, nil, nil)
@@ -1138,8 +1138,8 @@ defmodule Hologram.Realtime.SSETest do
 
       send(
         self(),
-        {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [], "test-user-id", nil, self(),
-         make_ref()}
+        {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [], "test-user-id", self(),
+         {make_ref(), nil}}
       )
 
       assert process_message(conn, nil, nil) == {:cont, conn}
@@ -1153,14 +1153,14 @@ defmodule Hologram.Realtime.SSETest do
 
       send(
         self(),
-        {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [], "test-user-id", nil, self(),
-         waiter_ref}
+        {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [], "test-user-id", self(),
+         {waiter_ref, nil}}
       )
 
       assert process_message(conn, nil, nil) == {:cont, conn}
 
       assert SubscriptionRegistry.bindings_of(instance_id) == nil
-      refute_receive {:apply_deltas_remote_reply, ^instance_id, ^waiter_ref, _result}
+      refute_receive {:apply_deltas_remote_reply, ^instance_id, {^waiter_ref, nil}, _result}
     end
 
     test "replies :stale and applies nothing when the command started before the bindings were replaced" do
@@ -1175,13 +1175,15 @@ defmodule Hologram.Realtime.SSETest do
 
       send(
         self(),
-        {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [], "test-user-id", started_at,
-         self(), waiter_ref}
+        {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [], "test-user-id", self(),
+         {waiter_ref, started_at}}
       )
 
       capture_log(fn -> process_message(conn, nil, nil) end)
 
-      assert_receive {:apply_deltas_remote_reply, ^instance_id, ^waiter_ref, :stale}
+      assert_receive {:apply_deltas_remote_reply, ^instance_id, {^waiter_ref, ^started_at},
+                      :stale}
+
       assert SubscriptionRegistry.bindings_of(instance_id) == %{}
     end
 
@@ -1197,19 +1199,19 @@ defmodule Hologram.Realtime.SSETest do
 
       send(
         self(),
-        {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [], "test-user-id", started_at,
-         self(), waiter_ref}
+        {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [], "test-user-id", self(),
+         {waiter_ref, started_at}}
       )
 
       process_message(conn, nil, nil)
 
-      assert_receive {:apply_deltas_remote_reply, ^instance_id, ^waiter_ref,
+      assert_receive {:apply_deltas_remote_reply, ^instance_id, {^waiter_ref, ^started_at},
                       {[{:room_a, "page"}], []}}
     end
   end
 
-  # The shape a node on an earlier release sends, which carries no start time.
-  describe "process_message/4 on {:apply_deltas_remote, ...} without a start time" do
+  # The slot a node on an earlier release sends, a bare ref with no start time.
+  describe "process_message/4 on {:apply_deltas_remote, ...} with a bare waiter ref" do
     test "applies the deltas ungated, even when the bindings were replaced since" do
       instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
       :ok = SubscriptionRegistry.register_connection(instance_id, self())

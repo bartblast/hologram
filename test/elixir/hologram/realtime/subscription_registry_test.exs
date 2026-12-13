@@ -34,8 +34,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
   defp flush_remote_requests do
     receive do
-      {:apply_deltas_remote, _instance_id, _adds, _drops, _user_id, _started_at, _registry_pid,
-       _waiter_ref} ->
+      {:apply_deltas_remote, _instance_id, _adds, _drops, _user_id, _registry_pid, _slot} ->
         flush_remote_requests()
     after
       0 -> :ok
@@ -348,7 +347,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       end)
 
       assert_receive {:apply_deltas_remote, ^instance_id, [{:room_a, "page"}],
-                      [{:room_b, "comp_1"}], "test-user-id", nil, ^registry_pid, waiter_ref}
+                      [{:room_b, "comp_1"}], "test-user-id", ^registry_pid, {waiter_ref, nil}}
 
       assert is_reference(waiter_ref)
     end
@@ -363,8 +362,8 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
       apply_deltas("test-instance-id", [{:room_a, "page"}], [], "test-user-id")
 
-      refute_receive {:apply_deltas_remote, _instance_id, _adds, _drops, _user_id, _started_at,
-                      _pid, _waiter_ref}
+      refute_receive {:apply_deltas_remote, _instance_id, _adds, _drops, _user_id, _registry_pid,
+                      _slot}
     end
 
     test "repeats the ask while the caller stays parked" do
@@ -380,10 +379,10 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       end)
 
       assert_receive {:apply_deltas_remote, ^instance_id, [{:room_a, "page"}], [], "test-user-id",
-                      nil, _registry_pid, waiter_ref}
+                      _registry_pid, {waiter_ref, nil}}
 
       assert_receive {:apply_deltas_remote, ^instance_id, [{:room_a, "page"}], [], "test-user-id",
-                      nil, _registry_pid, ^waiter_ref}
+                      _registry_pid, {^waiter_ref, nil}}
     end
 
     test "stops repeating once the caller is released" do
@@ -396,18 +395,18 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
       task = park_apply_deltas(instance_id, [{:room_a, "page"}], [], "test-user-id")
 
-      assert_receive {:apply_deltas_remote, ^instance_id, _adds, _drops, _user_id, _started_at,
-                      registry_pid, waiter_ref}
+      assert_receive {:apply_deltas_remote, ^instance_id, _adds, _drops, _user_id, registry_pid,
+                      slot}
 
-      send(registry_pid, {:apply_deltas_remote_reply, instance_id, waiter_ref, {[], []}})
+      send(registry_pid, {:apply_deltas_remote_reply, instance_id, slot, {[], []}})
       Task.await(task)
 
       # Give in-flight ticks time to drain, then a released waiter must stay silent.
       Process.sleep(50)
       flush_remote_requests()
 
-      refute_receive {:apply_deltas_remote, _instance_id, _adds, _drops, _user_id, _started_at,
-                      _registry_pid, _waiter_ref},
+      refute_receive {:apply_deltas_remote, _instance_id, _adds, _drops, _user_id, _registry_pid,
+                      _slot},
                      100
     end
 
@@ -547,7 +546,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       end)
 
       assert_receive {:apply_deltas_remote, ^instance_id, [{:room_a, "page"}], [], "test-user-id",
-                      1_234, ^registry_pid, _waiter_ref}
+                      ^registry_pid, {_waiter_ref, 1_234}}
     end
 
     test "repeats the ask with the start time while the caller stays parked" do
@@ -562,11 +561,11 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
         apply_deltas(instance_id, [{:room_a, "page"}], [], "test-user-id", 1_234)
       end)
 
-      assert_receive {:apply_deltas_remote, ^instance_id, _adds, _drops, _user_id, 1_234,
-                      _registry_pid, waiter_ref}
+      assert_receive {:apply_deltas_remote, ^instance_id, _adds, _drops, _user_id, _registry_pid,
+                      {waiter_ref, 1_234}}
 
-      assert_receive {:apply_deltas_remote, ^instance_id, _adds, _drops, _user_id, 1_234,
-                      _registry_pid, ^waiter_ref}
+      assert_receive {:apply_deltas_remote, ^instance_id, _adds, _drops, _user_id, _registry_pid,
+                      {^waiter_ref, 1_234}}
     end
 
     @tag attach_wait_ms: @parked_wait_ms
@@ -1200,11 +1199,47 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
       send(
         Process.whereis(SubscriptionRegistry),
-        {:apply_deltas_remote_reply, "test-instance-id", waiter_ref,
+        {:apply_deltas_remote_reply, "test-instance-id", {waiter_ref, nil},
          {[{:room_a, "page"}], [{:room_b, "comp_1"}]}}
       )
 
       assert Task.await(task) == {[{:room_a, "page"}], [{:room_b, "comp_1"}]}
+    end
+
+    test "releases the parked caller when the reply echoes the slot its ask carried" do
+      stop_supervised!(SubscriptionRegistry)
+      start_supervised!({SubscriptionRegistry, attach_wait_ms: @parked_wait_ms})
+
+      instance_id = "test-instance-id"
+      Phoenix.PubSub.subscribe(Hologram.PubSub, Realtime.instance_announce_topic(instance_id))
+
+      task =
+        Task.async(fn ->
+          apply_deltas(instance_id, [{:room_a, "page"}], [], "test-user-id", 1_234)
+        end)
+
+      assert_receive {:apply_deltas_remote, ^instance_id, _adds, _drops, _user_id, registry_pid,
+                      slot}
+
+      # Both a holder on this release and one on an earlier release send the slot back as is.
+      send(
+        registry_pid,
+        {:apply_deltas_remote_reply, instance_id, slot, {[{:room_a, "page"}], []}}
+      )
+
+      assert Task.await(task) == {[{:room_a, "page"}], []}
+    end
+
+    test "releases the parked caller when the reply carries a bare waiter ref" do
+      task = park_apply_deltas("test-instance-id", [{:room_a, "page"}], [], "test-user-id")
+      waiter_ref = parked_waiter_ref("test-instance-id")
+
+      send(
+        Process.whereis(SubscriptionRegistry),
+        {:apply_deltas_remote_reply, "test-instance-id", waiter_ref, {[{:room_a, "page"}], []}}
+      )
+
+      assert Task.await(task) == {[{:room_a, "page"}], []}
     end
 
     test "releases the parked caller with a holder's refusal" do
@@ -1224,7 +1259,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
       send(
         Process.whereis(SubscriptionRegistry),
-        {:apply_deltas_remote_reply, "test-instance-id", waiter_ref, :stale}
+        {:apply_deltas_remote_reply, "test-instance-id", {waiter_ref, 0}, :stale}
       )
 
       assert Task.await(task) == :stale
@@ -1236,7 +1271,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
       send(
         Process.whereis(SubscriptionRegistry),
-        {:apply_deltas_remote_reply, "test-instance-id", waiter_ref, {[], []}}
+        {:apply_deltas_remote_reply, "test-instance-id", {waiter_ref, nil}, {[], []}}
       )
 
       # get_state queues behind the reply, so the waiter must already be gone by the time
@@ -1254,7 +1289,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
         capture_log(fn ->
           send(
             Process.whereis(SubscriptionRegistry),
-            {:apply_deltas_remote_reply, "test-instance-id", waiter_ref, {[], []}}
+            {:apply_deltas_remote_reply, "test-instance-id", {waiter_ref, nil}, {[], []}}
           )
 
           Task.await(task)
@@ -1273,7 +1308,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
       send(
         Process.whereis(SubscriptionRegistry),
-        {:apply_deltas_remote_reply, "test-instance-id", make_ref(), {[], []}}
+        {:apply_deltas_remote_reply, "test-instance-id", {make_ref(), nil}, {[], []}}
       )
 
       assert Map.has_key?(:sys.get_state(SubscriptionRegistry).waiters, "test-instance-id")
@@ -1288,7 +1323,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
       send(
         Process.whereis(SubscriptionRegistry),
-        {:apply_deltas_remote_reply, "test-unknown-instance-id", make_ref(), {[], []}}
+        {:apply_deltas_remote_reply, "test-unknown-instance-id", {make_ref(), nil}, {[], []}}
       )
 
       assert :sys.get_state(SubscriptionRegistry) == state_before
@@ -1311,8 +1346,8 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
       assert :sys.get_state(SubscriptionRegistry) == state_before
 
-      refute_receive {:apply_deltas_remote, _instance_id, _adds, _drops, _user_id, _started_at,
-                      _registry_pid, _waiter_ref}
+      refute_receive {:apply_deltas_remote, _instance_id, _adds, _drops, _user_id, _registry_pid,
+                      _slot}
     end
   end
 

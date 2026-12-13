@@ -604,8 +604,8 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   end
 
   @impl GenServer
-  def handle_info({:apply_deltas_remote_reply, instance_id, waiter_ref, result}, state) do
-    case pop_waiter(state.waiters, instance_id, waiter_ref) do
+  def handle_info({:apply_deltas_remote_reply, instance_id, slot, result}, state) do
+    case pop_waiter(state.waiters, instance_id, remote_ask_waiter_ref(slot)) do
       # The waiter is already gone - a local attach drained it, or it timed out - so the
       # holder's answer arrived too late to be anyone's. Nothing to do.
       {nil, _waiters} ->
@@ -809,12 +809,23 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
        ) do
     topic = Realtime.instance_announce_topic(instance_id)
 
+    # The ask keeps the shape of earlier releases, whose holders match it with no guard and
+    # echo the last slot back unchanged, so the slot carries both the waiter's ref and the
+    # command's start time. A holder on this release reads the start time and gates the
+    # deltas, one on an earlier release applies them ungated, and either reply finds the
+    # waiter by the ref in the slot.
     message =
-      {:apply_deltas_remote, instance_id, adds, drops, authorizing_user_id, started_at, self(),
-       waiter_ref}
+      {:apply_deltas_remote, instance_id, adds, drops, authorizing_user_id, self(),
+       {waiter_ref, started_at}}
 
     Phoenix.PubSub.broadcast(Hologram.PubSub, topic, message)
   end
+
+  # The slot a remote reply echoes back is the {waiter_ref, started_at} pair this node sent.
+  # A bare ref is what a node on an earlier release sent, kept so its reply can't crash this
+  # process.
+  defp remote_ask_waiter_ref({waiter_ref, _started_at}), do: waiter_ref
+  defp remote_ask_waiter_ref(waiter_ref), do: waiter_ref
 
   # Strictly later, so a tie applies.
   defp replaced_since?(_entry, nil), do: false
