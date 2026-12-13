@@ -9,7 +9,9 @@ defmodule HologramFeatureTests.NavigationTest do
   alias HologramFeatureTests.Navigation.Page6
   alias HologramFeatureTests.Navigation.Page7
   alias HologramFeatureTests.Navigation.Page8
+  alias HologramFeatureTests.Navigation.Page9
   alias HologramFeatureTests.Routing.RouteWithPercentEncodedParamsPage
+  alias HologramFeatureTests.Routing.RouteWithPrefixedParamNamesPage
 
   # Whether OPFS holds a snapshot of the history entry the browser is on.
   @stored_in_opfs_script """
@@ -54,6 +56,25 @@ defmodule HologramFeatureTests.NavigationTest do
       |> assert_text("Route With Percent Encoded Params Page")
       |> assert_text(css("#param_a"), ~s'"hello world"')
       |> assert_text(css("#param_b"), ~s'"foo/bar"')
+    end
+
+    # assert_page/3 builds the path it expects with page_path/2 itself, so the path is also checked
+    # as written out. The reload has the server read the URL the client wrote.
+    feature "with a param name that starts with another param's name", %{session: session} do
+      session
+      |> visit(Page9)
+      |> click(link("Link with prefixed param names"))
+      |> assert_page(RouteWithPrefixedParamNamesPage, id: 1, id_slug: "journey")
+      |> assert_script_result(
+        "return window.location.pathname;",
+        "/routing/route-with-prefixed-param-names/1/journey"
+      )
+      |> mark_document()
+      |> reload()
+      |> wait_for_unmarked_document()
+      |> assert_page(RouteWithPrefixedParamNamesPage, id: 1, id_slug: "journey")
+      |> assert_text(css("#param_id"), "1")
+      |> assert_text(css("#param_id_slug"), ~s'"journey"')
     end
 
     # Enter on a focused link fires click with no pointerdown before it.

@@ -18,10 +18,11 @@ defmodule HologramFeatureTests.DurabilityTest do
   # stream never attaches never finishes visiting.)
   #
   # The lever holds only for a browser that left with a place, and one past the rows' own changes
-  # in the log, so the first visit waits for both. The place comes with the marker ending the fill,
-  # after the rows are on screen, and rows stored with no place are dropped by the next page load.
-  # And a place below the rows' changes has them replayed from the emptied tables, or reads as one
-  # from before the log (see `await_log_settled/0`).
+  # in the log, so the first visit waits for both: the visit itself for the server to read the log,
+  # and the test for the fill. The place comes with the marker ending the fill, after the rows are
+  # on screen, and rows stored with no place are dropped by the next page load. And a place below
+  # the rows' changes has them replayed from the emptied tables, or reads as one from before the log
+  # (see `await_log_settled/0`).
   #
   # Every one of these leans on a Wallaby session being a fresh Chrome profile, and so an empty
   # store to begin with - nothing truncates a browser's database.
@@ -42,8 +43,6 @@ defmodule HologramFeatureTests.DurabilityTest do
     %{name: "armchair"}
     |> Product.new()
     |> DB.create!()
-
-    await_log_settled()
 
     session
     |> visit(DurabilityPage)

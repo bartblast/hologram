@@ -234,7 +234,14 @@ defmodule Hologram.Router.Helpers do
 
     ensure_param_value_type!(value)
 
-    String.replace(path, ":#{key}", encode_param_value(value))
+    param_segment = ":#{key}"
+    encoded_value = encode_param_value(value)
+
+    path
+    |> :binary.split("/", [:global])
+    |> Enum.map_join("/", fn segment ->
+      if segment == param_segment, do: encoded_value, else: segment
+    end)
   end
 
   defp raise_missing_param!(key, page_module, suffix) do

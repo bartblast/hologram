@@ -86,6 +86,22 @@ defmodule HologramFeatureTests.WriteQueueTest do
     |> DB.create!()
   end
 
+  # Records the console lines that say what a proxy has to let through for a batch it refused.
+  defp record_too_large_warnings(session) do
+    execute_script(session, """
+    globalThis.__tooLargeWarnings = [];
+    const warn = console.warn;
+
+    console.warn = (...args) => {
+      if (String(args[0]).includes("was refused as too big")) {
+        globalThis.__tooLargeWarnings.push(String(args[0]));
+      }
+
+      warn(...args);
+    };
+    """)
+  end
+
   defp replica_id(session) do
     script_result(session, "return globalThis.Hologram.durability.replicaId();")
   end
@@ -147,6 +163,7 @@ defmodule HologramFeatureTests.WriteQueueTest do
       session
       |> visit(WriteQueuePage)
       |> await_local_fill()
+      |> record_too_large_warnings()
       |> refuse_next_batch_as_too_large()
       |> hold_write_requests()
       |> click(button("Create alpha"))
@@ -166,6 +183,13 @@ defmodule HologramFeatureTests.WriteQueueTest do
     refute_text(session, css("#todos"), "alpha")
 
     assert [%Todo{title: "gamma"}] = await_server_todos(1)
+
+    # The bytes to let through are the app's max_write_batch_size under :sync plus the 64,000 the
+    # request adds around the writes.
+    assert [warning] = script_result(session, "return globalThis.__tooLargeWarnings;")
+
+    assert warning =~
+             ~r"^Hologram: batch 1 was refused as too big: its request was \d+ bytes\. Let request bodies of at least 2064000 bytes through to /hologram/write, or lower max_write_batch_size under :sync\.$"
   end
 
   # The action's only write is over the limit, so nothing of it is kept: no row, and no batch to send.

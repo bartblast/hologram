@@ -571,7 +571,7 @@ defmodule Hologram.Compiler.CallGraph do
     ],
     # Raised by name by the DB and Job ports, for the reason given at manually_ported_auth_module.
     manually_ported_db_module: [
-      {Hologram.BatchTooLargeError, :message, 1},
+      {Hologram.WriteBatchTooLargeError, :message, 1},
       {Hologram.WriteError, :message, 1}
     ],
     # The entity port matches a declared format against a value by running the pattern the model

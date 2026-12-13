@@ -82,7 +82,8 @@ export default class Tabs {
   static #channel = null;
 
   // What arrived before this tab had finished starting up, or while it reads the store again (see
-  // #takeStore) or leaves over its lazy types (see #partOverLazyTypes), and has to wait for it, in the order it arrived (see #deliver).
+  // #takeStore) or leaves a leader of other types (see #partOverTypes), and has to wait for it, in
+  // the order it arrived (see #deliver).
   static #held = [];
 
   // The lock request that IS this tab's leadership - answered once the lock has really been let
@@ -90,7 +91,8 @@ export default class Tabs {
   static #holding = null;
 
   // Whether the group became this tab's to lead while it was still starting up, or reading the
-  // store again, or leaving over its lazy types, so it takes the lead once it is ready (see #wait).
+  // store again, or leaving a leader of other types, so it takes the lead once it is ready (see
+  // #wait).
   static #leadWhenReady = false;
 
   static #onLead = null;
@@ -160,7 +162,9 @@ export default class Tabs {
   //
   // And a tab that is not ready holds no place it can greet the server from: what it held is
   // dropped as it leaves, and a tab reading the store again was doing so because its place was in
-  // doubt. So it greets from nowhere, and is filled again.
+  // doubt. So it greets from nowhere, and is filled again. Dropped as given up, which says it held a
+  // whole pot when the place was one (see SyncStream.giveUpPlace). A tab parting from a leader of
+  // other types dropped it as it stopped being ready (see #partOverTypes).
   //
   // `asFollower` is for a tab that led and leaves the identity and the queue to the next one (see
   // stepDown).
@@ -176,7 +180,7 @@ export default class Tabs {
     const untaken = Tabs.#leadWhenReady || Tabs.takingLead;
 
     if (!Tabs.#ready) {
-      SyncStream.syncCursor = null;
+      SyncStream.giveUpPlace();
     }
 
     const released = Tabs.leave();
@@ -475,36 +479,36 @@ export default class Tabs {
       // leader's messages arrive in order, so the state that settles it includes the marker.
       //
       // A marker or a stop from a tab that declares other types lazy is passed over too. The state
-      // that follows takes this tab out of the group (see #takeState).
-      case "frame":
-        if (
-          SyncStream.isFollowedStartOver(message.event, message.frame) ||
-          Tabs.#isOfOtherLazyTypes(message)
-        ) {
-          return;
-        }
+      // that follows takes this tab out of the group (see #takeState). Any other frame from it, or
+      // from a tab of an earlier build, which names no types, is applied, but its rows can be
+      // partial here, so the place it leaves isn't a whole pot (see SyncStream.placeIsWhole).
+      //
+      // So is one from a tab whose stream doesn't serve this tab's synced types (see #isUnserving),
+      // in any role: a tab handed the lead while it started replays it, and a marker would sweep
+      // its page's carried rows of a type the leader's stream never sent. The frame's model is
+      // noted first, since it can be what says so. A tab that follows then leaves the group (see
+      // #partOverTypes), after the frame, so a start-over for somebody else signing in is applied
+      // first. Not only once the state says so: a tab applies frames before it asks for the state,
+      // and the lead can pass to such a tab after this one heard the state of another.
+      //
+      // And so is a stop over the model or the lazy types from a tab that syncs a type this tab
+      // doesn't (see #isStopOverOtherTypes), since it can be over that type.
+      case "frame": {
+        SyncStream.noteServedModel(message.frame.data_model_digest);
 
-        if (message.event === "sync_resync") {
-          Tabs.#readForeign = false;
-        } else if (message.event === "synced" && Tabs.#readForeign) {
-          return;
-        }
+        const unserving =
+          Tabs.#isUnserving(message) ||
+          (message.event === "sync_reload" &&
+            Tabs.#isStopOverOtherTypes(message.frame.reason, message));
 
-        SyncStream.receiveFrame(message.event, message.frame);
+        Tabs.#takeFrame(message, unserving);
 
-        // A frame nothing was stored for names no write, and neither does one from a tab of an
-        // earlier build.
-        if (message.writeId !== undefined) {
-          Durability.noteWrite(message.writeId);
-        }
-
-        // A place would name rows this tab never took up, and leading from it would ask the server
-        // only for what changed since.
-        if (Tabs.#readForeign) {
-          SyncStream.syncCursor = null;
+        if (unserving && !Tabs.leader) {
+          Tabs.#partOverTypes();
         }
 
         return;
+      }
 
       // The rows the session of the tab that leads found this browser may read, what it answered
       // about a lazy query, and whether it serves the group: what the leader's own stream told it,
@@ -786,11 +790,11 @@ export default class Tabs {
       }
 
       // A state that sent this tab back to the store (see #takeStore): what follows it is about
-      // what the read brings, so it waits for the read. Or one that has it leave over its lazy types
-      // (see #partOverLazyTypes), and what follows goes with the group. Only a tab that follows does
-      // either, so there is no lead to carry over - one the group hands it meanwhile is taken by the
-      // ready() that ends it (see #wait), which takes it from nowhere when the read failed or the
-      // tab was leaving.
+      // what the read brings, so it waits for the read. Or a state or a frame that has it leave a
+      // leader of other types (see #partOverTypes), and what follows goes with the group. Only a
+      // tab that follows does either, so there is no lead to carry over - one the group hands it
+      // meanwhile is taken by the ready() that ends it (see #wait), which takes it from nowhere
+      // when the read failed or the tab was leaving.
       if (!Tabs.#ready) {
         Tabs.#held = held.slice(index + 1);
 
@@ -911,8 +915,8 @@ export default class Tabs {
   // Durability.writeId), how far the numbers are final and the digest of the sync tokens they were
   // taken under, what the server has declared complete, the rules the stream syncs under, for a tab
   // whose bundle answers by others, why the server stopped serving the group, if it did, which
-  // types this bundle declares lazy, and which tab leads, for the others to tell what they show
-  // (see LazyQueries).
+  // types this bundle declares lazy and which it syncs, which its stream asks the server for (see
+  // #isUnserving), and which tab leads, for the others to tell what they show (see LazyQueries).
   //
   // What is complete travels twice: as `completeness`, the types and the whole pot, and as
   // `synced`, the list of scopes a tab of an earlier build iterates. Builds of one model and one
@@ -949,6 +953,7 @@ export default class Tabs {
         stopReason: SyncStream.stopReason,
         syncTokensDigest: LocalDatabase.syncTokensDigest(),
         synced: completeness.all ? ["all"] : [],
+        syncedTypes: globalThis.Hologram.sync?.syncedTypes,
         writeId: Durability.writeId,
       },
       Durability.replicaWritten(),
@@ -982,8 +987,11 @@ export default class Tabs {
         //
         // Or it can name none, which this tab cannot tell from the tab that was leading having
         // cleared it to start over and closed before saying so. Whatever emptied it, the rows this
-        // tab holds are not what the store vouches for, and it starts over. So it does when the store says other
-        // lazy types than its bundle's.
+        // tab holds are not what the store vouches for, and it starts over. So it does when the
+        // store says other lazy types than its bundle's. Those are the lazy types of whichever tab
+        // wrote it last, which needn't be those of this tab's place, but a tab of them led over
+        // this store, and the rows this tab took from it can be partial here. So the place is
+        // dropped plainly rather than given up (see #startOver), which errs on the safe side.
         //
         // A stream the page opens while this decides is not served sync (see Tabs.takingLead): a
         // frame stored now would land on a store about to be cleared, with a place.
@@ -1009,8 +1017,11 @@ export default class Tabs {
           return;
         }
 
-        if (startsOver) {
+        if (startsOver === "lazyTypes") {
           SyncStream.syncCursor = null;
+        }
+
+        if (startsOver) {
           Tabs.#startOver();
         }
       }
@@ -1066,15 +1077,15 @@ export default class Tabs {
   // The rows stay on every screen in the meantime, each tab's included: the fill that follows
   // confirms the ones this browser may still see and the marker ending it takes away the rest,
   // which is the same answer arriving without a gap in the middle of it.
+  //
+  // A place the tab still holds is given up here, which says it held a whole pot when the place was
+  // one (see SyncStream.giveUpPlace).
   static #startOver() {
+    SyncStream.giveUpPlace();
     LocalDatabase.beginRefill();
     Durability.clear();
 
-    Tabs.post({
-      event: "sync_resync",
-      frame: {reason: "no place to resume from"},
-      kind: "frame",
-    });
+    SyncStream.tell("sync_resync", {reason: "no place to resume from"});
   }
 
   // The identity the last of the given messages that is the group's state names, taken up - for a
@@ -1084,6 +1095,43 @@ export default class Tabs {
 
     if (state?.replica?.id) {
       Replica.adopt(state.replica);
+    }
+  }
+
+  // A frame the group's leader relayed (see receive), `unserving` saying whether that leader's
+  // stream doesn't serve this tab's synced types, or the frame is a stop over a type this tab
+  // doesn't sync.
+  static #takeFrame(message, unserving) {
+    if (
+      SyncStream.isFollowedStartOver(message.event, message.frame) ||
+      ((message.event === "synced" || message.event === "sync_reload") &&
+        (unserving || Tabs.#isOfOtherLazyTypes(message)))
+    ) {
+      return;
+    }
+
+    if (message.event === "sync_resync") {
+      Tabs.#readForeign = false;
+    } else if (message.event === "synced" && Tabs.#readForeign) {
+      return;
+    }
+
+    SyncStream.receiveFrame(
+      message.event,
+      message.frame,
+      Tabs.#namesOwnLazyTypes(message) && !unserving,
+    );
+
+    // A frame nothing was stored for names no write, and neither does one from a tab of an earlier
+    // build.
+    if (message.writeId !== undefined) {
+      Durability.noteWrite(message.writeId);
+    }
+
+    // A place would name rows this tab never took up, and leading from it would ask the server only
+    // for what changed since.
+    if (Tabs.#readForeign) {
+      SyncStream.syncCursor = null;
     }
   }
 
@@ -1110,7 +1158,15 @@ export default class Tabs {
   // A tab that declares other types lazy than the leader takes only the identity and the model: what
   // the group holds is complete by the leader's types, and the server can have stopped the leader
   // over them, which says nothing about this tab's. One that follows leaves the group (see
-  // #partOverLazyTypes). A state from a tab of an earlier build names no types, and is taken.
+  // #partOverTypes). A state from a tab of an earlier build names no types, and is taken.
+  //
+  // So does a tab whose synced types the leader's stream doesn't serve (see #isUnserving): what
+  // the group holds can lack every row of one of them, and its completeness would mark the type
+  // whole over none. In any role: a tab that leads by the time it replays the state holds its
+  // page's carried rows, which such a claim would sweep.
+  //
+  // And so does a tab the leader's stop over the model or the lazy types needn't stop (see
+  // #isStopOverOtherTypes).
   //
   // A tab that leads is left as it is: once ready it passes over the group's state (see #deliver),
   // and one handed the lead while starting brings the store to its own memory as it takes it.
@@ -1130,9 +1186,13 @@ export default class Tabs {
     // says nothing about the rows and a navigation during the read has to know it.
     SyncStream.noteServedModel(message.servedDataModelDigest);
 
-    if (Tabs.#isOfOtherLazyTypes(message)) {
+    if (
+      Tabs.#isOfOtherLazyTypes(message) ||
+      Tabs.#isUnserving(message) ||
+      Tabs.#isStopOverOtherTypes(message.stopReason, message)
+    ) {
       if (!Tabs.leader) {
-        Tabs.#partOverLazyTypes();
+        Tabs.#partOverTypes();
       }
 
       return;
@@ -1162,8 +1222,11 @@ export default class Tabs {
       return;
     }
 
+    // A whole pot only from a tab known to declare this bundle's lazy types (see
+    // SyncStream.placeIsWhole).
     if (SyncStream.syncCursor === null && message.cursor !== null) {
       SyncStream.syncCursor = message.cursor;
+      SyncStream.placeIsWhole = Tabs.#namesOwnLazyTypes(message);
     }
 
     // How far the numbers are final comes with the place, since it is a claim about the same rows -
@@ -1226,8 +1289,11 @@ export default class Tabs {
     }
 
     // For a tab joining a group the server stopped before it was listening. One group is one model
-    // and one protocol (see Durability.databaseName), and a tab that declares other types lazy isn't
-    // told of it here (see #takeState), so what stopped the tab that answered stops this one.
+    // and one protocol (see Durability.databaseName), and a tab that declares other types lazy, or
+    // whose synced types the leader's stream doesn't serve, isn't told of it here (see #takeState),
+    // so what stopped the tab that answered stops this one. Nor is one the server stopped over the
+    // model or the lazy types while the leader syncs a type this tab doesn't (see
+    // #isStopOverOtherTypes).
     if (message.stopReason) {
       SyncStream.receiveFrame("sync_reload", {reason: message.stopReason});
     }
@@ -1295,9 +1361,9 @@ export default class Tabs {
     //
     // Unless the group handed it the lead meanwhile. Leaving would let go of the lock, and with no
     // tab waiting for it nobody would send the queue - its own writes among it - until a page
-    // load. So it takes the lead from nowhere instead: the place it holds goes, and the lead starts
-    // over (see #lead), which asks the server for everything and sends the queue under the group's
-    // identity.
+    // load. So it takes the lead from nowhere instead: the place it holds is given up (see
+    // SyncStream.giveUpPlace), and the lead starts over (see #lead), which asks the server for
+    // everything and sends the queue under the group's identity.
     //
     // A store that belongs to somebody else is left the same way, lead or not. One store serves
     // every user of the browser, each in a group of their own, and another user's tab filled it
@@ -1327,7 +1393,7 @@ export default class Tabs {
         return;
       }
 
-      SyncStream.syncCursor = null;
+      SyncStream.giveUpPlace();
     }
 
     // Ready again whatever happens below: a tab that never is holds everything the group says for
@@ -1395,6 +1461,7 @@ export default class Tabs {
 
           Durability.writeId = base.writeId;
           SyncStream.syncCursor = base.cursor;
+          SyncStream.placeIsWhole = base.placeIsWhole;
           SyncStream.scheduleRender();
         }
 
@@ -1422,6 +1489,71 @@ export default class Tabs {
     return (
       message.lazyTypes !== undefined &&
       !LocalDatabase.declaresLazyTypes(message.lazyTypes)
+    );
+  }
+
+  // Whether the tab that posted the message leads a stream that can't serve this tab's synced
+  // types. A server of this bundle's model serves the list it has itself, whatever the greeting
+  // names, but one of another model serves only the greeting's (see SyncStream.servedAcrossModels),
+  // which is the leader's. A message naming no synced types, from a tab of an earlier build, isn't
+  // known to cover them, and a bundle that syncs none is always served.
+  static #isUnserving(message) {
+    const own = globalThis.Hologram.sync?.syncedTypes;
+
+    if (
+      own === undefined ||
+      own.length === 0 ||
+      !SyncStream.servedAcrossModels()
+    ) {
+      return false;
+    }
+
+    if (!Array.isArray(message.syncedTypes)) {
+      return true;
+    }
+
+    const served = new Set(message.syncedTypes);
+
+    return own.some((type) => !served.has(type));
+  }
+
+  // Whether a stop with the given reason, from the tab that posted the message, can be over a type
+  // that tab syncs and this one doesn't, so this tab's own greeting can still be served. The server
+  // stops a tab of another model over the model when it can't serve a type its greeting names, and
+  // a tab of any model over the lazy types when a type its greeting names is lazy by one account
+  // and not the other, as named or as the build has it (see Hologram.Sync.Handshake). Either can be
+  // over a type this tab doesn't sync. A stop over the model can also have other causes, like a
+  // lens the server lacks or a batch of another model, which stop this tab's own greeting too: it
+  // costs the tab its group and one connection, nothing more. A stop names no model, so it's
+  // judged by the types alone.
+  static #isStopOverOtherTypes(reason, message) {
+    return (
+      (reason === "data_model_digest" || reason === "sync_mode") &&
+      Tabs.#namesOtherSyncedTypes(message)
+    );
+  }
+
+  // Whether the tab that posted the message syncs a type this tab doesn't. A tab of an earlier
+  // build names none, and a bundle that syncs none has no list to judge by, so either counts as
+  // not, and a stop from it is taken.
+  static #namesOtherSyncedTypes(message) {
+    const own = globalThis.Hologram.sync?.syncedTypes;
+
+    if (own === undefined || !Array.isArray(message.syncedTypes)) {
+      return false;
+    }
+
+    const synced = new Set(own);
+
+    return message.syncedTypes.some((type) => !synced.has(type));
+  }
+
+  // Whether the message is known to come from a tab that declares the same types lazy as this one,
+  // which one of an earlier build, naming none, isn't.
+  static #namesOwnLazyTypes(message) {
+    return (
+      message.lazyTypes !== undefined &&
+      LocalDatabase.declaresLazyTypes(message.lazyTypes)
     );
   }
 
@@ -1472,12 +1604,20 @@ export default class Tabs {
     Tabs.dissolve();
   }
 
-  // Leaves a group whose leader declares other types lazy (see #takeState), the way a tab leaves a
-  // store it cannot read (see #takeStore): not ready from here, so it greets the server from
-  // nowhere, after the writes it is still saving are told to the group. Handed the lead meanwhile it
+  // Leaves a group whose leader declares other types lazy, or leads a stream that doesn't serve
+  // this tab's synced types (see #takeState and receive), the way a tab leaves a store it cannot
+  // read (see #takeStore): not ready from here, so it greets the server from nowhere, with its own
+  // types, after the writes it is still saving are told to the group. Handed the lead meanwhile it
   // stays and starts over, since the queue would otherwise have nobody to send it.
-  static async #partOverLazyTypes() {
+  //
+  // The place goes plainly, not given up either way (see SyncStream.giveUpPlace): it was over the
+  // leader's types, under which a type this bundle syncs whole can be partial, or missing.
+  //
+  // Dropped before the wait for the writes, so a tab dissolved meanwhile, over a store that fails,
+  // has no place left to give up (see dissolve).
+  static async #partOverTypes() {
     Tabs.#ready = false;
+    SyncStream.syncCursor = null;
 
     const token = Tabs.#token;
 
@@ -1493,7 +1633,6 @@ export default class Tabs {
       return;
     }
 
-    SyncStream.syncCursor = null;
     Tabs.ready();
   }
 

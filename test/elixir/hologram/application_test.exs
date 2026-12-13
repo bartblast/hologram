@@ -5,6 +5,7 @@ defmodule Hologram.ApplicationTest do
   import Hologram.Test.Stubs
   import Mox
 
+  alias Hologram.Reflection
   alias Hologram.Sync.FinalSeq
 
   use_module_stub :asset_manifest_cache
@@ -191,5 +192,43 @@ defmodule Hologram.ApplicationTest do
 
       assert {:ok, _pid} = start(:my_app, :temporary)
     end
+
+    test "fails when the compiled write batch limit differs from the server's" do
+      System.put_env("HOLOGRAM_START", "1")
+
+      put_app_env(:sync, max_write_batch_size: 1_000_000)
+      put_write_batch_limit_record("8000000")
+
+      assert_raise RuntimeError,
+                   "The browser's write batch limit was compiled as 8000000 bytes, but the server's is 1000000 bytes. Set max_write_batch_size under the :sync config in config/config.exs, not config/runtime.exs, so that both use the same value.",
+                   fn -> start(:my_app, :temporary) end
+    end
+
+    test "leaves a differing compiled write batch limit alone when Hologram is disabled" do
+      System.delete_env("HOLOGRAM_START")
+
+      put_app_env(:sync, max_write_batch_size: 1_000_000)
+      put_write_batch_limit_record("8000000")
+
+      assert {:ok, pid} = start(:my_app, :temporary)
+
+      :ok = Supervisor.stop(pid)
+    end
+  end
+
+  # Puts the record of the compiled write batch limit where the app's start reads it, and puts back
+  # the one a compile left there, if any, after the test.
+  defp put_write_batch_limit_record(content) do
+    path = Path.join(Reflection.build_dir(), Reflection.max_write_batch_size_file_name())
+    previous = File.read(path)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, previous_content} -> File.write!(path, previous_content)
+        {:error, _reason} -> File.rm(path)
+      end
+    end)
+
+    File.write!(path, content)
   end
 end
