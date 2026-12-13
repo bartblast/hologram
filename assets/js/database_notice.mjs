@@ -63,7 +63,7 @@ export default class DatabaseNotice {
   // The session is what the run request goes with: csrfToken() gives the CSRF token, read when the
   // request is sent, since a page's runtime can take another one while the notice shows. Over a
   // page, userSeal() gives the seal of the user the page acts for, and takeRefusal(response,
-  // sentToken, mayRecover) takes in a refusal the way the runtime takes in a refused command's (see
+  // sentToken, mayRecover, sentSeal) takes in a refusal the way the runtime takes in a refused command's (see
   // Client.takeRefusal): the run is sent once more when it answers "resend", and the notice waits
   // for the page to reload when it answers "reloading". The notice document has its own (see
   // documentSession).
@@ -582,6 +582,7 @@ export default class DatabaseNotice {
           response,
           sentToken,
           mayRecover,
+          userSeal,
         );
 
         if (outcome === "reloading") return null;

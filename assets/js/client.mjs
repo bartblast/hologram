@@ -445,28 +445,23 @@ export default class Client {
     return null;
   }
 
-  // Takes in the reply to a request sent from outside the client with the given CSRF token, which
-  // the server refused, as the dev database notice's run is, the way a refused command's reply is
+  // Takes in the reply to a request sent from outside the client with the given CSRF token and user
+  // seal, which the server refused, as the dev database notice's run is, the way a refused command's reply is
   // taken in. Answers "resend" once the tab has moved onto the session the browser holds now, the
   // CSRF check having refused the request because the browser moved to it, so that the request may
-  // go once more with the tab's token, "reloading" when the browser moved to another user and the
-  // page reloads, and "failed" for any other refusal. Only the first refusal of a request may
+  // go once more with the tab's token, or once the page holds another seal than the request went
+  // with (see #readRefusal), "reloading" when the browser moved to another user and the page
+  // reloads, and "failed" for any other refusal. Only the first refusal of a request may
   // recover: mayRecover is false for the reply to one sent again, which answers "failed" unless it
   // reloads.
-  static async takeRefusal(response, sentToken, mayRecover) {
+  static async takeRefusal(response, sentToken, mayRecover, sentSeal) {
     let identity = null;
     let refusal = null;
 
     try {
       identity = $.observeIdentity(response);
 
-      // The page stays paused behind the notice, so it acts for the user the request was sent for.
-      refusal = $.#readRefusal(
-        response,
-        sentToken,
-        globalThis.Hologram.pageUserSeal,
-        identity,
-      );
+      refusal = $.#readRefusal(response, sentToken, sentSeal, identity);
     } finally {
       if (identity !== null) {
         $.catchUpIdentity(identity);
@@ -643,9 +638,11 @@ export default class Client {
   // it moved to another session of the same user, and null for any other refusal. Takes the seal
   // the request went with and what observeIdentity answered for the reply.
   //
-  // The page reloads only while it still acts for the user the request was sent for: one mounted
-  // since, or told of its user by a reply since, holds a seal of its own, which the refusal says
-  // nothing about, so the request fails as any refused one does.
+  // The page reloads only while it still holds the seal the request was sent with. One mounted
+  // since, or told of its user by a reply since, holds another seal, which the refusal says nothing
+  // about: it can name the same user, each seal being encrypted anew, or the one the page acts for
+  // now. The request is sent once more with it then, for the server to answer for the page as it
+  // is, as a refusal to recover from with no token to take (see #recoverToken).
   //
   // A refusal to recover from names the identity the browser's session holds now, the server
   // having made the token for the session the request's cookie carried. Its tag is taken in even
@@ -662,7 +659,7 @@ export default class Client {
 
     if (response.headers.get("hologram-user-changed") === "true") {
       if (globalThis.Hologram.pageUserSeal !== sentSeal) {
-        return null;
+        return {sentToken, token: null};
       }
 
       Hologram.reloadBrowserLocation();
@@ -696,8 +693,13 @@ export default class Client {
   // check, which isn't recovered from, while one sent with the old token is refused by the CSRF
   // check and waits here.
   // Refusals that overlap share one recovery: one that finds the token changed since its command
-  // was sent, another recovery having taken it, goes straight to sending again.
+  // was sent, another recovery having taken it, goes straight to sending again. One with no token
+  // has nothing to move onto, and goes straight to sending again too (see #readRefusal).
   static async #recoverToken({sentToken, token}) {
+    if (token === null) {
+      return;
+    }
+
     while ($.#recovery !== null) {
       await $.#recovery;
     }

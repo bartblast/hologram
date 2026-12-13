@@ -654,6 +654,7 @@ describe("DatabaseNotice", () => {
           refusal,
           "token-1",
           true,
+          "seal-1",
         );
         assert.equal(runCalls().length, 2);
 
@@ -707,6 +708,7 @@ describe("DatabaseNotice", () => {
           refusal,
           "token-2",
           false,
+          "seal-1",
         );
 
         assert.equal(

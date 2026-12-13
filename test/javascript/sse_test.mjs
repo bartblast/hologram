@@ -3246,7 +3246,7 @@ describe("Sse", () => {
       const response = new Response(null, {status: 403});
 
       assert.equal(
-        await session.takeRefusal(response, "token-1", true),
+        await session.takeRefusal(response, "token-1", true, "seal-1"),
         "resend",
       );
 
@@ -3255,6 +3255,7 @@ describe("Sse", () => {
         response,
         "token-1",
         true,
+        "seal-1",
       );
     });
 

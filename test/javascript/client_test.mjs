@@ -1190,8 +1190,9 @@ describe("Client", () => {
         assert.equal(globalThis.Hologram.csrfToken, "test-csrf-token-123");
       });
 
-      // The refusal is about the user the request was sent for, not the one the page acts for now.
-      it("answers the status without reloading when the page acts for another user since it was sent", async () => {
+      // The refusal is about the seal the request went with, not the one the page holds now: the
+      // request is asked again with it (see LazyQueries).
+      it("answers null without reloading when the page holds another seal than the request went with", async () => {
         globalThis.Hologram.pageUserSeal = "seal-1";
 
         fetching.callsFake(async () => {
@@ -1203,7 +1204,7 @@ describe("Client", () => {
           });
         });
 
-        assert.equal(await Client.sendSyncOps("my_token", REQUEST, OPS), 403);
+        assert.isNull(await Client.sendSyncOps("my_token", REQUEST, OPS));
 
         sinon.assert.notCalled(reloadStub);
         sinon.assert.notCalled(reattachStub);
@@ -1278,6 +1279,7 @@ describe("Client", () => {
         refused({"hologram-csrf-token": "token-2"}),
         "token-1",
         true,
+        "seal-1",
       );
 
       assert.equal(outcome, "resend");
@@ -1297,6 +1299,7 @@ describe("Client", () => {
         refused({"hologram-csrf-token": "token-2"}),
         "token-1",
         true,
+        "seal-1",
       ).then((outcome) => {
         answered = true;
         return outcome;
@@ -1319,6 +1322,7 @@ describe("Client", () => {
         }),
         "token-1",
         true,
+        "seal-1",
       );
 
       assert.equal(IdentityTracker.tag, "2.tag-2");
@@ -1343,6 +1347,7 @@ describe("Client", () => {
         }),
         "token-1",
         true,
+        "seal-1",
       );
 
       assert.equal(outcome, "resend");
@@ -1356,6 +1361,7 @@ describe("Client", () => {
         refused({"hologram-user-changed": "true"}),
         "token-1",
         true,
+        "seal-1",
       );
 
       assert.equal(outcome, "reloading");
@@ -1369,14 +1375,38 @@ describe("Client", () => {
         refused({"hologram-user-changed": "true"}),
         "token-2",
         false,
+        "seal-1",
       );
 
       assert.equal(outcome, "reloading");
       sinon.assert.calledOnce(reloadStub);
     });
 
+    // The refusal is about the seal the request went with, which can name the same user as the
+    // page's, each seal being encrypted anew, or another one.
+    it("answers resend without reloading when the page holds another seal than the request went with", async () => {
+      globalThis.Hologram.pageUserSeal = "seal-2";
+
+      const outcome = await Client.takeRefusal(
+        refused({"hologram-user-changed": "true"}),
+        "token-1",
+        true,
+        "seal-1",
+      );
+
+      assert.equal(outcome, "resend");
+      sinon.assert.notCalled(reloadStub);
+      sinon.assert.notCalled(reattachStub);
+      assert.equal(globalThis.Hologram.csrfToken, "token-1");
+    });
+
     it("answers failed for a refusal with no token to recover with", async () => {
-      const outcome = await Client.takeRefusal(refused(), "token-1", true);
+      const outcome = await Client.takeRefusal(
+        refused(),
+        "token-1",
+        true,
+        "seal-1",
+      );
 
       assert.equal(outcome, "failed");
       sinon.assert.notCalled(reattachStub);
@@ -1388,6 +1418,7 @@ describe("Client", () => {
         refused({"hologram-csrf-token": "token-2"}, 500),
         "token-1",
         true,
+        "seal-1",
       );
 
       assert.equal(outcome, "failed");
@@ -1399,6 +1430,7 @@ describe("Client", () => {
         refused({"hologram-csrf-token": "token-3"}),
         "token-2",
         false,
+        "seal-1",
       );
 
       assert.equal(outcome, "failed");
@@ -1413,6 +1445,7 @@ describe("Client", () => {
         refused({"hologram-csrf-token": "token-2"}),
         "token-1",
         true,
+        "seal-1",
       );
 
       assert.equal(outcome, "resend");
@@ -2039,21 +2072,52 @@ describe("Client", () => {
         assert.equal(globalThis.Hologram.csrfToken, "test-csrf-token-123");
       });
 
-      // The refusal is about the user the command was sent for, not the one the page acts for now.
-      it("fails without reloading when the page acts for another user since the command was sent", async () => {
+      // The refusal is about the seal the command went with, not the one the page holds now, which
+      // can name the same user, each seal being encrypted anew, or another one.
+      it("sends the command again with the page's seal when the page holds another seal than it went with", async () => {
         globalThis.Hologram.pageUserSeal = "seal-1";
 
-        fetchStub = sinon.stub(globalThis, "fetch").callsFake(async () => {
+        fetchStub = sinon.stub(globalThis, "fetch");
+
+        fetchStub.onFirstCall().callsFake(async () => {
           globalThis.Hologram.pageUserSeal = "seal-2";
 
           return refused({"hologram-user-changed": "true"});
         });
 
-        const error = await sendFailure(Client.sendCommand(command));
+        fetchStub.onSecondCall().resolves(accepted());
 
-        assert.equal(error.message, "command failed: 403");
+        await Client.sendCommand(command);
+
+        sinon.assert.calledTwice(fetchStub);
         sinon.assert.notCalled(reloadStub);
         sinon.assert.notCalled(reattachStub);
+
+        assert.equal(
+          fetchStub.secondCall.args[1].headers["X-Hologram-User-Seal"],
+          "seal-2",
+        );
+      });
+
+      it("reloads the page when the command sent again with the page's newer seal finds the browser moved to another user", async () => {
+        globalThis.Hologram.pageUserSeal = "seal-1";
+
+        fetchStub = sinon.stub(globalThis, "fetch");
+
+        fetchStub.onFirstCall().callsFake(async () => {
+          globalThis.Hologram.pageUserSeal = "seal-2";
+
+          return refused({"hologram-user-changed": "true"});
+        });
+
+        fetchStub
+          .onSecondCall()
+          .resolves(refused({"hologram-user-changed": "true"}));
+
+        await Client.sendCommand(command);
+
+        sinon.assert.calledTwice(fetchStub);
+        sinon.assert.calledOnce(reloadStub);
       });
 
       it("reloads the page when the command sent again finds the browser moved to another user", async () => {

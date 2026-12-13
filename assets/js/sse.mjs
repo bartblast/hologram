@@ -443,8 +443,8 @@ export default class Sse {
         DatabaseNotice.mount(document, {
           csrfToken: () => globalThis.Hologram.csrfToken,
           userSeal: () => globalThis.Hologram.pageUserSeal,
-          takeRefusal: (response, sentToken, mayRecover) =>
-            Client.takeRefusal(response, sentToken, mayRecover),
+          takeRefusal: (response, sentToken, mayRecover, sentSeal) =>
+            Client.takeRefusal(response, sentToken, mayRecover, sentSeal),
         });
       });
 
