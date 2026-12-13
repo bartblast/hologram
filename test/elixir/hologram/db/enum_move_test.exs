@@ -115,6 +115,34 @@ defmodule Hologram.DB.EnumMoveTest do
     end)
   end
 
+  test "refuses a move whose rows already repeat the key of an invalid unique index", %{
+    scratch: scratch
+  } do
+    route(scratch, fn ->
+      indexes = %{"task_status_$uidx" => @unique_index}
+      actual = term(%{"status" => "a"}, %{"a" => ["todo", "done"]}, indexes)
+      target = term(%{"status" => "b"}, %{"b" => ["todo", "done"]}, indexes)
+
+      setup_actual!(actual, [])
+
+      # A superuser's catalog write, which the test user is: the index no longer takes writes,
+      # as a concurrent build that failed leaves it, so rows repeating its key can be written.
+      {:ok, _result} =
+        Connection.query("""
+        UPDATE pg_catalog.pg_index SET "indisvalid" = false, "indisready" = false
+        WHERE "indexrelid" = '"hologram_data"."task_status_$uidx"'::regclass
+        """)
+
+      insert_rows!(["todo", "todo"])
+
+      assert_raise RuntimeError,
+                   ~s(cannot change column "status" on table "task" from a to b - ) <>
+                     ~s{1 key over ("status") would repeat once converted - } <>
+                     "fix the data, or drop the unique declaration before changing the type",
+                   fn -> apply_diff!(actual, target) end
+    end)
+  end
+
   test "refuses a move whose rows hold a value the new type lacks", %{scratch: scratch} do
     route(scratch, fn ->
       actual = term(%{"status" => "a"}, %{"a" => ["todo", "done"]})

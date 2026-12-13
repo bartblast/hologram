@@ -88,9 +88,6 @@ defmodule Hologram.DB.Preflight do
   @spec check_cast!(%{atom => any}) :: :ok
   def check_cast!(%{before: %{type: type}, after: %{type: type}}), do: :ok
 
-  # A move between two enum types converts label to label, so no two rows come to share a key.
-  def check_cast!(%{values: _values}), do: :ok
-
   def check_cast!(op) do
     op.table
     |> standing_unique_indexes_over(op.column)
@@ -100,13 +97,20 @@ defmodule Hologram.DB.Preflight do
           op.table,
           index.columns,
           op.column,
-          op.after.type,
+          duplicate_check_type(op),
           DDL.not_null_columns(index)
         )
 
       raise_cast_duplicate_keys!(op, index.columns, count_result(statement))
     end)
   end
+
+  # A move between two enum types converts label to label, so it makes no key repeat, but the
+  # rewrite rebuilds an invalid unique index over rows that already repeat its key. PostgreSQL has
+  # no cast between two enum types, so the rows are grouped by their labels as text.
+  defp duplicate_check_type(%{values: _values}), do: "text"
+
+  defp duplicate_check_type(op), do: op.after.type
 
   @doc """
   Validates that filling the NULLs of the given table's column with the given encoded value
