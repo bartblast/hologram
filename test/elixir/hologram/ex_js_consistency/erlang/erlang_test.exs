@@ -165,6 +165,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.++([], [1, 2]) == [1, 2]
     end
 
+    test "first list is empty and the second argument is an improper list" do
+      assert :erlang.++([], [2 | 3]) == [2 | 3]
+    end
+
+    test "first list is empty and the second argument is not a list" do
+      assert :erlang.++([], 3) == 3
+    end
+
     test "second list is empty" do
       assert :erlang.++([1, 2], []) == [1, 2]
     end
