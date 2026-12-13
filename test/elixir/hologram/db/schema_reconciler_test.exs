@@ -2544,6 +2544,85 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                ~s(Hologram: schema reconciliation dropped enum type "test_fixtures_entity_module4_c_$enum")
     end
 
+    test "moves a column off an enum type whose name a new column takes" do
+      reconcile(reconcile_context([Module4]))
+      insert_module4_row("y")
+
+      new_column = %{
+        name: "e",
+        type: :enum,
+        sql_type: "test_fixtures_entity_module4_c_$enum",
+        collation: nil,
+        enum_values: ["p"],
+        default: nil,
+        null: true,
+        references: nil,
+        fk_constraint: nil,
+        source: {:attribute, :e}
+      }
+
+      context =
+        [Module4]
+        |> reconcile_context()
+        |> update_mapping_column(
+          Module4,
+          "c",
+          &%{&1 | sql_type: "test_fixtures_entity_module4_status_$enum"}
+        )
+        |> update_in([:mapping, Module4, :columns], &[new_column | &1])
+
+      log = ExUnit.CaptureLog.capture_log(fn -> reconcile(context) end)
+
+      {:ok, %{rows: rows}} =
+        Connection.query(~s{SELECT "c"::text, pg_typeof("c")::text FROM #{@module4_table}})
+
+      assert rows == [["y", ~s(hologram_data."test_fixtures_entity_module4_status_$enum")]]
+      assert Introspection.schema() == expected_schema(context)
+
+      assert log =~
+               ~s(Hologram: schema reconciliation dropped enum type "test_fixtures_entity_module4_c_$enum")
+
+      refute log =~ "$old"
+    end
+
+    test "refuses a hand-made type holding the name a replaced enum type moves aside to" do
+      reconcile(reconcile_context([Module4]))
+
+      {:ok, _result} =
+        Connection.query(
+          ~s{CREATE TYPE "hologram_data"."test_fixtures_entity_module4_c_$enum_$old" AS ENUM ('z')}
+        )
+
+      new_column = %{
+        name: "e",
+        type: :enum,
+        sql_type: "test_fixtures_entity_module4_c_$enum",
+        collation: nil,
+        enum_values: ["p"],
+        default: nil,
+        null: true,
+        references: nil,
+        fk_constraint: nil,
+        source: {:attribute, :e}
+      }
+
+      context =
+        [Module4]
+        |> reconcile_context()
+        |> update_mapping_column(
+          Module4,
+          "c",
+          &%{&1 | sql_type: "test_fixtures_entity_module4_status_$enum"}
+        )
+        |> update_in([:mapping, Module4, :columns], &[new_column | &1])
+
+      expected_msg =
+        ~s(unknown enum type "test_fixtures_entity_module4_c_$enum_$old" in the hologram_data schema - ) <>
+          "this schema is derived from the data model - move the object to another schema or remove it"
+
+      assert_error RuntimeError, expected_msg, fn -> reconcile(context) end
+    end
+
     test "removes the revision key of a column it drops and keeps the others" do
       reconcile(reconcile_context([Module2]))
       insert_module2_row(7, ~s('x'))
