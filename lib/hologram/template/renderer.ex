@@ -574,7 +574,11 @@ defmodule Hologram.Template.Renderer do
   # One limit for the whole render, so a number every query of the page reads is final in all of
   # them or in none: one shown in a list and hidden in another would leave the page disagreeing
   # with what the browser works out from the rows it carries. A render again for a user signed in
-  # during it is a render of its own, and pins a limit of its own.
+  # during it is a render of its own, and pins a limit of its own. The one exception is a limit
+  # doubted partway through the render: a query run after that reads no number as final, and pins 0
+  # with no digest for the rest of the render (see `Hologram.Sync.FinalSeq.with_limit/1`), so the
+  # page names no digest and carries no number, since the queries before it read theirs from the
+  # server as it was before the doubt (see `Hologram.Sync.Carry.take/1`).
   defp render_page_once(page_module, params, server_struct, opts) do
     FinalSeq.with_pinned(fn ->
       Context.with_actor(server_struct.user_id, fn ->

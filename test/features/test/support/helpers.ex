@@ -1457,6 +1457,63 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Holds every write request the page makes BEFORE it is sent, until `release_write_requests/1`,
+  and then its answer, until `release_write_answers/1`, then returns the `session`. Once both are
+  released, later writes go straight through.
+
+  What it buys a test: the server applies a batch while the browser still waits for its answer, and
+  the frames sent meanwhile reach the browser, so its place in the log passes the batch first. The
+  library's `hold_write_requests/1` and `hold_write_answers/1` share one gate, which can't switch
+  from one to the other while a request is parked.
+
+  The abort race is the one of the library's gate: a parked request that ignored the sender's abort
+  signal would wait forever, and the queue behind it with it.
+  """
+  @spec hold_write_requests_and_answers(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def hold_write_requests_and_answers(session) do
+    script = """
+    (() => {
+      const real = globalThis.fetch.bind(globalThis);
+      const gate = {};
+
+      gate.requests = new Promise((resolve) => {
+        gate.releaseRequests = resolve;
+      });
+
+      gate.answers = new Promise((resolve) => {
+        gate.releaseAnswers = resolve;
+      });
+
+      globalThis.__hologramWriteRequestAndAnswerGate = gate;
+
+      globalThis.fetch = (url, opts = {}) => {
+        if (typeof url !== "string" || !url.endsWith("/hologram/write")) {
+          return real(url, opts);
+        }
+
+        const aborted = new Promise((_resolve, reject) => {
+          const abort = () => reject(new DOMException("aborted", "AbortError"));
+
+          if (opts.signal?.aborted) {
+            abort();
+          }
+
+          opts.signal?.addEventListener("abort", abort);
+        });
+
+        const sent = gate.requests
+          .then(() => real(url, opts))
+          .then((response) => gate.answers.then(() => response));
+
+        return Promise.race([sent, aborted]);
+      };
+    })();
+    """
+
+    Browser.execute_script(session, script)
+  end
+
+  @doc """
   Returns the URL of the app's plain HTTP listener, for a test that fetches from the server
   without a browser. The listener is up in HTTPS mode too, where `Endpoint.url/0` names the TLS
   listener: the clients such a test uses don't trust the test cert.
@@ -1713,6 +1770,30 @@ defmodule HologramFeatureTests.Helpers do
     """
 
     Browser.execute_script(session, script)
+  end
+
+  @doc """
+  Sends the answers `hold_write_requests_and_answers/1` holds, and holds none from here on, then
+  returns the `session`.
+  """
+  @spec release_write_answers(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def release_write_answers(session) do
+    Browser.execute_script(
+      session,
+      "globalThis.__hologramWriteRequestAndAnswerGate.releaseAnswers();"
+    )
+  end
+
+  @doc """
+  Sends the write requests `hold_write_requests_and_answers/1` holds, and holds none from here on,
+  then returns the `session`. Their answers stay held until `release_write_answers/1`.
+  """
+  @spec release_write_requests(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def release_write_requests(session) do
+    Browser.execute_script(
+      session,
+      "globalThis.__hologramWriteRequestAndAnswerGate.releaseRequests();"
+    )
   end
 
   @doc """
