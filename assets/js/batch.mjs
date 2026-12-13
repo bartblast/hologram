@@ -236,9 +236,8 @@ export default class Batch {
   // ships in; the id, which is what the server knows the batch by when it is sent again under
   // another one; who made it, which decides who may send it; the copy it was made against and the
   // batches whose answers its writer had, which decide what the server counts as seen by its
-  // writer; and which of its writes the server has
-  // settled, without which a moved counter is added a second time on the next load, and a row its
-  // user may not read is filed.
+  // writer; and which of its writes the server has settled, without which a moved counter is added
+  // a second time on the next load, and a row its user may not read is filed.
   record() {
     return {
       actorKey: this.actorKey,

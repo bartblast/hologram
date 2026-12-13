@@ -397,6 +397,17 @@ describe("OldDatabases", () => {
       });
     });
 
+    it("sends a batch with its answered-through number", async () => {
+      await seed(OLD_NAME, [{...record("b4", 4), answeredThrough: 3}]);
+
+      await OldDatabases.drain();
+
+      const [batch, origin] = sendStub.firstCall.args;
+
+      assert.equal(batch.answeredThrough, 3);
+      assert.deepStrictEqual(origin.replica, OLD_PAIR);
+    });
+
     it("sends one batch at a time", async () => {
       await seed(OLD_NAME, [record("b1", 1), record("b2", 2)]);
 
@@ -1500,6 +1511,7 @@ describe("OldDatabases", () => {
 
       await OldDatabases.drain();
 
+      assert.deepStrictEqual(sends(), [["b4", 1, "r-spare"]]);
       assert.isNull(sendStub.firstCall.args[0].answeredThrough);
     });
 
