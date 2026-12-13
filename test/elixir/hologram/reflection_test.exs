@@ -141,6 +141,33 @@ defmodule Hologram.ReflectionTest do
     end)
   end
 
+  # Names a dir that is not called "consolidated" as the project's consolidation dir, with the
+  # :consolidation_path option, off the code path and holding one beam, and puts the project back
+  # when the test exits. Returns the dir. The listing reads only the file names, so the beam needs
+  # no content.
+  defp put_named_consolidation_dir(tmp_subdir) do
+    dir = Path.join([tmp_dir(), "tests", "reflection", tmp_subdir, "protocols"])
+    File.rm_rf!(dir)
+    File.mkdir_p!(dir)
+
+    dir
+    |> Path.join("Elixir.Hologram.Test.Fixtures.Reflection.ConsolidatedModule.beam")
+    |> File.write!("")
+
+    project = Mix.Project.pop()
+    config = Keyword.put(project.config, :consolidation_path, dir)
+    Mix.ProjectStack.push(project.name, config, project.file)
+
+    on_exit(fn ->
+      Mix.Project.pop()
+      Mix.ProjectStack.push(project.name, project.config, project.file)
+    end)
+
+    refute String.to_charlist(dir) in :code.get_path()
+
+    dir
+  end
+
   # Takes Mix's consolidation dir off the code path, as it is during mix compile until Mix puts it there,
   # and puts it back when the test exits. Returns the dir.
   defp take_consolidation_dir_off_code_path do
@@ -1166,6 +1193,15 @@ defmodule Hologram.ReflectionTest do
                |> String.to_charlist()
     end
 
+    test "lists the beams of Mix's consolidation dir when the project gives it another name" do
+      dir = put_named_consolidation_dir("list_consolidated_beams_0")
+
+      assert list_consolidated_beams()[Hologram.Test.Fixtures.Reflection.ConsolidatedModule] ==
+               dir
+               |> Path.join("Elixir.Hologram.Test.Fixtures.Reflection.ConsolidatedModule.beam")
+               |> String.to_charlist()
+    end
+
     test "takes a module from the first consolidated directory on the code path" do
       base_dir = Path.join([tmp_dir(), "tests", "reflection", "list_consolidated_beams_0"])
       first_dir = Path.join([base_dir, "first", "consolidated"])
@@ -1257,6 +1293,17 @@ defmodule Hologram.ReflectionTest do
         |> String.to_charlist()
 
       assert {Enumerable, beam_path} in list_editable_beams()
+    end
+
+    test "lists the beams of Mix's consolidation dir when the project gives it another name" do
+      dir = put_named_consolidation_dir("list_editable_beams_0")
+
+      beam_path =
+        dir
+        |> Path.join("Elixir.Hologram.Test.Fixtures.Reflection.ConsolidatedModule.beam")
+        |> String.to_charlist()
+
+      assert {Hologram.Test.Fixtures.Reflection.ConsolidatedModule, beam_path} in list_editable_beams()
     end
 
     test "leaves out the modules of the other applications" do

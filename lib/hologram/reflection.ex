@@ -839,8 +839,11 @@ defmodule Hologram.Reflection do
           is_list(lib_dir),
           do: expand_dir(lib_dir, "ebin")
 
-    list_beam_dirs()
-    |> Enum.filter(&(&1 in ebin_dirs or Path.basename(&1) == "consolidated"))
+    mix_dir = mix_consolidation_dir()
+
+    mix_dir
+    |> list_beam_dirs()
+    |> Enum.filter(&(&1 in ebin_dirs or consolidated_dir?(&1, mix_dir)))
     |> Enum.flat_map(&list_beams_in_dir/1)
     |> Enum.uniq_by(fn {module, _beam_path} -> module end)
   end
@@ -1659,10 +1662,10 @@ defmodule Hologram.Reflection do
   # During mix compile the directory is off the path until compile.elixir consolidates protocols, which
   # it does only when it compiled something, or until every compiler has run, so a compiler running in
   # between would otherwise read each protocol's own beam on one run and the consolidated beam on another.
-  defp list_beam_dirs do
+  defp list_beam_dirs(mix_dir) do
     code_path_dirs = Enum.map(:code.get_path(), &expand_dir(&1, "."))
 
-    case mix_consolidation_dir() do
+    case mix_dir do
       nil ->
         code_path_dirs
 
@@ -1689,9 +1692,19 @@ defmodule Hologram.Reflection do
     |> Enum.filter(fn {module, _beam_path} -> alias?(module) end)
   end
 
-  # The directories named "consolidated" that list_beam_dirs/0 lists, in its order.
+  # The consolidated protocols directories that list_beam_dirs/1 lists, in its order.
   defp list_consolidated_dirs do
-    Enum.filter(list_beam_dirs(), &(Path.basename(&1) == "consolidated"))
+    mix_dir = mix_consolidation_dir()
+
+    mix_dir
+    |> list_beam_dirs()
+    |> Enum.filter(&consolidated_dir?(&1, mix_dir))
+  end
+
+  # A directory named "consolidated", or Mix's consolidation directory whatever its name: a project
+  # can name it with the :consolidation_path option.
+  defp consolidated_dir?(dir, mix_dir) do
+    dir == mix_dir or Path.basename(dir) == "consolidated"
   end
 
   # The modules of the given OTP applications whose beam exports the given function, from the
