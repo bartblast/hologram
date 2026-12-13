@@ -663,6 +663,14 @@ defmodule Hologram.ControllerTest do
     )
   end
 
+  # Sets when the registry entry's bindings were last replaced, so a test can place a command's
+  # start before or after it without depending on the clock.
+  defp mark_replaced_at(instance_id, replaced_at) do
+    table = SubscriptionRegistry.ets_table_name()
+    [{^instance_id, entry}] = :ets.lookup(table, instance_id)
+    :ets.insert(table, {instance_id, Map.put(entry, :replaced_at, replaced_at)})
+  end
+
   # The build is the tab's data model digest and protocol version, which a tab with no data layer
   # doesn't send.
   defp page_request_body(instance_id, client_claimed_sub_keys, build \\ []) do
@@ -2344,6 +2352,111 @@ defmodule Hologram.ControllerTest do
                sub_receipt_adds
 
       assert sub_receipt_drops == serialized_term([{:room_a, "my_target_1"}])
+    end
+
+    test "keeps a command's subscription changes off the bindings once the tab's page moved on" do
+      :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
+
+      mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
+
+      capture_log(fn ->
+        execute_command_request(%{
+          instance_id: "my-instance-id",
+          module: Module6,
+          name: :my_command_putting_and_deleting_subscriptions,
+          params: %{},
+          target: "my_target_1"
+        })
+      end)
+
+      assert SubscriptionRegistry.bindings_of("my-instance-id") == %{
+               {:room_a, "my_target_1"} => nil
+             }
+    end
+
+    test "writes no tombstone for a drop refused because the tab's page moved on" do
+      :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
+
+      mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
+
+      capture_log(fn ->
+        execute_command_request(%{
+          instance_id: "my-instance-id",
+          module: Module6,
+          name: :my_command_deleting_subscription,
+          params: %{},
+          target: "my_target_1"
+        })
+      end)
+
+      tombstone_key = {{:instance, "my-instance-id"}, :room_a, "my_target_1"}
+
+      assert :ets.lookup(Tombstone.ets_table_name(), tombstone_key) == []
+    end
+
+    test "still answers a command refused because the tab's page moved on with receipts for its adds and its drops" do
+      :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
+
+      mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
+
+      {conn, _log} =
+        with_log(fn ->
+          execute_command_request(%{
+            instance_id: "my-instance-id",
+            module: Module6,
+            name: :my_command_putting_and_deleting_subscriptions,
+            params: %{},
+            target: "my_target_1"
+          })
+        end)
+
+      %{
+        "subReceiptAdds" => sub_receipt_adds,
+        "subReceiptDrops" => sub_receipt_drops
+      } =
+        Jason.decode!(conn.resp_body)
+
+      assert [
+               4,
+               %{"t" => "l", "d" => [%{"t" => "t", "d" => ["aroom_b", "smy_target_1", _token]}]}
+             ] =
+               sub_receipt_adds
+
+      assert sub_receipt_drops == serialized_term([{:room_a, "my_target_1"}])
+    end
+
+    test "applies a command's subscription changes when the tab's page moved on before the command started" do
+      :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
+
+      mark_replaced_at("my-instance-id", System.system_time(:millisecond) - 60_000)
+
+      execute_command_request(%{
+        instance_id: "my-instance-id",
+        module: Module6,
+        name: :my_command_putting_and_deleting_subscriptions,
+        params: %{},
+        target: "my_target_1"
+      })
+
+      assert SubscriptionRegistry.bindings_of("my-instance-id") == %{
+               {:room_b, "my_target_1"} => nil
+             }
     end
 
     test "updates Plug.Conn fields related to HTTP response and halts the pipeline when CSRF token validation succeeds" do

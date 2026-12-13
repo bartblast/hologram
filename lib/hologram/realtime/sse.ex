@@ -420,6 +420,28 @@ defmodule Hologram.Realtime.SSE do
       # (a registry restart empties the table while streams live on) - and applying
       # against a missing entry would park this pump for the whole attach window.
       # Staying silent leaves the ask to the requester's republish cadence instead.
+      #
+      # The ask carries the time the command started, so a command that began before this
+      # tab's page moved on is refused here, as it would be on the requester's node.
+      {:apply_deltas_remote, instance_id, adds, drops, authorizing_user_id, started_at, reply_to,
+       waiter_ref} ->
+        if SubscriptionRegistry.bindings_of(instance_id) do
+          result =
+            SubscriptionRegistry.apply_deltas(
+              instance_id,
+              adds,
+              drops,
+              authorizing_user_id,
+              started_at
+            )
+
+          send(reply_to, {:apply_deltas_remote_reply, instance_id, waiter_ref, result})
+        end
+
+        {:cont, conn}
+
+      # The ask's shape from a node on an earlier release, which carries no start time and so
+      # applies ungated.
       {:apply_deltas_remote, instance_id, adds, drops, authorizing_user_id, reply_to, waiter_ref} ->
         if SubscriptionRegistry.bindings_of(instance_id) do
           result =

@@ -107,11 +107,42 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   coherent response to the client. Receipts signed on that path stay valid and
   reattach their bindings at the client's next handshake, and the unapplied
   deltas are logged as a warning so the case is visible rather than silent.
+
+  This form is ungated: it applies whatever page the entry's bindings belong to,
+  which is right for changes made outside any command. A command's changes go
+  through `apply_deltas/5`.
   """
   @spec apply_deltas(String.t(), [{any, String.t()}], [{any, String.t()}], term | nil) ::
           {[{any, String.t()}], [{any, String.t()}]}
   def apply_deltas(instance_id, adds, drops, authorizing_user_id) do
-    message = {:apply_deltas, instance_id, adds, drops, authorizing_user_id}
+    apply_deltas(instance_id, adds, drops, authorizing_user_id, nil)
+  end
+
+  @doc """
+  Applies a command's `adds` and `drops` the way `apply_deltas/4` does, unless
+  the tab's page moved on after the command started.
+
+  `started_at` is the system time in milliseconds at which the command request
+  came in. When `replace_bindings/3` swapped in another page's binding set after
+  that (the entry's `replaced_at` is later than `started_at`), the command's
+  changes are for the page the tab left, so they are refused: nothing is
+  written, no zero-crossing messages are emitted, a warning is logged and
+  `:stale` is returned. A tie applies. `nil` applies ungated.
+
+  A caller parked because no entry exists is drained ungated, since a fresh
+  attach starts with no `replaced_at`. The ask routed to the node holding the
+  connection carries `started_at`, and that node gates it.
+  """
+  @spec apply_deltas(
+          String.t(),
+          [{any, String.t()}],
+          [{any, String.t()}],
+          term | nil,
+          integer | nil
+        ) ::
+          {[{any, String.t()}], [{any, String.t()}]} | :stale
+  def apply_deltas(instance_id, adds, drops, authorizing_user_id, started_at) do
+    message = {:apply_deltas, instance_id, adds, drops, authorizing_user_id, started_at}
 
     # The server bounds this call on its own: a parked caller is released either by
     # attach_connection/5 or by its own timer, so every path replies. A client-side
@@ -366,10 +397,20 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   end
 
   @impl GenServer
-  def handle_call({:apply_deltas, instance_id, adds, drops, authorizing_user_id}, from, state) do
+  def handle_call(
+        {:apply_deltas, instance_id, adds, drops, authorizing_user_id, started_at},
+        from,
+        state
+      ) do
     case :ets.lookup(@table_name, instance_id) do
       [{^instance_id, entry}] ->
-        reply = apply_deltas_to_entry(instance_id, entry, adds, drops, authorizing_user_id)
+        reply =
+          if replaced_since?(entry, started_at) do
+            log_stale_deltas(instance_id, adds, drops)
+            :stale
+          else
+            apply_deltas_to_entry(instance_id, entry, adds, drops, authorizing_user_id)
+          end
 
         {:reply, reply, state}
 
@@ -378,9 +419,16 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
       # releases it.
       [] ->
         {new_state, waiter_ref} =
-          park_caller(state, instance_id, from, adds, drops, authorizing_user_id)
+          park_caller(state, instance_id, from, adds, drops, authorizing_user_id, started_at)
 
-        publish_remote_request(instance_id, adds, drops, authorizing_user_id, waiter_ref)
+        publish_remote_request(
+          instance_id,
+          adds,
+          drops,
+          authorizing_user_id,
+          started_at,
+          waiter_ref
+        )
 
         {:noreply, new_state}
     end
@@ -392,21 +440,28 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
         _from,
         state
       ) do
-    {bindings, refs_without_prior} =
+    # A fresh entry has no replaced_at, so commands parked during page boot drain
+    # normally. One attached onto a prior entry keeps the prior page's swap time, since
+    # it keeps the prior bindings too.
+    {bindings, replaced_at, refs_without_prior} =
       case :ets.lookup(@table_name, instance_id) do
         [] ->
-          {Map.new(validated_bindings), state.refs}
+          {Map.new(validated_bindings), nil, state.refs}
 
-        [{^instance_id, %{sse_pid: prior_pid, sse_ref: prior_ref, bindings: prior_bindings}}] ->
+        [
+          {^instance_id,
+           %{sse_pid: prior_pid, sse_ref: prior_ref, bindings: prior_bindings} = prior_entry}
+        ] ->
           Process.demonitor(prior_ref, [:flush])
           send(prior_pid, {:close, :superseded})
-          {prior_bindings, Map.delete(state.refs, prior_ref)}
+          {prior_bindings, Map.get(prior_entry, :replaced_at), Map.delete(state.refs, prior_ref)}
       end
 
     sse_ref = Process.monitor(sse_pid)
 
     entry = %{
       bindings: bindings,
+      replaced_at: replaced_at,
       session_id: session_id,
       sse_pid: sse_pid,
       sse_ref: sse_ref,
@@ -513,7 +568,14 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
       [{^instance_id, entry}] ->
         new_bindings = Map.new(new_sub_keys, fn key -> {key, authorizing_user_id} end)
 
-        :ets.insert(@table_name, {instance_id, %{entry | bindings: new_bindings}})
+        # Recorded so that a command which started before the swap - on the page the tab
+        # left - is refused by apply_deltas/5 rather than landing on this page's set.
+        new_entry =
+          entry
+          |> Map.put(:bindings, new_bindings)
+          |> Map.put(:replaced_at, System.system_time(:millisecond))
+
+        :ets.insert(@table_name, {instance_id, new_entry})
 
         prior_channels = channels_of(entry.bindings)
         new_channels = channels_of(new_bindings)
@@ -549,7 +611,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
       {nil, _waiters} ->
         {:noreply, state}
 
-      {{from, _ref, _adds, _drops, _user_id}, new_waiters} ->
+      {{from, _ref, _adds, _drops, _user_id, _started_at}, new_waiters} ->
         GenServer.reply(from, result)
 
         {:noreply, %{state | waiters: new_waiters}}
@@ -563,8 +625,15 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
       nil ->
         {:noreply, state}
 
-      {_from, _ref, adds, drops, authorizing_user_id} ->
-        publish_remote_request(instance_id, adds, drops, authorizing_user_id, waiter_ref)
+      {_from, _ref, adds, drops, authorizing_user_id, started_at} ->
+        publish_remote_request(
+          instance_id,
+          adds,
+          drops,
+          authorizing_user_id,
+          started_at,
+          waiter_ref
+        )
 
         republish_message = {:apply_deltas_republish, instance_id, waiter_ref}
         Process.send_after(self(), republish_message, state.republish_interval_ms)
@@ -579,7 +648,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
       {nil, _waiters} ->
         {:noreply, state}
 
-      {{from, _ref, adds, drops, _user_id}, new_waiters} ->
+      {{from, _ref, adds, drops, _user_id, _started_at}, new_waiters} ->
         log_unapplied_deltas(instance_id, adds, drops, state.attach_wait_ms)
         GenServer.reply(from, {adds, drops})
 
@@ -629,7 +698,9 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
     waiter_list
     |> Enum.reverse()
-    |> Enum.each(fn {from, _timer_ref, adds, drops, authorizing_user_id} ->
+    # Ungated: a waiter exists only while there is no entry, and the fresh entry the
+    # attach just created has no replaced_at to compare against.
+    |> Enum.each(fn {from, _timer_ref, adds, drops, authorizing_user_id, _started_at} ->
       # Re-read per waiter so each set of deltas folds into the result of the last.
       [{^instance_id, entry}] = :ets.lookup(@table_name, instance_id)
       reply = apply_deltas_to_entry(instance_id, entry, adds, drops, authorizing_user_id)
@@ -653,7 +724,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   defp find_waiter(waiters, instance_id, waiter_ref) do
     waiters
     |> Map.get(instance_id, [])
-    |> Enum.find(fn {_from, ref, _adds, _drops, _user_id} -> ref == waiter_ref end)
+    |> Enum.find(fn {_from, ref, _adds, _drops, _user_id, _started_at} -> ref == waiter_ref end)
   end
 
   defp log_unapplied_deltas(instance_id, adds, drops, wait_ms) do
@@ -668,7 +739,17 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     Logger.warning(message)
   end
 
-  defp park_caller(state, instance_id, from, adds, drops, authorizing_user_id) do
+  defp log_stale_deltas(instance_id, adds, drops) do
+    message = """
+    A command for instance #{inspect(instance_id)} started before the tab's page moved on, \
+    so its subscription deltas were not applied to the next page's bindings \
+    (adds: #{inspect(adds)}, drops: #{inspect(drops)}).\
+    """
+
+    Logger.warning(message)
+  end
+
+  defp park_caller(state, instance_id, from, adds, drops, authorizing_user_id, started_at) do
     timer_ref = make_ref()
     timeout_message = {:apply_deltas_timeout, instance_id, timer_ref}
     republish_message = {:apply_deltas_republish, instance_id, timer_ref}
@@ -679,7 +760,8 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     # The timer is left to fire even when the waiter is released early. Its handler
     # matches on timer_ref, finds nothing, and returns - cheaper than tracking a
     # second reference solely to cancel it.
-    waiter = {from, timer_ref, adds, drops, authorizing_user_id}
+    # started_at is kept only for the routed ask, which the holder gates.
+    waiter = {from, timer_ref, adds, drops, authorizing_user_id, started_at}
 
     # Prepended for O(1) insert. The drain reverses, so deltas parked for the same
     # instance apply in the order they were issued.
@@ -698,7 +780,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     waiter_list = Map.get(waiters, instance_id, [])
 
     {matching, remaining} =
-      Enum.split_with(waiter_list, fn {_from, ref, _adds, _drops, _user_id} ->
+      Enum.split_with(waiter_list, fn {_from, ref, _adds, _drops, _user_id, _started_at} ->
         ref == waiter_ref
       end)
 
@@ -717,13 +799,31 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     end
   end
 
-  defp publish_remote_request(instance_id, adds, drops, authorizing_user_id, waiter_ref) do
+  defp publish_remote_request(
+         instance_id,
+         adds,
+         drops,
+         authorizing_user_id,
+         started_at,
+         waiter_ref
+       ) do
     topic = Realtime.instance_announce_topic(instance_id)
 
     message =
-      {:apply_deltas_remote, instance_id, adds, drops, authorizing_user_id, self(), waiter_ref}
+      {:apply_deltas_remote, instance_id, adds, drops, authorizing_user_id, started_at, self(),
+       waiter_ref}
 
     Phoenix.PubSub.broadcast(Hologram.PubSub, topic, message)
+  end
+
+  # Strictly later, so a tie applies.
+  defp replaced_since?(_entry, nil), do: false
+
+  defp replaced_since?(entry, started_at) do
+    case Map.get(entry, :replaced_at) do
+      nil -> false
+      replaced_at -> replaced_at > started_at
+    end
   end
 
   defp unsub_channels(prior_channels, new_channels) do

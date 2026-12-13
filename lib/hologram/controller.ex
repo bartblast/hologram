@@ -301,7 +301,16 @@ defmodule Hologram.Controller do
   """
   @spec handle_command_request(command_conn()) :: Plug.Conn.t()
   def handle_command_request(initial_conn) do
-    initialized_conn = PlugConnUtils.init_conn(initial_conn)
+    # Read first, so that a command whose tab moved to another page after this point is refused
+    # its subscription changes (see apply_subscription_deltas/1). It rides the conn to where the
+    # server struct is built, and the struct's metadata from there.
+    started_at = System.system_time(:millisecond)
+
+    initialized_conn =
+      initial_conn
+      |> PlugConnUtils.init_conn()
+      |> Plug.Conn.put_private(:hologram_command_started_at, started_at)
+
     conn = Session.init(initialized_conn)
 
     if validate_csrf_token(conn) do
@@ -408,12 +417,18 @@ defmodule Hologram.Controller do
     target_subscriptions =
       for {{_channel, cid} = key, _user_id} <- bindings, cid == target, do: key
 
+    initial_server_struct = Server.from(conn)
+
     server_struct = %{
-      Server.from(conn)
+      initial_server_struct
       | cid: target,
         instance_id: instance_id,
         params: params,
-        subscriptions: target_subscriptions
+        subscriptions: target_subscriptions,
+        __meta__: %{
+          initial_server_struct.__meta__
+          | command_started_at: conn.private.hologram_command_started_at
+        }
     }
 
     # Middleware acts on behalf of the session for the same reason the command below does, so it
@@ -1150,21 +1165,35 @@ defmodule Hologram.Controller do
   defp apply_subscription_deltas(%Server{__meta__: %{subscription_ops: ops}}) when ops == %{},
     do: {[], []}
 
-  defp apply_subscription_deltas(%Server{__meta__: %{subscription_ops: ops}} = server) do
+  defp apply_subscription_deltas(%Server{__meta__: %{subscription_ops: ops} = meta} = server) do
     adds = for {key, :put} <- ops, do: key
     drops = for {key, :delete} <- ops, do: key
 
-    {actually_added, actually_dropped} =
-      SubscriptionRegistry.apply_deltas(server.instance_id, adds, drops, server.user_id)
+    case SubscriptionRegistry.apply_deltas(
+           server.instance_id,
+           adds,
+           drops,
+           server.user_id,
+           meta.command_started_at
+         ) do
+      # The tab's page moved on after the command started, so the registry kept its changes off
+      # the next page's bindings. Nothing is tombstoned, since a drop tombstoned now would refuse
+      # the next page's own receipt for the key. The reply still carries receipts for the adds and
+      # lists the drops, as when no connection attached in time: a page that is still current
+      # keeps a consistent receipt registry, and a page that was left skips the merge.
+      :stale ->
+        {build_receipts(adds, server), drops}
 
-    now = System.system_time(:millisecond)
+      {actually_added, actually_dropped} ->
+        now = System.system_time(:millisecond)
 
-    Enum.each(actually_dropped, fn {channel, cid} ->
-      key = Tombstone.key({{:instance, server.instance_id}, channel, cid})
-      Tombstone.insert(key, now)
-    end)
+        Enum.each(actually_dropped, fn {channel, cid} ->
+          key = Tombstone.key({{:instance, server.instance_id}, channel, cid})
+          Tombstone.insert(key, now)
+        end)
 
-    {build_receipts(actually_added, server), actually_dropped}
+        {build_receipts(actually_added, server), actually_dropped}
+    end
   end
 
   # The error page shown for the given response (see error_page/1), with its bundle built. In dev the
