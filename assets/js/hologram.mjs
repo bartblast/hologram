@@ -701,6 +701,10 @@ export default class Hologram {
       !Hologram.prefetchedPages.has(mapKey) ||
       Hologram.#isPrefetchPageTimedOut(mapKey)
     ) {
+      // The page it replaces is never mounted, and its claim would otherwise be kept up to date
+      // until the next mount.
+      Hologram.#releasePrefetchClaim(Hologram.prefetchedPages.get(mapKey));
+
       Hologram.prefetchedPages.set(mapKey, {
         isNavigateConfirmed: false,
         isPage: true,
@@ -752,6 +756,18 @@ export default class Hologram {
     if (typeof mapValue === "undefined") {
       return;
     }
+
+    // A prefetch made before the last mount, answering into an entry the same link made since: the
+    // receipts its request claimed went with that mount, and the page mounted from them would lose
+    // the ones the tab holds now. The entry's own fetch answers it.
+    if (
+      payload.claimedSubReceipts &&
+      !App.subscriptionReceiptRegistry.claims.has(payload.claimedSubReceipts)
+    ) {
+      return;
+    }
+
+    Hologram.#releasePrefetchClaim(mapValue);
 
     // A navigation begun after the click takes over (see executeLoadPrefetchedPageAction).
     if (mapValue.isNavigateConfirmed) {
@@ -3513,6 +3529,14 @@ export default class Hologram {
     return $.#registeredPageModules.has(pageModule.value);
   }
 
+  static #releasePrefetchClaim(mapValue) {
+    const claim = mapValue?.payload?.claimedSubReceipts;
+
+    if (claim) {
+      App.subscriptionReceiptRegistry.releaseClaim(claim);
+    }
+  }
+
   static #isPrefetchPageTimedOut(mapKey) {
     return (
       Date.now() - Hologram.prefetchedPages.get(mapKey).timestamp >
@@ -3847,6 +3871,7 @@ export default class Hologram {
     Hologram.#maybeInitAssetPathRegistry();
 
     Hologram.prefetchedPages.clear();
+    App.subscriptionReceiptRegistry.releaseClaims();
 
     // What arrived during the transition waits behind the mount's own actions, so that a page
     // starts the same way however it was reached: on a document load the page's script dispatches

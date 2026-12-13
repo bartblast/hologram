@@ -2867,6 +2867,31 @@ describe("Hologram", () => {
       );
     });
 
+    // It is never mounted, so what the live connection sends needn't go into it.
+    it("lets go of the claim of the timed-out page it replaces", () => {
+      eventTargetNode = {__hologramId__: "dummy_hologram_id"};
+      const mapKey = "dummy_hologram_id:/hologram-test-fixtures-module7";
+      const claim = App.subscriptionReceiptRegistry.claim();
+
+      Hologram.prefetchedPages = new Map([
+        [
+          mapKey,
+          {
+            payload: {claimedSubReceipts: claim, type: "page"},
+            timestamp: Date.now() - Config.fetchPageTimeoutMs - 1,
+          },
+        ],
+      ]);
+
+      try {
+        Hologram.executePrefetchPageAction(prefetchPageAction, eventTargetNode);
+
+        assert.isFalse(App.subscriptionReceiptRegistry.claims.has(claim));
+      } finally {
+        App.subscriptionReceiptRegistry.releaseClaims();
+      }
+    });
+
     it("doesn't prefetch the page if the previous prefetch is in progress and hasn't timed out", () => {
       eventTargetNode = {__hologramId__: "dummy_hologram_id"};
       const mapKey = "dummy_hologram_id:/hologram-test-fixtures-module7";
@@ -7350,6 +7375,16 @@ describe("Hologram", () => {
       );
       const lateReceipt = receipt("late", Type.bitstring("token-late"));
       const addedReceipt = receipt("added", Type.bitstring("token-added"));
+      const grantedReceipt = receipt(
+        "granted",
+        Type.bitstring("token-granted"),
+      );
+      const revokedReceipt = receipt(
+        "revoked",
+        Type.bitstring("token-revoked"),
+      );
+      const staleReceipt = receipt("refreshed", Type.bitstring("token-stale"));
+      const freshReceipt = receipt("refreshed", Type.bitstring("token-fresh"));
 
       const key = (channel) =>
         encodedSubscriptionReceiptKey(Type.atom(channel), "layout");
@@ -7389,10 +7424,23 @@ describe("Hologram", () => {
         sinon.stub(Sse, "start");
         seedCurrentPage();
 
-        // What the request claimed, then what a late reply of the page left did meanwhile: an add,
-        // and a drop of a receipt the page mounted now keeps.
+        // What the request claimed.
         App.subscriptionReceiptRegistry.entries.clear();
 
+        App.subscriptionReceiptRegistry.merge(
+          Type.list([
+            keptReceipt,
+            droppedReceipt,
+            revokedReceipt,
+            staleReceipt,
+          ]),
+          Type.list(),
+        );
+
+        const claimedSubReceipts = App.subscriptionReceiptRegistry.claim();
+
+        // What a late reply of the page left did meanwhile: an add, and a drop of a receipt the
+        // page mounted now keeps.
         App.subscriptionReceiptRegistry.merge(
           Type.list([lateReceipt]),
           Type.list([
@@ -7400,12 +7448,17 @@ describe("Hologram", () => {
           ]),
         );
 
+        // What the live connection sent meanwhile: a grant, a drop and a refresh.
+        App.subscriptionReceiptRegistry.mergeStreamed(
+          Type.list([grantedReceipt, freshReceipt]),
+          Type.list([
+            Type.tuple([Type.atom("revoked"), Type.bitstring("layout")]),
+          ]),
+        );
+
         await mountPage(
           receiptsPagePayload({
-            claimedSubReceipts: [
-              [key("kept"), keptReceipt],
-              [key("dropped"), droppedReceipt],
-            ],
+            claimedSubReceipts: claimedSubReceipts,
             subReceiptAdds: serialized(Type.list([addedReceipt])),
             subReceiptDrops: serialized(
               Type.list([
@@ -7430,6 +7483,7 @@ describe("Hologram", () => {
         sessionStorage.clear();
         ComponentRegistry.clear();
         App.subscriptionReceiptRegistry.entries.clear();
+        App.subscriptionReceiptRegistry.releaseClaims();
       });
 
       it("leave out a receipt that went into the registry after the request", () => {
@@ -7456,6 +7510,31 @@ describe("Hologram", () => {
           App.subscriptionReceiptRegistry.entries.get(key("added")),
           addedReceipt,
         );
+      });
+
+      it("hold a receipt the live connection granted after the request", () => {
+        assert.deepStrictEqual(
+          App.subscriptionReceiptRegistry.entries.get(key("granted")),
+          grantedReceipt,
+        );
+      });
+
+      it("leave out a receipt the live connection dropped after the request", () => {
+        assert.isFalse(
+          App.subscriptionReceiptRegistry.entries.has(key("revoked")),
+        );
+      });
+
+      it("hold a receipt the live connection refreshed after the request as refreshed", () => {
+        assert.deepStrictEqual(
+          App.subscriptionReceiptRegistry.entries.get(key("refreshed")),
+          freshReceipt,
+        );
+      });
+
+      // No page fetched before the mount is mounted after it.
+      it("leave no claims behind", () => {
+        assert.equal(App.subscriptionReceiptRegistry.claims.size, 0);
       });
     });
 
@@ -8097,6 +8176,67 @@ describe("Hologram", () => {
       });
 
       sinon.assert.notCalled(loadNewPageStub);
+    });
+
+    describe("the receipts the request claimed", () => {
+      const mapKey = "dummy_map_key";
+
+      const entry = (payload) => ({
+        payload: payload,
+        isNavigateConfirmed: false,
+        pagePath: "/my-page-path",
+        timestamp: Date.now(),
+      });
+
+      afterEach(() => App.subscriptionReceiptRegistry.releaseClaims());
+
+      it("keep the page while the claim is held", () => {
+        Hologram.prefetchedPages = new Map([[mapKey, entry(null)]]);
+
+        const payload = {
+          claimedSubReceipts: App.subscriptionReceiptRegistry.claim(),
+          type: "page",
+        };
+
+        Hologram.handlePrefetchPageSuccess(mapKey, payload);
+
+        assert.strictEqual(
+          Hologram.prefetchedPages.get(mapKey).payload,
+          payload,
+        );
+      });
+
+      // A prefetch made before the last mount, answering into an entry the same link made since.
+      it("drop the page once the claim went with a mount", () => {
+        Hologram.prefetchedPages = new Map([[mapKey, entry(null)]]);
+
+        const claim = App.subscriptionReceiptRegistry.claim();
+        App.subscriptionReceiptRegistry.releaseClaims();
+
+        Hologram.handlePrefetchPageSuccess(mapKey, {
+          claimedSubReceipts: claim,
+          type: "page",
+        });
+
+        assert.isNull(Hologram.prefetchedPages.get(mapKey).payload);
+      });
+
+      it("let go of the claim of the page the entry held before", () => {
+        const earlierClaim = App.subscriptionReceiptRegistry.claim();
+
+        Hologram.prefetchedPages = new Map([
+          [mapKey, entry({claimedSubReceipts: earlierClaim, type: "page"})],
+        ]);
+
+        Hologram.handlePrefetchPageSuccess(mapKey, {
+          claimedSubReceipts: App.subscriptionReceiptRegistry.claim(),
+          type: "page",
+        });
+
+        assert.isFalse(
+          App.subscriptionReceiptRegistry.claims.has(earlierClaim),
+        );
+      });
     });
   });
 

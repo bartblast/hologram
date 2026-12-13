@@ -9,20 +9,56 @@ export default class SubscriptionReceiptRegistry {
   // handshake POST can ship values straight back without conversion.
   static entries = new Map();
 
+  // The copies of `entries` that page requests still on their way claimed (see `claim/0`).
+  static claims = new Set();
+
+  // A copy of the entries, which a page request claims and the page's mount starts the registry
+  // from (see Hologram.#mountPage). Kept in `claims` until the next mount, or until the request
+  // brings no page, so that what the live connection sends meanwhile goes into it too (see
+  // `mergeStreamed/2` and `refreshStreamed/1`).
+  static claim() {
+    const claim = new Map($.entries);
+    $.claims.add(claim);
+
+    return claim;
+  }
+
   // Removes the dropped {channel, cid} keys (idempotent if absent), then adds
   // the new {channel, cid, token} entries (overwriting any existing entry for
   // the same key). Entries not mentioned in either list are left in place.
   // Both args are Hologram-typed lists of tuples - adds carries
   // {channel, cid, token} triples; drops carries {channel, cid} pairs.
   static merge(adds, drops) {
-    for (const drop of drops.data) {
-      $.entries.delete(Type.encodeMapKey(drop));
-    }
+    $.#mergeInto($.entries, adds, drops);
+  }
 
-    for (const triple of adds.data) {
-      const [channel, cid] = triple.data;
-      const encodedKey = Type.encodeMapKey(Type.tuple([channel, cid]));
-      $.entries.set(encodedKey, triple);
+  // Merges what the live connection sends into the entries and into every claim. The connection
+  // speaks for the tab whatever page is mounted, so the page a claim is mounted with keeps it -
+  // unlike a command's reply, which speaks for the page that sent the command.
+  static mergeStreamed(adds, drops) {
+    $.merge(adds, drops);
+
+    for (const claim of $.claims) {
+      $.#mergeInto(claim, adds, drops);
+    }
+  }
+
+  // Puts the receipts the live connection renewed into the entries, and into every claim that
+  // holds their keys. A claim lacking a key leaves it out: the connection renews what it was
+  // presented or bound, which can be a receipt a late reply of the left page added after the
+  // request was sent.
+  static refreshStreamed(refreshed) {
+    $.merge(refreshed, Type.list());
+
+    for (const claim of $.claims) {
+      for (const triple of refreshed.data) {
+        const [channel, cid] = triple.data;
+        const encodedKey = Type.encodeMapKey(Type.tuple([channel, cid]));
+
+        if (claim.has(encodedKey)) {
+          claim.set(encodedKey, triple);
+        }
+      }
     }
   }
 
@@ -46,8 +82,25 @@ export default class SubscriptionReceiptRegistry {
     }
   }
 
-  static purge(keys) {
-    $.merge(Type.list(), keys);
+  static releaseClaim(claim) {
+    $.claims.delete(claim);
+  }
+
+  // Called by a mount: no page fetched before it is mounted after it.
+  static releaseClaims() {
+    $.claims.clear();
+  }
+
+  static #mergeInto(entries, adds, drops) {
+    for (const drop of drops.data) {
+      entries.delete(Type.encodeMapKey(drop));
+    }
+
+    for (const triple of adds.data) {
+      const [channel, cid] = triple.data;
+      const encodedKey = Type.encodeMapKey(Type.tuple([channel, cid]));
+      entries.set(encodedKey, triple);
+    }
   }
 }
 

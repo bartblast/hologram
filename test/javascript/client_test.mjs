@@ -704,6 +704,7 @@ describe("Client", () => {
       onSuccessStub = sinon.stub();
 
       App.subscriptionReceiptRegistry.entries.clear();
+      App.subscriptionReceiptRegistry.releaseClaims();
 
       originalInstanceId = App.instanceId;
       App.instanceId = "test-instance-id";
@@ -719,6 +720,7 @@ describe("Client", () => {
     afterEach(() => {
       sinon.restore();
       App.subscriptionReceiptRegistry.entries.clear();
+      App.subscriptionReceiptRegistry.releaseClaims();
       App.instanceId = originalInstanceId;
       globalThis.Hologram.sync = originalSync;
 
@@ -856,9 +858,47 @@ describe("Client", () => {
 
       const [payload] = onSuccessStub.firstCall.args;
 
-      assert.deepStrictEqual(payload.claimedSubReceipts, [
+      assert.deepStrictEqual(Array.from(payload.claimedSubReceipts), [
         [encodedSubscriptionReceiptKey(Type.atom("room_a"), "layout"), receipt],
       ]);
+    });
+
+    // So that what the live connection sends before the page mounts goes into them too.
+    it("keeps the claimed receipts among the registry's claims", async () => {
+      sinon
+        .stub(globalThis, "fetch")
+        .resolves(pageDataResponse({type: "page"}));
+
+      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+
+      const [payload] = onSuccessStub.firstCall.args;
+
+      assert.isTrue(
+        App.subscriptionReceiptRegistry.claims.has(payload.claimedSubReceipts),
+      );
+    });
+
+    it("lets go of the claimed receipts when the answer isn't a page", async () => {
+      sinon.stub(globalThis, "fetch").resolves({
+        headers: new Headers({}),
+        ok: true,
+      });
+
+      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+
+      assert.equal(App.subscriptionReceiptRegistry.claims.size, 0);
+    });
+
+    it("lets go of the claimed receipts when the request fails", async () => {
+      sinon.stub(globalThis, "fetch").rejects(new TypeError("Failed to fetch"));
+
+      try {
+        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+      } catch {
+        // Thrown on as a page fetch failure.
+      }
+
+      assert.equal(App.subscriptionReceiptRegistry.claims.size, 0);
     });
 
     // Its tag is older than the change the stream reported while it was on its way.

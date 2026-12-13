@@ -238,7 +238,7 @@ export default class Client {
   // left to the browser rather than followed here, and where a server of another build's refusal
   // lands, the document it loads being that build's.
   static async fetchPage(toParam, onSuccess, onNotPage) {
-    let pageModule, queryString;
+    let claimedSubReceipts, pageModule, queryString;
 
     if (Type.isAlias(toParam)) {
       pageModule = toParam;
@@ -254,9 +254,7 @@ export default class Client {
 
       // The receipts the request claims, which the page's adds and drops are worked out from. Taken
       // together with the payload, so that the two hold the same entries.
-      const claimedSubReceipts = Array.from(
-        App.subscriptionReceiptRegistry.entries.entries(),
-      );
+      claimedSubReceipts = App.subscriptionReceiptRegistry.claim();
 
       const response = await fetch(url, {
         method: "POST",
@@ -288,9 +286,12 @@ export default class Client {
 
         await onSuccess(payload);
       } else {
+        App.subscriptionReceiptRegistry.releaseClaim(claimedSubReceipts);
         await onNotPage();
       }
     } catch (error) {
+      App.subscriptionReceiptRegistry.releaseClaim(claimedSubReceipts);
+
       if (error instanceof HologramRuntimeError) {
         throw error;
       }
