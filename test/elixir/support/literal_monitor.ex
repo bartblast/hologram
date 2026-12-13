@@ -283,7 +283,7 @@ defmodule Hologram.Test.LiteralMonitor do
     word_size = :erlang.system_info(:wordsize)
 
     :persistent_term.get()
-    |> Enum.map(fn {key, value} -> {key, :erts_debug.flat_size(value) * word_size} end)
+    |> Enum.map(fn {key, value} -> {key, :erts_debug.size(value) * word_size} end)
     |> Enum.sort_by(fn {_key, size} -> size end, :desc)
     |> Enum.take(@largest_terms_count)
   end
