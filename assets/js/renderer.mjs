@@ -4862,6 +4862,14 @@ export default class Renderer {
       childrenVdom = $.#writeJsonScriptChildren(childrenVdom);
     } else if (currentTagName === "script" || currentTagName === "style") {
       childrenVdom = $.#writeCodeChildren(childrenVdom, currentTagName);
+
+      $.#validateCodeNesting(
+        childrenVdom,
+        currentTagName,
+        childrenAncestors,
+        parentModule,
+        ancestors,
+      );
     }
 
     // The element's children are complete here, whatever nesting of blocks, loops and components
@@ -6154,6 +6162,45 @@ export default class Renderer {
       "Hologram.StateError",
       `${handler} of ${module} stored derived field ${Interpreter.inspect(field)} in state ${Interpreter.inspect(key)} before it was computed - it reads state, so it's computed after init`,
     );
+  }
+
+  // Based on validate_code_nesting/4
+  //
+  // Refuses the code of a script or a style that ends a <noscript> around it. The code is checked as
+  // written, after the values in it are escaped, since a value can complete a "</noscript" the
+  // literal text starts. Only in HTML: in SVG or MathML the server prints the "<" as an entity.
+  //
+  // WARNING: must match validate_code_nesting/4 on the server.
+  static #validateCodeNesting(
+    childrenVdom,
+    tagName,
+    childrenAncestors,
+    parentModule,
+    ancestors,
+  ) {
+    if (
+      childrenAncestors === null ||
+      childrenAncestors[0].namespace !== "html"
+    ) {
+      return;
+    }
+
+    const code = childrenVdom
+      .filter((child) => typeof child === "string")
+      .join("");
+
+    const error = Nesting.checkCode(code, ancestors);
+
+    if (error !== null) {
+      Interpreter.raiseMisuseError(
+        $.#nestingMessage(
+          `"</noscript" in a <${tagName}>`,
+          parentModule,
+          ancestors,
+          error,
+        ),
+      );
+    }
   }
 
   // Based on validate_comment_nesting/1

@@ -196,7 +196,15 @@ defmodule Hologram.Template.Nesting do
 
   def check_element(tag_name, _attrs, []), do: check_without_ancestors(tag_name)
 
-  # Nothing below a <noscript> is checked: with scripting on the browser reads its content as text.
+  # With scripting on the browser reads a <noscript>'s content as text up to the first </noscript,
+  # so a noscript inside one, in any namespace, ends the outer one early and what follows it is
+  # parsed as elements.
+  def check_element("noscript", _attrs, [%{scopes: %{noscript?: true}} | _ancestors] = ancestors) do
+    {:error, outermost_noscript_index(ancestors), "ends the outer <noscript> at its end tag"}
+  end
+
+  # Nothing else below a <noscript> is checked: with scripting on the browser reads its content as
+  # text.
   def check_element(_tag_name, _attrs, [%{scopes: %{noscript?: true}} | _ancestors]), do: :ok
 
   def check_element(tag_name, attrs, [parent | _ancestors] = ancestors) do
@@ -225,6 +233,28 @@ defmodule Hologram.Template.Nesting do
       do: {:error, 0, "reads it as text"},
       else: :ok
   end
+
+  @doc """
+  Checks the code of an HTML script or style element, given the elements the element sits in. The
+  code is printed raw, and with scripting on the browser reads a <noscript>'s content as text up to
+  the first </noscript, so code holding one ends a noscript around it early.
+
+  ## Examples
+
+      iex> noscript = put_scopes(%{tag: "noscript", namespace: :html, context: :html}, [])
+      iex> check_code("a = '</noscript>'", [noscript])
+      {:error, 0, "ends the <noscript> there"}
+  """
+  @spec check_code(String.t(), [ancestor]) :: result
+  def check_code(code, ancestors)
+
+  def check_code(code, [%{scopes: %{noscript?: true}} | _ancestors] = ancestors) do
+    if Regex.match?(~r"</noscript[\t\n\f\r />]"i, code),
+      do: {:error, outermost_noscript_index(ancestors), "ends the <noscript> there"},
+      else: :ok
+  end
+
+  def check_code(_code, _ancestors), do: :ok
 
   @doc """
   Checks whether the browser's HTML parser keeps the given text as the last child of the innermost
@@ -311,6 +341,17 @@ defmodule Hologram.Template.Nesting do
     }
 
     Map.put(element, :scopes, scopes)
+  end
+
+  # The index of the outermost HTML noscript, the one the browser reads as text: the last of the
+  # ancestors with the noscript scope, which holds from that noscript inwards.
+  defp outermost_noscript_index(ancestors) do
+    count =
+      ancestors
+      |> Enum.take_while(& &1.scopes.noscript?)
+      |> Enum.count()
+
+    count - 1
   end
 
   # Rule 5: table structure and document structure tags anywhere else, then rules 6 to 9.

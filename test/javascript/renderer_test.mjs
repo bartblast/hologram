@@ -43,6 +43,7 @@ import {defineModule145Fixture} from "./support/fixtures/renderer/module_145.mjs
 import {defineModule146Fixture} from "./support/fixtures/renderer/module_146.mjs";
 import {defineModule147Fixture} from "./support/fixtures/renderer/module_147.mjs";
 import {defineModule148Fixture} from "./support/fixtures/renderer/module_148.mjs";
+import {defineModule214Fixture} from "./support/fixtures/renderer/module_214.mjs";
 import {defineModule14Fixture} from "./support/fixtures/renderer/module_14.mjs";
 import {defineModule15Fixture} from "./support/fixtures/renderer/module_15.mjs";
 import {defineModule16Fixture} from "./support/fixtures/renderer/module_16.mjs";
@@ -168,6 +169,7 @@ defineModule145Fixture();
 defineModule146Fixture();
 defineModule147Fixture();
 defineModule148Fixture();
+defineModule214Fixture();
 defineModule14Fixture();
 defineModule15Fixture();
 defineModule16Fixture();
@@ -15090,6 +15092,98 @@ describe("Renderer", () => {
         "Hologram.MisuseError",
         "text rendered by a template can't be directly inside the <table> rendered by a template, since the browser's HTML parser moves the text out of the <table>",
       );
+    });
+
+    it("a noscript a component renders into a noscript another template wrote", () => {
+      // <noscript><Module214 /></noscript>, where Module214 is <noscript>b</noscript>
+      assertBoxedError(
+        () => render(element("noscript", [componentNode("Module214")])),
+        "Hologram.MisuseError",
+        "<noscript> rendered by Hologram.Test.Fixtures.Template.Renderer.Module214 can't be inside the <noscript> rendered by a template, since the browser's HTML parser ends the outer <noscript> at its end tag",
+      );
+    });
+
+    it("a noscript in SVG a component renders into a noscript another template wrote", () => {
+      // <noscript><svg><Module214 /></svg></noscript>, where Module214 is <noscript>b</noscript>
+      assertBoxedError(
+        () =>
+          render(
+            element("noscript", [element("svg", [componentNode("Module214")])]),
+          ),
+        "Hologram.MisuseError",
+        "<noscript> rendered by Hologram.Test.Fixtures.Template.Renderer.Module214 can't be inside the <noscript> rendered by a template, since the browser's HTML parser ends the outer <noscript> at its end tag",
+      );
+    });
+
+    it("noscripts next to each other render", () => {
+      // <div><Module214 /><Module214 /></div>
+      const result = render(
+        element("div", [
+          componentNode("Module214"),
+          componentNode("Module214"),
+        ]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        vnode("div", {attrs: {}, on: {}}, [
+          vnode("noscript", {attrs: {}, on: {}}, ["b"]),
+          vnode("noscript", {attrs: {}, on: {}}, ["b"]),
+        ]),
+      );
+    });
+
+    it("a value in a script completing the end tag of a noscript around it", () => {
+      // <noscript><div><script>a = "<{"/noscript>"}"</script></div></noscript>
+      const node = element("noscript", [
+        element("div", [
+          element("script", [
+            Type.tuple([Type.atom("text"), Type.bitstring('a = "<')]),
+            expressionNode(Type.bitstring("/noscript>")),
+            Type.tuple([Type.atom("text"), Type.bitstring('"')]),
+          ]),
+        ]),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "\"</noscript\" in a <script> rendered by a template can't be inside the <noscript> rendered by a template, since the browser's HTML parser ends the <noscript> there",
+      );
+    });
+
+    it("the end tag of a noscript in a style inside it", () => {
+      // <noscript><style>a::after { content: "</noscript>" }</style></noscript>
+      const node = element("noscript", [
+        element("style", [
+          Type.tuple([
+            Type.atom("text"),
+            Type.bitstring('a::after { content: "</noscript>" }'),
+          ]),
+        ]),
+      ]);
+
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        "\"</noscript\" in a <style> rendered by a template can't be inside the <noscript> rendered by a template, since the browser's HTML parser ends the <noscript> there",
+      );
+    });
+
+    it("the end tag of a noscript in a script in SVG inside it renders", () => {
+      // <noscript><svg><script>a = "</noscript>"</script></svg></noscript>
+      const node = element("noscript", [
+        element("svg", [
+          element("script", [
+            Type.tuple([
+              Type.atom("text"),
+              Type.bitstring('a = "</noscript>"'),
+            ]),
+          ]),
+        ]),
+      ]);
+
+      assert.doesNotThrow(() => render(node));
     });
 
     it("an element no ancestor is known for that the browser never closes", () => {

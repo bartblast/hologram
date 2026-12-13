@@ -82,6 +82,7 @@ defmodule Hologram.Template.RendererTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module210
   alias Hologram.Test.Fixtures.Template.Renderer.Module211
   alias Hologram.Test.Fixtures.Template.Renderer.Module212
+  alias Hologram.Test.Fixtures.Template.Renderer.Module214
   alias Hologram.Test.Fixtures.Template.Renderer.Module24
   alias Hologram.Test.Fixtures.Template.Renderer.Module25
   alias Hologram.Test.Fixtures.Template.Renderer.Module27
@@ -4938,6 +4939,72 @@ defmodule Hologram.Template.RendererTest do
 
       assert {{:element, "div", [], [{:public_comment, [text: " a "]}]}, _registry, _server} =
                render_tree(node, @env, @server)
+    end
+
+    test "a noscript a component renders into a noscript another template wrote" do
+      # <noscript><Module214 /></noscript>, where Module214 is <noscript>b</noscript>
+      node = {:element, "noscript", [], [{:component, Module214, [], []}]}
+
+      assert_error Hologram.MisuseError,
+                   "<noscript> rendered by Hologram.Test.Fixtures.Template.Renderer.Module214 can't be inside the <noscript> rendered by a template, since the browser's HTML parser ends the outer <noscript> at its end tag",
+                   fn -> render_tree(node, @env, @server) end
+    end
+
+    test "a noscript in SVG a component renders into a noscript another template wrote" do
+      # <noscript><svg><Module214 /></svg></noscript>, where Module214 is <noscript>b</noscript>
+      node =
+        {:element, "noscript", [], [{:element, "svg", [], [{:component, Module214, [], []}]}]}
+
+      assert_error Hologram.MisuseError,
+                   "<noscript> rendered by Hologram.Test.Fixtures.Template.Renderer.Module214 can't be inside the <noscript> rendered by a template, since the browser's HTML parser ends the outer <noscript> at its end tag",
+                   fn -> render_tree(node, @env, @server) end
+    end
+
+    test "noscripts next to each other render" do
+      # <Module214 /><Module214 />
+      nodes = [{:component, Module214, [], []}, {:component, Module214, [], []}]
+
+      assert render_dom(nodes, @env, @server) ==
+               {"<noscript>b</noscript><noscript>b</noscript>", %{}, @server}
+    end
+
+    test "a value in a script completing the end tag of a noscript around it" do
+      # <noscript><div><script>a = "<{"/noscript>"}"</script></div></noscript>
+      node =
+        {:element, "noscript", [],
+         [
+           {:element, "div", [],
+            [
+              {:element, "script", [],
+               [text: ~s(a = "<), expression: {"/noscript>"}, text: ~s(")]}
+            ]}
+         ]}
+
+      assert_error Hologram.MisuseError,
+                   ~s("</noscript" in a <script> rendered by a template can't be inside the <noscript> rendered by a template, since the browser's HTML parser ends the <noscript> there),
+                   fn -> render_tree(node, @env, @server) end
+    end
+
+    test "the end tag of a noscript in a style inside it" do
+      # <noscript><style>a::after { content: "</noscript>" }</style></noscript>
+      node =
+        {:element, "noscript", [],
+         [{:element, "style", [], [text: ~s(a::after { content: "</noscript>" })]}]}
+
+      assert_error Hologram.MisuseError,
+                   ~s("</noscript" in a <style> rendered by a template can't be inside the <noscript> rendered by a template, since the browser's HTML parser ends the <noscript> there),
+                   fn -> render_tree(node, @env, @server) end
+    end
+
+    test "the end tag of a noscript in a script in SVG inside it renders" do
+      # <noscript><svg><script>a = "</noscript>"</script></svg></noscript>
+      node =
+        {:element, "noscript", [],
+         [{:element, "svg", [], [{:element, "script", [], [text: ~s(a = "</noscript>")]}]}]}
+
+      assert render_dom(node, @env, @server) ==
+               {~s(<noscript><svg><script>a = "&lt;/noscript>"</script></svg></noscript>), %{},
+                @server}
     end
 
     test "an element no ancestor is known for that the browser never closes" do

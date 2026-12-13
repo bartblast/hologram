@@ -287,6 +287,38 @@ describe("Nesting", () => {
         Nesting.checkElement("plaintext", [], ancestors(["body", "noscript"])),
       );
     });
+
+    it("noscript below noscript", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement(
+          "noscript",
+          [],
+          ancestors(["body", "noscript", "div"]),
+        ),
+        error(1, "ends the outer <noscript> at its end tag"),
+      );
+    });
+
+    it("noscript in SVG below noscript", () => {
+      assert.deepStrictEqual(
+        Nesting.checkElement(
+          "noscript",
+          [],
+          ancestors(["body", "noscript", "svg"]),
+        ),
+        error(1, "ends the outer <noscript> at its end tag"),
+      );
+    });
+
+    it("noscript below a noscript in SVG", () => {
+      assert.isNull(
+        Nesting.checkElement(
+          "noscript",
+          [],
+          ancestors(["body", "svg", "noscript"]),
+        ),
+      );
+    });
   });
 
   describe("checkElement(), select", () => {
@@ -1226,6 +1258,42 @@ describe("Nesting", () => {
       assert.isNull(
         Nesting.checkComment(ancestors(["body", "noscript", "textarea"])),
       );
+    });
+  });
+
+  describe("checkCode()", () => {
+    it("an end tag of noscript below noscript", () => {
+      for (const code of [
+        "a = '</noscript>'",
+        "</NoScript ",
+        "</noscript/",
+        "</noscript\n",
+      ]) {
+        assert.deepStrictEqual(
+          Nesting.checkCode(code, ancestors(["body", "noscript", "div"])),
+          error(1, "ends the <noscript> there"),
+        );
+      }
+    });
+
+    it("noscript not followed by a character that ends a tag name", () => {
+      assert.isNull(
+        Nesting.checkCode("</noscripts>", ancestors(["body", "noscript"])),
+      );
+
+      assert.isNull(
+        Nesting.checkCode("a = '</noscript", ancestors(["body", "noscript"])),
+      );
+    });
+
+    it("an end tag of noscript outside noscript", () => {
+      assert.isNull(
+        Nesting.checkCode("</noscript>", ancestors(["body", "div"])),
+      );
+    });
+
+    it("unknown parent", () => {
+      assert.isNull(Nesting.checkCode("</noscript>", []));
     });
   });
 
