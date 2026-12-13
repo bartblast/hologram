@@ -444,5 +444,25 @@ defmodule Hologram.Router.SearchTreeTest do
     test "no root route" do
       assert match_route(%SearchTree.Node{}, "/") == false
     end
+
+    test "/aaa/", %{search_tree: search_tree} do
+      assert match_route(search_tree, "/aaa/") == :page_aaa
+    end
+
+    test "/aaa/bbb/", %{search_tree: search_tree} do
+      assert match_route(search_tree, "/aaa/bbb/") == :page_aaa_bbb
+    end
+
+    test "/aaa//bbb", %{search_tree: search_tree} do
+      assert match_route(search_tree, "/aaa//bbb") == false
+    end
+
+    test "//aaa", %{search_tree: search_tree} do
+      assert match_route(search_tree, "//aaa") == false
+    end
+
+    test "/aaa//", %{search_tree: search_tree} do
+      assert match_route(search_tree, "/aaa//") == false
+    end
   end
 end

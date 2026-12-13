@@ -948,6 +948,18 @@ defmodule Hologram.ControllerTest do
 
       assert extract_params(url_path, Module1) == %{"aaa" => "hello world", "bbb" => "foo/bar"}
     end
+
+    test "ignores a trailing slash" do
+      url_path = "/hologram-test-fixtures-runtime-controller-module1/111/ccc/222/"
+
+      assert extract_params(url_path, Module1) == %{"aaa" => "111", "bbb" => "222"}
+    end
+
+    test "extracts params from URL path without a leading slash" do
+      url_path = "hologram-test-fixtures-runtime-controller-module1/111/ccc/222"
+
+      assert extract_params(url_path, Module1) == %{"aaa" => "111", "bbb" => "222"}
+    end
   end
 
   describe "apply_cookie_ops/2" do
@@ -1621,6 +1633,12 @@ defmodule Hologram.ControllerTest do
     # A scheme with no authority still names something other than a path within this app.
     test "resolves a target carrying a scheme to no module" do
       to = "https://" <> Module4.__route__()
+
+      assert resolve_redirect_target(to) == {:redirect, to, nil, nil}
+    end
+
+    test "resolves a path with an empty segment to no module" do
+      to = "/hologram-test-fixtures-runtime-controller-module1//111/ccc/222"
 
       assert resolve_redirect_target(to) == {:redirect, to, nil, nil}
     end
