@@ -1,0 +1,239 @@
+"use strict";
+
+import AtomOrder from "./atom_order.mjs";
+import Bitstring from "../bitstring.mjs";
+
+// The 32-bit hash a persistent map's trie places its keys by. Keys that
+// KeyOrder says are equal hash equal. Each term feeds 32-bit words into a
+// murmur3-style mixing step, starting with a tag for its type, so that 1 and
+// 1.0 hash differently, and a finalizer spreads the bits of the result. Atoms
+// hash by their AtomOrder number, the way the BEAM hashes atoms by their index
+// in its atom table, so hashing a key numbers the atoms in it that the client
+// hasn't seen yet.
+export default class KeyHash {
+  static #TYPE_TAGS = {
+    anonymous_function: 1,
+    atom: 2,
+    bitstring: 3,
+    float: 4,
+    integer: 5,
+    list: 6,
+    map: 7,
+    pid: 8,
+    port: 9,
+    reference: 10,
+    tuple: 11,
+  };
+
+  static #MIN_INT32 = -2147483648n;
+  static #MAX_INT32 = 2147483647n;
+
+  static #floatView = new DataView(new ArrayBuffer(8));
+
+  // Returns an unsigned 32-bit integer.
+  static hash(term) {
+    return KeyHash.#finalize(KeyHash.#feedTerm(0, term));
+  }
+
+  static #feedBitstring(state, bitstring) {
+    Bitstring.maybeSetBytesFromText(bitstring);
+
+    const bytes = bitstring.bytes;
+    const leftoverBitCount = bitstring.leftoverBitCount;
+
+    // Bits past the end of a bitstring that doesn't fill its last byte may be
+    // set, and KeyOrder ignores them, so they're masked out here as well.
+    const completeByteCount =
+      leftoverBitCount === 0 ? bytes.length : bytes.length - 1;
+
+    for (let i = 0; i < completeByteCount; ++i) {
+      state = KeyHash.#mix(state, bytes[i]);
+    }
+
+    if (leftoverBitCount !== 0) {
+      const mask = (0xff << (8 - leftoverBitCount)) & 0xff;
+      state = KeyHash.#mix(state, bytes[completeByteCount] & mask);
+    }
+
+    state = KeyHash.#mix(state, bytes.length);
+
+    return KeyHash.#mix(state, leftoverBitCount);
+  }
+
+  static #feedFloat(state, value) {
+    // The bits of -0.0 and 0.0 differ, as they're different keys.
+    KeyHash.#floatView.setFloat64(0, value);
+    state = KeyHash.#mix(state, KeyHash.#floatView.getInt32(0));
+
+    return KeyHash.#mix(state, KeyHash.#floatView.getInt32(4));
+  }
+
+  // A capture is the same key as another capture of the same function. Any
+  // other fun is the same key only as itself.
+  static #feedFun(state, fun) {
+    if (fun.capturedModule === null) {
+      state = KeyHash.#mix(state, 0);
+
+      return KeyHash.#mix(state, fun.uniq | 0);
+    }
+
+    state = KeyHash.#mix(state, 1);
+    state = KeyHash.#feedString(state, fun.capturedModule);
+    state = KeyHash.#feedString(state, fun.capturedFunction);
+
+    return KeyHash.#mix(state, fun.arity);
+  }
+
+  // A value in the signed 32-bit range feeds one word. A larger one feeds its
+  // sign, then its absolute value in 32-bit chunks from the lowest, then the
+  // chunk count.
+  static #feedInteger(state, value) {
+    if (value >= KeyHash.#MIN_INT32 && value <= KeyHash.#MAX_INT32) {
+      return KeyHash.#mix(state, Number(value));
+    }
+
+    const isNegative = value < 0n;
+    let absValue = isNegative ? -value : value;
+    let chunkCount = 0;
+
+    state = KeyHash.#mix(state, isNegative ? 1 : 0);
+
+    while (absValue !== 0n) {
+      state = KeyHash.#mix(state, Number(absValue & 0xffffffffn) | 0);
+      absValue >>= 32n;
+      ++chunkCount;
+    }
+
+    return KeyHash.#mix(state, chunkCount);
+  }
+
+  // An improper list stores its tail as its last item, so the items and the
+  // flag together tell [1, 2] and [1 | 2] apart.
+  static #feedList(state, list) {
+    for (let i = 0; i < list.data.length; ++i) {
+      state = KeyHash.#feedTerm(state, list.data[i]);
+    }
+
+    state = KeyHash.#mix(state, list.data.length);
+
+    return KeyHash.#mix(state, list.isProper ? 1 : 0);
+  }
+
+  // Entries hash on their own and are summed, so the order the entries sit in
+  // doesn't change the hash.
+  static #feedMap(state, map) {
+    const entries = Object.values(map.data);
+    let entriesHash = 0;
+
+    for (let i = 0; i < entries.length; ++i) {
+      const [key, value] = entries[i];
+      const entryHash = KeyHash.hash(key) ^ Math.imul(KeyHash.hash(value), 3);
+
+      entriesHash = (entriesHash + KeyHash.#finalize(entryHash)) | 0;
+    }
+
+    state = KeyHash.#mix(state, entries.length);
+
+    return KeyHash.#mix(state, entriesHash);
+  }
+
+  static #feedPidOrPort(state, term) {
+    state = KeyHash.#feedString(state, term.node);
+    state = KeyHash.#feedString(state, term.origin);
+
+    return KeyHash.#feedWords(state, term.segments);
+  }
+
+  static #feedReference(state, reference) {
+    state = KeyHash.#feedString(state, reference.node);
+    state = KeyHash.#mix(state, reference.creation | 0);
+
+    return KeyHash.#feedWords(state, reference.idWords);
+  }
+
+  static #feedString(state, string) {
+    for (let i = 0; i < string.length; ++i) {
+      state = KeyHash.#mix(state, string.charCodeAt(i));
+    }
+
+    return KeyHash.#mix(state, string.length);
+  }
+
+  static #feedTerm(state, term) {
+    state = KeyHash.#mix(state, KeyHash.#TYPE_TAGS[term.type]);
+
+    switch (term.type) {
+      case "anonymous_function":
+        return KeyHash.#feedFun(state, term);
+
+      case "atom":
+        return KeyHash.#mix(state, AtomOrder.number(term.value));
+
+      case "bitstring":
+        return KeyHash.#feedBitstring(state, term);
+
+      case "float":
+        return KeyHash.#feedFloat(state, term.value);
+
+      case "integer":
+        return KeyHash.#feedInteger(state, term.value);
+
+      case "list":
+        return KeyHash.#feedList(state, term);
+
+      case "map":
+        return KeyHash.#feedMap(state, term);
+
+      case "pid":
+      case "port":
+        return KeyHash.#feedPidOrPort(state, term);
+
+      case "reference":
+        return KeyHash.#feedReference(state, term);
+
+      case "tuple":
+        return KeyHash.#feedTuple(state, term);
+    }
+  }
+
+  static #feedTuple(state, tuple) {
+    state = KeyHash.#mix(state, tuple.data.length);
+
+    for (let i = 0; i < tuple.data.length; ++i) {
+      state = KeyHash.#feedTerm(state, tuple.data[i]);
+    }
+
+    return state;
+  }
+
+  static #feedWords(state, words) {
+    for (let i = 0; i < words.length; ++i) {
+      state = KeyHash.#mix(state, words[i] | 0);
+    }
+
+    return KeyHash.#mix(state, words.length);
+  }
+
+  // murmur3's fmix32
+  static #finalize(state) {
+    state ^= state >>> 16;
+    state = Math.imul(state, 0x85ebca6b);
+    state ^= state >>> 13;
+    state = Math.imul(state, 0xc2b2ae35);
+    state ^= state >>> 16;
+
+    return state >>> 0;
+  }
+
+  // murmur3's step for one 32-bit word
+  static #mix(state, word) {
+    let k = Math.imul(word, 0xcc9e2d51);
+    k = (k << 15) | (k >>> 17);
+    k = Math.imul(k, 0x1b873593);
+
+    state ^= k;
+    state = (state << 13) | (state >>> 19);
+
+    return (Math.imul(state, 5) + 0xe6546b64) | 0;
+  }
+}
