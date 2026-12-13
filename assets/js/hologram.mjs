@@ -958,8 +958,10 @@ export default class Hologram {
   // Whether the snapshot of the history entry a new document is loaded for can be restored into
   // it: only when the document was loaded by Back or Forward; only for the identity the server
   // has just rendered the document for, since a snapshot taken for another can hold another
-  // user's state; and only into the page and the code it was taken with, as a snapshot that does
-  // not fit mounts from the state the server has just rendered instead. The snapshot is the one
+  // user's state; and only into the page and the code it was taken with, in every build, as a
+  // snapshot that does not fit mounts from the state the server has just rendered instead. The code
+  // is the document's: its page bundle, runtime, data model and chunks, whose digests the boot data
+  // holds, so a snapshot from before a deploy that changed any of them is passed over. The snapshot is the one
   // found under the URL the document was loaded under (see #getPageSnapshot). A Back or Forward load
   // the server redirected has none to restore: in Chrome and Firefox it carries no id to look one up
   // under.
@@ -977,11 +979,12 @@ export default class Hologram {
       isBackForwardLoad &&
       IdentityTracker.isCurrentTag(pageSnapshot.identityTag) &&
       $.#isSnapshotOfDocumentPage(pageSnapshot) &&
-      LiveReload.snapshotFits(
+      LiveReload.snapshotMatches(
         pageSnapshot,
         globalThis.Hologram.initialPageDigest,
         $.#runtimeDigest(),
         $.#dataModelBundleDigest(),
+        $.#chunksDigest(),
       )
     );
   }
@@ -1998,6 +2001,11 @@ export default class Hologram {
   // Mirrors Hologram.Router.Helpers.chunk_bundle_path/1
   static #chunkBundlePath(chunkDigest) {
     return `/hologram/chunk-${chunkDigest}.js`;
+  }
+
+  // The digest of the chunk files of the build the document was served from, sent in the boot data.
+  static #chunksDigest() {
+    return globalThis.Hologram.chunksDigest ?? null;
   }
 
   static #dataModelBundleDigest() {
@@ -3612,11 +3620,12 @@ export default class Hologram {
     }
 
     return (
-      !LiveReload.snapshotFits(
+      !LiveReload.snapshotMatches(
         pageSnapshot,
         currentPageDigest,
         $.#runtimeDigest(),
         $.#dataModelBundleDigest(),
+        $.#chunksDigest(),
       ) ||
       LiveReload.holdsOldPageBundle(pageSnapshot.pageModule, currentPageDigest)
     );
@@ -4834,6 +4843,7 @@ export default class Hologram {
       LiveReload.heldPageDigest(pageSnapshot.pageModule),
       $.#runtimeDigest(),
       $.#dataModelBundleDigest(),
+      $.#chunksDigest(),
     );
 
     Hologram.dataLayer?.restoreAnswers(fits ? pageSnapshot.lazyAnswers : []);
@@ -5046,6 +5056,9 @@ export default class Hologram {
       chunkDigests: Array.from($.#chunkDigests).filter((digest) =>
         ScriptRegistry.isLoaded([digest]),
       ),
+      // The digest of every chunk file of the build the document was served from (see
+      // Hologram.Assets.ChunkRegistry), so that struct code from another build passes it over.
+      chunksDigest: $.#chunksDigest(),
       componentRegistryEntries: ComponentRegistry.entries,
       dataModelBundleDigest: $.#dataModelBundleDigest(),
       // The identity the page's state was produced for. The snapshot is restored only for it: in

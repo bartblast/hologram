@@ -4668,7 +4668,14 @@ describe("Hologram", () => {
       });
 
       it("is stamped with the code it was taken with", async () => {
-        await Hologram.loadNewPage("/target", payloadFor("new"));
+        const originalChunksDigest = globalThis.Hologram.chunksDigest;
+        globalThis.Hologram.chunksDigest = "ghi";
+
+        try {
+          await Hologram.loadNewPage("/target", payloadFor("new"));
+        } finally {
+          globalThis.Hologram.chunksDigest = originalChunksDigest;
+        }
 
         const snapshot = serializeStub.firstCall.args[0];
 
@@ -4676,17 +4683,25 @@ describe("Hologram", () => {
         assert.isNull(snapshot.pageDigest);
         assert.equal(snapshot.runtimeDigest, "abc");
         assert.equal(snapshot.dataModelBundleDigest, "def");
+        assert.equal(snapshot.chunksDigest, "ghi");
       });
 
-      it("is stamped with no runtime or data model bundle digest when the asset manifest names neither", async () => {
+      it("is stamped with no runtime, data model or chunks digest when the boot data names none", async () => {
+        const originalChunksDigest = globalThis.Hologram.chunksDigest;
         globalThis.Hologram.assetManifest = {};
+        delete globalThis.Hologram.chunksDigest;
 
-        await Hologram.loadNewPage("/target", payloadFor("new"));
+        try {
+          await Hologram.loadNewPage("/target", payloadFor("new"));
+        } finally {
+          globalThis.Hologram.chunksDigest = originalChunksDigest;
+        }
 
         const snapshot = serializeStub.firstCall.args[0];
 
         assert.isNull(snapshot.runtimeDigest);
         assert.isNull(snapshot.dataModelBundleDigest);
+        assert.isNull(snapshot.chunksDigest);
       });
 
       // The state a snapshot holds can carry values of struct types whose protocol implementations
@@ -9919,7 +9934,9 @@ describe("Hologram", () => {
         const originalLiveReload = globalThis.Hologram.config.liveReload;
 
         // Where live reload runs, the server is asked whether the snapshot is outdated.
-        const fitsStub = sinon.stub(LiveReload, "snapshotFits").returns(false);
+        const fitsStub = sinon
+          .stub(LiveReload, "snapshotMatches")
+          .returns(false);
 
         fetchPageDigestStub.callsFake(async () => {
           moveTo("/restored?tab=2", "history-url-restored-13");
@@ -11520,11 +11537,12 @@ describe("Hologram", () => {
           ],
         ];
 
-        let dataLayer, originalAssetManifest;
+        let dataLayer, originalAssetManifest, originalChunksDigest;
 
         // A snapshot stamped with the build this document runs, but for the given fields.
         const restoreStamped = async (historyId, fields) => {
           seedSnapshot(historyId, {
+            chunksDigest: "CHUNKS1",
             dataModelBundleDigest: "MODEL1",
             identityPeriod: "a-period-of-another-document",
             identityTag: "1.tag-1",
@@ -11539,12 +11557,15 @@ describe("Hologram", () => {
             "hologram/runtime.js": "/hologram/runtime-RUNTIME1.js",
           };
 
+          globalThis.Hologram.chunksDigest = "CHUNKS1";
+
           await Hologram.handlePopstateEvent({state: historyId});
           await flushPromises();
         };
 
         beforeEach(() => {
           originalAssetManifest = globalThis.Hologram.assetManifest;
+          originalChunksDigest = globalThis.Hologram.chunksDigest;
 
           dataLayer = {
             actorKeyChanges: () => 0,
@@ -11563,17 +11584,11 @@ describe("Hologram", () => {
         afterEach(() => {
           Hologram.dataLayer = null;
           globalThis.Hologram.assetManifest = originalAssetManifest;
+          globalThis.Hologram.chunksDigest = originalChunksDigest;
         });
 
-        it("go to the data layer when another document took it", async () => {
-          seedSnapshot("history-answers-1", {
-            identityPeriod: "a-period-of-another-document",
-            identityTag: "1.tag-1",
-            lazyAnswers,
-          });
-
-          await Hologram.handlePopstateEvent({state: "history-answers-1"});
-          await flushPromises();
+        it("go to the data layer when another document took it, in the build they were taken with", async () => {
+          await restoreStamped("history-answers-1", {});
 
           sinon.assert.calledOnceWithExactly(
             dataLayer.restoreAnswers,
@@ -11581,14 +11596,10 @@ describe("Hologram", () => {
           );
         });
 
-        it("go to the data layer when this document took it", async () => {
-          seedSnapshot("history-answers-2", {
+        it("go to the data layer when this document took it, in the build they were taken with", async () => {
+          await restoreStamped("history-answers-2", {
             identityPeriod: IdentityTracker.period,
-            lazyAnswers,
           });
-
-          await Hologram.handlePopstateEvent({state: "history-answers-2"});
-          await flushPromises();
 
           sinon.assert.calledOnceWithExactly(
             dataLayer.restoreAnswers,
@@ -11601,6 +11612,7 @@ describe("Hologram", () => {
           ["page bundle", {pageDigest: "restored-for-identity-0"}],
           ["runtime", {runtimeDigest: "RUNTIME0"}],
           ["data model", {dataModelBundleDigest: "MODEL0"}],
+          ["chunks digest", {chunksDigest: "CHUNKS0"}],
         ]) {
           it(`stay out of a build with another ${digest}`, async () => {
             await restoreStamped(`history-answers-${digest}`, fields);
@@ -11608,15 +11620,6 @@ describe("Hologram", () => {
             sinon.assert.calledOnceWithExactly(dataLayer.restoreAnswers, []);
           });
         }
-
-        it("go to the data layer in the build they were taken with", async () => {
-          await restoreStamped("history-answers-4", {});
-
-          sinon.assert.calledOnceWithExactly(
-            dataLayer.restoreAnswers,
-            lazyAnswers,
-          );
-        });
 
         it("stay out when the identity changed since it was taken", async () => {
           seedSnapshot("history-answers-3", {
@@ -12531,6 +12534,7 @@ describe("Hologram", () => {
 
     const fieldNames = [
       "assetManifest",
+      "chunksDigest",
       "csrfToken",
       "identityTag",
       "initialChunkDigests",
@@ -12624,41 +12628,55 @@ describe("Hologram", () => {
       assert.isFalse(Hologram.isDocumentSnapshotRestorable(null, true));
     });
 
-    it("passes over a snapshot that does not fit the code", () => {
-      globalThis.Hologram.config.liveReload = true;
-      globalThis.Hologram.initialPageDigest = "page-2";
-
-      assert.isFalse(Hologram.isDocumentSnapshotRestorable(snapshot(), true));
-    });
-
-    // A data model edit leaves the page and runtime bundles as they are.
-    it("passes over a snapshot taken with another data model", () => {
-      const originalAssetManifest = globalThis.Hologram.assetManifest;
-
-      globalThis.Hologram.config.liveReload = true;
-      globalThis.Hologram.initialPageDigest = "page-1";
-
-      globalThis.Hologram.assetManifest = {
-        "hologram/data-model.js": "/hologram/data-model-NEWMODEL.js",
+    // A deploy can change any of them, and live reload doesn't run in production.
+    describe("the code it was taken with", () => {
+      const stamps = {
+        chunksDigest: "CHUNKS1",
+        dataModelBundleDigest: "MODEL1",
+        pageDigest: "page-1",
+        runtimeDigest: "RUNTIME1",
       };
 
-      try {
-        assert.isFalse(
-          Hologram.isDocumentSnapshotRestorable(
-            snapshot({dataModelBundleDigest: "OLDMODEL"}),
-            true,
-          ),
-        );
+      beforeEach(() => {
+        loadDocument({
+          ...serializedPage(pageModule, Type.map()),
+          assetManifest: {
+            "hologram/data-model.js": "/hologram/data-model-MODEL1.js",
+            "hologram/runtime.js": "/hologram/runtime-RUNTIME1.js",
+          },
+          chunksDigest: "CHUNKS1",
+        });
+      });
 
+      it("restores a snapshot taken with the document's code", () => {
         assert.isTrue(
-          Hologram.isDocumentSnapshotRestorable(
-            snapshot({dataModelBundleDigest: "NEWMODEL"}),
-            true,
-          ),
+          Hologram.isDocumentSnapshotRestorable(snapshot(stamps), true),
         );
-      } finally {
-        globalThis.Hologram.assetManifest = originalAssetManifest;
+      });
+
+      for (const [name, fields] of [
+        ["page bundle", {pageDigest: "page-0"}],
+        ["runtime", {runtimeDigest: "RUNTIME0"}],
+        ["data model", {dataModelBundleDigest: "MODEL0"}],
+        ["chunks digest", {chunksDigest: "CHUNKS0"}],
+      ]) {
+        it(`passes over a snapshot taken with another ${name}`, () => {
+          assert.isFalse(
+            Hologram.isDocumentSnapshotRestorable(
+              snapshot({...stamps, ...fields}),
+              true,
+            ),
+          );
+        });
       }
+
+      it("passes over a snapshot with no stamps", () => {
+        const unstamped = snapshot();
+        delete unstamped.pageDigest;
+        delete unstamped.runtimeDigest;
+
+        assert.isFalse(Hologram.isDocumentSnapshotRestorable(unstamped, true));
+      });
     });
 
     it("restores a snapshot taken before snapshots saved the requested page", () => {
