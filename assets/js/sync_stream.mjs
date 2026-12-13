@@ -909,15 +909,17 @@ export default class SyncStream {
   // A frame written down names its write (see Durability.writeId). It's this frame's, because the
   // frame is told in the turn it's written in.
   //
-  // Every frame names the types this bundle declares lazy. A completeness marker and a stop hold
-  // only for a tab that declares the same, and the rows and place of any other frame are a whole
-  // pot only there (see Tabs.receive).
+  // Every frame names the types this bundle declares lazy, and the ones it syncs, which this tab's
+  // stream asks the server for. A completeness marker and a stop hold only for a tab that declares
+  // the same lazy types and whose synced types the stream serves, and the rows and place of any
+  // other frame are a whole pot only there (see Tabs.receive).
   static tell(event, frame, after = null) {
     const message = {
       event,
       frame,
       kind: "frame",
       lazyTypes: LocalDatabase.lazyTypes(),
+      syncedTypes: globalThis.Hologram.sync?.syncedTypes,
     };
 
     if (after !== null) {
