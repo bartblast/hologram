@@ -1,0 +1,424 @@
+"use strict";
+
+import {
+  assert,
+  contextFixture,
+  defineRuntimeGlobals,
+} from "../support/helpers.mjs";
+
+import AtomOrder from "../../../assets/js/persistent_map/atom_order.mjs";
+import Bitstring from "../../../assets/js/bitstring.mjs";
+import KeyOrder from "../../../assets/js/persistent_map/key_order.mjs";
+import Type from "../../../assets/js/type.mjs";
+
+defineRuntimeGlobals();
+
+const context = contextFixture();
+
+const atom = Type.atom;
+const float = Type.float;
+const integer = Type.integer;
+const list = Type.list;
+const tuple = Type.tuple;
+
+function assertBefore(term1, term2) {
+  assert.equal(KeyOrder.compare(term1, term2), -1);
+  assert.equal(KeyOrder.compare(term2, term1), 1);
+}
+
+function assertEqual(term1, term2) {
+  assert.equal(KeyOrder.compare(term1, term2), 0);
+  assert.equal(KeyOrder.compare(term2, term1), 0);
+}
+
+function assertInOrder(terms) {
+  for (let i = 0; i < terms.length - 1; ++i) {
+    assertBefore(terms[i], terms[i + 1]);
+  }
+}
+
+function capture(module, fun, arity) {
+  return Type.functionCapture(module, fun, arity, [], context);
+}
+
+function closure(arity) {
+  return Type.anonymousFunction(arity, [], context);
+}
+
+describe("KeyOrder", () => {
+  beforeEach(() => {
+    AtomOrder.reset();
+  });
+
+  describe("compare()", () => {
+    it("orders the types by rank", () => {
+      assertInOrder([
+        integer(1),
+        float(1.0),
+        atom("a"),
+        Type.reference("nonode@nohost", 0, [3, 2, 1]),
+        closure(0),
+        Type.port("nonode@nohost", [0, 11]),
+        Type.pid("nonode@nohost", [0, 11, 222]),
+        tuple([]),
+        Type.map([]),
+        list([]),
+        Type.bitstring(""),
+      ]);
+    });
+
+    it("puts every integer before every float", () => {
+      assertBefore(integer(10000000000000000000000n), float(-1.0));
+      assertBefore(integer(2), float(1.5));
+    });
+
+    it("orders integers by value", () => {
+      assertInOrder([
+        integer(-10000000000000000000000n),
+        integer(-1),
+        integer(0),
+        integer(10000000000000000000000n),
+      ]);
+    });
+
+    it("orders floats by value", () => {
+      assertInOrder([float(-1.5), float(0.5), float(2.0)]);
+    });
+
+    it("puts -0.0 before 0.0", () => {
+      assertBefore(float(-0.0), float(0.0));
+      assertBefore(tuple([float(-0.0)]), tuple([float(0.0)]));
+    });
+
+    it("orders top-level atoms by when they're first seen", () => {
+      const c = atom("c");
+      const a = atom("a");
+      const b = atom("b");
+
+      assert.equal(KeyOrder.compare(c, a), -1);
+      assert.equal(KeyOrder.compare(a, b), -1);
+      assert.equal(KeyOrder.compare(c, b), -1);
+
+      assert.equal(KeyOrder.compare(b, c), 1);
+    });
+
+    it("orders atoms nested in a key by name", () => {
+      KeyOrder.compare(atom("b"), atom("a"));
+
+      assertBefore(tuple([atom("a")]), tuple([atom("b")]));
+      assertBefore(list([atom("a")]), list([atom("b")]));
+
+      assertBefore(
+        Type.map([[atom("a"), integer(1)]]),
+        Type.map([[atom("b"), integer(1)]]),
+      );
+    });
+
+    it("orders atoms nested in a map value by name", () => {
+      KeyOrder.compare(atom("b"), atom("a"));
+
+      assertBefore(
+        Type.map([[integer(1), atom("a")]]),
+        Type.map([[integer(1), atom("b")]]),
+      );
+    });
+
+    // Probed on OTP 29: with :zz created before :aa,
+    // %{zz: 1, aa: 2} > %{zz: 2, aa: 1}
+    it("compares a nested map's atom keys in name order", () => {
+      KeyOrder.compare(atom("zz"), atom("aa"));
+
+      assertBefore(
+        Type.map([
+          [atom("zz"), integer(2)],
+          [atom("aa"), integer(1)],
+        ]),
+        Type.map([
+          [atom("zz"), integer(1)],
+          [atom("aa"), integer(2)],
+        ]),
+      );
+    });
+
+    it("compares nested numbers in exact order", () => {
+      assertInOrder([
+        tuple([integer(1), integer(2)]),
+        tuple([integer(1), float(1.5)]),
+        tuple([integer(1), float(2.0)]),
+      ]);
+    });
+
+    // Probed on OTP 29
+    it("orders bitstrings", () => {
+      assertInOrder([
+        Type.bitstring(""),
+        Bitstring.fromBytes([0]),
+        Bitstring.fromBytes([0, 1]),
+        Bitstring.fromBits([1]),
+      ]);
+    });
+
+    // Probed on OTP 29
+    it("orders lists, proper and improper", () => {
+      assertInOrder([
+        list([]),
+        Type.improperList([integer(0), integer(5)]),
+        Type.improperList([integer(1), integer(2)]),
+        list([integer(1)]),
+        list([integer(1), integer(2)]),
+      ]);
+    });
+
+    it("compares an improper tail with the elements left in a longer list", () => {
+      assertBefore(
+        Type.improperList([integer(1), atom("a")]),
+        list([integer(1), integer(2)]),
+      );
+
+      assertBefore(
+        list([integer(1), integer(2)]),
+        Type.improperList([integer(1), Type.bitstring("a")]),
+      );
+    });
+
+    it("compares an improper tail with the empty tail of a proper list", () => {
+      assertBefore(
+        Type.improperList([integer(1), atom("a")]),
+        list([integer(1)]),
+      );
+
+      assertBefore(
+        list([integer(1)]),
+        Type.improperList([integer(1), Type.bitstring("a")]),
+      );
+    });
+
+    it("compares two improper tails", () => {
+      assertBefore(
+        Type.improperList([integer(1), integer(2)]),
+        Type.improperList([integer(1), integer(3)]),
+      );
+    });
+
+    it("orders tuples by size, then elements", () => {
+      assertInOrder([
+        tuple([integer(9)]),
+        tuple([integer(1), integer(1)]),
+        tuple([integer(1), integer(2)]),
+      ]);
+    });
+
+    // Probed on OTP 29
+    it("orders maps by size, then keys, then values", () => {
+      assertInOrder([
+        Type.map([[integer(1), integer(1)]]),
+        Type.map([[integer(1), integer(2)]]),
+        Type.map([[integer(2), integer(1)]]),
+        Type.map([[float(1.0), integer(1)]]),
+        Type.map([
+          [integer(0), integer(0)],
+          [integer(1), integer(0)],
+        ]),
+      ]);
+    });
+
+    it("compares map keys in key order, not stored order", () => {
+      assertBefore(
+        Type.map([
+          [integer(3), integer(0)],
+          [integer(1), integer(0)],
+        ]),
+        Type.map([
+          [integer(2), integer(0)],
+          [integer(3), integer(0)],
+        ]),
+      );
+    });
+
+    it("compares map values in key order", () => {
+      assertBefore(
+        Type.map([
+          [integer(2), integer(9)],
+          [integer(1), integer(1)],
+        ]),
+        Type.map([
+          [integer(1), integer(2)],
+          [integer(2), integer(0)],
+        ]),
+      );
+    });
+
+    it("puts captures before other funs", () => {
+      assertBefore(capture("Enum", "reverse", 1), closure(1));
+    });
+
+    it("orders captures by module, function and arity", () => {
+      assertInOrder([
+        capture("Enum", "reverse", 1),
+        capture("Enum", "reverse", 2),
+        capture("Enum", "zip", 1),
+        capture("List", "first", 1),
+      ]);
+    });
+
+    it("orders other funs by when they were created", () => {
+      assertBefore(closure(1), closure(1));
+    });
+
+    it("orders pids by their segments, from the last one", () => {
+      assertInOrder([
+        Type.pid("nonode@nohost", [9, 9, 1]),
+        Type.pid("nonode@nohost", [0, 0, 2]),
+        Type.pid("nonode@nohost", [0, 1, 2]),
+      ]);
+    });
+
+    it("orders pids with equal segments by node, then origin", () => {
+      assertInOrder([
+        Type.pid("a@host", [0, 1, 2], "server"),
+        Type.pid("b@host", [0, 1, 2], "client"),
+        Type.pid("b@host", [0, 1, 2], "server"),
+      ]);
+    });
+
+    it("orders ports by their segments, from the last one", () => {
+      assertInOrder([
+        Type.port("nonode@nohost", [9, 1]),
+        Type.port("nonode@nohost", [0, 2]),
+        Type.port("nonode@nohost", [1, 2]),
+      ]);
+    });
+
+    it("orders ports with equal segments by node", () => {
+      assertBefore(Type.port("a@host", [0, 1]), Type.port("b@host", [0, 1]));
+    });
+
+    it("orders references by node, creation, then id words from the last", () => {
+      assertInOrder([
+        Type.reference("a@host", 9, [9, 9, 9]),
+        Type.reference("b@host", 0, [9, 9, 9]),
+        Type.reference("b@host", 1, [9, 9, 1]),
+        Type.reference("b@host", 1, [0, 0, 2]),
+        Type.reference("b@host", 1, [1, 0, 2]),
+      ]);
+    });
+
+    it("orders references by id word count when the shared words are equal", () => {
+      assertBefore(
+        Type.reference("a@host", 0, [1, 2]),
+        Type.reference("a@host", 0, [1, 2, 0]),
+      );
+    });
+
+    describe("compares equal terms built separately as equal", () => {
+      it("integer", () => {
+        assertEqual(integer(5), integer(5));
+      });
+
+      it("float", () => {
+        assertEqual(float(1.5), float(1.5));
+      });
+
+      it("negative zero float", () => {
+        assertEqual(float(-0.0), float(-0.0));
+      });
+
+      it("atom", () => {
+        assertEqual(atom("a"), atom("a"));
+      });
+
+      it("text-backed and bytes-backed bitstrings", () => {
+        assertEqual(Type.bitstring("ab"), Bitstring.fromBytes([97, 98]));
+      });
+
+      it("bitstrings with leftover bits", () => {
+        assertEqual(
+          Bitstring.fromBits([1, 0, 1]),
+          Bitstring.fromBits([1, 0, 1]),
+        );
+      });
+
+      it("proper list", () => {
+        assertEqual(
+          list([integer(1), atom("a")]),
+          list([integer(1), atom("a")]),
+        );
+      });
+
+      it("improper list", () => {
+        assertEqual(
+          Type.improperList([integer(1), atom("a")]),
+          Type.improperList([integer(1), atom("a")]),
+        );
+      });
+
+      it("tuple", () => {
+        assertEqual(
+          tuple([integer(1), tuple([float(2.0)])]),
+          tuple([integer(1), tuple([float(2.0)])]),
+        );
+      });
+
+      it("map built in two key orders", () => {
+        assertEqual(
+          Type.map([
+            [atom("a"), integer(1)],
+            [integer(2), list([])],
+          ]),
+          Type.map([
+            [integer(2), list([])],
+            [atom("a"), integer(1)],
+          ]),
+        );
+      });
+
+      it("capture", () => {
+        assertEqual(
+          capture("Enum", "reverse", 1),
+          capture("Enum", "reverse", 1),
+        );
+      });
+
+      it("other fun with itself", () => {
+        const fun = closure(1);
+
+        assertEqual(fun, fun);
+      });
+
+      it("pid", () => {
+        assertEqual(
+          Type.pid("nonode@nohost", [0, 11, 222]),
+          Type.pid("nonode@nohost", [0, 11, 222]),
+        );
+      });
+
+      it("port", () => {
+        assertEqual(
+          Type.port("nonode@nohost", [0, 11]),
+          Type.port("nonode@nohost", [0, 11]),
+        );
+      });
+
+      it("reference", () => {
+        assertEqual(
+          Type.reference("nonode@nohost", 0, [3, 2, 1]),
+          Type.reference("nonode@nohost", 0, [3, 2, 1]),
+        );
+      });
+    });
+  });
+
+  describe("compareNested()", () => {
+    it("orders atoms by name", () => {
+      KeyOrder.compare(atom("b"), atom("a"));
+
+      assert.equal(KeyOrder.compareNested(atom("a"), atom("b")), -1);
+      assert.equal(KeyOrder.compareNested(atom("b"), atom("a")), 1);
+    });
+
+    it("compares other types the way compare() does", () => {
+      assert.equal(KeyOrder.compareNested(integer(1), float(0.5)), -1);
+      assert.equal(KeyOrder.compareNested(tuple([]), tuple([])), 0);
+    });
+  });
+});
