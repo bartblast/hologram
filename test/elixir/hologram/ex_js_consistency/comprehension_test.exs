@@ -49,6 +49,13 @@ defmodule Hologram.ExJsConsistency.ComprehensionTest do
 
       assert result == [{1, 5}]
     end
+
+    test "a match left pending before the comprehension doesn't drop items" do
+      result = {w = 1, for(z <- [1, 3], do: z)}
+
+      assert result == {1, [1, 3]}
+      assert w == 1
+    end
   end
 
   describe "bitstring generator" do

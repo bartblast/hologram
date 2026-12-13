@@ -70,6 +70,15 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionTest do
       |> click(button("Later generator with matching source"))
       |> assert_text(css("#result"), "[{1, 5}]")
     end
+
+    feature "a match left pending before the comprehension doesn't drop items", %{
+      session: session
+    } do
+      session
+      |> visit(ComprehensionPage)
+      |> click(button("Pending match before comprehension"))
+      |> assert_text(css("#result"), "{{1, [1, 3]}, 1}")
+    end
   end
 
   describe "bitstring generator" do

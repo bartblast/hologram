@@ -416,8 +416,11 @@ export default class Interpreter {
   static comprehension(qualifiers, collectable, unique, mapper, context) {
     let items = [];
 
-    Interpreter.#walkComprehension(qualifiers, 0, context, (leafContext) =>
-      items.push(mapper(leafContext)),
+    Interpreter.#walkComprehension(
+      qualifiers,
+      0,
+      Interpreter.#comprehensionContext(context),
+      (leafContext) => items.push(mapper(leafContext)),
     );
 
     if (unique) {
@@ -441,7 +444,7 @@ export default class Interpreter {
     await Interpreter.#asyncWalkComprehension(
       qualifiers,
       0,
-      context,
+      Interpreter.#comprehensionContext(context),
       async (leafContext) => items.push(await mapper(leafContext)),
     );
 
@@ -457,14 +460,19 @@ export default class Interpreter {
   static comprehensionReduce(qualifiers, initialValue, clauses, context) {
     let acc = initialValue;
 
-    Interpreter.#walkComprehension(qualifiers, 0, context, (leafContext) => {
-      acc = Interpreter.#evaluateMatchingClause(
-        acc,
-        clauses,
-        leafContext,
-        Interpreter.raiseCaseClauseError,
-      );
-    });
+    Interpreter.#walkComprehension(
+      qualifiers,
+      0,
+      Interpreter.#comprehensionContext(context),
+      (leafContext) => {
+        acc = Interpreter.#evaluateMatchingClause(
+          acc,
+          clauses,
+          leafContext,
+          Interpreter.raiseCaseClauseError,
+        );
+      },
+    );
 
     return acc;
   }
@@ -482,7 +490,7 @@ export default class Interpreter {
     await Interpreter.#asyncWalkComprehension(
       qualifiers,
       0,
-      context,
+      Interpreter.#comprehensionContext(context),
       async (leafContext) => {
         acc = await Interpreter.#asyncEvaluateMatchingClause(
           acc,
@@ -2143,6 +2151,16 @@ export default class Interpreter {
     }
 
     return 0;
+  }
+
+  // Gives a comprehension a copy of the caller's vars without the caller's
+  // pending matches, so its per-item copies don't share them, and a match
+  // inside the comprehension can't leave anything pending on the caller.
+  static #comprehensionContext(context) {
+    const comprehensionContext = Interpreter.cloneContext(context);
+    delete comprehensionContext.vars.__matched__;
+
+    return comprehensionContext;
   }
 
   // SYNC/ASYNC PAIR: When modifying this function, also update #asyncEvaluateCatchClauses().

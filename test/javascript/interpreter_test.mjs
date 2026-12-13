@@ -508,6 +508,36 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(context.vars, {y: Type.integer(5)});
     });
 
+    it("a match left pending before the comprehension doesn't drop items", async () => {
+      // {w = 1, for z <- [1, 3], do: z}
+
+      Interpreter.matchOperator(
+        Type.integer(1),
+        Type.variablePattern("w"),
+        context,
+      );
+
+      const list = Type.list([Type.integer(1), Type.integer(3)]);
+
+      const generator = {
+        type: "generator",
+        match: Type.variablePattern("z"),
+        guards: [],
+        body: async (_context) => list,
+      };
+
+      const result = await Interpreter.asyncComprehension(
+        [generator],
+        Type.list(),
+        false,
+        async (context) => context.vars.z,
+        context,
+      );
+
+      assert.deepStrictEqual(result, list);
+      assert.deepStrictEqual(context.vars.__matched__, {w: Type.integer(1)});
+    });
+
     it("removes duplicate results when the unique flag is set", async () => {
       // for x <- [1, 2, 1], uniq: true, do: x
 
@@ -2223,6 +2253,36 @@ describe("Interpreter", () => {
 
         assert.deepStrictEqual(result, expected);
         assert.deepStrictEqual(context.vars, {y: Type.integer(5)});
+      });
+
+      it("a match left pending before the comprehension doesn't drop items", () => {
+        // {w = 1, for z <- [1, 3], do: z}
+
+        Interpreter.matchOperator(
+          Type.integer(1),
+          Type.variablePattern("w"),
+          context,
+        );
+
+        const list = Type.list([Type.integer(1), Type.integer(3)]);
+
+        const generator = {
+          type: "generator",
+          match: Type.variablePattern("z"),
+          guards: [],
+          body: (_context) => list,
+        };
+
+        const result = Interpreter.comprehension(
+          [generator],
+          Type.list(),
+          false,
+          (context) => context.vars.z,
+          context,
+        );
+
+        assert.deepStrictEqual(result, list);
+        assert.deepStrictEqual(context.vars.__matched__, {w: Type.integer(1)});
       });
     });
 

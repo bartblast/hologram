@@ -31,6 +31,7 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionPage do
       <button $click="generator_with_matching_source"> Generator with matching source </button>
       <button $click="guarding_filter"> Guarding filter </button>
       <button $click="later_generator_with_matching_source"> Later generator with matching source </button>
+      <button $click="pending_match_before_comprehension"> Pending match before comprehension </button>
       <button $click="reducer_with_all_rejecting_filter"> Reducer with all-rejecting filter </button>
       <button $click="reducer_with_binding_filter"> Reducer with binding filter </button>
       <button $click="reducer_with_bitstring_generator"> Reducer with bitstring generator </button>
@@ -128,6 +129,12 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionPage do
     result = for x <- [1], z <- elem({y, y} = {[x], [x]}, 0), do: {z, y}
 
     put_state(component, :result, result)
+  end
+
+  def action(:pending_match_before_comprehension, _params, component) do
+    result = {w = 1, for(z <- [1, 3], do: z)}
+
+    put_state(component, :result, {result, w})
   end
 
   def action(:reducer_with_all_rejecting_filter, _params, component) do
