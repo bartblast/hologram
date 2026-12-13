@@ -1,0 +1,266 @@
+"use strict";
+
+import AtomOrder from "./atom_order.mjs";
+import Bitstring from "../bitstring.mjs";
+import StringOrder from "../string_order.mjs";
+
+// The order a persistent map sorts its keys in: the BEAM's exact term order,
+// where every integer comes before every float and two terms are equal only
+// when they are the same key. Two atom keys compare by their AtomOrder number,
+// as OTP 26 and later sort a flat map's atom keys, while atoms nested inside a
+// key compare by name. Pids, ports, references and funs get an order of our
+// own, consistent with which of them are the same key.
+export default class KeyOrder {
+  static #TYPE_RANKS = {
+    integer: 0,
+    float: 1,
+    atom: 2,
+    reference: 3,
+    anonymous_function: 4,
+    port: 5,
+    pid: 6,
+    tuple: 7,
+    map: 8,
+    list: 9,
+    bitstring: 10,
+  };
+
+  // Returns -1, 0 or 1.
+  static compare(term1, term2) {
+    if (term1.type === "atom" && term2.type === "atom") {
+      if (term1.value === term2.value) return 0;
+
+      return AtomOrder.number(term1.value) < AtomOrder.number(term2.value)
+        ? -1
+        : 1;
+    }
+
+    return KeyOrder.compareNested(term1, term2);
+  }
+
+  // Compares terms that sit inside a key, where atoms compare by name.
+  static compareNested(term1, term2) {
+    const rank1 = KeyOrder.#TYPE_RANKS[term1.type];
+    const rank2 = KeyOrder.#TYPE_RANKS[term2.type];
+
+    if (rank1 !== rank2) {
+      return rank1 < rank2 ? -1 : 1;
+    }
+
+    switch (term1.type) {
+      case "anonymous_function":
+        return KeyOrder.#compareFuns(term1, term2);
+
+      case "atom":
+        return StringOrder.compare(term1.value, term2.value);
+
+      case "bitstring":
+        return Bitstring.compare(term1, term2);
+
+      case "float":
+        return KeyOrder.#compareFloats(term1.value, term2.value);
+
+      case "integer":
+        return KeyOrder.#compareValues(term1.value, term2.value);
+
+      case "list":
+        return KeyOrder.#compareLists(term1, term2);
+
+      case "map":
+        return KeyOrder.#compareMaps(term1, term2);
+
+      case "pid":
+      case "port":
+        return KeyOrder.#comparePidsOrPorts(term1, term2);
+
+      case "reference":
+        return KeyOrder.#compareReferences(term1, term2);
+
+      case "tuple":
+        return KeyOrder.#compareTuples(term1, term2);
+    }
+  }
+
+  // Both lists hold numbers. Compares by length, then from the last item down.
+  // Comparing the length first keeps the order transitive: starting from the
+  // last shared item would start at a different index for each pair.
+  static #compareArraysFromLast(array1, array2) {
+    if (array1.length !== array2.length) {
+      return array1.length < array2.length ? -1 : 1;
+    }
+
+    for (let i = array1.length - 1; i >= 0; --i) {
+      if (array1[i] !== array2[i]) {
+        return array1[i] < array2[i] ? -1 : 1;
+      }
+    }
+
+    return 0;
+  }
+
+  // -0.0 and 0.0 are different keys, and -0.0 comes first.
+  static #compareFloats(value1, value2) {
+    if (value1 !== value2) {
+      return value1 < value2 ? -1 : 1;
+    }
+
+    if (Object.is(value1, value2)) return 0;
+
+    return Object.is(value1, -0) ? -1 : 1;
+  }
+
+  // A capture is the same key as another capture of the same function. Any
+  // other fun is the same key only as itself.
+  static #compareFuns(fun1, fun2) {
+    const isCapture1 = fun1.capturedModule !== null;
+    const isCapture2 = fun2.capturedModule !== null;
+
+    if (isCapture1 !== isCapture2) {
+      return isCapture1 ? -1 : 1;
+    }
+
+    if (!isCapture1) {
+      return KeyOrder.#compareValues(fun1.uniq, fun2.uniq);
+    }
+
+    return (
+      StringOrder.compare(fun1.capturedModule, fun2.capturedModule) ||
+      StringOrder.compare(fun1.capturedFunction, fun2.capturedFunction) ||
+      KeyOrder.#compareValues(fun1.arity, fun2.arity)
+    );
+  }
+
+  // Lists compare element by element. When the shared elements are equal,
+  // the tails decide: a proper list's tail is the empty list, an improper
+  // list's tail is its last stored item, and elements remaining in the
+  // longer list form a nonempty list tail.
+  static #compareLists(list1, list2) {
+    const elementCount1 = list1.isProper
+      ? list1.data.length
+      : list1.data.length - 1;
+
+    const elementCount2 = list2.isProper
+      ? list2.data.length
+      : list2.data.length - 1;
+
+    const sharedCount = Math.min(elementCount1, elementCount2);
+
+    for (let i = 0; i < sharedCount; ++i) {
+      const itemOrder = KeyOrder.compareNested(list1.data[i], list2.data[i]);
+
+      if (itemOrder !== 0) {
+        return itemOrder;
+      }
+    }
+
+    const exhausted1 = elementCount1 === sharedCount;
+    const exhausted2 = elementCount2 === sharedCount;
+
+    if (exhausted1 && exhausted2) {
+      if (list1.isProper && list2.isProper) return 0;
+
+      // The empty tail of a proper list against an improper list's tail
+      if (list1.isProper) return -KeyOrder.#compareTailWithList(list2);
+      if (list2.isProper) return KeyOrder.#compareTailWithList(list1);
+
+      return KeyOrder.compareNested(list1.data.at(-1), list2.data.at(-1));
+    }
+
+    if (exhausted1) {
+      // The empty tail precedes any nonempty list remainder
+      if (list1.isProper) return -1;
+
+      return KeyOrder.#compareTailWithList(list1);
+    }
+
+    if (list2.isProper) return 1;
+
+    return -KeyOrder.#compareTailWithList(list2);
+  }
+
+  // Maps compare by size, then by their keys in ascending order, then by the
+  // values in that key order. Today's maps can hold two keys that key order
+  // calls equal (separately evaluated captures of one function get different
+  // uniqs), so the sort breaks key ties by value, to keep the result
+  // independent of the stored entry order.
+  static #compareMaps(map1, map2) {
+    const entries1 = Object.values(map1.data);
+    const entries2 = Object.values(map2.data);
+
+    if (entries1.length !== entries2.length) {
+      return entries1.length < entries2.length ? -1 : 1;
+    }
+
+    const byKeyThenValue = ([key1, value1], [key2, value2]) =>
+      KeyOrder.compareNested(key1, key2) ||
+      KeyOrder.compareNested(value1, value2);
+
+    entries1.sort(byKeyThenValue);
+    entries2.sort(byKeyThenValue);
+
+    for (let i = 0; i < entries1.length; ++i) {
+      const keyOrder = KeyOrder.compareNested(entries1[i][0], entries2[i][0]);
+
+      if (keyOrder !== 0) {
+        return keyOrder;
+      }
+    }
+
+    for (let i = 0; i < entries1.length; ++i) {
+      const valueOrder = KeyOrder.compareNested(entries1[i][1], entries2[i][1]);
+
+      if (valueOrder !== 0) {
+        return valueOrder;
+      }
+    }
+
+    return 0;
+  }
+
+  static #comparePidsOrPorts(term1, term2) {
+    return (
+      KeyOrder.#compareArraysFromLast(term1.segments, term2.segments) ||
+      StringOrder.compare(term1.node, term2.node) ||
+      StringOrder.compare(term1.origin, term2.origin)
+    );
+  }
+
+  static #compareReferences(ref1, ref2) {
+    return (
+      StringOrder.compare(ref1.node, ref2.node) ||
+      KeyOrder.#compareValues(ref1.creation, ref2.creation) ||
+      KeyOrder.#compareArraysFromLast(ref1.idWords, ref2.idWords)
+    );
+  }
+
+  static #compareTuples(tuple1, tuple2) {
+    if (tuple1.data.length !== tuple2.data.length) {
+      return tuple1.data.length < tuple2.data.length ? -1 : 1;
+    }
+
+    for (let i = 0; i < tuple1.data.length; ++i) {
+      const itemOrder = KeyOrder.compareNested(tuple1.data[i], tuple2.data[i]);
+
+      if (itemOrder !== 0) {
+        return itemOrder;
+      }
+    }
+
+    return 0;
+  }
+
+  static #compareValues(value1, value2) {
+    if (value1 === value2) return 0;
+
+    return value1 < value2 ? -1 : 1;
+  }
+
+  // Compares an improper list's tail with any list, such as the empty tail of
+  // a proper list or the elements remaining in a longer list. The tail is
+  // never a list, so its type rank alone decides.
+  static #compareTailWithList(improperList) {
+    const tailRank = KeyOrder.#TYPE_RANKS[improperList.data.at(-1).type];
+
+    return tailRank < KeyOrder.#TYPE_RANKS.list ? -1 : 1;
+  }
+}

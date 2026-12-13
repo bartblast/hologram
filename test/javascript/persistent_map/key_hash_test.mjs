@@ -1,0 +1,319 @@
+"use strict";
+
+import {
+  assert,
+  contextFixture,
+  defineRuntimeGlobals,
+} from "../support/helpers.mjs";
+
+import AtomOrder from "../../../assets/js/persistent_map/atom_order.mjs";
+import Bitstring from "../../../assets/js/bitstring.mjs";
+import KeyHash from "../../../assets/js/persistent_map/key_hash.mjs";
+import Type from "../../../assets/js/type.mjs";
+
+defineRuntimeGlobals();
+
+const context = contextFixture();
+
+const atom = Type.atom;
+const float = Type.float;
+const integer = Type.integer;
+const list = Type.list;
+const tuple = Type.tuple;
+
+function assertDifferent(term1, term2) {
+  assert.notEqual(KeyHash.hash(term1), KeyHash.hash(term2));
+}
+
+function assertSame(term1, term2) {
+  assert.equal(KeyHash.hash(term1), KeyHash.hash(term2));
+}
+
+function capture(module, fun, arity) {
+  return Type.functionCapture(module, fun, arity, [], context);
+}
+
+describe("KeyHash", () => {
+  beforeEach(() => {
+    AtomOrder.reset();
+  });
+
+  describe("hash()", () => {
+    it("returns an unsigned 32-bit integer", () => {
+      const terms = [
+        integer(-1),
+        integer(123),
+        integer(2n ** 100n),
+        float(-1.5),
+        atom("a"),
+        Type.bitstring("abc"),
+        list([integer(1), integer(2)]),
+        tuple([integer(1), atom("b")]),
+        Type.map([[atom("a"), integer(1)]]),
+      ];
+
+      for (const term of terms) {
+        const hash = KeyHash.hash(term);
+
+        assert.isTrue(Number.isInteger(hash));
+        assert.isAtLeast(hash, 0);
+        assert.isAtMost(hash, 2 ** 32 - 1);
+      }
+    });
+
+    describe("hashes equal terms built separately equal", () => {
+      it("atom", () => {
+        assertSame(atom("a"), atom("a"));
+      });
+
+      it("integer", () => {
+        assertSame(integer(123), integer(123));
+        assertSame(integer(-7), integer(-7));
+      });
+
+      it("integers at the edges of the signed 32-bit range", () => {
+        for (const value of [
+          2n ** 31n - 1n,
+          2n ** 31n,
+          -(2n ** 31n),
+          -(2n ** 31n) - 1n,
+        ]) {
+          assertSame(integer(value), integer(value));
+        }
+      });
+
+      it("big integer", () => {
+        assertSame(integer(2n ** 100n + 5n), integer(2n ** 100n + 5n));
+        assertSame(integer(-(2n ** 40n)), integer(-(2n ** 40n)));
+      });
+
+      it("float", () => {
+        assertSame(float(1.5), float(1.5));
+      });
+
+      it("text-backed and bytes-backed bitstring", () => {
+        assertSame(Type.bitstring("abc"), Bitstring.fromBytes([97, 98, 99]));
+      });
+
+      it("bitstrings that differ only in bits past their end", () => {
+        const bitstring1 = Bitstring.fromBits([1, 0, 1]);
+        const bitstring2 = Bitstring.fromBits([1, 0, 1]);
+        bitstring2.bytes[0] |= 0b00011111;
+
+        assertSame(bitstring1, bitstring2);
+      });
+
+      it("proper list", () => {
+        assertSame(
+          list([integer(1), atom("a")]),
+          list([integer(1), atom("a")]),
+        );
+      });
+
+      it("improper list", () => {
+        assertSame(
+          Type.improperList([integer(1), integer(2)]),
+          Type.improperList([integer(1), integer(2)]),
+        );
+      });
+
+      it("tuple", () => {
+        assertSame(
+          tuple([integer(1), Type.bitstring("a")]),
+          tuple([integer(1), Type.bitstring("a")]),
+        );
+      });
+
+      it("map built in two key orders", () => {
+        assertSame(
+          Type.map([
+            [atom("a"), integer(1)],
+            [integer(2), float(3.0)],
+          ]),
+          Type.map([
+            [integer(2), float(3.0)],
+            [atom("a"), integer(1)],
+          ]),
+        );
+      });
+
+      it("text-backed and bytes-backed bitstring nested in a tuple", () => {
+        assertSame(
+          tuple([Type.bitstring("abc")]),
+          tuple([Bitstring.fromBytes([97, 98, 99])]),
+        );
+      });
+
+      it("map with atom keys nested in a list, built in two key orders", () => {
+        assertSame(
+          list([
+            Type.map([
+              [atom("a"), integer(1)],
+              [atom("b"), tuple([atom("c")])],
+            ]),
+          ]),
+          list([
+            Type.map([
+              [atom("b"), tuple([atom("c")])],
+              [atom("a"), integer(1)],
+            ]),
+          ]),
+        );
+      });
+
+      it("pid", () => {
+        assertSame(
+          Type.pid("nonode@nohost", [0, 11, 222]),
+          Type.pid("nonode@nohost", [0, 11, 222]),
+        );
+      });
+
+      it("port", () => {
+        assertSame(
+          Type.port("nonode@nohost", [0, 11]),
+          Type.port("nonode@nohost", [0, 11]),
+        );
+      });
+
+      it("reference", () => {
+        assertSame(
+          Type.reference("nonode@nohost", 0, [3, 2, 1]),
+          Type.reference("nonode@nohost", 0, [3, 2, 1]),
+        );
+      });
+
+      it("captures of the same function", () => {
+        assertSame(
+          capture("Elixir.MyModule", "my_fun", 2),
+          capture("Elixir.MyModule", "my_fun", 2),
+        );
+      });
+
+      it("captures of the same function built in different modules", () => {
+        assertSame(
+          Type.functionCapture(
+            "Elixir.MyModule",
+            "my_fun",
+            2,
+            [],
+            contextFixture({module: "Elixir.ModuleA"}),
+          ),
+          Type.functionCapture(
+            "Elixir.MyModule",
+            "my_fun",
+            2,
+            [],
+            contextFixture({module: "Elixir.ModuleB"}),
+          ),
+        );
+      });
+
+      it("the same non-capture fun", () => {
+        const fun = Type.anonymousFunction(0, [], context);
+
+        assertSame(fun, fun);
+      });
+    });
+
+    it("hashes nested atoms by their AtomOrder number", () => {
+      const hash = KeyHash.hash(tuple([atom("a")]));
+
+      AtomOrder.reset();
+      AtomOrder.number("b");
+
+      assert.notEqual(KeyHash.hash(tuple([atom("a")])), hash);
+    });
+
+    describe("hashes different terms differently", () => {
+      it("integer vs float", () => {
+        assertDifferent(integer(1), float(1.0));
+      });
+
+      it("0.0 vs -0.0", () => {
+        assertDifferent(float(0.0), float(-0.0));
+      });
+
+      it("proper vs improper list", () => {
+        assertDifferent(
+          list([integer(1), integer(2)]),
+          Type.improperList([integer(1), integer(2)]),
+        );
+      });
+
+      it("tuple vs list", () => {
+        assertDifferent(
+          tuple([integer(1), integer(2)]),
+          list([integer(1), integer(2)]),
+        );
+      });
+
+      it("integers on either side of the signed 32-bit range edges", () => {
+        assertDifferent(integer(2n ** 31n - 1n), integer(2n ** 31n));
+        assertDifferent(integer(-(2n ** 31n)), integer(-(2n ** 31n) - 1n));
+      });
+
+      it("big integers of opposite signs", () => {
+        assertDifferent(integer(2n ** 40n), integer(-(2n ** 40n)));
+      });
+
+      it("bitstrings of different bit lengths", () => {
+        assertDifferent(Bitstring.fromBits([1]), Bitstring.fromBits([1, 0]));
+      });
+
+      it("captures of different functions", () => {
+        assertDifferent(
+          capture("Elixir.MyModule", "my_fun", 1),
+          capture("Elixir.MyModule", "my_fun", 2),
+        );
+      });
+
+      it("different non-capture funs", () => {
+        assertDifferent(
+          Type.anonymousFunction(0, [], context),
+          Type.anonymousFunction(0, [], context),
+        );
+      });
+
+      it("pids with different origins", () => {
+        assertDifferent(
+          Type.pid("nonode@nohost", [0, 1, 2], "server"),
+          Type.pid("nonode@nohost", [0, 1, 2], "client"),
+        );
+      });
+
+      it("references with different creations", () => {
+        assertDifferent(
+          Type.reference("nonode@nohost", 0, [3, 2, 1]),
+          Type.reference("nonode@nohost", 1, [3, 2, 1]),
+        );
+      });
+
+      it("maps with swapped values", () => {
+        assertDifferent(
+          Type.map([
+            [integer(1), integer(2)],
+            [integer(2), integer(1)],
+          ]),
+          Type.map([
+            [integer(1), integer(1)],
+            [integer(2), integer(2)],
+          ]),
+        );
+      });
+    });
+
+    it("spreads integer keys over every low nibble", () => {
+      const counts = new Array(16).fill(0);
+
+      for (let i = 0; i < 1000; ++i) {
+        ++counts[KeyHash.hash(integer(i)) & 0xf];
+      }
+
+      // 62.5 each on average
+      for (const count of counts) {
+        assert.isAtLeast(count, 40);
+        assert.isAtMost(count, 85);
+      }
+    });
+  });
+});
