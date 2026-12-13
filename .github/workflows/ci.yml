@@ -1061,6 +1061,7 @@ jobs:
       # server's sessions, for the "Collect Postgres diagnostics" step below.
       - name: Start Postgres
         run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" prepare
           sudo systemctl start postgresql.service
           sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
           bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" start
@@ -1074,10 +1075,12 @@ jobs:
         run: mix test --warnings-as-errors --partitions 8
 
       # Step: Put the Postgres server's log next to the samples "Start Postgres" began, and
-      # decide whether to upload them: when the job failed, or when the log shows a lock wait
-      # or a statement of 5 s or more in a passing job, since a query that got no answer can be
-      # tried again on another connection, which hides a shorter stall. Prints a summary either
-      # way.
+      # decide whether to upload them: when the job failed, or in a passing job when the log
+      # shows a lock wait or a statement of 5 s or more, or a lock wait the client cancelled or
+      # that was still going on. A query that got no answer was seen to be cancelled after 15 s
+      # and tried again on another connection, so a stall can pass unnoticed. A statement
+      # cancelled while not waiting on a lock logs nothing the trigger reads. Prints a summary
+      # either way.
       - name: Collect Postgres diagnostics
         id: postgres-diagnostics
         if: ${{ !cancelled() }}
@@ -1216,6 +1219,7 @@ jobs:
       # server's sessions, for the "Collect Postgres diagnostics" step below.
       - name: Start Postgres
         run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" prepare
           sudo systemctl start postgresql.service
           sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
           bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" start
@@ -1227,10 +1231,12 @@ jobs:
         run: mix test --warnings-as-errors test/commands_test.exs test/realtime_test.exs test/sse_response_test.exs
 
       # Step: Put the Postgres server's log next to the samples "Start Postgres" began, and
-      # decide whether to upload them: when the job failed, or when the log shows a lock wait
-      # or a statement of 5 s or more in a passing job, since a query that got no answer can be
-      # tried again on another connection, which hides a shorter stall. Prints a summary either
-      # way.
+      # decide whether to upload them: when the job failed, or in a passing job when the log
+      # shows a lock wait or a statement of 5 s or more, or a lock wait the client cancelled or
+      # that was still going on. A query that got no answer was seen to be cancelled after 15 s
+      # and tried again on another connection, so a stall can pass unnoticed. A statement
+      # cancelled while not waiting on a lock logs nothing the trigger reads. Prints a summary
+      # either way.
       - name: Collect Postgres diagnostics
         id: postgres-diagnostics
         if: ${{ !cancelled() }}
@@ -1411,6 +1417,7 @@ jobs:
       # server's sessions, for the "Collect Postgres diagnostics" step below.
       - name: Start Postgres
         run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" prepare
           sudo systemctl start postgresql.service
           sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
           bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" start
@@ -1420,10 +1427,12 @@ jobs:
         run: mix test --warnings-as-errors
 
       # Step: Put the Postgres server's log next to the samples "Start Postgres" began, and
-      # decide whether to upload them: when the job failed, or when the log shows a lock wait
-      # or a statement of 5 s or more in a passing job, since a query that got no answer can be
-      # tried again on another connection, which hides a shorter stall. Prints a summary either
-      # way.
+      # decide whether to upload them: when the job failed, or in a passing job when the log
+      # shows a lock wait or a statement of 5 s or more, or a lock wait the client cancelled or
+      # that was still going on. A query that got no answer was seen to be cancelled after 15 s
+      # and tried again on another connection, so a stall can pass unnoticed. A statement
+      # cancelled while not waiting on a lock logs nothing the trigger reads. Prints a summary
+      # either way.
       - name: Collect Postgres diagnostics
         id: postgres-diagnostics
         if: ${{ !cancelled() }}
@@ -2088,6 +2097,7 @@ jobs:
       # server's sessions, for the "Collect Postgres diagnostics" step below.
       - name: Start Postgres
         run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" prepare
           sudo systemctl start postgresql.service
           sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
           bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" start
@@ -2097,10 +2107,12 @@ jobs:
         run: mix test --warnings-as-errors
 
       # Step: Put the Postgres server's log next to the samples "Start Postgres" began, and
-      # decide whether to upload them: when the job failed, or when the log shows a lock wait
-      # or a statement of 5 s or more in a passing job, since a query that got no answer can be
-      # tried again on another connection, which hides a shorter stall. Prints a summary either
-      # way.
+      # decide whether to upload them: when the job failed, or in a passing job when the log
+      # shows a lock wait or a statement of 5 s or more, or a lock wait the client cancelled or
+      # that was still going on. A query that got no answer was seen to be cancelled after 15 s
+      # and tried again on another connection, so a stall can pass unnoticed. A statement
+      # cancelled while not waiting on a lock logs nothing the trigger reads. Prints a summary
+      # either way.
       - name: Collect Postgres diagnostics
         id: postgres-diagnostics
         if: ${{ !cancelled() }}
