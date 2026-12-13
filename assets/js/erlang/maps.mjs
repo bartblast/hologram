@@ -53,6 +53,34 @@ const Erlang_Maps = {
   // End fold/3
   // Deps: []
 
+  // Start async fold/3
+  "fold@async/3": async (fun, initialAcc, map) => {
+    if (!Type.isAnonymousFunction(fun) || fun.arity !== 3) {
+      Interpreter.raiseBifError("badarg", "maps", "fold", [
+        fun,
+        initialAcc,
+        map,
+      ]);
+    }
+
+    if (!Type.isMap(map)) {
+      Interpreter.raiseBifError(["badmap", map], "maps", "fold", [
+        fun,
+        initialAcc,
+        map,
+      ]);
+    }
+
+    let acc = initialAcc;
+
+    for (const [key, value] of Object.values(map.data)) {
+      acc = await Interpreter.callAnonymousFunction(fun, [key, value, acc]);
+    }
+
+    return acc;
+  },
+  // End async fold/3
+
   // Start from_keys/2
   "from_keys/2": (keys, value) => {
     if (!Type.isProperList(keys)) {
@@ -194,6 +222,51 @@ const Erlang_Maps = {
   // End intersect_with/3
   // Deps: []
 
+  // Start async intersect_with/3
+  "intersect_with@async/3": async (fun, map1, map2) => {
+    if (!Type.isAnonymousFunction(fun) || fun.arity !== 3) {
+      Interpreter.raiseBifError("badarg", "maps", "intersect_with", [
+        fun,
+        map1,
+        map2,
+      ]);
+    }
+
+    if (!Type.isMap(map1)) {
+      Interpreter.raiseBifError(["badmap", map1], "maps", "intersect_with", [
+        fun,
+        map1,
+        map2,
+      ]);
+    }
+
+    if (!Type.isMap(map2)) {
+      Interpreter.raiseBifError(["badmap", map2], "maps", "intersect_with", [
+        fun,
+        map1,
+        map2,
+      ]);
+    }
+
+    const result = Type.map();
+
+    for (const [encodedKey, [key, value]] of Object.entries(map1.data)) {
+      if (encodedKey in map2.data) {
+        result.data[encodedKey] = [
+          key,
+          await Interpreter.callAnonymousFunction(fun, [
+            key,
+            value,
+            map2.data[encodedKey][1],
+          ]),
+        ];
+      }
+    }
+
+    return result;
+  },
+  // End async intersect_with/3
+
   // Doc-hidden OTP internal (-doc false), exported for :erl_stdlib_errors.
   // Covers the iterator shapes the client can produce: the :none atom,
   // {key, value, iterator} tuples (validated recursively, unlike the shallow
@@ -282,6 +355,32 @@ const Erlang_Maps = {
   // End map/2
   // Deps: []
 
+  // Start async map/2
+  "map@async/2": async (fun, mapOrIterator) => {
+    if (!Type.isAnonymousFunction(fun) || fun.arity !== 2) {
+      Interpreter.raiseBifError("badarg", "maps", "map", [fun, mapOrIterator]);
+    }
+
+    if (!Type.isMap(mapOrIterator)) {
+      Interpreter.raiseBifError(["badmap", mapOrIterator], "maps", "map", [
+        fun,
+        mapOrIterator,
+      ]);
+    }
+
+    const entries = [];
+
+    for (const [key, value] of Object.values(mapOrIterator.data)) {
+      entries.push([
+        key,
+        await Interpreter.callAnonymousFunction(fun, [key, value]),
+      ]);
+    }
+
+    return Type.map(entries);
+  },
+  // End async map/2
+
   // Start merge/2
   "merge/2": (map1, map2) => {
     if (!Type.isMap(map1)) {
@@ -345,6 +444,52 @@ const Erlang_Maps = {
   },
   // End merge_with/3
   // Deps: []
+
+  // Start async merge_with/3
+  "merge_with@async/3": async (combiner, map1, map2) => {
+    if (!Type.isAnonymousFunction(combiner) || combiner.arity !== 3) {
+      Interpreter.raiseBifError("badarg", "maps", "merge_with", [
+        combiner,
+        map1,
+        map2,
+      ]);
+    }
+
+    if (!Type.isMap(map1)) {
+      Interpreter.raiseBifError(["badmap", map1], "maps", "merge_with", [
+        combiner,
+        map1,
+        map2,
+      ]);
+    }
+
+    if (!Type.isMap(map2)) {
+      Interpreter.raiseBifError(["badmap", map2], "maps", "merge_with", [
+        combiner,
+        map1,
+        map2,
+      ]);
+    }
+
+    const result = Type.cloneMap(map1);
+
+    for (const [encodedKey, [key, value2]] of Object.entries(map2.data)) {
+      const value1 = result.data[encodedKey]?.[1];
+
+      const newValue = value1
+        ? await Interpreter.callAnonymousFunction(combiner, [
+            key,
+            value1,
+            value2,
+          ])
+        : value2;
+
+      result.data[encodedKey] = [key, newValue];
+    }
+
+    return result;
+  },
+  // End async merge_with/3
 
   // Start next/1
   "next/1": (iterator) => {

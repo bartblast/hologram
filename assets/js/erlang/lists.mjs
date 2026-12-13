@@ -1395,6 +1395,17 @@ const Erlang_Lists = {
       Interpreter.raiseFunctionClauseError("lists", "sort", 2, [fun, list]);
     }
 
+    // The server matches the result of fun with a case on true and false.
+    const compare = (left, right) => {
+      const result = Interpreter.callAnonymousFunction(fun, [left, right]);
+
+      if (!Type.isBoolean(result)) {
+        Interpreter.raiseCaseClauseError(result);
+      }
+
+      return Type.isTrue(result);
+    };
+
     if (!Type.isProperList(list)) {
       // Match server behavior for improper lists:
       // - 1 proper element: the sort/2 clause head fails
@@ -1410,11 +1421,7 @@ const Erlang_Lists = {
         const x = list.data[0];
         const y = list.data[1];
 
-        const fsplitFun = Type.isTrue(
-          Interpreter.callAnonymousFunction(fun, [x, y]),
-        )
-          ? "fsplit_1"
-          : "fsplit_2";
+        const fsplitFun = compare(x, y) ? "fsplit_1" : "fsplit_2";
 
         Interpreter.raiseFunctionClauseError("lists", fsplitFun, 6, [
           y,
@@ -1425,6 +1432,10 @@ const Erlang_Lists = {
           Type.list(),
         ]);
       }
+
+      // The server compares the first two elements before it splits, so a
+      // non-boolean result raises there.
+      compare(list.data[0], list.data[1]);
 
       Interpreter.raiseFunctionClauseError("lists", "fsplit_1", 6);
     }
@@ -1447,12 +1458,7 @@ const Erlang_Lists = {
       let j = 0;
 
       while (i < left.length && j < right.length) {
-        const result = Interpreter.callAnonymousFunction(fun, [
-          left[i],
-          right[j],
-        ]);
-
-        if (Type.isTrue(result)) {
+        if (compare(left[i], right[j])) {
           merged.push(left[i++]);
         } else {
           merged.push(right[j++]);
@@ -1477,6 +1483,21 @@ const Erlang_Lists = {
       Interpreter.raiseFunctionClauseError("lists", "sort", 2, [fun, list]);
     }
 
+    // Awaits fun. The server matches the result of fun with a case on true
+    // and false.
+    const compare = async (left, right) => {
+      const result = await Interpreter.callAnonymousFunction(fun, [
+        left,
+        right,
+      ]);
+
+      if (!Type.isBoolean(result)) {
+        Interpreter.raiseCaseClauseError(result);
+      }
+
+      return Type.isTrue(result);
+    };
+
     if (!Type.isProperList(list)) {
       // Fails the way the sync version does, see sort/2.
       if (list.data.length <= 2) {
@@ -1487,11 +1508,7 @@ const Erlang_Lists = {
         const x = list.data[0];
         const y = list.data[1];
 
-        const fsplitFun = Type.isTrue(
-          await Interpreter.callAnonymousFunction(fun, [x, y]),
-        )
-          ? "fsplit_1"
-          : "fsplit_2";
+        const fsplitFun = (await compare(x, y)) ? "fsplit_1" : "fsplit_2";
 
         Interpreter.raiseFunctionClauseError("lists", fsplitFun, 6, [
           y,
@@ -1502,6 +1519,8 @@ const Erlang_Lists = {
           Type.list(),
         ]);
       }
+
+      await compare(list.data[0], list.data[1]);
 
       Interpreter.raiseFunctionClauseError("lists", "fsplit_1", 6);
     }
@@ -1521,12 +1540,7 @@ const Erlang_Lists = {
       let j = 0;
 
       while (i < left.length && j < right.length) {
-        const result = await Interpreter.callAnonymousFunction(fun, [
-          left[i],
-          right[j],
-        ]);
-
-        if (Type.isTrue(result)) {
+        if (await compare(left[i], right[j])) {
           merged.push(left[i++]);
         } else {
           merged.push(right[j++]);

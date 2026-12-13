@@ -1188,6 +1188,96 @@ const Erlang_Binary = {
   // End replace/4
   // Deps: [:erlang.iolist_to_binary/1, :binary.compile_pattern/1, :binary.match/3, :binary.split/3]
 
+  // Start async replace/4
+  "replace@async/4": async (subject, pattern, replacement, options) => {
+    if (!Type.isAnonymousFunction(replacement) || replacement.arity !== 1) {
+      return Erlang_Binary["replace/4"](subject, pattern, replacement, options);
+    }
+
+    // A first run of the sync version, with a stand-in for the replacement
+    // fun that records each match, lists the matches in the order the sync
+    // version calls the fun. The stand-in is a copy of the fun with other
+    // clauses. Whatever the first run raises comes from checking the args,
+    // before any call of the fun, so a run with the fun itself raises it too,
+    // with the fun in the error frame. A second run puts the awaited results
+    // in.
+    const standIn = (body) => ({
+      ...replacement,
+      clauses: [
+        {
+          params: (_context) => [Type.variablePattern("matched")],
+          guards: [],
+          body: (context) => body(context.vars.matched),
+        },
+      ],
+    });
+
+    const matches = [];
+
+    try {
+      Erlang_Binary["replace/4"](
+        subject,
+        pattern,
+        standIn((matched) => {
+          matches.push(matched);
+          return matched;
+        }),
+        options,
+      );
+    } catch (error) {
+      if (error instanceof HologramBoxedError) {
+        Erlang_Binary["replace/4"](subject, pattern, replacement, options);
+      }
+
+      throw error;
+    }
+
+    const raiseBadarg = () => {
+      Interpreter.raiseBifError("badarg", "binary", "replace", [
+        subject,
+        pattern,
+        replacement,
+        options,
+      ]);
+    };
+
+    const results = [];
+
+    for (const matched of matches) {
+      let result;
+
+      try {
+        result = await Interpreter.callAnonymousFunction(replacement, [
+          matched,
+        ]);
+      } catch (error) {
+        // Whatever the fun raises, throws or exits with leaves as badarg, as
+        // in the sync version.
+        if (error instanceof HologramBoxedError) {
+          raiseBadarg();
+        }
+
+        throw error;
+      }
+
+      if (!Type.isBinary(result)) {
+        raiseBadarg();
+      }
+
+      results.push(result);
+    }
+
+    let index = 0;
+
+    return Erlang_Binary["replace/4"](
+      subject,
+      pattern,
+      standIn((_matched) => results[index++]),
+      options,
+    );
+  },
+  // End async replace/4
+
   // Start split/2
   "split/2": (subject, pattern) => {
     try {

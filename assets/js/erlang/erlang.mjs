@@ -299,6 +299,20 @@ const Erlang = {
   // End apply/2
   // Deps: []
 
+  // Start async apply/2
+  "apply@async/2": async (fun, args) => {
+    if (!Type.isAnonymousFunction(fun)) {
+      Interpreter.raiseBadFunctionError(fun);
+    }
+
+    if (!Type.isProperList(args)) {
+      Interpreter.raiseBifError("badarg", "erlang", "apply", [fun, args]);
+    }
+
+    return await Interpreter.callAnonymousFunction(fun, args.data);
+  },
+  // End async apply/2
+
   // :erlang.apply/3 calls are encoded as Interpreter.callNamedFuntion() calls.
   // See: https://github.com/bartblast/hologram/blob/4e832c722af7b0c1a0cca1c8c08287b999ecae78/lib/hologram/compiler/encoder.ex#L559
   // Start apply/3

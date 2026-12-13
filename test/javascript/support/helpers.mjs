@@ -218,6 +218,35 @@ export function assertRegexParseError(source, message, position, opts = {}) {
   assert.equal(error.position, position);
 }
 
+// Builds an anonymous function whose body returns a promise. The earlier an
+// integer 1-3 first argument is in a list, the later the promise resolves, so a
+// port that doesn't wait for each callback before the next one gets the order
+// wrong. Each call logs its start and end to calls.
+export function asyncFunFixture(paramNames, body, calls = []) {
+  return Type.anonymousFunction(
+    paramNames.length,
+    [
+      {
+        params: (_context) =>
+          paramNames.map((name) => Type.variablePattern(name)),
+        guards: [],
+        body: async (context) => {
+          const first = context.vars[paramNames[0]];
+          calls.push(["start", first]);
+
+          const delay = Type.isInteger(first) ? 4 - Number(first.value) : 0;
+          await new Promise((resolve) => setTimeout(resolve, delay));
+
+          calls.push(["end", first]);
+
+          return body(context);
+        },
+      },
+    ],
+    contextFixture(),
+  );
+}
+
 export function buildArgumentErrorMsg(argumentIndex, message) {
   return buildMultiArgumentErrorMsg([[argumentIndex, message]]);
 }
@@ -336,6 +365,23 @@ export function buildUndefinedFunctionErrorMsg(
 // Keep this message in sync with build_with_clause_error_msg in Hologram.Commons.TestUtils.
 export function buildWithClauseErrorMsg(arg) {
   return "no with clause matching:\n\n    " + Interpreter.inspect(arg) + "\n";
+}
+
+export function callsInOrder(elems) {
+  return elems.flatMap((elem) => [
+    ["start", elem],
+    ["end", elem],
+  ]);
+}
+
+export async function catchAsync(callable) {
+  try {
+    await callable();
+  } catch (e) {
+    return e;
+  }
+
+  return null;
 }
 
 // The real ScriptEvaluator.compile, which defineRuntimeGlobals replaces with compileInTestRealm.
@@ -1410,6 +1456,21 @@ export function registerWebApis() {
 // Hands the data layer to the runtime, as the runtime entry file of an app with a data model does.
 export function setDataLayer() {
   Hologram.dataLayer = DataLayer;
+}
+
+export function syncFunFixture(paramNames, body) {
+  return Type.anonymousFunction(
+    paramNames.length,
+    [
+      {
+        params: (_context) =>
+          paramNames.map((name) => Type.variablePattern(name)),
+        guards: [],
+        body,
+      },
+    ],
+    contextFixture(),
+  );
 }
 
 // Waits for asynchronous operations scheduled with setTimeout(..., 0) to complete.

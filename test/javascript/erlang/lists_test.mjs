@@ -7,13 +7,17 @@ import {
   assertBoxedFalse,
   assertBoxedStrictEqual,
   assertBoxedTrue,
+  asyncFunFixture,
   buildArgumentErrorMsg,
   buildCaseClauseErrorMsg,
   buildErlangErrorMsg,
   buildFunctionClauseErrorMsg,
   buildMatchErrorMsg,
+  callsInOrder,
+  catchAsync,
   contextFixture,
   defineRuntimeGlobals,
+  syncFunFixture,
 } from "../support/helpers.mjs";
 
 import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
@@ -94,66 +98,6 @@ function errorFrame(module, functionName, args, errorInfo = null) {
     errorInfo,
   };
 }
-
-// Builds an anonymous function whose body returns a promise. The earlier an
-// integer 1-3 first argument is in a list, the later the promise resolves, so a
-// port that doesn't wait for each callback before the next one gets the order
-// wrong. Each call logs its start and end to calls.
-function asyncFunFixture(paramNames, body, calls = []) {
-  return Type.anonymousFunction(
-    paramNames.length,
-    [
-      {
-        params: (_context) =>
-          paramNames.map((name) => Type.variablePattern(name)),
-        guards: [],
-        body: async (context) => {
-          const first = context.vars[paramNames[0]];
-          calls.push(["start", first]);
-
-          const delay = Type.isInteger(first) ? 4 - Number(first.value) : 0;
-          await new Promise((resolve) => setTimeout(resolve, delay));
-
-          calls.push(["end", first]);
-
-          return body(context);
-        },
-      },
-    ],
-    contextFixture(),
-  );
-}
-
-function syncFunFixture(paramNames, body) {
-  return Type.anonymousFunction(
-    paramNames.length,
-    [
-      {
-        params: (_context) =>
-          paramNames.map((name) => Type.variablePattern(name)),
-        guards: [],
-        body,
-      },
-    ],
-    contextFixture(),
-  );
-}
-
-async function catchAsync(callable) {
-  try {
-    await callable();
-  } catch (e) {
-    return e;
-  }
-
-  return null;
-}
-
-const callsInOrder = (elems) =>
-  elems.flatMap((elem) => [
-    ["start", elem],
-    ["end", elem],
-  ]);
 
 const funArity1 = syncFunFixture(["x"], (context) => context.vars.x);
 
@@ -5971,6 +5915,16 @@ describe("Erlang_Lists", () => {
       );
     });
 
+    it("raises FunctionClauseError in fsplit_1 without args if the second argument is an improper list with more than 2 proper elements", () => {
+      const list = Type.improperList([integer1, integer2, integer3, integer4]);
+
+      assertBoxedError(
+        () => sort(fun, list),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":lists.fsplit_1/6"),
+      );
+    });
+
     it("raises FunctionClauseError in fsplit_2 if the first comparison is false", () => {
       const list = Type.improperList([integer2, integer1, atomX]);
 
@@ -5987,6 +5941,37 @@ describe("Erlang_Lists", () => {
         () => sort(fun, list),
         "FunctionClauseError",
         expectedMessage,
+      );
+    });
+
+    it("raises CaseClauseError if the function returns a non-boolean", () => {
+      const nonBooleanFun = syncFunFixture(["a", "b"], (_context) => atomX);
+
+      assertBoxedError(
+        () => sort(nonBooleanFun, Type.list([integer3, integer1, integer2])),
+        "CaseClauseError",
+        buildCaseClauseErrorMsg(atomX),
+      );
+    });
+
+    it("raises CaseClauseError if the function returns a non-boolean for a two-element improper list", () => {
+      const nonBooleanFun = syncFunFixture(["a", "b"], (_context) => atomX);
+
+      assertBoxedError(
+        () => sort(nonBooleanFun, improperList),
+        "CaseClauseError",
+        buildCaseClauseErrorMsg(atomX),
+      );
+    });
+
+    it("raises CaseClauseError if the function returns a non-boolean for a longer improper list", () => {
+      const nonBooleanFun = syncFunFixture(["a", "b"], (_context) => atomX);
+      const list = Type.improperList([integer1, integer2, integer3, integer4]);
+
+      assertBoxedError(
+        () => sort(nonBooleanFun, list),
+        "CaseClauseError",
+        buildCaseClauseErrorMsg(atomX),
       );
     });
 
@@ -6178,6 +6163,37 @@ describe("Erlang_Lists", () => {
         () => sort(fun, list),
         "FunctionClauseError",
         buildFunctionClauseErrorMsg(":lists.fsplit_1/6"),
+      );
+    });
+
+    it("raises CaseClauseError if a callback resolves to a non-boolean", async () => {
+      const fun = asyncFunFixture(["a", "b"], (_context) => atomX);
+
+      await assertBoxedErrorAsync(
+        () => sort(fun, Type.list([integer3, integer1, integer2])),
+        "CaseClauseError",
+        buildCaseClauseErrorMsg(atomX),
+      );
+    });
+
+    it("raises CaseClauseError if a callback resolves to a non-boolean for a two-element improper list", async () => {
+      const fun = asyncFunFixture(["a", "b"], (_context) => atomX);
+
+      await assertBoxedErrorAsync(
+        () => sort(fun, improperList),
+        "CaseClauseError",
+        buildCaseClauseErrorMsg(atomX),
+      );
+    });
+
+    it("raises CaseClauseError if a callback resolves to a non-boolean for a longer improper list", async () => {
+      const fun = asyncFunFixture(["a", "b"], (_context) => atomX);
+      const list = Type.improperList([integer1, integer2, integer3, integer4]);
+
+      await assertBoxedErrorAsync(
+        () => sort(fun, list),
+        "CaseClauseError",
+        buildCaseClauseErrorMsg(atomX),
       );
     });
 

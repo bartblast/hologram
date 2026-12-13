@@ -7,6 +7,7 @@ import {
   assertBoxedFalse,
   assertBoxedStrictEqual,
   assertBoxedTrue,
+  asyncFunFixture,
   buildArgumentErrorMsg,
   buildBadArityErrorMsg,
   buildBadFunctionErrorMsg,
@@ -15,6 +16,7 @@ import {
   buildUndefinedFunctionErrorMsg,
   contextFixture,
   defineRuntimeGlobals,
+  syncFunFixture,
 } from "../support/helpers.mjs";
 
 import {defineModule1Fixture as defineErlangModule1Fixture} from "../support/fixtures/ex_js_consistency/erlang/module_1.mjs";
@@ -1966,6 +1968,56 @@ describe("Erlang", () => {
         () => apply(funMultipleArgs, args),
         "BadArityError",
         buildBadArityErrorMsg(funMultipleArgs, args.data),
+      );
+    });
+  });
+
+  // The server has no async version, so these have no Elixir consistency
+  // tests: the sync version's tests cover the behavior the two share.
+  describe("apply@async/2", () => {
+    const apply = Erlang["apply@async/2"];
+
+    const body = (context) => Erlang["+/2"](context.vars.a, context.vars.b);
+    const args = Type.list([Type.integer(1), Type.integer(2)]);
+
+    it("calls a callback that returns a value", async () => {
+      const fun = syncFunFixture(["a", "b"], body);
+
+      assert.deepStrictEqual(await apply(fun, args), Type.integer(3));
+    });
+
+    it("waits for a callback that returns a promise", async () => {
+      const fun = asyncFunFixture(["a", "b"], body);
+
+      assert.deepStrictEqual(await apply(fun, args), Type.integer(3));
+    });
+
+    it("raises BadFunctionError if the first argument is not a function", async () => {
+      await assertBoxedErrorAsync(
+        () => apply(Type.atom("not_a_function"), Type.list()),
+        "BadFunctionError",
+        buildBadFunctionErrorMsg(Type.atom("not_a_function")),
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not a proper list", async () => {
+      const fun = asyncFunFixture(["a", "b"], body);
+
+      await assertBoxedErrorAsync(
+        () => apply(fun, Type.improperList([Type.integer(1), Type.integer(2)])),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises BadArityError if arity doesn't match", async () => {
+      const fun = asyncFunFixture(["a", "b"], body);
+      const oneArg = Type.list([Type.integer(1)]);
+
+      await assertBoxedErrorAsync(
+        () => apply(fun, oneArg),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, oneArg.data),
       );
     });
   });
