@@ -121,8 +121,8 @@ defmodule Hologram.Reflection do
   `query_shapes` holds the shapes of the queries the module writes on an entity type, which the query
   stages record into a persisted attribute (see `Hologram.Query.Shape`).
   The route is recorded as written: a route built at runtime (with interpolation, say) is nil here, and
-  `Hologram.Compiler.validate_page_modules/2` checks that every page other than an error page has a route
-  and that it is a string.
+  `Hologram.Compiler.validate_page_modules/2` checks that every page other than an error page has a route,
+  that it is a string and that it has no empty segment (a leading slash and one trailing slash are fine).
   Returns nil when the BEAM is not an Elixir module (no `__info__/1` in its export table, as for an Erlang
   source named `Elixir.Something.erl`). Accepts the BEAM file path or the BEAM binary; with a binary, mtime
   and size are nil.
