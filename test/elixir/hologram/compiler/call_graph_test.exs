@@ -2319,6 +2319,120 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
+  describe "list_async_copy_mfas/2" do
+    test "lists the Elixir functions a waiting function reaches" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
+        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, {OtherModule, :fun, 2})
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new([{MyModule, :helper, 1}, {OtherModule, :fun, 2}])
+    end
+
+    test "doesn't list functions only plain code reaches" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
+        |> add_edge({MyModule, :plain, 1}, {MyModule, :helper, 1})
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new()
+    end
+
+    test "doesn't list the waiting functions" do
+      async_mfas =
+        MapSet.new([{MyModule, :action, 3}, {MyModule, :fetch, 1}, {Task, :await, 1}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {MyModule, :fetch, 1})
+        |> add_edge({MyModule, :fetch, 1}, {Task, :await, 1})
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new()
+    end
+
+    test "doesn't list Erlang functions" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {:lists, :map, 2})
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new()
+    end
+
+    test "doesn't list manually ported functions" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {URI, :encode, 2})
+        |> list_async_copy_mfas(async_mfas)
+
+      assert {URI, :encode, 2} in manually_ported_elixir_mfas()
+      assert result == MapSet.new()
+    end
+
+    test "doesn't list dynamic call vertices" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+      dynamic_call = {:dynamic_call, {MyModule, :action, 3}, :fun, 1, :open}
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, dynamic_call)
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new()
+    end
+
+    test "doesn't list module vertices or follow their edges" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, OtherModule)
+        |> add_edge(OtherModule, {OtherModule, :fun, 1})
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new()
+    end
+
+    test "lists the implementations of a reached protocol" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {MyProtocol, :fun, 1})
+        |> add_edge({MyProtocol, :fun, 1}, {MyProtocol.Atom, :__impl__, 1})
+        |> add_edge({MyProtocol, :fun, 1}, {MyProtocol.Atom, :fun, 1})
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result ==
+               MapSet.new([
+                 {MyProtocol, :fun, 1},
+                 {MyProtocol.Atom, :__impl__, 1},
+                 {MyProtocol.Atom, :fun, 1}
+               ])
+    end
+
+    test "does not copy the graph out of the agent" do
+      call_graph = add_edge(start(), {MyModule, :action, 3}, {MyModule, :helper, 1})
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result = call_without_copying_graph(fn -> list_async_copy_mfas(call_graph, async_mfas) end)
+
+      assert result == MapSet.new([{MyModule, :helper, 1}])
+    end
+  end
+
   describe "list_async_mfas/1" do
     test "returns empty set when Task.await/1 is not in the graph" do
       result =

@@ -1123,6 +1123,21 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
+  Returns the MFAs that get a waiting copy: the Elixir functions the given async MFAs (see
+  `list_async_mfas/1`) reach, so the ones code that waits can call, except the async MFAs
+  themselves, which wait already, and the manually ported functions, which have no compiled body.
+  Protocol functions lead to their implementations, so a reached protocol's implementations are
+  listed too. Module vertices aren't followed, as in `list_async_mfas/1`.
+
+  Must be called on the original call graph before `remove_manually_ported_mfas/1`, like
+  `list_async_mfas/1`. The walk runs inside the call graph's agent, so the graph is not copied out.
+  """
+  @spec list_async_copy_mfas(t, MapSet.t(mfa)) :: MapSet.t(mfa)
+  def list_async_copy_mfas(call_graph, async_mfas) do
+    read_graph(call_graph.pid, &list_async_copy_mfas_in_graph(&1, async_mfas))
+  end
+
+  @doc """
   Returns a MapSet of MFAs that transitively call `Task.await/1`.
 
   Must be called on the original call graph before `remove_manually_ported_mfas/1`
@@ -2679,6 +2694,24 @@ defmodule Hologram.Compiler.CallGraph do
 
   defp layout_module(page_module, module_info_plt) do
     fact(module_info_plt, page_module, :layout_module) || page_module.__layout_module__()
+  end
+
+  # Only the name of a module is read, so the walk can't raise inside the agent: an Erlang module
+  # has no Elixir function to copy.
+  defp list_async_copy_mfas_in_graph(graph, async_mfas) do
+    manually_ported_mfas = MapSet.new(@manually_ported_elixir_mfas)
+
+    graph
+    |> Digraph.reachable(MapSet.to_list(async_mfas), opaque_vertex?: &is_atom/1)
+    |> Enum.filter(fn
+      {module, _function, _arity} = mfa ->
+        Reflection.alias?(module) and not MapSet.member?(async_mfas, mfa) and
+          not MapSet.member?(manually_ported_mfas, mfa)
+
+      _vertex ->
+        false
+    end)
+    |> MapSet.new()
   end
 
   defp list_async_mfas_in_graph(graph) do

@@ -365,6 +365,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
   # A module of the test build that no page and no runtime function reaches.
   @unreached_module Hologram.Test.Fixtures.Compiler.CallGraph.Module9
 
+  # A page no other page's bundle holds, whose copies the tests fake a change of.
+  @copy_page Hologram.Test.Fixtures.UI.Link.Module3
+
   # A module no page reaches that writes queries on an entity type, and the need of its read.
   @query_shape_module Hologram.Test.Fixtures.Query.Shape.Module1
   @query_shape_need %{
@@ -974,6 +977,13 @@ defmodule Mix.Tasks.Compile.HologramTest do
     Cache.put_runtime(%{runtime | bundle_info: old_bundle_info})
 
     old_bundle_info
+  end
+
+  # Adds the MFA to the kept copy MFAs, as if an earlier compile had listed a copy of it.
+  defp put_kept_copy_mfa(mfa) do
+    %{encoding_inputs: encoding_inputs} = cache_state()
+    copy_mfas = MapSet.put(encoding_inputs.async_copy_mfas, mfa)
+    Cache.put_encoding_inputs(%{encoding_inputs | async_copy_mfas: copy_mfas})
   end
 
   # Makes the first kept pages by name pending, so that a run rebuilds them with no edit, and
@@ -4371,6 +4381,77 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert PLT.get(encode_plt, {Module2, :marker, 0}) == :error
     end
 
+    test "changed copy MFAs drop the encodings of the modules whose copies changed only", %{
+      opts: opts
+    } do
+      run(opts)
+
+      %{encode_plt: encode_plt} = cache_state()
+      put_kept_copy_mfa({@copy_page, :copied, 0})
+
+      # The copy MFAs are walked again only when the graph changes, so another page is edited.
+      fake_edit(Module1)
+      PLT.put(encode_plt, {@copy_page, :marker, 0}, "marker")
+      PLT.put(encode_plt, {Module2, :marker, 0}, "marker")
+
+      run(opts)
+
+      assert PLT.get(encode_plt, {@copy_page, :marker, 0}) == :error
+      assert PLT.get(encode_plt, {Module2, :marker, 0}) == {:ok, "marker"}
+    end
+
+    test "changed copy MFAs rebuild the bundles that hold a module whose copies changed only", %{
+      opts: opts
+    } do
+      run(opts)
+
+      put_kept_copy_mfa({@copy_page, :copied, 0})
+      fake_edit(Module1)
+
+      # The edited page and the page whose copies changed. Without the copy change the edit
+      # rebuilds one bundle (see the test below).
+      assert count_built_bundles(fn -> run(opts) end) == 2
+
+      test_page_bundles(opts)
+    end
+
+    test "changed copy MFAs of a runtime module rebuild the runtime bundle", %{opts: opts} do
+      run(opts)
+
+      {module, _function, _arity} =
+        Enum.find(cache_state().runtime.mfas, fn {module, _function, _arity} ->
+          Reflection.alias?(module)
+        end)
+
+      put_kept_copy_mfa({module, :copied, 0})
+      fake_edit(Module1)
+
+      assert count_calls({Compiler, :create_runtime_entry_file, 6}, fn -> run(opts) end) == 1
+    end
+
+    test "changed copy MFAs of a chunk module rebuild the chunk bundles that hold it", %{
+      opts: opts
+    } do
+      run(opts)
+
+      module = Enum.min(cache_state().chunks.modules)
+
+      put_kept_copy_mfa({module, :copied, 0})
+      fake_edit(Module1)
+
+      assert count_calls({Compiler, :create_chunk_entry_files, 5}, fn -> run(opts) end) == 1
+    end
+
+    test "an edit with the copy MFAs unchanged rebuilds only the bundles the edit reaches", %{
+      opts: opts
+    } do
+      run(opts)
+
+      fake_edit(Module1)
+
+      assert count_built_bundles(fn -> run(opts) end) == 1
+    end
+
     test "a changed client stacktraces setting empties the kept encodings", %{opts: opts} do
       run(opts)
       put_pending_kept_pages(1)
@@ -4385,8 +4466,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "keeps what the encodings were made with", %{opts: opts} do
       run(opts)
 
-      assert %{async_mfas: %MapSet{}, client_stacktraces?: stacktraces?} =
-               cache_state().encoding_inputs
+      assert %{
+               async_copy_mfas: %MapSet{},
+               async_mfas: %MapSet{},
+               client_stacktraces?: stacktraces?
+             } = cache_state().encoding_inputs
 
       assert stacktraces? == Hologram.client_stacktraces?()
     end
@@ -5958,6 +6042,20 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_calls({CallGraph, :list_async_mfas, 1}, fn -> run(opts) end) == 0
     end
 
+    test "a run with no changes walks no copy MFAs", %{opts: opts} do
+      run(opts)
+
+      assert count_calls({CallGraph, :list_async_copy_mfas, 2}, fn -> run(opts) end) == 0
+    end
+
+    test "an edit of a page walks the copy MFAs again", %{opts: opts} do
+      run(opts)
+
+      fake_edit(Module1)
+
+      assert count_calls({CallGraph, :list_async_copy_mfas, 2}, fn -> run(opts) end) == 1
+    end
+
     test "an edit of a page walks the async MFAs again", %{opts: opts} do
       run(opts)
 
@@ -5973,6 +6071,16 @@ defmodule Mix.Tasks.Compile.HologramTest do
       %{call_graph: call_graph, encoding_inputs: encoding_inputs} = cache_state()
 
       assert encoding_inputs.async_mfas == CallGraph.list_async_mfas(call_graph)
+    end
+
+    test "the kept copy MFAs are the ones a walk finds", %{opts: opts} do
+      run(opts)
+      run(opts)
+
+      %{call_graph: call_graph, encoding_inputs: encoding_inputs} = cache_state()
+      copy_mfas = CallGraph.list_async_copy_mfas(call_graph, encoding_inputs.async_mfas)
+
+      assert encoding_inputs.async_copy_mfas == copy_mfas
     end
 
     test "a run with no changes does not analyse the runtime", %{opts: opts} do

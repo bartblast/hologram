@@ -580,6 +580,21 @@ defmodule Mix.Tasks.Compile.Hologram do
       # Must be computed before remove_manually_ported_mfas/1 strips the Task.await/1 vertex.
       async_mfas = list_async_mfas(cache.encoding_inputs, call_graph, graph_unchanged?)
 
+      # The functions that get a waiting copy, listed on the same graph. The copy MFAs are a forward
+      # walk, so an edit can add or remove copies in modules that don't reach the edited ones:
+      # those modules' encodings are dropped and the bundles that hold them rebuilt, as if they
+      # were edited (see copy_changed_modules/2).
+      async_copy_mfas =
+        list_async_copy_mfas(cache.encoding_inputs, call_graph, async_mfas, graph_unchanged?)
+
+      async_sets = %{copy_mfas: async_copy_mfas, mfas: async_mfas}
+
+      copy_changed_modules = copy_changed_modules(cache.encoding_inputs, async_copy_mfas)
+
+      # The modules whose JavaScript can differ from what the kept bundles hold, which the bundle
+      # keep checks below read.
+      bundle_reaching_modules = MapSet.union(reaching_modules, copy_changed_modules)
+
       runtime_kept? = runtime_kept?(cache.runtime, graph_unchanged?, module_digests_diff)
 
       # What the data layer derives from the build (see derive_data_layer!/1) is kept whole while
@@ -736,7 +751,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           page_mfas_plt: cache.page_mfas_plt,
           pages_plt: cache.pages_plt,
           pending_pages: cache.pending_pages,
-          reaching_modules: reaching_modules,
+          reaching_modules: bundle_reaching_modules,
           static_dir: opts[:static_dir],
           rebuild_all?: runtime_js_bindings_changed?(cache.runtime, runtime_js_binding_modules),
           relist_all?:
@@ -802,9 +817,11 @@ defmodule Mix.Tasks.Compile.Hologram do
       # Hologram.Compiler.Cache): each reachable function's JavaScript is produced once and read back
       # by every entry file that needs it, in this compile and the next ones. What a function's
       # JavaScript depends on besides its module's IR is compared with what the kept encodings were
-      # made with; while it holds, only the functions of the edited modules and of the ones that
-      # depend on a changed entity type's struct are encoded again.
+      # made with; while it holds, only the functions of the edited modules, of the ones that
+      # depend on a changed entity type's struct and of the ones whose copies changed are encoded
+      # again.
       encoding_inputs = %{
+        async_copy_mfas: async_copy_mfas,
         async_mfas: async_mfas,
         client_stacktraces?: Hologram.client_stacktraces?()
       }
@@ -813,7 +830,8 @@ defmodule Mix.Tasks.Compile.Hologram do
         cache.encode_plt
         |> patch_encode_plt(cache.encoding_inputs, encoding_inputs, ir_diff)
         |> Compiler.delete_module_encodings(
-          dropped_modules ++ module_digests_diff.removed_modules
+          dropped_modules ++
+            module_digests_diff.removed_modules ++ MapSet.to_list(copy_changed_modules)
         )
 
       # The stack trace metadata of every module, which the bundles look up instead of asking the
@@ -848,7 +866,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       client_config = Compiler.client_config()
 
       runtime_entry_files_info =
-        if keep_runtime_bundle?(cache.runtime, reaching_modules,
+        if keep_runtime_bundle?(cache.runtime, bundle_reaching_modules,
              app_versions: app_versions,
              client_config: client_config,
              js_binding_modules: runtime_js_binding_modules,
@@ -871,7 +889,7 @@ defmodule Mix.Tasks.Compile.Hologram do
               runtime_mfas,
               ir_plt,
               encode_plt,
-              async_mfas,
+              async_sets,
               app_versions,
               entry_file_opts
             )
@@ -891,20 +909,20 @@ defmodule Mix.Tasks.Compile.Hologram do
           chunk_mfas_by_signature,
           ir_plt,
           encode_plt,
-          async_mfas,
+          async_sets,
           Keyword.merge(chunk_entry_file_opts,
             held_types: held_types,
             sizes:
               reusable_chunk_sizes(
                 cache.chunks,
-                reaching_modules,
-                cache.encoding_inputs == encoding_inputs
+                bundle_reaching_modules,
+                encoding_inputs_kept?(cache.encoding_inputs, encoding_inputs)
               )
           )
         )
 
       kept_chunk_bundles_info =
-        keep_chunk_bundles(cache.chunks, chunks, reaching_modules,
+        keep_chunk_bundles(cache.chunks, chunks, bundle_reaching_modules,
           js_bindings_changed?:
             runtime_js_bindings_changed?(cache.runtime, runtime_js_binding_modules),
           js_fingerprints: js_fingerprints,
@@ -920,7 +938,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           chunks_to_build,
           ir_plt,
           encode_plt,
-          async_mfas,
+          async_sets,
           chunk_entry_file_opts
         )
 
@@ -1022,7 +1040,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         # batch reaches it first. Stopped with the supervisor.
         analyses: PLT.start(supervisor: sup),
         app_versions: app_versions,
-        async_mfas: async_mfas,
+        async_sets: async_sets,
         call_graph: call_graph_for_pages,
         chunk_entry_files_info: chunk_entry_files_info,
         chunk_sizes: chunk_sizes,
@@ -1378,7 +1396,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       |> Compiler.create_page_entry_files(
         context.ir_plt,
         context.encode_plt,
-        context.async_mfas,
+        context.async_sets,
         context.runtime_js_binding_modules,
         context.entry_file_opts
       )
@@ -1455,13 +1473,13 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   # The entry files of the given chunks (see Hologram.Compiler.create_chunk_entry_files/5), the IR
   # their functions read built first. None for no chunk.
-  defp create_chunk_entry_files(chunks, _ir_plt, _encode_plt, _async_mfas, _opts)
+  defp create_chunk_entry_files(chunks, _ir_plt, _encode_plt, _async_sets, _opts)
        when chunks == %{},
        do: []
 
-  defp create_chunk_entry_files(chunks, ir_plt, encode_plt, async_mfas, opts) do
+  defp create_chunk_entry_files(chunks, ir_plt, encode_plt, async_sets, opts) do
     build_chunk_ir!(chunks, ir_plt, opts[:module_info_plt])
-    Compiler.create_chunk_entry_files(chunks, ir_plt, encode_plt, async_mfas, opts)
+    Compiler.create_chunk_entry_files(chunks, ir_plt, encode_plt, async_sets, opts)
   end
 
   # The call graph and the module infos are the before picture of the next VM's first compile (see
@@ -1790,12 +1808,12 @@ defmodule Mix.Tasks.Compile.Hologram do
   # again folds them with the kept sizes it can reuse (see reusable_chunk_sizes/3), so that a
   # chunk whose functions and modules are untouched is not rendered again, nor its IR built or its
   # functions encoded in a new VM.
-  defp fold_chunks(true, kept_chunks, _listed, _ir_plt, _encode_plt, _async_mfas, _opts) do
+  defp fold_chunks(true, kept_chunks, _listed, _ir_plt, _encode_plt, _async_sets, _opts) do
     %{chunks: kept_chunks.mfas_by_signature, sizes: kept_chunks.sizes}
   end
 
-  defp fold_chunks(false, _kept_chunks, listed, ir_plt, encode_plt, async_mfas, opts) do
-    Compiler.fold_chunks(listed, ir_plt, encode_plt, async_mfas, opts)
+  defp fold_chunks(false, _kept_chunks, listed, ir_plt, encode_plt, async_sets, opts) do
+    Compiler.fold_chunks(listed, ir_plt, encode_plt, async_sets, opts)
   end
 
   defp forget_removed_pages(pages_plt, page_modules) do
@@ -2385,16 +2403,40 @@ defmodule Mix.Tasks.Compile.Hologram do
     do: {%{}, page_modules}
 
   # With the inputs unchanged, the edited modules' encodings are dropped and the rest are kept; a
-  # removed module's go with the delete that follows, with the modules the IR prune drops. Changed
-  # inputs, or none kept (a cold compile), empty the PLT: a change in the async MFAs can change the
-  # JavaScript of functions in modules the edit did not touch, the callers of a function that starts
-  # or stops awaiting, so everything is encoded again for that one compile.
+  # removed module's go with the delete that follows, with the modules the IR prune drops and the
+  # modules whose copies changed. Changed inputs, or none kept (a cold compile), empty the PLT: a
+  # change in the async MFAs can change the JavaScript of functions in modules the edit did not
+  # touch, the callers of a function that starts or stops awaiting, so everything is encoded again
+  # for that one compile. The copy MFAs aren't compared (see encoding_inputs_kept?/2).
   defp patch_encode_plt(encode_plt, kept_inputs, inputs, ir_diff) do
-    if kept_inputs == inputs do
+    if encoding_inputs_kept?(kept_inputs, inputs) do
       Compiler.delete_module_encodings(encode_plt, ir_diff.edited_modules)
     else
       PLT.reset(encode_plt)
     end
+  end
+
+  # The modules of the functions that entered or left the copy MFAs since the kept encoding inputs,
+  # all the copy MFAs' modules when none are kept. A function's copy is part of its module's
+  # encoding, so only these modules' encodings change with the copy MFAs, which is why the copy
+  # MFAs stay out of the encoding inputs comparison: a change empties no encode PLT.
+  defp copy_changed_modules(%{async_copy_mfas: kept_copy_mfas}, async_copy_mfas) do
+    kept_copy_mfas
+    |> MapSet.difference(async_copy_mfas)
+    |> MapSet.union(MapSet.difference(async_copy_mfas, kept_copy_mfas))
+    |> MapSet.new(fn {module, _function, _arity} -> module end)
+  end
+
+  defp copy_changed_modules(_kept_inputs, async_copy_mfas) do
+    MapSet.new(async_copy_mfas, fn {module, _function, _arity} -> module end)
+  end
+
+  # Whether the kept encodings were made with the given inputs, the copy MFAs aside (see
+  # copy_changed_modules/2).
+  defp encoding_inputs_kept?(nil, _inputs), do: false
+
+  defp encoding_inputs_kept?(kept_inputs, inputs) do
+    Map.delete(kept_inputs, :async_copy_mfas) == Map.delete(inputs, :async_copy_mfas)
   end
 
   # The kept chunk sizes a compile can fold with again: a size holds while the chunk's functions are
@@ -2490,6 +2532,19 @@ defmodule Mix.Tasks.Compile.Hologram do
   defp language_server_build?(opts) do
     path_components = Path.split(opts[:build_dir])
     Enum.any?(@ls_build_dirs, fn dir -> dir in path_components end)
+  end
+
+  # The copy MFAs are a walk of the graph from the async MFAs, kept and listed like them.
+  defp list_async_copy_mfas(
+         %{async_copy_mfas: async_copy_mfas},
+         _call_graph,
+         _async_mfas,
+         true
+       ),
+       do: async_copy_mfas
+
+  defp list_async_copy_mfas(_kept_inputs, call_graph, async_mfas, _graph_unchanged?) do
+    CallGraph.list_async_copy_mfas(call_graph, async_mfas)
   end
 
   # The async MFAs are a walk of the graph, so a compile that left the graph as it was finds the ones

@@ -9,11 +9,14 @@ defmodule Hologram.Compiler.Context do
   # didn't hold, never a raise, so its calls record no line.
   # ir_plt is the IR PLT of the compile being encoded, when there is one; it answers
   # which modules are Elixir modules without consulting their code path.
+  # async_copy_mfas are the functions that get a waiting copy (see
+  # CallGraph.list_async_copy_mfas/2).
   # literal_sets? says the code being encoded has a place where the sets of
   # literals it looks values up in get declared.
   @type t :: %__MODULE__{
           arity: non_neg_integer | nil,
           async?: bool,
+          async_copy_mfas: MapSet.t(mfa),
           async_mfas: MapSet.t(mfa),
           function: atom | nil,
           guard?: bool,
@@ -26,6 +29,7 @@ defmodule Hologram.Compiler.Context do
 
   defstruct arity: nil,
             async?: false,
+            async_copy_mfas: MapSet.new(),
             async_mfas: MapSet.new(),
             function: nil,
             guard?: false,

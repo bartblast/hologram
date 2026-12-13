@@ -142,6 +142,13 @@ defmodule Hologram.Compiler do
   ]
 
   @typedoc """
+  The sets of functions the encoder compiles as code that waits: `mfas`, the functions whose calls
+  lead to `Task.await/1` (see `CallGraph.list_async_mfas/1`), and `copy_mfas`, the functions that get
+  a waiting copy (see `CallGraph.list_async_copy_mfas/2`).
+  """
+  @type async_sets :: %{copy_mfas: MapSet.t(mfa), mfas: MapSet.t(mfa)}
+
+  @typedoc """
   The definition of every derived field of a build, keyed by entity type and field name, and the
   modules a walk followed calls into resolving them - besides the entity types, the modules whose
   edits can change a definition (see `resolve_derived_definitions/2`).
@@ -637,10 +644,10 @@ defmodule Hologram.Compiler do
 
   Takes the options `build_page_js/5` takes.
   """
-  @spec build_chunk_js([mfa], PLT.t(), PLT.t(), MapSet.t(mfa), T.opts()) :: String.t()
-  def build_chunk_js(mfas, ir_plt, encode_plt, async_mfas, opts) do
+  @spec build_chunk_js([mfa], PLT.t(), PLT.t(), async_sets, T.opts()) :: String.t()
+  def build_chunk_js(mfas, ir_plt, encode_plt, async_sets, opts) do
     %{defs: defs, import_statements: import_statements} =
-      render_script_parts(mfas, ir_plt, encode_plt, async_mfas, opts)
+      render_script_parts(mfas, ir_plt, encode_plt, async_sets, opts)
 
     """
     "use strict";#{import_statements}
@@ -1206,12 +1213,12 @@ defmodule Hologram.Compiler do
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_page_js_5/README.md
   """
-  @spec build_page_js([mfa], PLT.t(), PLT.t(), MapSet.t(mfa), T.opts()) :: String.t()
-  def build_page_js(mfas, ir_plt, encode_plt, async_mfas, opts) do
+  @spec build_page_js([mfa], PLT.t(), PLT.t(), async_sets, T.opts()) :: String.t()
+  def build_page_js(mfas, ir_plt, encode_plt, async_sets, opts) do
     js_dir = Keyword.fetch!(opts, :js_dir)
 
     %{defs: defs, import_statements: import_statements} =
-      render_script_parts(mfas, ir_plt, encode_plt, async_mfas, opts)
+      render_script_parts(mfas, ir_plt, encode_plt, async_sets, opts)
 
     """
     "use strict";
@@ -1264,11 +1271,11 @@ defmodule Hologram.Compiler do
           list(mfa),
           PLT.t(),
           PLT.t(),
-          MapSet.t(mfa),
+          async_sets,
           keyword(String.t()),
           T.opts()
         ) :: String.t()
-  def build_runtime_js(runtime_mfas, ir_plt, encode_plt, async_mfas, app_versions, opts) do
+  def build_runtime_js(runtime_mfas, ir_plt, encode_plt, async_sets, app_versions, opts) do
     js_dir = Keyword.fetch!(opts, :js_dir)
     subsystem_keys = Keyword.fetch!(opts, :subsystems)
     subsystems = Enum.map(subsystem_keys, &fetch_optional_runtime_subsystem!/1)
@@ -1310,7 +1317,7 @@ defmodule Hologram.Compiler do
 
     elixir_function_defs =
       runtime_mfas
-      |> render_elixir_function_defs(ir_plt, encode_plt, async_mfas, opts[:module_info_plt])
+      |> render_elixir_function_defs(ir_plt, encode_plt, async_sets, opts[:module_info_plt])
       |> render_block()
 
     module_metadata_registration =
@@ -1626,15 +1633,15 @@ defmodule Hologram.Compiler do
           %{MapSet.t(module) => [mfa]},
           PLT.t(),
           PLT.t(),
-          MapSet.t(mfa),
+          async_sets,
           T.opts()
         ) :: list({MapSet.t(module), String.t(), T.file_path()})
-  def create_chunk_entry_files(mfas_by_signature, ir_plt, encode_plt, async_mfas, opts) do
+  def create_chunk_entry_files(mfas_by_signature, ir_plt, encode_plt, async_sets, opts) do
     script_opts = chunk_script_opts(opts)
 
     mfas_by_signature
     |> Enum.flat_map(fn {_signature, mfas} -> mfas end)
-    |> encode_reachable_functions(ir_plt, encode_plt, async_mfas, opts[:module_info_plt])
+    |> encode_reachable_functions(ir_plt, encode_plt, async_sets, opts[:module_info_plt])
 
     mfas_by_signature
     |> Enum.map(fn {signature, mfas} -> {signature, chunk_signature_digest(signature), mfas} end)
@@ -1642,7 +1649,7 @@ defmodule Hologram.Compiler do
     |> TaskUtils.map_concurrently(fn {signature, signature_digest, mfas} ->
       entry_file_path =
         mfas
-        |> build_chunk_js(ir_plt, encode_plt, async_mfas, script_opts)
+        |> build_chunk_js(ir_plt, encode_plt, async_sets, script_opts)
         |> create_entry_file("chunk-" <> signature_digest, opts[:tmp_dir])
 
       {signature, signature_digest, entry_file_path}
@@ -1664,7 +1671,7 @@ defmodule Hologram.Compiler do
           list({module, list(mfa)}),
           PLT.t(),
           PLT.t(),
-          MapSet.t(mfa),
+          async_sets,
           MapSet.t(module),
           T.opts()
         ) :: list({module, T.file_path()})
@@ -1672,7 +1679,7 @@ defmodule Hologram.Compiler do
         mfas_by_page,
         ir_plt,
         encode_plt,
-        async_mfas,
+        async_sets,
         runtime_js_binding_modules,
         opts
       ) do
@@ -1681,14 +1688,14 @@ defmodule Hologram.Compiler do
 
     mfas_by_page
     |> Enum.flat_map(fn {_page_module, mfas} -> mfas end)
-    |> encode_reachable_functions(ir_plt, encode_plt, async_mfas, module_info_plt)
+    |> encode_reachable_functions(ir_plt, encode_plt, async_sets, module_info_plt)
 
     TaskUtils.map_concurrently(mfas_by_page, fn {page_module, mfas} ->
       entry_name = Reflection.module_name(page_module)
 
       entry_file_path =
         mfas
-        |> build_page_js(ir_plt, encode_plt, async_mfas,
+        |> build_page_js(ir_plt, encode_plt, async_sets,
           js_dir: opts[:js_dir],
           module_info_plt: module_info_plt,
           module_metadata: opts[:module_metadata],
@@ -1711,13 +1718,13 @@ defmodule Hologram.Compiler do
           list(mfa),
           PLT.t(),
           PLT.t(),
-          MapSet.t(mfa),
+          async_sets,
           keyword(String.t()),
           T.opts()
         ) :: T.file_path()
-  def create_runtime_entry_file(runtime_mfas, ir_plt, encode_plt, async_mfas, app_versions, opts) do
+  def create_runtime_entry_file(runtime_mfas, ir_plt, encode_plt, async_sets, app_versions, opts) do
     runtime_mfas
-    |> build_runtime_js(ir_plt, encode_plt, async_mfas, app_versions,
+    |> build_runtime_js(ir_plt, encode_plt, async_sets, app_versions,
       js_dir: opts[:js_dir],
       module_info_plt: opts[:module_info_plt],
       module_metadata: opts[:module_metadata],
@@ -1850,8 +1857,8 @@ defmodule Hologram.Compiler do
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/encode_reachable_functions_5/README.md
   """
-  @spec encode_reachable_functions([mfa], PLT.t(), PLT.t(), MapSet.t(mfa), PLT.t() | nil) :: :ok
-  def encode_reachable_functions(mfas, ir_plt, encode_plt, async_mfas, module_info_plt) do
+  @spec encode_reachable_functions([mfa], PLT.t(), PLT.t(), async_sets, PLT.t() | nil) :: :ok
+  def encode_reachable_functions(mfas, ir_plt, encode_plt, async_sets, module_info_plt) do
     mfas
     |> Enum.uniq()
     |> group_mfas_by_module()
@@ -1867,7 +1874,13 @@ defmodule Hologram.Compiler do
         |> Enum.reject(&function_encoded?(encode_plt, module, &1))
 
       if missing != [] do
-        context = %Context{async_mfas: async_mfas, ir_plt: ir_plt, module: module}
+        context = %Context{
+          async_copy_mfas: async_sets.copy_mfas,
+          async_mfas: async_sets.mfas,
+          ir_plt: ir_plt,
+          module: module
+        }
+
         encode_missing_module_functions(missing, module, ir_plt, encode_plt, context)
       end
     end)
@@ -1911,9 +1924,9 @@ defmodule Hologram.Compiler do
   once. Takes the options `create_chunk_entry_files/5` takes, plus `:sizes` and `:held_types`, which
   `fold_small_chunks/3` takes.
   """
-  @spec fold_chunks(%{MapSet.t(module) => [mfa]}, PLT.t(), PLT.t(), MapSet.t(mfa), T.opts()) ::
+  @spec fold_chunks(%{MapSet.t(module) => [mfa]}, PLT.t(), PLT.t(), async_sets, T.opts()) ::
           %{chunks: %{MapSet.t(module) => [mfa]}, sizes: %{[mfa] => non_neg_integer}}
-  def fold_chunks(mfas_by_signature, ir_plt, encode_plt, async_mfas, opts) do
+  def fold_chunks(mfas_by_signature, ir_plt, encode_plt, async_sets, opts) do
     module_info_plt = opts[:module_info_plt]
     script_opts = chunk_script_opts(opts)
     known_sizes = opts[:sizes] || %{}
@@ -1927,12 +1940,12 @@ defmodule Hologram.Compiler do
     |> list_ir_modules(module_info_plt)
     |> then(&build_missing_ir!(ir_plt, &1))
 
-    encode_reachable_functions(mfas_to_size, ir_plt, encode_plt, async_mfas, module_info_plt)
+    encode_reachable_functions(mfas_to_size, ir_plt, encode_plt, async_sets, module_info_plt)
 
     sizes =
       chunks_to_size
       |> TaskUtils.map_concurrently(fn {_signature, mfas} ->
-        %{defs: defs} = render_script_parts(mfas, ir_plt, encode_plt, async_mfas, script_opts)
+        %{defs: defs} = render_script_parts(mfas, ir_plt, encode_plt, async_sets, script_opts)
         {mfas, byte_size(defs)}
       end)
       |> Map.new()
@@ -6684,7 +6697,7 @@ defmodule Hologram.Compiler do
   # Functions are listed by module, then function name, then arity. The module order is the
   # sort below; the order within a module comes from IR.aggregate_module_funs/1 on the protocol
   # path and from the sort in render_module_function_defs/7 on the cached one.
-  defp render_elixir_function_defs(mfas, ir_plt, encode_plt, async_mfas, module_info_plt) do
+  defp render_elixir_function_defs(mfas, ir_plt, encode_plt, async_sets, module_info_plt) do
     mfas_by_module =
       mfas
       |> filter_elixir_mfas(ir_plt)
@@ -6701,7 +6714,7 @@ defmodule Hologram.Compiler do
         reachable_modules,
         ir_plt,
         encode_plt,
-        async_mfas,
+        async_sets,
         module_info_plt
       )
     end)
@@ -6774,10 +6787,15 @@ defmodule Hologram.Compiler do
          reachable_modules,
          ir_plt,
          encode_plt,
-         async_mfas,
+         async_sets,
          module_info_plt
        ) do
-    context = %Context{async_mfas: async_mfas, ir_plt: ir_plt, module: module}
+    context = %Context{
+      async_copy_mfas: async_sets.copy_mfas,
+      async_mfas: async_sets.mfas,
+      ir_plt: ir_plt,
+      module: module
+    }
 
     if Reflection.protocol?(module, module_info_plt) do
       ir_plt
@@ -6835,7 +6853,7 @@ defmodule Hologram.Compiler do
   # the JavaScript its modules bind (none for the modules whose bindings the runtime script
   # registers, the `runtime_js_binding_modules:` opt), and the definitions, each a block of its
   # own: the modules' stack trace metadata, the JS bindings, the Erlang and the Elixir functions.
-  defp render_script_parts(mfas, ir_plt, encode_plt, async_mfas, opts) do
+  defp render_script_parts(mfas, ir_plt, encode_plt, async_sets, opts) do
     js_dir = Keyword.fetch!(opts, :js_dir)
     runtime_js_binding_modules = Keyword.get(opts, :runtime_js_binding_modules, MapSet.new())
 
@@ -6859,7 +6877,7 @@ defmodule Hologram.Compiler do
 
     elixir_function_defs =
       mfas
-      |> render_elixir_function_defs(ir_plt, encode_plt, async_mfas, opts[:module_info_plt])
+      |> render_elixir_function_defs(ir_plt, encode_plt, async_sets, opts[:module_info_plt])
       |> render_block()
 
     module_metadata_registration =

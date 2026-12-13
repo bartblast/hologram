@@ -6,8 +6,8 @@ alias Hologram.Reflection
 
 Benchee.run(
   %{
-    "build_page_js/5" => fn {mfas, ir_plt, encode_plt, async_mfas, opts} ->
-      Compiler.build_page_js(mfas, ir_plt, encode_plt, async_mfas, opts)
+    "build_page_js/5" => fn {mfas, ir_plt, encode_plt, async_sets, opts} ->
+      Compiler.build_page_js(mfas, ir_plt, encode_plt, async_sets, opts)
     end
   },
   before_scenario: fn _input ->
@@ -16,6 +16,11 @@ Benchee.run(
 
     # Must be computed before remove_manually_ported_mfas/1 strips the Task.await/1 vertex.
     async_mfas = CallGraph.list_async_mfas(call_graph)
+
+    async_sets = %{
+      copy_mfas: CallGraph.list_async_copy_mfas(call_graph, async_mfas),
+      mfas: async_mfas
+    }
 
     CallGraph.remove_manually_ported_mfas(call_graph)
 
@@ -38,9 +43,9 @@ Benchee.run(
       runtime_js_binding_modules: runtime_js_binding_modules
     ]
 
-    {mfas, ir_plt, PLT.start(), async_mfas, opts}
+    {mfas, ir_plt, PLT.start(), async_sets, opts}
   end,
-  before_each: fn {mfas, ir_plt, encode_plt, async_mfas, opts} = input ->
+  before_each: fn {mfas, ir_plt, encode_plt, async_sets, opts} = input ->
     # A compile encodes the reachable functions of all pages before it renders any page, so every
     # iteration renders from an encode PLT filled for the page, and the encoding is left out of
     # the measurement (encode_reachable_functions_5 measures it).
@@ -50,7 +55,7 @@ Benchee.run(
       mfas,
       ir_plt,
       encode_plt,
-      async_mfas,
+      async_sets,
       opts[:module_info_plt]
     )
 
