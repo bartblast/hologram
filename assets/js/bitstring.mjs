@@ -1179,8 +1179,7 @@ export default class Bitstring {
       // Shift the segment's bits to the top of the 32-bit integer
       const initialShift = totalBitsInInteger - bitCount;
 
-      let shiftedValue =
-        initialShift > 0 ? numberValue << initialShift : numberValue;
+      let shiftedValue = numberValue << initialShift;
 
       // For complete bytes
       for (let i = 0; i < completeBytes; i++) {
