@@ -54,6 +54,13 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionTest do
       |> click(button("Struct filtering in generator"))
       |> assert_text(css("#result"), "[1, 3]")
     end
+
+    feature "a match in a generator's enumerable doesn't drop items", %{session: session} do
+      session
+      |> visit(ComprehensionPage)
+      |> click(button("Generator with matching source"))
+      |> assert_text(css("#result"), "[1, 3]")
+    end
   end
 
   describe "bitstring generator" do
@@ -101,6 +108,13 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionTest do
       |> visit(ComprehensionPage)
       |> click(button("Guarding filter"))
       |> assert_text(css("#result"), "[1, 2, 3]")
+    end
+
+    feature "binds variables that later filters and the mapper can use", %{session: session} do
+      session
+      |> visit(ComprehensionPage)
+      |> click(button("Binding filter"))
+      |> assert_text(css("#result"), "[{1, 2}]")
     end
   end
 
@@ -160,6 +174,15 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionTest do
       |> visit(ComprehensionPage)
       |> click(button("Reducer with selective filter"))
       |> assert_text(css("#result"), "306")
+    end
+
+    feature "filters bind variables that later filters and the reducer clauses can use", %{
+      session: session
+    } do
+      session
+      |> visit(ComprehensionPage)
+      |> click(button("Reducer with binding filter"))
+      |> assert_text(css("#result"), "2")
     end
 
     feature "dispatches to the clause matching the accumulator", %{session: session} do
