@@ -14,6 +14,58 @@ import Type from "../../assets/js/type.mjs";
 defineRuntimeGlobals();
 
 describe("Bitstring", () => {
+  describe("byteCount()", () => {
+    it("bitstring made from text, without building its bytes", () => {
+      const bitstring = Bitstring.fromText("aż");
+
+      assert.strictEqual(Bitstring.byteCount(bitstring), 3);
+      assert.isNull(bitstring.bytes);
+    });
+
+    it("bitstring made from bytes", () => {
+      const bitstring = Bitstring.fromBytes([1, 2, 3]);
+      assert.strictEqual(Bitstring.byteCount(bitstring), 3);
+    });
+
+    it("bitstring with leftover bits", () => {
+      const bitstring = Bitstring.fromBytes([1, 2, 0b10100000], 3);
+      assert.strictEqual(Bitstring.byteCount(bitstring), 3);
+    });
+
+    it("empty bitstring", () => {
+      assert.strictEqual(Bitstring.byteCount(Bitstring.fromText("")), 0);
+      assert.strictEqual(Bitstring.byteCount(Bitstring.fromBytes([])), 0);
+    });
+  });
+
+  describe("cachedText()", () => {
+    it("bitstring made from text", () => {
+      const bitstring = Bitstring.fromText("abc");
+      assert.strictEqual(Bitstring.cachedText(bitstring), "abc");
+    });
+
+    it("bitstring made from bytes, before decoding", () => {
+      const bitstring = Bitstring.fromBytes([97, 98, 99]);
+
+      assert.isNull(Bitstring.cachedText(bitstring));
+      assert.isNull(bitstring.text);
+    });
+
+    it("bitstring made from bytes, after decoding", () => {
+      const bitstring = Bitstring.fromBytes([97, 98, 99]);
+      Bitstring.maybeSetTextFromBytes(bitstring);
+
+      assert.strictEqual(Bitstring.cachedText(bitstring), "abc");
+    });
+
+    it("bytes that are not valid UTF-8, after decoding", () => {
+      const bitstring = Bitstring.fromBytes([255]);
+      Bitstring.maybeSetTextFromBytes(bitstring);
+
+      assert.isNull(Bitstring.cachedText(bitstring));
+    });
+  });
+
   describe("calculateBitCount()", () => {
     it("calculates bit count for bitstring with bytes and no leftover bits", () => {
       const bitstring = {
@@ -1515,6 +1567,20 @@ describe("Bitstring", () => {
 
       assert.deepStrictEqual(result, expected);
     });
+
+    it("creates bitstring with leftover bits", () => {
+      const result = Bitstring.fromBytes([1, 0b10100000], 3);
+
+      const expected = {
+        type: "bitstring",
+        text: null,
+        bytes: new Uint8Array([1, 0b10100000]),
+        leftoverBitCount: 3,
+        hex: null,
+      };
+
+      assert.deepStrictEqual(result, expected);
+    });
   });
 
   describe("fromHex()", () => {
@@ -1582,6 +1648,20 @@ describe("Bitstring", () => {
         text: null,
         bytes: new Uint8Array([]),
         leftoverBitCount: 0,
+        hex: null,
+      };
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("reads bytes with leftover bits", () => {
+      const result = Bitstring.fromHex("01a0", 3);
+
+      const expected = {
+        type: "bitstring",
+        text: null,
+        bytes: new Uint8Array([1, 160]),
+        leftoverBitCount: 3,
         hex: null,
       };
 
@@ -5523,6 +5603,18 @@ describe("Bitstring", () => {
     });
   });
 
+  describe("leftoverBitCount()", () => {
+    it("binary", () => {
+      const bitstring = Bitstring.fromBytes([1, 2]);
+      assert.strictEqual(Bitstring.leftoverBitCount(bitstring), 0);
+    });
+
+    it("bitstring that is not a binary", () => {
+      const bitstring = Type.bitstring([1, 0, 1]);
+      assert.strictEqual(Bitstring.leftoverBitCount(bitstring), 3);
+    });
+  });
+
   describe("maybeResolveHex()", () => {
     it("when hex field is already set", () => {
       const bitstring = Type.bitstring("Hologram");
@@ -6247,6 +6339,32 @@ describe("Bitstring", () => {
           hex: null,
         });
       });
+    });
+  });
+
+  describe("toBytes()", () => {
+    it("bitstring made from text builds its bytes", () => {
+      const bitstring = Bitstring.fromText("aż");
+      const result = Bitstring.toBytes(bitstring);
+
+      assert.deepStrictEqual(result, new Uint8Array([97, 197, 188]));
+      assert.strictEqual(bitstring.bytes, result);
+    });
+
+    it("bitstring made from bytes", () => {
+      const bytes = new Uint8Array([1, 2, 3]);
+      const bitstring = Bitstring.fromBytes(bytes);
+
+      assert.strictEqual(Bitstring.toBytes(bitstring), bytes);
+    });
+
+    it("bitstring with leftover bits", () => {
+      const bitstring = Type.bitstring([1, 0, 1]);
+
+      assert.deepStrictEqual(
+        Bitstring.toBytes(bitstring),
+        new Uint8Array([0b10100000]),
+      );
     });
   });
 

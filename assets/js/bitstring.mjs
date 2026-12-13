@@ -22,6 +22,22 @@ export default class Bitstring {
 
   static #encoder = new TextEncoder("utf-8");
 
+  // The number of bytes toBytes() returns: the bit count divided by 8, rounded up. Builds no bytes.
+  static byteCount(bitstring) {
+    if (bitstring.bytes !== null) {
+      return bitstring.bytes.length;
+    }
+
+    return $.calculateTextByteCount(bitstring.text);
+  }
+
+  // The text if it is already decoded and valid UTF-8, null otherwise (not decoded yet, or not
+  // valid UTF-8). Never decodes: callers that need to know about invalid UTF-8 use toText() or
+  // isText().
+  static cachedText(bitstring) {
+    return typeof bitstring.text === "string" ? bitstring.text : null;
+  }
+
   static calculateBitCount(bitstring) {
     if (bitstring.bytes !== null) {
       const completeByteCount =
@@ -348,7 +364,9 @@ export default class Bitstring {
     };
   }
 
-  static fromBytes(bytes) {
+  // A leftoverBitCount above 0 says how many bits of the last byte are used, counted from its
+  // most significant bit.
+  static fromBytes(bytes, leftoverBitCount = 0) {
     const uint8Bytes =
       bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
 
@@ -356,7 +374,7 @@ export default class Bitstring {
       type: "bitstring",
       text: null,
       bytes: uint8Bytes,
-      leftoverBitCount: 0,
+      leftoverBitCount,
       hex: null,
     };
   }
@@ -367,8 +385,8 @@ export default class Bitstring {
   // bytes in one spelling, so a map key never depends on how a caller happened to write its hex.
   //
   // Each digit is decoded from its char code. The digits aren't validated: a character that is
-  // not a hex digit gives an arbitrary byte.
-  static fromHex(hex) {
+  // not a hex digit gives an arbitrary byte. leftoverBitCount is the same as in fromBytes().
+  static fromHex(hex, leftoverBitCount = 0) {
     const byteCount = hex.length >> 1;
     const bytes = new Uint8Array(byteCount);
 
@@ -376,7 +394,7 @@ export default class Bitstring {
       bytes[j] = ($.#hexDigitValue(hex, i) << 4) | $.#hexDigitValue(hex, i + 1);
     }
 
-    return $.fromBytes(bytes);
+    return $.fromBytes(bytes, leftoverBitCount);
   }
 
   static fromSegments(segments) {
@@ -673,6 +691,11 @@ export default class Bitstring {
     return $.validateCodePoint(value);
   }
 
+  // How many bits of the last byte are used, 0 when the bitstring is a binary.
+  static leftoverBitCount(bitstring) {
+    return bitstring.leftoverBitCount;
+  }
+
   static maybeResolveHex(bitstring) {
     if (bitstring.hex === null) {
       $.maybeSetBytesFromText(bitstring);
@@ -820,6 +843,14 @@ export default class Bitstring {
       leftoverBitCount: resultLeftoverBits,
       hex: null,
     };
+  }
+
+  // The bytes, built from the text first if needed. Callers never mutate the array: it is the
+  // bitstring's own storage.
+  static toBytes(bitstring) {
+    $.maybeSetBytesFromText(bitstring);
+
+    return bitstring.bytes;
   }
 
   static toCodepoints(bitstring) {
