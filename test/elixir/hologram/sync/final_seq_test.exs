@@ -162,13 +162,13 @@ defmodule Hologram.Sync.FinalSeqTest do
     end
 
     test "returns nil while a pin with no digest is set" do
-      :ok = publish(4_216, @sync_tokens_digest, nil)
+      :ok = publish_checked(4_216, @sync_tokens_digest)
 
       assert with_pinned(17, fn -> sync_tokens_digest() end) == nil
     end
 
     test "returns nil in a test's sandbox" do
-      :ok = publish(4_216, @sync_tokens_digest, nil)
+      :ok = publish_checked(4_216, @sync_tokens_digest)
 
       assert sandboxed(fn -> sync_tokens_digest() end) == nil
     end
