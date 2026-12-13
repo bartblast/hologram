@@ -93,6 +93,12 @@ defmodule Hologram.DB.Schema do
   create_table, add_column, alter_column, drop_enum_type, rename_constraint, add_foreign_key,
   create_index) - and alphabetically by table and name within each phase, so the same terms
   always produce the same op sequence.
+
+  An :alter_column moving a column from one enum type to another - its before type an enum type
+  of the actual term as the renames leave it, its after type a different enum type of the
+  target - carries :values, the target type's values. PostgreSQL has no cast between two enum
+  types, so the move converts through text, and its rows are checked against these values: the
+  target type may not exist yet when the diff is checked.
   """
   @spec diff(%{atom => any}, %{atom => any}, keyword) :: list(%{atom => any})
   def diff(actual, target, opts \\ []) do
@@ -109,7 +115,9 @@ defmodule Hologram.DB.Schema do
         constraint_index_ops(actual.tables, target.tables) ++
         enum_ops(actual, target, replaced)
 
-    Enum.sort_by(rename_ops ++ ops, &phase(&1, replaced))
+    (rename_ops ++ ops)
+    |> Enum.map(&stamp_enum_move(&1, actual, target))
+    |> Enum.sort_by(&phase(&1, replaced))
   end
 
   @doc """
@@ -685,6 +693,18 @@ defmodule Hologram.DB.Schema do
         into: MapSet.new(),
         do: name
   end
+
+  defp stamp_enum_move(%{op: :alter_column, before: before, after: after_} = op, actual, target)
+       when before.type != after_.type do
+    if Map.has_key?(actual.enum_types, before.type) and
+         Map.has_key?(target.enum_types, after_.type) do
+      Map.put(op, :values, target.enum_types[after_.type])
+    else
+      op
+    end
+  end
+
+  defp stamp_enum_move(op, _actual, _target), do: op
 
   defp subsequence?([], _list), do: true
 

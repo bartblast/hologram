@@ -49,6 +49,20 @@ defmodule Hologram.DB.SchemaTest do
     diff(term.(actual_index), term.(target_index))
   end
 
+  defp status_alter(actual_type, actual_enum_types, target_type, target_enum_types) do
+    term = fn type, enum_types ->
+      columns =
+        Map.put(@task_table.columns, "status", %{type: type, collation: nil, null: true})
+
+      %{tables: %{"task" => %{@task_table | columns: columns}}, enum_types: enum_types}
+    end
+
+    actual_type
+    |> term.(actual_enum_types)
+    |> diff(term.(target_type, target_enum_types), renames: false)
+    |> Enum.find(&(&1.op == :alter_column))
+  end
+
   defp table(entity_type, table_name) do
     [entity_type]
     |> Mapper.derive!([])
@@ -786,6 +800,26 @@ defmodule Hologram.DB.SchemaTest do
                  columns: [{"project", "state"}, {"task", "status"}]
                }
              ]
+    end
+  end
+
+  describe "diff/2 - enum moves" do
+    test "stamps the target values on an alter between two enum types" do
+      op = status_alter("a", %{"a" => ["todo"]}, "b", %{"b" => ["todo", "done"]})
+
+      assert op.values == ["todo", "done"]
+    end
+
+    test "stamps no values on an alter from an enum type to text" do
+      op = status_alter("a", %{"a" => ["todo"]}, "text", %{})
+
+      refute Map.has_key?(op, :values)
+    end
+
+    test "stamps no values on an alter from a type that isn't an enum type to an enum type" do
+      op = status_alter("int4", %{}, "b", %{"b" => ["todo"]})
+
+      refute Map.has_key?(op, :values)
     end
   end
 
