@@ -416,8 +416,11 @@ export default class Interpreter {
   static comprehension(qualifiers, collectable, unique, mapper, context) {
     let items = [];
 
-    Interpreter.#walkComprehension(qualifiers, 0, context, (leafContext) =>
-      items.push(mapper(leafContext)),
+    Interpreter.#walkComprehension(
+      qualifiers,
+      0,
+      Interpreter.#comprehensionContext(context),
+      (leafContext) => items.push(mapper(leafContext)),
     );
 
     if (unique) {
@@ -441,7 +444,7 @@ export default class Interpreter {
     await Interpreter.#asyncWalkComprehension(
       qualifiers,
       0,
-      context,
+      Interpreter.#comprehensionContext(context),
       async (leafContext) => items.push(await mapper(leafContext)),
     );
 
@@ -457,14 +460,19 @@ export default class Interpreter {
   static comprehensionReduce(qualifiers, initialValue, clauses, context) {
     let acc = initialValue;
 
-    Interpreter.#walkComprehension(qualifiers, 0, context, (leafContext) => {
-      acc = Interpreter.#evaluateMatchingClause(
-        acc,
-        clauses,
-        leafContext,
-        Interpreter.raiseCaseClauseError,
-      );
-    });
+    Interpreter.#walkComprehension(
+      qualifiers,
+      0,
+      Interpreter.#comprehensionContext(context),
+      (leafContext) => {
+        acc = Interpreter.#evaluateMatchingClause(
+          acc,
+          clauses,
+          leafContext,
+          Interpreter.raiseCaseClauseError,
+        );
+      },
+    );
 
     return acc;
   }
@@ -482,7 +490,7 @@ export default class Interpreter {
     await Interpreter.#asyncWalkComprehension(
       qualifiers,
       0,
-      context,
+      Interpreter.#comprehensionContext(context),
       async (leafContext) => {
         acc = await Interpreter.#asyncEvaluateMatchingClause(
           acc,
@@ -2145,6 +2153,16 @@ export default class Interpreter {
     return 0;
   }
 
+  // Gives a comprehension a copy of the caller's vars without the caller's
+  // pending matches, so its per-item copies don't share them, and a match
+  // inside the comprehension can't leave anything pending on the caller.
+  static #comprehensionContext(context) {
+    const comprehensionContext = Interpreter.cloneContext(context);
+    delete comprehensionContext.vars.__matched__;
+
+    return comprehensionContext;
+  }
+
   // SYNC/ASYNC PAIR: When modifying this function, also update #asyncEvaluateCatchClauses().
   // Spells printable text the way a string or charlist literal does: the
   // characters that stand for themselves as they are, the rest as escapes.
@@ -2886,6 +2904,9 @@ export default class Interpreter {
 
     if (qualifier.type === "filter") {
       if (Type.isTruthy(qualifier.filter(context))) {
+        // Commits in place: the context is the per-item clone the generator made.
+        Interpreter.updateVarsToMatchedValues(context);
+
         Interpreter.#walkComprehension(qualifiers, index + 1, context, onLeaf);
       }
 
@@ -2893,7 +2914,8 @@ export default class Interpreter {
     }
 
     if (qualifier.type === "bitstring_generator") {
-      const source = qualifier.body(context);
+      // A match in the source stays pending on a throwaway copy: later qualifiers can't see it.
+      const source = qualifier.body(Interpreter.cloneContext(context));
 
       if (!Type.isBitstring(source)) {
         Erlang["error/1"](Type.tuple([Type.atom("bad_generator"), source]));
@@ -2936,7 +2958,10 @@ export default class Interpreter {
       return;
     }
 
-    const list = Elixir_Enum["to_list/1"](qualifier.body(context)).data;
+    // A match in the source stays pending on a throwaway copy: later qualifiers can't see it.
+    const list = Elixir_Enum["to_list/1"](
+      qualifier.body(Interpreter.cloneContext(context)),
+    ).data;
 
     for (const item of list) {
       const contextClone = Interpreter.cloneContext(context);
@@ -2972,6 +2997,9 @@ export default class Interpreter {
 
     if (qualifier.type === "filter") {
       if (Type.isTruthy(await qualifier.filter(context))) {
+        // Commits in place: the context is the per-item clone the generator made.
+        Interpreter.updateVarsToMatchedValues(context);
+
         await Interpreter.#asyncWalkComprehension(
           qualifiers,
           index + 1,
@@ -2984,7 +3012,8 @@ export default class Interpreter {
     }
 
     if (qualifier.type === "bitstring_generator") {
-      const source = await qualifier.body(context);
+      // A match in the source stays pending on a throwaway copy: later qualifiers can't see it.
+      const source = await qualifier.body(Interpreter.cloneContext(context));
 
       if (!Type.isBitstring(source)) {
         Erlang["error/1"](Type.tuple([Type.atom("bad_generator"), source]));
@@ -3027,7 +3056,10 @@ export default class Interpreter {
       return;
     }
 
-    const list = Elixir_Enum["to_list/1"](await qualifier.body(context)).data;
+    // A match in the source stays pending on a throwaway copy: later qualifiers can't see it.
+    const list = Elixir_Enum["to_list/1"](
+      await qualifier.body(Interpreter.cloneContext(context)),
+    ).data;
 
     for (const item of list) {
       const contextClone = Interpreter.cloneContext(context);
