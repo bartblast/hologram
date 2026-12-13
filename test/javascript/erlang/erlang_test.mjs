@@ -392,7 +392,11 @@ describe("Erlang", () => {
     });
 
     it("0.0 (float)", () => {
-      assert.deepStrictEqual(testedFun(Type.float(0.0)), Type.float(0.0));
+      assert.deepStrictEqual(testedFun(Type.float(0.0)), Type.float(-0.0));
+    });
+
+    it("-0.0 (float)", () => {
+      assert.deepStrictEqual(testedFun(Type.float(-0.0)), Type.float(0.0));
     });
 
     it("0 (integer)", () => {

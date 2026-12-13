@@ -52,6 +52,8 @@ defmodule HologramFeatureTests.OperatorsPage do
       <h2><code>Overridable General Operators</code></h2>
       <button id="unary+" $click="unary+"> unary + </button>
       <button id="unary-" $click="unary-"> unary - </button>
+      <button id="unary-_zero" $click="unary-_zero"> unary - (zero) </button>
+      <button id="unary-_negative_zero" $click="unary-_negative_zero"> unary - (negative zero) </button>
       <button id="+" $click="+"> + </button>
       <button id="-" $click="-"> - </button>
       <button id="*" $click="*"> * </button>
@@ -122,6 +124,14 @@ defmodule HologramFeatureTests.OperatorsPage do
 
   def action(:"unary-", _params, component) do
     put_state(component, :result, -@integer_a)
+  end
+
+  def action(:"unary-_zero", _params, component) do
+    put_state(component, :result, -wrap_term(0.0))
+  end
+
+  def action(:"unary-_negative_zero", _params, component) do
+    put_state(component, :result, -wrap_term(-0.0))
   end
 
   def action(:+, _params, component) do

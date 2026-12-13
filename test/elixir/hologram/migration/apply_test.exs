@@ -18,6 +18,7 @@ defmodule Hologram.Migration.ApplyTest do
 
   import Hologram.Migrator
 
+  alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.ModelHistory
   alias Hologram.Entity.Model
@@ -38,6 +39,17 @@ defmodule Hologram.Migration.ApplyTest do
     Enum.map(rows, fn [version, applied_at] ->
       {ModelHistory.decode_version(version), applied_at}
     end)
+  end
+
+  defp column_nullable?(table, column) do
+    statement = """
+    SELECT "is_nullable" FROM information_schema.columns
+    WHERE "table_schema" = 'hologram_data' AND "table_name" = $1 AND "column_name" = $2
+    """
+
+    {:ok, %{rows: [[nullable]]}} = Connection.query(statement, [table, column])
+
+    nullable == "YES"
   end
 
   defp delete_model_rows do
@@ -311,6 +323,84 @@ defmodule Hologram.Migration.ApplyTest do
           Connection.query(~s|SELECT "ref"::text FROM "hologram_data"."my_app_task"|)
 
         assert rows == [["0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f"]]
+      end)
+    end
+
+    # The one cycle between chunks that holds rows: the backfill fills the column closing it, and
+    # the file breaks the cycle again after a rename.
+    test "applies a file whose required to-one cycle stands only between renames", %{
+      scratch: scratch
+    } do
+      create =
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.B, line: 3},
+          %{op: :create_entity_type, entity_type: MyApp.A, line: 4},
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.A,
+            name: :title,
+            type: :string,
+            opts: [optional: true],
+            line: 5
+          },
+          %{
+            op: :add_relationship,
+            entity_type: MyApp.A,
+            name: :b,
+            type: MyApp.B,
+            opts: [],
+            line: 6
+          }
+        ])
+
+      first_model = Model.fold(Model.empty(), create.ops)
+
+      b_statement = """
+      INSERT INTO "hologram_data"."my_app_b" ("id", "created_at", "server_created_at", "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions")
+      VALUES (gen_random_uuid(), now(), now(), 0, now(), 0, now(), '{}')
+      RETURNING "id"
+      """
+
+      a_statement = """
+      INSERT INTO "hologram_data"."my_app_a" ("b_id", "id", "created_at", "server_created_at", "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions")
+      VALUES ($1, gen_random_uuid(), now(), now(), 0, now(), 0, now(), '{}')
+      RETURNING "id"
+      """
+
+      route(scratch, fn ->
+        assert run([create], first_model, @context) == :ok
+
+        {:ok, %{rows: [[b_id]]}} = Connection.query(b_statement)
+        {:ok, %{rows: [[a_id]]}} = Connection.query(a_statement, [b_id])
+
+        cycle =
+          migration("20260813142237000", [
+            %{
+              op: :add_relationship,
+              entity_type: MyApp.B,
+              name: :a,
+              type: MyApp.A,
+              opts: [backfill: Codec.decode(a_id, :id)],
+              line: 3
+            },
+            %{op: :rename_attribute, entity_type: MyApp.A, from: :title, to: :name, line: 4},
+            %{
+              op: :update_relationship,
+              entity_type: MyApp.A,
+              name: :b,
+              changes: [optional: true],
+              line: 5
+            }
+          ])
+
+        full_model = Model.fold(first_model, cycle.ops)
+
+        assert run([create, cycle], full_model, @context) == :ok
+
+        {:ok, %{rows: rows}} = Connection.query(~s|SELECT "a_id" FROM "hologram_data"."my_app_b"|)
+
+        assert rows == [[a_id]]
+        assert column_nullable?("my_app_a", "b_id")
       end)
     end
   end

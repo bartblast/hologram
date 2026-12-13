@@ -397,6 +397,17 @@ describe("OldDatabases", () => {
       });
     });
 
+    it("sends a batch with its answered-through number", async () => {
+      await seed(OLD_NAME, [{...record("b4", 4), answeredThrough: 3}]);
+
+      await OldDatabases.drain();
+
+      const [batch, origin] = sendStub.firstCall.args;
+
+      assert.equal(batch.answeredThrough, 3);
+      assert.deepStrictEqual(origin.replica, OLD_PAIR);
+    });
+
     it("sends one batch at a time", async () => {
       await seed(OLD_NAME, [record("b1", 1), record("b2", 2)]);
 
@@ -823,6 +834,20 @@ describe("OldDatabases", () => {
         warnStub,
         "Hologram: a write queued before an update was refused",
         ":entity_not_found",
+      );
+    });
+
+    it("says what a proxy has to let through for a batch refused as too big", async () => {
+      sendStub.resolves({
+        ...refused("batch_too_large"),
+        request_size: 1_200_000,
+      });
+
+      await OldDatabases.drain();
+
+      sinon.assert.calledOnceWithExactly(
+        warnStub,
+        "Hologram: batch 1 was refused as too big: its request was 1200000 bytes. Let request bodies of at least 8064000 bytes through to /hologram/write, or lower max_write_batch_size under :sync.",
       );
     });
 
@@ -1476,6 +1501,18 @@ describe("OldDatabases", () => {
       });
 
       assert.deepStrictEqual(await queuedIds(), []);
+    });
+
+    // Counted in its own pair's numbering, which says nothing under the spare one.
+    it("sends a batch without its answered-through number", async () => {
+      await holdOpen();
+
+      await seed(OLD_NAME, [{...record("b4", 4), answeredThrough: 3}], {});
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sends(), [["b4", 1, "r-spare"]]);
+      assert.isNull(sendStub.firstCall.args[0].answeredThrough);
     });
 
     it("sends a batch whose pair the server refused", async () => {

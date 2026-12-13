@@ -620,6 +620,144 @@ defmodule Hologram.Sync.FinalLimitContentionTest do
     assert second =~ "pg_locks"
   end
 
+  test "reads no lowest serial in flight while no save runs", %{scratch: scratch} do
+    serial = committed_serial(scratch)
+
+    assert {^serial, nil, run} = route(scratch, &Oplog.lowest_serial_in_flight/0)
+    assert is_binary(run)
+  end
+
+  test "reads the lowest first serial of the running saves, and drops a save once it commits", %{
+    scratch: scratch,
+    scratch_opts: scratch_opts
+  } do
+    first = start_save(scratch_opts, [@append, @append])
+    {first_last, _backend} = await_save()
+
+    second = start_save(scratch_opts)
+    {second_serial, _backend} = await_save()
+
+    first_serial = first_last - 1
+
+    assert {^second_serial, ^first_serial, _run} =
+             route(scratch, &Oplog.lowest_serial_in_flight/0)
+
+    send(first.pid, :commit)
+    assert {:ok, :committed} = Task.await(first)
+
+    assert {^second_serial, ^second_serial, _run} =
+             route(scratch, &Oplog.lowest_serial_in_flight/0)
+
+    send(second.pid, :commit)
+    assert {:ok, :committed} = Task.await(second)
+
+    assert {^second_serial, nil, _run} = route(scratch, &Oplog.lowest_serial_in_flight/0)
+  end
+
+  test "reads the lowest serial in flight as unknown while a save holds only the serial lock", %{
+    scratch: scratch,
+    scratch_opts: scratch_opts
+  } do
+    holder =
+      start_save(scratch_opts, [
+        "SELECT pg_advisory_xact_lock_shared(#{Oplog.serial_lock_key()})"
+      ])
+
+    await_save()
+
+    assert {_high, :unknown, _run} = route(scratch, &Oplog.lowest_serial_in_flight/0)
+
+    send(holder.pid, :commit)
+    assert {:ok, :committed} = Task.await(holder)
+  end
+
+  test "reads the highest serial before the lowest serial in flight", %{scratch: scratch} do
+    reader =
+      Task.async(fn ->
+        receive do
+          :read -> route(scratch, fn -> Oplog.lowest_serial_in_flight() end)
+        end
+      end)
+
+    :erlang.trace(reader.pid, true, [:call])
+    :erlang.trace_pattern({Connection, :query, 3}, true, [:local])
+
+    # The pattern is global, so a failed read mustn't leave it tracing other tests' queries.
+    try do
+      send(reader.pid, :read)
+      Task.await(reader)
+    after
+      :erlang.trace_pattern({Connection, :query, 3}, false, [:local])
+    end
+
+    # Trace messages can still be on their way when the reader is done.
+    ref = :erlang.trace_delivered(reader.pid)
+    assert_receive {:trace_delivered, _pid, ^ref}
+
+    assert_received {:trace, _pid, :call, {Connection, :query, [first | _args]}}
+    assert_received {:trace, _pid, :call, {Connection, :query, [second | _args]}}
+
+    assert first =~ "oplog_seq_$seq"
+    assert second =~ "pg_locks"
+  end
+
+  test "starts at the last committed entry while no save runs", %{scratch: scratch} do
+    serial = committed_serial(scratch)
+
+    assert {{^serial, _transaction_id, _written_at}, run} =
+             route(scratch, &FinalLimit.start_place/0)
+
+    assert is_binary(run)
+  end
+
+  # A node started while a save runs can't wait for it to end, which is what the first limit does.
+  test "starts below a running save's serial without waiting for it, whatever committed above", %{
+    scratch: scratch,
+    scratch_opts: scratch_opts
+  } do
+    before = committed_serial(scratch)
+
+    save = start_save(scratch_opts)
+    {serial, _backend} = await_save()
+
+    later = committed_serial(scratch)
+
+    assert later > serial
+    assert limit_after(scratch, FinalLimit.new()) == nil
+
+    assert {{^before, _transaction_id, _written_at}, _run} =
+             route(scratch, &FinalLimit.start_place/0)
+
+    send(save.pid, :commit)
+    assert {:ok, :committed} = Task.await(save)
+
+    assert {{^later, _transaction_id, _written_at}, _run} =
+             route(scratch, &FinalLimit.start_place/0)
+  end
+
+  test "takes no start place while a save holds only the serial lock", %{
+    scratch: scratch,
+    scratch_opts: scratch_opts
+  } do
+    holder =
+      start_save(scratch_opts, [
+        "SELECT pg_advisory_xact_lock_shared(#{Oplog.serial_lock_key()})"
+      ])
+
+    await_save()
+
+    assert route(scratch, &FinalLimit.start_place/0) == nil
+
+    send(holder.pid, :commit)
+    assert {:ok, :committed} = Task.await(holder)
+  end
+
+  test "refuses to work out a start place inside a transaction", %{scratch: scratch} do
+    assert_raise ArgumentError, ~r/inside a transaction/, fn ->
+      route(scratch, fn -> Connection.transaction(fn -> FinalLimit.start_place() end) end)
+    end
+  end
+
   test "doesn't wait for a transaction that never touches the log", %{
     scratch: scratch,
     scratch_opts: scratch_opts

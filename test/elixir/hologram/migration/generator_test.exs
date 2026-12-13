@@ -34,6 +34,16 @@ defmodule Hologram.Migration.GeneratorTest do
     end
   end
 
+  # The given draft text without the notes on the ids a change of target keeps, for the tests about
+  # where the lines go.
+  defp drop_kept_id_notes(text) do
+    String.replace(
+      text,
+      ~r/^ *(?:# If \S+ isn't \S+ renamed:\n *)?# The rows keep the ids.*?in(?:\s+#)?\s+place(?:\s+#)?\s+of(?:\s+#)?\s+this(?:\s+#)?\s+line\.\n/ms,
+      ""
+    )
+  end
+
   # The draft with each question about a delete answered by the line at the given position in its
   # menu, by default the last one, the op with no old_clients_get. The formatter sets a question
   # apart with an empty line, which goes with it. A menu row wrapped onto more lines is joined
@@ -759,6 +769,7 @@ defmodule Hologram.Migration.GeneratorTest do
         path
         |> File.read!()
         |> answer_deletes()
+        |> drop_kept_id_notes()
 
       assert written =~
                "update_entity_type MyApp.Gamma do\n    update_relationship :g, type: MyApp.Alpha\n  end"
@@ -827,7 +838,10 @@ defmodule Hologram.Migration.GeneratorTest do
 
       assert {:ok, path, [_line]} = amend(migrations, nil, current, opts)
 
-      written = File.read!(path)
+      written =
+        path
+        |> File.read!()
+        |> drop_kept_id_notes()
 
       assert written =~
                "    update_relationship :e, optional: true\n" <>
@@ -1315,6 +1329,7 @@ defmodule Hologram.Migration.GeneratorTest do
           path
           |> File.read!()
           |> answer_deletes()
+          |> drop_kept_id_notes()
 
         for line <- unquote(draft_lines), do: assert(draft =~ line)
 
@@ -1582,7 +1597,13 @@ defmodule Hologram.Migration.GeneratorTest do
            """},
           {"a to-one pointing at another type", "add_relationship :owner, MyApp.User",
            %{relationships: [{:owner, MyApp.Team, []}]},
-           "update_relationship :owner, type: MyApp.Team"},
+           """
+           # The rows keep the ids they hold in :owner, so this works only when :owner is empty or each
+           # id is also a MyApp.Team's - otherwise the migration is refused.
+           # To give each row a MyApp.Team instead, write delete_relationship :owner and add_relationship
+           # :owner, MyApp.Team, backfill: <entity or id> in place of this line.
+           update_relationship :owner, type: MyApp.Team
+           """},
           {"a to-many turned optional", "add_relationship :owners, [MyApp.User]",
            %{relationships: [{:owners, [MyApp.User], [optional: true]}]},
            "update_relationship :owners, optional: true"},
@@ -1776,12 +1797,16 @@ defmodule Hologram.Migration.GeneratorTest do
 
         assert {:ok, path, [_line]} = amend(migrations, nil, current, opts)
 
-        written = File.read!(path)
+        written =
+          path
+          |> File.read!()
+          |> drop_kept_id_notes()
+
         lines = normalize_newlines(unquote(lines))
 
         assert written =~ lines
 
-        # The to-one that only points at the renamed type has no note.
+        # The to-one that only points at the renamed type has no note on old tabs.
         assert written =~ "do\n    update_relationship :creator, type: MyApp.Account\n"
 
         answered =
@@ -1824,7 +1849,9 @@ defmodule Hologram.Migration.GeneratorTest do
 
       assert {:ok, path, [_line]} = amend(migrations, nil, current, opts)
 
-      assert File.read!(path) =~
+      assert path
+             |> File.read!()
+             |> drop_kept_id_notes() =~
                "update_entity_type MyApp.Task do\n    update_relationship :owner, type: [MyApp.Account]\n"
     end
 
@@ -1966,6 +1993,325 @@ defmodule Hologram.Migration.GeneratorTest do
       refute File.read!(path) =~ "#"
 
       assert_builds(migrations, path, current, opts)
+    end
+
+    for {label, old_relationship, new_relationship, lines} <- [
+          {"an optional to-one", "add_relationship :owner, MyApp.User, optional: true",
+           {:owner, MyApp.Team, [optional: true]},
+           """
+           # The rows keep the ids they hold in :owner, so this works only when :owner is empty or each
+           # id is also a MyApp.Team's - otherwise the migration is refused.
+           # To drop the values instead, write delete_relationship :owner and add_relationship :owner,
+           # MyApp.Team, optional: true in place of this line.
+           update_relationship :owner, type: MyApp.Team
+           """},
+          {"a required to-one", "add_relationship :owner, MyApp.User", {:owner, MyApp.Team, []},
+           """
+           # The rows keep the ids they hold in :owner, so this works only when :owner is empty or each
+           # id is also a MyApp.Team's - otherwise the migration is refused.
+           # To give each row a MyApp.Team instead, write delete_relationship :owner and add_relationship
+           # :owner, MyApp.Team, backfill: <entity or id> in place of this line.
+           update_relationship :owner, type: MyApp.Team
+           """},
+          {"a to-many", "add_relationship :owners, [MyApp.User]", {:owners, [MyApp.Team], []},
+           """
+           # The rows keep the ids they hold in :owners, so this works only when :owners is empty or each
+           # id is also a MyApp.Team's - otherwise the migration is refused.
+           # To drop the links instead, write delete_relationship :owners and add_relationship :owners,
+           # [MyApp.Team] in place of this line.
+           update_relationship :owners, type: [MyApp.Team]
+           """},
+          {"a to-one turned to-many of another type", "add_relationship :owner, MyApp.User",
+           {:owner, [MyApp.Team], []},
+           """
+           # The rows keep the ids they hold in :owner, so this works only when :owner is empty or each
+           # id is also a MyApp.Team's - otherwise the migration is refused.
+           # To drop the values instead, write delete_relationship :owner and add_relationship :owner,
+           # [MyApp.Team] in place of this line.
+           update_relationship :owner, type: [MyApp.Team]
+           """}
+        ] do
+      test "writes what a change of target does to the stored ids above the op: #{label}" do
+        opts = opts!("kept_ids")
+
+        migrations =
+          history([
+            {"20260813091521000",
+             """
+             create_entity_type MyApp.Team
+             create_entity_type MyApp.User
+
+             create_entity_type MyApp.Task do
+               #{unquote(old_relationship)}
+             end
+             """}
+          ])
+
+        current =
+          model(%{
+            MyApp.Task => %{relationships: [unquote(Macro.escape(new_relationship))]},
+            MyApp.Team => %{},
+            MyApp.User => %{}
+          })
+
+        assert {:ok, path, []} = amend(migrations, nil, current, opts)
+
+        body =
+          unquote(lines)
+          |> normalize_newlines()
+          |> String.trim_trailing()
+          |> String.replace(~r/^(?=.)/m, "  ")
+
+        assert File.read!(path) ==
+                 module_text(
+                   draft_module(opts),
+                   "update_entity_type MyApp.Task do\n#{body}\nend"
+                 )
+      end
+    end
+
+    test "writes what a change of target does to the stored ids in the question about filling it" do
+      opts = opts!("kept_ids_fill")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Team
+           create_entity_type MyApp.User
+
+           create_entity_type MyApp.Task do
+             add_relationship :owner, MyApp.User, optional: true
+           end
+           """}
+        ])
+
+      current =
+        model(%{
+          MyApp.Task => %{relationships: [{:owner, MyApp.Team, []}]},
+          MyApp.Team => %{},
+          MyApp.User => %{}
+        })
+
+      assert {:ok, path, [_line]} = amend(migrations, nil, current, opts)
+
+      assert File.read!(path) =~
+               normalize_newlines("""
+                   # The rows keep the ids they hold in :owner, so this works only when :owner is empty or each
+                   # id is also a MyApp.Team's - otherwise the migration is refused.
+                   # To give each row a MyApp.Team instead, write delete_relationship :owner and add_relationship
+                   # :owner, MyApp.Team, backfill: <entity or id> in place of this line.
+                   resolve! :fill, attributes: [:owner]
+               """)
+    end
+
+    test "writes what a change of target does to the stored ids above what old tabs miss" do
+      opts = opts!("kept_ids_old_tabs")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.User
+
+           create_entity_type MyApp.Task do
+             add_relationship :owner, MyApp.User
+           end
+           """}
+        ])
+
+      current =
+        model(%{
+          MyApp.Account => %{},
+          MyApp.Task => %{relationships: [{:owner, MyApp.Account, [optional: true]}]}
+        })
+
+      assert {:ok, path, [_line]} = amend(migrations, nil, current, opts)
+
+      assert File.read!(path) =~
+               normalize_newlines("""
+                   # If MyApp.Account isn't MyApp.User renamed:
+                   # The rows keep the ids they hold in :owner, so this works only when :owner is empty or each
+                   # id is also a MyApp.Account's - otherwise the migration is refused.
+                   # To drop the values instead, write delete_relationship :owner and add_relationship :owner,
+                   # MyApp.Account, optional: true in place of this line.
+                   # If MyApp.Account is MyApp.User renamed:
+                   # Tabs opened before the deploy expect a value in :owner, so rows with none are missing there.
+               """)
+    end
+
+    test "writes nothing about the stored ids for a change of target of what the draft created" do
+      opts = opts!("kept_ids_draft_born")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Team
+           create_entity_type MyApp.User
+           create_entity_type MyApp.Task
+           """}
+        ])
+
+      {_path, draft} =
+        write_draft(opts, """
+        update_entity_type MyApp.Task do
+          add_relationship :owner, MyApp.User, optional: true
+        end
+        """)
+
+      current =
+        model(%{
+          MyApp.Task => %{relationships: [{:owner, MyApp.Team, [optional: true]}]},
+          MyApp.Team => %{},
+          MyApp.User => %{}
+        })
+
+      assert {:ok, path, []} = amend(migrations, draft, current, opts)
+
+      written = File.read!(path)
+
+      assert written =~ "update_relationship :owner, type: MyApp.Team"
+      refute written =~ "#"
+    end
+
+    test "writes nothing about the stored ids for a to-many turned to-one, which is refused anyway" do
+      opts = opts!("kept_ids_narrowed")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Team
+           create_entity_type MyApp.User
+
+           create_entity_type MyApp.Task do
+             add_relationship :owner, [MyApp.User]
+           end
+           """}
+        ])
+
+      current =
+        model(%{
+          MyApp.Task => %{relationships: [{:owner, MyApp.Team, [optional: true]}]},
+          MyApp.Team => %{},
+          MyApp.User => %{}
+        })
+
+      assert {:ok, path, _lines} = amend(migrations, nil, current, opts)
+
+      written = File.read!(path)
+
+      assert written =~ "update_relationship :owner"
+      refute written =~ "The rows keep the ids"
+    end
+
+    test "writes nothing about the stored ids for a to-one turned to-many of its type" do
+      opts = opts!("kept_ids_widened")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.User
+
+           create_entity_type MyApp.Task do
+             add_relationship :owner, MyApp.User
+           end
+           """}
+        ])
+
+      current =
+        model(%{
+          MyApp.Task => %{relationships: [{:owner, [MyApp.User], []}]},
+          MyApp.User => %{}
+        })
+
+      assert {:ok, path, []} = amend(migrations, nil, current, opts)
+
+      written = File.read!(path)
+
+      assert written =~ "update_relationship :owner, type: [MyApp.User]"
+      refute written =~ "The rows keep the ids"
+    end
+
+    test "writes the jobs to delete above a job's actor when the user entity type changes" do
+      opts = opts!("kept_ids_job_actor")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Account
+           create_entity_type MyApp.Member
+           set_user_entity_type MyApp.Account
+
+           create_entity_type #{inspect(JobModule1)} do
+             add_relationship :actor, MyApp.Account, optional: true
+           end
+           """}
+        ])
+
+      current = %{
+        model(%{
+          JobModule1 => %{relationships: [{:actor, MyApp.Member, [optional: true]}]},
+          MyApp.Account => %{},
+          MyApp.Member => %{}
+        })
+        | user_entity_type: MyApp.Member
+      }
+
+      assert {:ok, path, [_line]} = amend(migrations, nil, current, opts)
+
+      written = File.read!(path)
+
+      assert written =~
+               normalize_newlines("""
+                   # Jobs keep the user they act as, so this is refused while a
+                   # #{inspect(JobModule1)} acts as a MyApp.Account whose id no MyApp.Member has -
+                   # delete those jobs before this migration runs.
+                   update_relationship :actor, type: MyApp.Member
+               """)
+
+      refute written =~ "The rows keep the ids"
+    end
+
+    test "writes a job's actor note as conditional when the user entity type may be renamed" do
+      opts = opts!("kept_ids_job_actor_rename")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Account do
+             add_attribute :name, :string
+           end
+
+           set_user_entity_type MyApp.Account
+
+           create_entity_type #{inspect(JobModule1)} do
+             add_relationship :actor, MyApp.Account, optional: true
+           end
+           """}
+        ])
+
+      current = %{
+        model(%{
+          JobModule1 => %{relationships: [{:actor, MyApp.Member, [optional: true]}]},
+          MyApp.Member => %{attributes: [{:name, :string, []}]}
+        })
+        | user_entity_type: MyApp.Member
+      }
+
+      assert {:ok, path, [_line_1, _line_2]} = amend(migrations, nil, current, opts)
+
+      written = File.read!(path)
+
+      assert written =~
+               normalize_newlines("""
+                   # If MyApp.Member isn't MyApp.Account renamed:
+                   # Jobs keep the user they act as, so this is refused while a
+               """)
     end
 
     test "formats the file with the given formatter" do

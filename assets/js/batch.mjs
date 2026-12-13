@@ -24,6 +24,21 @@ export default class Batch {
   // asks.
   actorKeyChanges = 0;
 
+  // The highest number of this replica's batches up to which the writer held every answer when the
+  // action opened this batch: each batch numbered at or below it that the tab knew of was answered
+  // or no longer shown, and none above it was. Null when it doesn't say, for a batch an older
+  // bundle kept or one sent under a spare pair, whose numbers are another count. It lets the server
+  // tell a delete an earlier batch lost, whose row the writer saw come back, from one still
+  // unanswered (see WriteBatch).
+  answeredThrough = null;
+
+  // The place in the log the writer's copy stood at when the action opened this batch (the sync
+  // cursor as it was then), or null when it had none. What the writes were made against: it lets
+  // the server tell an entity the writer never saw from one it did (a delete blocked only by rows
+  // pointed at it since then loses as a conflict), and bring back an entity deleted since then that
+  // a write points at.
+  copy = null;
+
   // Whether the store holds this batch: null while the filing is in flight, true once it is stored
   // and for a batch read back from it, false when it never got there. A batch the store doesn't
   // hold exists only in this tab, so nothing else will ever send it. Not part of `record()`: what
@@ -115,7 +130,7 @@ export default class Batch {
 
   // Adds the writes of one call, one write or an array of them, all of them or none. Answers null when
   // they were added, and the size in bytes they would have made the batch's writes when that is over
-  // Config.maxBatchSize.
+  // Config.batchLimit().
   append(oneOrMany) {
     // An array rather than rest arguments, since one call can write more entries than the engine can
     // spread.
@@ -139,7 +154,7 @@ export default class Batch {
     // The array's two brackets, less the comma the last write doesn't have.
     const size = total + 1;
 
-    if (size > Config.maxBatchSize) {
+    if (size > Config.batchLimit()) {
       return size;
     }
 
@@ -163,6 +178,9 @@ export default class Batch {
     const batch = new Batch(null);
 
     batch.actorKey = record.actorKey;
+    // A record an older bundle kept has neither.
+    batch.answeredThrough = record.answeredThrough ?? null;
+    batch.copy = record.copy ?? null;
     batch.filed = true;
     batch.id = record.id;
     batch.syncedWriteIndexes = new Set(record.syncedWriteIndexes);
@@ -213,15 +231,18 @@ export default class Batch {
   // their bundle spoke, and the write endpoint is told the model alone. So a server that changes
   // how a batch is spelled has to go on reading the spelling before it.
   //
-  // Five things, each here because rebuilding without it would be wrong: the writes, which are
+  // Seven things, each here because rebuilding without it would be wrong: the writes, which are
   // what gets sent; the number, which identifies the batch under one replica id and is the order it
   // ships in; the id, which is what the server knows the batch by when it is sent again under
-  // another one; who made it, which decides who may send it; and which of its writes the server has
-  // settled, without which a moved counter is added a second time on the next load, and a row its
-  // user may not read is filed.
+  // another one; who made it, which decides who may send it; the copy it was made against and the
+  // batches whose answers its writer had, which decide what the server counts as seen by its
+  // writer; and which of its writes the server has settled, without which a moved counter is added
+  // a second time on the next load, and a row its user may not read is filed.
   record() {
     return {
       actorKey: this.actorKey,
+      answeredThrough: this.answeredThrough,
+      copy: this.copy,
       id: this.id,
       seq: this.seq,
       syncedWriteIndexes: Array.from(this.syncedWriteIndexes).sort(

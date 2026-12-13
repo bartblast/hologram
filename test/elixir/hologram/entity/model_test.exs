@@ -3037,6 +3037,20 @@ defmodule Hologram.Entity.ModelTest do
       assert_error Hologram.CompileError, expected_msg, fn -> fold(model, ops) end
     end
 
+    test "accepts a user entity type change whose grants an earlier piece deleted" do
+      model =
+        empty()
+        |> fold([
+          %{op: :create_entity_type, entity_type: MyApp.Account, line: 3},
+          %{op: :create_entity_type, entity_type: MyApp.User, line: 4}
+        ])
+        |> Map.put(:user_entity_type, MyApp.User)
+
+      ops = [%{op: :set_user_entity_type, entity_type: MyApp.Account, line: 5}]
+
+      assert fold(model, ops, grants_deleted: true).user_entity_type == MyApp.Account
+    end
+
     test "raises when the user entity type is removed without deleting the grants" do
       model =
         empty()

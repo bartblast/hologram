@@ -597,6 +597,10 @@ export default class Hologram {
             // it is sealed as the action returned rather than dropped with the result.
             Hologram.dataLayer?.closeBatch();
 
+            // A batch of a user who logged out during the await was stamped when it opened, so the
+            // close sets it aside, and the flush sends only the acting user's writes.
+            Hologram.dataLayer?.flush();
+
             globalThis.Hologram.isProfilingEnabled = false;
 
             console.warn(
@@ -1242,10 +1246,22 @@ export default class Hologram {
     globalThis.Hologram.instanceId = bootData.instanceId;
     globalThis.Hologram.replicaId = bootData.replicaId;
     globalThis.Hologram.replicaToken = bootData.replicaToken;
+    globalThis.Hologram.userSeal = bootData.userSeal;
 
     $.#bootData = bootData;
     $.#bootDataBlock = block;
     $.#serverError = bootData.serverError ?? null;
+  }
+
+  // Made public to make tests easier
+  //
+  // Starts the identity tracker on the identity the server rendered the document for, and the seal
+  // of its user, from the boot data: the responses that follow are compared with it.
+  static initIdentity() {
+    IdentityTracker.init(
+      globalThis.Hologram.identityTag,
+      globalThis.Hologram.userSeal,
+    );
   }
 
   // Made public to make tests easier
@@ -3060,6 +3076,11 @@ export default class Hologram {
     );
   }
 
+  // Whether the page the given epoch names is gone (see #hasPageBeenLeft).
+  static isPageLeft(epoch) {
+    return $.#hasPageBeenLeft(epoch);
+  }
+
   // Whether the page an epoch names is gone: left for another page, or never mounted because its
   // navigation failed. The one definition behind every drop - the queue's, a command's, an
   // asynchronous action's result - so that they cannot disagree about it. Equality means the page
@@ -3205,9 +3226,7 @@ export default class Hologram {
       true,
     );
 
-    // The identity the server rendered the document for, which the responses that follow are
-    // compared with.
-    IdentityTracker.init(globalThis.Hologram.identityTag);
+    $.initIdentity();
 
     // Recorded before anything is awaited: a jump to a #fragment can come at any point from here
     // on. Neither branch below changes the URL, and a snapshot restored at boot is of the page the
@@ -3744,6 +3763,7 @@ export default class Hologram {
     Hologram.#requestedPage = mountData.requestedPage;
 
     $.pageIdentityPeriod = mountData.identityPeriod ?? null;
+    $.#recordPageUserSeal($.pageIdentityPeriod);
     $.#recordReceiptsPeriod($.pageIdentityPeriod);
 
     // A page whose code the tab holds keeps it, whatever digest the server serves it under now.
@@ -4377,85 +4397,93 @@ export default class Hologram {
     // the action.
     Hologram.dataLayer?.closeBatch();
 
-    let nextAction = Erlang_Maps["get/2"](
-      Type.atom("next_action"),
-      resultComponentStruct,
-    );
-
-    const nextPage = Erlang_Maps["get/2"](
-      Type.atom("next_page"),
-      resultComponentStruct,
-    );
-
-    let nextCommand = Erlang_Maps["get/2"](
-      Type.atom("next_command"),
-      resultComponentStruct,
-    );
-
-    if (!Type.isNil(nextCommand)) {
-      if (Type.isNil(Erlang_Maps["get/2"](Type.atom("target"), nextCommand))) {
-        nextCommand = Erlang_Maps["put/3"](
-          Type.atom("target"),
-          target,
-          nextCommand,
-        );
-      }
-
-      // A next command belongs to the page its action belonged to, like a next action below, so
-      // its reply is dropped if that page has been left by the time it lands. An action that was
-      // awaiting while someone logged in or out sends none: the server would run it as the new
-      // user, with what the action had for the previous one.
-      if ($.#isOfCurrentUser(epoch, actorKeyChanges)) {
-        Client.sendCommand(nextCommand, epoch);
-      } else {
-        console.warn(
-          "Hologram: dropped a command an action sent after the logged-in user changed:",
-          Interpreter.inspect(
-            Erlang_Maps["get/2"](Type.atom("name"), nextCommand),
-          ),
-        );
-      }
-    }
-
-    let savedComponentStruct = Erlang_Maps["put/3"](
-      Type.atom("next_action"),
-      Type.nil(),
-      resultComponentStruct,
-    );
-
-    savedComponentStruct = Erlang_Maps["put/3"](
-      Type.atom("next_command"),
-      Type.nil(),
-      savedComponentStruct,
-    );
-
-    ComponentRegistry.putComponentStruct(target, savedComponentStruct);
-
-    globalThis.Hologram.isProfilingEnabled = false;
-
-    console.log(
-      "Hologram: action",
-      `:${name.value}`,
-      "executed in",
-      PerformanceTimer.diff(startTime),
-    );
-
+    let nextAction;
+    let nextPage;
     let renderError;
 
     try {
-      Hologram.render();
-    } catch (error) {
-      if (!Hologram.dataLayer?.isRenderedForPreviousUser) {
-        throw error;
+      nextAction = Erlang_Maps["get/2"](
+        Type.atom("next_action"),
+        resultComponentStruct,
+      );
+
+      nextPage = Erlang_Maps["get/2"](
+        Type.atom("next_page"),
+        resultComponentStruct,
+      );
+
+      let nextCommand = Erlang_Maps["get/2"](
+        Type.atom("next_command"),
+        resultComponentStruct,
+      );
+
+      if (!Type.isNil(nextCommand)) {
+        if (
+          Type.isNil(Erlang_Maps["get/2"](Type.atom("target"), nextCommand))
+        ) {
+          nextCommand = Erlang_Maps["put/3"](
+            Type.atom("target"),
+            target,
+            nextCommand,
+          );
+        }
+
+        // A next command belongs to the page its action belonged to, like a next action below, so
+        // its reply is dropped if that page has been left by the time it lands. An action that was
+        // awaiting while someone logged in or out sends none: the server would run it as the new
+        // user, with what the action had for the previous one.
+        if ($.#isOfCurrentUser(epoch, actorKeyChanges)) {
+          Client.sendCommand(nextCommand, epoch);
+        } else {
+          console.warn(
+            "Hologram: dropped a command an action sent after the logged-in user changed:",
+            Interpreter.inspect(
+              Erlang_Maps["get/2"](Type.atom("name"), nextCommand),
+            ),
+          );
+        }
       }
 
-      // The page can't render for the user the tab moved to, say after a logout, and this action may
-      // be the one that leaves it. So what it asks for next is done before the error is raised.
-      renderError = error;
-    }
+      let savedComponentStruct = Erlang_Maps["put/3"](
+        Type.atom("next_action"),
+        Type.nil(),
+        resultComponentStruct,
+      );
 
-    // After the render rather than before it: what the user sees does not wait on the network.
-    Hologram.dataLayer?.flush();
+      savedComponentStruct = Erlang_Maps["put/3"](
+        Type.atom("next_command"),
+        Type.nil(),
+        savedComponentStruct,
+      );
+
+      ComponentRegistry.putComponentStruct(target, savedComponentStruct);
+
+      globalThis.Hologram.isProfilingEnabled = false;
+
+      console.log(
+        "Hologram: action",
+        `:${name.value}`,
+        "executed in",
+        PerformanceTimer.diff(startTime),
+      );
+
+      try {
+        Hologram.render();
+      } catch (error) {
+        if (!Hologram.dataLayer?.isRenderedForPreviousUser) {
+          throw error;
+        }
+
+        // The page can't render for the user the tab moved to, say after a logout, and this action
+        // may be the one that leaves it. So what it asks for next is done before the error is
+        // raised.
+        renderError = error;
+      }
+    } finally {
+      // After the render rather than before it: what the user sees does not wait on the network.
+      // And in a finally, so that a sealed batch is sent whatever raises after the seal.
+      Hologram.dataLayer?.flush();
+    }
 
     if (!Type.isNil(nextAction)) {
       if (Type.isNil(Erlang_Maps["get/2"](Type.atom("target"), nextAction))) {
@@ -4504,6 +4532,12 @@ export default class Hologram {
     if (renderError !== undefined) {
       throw renderError;
     }
+  }
+
+  // The page on screen acts for the user its period's responses were made for, whose seal its
+  // commands carry, so that a command refused by the CSRF check is answered according to that user.
+  static #recordPageUserSeal(identityPeriod) {
+    globalThis.Hologram.pageUserSeal = IdentityTracker.sealOf(identityPeriod);
   }
 
   // The receipts the page brought were issued for the identity it was rendered for, and a page
@@ -4837,6 +4871,7 @@ export default class Hologram {
     Hologram.#requestedPage = requestedPage ?? null;
 
     $.pageIdentityPeriod = identityPeriod;
+    $.#recordPageUserSeal(identityPeriod);
     $.#recordReceiptsPeriod(identityPeriod);
 
     $.#scrollPosition = scrollPosition;

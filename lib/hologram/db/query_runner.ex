@@ -42,13 +42,15 @@ defmodule Hologram.DB.QueryRunner do
     Stage.assert_no_placeholders!(term)
 
     compiled = QueryCompiler.compile(term, mapping)
-    limit = limit(opts)
-    values = Enum.map(compiled.params, &resolve_param(&1, nil, limit))
 
-    case Connection.query(compiled.sql, values) do
-      {:ok, result} -> decode_result(result, term, mapping, limit)
-      {:error, error} -> raise error
-    end
+    with_limit(opts, fn limit ->
+      values = Enum.map(compiled.params, &resolve_param(&1, nil, limit))
+
+      case Connection.query(compiled.sql, values) do
+        {:ok, result} -> decode_result(result, term, mapping, limit)
+        {:error, error} -> raise error
+      end
+    end)
   end
 
   # A session's user id may be any UTF-8 string or integer, and one that isn't an id Hologram
@@ -58,13 +60,14 @@ defmodule Hologram.DB.QueryRunner do
   @spec run_policied(Query.t(), %{module => %{atom => any}}, any, keyword) ::
           list(struct) | struct | integer | nil
   def run_policied(term, mapping, session_user_id, opts \\ []) do
-    limit = limit(opts)
-    {compiled, values} = compile_policied(term, mapping, session_user_id, limit)
+    with_limit(opts, fn limit ->
+      {compiled, values} = compile_policied(term, mapping, session_user_id, limit)
 
-    case Connection.query(compiled.sql, values) do
-      {:ok, result} -> decode_result(result, term, mapping, limit)
-      {:error, error} -> raise error
-    end
+      case Connection.query(compiled.sql, values) do
+        {:ok, result} -> decode_result(result, term, mapping, limit)
+        {:error, error} -> raise error
+      end
+    end)
   end
 
   # One value worked out by Postgres over the rows a query takes and the given session's user may
@@ -76,13 +79,15 @@ defmodule Hologram.DB.QueryRunner do
   @spec run_policied_aggregate(Query.t(), %{module => %{atom => any}}, any, String.t(), keyword) ::
           any
   def run_policied_aggregate(term, mapping, session_user_id, aggregate_sql, opts \\ []) do
-    {compiled, values} = compile_policied(term, mapping, session_user_id, limit(opts))
-    sql = ~s|SELECT #{aggregate_sql} FROM (#{compiled.sql}) AS "$rows"|
+    with_limit(opts, fn limit ->
+      {compiled, values} = compile_policied(term, mapping, session_user_id, limit)
+      sql = ~s|SELECT #{aggregate_sql} FROM (#{compiled.sql}) AS "$rows"|
 
-    case Connection.query(sql, values) do
-      {:ok, %{rows: [[value]]}} -> value
-      {:error, error} -> raise error
-    end
+      case Connection.query(sql, values) do
+        {:ok, %{rows: [[value]]}} -> value
+        {:error, error} -> raise error
+      end
+    end)
   end
 
   @doc """
@@ -225,7 +230,11 @@ defmodule Hologram.DB.QueryRunner do
   # Read the way the codec reads a date it wrote, since Postgres spells a year past 9999 with all
   # its digits here too and Date.from_iso8601/1 reads no more than four.
   defp decode_embedded_value(value, :date) do
-    {:ok, date} = Codec.decode_json(value, :date)
+    {:ok, date} =
+      value
+      |> iso_year()
+      |> Codec.decode_json(:date)
+
     date
   end
 
@@ -235,7 +244,10 @@ defmodule Hologram.DB.QueryRunner do
   # a bug - the same row read two ways answering differently - so what arrives here is
   # normalized the way the column path already normalizes it.
   defp decode_embedded_value(value, :datetime) do
-    {:ok, datetime, _offset} = DateTime.from_iso8601(value)
+    {:ok, datetime, _offset} =
+      value
+      |> iso_year()
+      |> DateTime.from_iso8601()
 
     Codec.encode(datetime, :datetime)
   end
@@ -272,6 +284,27 @@ defmodule Hologram.DB.QueryRunner do
   end
 
   defp decode_embedded_value(value, _type), do: value
+
+  # Postgres spells a year below 1 in JSON as its BC year with a " BC" suffix, like
+  # "0001-06-01 BC", which no ISO 8601 parser reads. BC years count from 1 with no year 0 between
+  # them and 1 AD, so BC year Y is ISO year 1 - Y. The suffix check comes first so ordinary values
+  # skip the regex.
+  defp iso_year(value) do
+    if String.ends_with?(value, " BC") do
+      [year, rest] = Regex.run(~r/\A(\d{4,})(-.*) BC\z/, value, capture: :all_but_first)
+      iso_year = 1 - String.to_integer(year)
+
+      digits =
+        iso_year
+        |> abs()
+        |> Integer.to_string()
+        |> String.pad_leading(4, "0")
+
+      if iso_year == 0, do: digits <> rest, else: "-" <> digits <> rest
+    else
+      value
+    end
+  end
 
   # What an include holds: the related rows it embeds, a derived field's value read by its declared
   # type with the given decoder, or the rows a derived field holding rows embeds, each read with
@@ -356,9 +389,14 @@ defmodule Hologram.DB.QueryRunner do
   # connection sets (see Hologram.DB.apply_session_settings/1), every save at or below it has ended
   # by then, so the statement's snapshot holds every row it makes final. Inside
   # `Hologram.DB.Connection.snapshot/1` the snapshot can be older than the limit - only sync reads
-  # there, and sync reads raw.
-  defp limit(opts) do
-    if Keyword.get(opts, :raw, false), do: FinalSeq.all_final(), else: FinalSeq.current()
+  # there, and sync reads raw. The statement runs again under 0 when the published limit was doubted
+  # while it ran (see `Hologram.Sync.FinalSeq.with_limit/1`).
+  defp with_limit(opts, fun) do
+    if Keyword.get(opts, :raw, false) do
+      fun.(FinalSeq.all_final())
+    else
+      FinalSeq.with_limit(fun)
+    end
   end
 
   # A number above the limit is not final yet, so the row holds it as nil, the way the browser holds

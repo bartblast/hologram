@@ -13,6 +13,7 @@ defmodule Hologram.Migration.DraftApplyTest do
   import Hologram.Migrator
 
   alias Hologram.DB.Connection
+  alias Hologram.DB.Introspection
   alias Hologram.DB.ModelHistory
   alias Hologram.Entity.Model
 
@@ -226,6 +227,72 @@ defmodule Hologram.Migration.DraftApplyTest do
 
         # The op before the refused one applied and was taken back with the transaction.
         refute "note" in table_columns("my_app_task")
+        assert draft_row() == row
+      end)
+    end
+
+    test "refuses a change of target over an id the new target lacks, naming the draft", %{
+      model: model,
+      scratch: scratch
+    } do
+      first_ops = [
+        %{op: :create_entity_type, entity_type: MyApp.Stop, line: 3},
+        %{op: :create_entity_type, entity_type: MyApp.User, line: 4},
+        %{
+          op: :add_relationship,
+          entity_type: MyApp.Task,
+          name: :owner,
+          type: MyApp.User,
+          opts: [optional: true],
+          line: 5
+        }
+      ]
+
+      rest_ops = [
+        %{
+          op: :update_relationship,
+          entity_type: MyApp.Task,
+          name: :owner,
+          changes: [type: MyApp.Stop],
+          line: 6
+        }
+      ]
+
+      first_model = Model.fold(model, first_ops)
+
+      route(scratch, fn ->
+        apply_draft_ops!(draft(first_ops), first_ops, model, @context)
+        row = draft_row()
+
+        insert_task("one")
+
+        {:ok, _result} =
+          Connection.query("""
+          INSERT INTO "hologram_data"."my_app_user" ("id", "created_at", "server_created_at", "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions")
+          VALUES (gen_random_uuid(), now(), now(), 0, now(), 0, now(), '{}')
+          """)
+
+        {:ok, _result} =
+          Connection.query(
+            ~s|UPDATE "hologram_data"."my_app_task" SET "owner_id" = (SELECT "id" FROM "hologram_data"."my_app_user")|
+          )
+
+        schema_before = Introspection.schema()
+
+        expected_msg =
+          "app/migrations/draft.ex:6 - update_relationship points :owner of MyApp.Task at " <>
+            "MyApp.Stop, but 1 row holds an id no MyApp.Stop has - a relationship keeps the ids " <>
+            "it holds when it changes its target - to drop the values, write " <>
+            "delete_relationship :owner and add_relationship :owner, MyApp.Stop, " <>
+            "optional: true in its place - to make MyApp.Stop rows from them, add the " <>
+            "relationship under another name with backfill: create(...), then delete :owner " <>
+            "and rename the new one to :owner"
+
+        assert_error RuntimeError, expected_msg, fn ->
+          apply_draft_ops!(draft(first_ops ++ rest_ops), rest_ops, first_model, @context)
+        end
+
+        assert Introspection.schema() == schema_before
         assert draft_row() == row
       end)
     end

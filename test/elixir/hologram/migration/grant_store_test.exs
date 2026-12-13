@@ -521,6 +521,37 @@ defmodule Hologram.Migration.GrantStoreTest do
       end)
     end
 
+    # The rename renders as a chunk of its own, so the grant delete applies a chunk above the
+    # change, which still finds the store empty.
+    test "empties the store and re-points it when a rename parts the grant delete from the change",
+         %{create: create, first_model: first_model, scratch: scratch} do
+      moved =
+        migration("20260813142237000", [
+          %{op: :delete_role_grants, line: 3},
+          %{op: :create_entity_type, entity_type: MyApp.Account, line: 4},
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :title,
+            type: :string,
+            opts: [optional: true],
+            line: 5
+          },
+          %{op: :rename_attribute, entity_type: MyApp.Task, from: :title, to: :name, line: 6},
+          %{op: :set_user_entity_type, entity_type: MyApp.Account, line: 7}
+        ])
+
+      full_model = Model.fold(first_model, moved.ops)
+
+      route(scratch, fn ->
+        assert run([create, moved], full_model, @context) == :ok
+
+        assert grant_rows() == []
+        assert fk_target("hologram_role_grant_user_id_$fk") == "my_app_account"
+        assert fk_target("hologram_role_grant_granted_by_id_$fk") == "my_app_account"
+      end)
+    end
+
     test "drops the store when the user entity type is removed", %{
       create: create,
       first_model: first_model,
