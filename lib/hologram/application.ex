@@ -10,6 +10,7 @@ defmodule Hologram.Application do
   alias Hologram.Policy.Edges
   alias Hologram.Reflection
   alias Hologram.Runtime.ContentSecurityPolicy
+  alias Hologram.Sync.Lens
   alias Hologram.Sync.Rules
   alias Hologram.WriteBatch.Body
 
@@ -19,6 +20,7 @@ defmodule Hologram.Application do
     # way: the first read of the data model fills them again.
     RoleGrant.reset_resolution_cache()
     Model.reset_caches()
+    Lens.reset_cache()
     Policy.reset_model_facts_cache()
     Edges.reset_index_cache()
     Rules.reset_cache()

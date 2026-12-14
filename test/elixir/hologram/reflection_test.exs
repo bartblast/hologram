@@ -253,6 +253,7 @@ defmodule Hologram.ReflectionTest do
                entity?: false,
                policy?: false,
                role?: false,
+               migration?: false,
                lazy_entity?: false,
                user_entity?: false,
                protocol?: false,
@@ -412,6 +413,16 @@ defmodule Hologram.ReflectionTest do
                beam_info(:code.which(Role.Module1))
 
       assert role?(Role.Module1)
+    end
+
+    test "migration module" do
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      module = Module.concat(random_module(), V20260813091522000)
+      code = "defmodule #{inspect(module)} do use Hologram.Migration end"
+
+      [{^module, bytecode}] = Code.compile_string(code, "app/migrations/20260813091522000.ex")
+
+      assert %{migration?: true, entity?: false} = beam_info(bytecode)
     end
 
     test "lazy entity type module" do

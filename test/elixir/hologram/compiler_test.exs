@@ -17,6 +17,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Entity.Derived
   alias Hologram.Entity.Model
   alias Hologram.Entity.ServerOnly
+  alias Hologram.Migration.History
   alias Hologram.Policy
   alias Hologram.Query
   alias Hologram.Query.Placeholder
@@ -325,7 +326,7 @@ defmodule Hologram.CompilerTest do
     reach_by_page =
       derive_kept_reach(pages, call_graph, module_info_plt, permission_checking_pages)
 
-    build_sync_constants(reach_by_page, module_info_plt)
+    build_sync_constants(reach_by_page, module_info_plt, [])
   end
 
   # What the data layer keeps of one page whose client code names only the given modules and
@@ -1292,7 +1293,7 @@ defmodule Hologram.CompilerTest do
     assert CallGraph.has_vertex?(call_graph, {Compiler, :build_call_graph, 1})
   end
 
-  describe "build_sync_constants/2 page types" do
+  describe "build_sync_constants/3 page types" do
     # A checking page's types hold the types its rules read, which read the derived fields'
     # definitions - put where the compile puts them before it derives the constants.
     setup %{call_graph: call_graph, ir_plt: ir_plt, module_info_plt: module_info_plt} do
@@ -1706,7 +1707,7 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "build_sync_constants/2" do
+  describe "build_sync_constants/3" do
     # A build checking permissions hashes the rules of every entity type, which read the derived
     # fields' definitions - put where the compile puts them before it derives the constants.
     setup %{call_graph: call_graph, ir_plt: ir_plt, module_info_plt: module_info_plt} do
@@ -1893,7 +1894,7 @@ defmodule Hologram.CompilerTest do
     end
 
     test "records no data model digest when the module info PLT records no entity type" do
-      assert build_sync_constants(%{}, PLT.start()) == %{
+      assert build_sync_constants(%{}, PLT.start(), []) == %{
                data_model_digest: nil,
                entity_types: MapSet.new(),
                lazy_types: [],
@@ -1915,6 +1916,29 @@ defmodule Hologram.CompilerTest do
         |> Model.from_modules(Reflection.list_roles())
         |> Model.digest()
 
+      assert sync_constants.data_model_digest == expected
+    end
+
+    # A migration that leaves the model's digest as it was still sets a tab of the build before it
+    # apart, so the bundle carries the digest the running build answers a greeting by.
+    test "records the client digest of the data model with the given migration versions", %{
+      call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      reach_by_page =
+        derive_kept_reach([PageModule18], call_graph, module_info_plt, [])
+
+      sync_constants =
+        build_sync_constants(reach_by_page, module_info_plt, ["20260813091522000"])
+
+      model_digest =
+        Reflection.list_entities()
+        |> Model.from_modules(Reflection.list_roles())
+        |> Model.digest()
+
+      expected = History.client_digest(model_digest, ["20260813091522000"])
+
+      assert expected != model_digest
       assert sync_constants.data_model_digest == expected
     end
 
@@ -1945,7 +1969,7 @@ defmodule Hologram.CompilerTest do
       sync_constants =
         [Entity2, Entity62]
         |> mentioning_reach(false)
-        |> build_sync_constants(module_info_plt)
+        |> build_sync_constants(module_info_plt, [])
 
       assert sync_constants.synced_types == [Entity2, Entity62]
       assert sync_constants.lazy_types == [Entity62]
@@ -1957,7 +1981,7 @@ defmodule Hologram.CompilerTest do
       sync_constants =
         [Entity2]
         |> mentioning_reach(false)
-        |> build_sync_constants(module_info_plt)
+        |> build_sync_constants(module_info_plt, [])
 
       assert sync_constants.lazy_types == []
     end
@@ -1988,8 +2012,8 @@ defmodule Hologram.CompilerTest do
       named = mentioning_reach([Entity16], false, false, [:secrets])
       unnamed = mentioning_reach([Entity16], false)
 
-      assert Entity15 in build_sync_constants(named, module_info_plt).synced_types
-      refute Entity15 in build_sync_constants(unnamed, module_info_plt).synced_types
+      assert Entity15 in build_sync_constants(named, module_info_plt, []).synced_types
+      refute Entity15 in build_sync_constants(unnamed, module_info_plt, []).synced_types
     end
 
     test "follows the names a page's code spells from type to type", %{
@@ -1997,7 +2021,7 @@ defmodule Hologram.CompilerTest do
     } do
       reach_by_page = mentioning_reach([Entity37], false, false, [:messages, :author])
 
-      assert build_sync_constants(reach_by_page, module_info_plt).synced_types == [
+      assert build_sync_constants(reach_by_page, module_info_plt, []).synced_types == [
                Entity1,
                Entity37,
                Entity38
@@ -2009,7 +2033,7 @@ defmodule Hologram.CompilerTest do
     } do
       reach_by_page = mentioning_reach([Entity37], false, false, [:member_count])
 
-      assert build_sync_constants(reach_by_page, module_info_plt).synced_types == [
+      assert build_sync_constants(reach_by_page, module_info_plt, []).synced_types == [
                Entity2,
                Entity37
              ]
@@ -2023,8 +2047,9 @@ defmodule Hologram.CompilerTest do
       named = mentioning_reach([], false, true, [:secrets])
       unnamed = mentioning_reach([], false, true)
 
-      assert Entity15 in build_sync_constants(named, plt_with_holder_user_entity).synced_types
-      refute Entity15 in build_sync_constants(unnamed, plt_with_holder_user_entity).synced_types
+      assert Entity15 in build_sync_constants(named, plt_with_holder_user_entity, []).synced_types
+
+      refute Entity15 in build_sync_constants(unnamed, plt_with_holder_user_entity, []).synced_types
     end
 
     # A name means something only on the types the page that spells it reaches.
@@ -2037,7 +2062,7 @@ defmodule Hologram.CompilerTest do
           mentioning_reach([Entity2], false, false, [:secrets])
         )
 
-      refute Entity15 in build_sync_constants(reach_by_page, module_info_plt).synced_types
+      refute Entity15 in build_sync_constants(reach_by_page, module_info_plt, []).synced_types
     end
 
     # Like an audit log: a type with rules ships them to every client, but no browser code reads
@@ -2046,7 +2071,7 @@ defmodule Hologram.CompilerTest do
       module_info_plt: module_info_plt
     } do
       sync_constants =
-        build_sync_constants(mentioning_reach([Entity4], false), module_info_plt)
+        build_sync_constants(mentioning_reach([Entity4], false), module_info_plt, [])
 
       assert MapSet.member?(sync_constants.entity_types, PolicyEntity)
       refute PolicyEntity in sync_constants.synced_types
@@ -2059,7 +2084,7 @@ defmodule Hologram.CompilerTest do
     } do
       reach_by_page = mentioning_reach([PathPolicyEntity], false)
 
-      assert build_sync_constants(reach_by_page, module_info_plt).synced_types == [
+      assert build_sync_constants(reach_by_page, module_info_plt, []).synced_types == [
                PathPolicyEntity
              ]
     end
@@ -2073,7 +2098,7 @@ defmodule Hologram.CompilerTest do
     } do
       reach_by_page = mentioning_reach([PathPolicyEntity], true)
 
-      assert build_sync_constants(reach_by_page, module_info_plt).synced_types == [
+      assert build_sync_constants(reach_by_page, module_info_plt, []).synced_types == [
                RoleGrant,
                Entity17,
                PolicyEntity,
@@ -2088,7 +2113,7 @@ defmodule Hologram.CompilerTest do
     test "syncs the types the rules read one step out", %{module_info_plt: module_info_plt} do
       reach_by_page = mentioning_reach([TaskPolicyEntity], true)
 
-      synced_types = build_sync_constants(reach_by_page, module_info_plt).synced_types
+      synced_types = build_sync_constants(reach_by_page, module_info_plt, []).synced_types
 
       assert ProjectPolicyEntity in synced_types
       refute MemberPolicyEntity in synced_types
@@ -2101,7 +2126,7 @@ defmodule Hologram.CompilerTest do
       module_info_plt: module_info_plt
     } do
       sync_constants =
-        build_sync_constants(mentioning_reach([ParcelPolicyEntity], true), module_info_plt)
+        build_sync_constants(mentioning_reach([ParcelPolicyEntity], true), module_info_plt, [])
 
       assert CratePolicyEntity in sync_constants.synced_types
       refute VaultPolicyEntity in sync_constants.synced_types
@@ -2116,7 +2141,7 @@ defmodule Hologram.CompilerTest do
       reach_by_page =
         mentioning_reach([ParcelPolicyEntity, VaultPolicyEntity, OwnerPolicyEntity], true)
 
-      synced_types = build_sync_constants(reach_by_page, module_info_plt).synced_types
+      synced_types = build_sync_constants(reach_by_page, module_info_plt, []).synced_types
 
       assert VaultPolicyEntity in synced_types
       assert OwnerPolicyEntity in synced_types
@@ -2126,7 +2151,7 @@ defmodule Hologram.CompilerTest do
     # Entity50 row and the client's model leaves the type out - a row of it could not be read back.
     test "syncs only types of the client's model", %{module_info_plt: module_info_plt} do
       sync_constants =
-        build_sync_constants(mentioning_reach([Entity51], true), module_info_plt)
+        build_sync_constants(mentioning_reach([Entity51], true), module_info_plt, [])
 
       refute MapSet.member?(sync_constants.entity_types, Entity50)
       assert sync_constants.synced_types == [RoleGrant, Entity51]
@@ -2139,7 +2164,7 @@ defmodule Hologram.CompilerTest do
     } do
       reach_by_page = mentioning_reach([Entity4], false, true)
 
-      assert build_sync_constants(reach_by_page, module_info_plt).synced_types == [
+      assert build_sync_constants(reach_by_page, module_info_plt, []).synced_types == [
                UserEntity,
                Entity4
              ]
@@ -2153,7 +2178,7 @@ defmodule Hologram.CompilerTest do
       reach_by_page = mentioning_reach([Entity4], false, true)
       plt_with_unreached_user_entity = with_user_entity(module_info_plt, Entity10)
 
-      sync_constants = build_sync_constants(reach_by_page, plt_with_unreached_user_entity)
+      sync_constants = build_sync_constants(reach_by_page, plt_with_unreached_user_entity, [])
 
       assert MapSet.member?(sync_constants.entity_types, Entity10)
       assert Entity10 in sync_constants.synced_types
@@ -2168,7 +2193,7 @@ defmodule Hologram.CompilerTest do
       plt_with_path_user_entity = with_user_entity(module_info_plt, PathPolicyEntity)
 
       synced_types =
-        build_sync_constants(reach_by_page, plt_with_path_user_entity).synced_types
+        build_sync_constants(reach_by_page, plt_with_path_user_entity, []).synced_types
 
       for synced_type <- [
             RoleGrant,
@@ -2187,7 +2212,7 @@ defmodule Hologram.CompilerTest do
     } do
       reach_by_page = mentioning_reach([Entity4], false)
 
-      refute UserEntity in build_sync_constants(reach_by_page, module_info_plt).synced_types
+      refute UserEntity in build_sync_constants(reach_by_page, module_info_plt, []).synced_types
     end
 
     test "syncs no user type for a page reading the session user when the data model designates none",
@@ -2195,7 +2220,7 @@ defmodule Hologram.CompilerTest do
       reach_by_page = mentioning_reach([Entity4], false, true)
       plt_without_user_entity = without_user_entity(module_info_plt)
 
-      assert build_sync_constants(reach_by_page, plt_without_user_entity).synced_types == [
+      assert build_sync_constants(reach_by_page, plt_without_user_entity, []).synced_types == [
                Entity4
              ]
     end
@@ -2207,7 +2232,7 @@ defmodule Hologram.CompilerTest do
       reach_by_page = mentioning_reach([PathPolicyEntity], true)
       plt_without_user_entity = without_user_entity(module_info_plt)
 
-      assert build_sync_constants(reach_by_page, plt_without_user_entity).synced_types == [
+      assert build_sync_constants(reach_by_page, plt_without_user_entity, []).synced_types == [
                Entity17,
                PolicyEntity,
                PathPolicyEntity,
@@ -2277,7 +2302,7 @@ defmodule Hologram.CompilerTest do
       module_info_plt: module_info_plt
     } do
       reach_by_page = derive_impl_reach([ImplPage1], call_graph, module_info_plt)
-      constants = build_sync_constants(reach_by_page, module_info_plt)
+      constants = build_sync_constants(reach_by_page, module_info_plt, [])
 
       assert ImplEntity3 in constants.synced_types
       assert ImplEntity3 in constants.page_types[ImplPage1]
@@ -2288,7 +2313,7 @@ defmodule Hologram.CompilerTest do
       module_info_plt: module_info_plt
     } do
       reach_by_page = derive_impl_reach([ImplPage1], call_graph, module_info_plt)
-      constants = build_sync_constants(reach_by_page, module_info_plt)
+      constants = build_sync_constants(reach_by_page, module_info_plt, [])
 
       assert ImplEntity4 in constants.page_types[ImplPage1]
     end
@@ -2298,7 +2323,7 @@ defmodule Hologram.CompilerTest do
       module_info_plt: module_info_plt
     } do
       reach_by_page = derive_impl_reach([ImplPage3], call_graph, module_info_plt)
-      constants = build_sync_constants(reach_by_page, module_info_plt)
+      constants = build_sync_constants(reach_by_page, module_info_plt, [])
 
       refute ImplEntity1 in constants.synced_types
     end
@@ -2308,7 +2333,7 @@ defmodule Hologram.CompilerTest do
       module_info_plt: module_info_plt
     } do
       reach_by_page = derive_impl_reach([ImplPage4], call_graph, module_info_plt)
-      constants = build_sync_constants(reach_by_page, module_info_plt)
+      constants = build_sync_constants(reach_by_page, module_info_plt, [])
 
       assert ImplEntity2 in constants.synced_types
     end
@@ -2318,7 +2343,7 @@ defmodule Hologram.CompilerTest do
       module_info_plt: module_info_plt
     } do
       reach_by_page = derive_impl_reach([ImplPage5], call_graph, module_info_plt)
-      constants = build_sync_constants(reach_by_page, module_info_plt)
+      constants = build_sync_constants(reach_by_page, module_info_plt, [])
 
       refute ImplEntity5 in constants.synced_types
     end
@@ -2477,10 +2502,10 @@ defmodule Hologram.CompilerTest do
       split_graph: split_graph
     } do
       base_reach = derive_impl_reach([ImplPage7], call_graph, module_info_plt)
-      refute ImplEntity8 in build_sync_constants(base_reach, module_info_plt).synced_types
+      refute ImplEntity8 in build_sync_constants(base_reach, module_info_plt, []).synced_types
 
       {reach, _walks} = fold_held_impls(base_reach, %{}, split_graph, call_graph, ir_plt)
-      constants = build_sync_constants(reach, module_info_plt)
+      constants = build_sync_constants(reach, module_info_plt, [])
 
       assert ImplEntity8 in constants.synced_types
       assert ImplEntity8 in constants.page_types[ImplPage7]
@@ -2502,7 +2527,7 @@ defmodule Hologram.CompilerTest do
         assert Date in types
       end
 
-      assert ImplEntity15 in build_sync_constants(reach, module_info_plt).synced_types
+      assert ImplEntity15 in build_sync_constants(reach, module_info_plt, []).synced_types
     end
 
     test "reads nothing of an implementation Hologram ships for its own type", %{
@@ -2527,7 +2552,7 @@ defmodule Hologram.CompilerTest do
 
       {reach, _walks} = fold_held_impls(base_reach, %{}, split_graph, call_graph, ir_plt)
 
-      assert ImplEntity11 in build_sync_constants(reach, module_info_plt).synced_types
+      assert ImplEntity11 in build_sync_constants(reach, module_info_plt, []).synced_types
     end
 
     test "an implementation doesn't sync the type it's written for", %{
@@ -2540,7 +2565,7 @@ defmodule Hologram.CompilerTest do
 
       {reach, _walks} = fold_held_impls(base_reach, %{}, split_graph, call_graph, ir_plt)
 
-      refute ImplEntity1 in build_sync_constants(reach, module_info_plt).synced_types
+      refute ImplEntity1 in build_sync_constants(reach, module_info_plt, []).synced_types
     end
 
     test "doesn't count a function of a protocol no code calls", %{
@@ -2553,7 +2578,7 @@ defmodule Hologram.CompilerTest do
 
       {reach, _walks} = fold_held_impls(base_reach, %{}, split_graph, call_graph, ir_plt)
 
-      refute ImplEntity9 in build_sync_constants(reach, module_info_plt).synced_types
+      refute ImplEntity9 in build_sync_constants(reach, module_info_plt, []).synced_types
     end
 
     test "doesn't count a protocol only the implementation of a type the page doesn't hold calls",
@@ -2567,7 +2592,7 @@ defmodule Hologram.CompilerTest do
 
       {reach, _walks} = fold_held_impls(base_reach, %{}, split_graph, call_graph, ir_plt)
 
-      refute ImplEntity10 in build_sync_constants(reach, module_info_plt).synced_types
+      refute ImplEntity10 in build_sync_constants(reach, module_info_plt, []).synced_types
     end
 
     test "counts a protocol only a plain struct's implementation calls on a held type", %{
@@ -2580,7 +2605,7 @@ defmodule Hologram.CompilerTest do
 
       {reach, _walks} = fold_held_impls(base_reach, %{}, split_graph, call_graph, ir_plt)
 
-      assert ImplEntity10 in build_sync_constants(reach, module_info_plt).synced_types
+      assert ImplEntity10 in build_sync_constants(reach, module_info_plt, []).synced_types
     end
 
     test "keeps the queries the implementations write", %{
@@ -2621,7 +2646,7 @@ defmodule Hologram.CompilerTest do
     } do
       reach_by_page = mentioning_reach([PathPolicyEntity], true)
 
-      assert Entity17 in build_sync_constants(reach_by_page, module_info_plt).page_types[
+      assert Entity17 in build_sync_constants(reach_by_page, module_info_plt, []).page_types[
                PageModule18
              ]
 
@@ -2640,7 +2665,7 @@ defmodule Hologram.CompilerTest do
     } do
       reach_by_page = mentioning_reach([ImplEntity6], false, false, [:hidden])
 
-      assert ImplEntity12 in build_sync_constants(reach_by_page, module_info_plt).page_types[
+      assert ImplEntity12 in build_sync_constants(reach_by_page, module_info_plt, []).page_types[
                PageModule18
              ]
 

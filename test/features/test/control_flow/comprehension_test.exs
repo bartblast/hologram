@@ -54,6 +54,31 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionTest do
       |> click(button("Struct filtering in generator"))
       |> assert_text(css("#result"), "[1, 3]")
     end
+
+    feature "a match in a generator's enumerable doesn't drop items", %{session: session} do
+      session
+      |> visit(ComprehensionPage)
+      |> click(button("Generator with matching source"))
+      |> assert_text(css("#result"), "[1, 3]")
+    end
+
+    feature "a match in a later generator's enumerable doesn't reach later qualifiers", %{
+      session: session
+    } do
+      session
+      |> visit(ComprehensionPage)
+      |> click(button("Later generator with matching source"))
+      |> assert_text(css("#result"), "[{1, 5}]")
+    end
+
+    feature "a match left pending before the comprehension doesn't drop items", %{
+      session: session
+    } do
+      session
+      |> visit(ComprehensionPage)
+      |> click(button("Pending match before comprehension"))
+      |> assert_text(css("#result"), "{{1, [1, 3]}, 1}")
+    end
   end
 
   describe "bitstring generator" do
@@ -91,6 +116,13 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionTest do
       |> click(button("Bitstring generator with filter"))
       |> assert_text(css("#result"), "[1, 3]")
     end
+
+    feature "a match in the source doesn't drop items", %{session: session} do
+      session
+      |> visit(ComprehensionPage)
+      |> click(button("Bitstring generator with matching source"))
+      |> assert_text(css("#result"), "[1, 2]")
+    end
   end
 
   describe "filters" do
@@ -101,6 +133,29 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionTest do
       |> visit(ComprehensionPage)
       |> click(button("Guarding filter"))
       |> assert_text(css("#result"), "[1, 2, 3]")
+    end
+
+    feature "binds variables that later filters and the mapper can use", %{session: session} do
+      session
+      |> visit(ComprehensionPage)
+      |> click(button("Binding filter"))
+      |> assert_text(css("#result"), "[{1, 2}]")
+    end
+
+    feature "binds variables that a later generator can use", %{session: session} do
+      session
+      |> visit(ComprehensionPage)
+      |> click(button("Generator after binding filter"))
+      |> assert_text(css("#result"), "[1, 2]")
+    end
+
+    feature "a variable a filter binds shadows the outer one only inside the comprehension", %{
+      session: session
+    } do
+      session
+      |> visit(ComprehensionPage)
+      |> click(button("Shadowing binding filter"))
+      |> assert_text(css("#result"), "{[2, 4], 100}")
     end
   end
 
@@ -160,6 +215,15 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionTest do
       |> visit(ComprehensionPage)
       |> click(button("Reducer with selective filter"))
       |> assert_text(css("#result"), "306")
+    end
+
+    feature "filters bind variables that later filters and the reducer clauses can use", %{
+      session: session
+    } do
+      session
+      |> visit(ComprehensionPage)
+      |> click(button("Reducer with binding filter"))
+      |> assert_text(css("#result"), "2")
     end
 
     feature "dispatches to the clause matching the accumulator", %{session: session} do

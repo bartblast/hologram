@@ -252,6 +252,10 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
       assert result == expected
     end
 
+    test "bytes-based, binary that isn't valid UTF-8, text already read, multiple times" do
+      assert :binary.copy(<<255, 254>>, 2) == <<255, 254, 255, 254>>
+    end
+
     test "raises ArgumentError if the first argument is not a bitstring" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a binary"),
