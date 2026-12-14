@@ -369,7 +369,7 @@ const Erlang_Binary = {
 
     const countNumber = Number(count.value);
 
-    if (subject.text !== null) {
+    if (typeof subject.text === "string") {
       return Bitstring.fromText(subject.text.repeat(countNumber));
     }
 
