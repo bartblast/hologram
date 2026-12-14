@@ -2,6 +2,7 @@
 
 import App from "./app.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
+import Interpreter from "./interpreter.mjs";
 import TrustedTypes from "./trusted_types.mjs";
 
 // The script files the document runs besides the runtime, page bundles and chunks alike, each
@@ -50,6 +51,9 @@ export default class ScriptRegistry {
     const failedDigests = [];
 
     for (const {define, digest} of pendingScripts) {
+      // The waiting copies the script defines remember it (see Interpreter.releaseScriptCopies()).
+      Interpreter.definingScriptDigest = digest;
+
       try {
         define(deps);
         $.statuses.set(digest, "loaded");
@@ -61,6 +65,8 @@ export default class ScriptRegistry {
           $.statuses.set(digest, "failed");
           failedDigests.push(digest);
         }
+      } finally {
+        Interpreter.definingScriptDigest = null;
       }
     }
 

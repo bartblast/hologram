@@ -128,35 +128,44 @@ defmodule HologramFeatureTests.Helpers do
       )
     rescue
       Wallaby.JSError ->
-        script = "return globalThis.Hologram?.['lastBoxedError'];"
+        # Read without checking the browser log: a page whose render raised raises again in every
+        # render that follows, and the data layer schedules some by itself, so more copies of the
+        # error can reach the log after the one rescued here.
+        {:ok, result} =
+          session.driver.execute_script(
+            session,
+            "return globalThis.Hologram?.['lastBoxedError'];",
+            [],
+            check_logs: false
+          )
 
-        Browser.execute_script(session, script, [], fn result ->
-          assert result,
-                 "Expected exception #{inspect(expected_module)} but the page holds no Elixir exception for the JavaScript error it raised"
+        assert result,
+               "Expected exception #{inspect(expected_module)} but the page holds no Elixir exception for the JavaScript error it raised"
 
-          assert result["module"] == inspect(expected_module),
-                 "Expected exception #{inspect(expected_module)} but got #{result["module"]} (#{result["message"]})"
+        assert result["module"] == inspect(expected_module),
+               "Expected exception #{inspect(expected_module)} but got #{result["module"]} (#{result["message"]})"
 
-          message = fn expected_display, actual_msg ->
-            """
-            Wrong message for #{inspect(expected_module)}
-            expected:
-              "#{expected_display}"
-            actual:
-              "#{actual_msg}"\
-            """
-          end
+        message = fn expected_display, actual_msg ->
+          """
+          Wrong message for #{inspect(expected_module)}
+          expected:
+            "#{expected_display}"
+          actual:
+            "#{actual_msg}"\
+          """
+        end
 
-          # A regex is matched rather than compared, and shows as its source - it has no
-          # string form to interpolate.
-          if is_regex(expected_msg) do
-            assert result["message"] =~ expected_msg,
-                   message.(Regex.source(expected_msg), result["message"])
-          else
-            assert result["message"] == expected_msg,
-                   message.(expected_msg, result["message"])
-          end
-        end)
+        # A regex is matched rather than compared, and shows as its source - it has no
+        # string form to interpolate.
+        if is_regex(expected_msg) do
+          expected_display = Regex.source(expected_msg)
+
+          assert result["message"] =~ expected_msg,
+                 message.(expected_display, result["message"])
+        else
+          assert result["message"] == expected_msg,
+                 message.(expected_msg, result["message"])
+        end
     end
   end
 

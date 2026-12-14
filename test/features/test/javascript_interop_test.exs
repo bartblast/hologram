@@ -1,7 +1,9 @@
 defmodule HologramFeatureTests.JavaScriptInteropTest do
   use HologramFeatureTests.TestCase, async: true
 
+  alias Hologram.MisuseError
   alias HologramFeatureTests.JavaScriptInterop.AsyncPage
+  alias HologramFeatureTests.JavaScriptInterop.AsyncTemplatePage
   alias HologramFeatureTests.JavaScriptInterop.DispatchActionPage
   alias HologramFeatureTests.JavaScriptInterop.DispatchEventPage
   alias HologramFeatureTests.JavaScriptInterop.DOMPatchingPage
@@ -123,6 +125,115 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
     end
 
     # TODO: add "async try" feature test once async try expression is fully implemented
+  end
+
+  describe "Task.await/1 in callbacks" do
+    feature "Enum.map/2 with an anonymous function", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Callback Enum.map fn"))
+      |> assert_text(css("#call_result"), "[20, 30, 40]")
+    end
+
+    feature "Enum.map/2 with a function capture", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Callback Enum.map capture"))
+      |> assert_text(css("#call_result"), "[20, 30, 40]")
+    end
+
+    feature "Enum.reduce/3", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Callback Enum.reduce"))
+      |> assert_text(css("#call_result"), "106")
+    end
+
+    feature "Enum.filter/2", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Callback Enum.filter"))
+      |> assert_text(css("#call_result"), "[3, 4]")
+    end
+
+    feature "Enum.map/2 over a map", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Callback Enum.map over map"))
+      |> assert_text(css("#call_result"), "[a: 11, b: 12]")
+    end
+
+    feature "the app's own function that calls a callback", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Callback own function"))
+      |> assert_text(css("#call_result"), "21")
+    end
+
+    feature "Enum.map/2 with &Task.await/1", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Callback Task.await capture"))
+      |> assert_text(css("#call_result"), "[3, 7]")
+    end
+
+    feature "nested callbacks", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Callback nested"))
+      |> assert_text(css("#call_result"), "[[20], [30, 40]]")
+    end
+
+    feature "callback JavaScript calls from an action that waits", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Callback JS in waiting action"))
+      |> assert_text(css("#call_result"), "[3, 6, 9]")
+    end
+
+    feature "stored function that returns a task the action awaits", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Store task fun"))
+      |> click(button("Await stored task fun"))
+      |> assert_text(css("#call_result"), "{42, true}")
+    end
+
+    feature "callback that awaits passed to code that can't wait", %{session: session} do
+      expected_msg =
+        "the anonymous function in HologramFeatureTests.JavaScriptInterop.AsyncPage.action/3 awaits a task with Task.await/1, but it was called from URI.encode/2, which can't wait for it. " <>
+          can_not_wait_hint()
+
+      assert_client_error session, MisuseError, expected_msg, fn ->
+        session
+        |> visit(AsyncPage)
+        |> click(button("Callback URI.encode"))
+      end
+    end
+
+    feature "stored function that awaits called from an action that can't wait",
+            %{session: session} do
+      expected_msg =
+        "the anonymous function in HologramFeatureTests.JavaScriptInterop.AsyncPage.action/3 awaits a task with Task.await/1, but it was called from code that can't wait for it. " <>
+          can_not_wait_hint()
+
+      assert_client_error session, MisuseError, expected_msg, fn ->
+        session
+        |> visit(AsyncPage)
+        |> click(button("Store waiting fun"))
+        |> click(button("Call stored fun"))
+      end
+    end
+
+    feature "template that awaits", %{session: session} do
+      expected_msg =
+        "the template of HologramFeatureTests.JavaScriptInterop.AsyncTemplatePage awaits a task with Task.await/1, but a template can't wait for it. " <>
+          can_not_wait_hint()
+
+      assert_client_error session, MisuseError, expected_msg, fn ->
+        visit(session, AsyncTemplatePage)
+      end
+    end
   end
 
   feature "JS.delete/2", %{session: session} do
@@ -373,5 +484,9 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
       |> assert_text(css("#counter"), "2")
       |> assert_text(css("#js_managed"), "JS managed content")
     end
+  end
+
+  defp can_not_wait_hint do
+    "Code can't wait in a template, init/2, a derived field, a callback JavaScript calls or a function called in a way the compiler can't follow, like apply/3 or a function capture passed around. Await the task in an action instead, or use a for comprehension in place of the callback."
   end
 end

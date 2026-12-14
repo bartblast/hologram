@@ -102,7 +102,7 @@ defmodule Hologram.Compiler.CallGraph do
   # already differs from the one at the last release tag, leave it
   # (`git show <tag>:lib/hologram/compiler/call_graph.ex | grep "@dump_version"`, nothing printed
   # meaning 0).
-  @dump_version 3
+  @dump_version 4
 
   # Edges for dynamic dispatch: the caller reads the callee module from data
   # (e.g. a struct's calendar field), so static IR analysis can't see the
@@ -385,6 +385,41 @@ defmodule Hologram.Compiler.CallGraph do
     {{:unicode_util, :gc, 1}, {:unicode_util, :cp, 1}},
     {{:uri_string, :parse, 1}, {:unicode, :characters_to_binary, 1}}
   ]
+
+  # Ported Erlang functions that call callbacks. Each has an async version in its JS file, between
+  # "// Start async <fun>/<arity>" and "// End async <fun>/<arity>" markers, which awaits the
+  # callbacks. Waiting code calls it, so a callback that awaits a task is waited for, and it's
+  # rendered right after the port wherever the port is. An async version calls nothing but what the
+  # port calls and the async versions of those, so it has no "Deps" comment of its own.
+  @async_ported_erlang_mfas [
+    {:binary, :replace, 3},
+    {:binary, :replace, 4},
+    {:erlang, :apply, 2},
+    {:lists, :all, 2},
+    {:lists, :any, 2},
+    {:lists, :filter, 2},
+    {:lists, :flatmap, 2},
+    {:lists, :foldl, 3},
+    {:lists, :foldr, 3},
+    {:lists, :foreach, 2},
+    {:lists, :map, 2},
+    {:lists, :mapfoldl, 3},
+    {:lists, :sort, 2},
+    {:maps, :fold, 3},
+    {:maps, :intersect_with, 3},
+    {:maps, :map, 2},
+    {:maps, :merge_with, 3},
+    {:sets, :filter, 2},
+    {:sets, :fold, 3}
+  ]
+
+  # The vertex a function has an edge to when it can call a callback itself: its body calls an
+  # anonymous function or makes a remote call it can pass a callback to on a module only known at
+  # runtime, or it's one of @async_ported_erlang_mfas. A function that reaches it can end up calling
+  # a callback, so it's the only kind that needs a waiting copy (see list_async_copy_mfas/2). It's
+  # shaped like an MFA so walks that skip module vertices (opaque_vertex?: &is_atom/1) still reach
+  # it, and of a module that doesn't exist, so no listing of the functions to bundle keeps it.
+  @callback_call_vertex {:"$callback_call", :call, 0}
 
   # These functions are transpiled manually for at least one of the following reasons:
   # * the transpiled output is too large
@@ -685,18 +720,23 @@ defmodule Hologram.Compiler.CallGraph do
   Adds call graph edges that can't be discovered from static IR analysis:
   Erlang functions depending on other Erlang functions, dynamic dispatch
   where the callee module is read from data (e.g. a struct's calendar field),
-  and edges needed by client-runtime mechanisms (e.g. error message derivation).
+  edges needed by client-runtime mechanisms (e.g. error message derivation),
+  and an edge from each ported Erlang function that calls callbacks to the
+  callback call vertex (see `callback_call_vertex/0`).
   """
   @spec add_non_discoverable_edges(t) :: t
   def add_non_discoverable_edges(%{pid: pid} = call_graph) do
     client_runtime_edges =
       Enum.flat_map(@edges_used_by_client_runtime, fn {_mechanism, edges} -> edges end)
 
+    callback_call_edges = Enum.map(@async_ported_erlang_mfas, &{&1, @callback_call_vertex})
+
     update_graph(pid, fn graph ->
       graph
       |> Digraph.add_edges(client_runtime_edges)
       |> Digraph.add_edges(@dynamic_dispatch_edges)
       |> Digraph.add_edges(@erlang_mfa_edges)
+      |> Digraph.add_edges(callback_call_edges)
     end)
 
     call_graph
@@ -764,6 +804,7 @@ defmodule Hologram.Compiler.CallGraph do
     call_graph
     |> add_vertex(fun_def_vertex)
     |> add_dynamic_call_edges(fun_def_vertex, clause)
+    |> maybe_add_callback_call_edge(fun_def_vertex, clause)
     |> build(clause, fun_def_vertex)
   end
 
@@ -1094,6 +1135,57 @@ defmodule Hologram.Compiler.CallGraph do
   @spec has_vertex?(t, vertex) :: boolean
   def has_vertex?(%{pid: pid}, vertex) do
     read_graph(pid, &Digraph.has_vertex?(&1, vertex))
+  end
+
+  @doc """
+  Returns the MFAs that get a waiting copy: the Elixir functions the given async MFAs (see
+  `list_async_mfas/1`) reach, so the ones code that waits can call, that can end up calling a
+  callback (they reach `callback_call_vertex/0`), except the async MFAs themselves, which wait
+  already, and the manually ported functions, which have no compiled body. A function that calls no
+  callback, directly or through what it calls, never gets a promise to wait for, so its plain
+  version serves waiting code. Protocol functions lead to their implementations, so a reached
+  protocol's implementations are listed too. Module vertices aren't followed, as in
+  `list_async_mfas/1`.
+
+  Code that builds errors and structs gets no copy and doesn't pass a callback call on to its
+  callers: the functions of exception modules (by the module info PLT's `exception?` flag) and of
+  `Exception`, every `__struct__/0,1`, and `Kernel.struct/1,2` and `Kernel.struct!/1,2`. They call
+  only callbacks of their own, never one that came from the app, so a callback call they seem to
+  reach comes from a call the graph can't see through.
+
+  Must be called on the original call graph before `remove_manually_ported_mfas/1`, like
+  `list_async_mfas/1`. The walk runs inside the call graph's agent, so the graph is not copied out.
+  """
+  @spec list_async_copy_mfas(t, MapSet.t(mfa)) :: MapSet.t(mfa)
+  def list_async_copy_mfas(call_graph, async_mfas) do
+    read_graph(
+      call_graph.pid,
+      &list_async_copy_mfas_in_graph(&1, async_mfas, call_graph.module_info_plt)
+    )
+  end
+
+  @doc """
+  Returns the part of the call graph waiting code calls through waiting code: the async MFAs and the
+  copy MFAs it holds, and the edges between them. A call from waiting code to any other function
+  runs that function's plain version, so nothing it calls needs a copy for it. A page's bundle
+  holds the copies its own waiting code reaches in it (see `Compiler.list_page_copy_mfas/3`).
+
+  Must be called on the graph the copy MFAs were listed on (see `list_async_copy_mfas/2`). The
+  walk runs inside the call graph's agent, and only the small graph it returns is copied out.
+  """
+  @spec build_waiting_graph(t, %{copy_mfas: MapSet.t(mfa), mfas: MapSet.t(mfa)}) :: Digraph.t()
+  def build_waiting_graph(call_graph, async_sets) do
+    waiting_mfas = MapSet.union(async_sets.mfas, async_sets.copy_mfas)
+
+    read_graph(call_graph.pid, fn graph ->
+      present_mfas = Enum.filter(waiting_mfas, &Digraph.has_vertex?(graph, &1))
+
+      edges = Enum.flat_map(present_mfas, &waiting_edges(graph, &1, waiting_mfas))
+
+      Digraph.new()
+      |> Digraph.add_vertices(present_mfas)
+      |> Digraph.add_edges(edges)
+    end)
   end
 
   @doc """
@@ -1579,6 +1671,21 @@ defmodule Hologram.Compiler.CallGraph do
         :error
     end
   end
+
+  @doc """
+  Returns the list of ported Erlang MFAs that have an async version, which awaits their callbacks.
+  """
+  @spec async_ported_erlang_mfas :: [mfa]
+  def async_ported_erlang_mfas, do: @async_ported_erlang_mfas
+
+  @doc """
+  Returns the vertex a function has an edge to when it can call a callback itself: when its body
+  calls an anonymous function or makes a remote call with arguments on a module only known at
+  runtime (other than a protocol's dispatch, which has edges to the implementations), and when it's
+  one of `async_ported_erlang_mfas/0`. It's shaped like an MFA, of a module that doesn't exist.
+  """
+  @spec callback_call_vertex :: mfa
+  def callback_call_vertex, do: @callback_call_vertex
 
   @doc """
   Returns the list of Elixir MFAs that are manually ported to JavaScript.
@@ -2080,6 +2187,7 @@ defmodule Hologram.Compiler.CallGraph do
     graph
     |> Digraph.reachable(vertices)
     |> Enum.filter(fn
+      @callback_call_vertex -> false
       # Some protocol implementations are referenced but not actually implemented, e.g. Collectable.Atom
       {module, _function, _arity} -> Reflection.module?(module)
       _module_vertex -> false
@@ -2159,6 +2267,24 @@ defmodule Hologram.Compiler.CallGraph do
     add_edges(call_graph, edges)
   end
 
+  # An edge from the function to the callback call vertex when its clause can call a callback
+  # itself (see @callback_call_vertex). A protocol's function dispatches with a remote call on the
+  # implementation module, but its edges to the implementations already lead to the ones that call
+  # callbacks.
+  defp maybe_add_callback_call_edge(
+         call_graph,
+         {module, _function, _arity} = fun_def_vertex,
+         clause
+       ) do
+    dynamic_remote_call? = not module_flag?(call_graph, module, :protocol?)
+
+    if calls_callback?(clause, dynamic_remote_call?) do
+      add_edge(call_graph, fun_def_vertex, @callback_call_vertex)
+    end
+
+    call_graph
+  end
+
   # __params__/0 and __route__/0 functions are needed to build page link href (e.g. in Hologram.UI.Link component).
   # An error page has no __route__/0.
   defp add_page_call_graph_edges(call_graph, module) do
@@ -2206,6 +2332,67 @@ defmodule Hologram.Compiler.CallGraph do
 
     page_mfas ++ added_mfas
   end
+
+  # Whether the IR calls an anonymous function, makes an apply/3 that names its module, function or
+  # arguments only at runtime, or, when dynamic_remote_call? is true, a remote call on a module only
+  # known at runtime. Those can call any function with the arguments they're given, a callback
+  # included. An apply/3 that names all three gets an edge to the function it calls, and a call whose
+  # arguments are all literals, like `mod.__schema__(:fields)`, can't pass a callback.
+  defp calls_callback?(%IR.AnonymousFunctionCall{}, _dynamic_remote_call?), do: true
+
+  defp calls_callback?(
+         %IR.RemoteFunctionCall{
+           module: %IR.AtomType{value: :erlang},
+           function: :apply,
+           args: [module, function, args] = apply_args
+         },
+         dynamic_remote_call?
+       ) do
+    case {module, function, args} do
+      {%IR.AtomType{}, %IR.AtomType{}, %IR.ListType{}} ->
+        calls_callback?(apply_args, dynamic_remote_call?)
+
+      {_module, _function, %IR.ListType{data: data}} ->
+        not Enum.all?(data, &literal_ir?/1) or calls_callback?(apply_args, dynamic_remote_call?)
+
+      _other ->
+        true
+    end
+  end
+
+  defp calls_callback?(
+         %IR.RemoteFunctionCall{module: module, args: args},
+         dynamic_remote_call?
+       ) do
+    (dynamic_remote_call? and not match?(%IR.AtomType{}, module) and
+       not Enum.all?(args, &literal_ir?/1)) or
+      calls_callback?([module | args], dynamic_remote_call?)
+  end
+
+  defp calls_callback?(%_struct{} = ir, dynamic_remote_call?) do
+    ir
+    |> Map.from_struct()
+    |> Map.values()
+    |> calls_callback?(dynamic_remote_call?)
+  end
+
+  defp calls_callback?(list, dynamic_remote_call?) when is_list(list) do
+    Enum.any?(list, &calls_callback?(&1, dynamic_remote_call?))
+  end
+
+  defp calls_callback?(map, dynamic_remote_call?) when is_map(map) do
+    map
+    |> Map.to_list()
+    |> calls_callback?(dynamic_remote_call?)
+  end
+
+  defp calls_callback?(tuple, dynamic_remote_call?) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> calls_callback?(dynamic_remote_call?)
+  end
+
+  defp calls_callback?(_ir, _dynamic_remote_call?), do: false
 
   # A broadcast caller's functions that call a broadcast function, which broadcast_caller_analysis/2
   # walks from.
@@ -2550,6 +2737,7 @@ defmodule Hologram.Compiler.CallGraph do
     vertices = Enum.uniq(reached_vertices ++ helper_vertices)
 
     Enum.filter(vertices, fn
+      @callback_call_vertex -> false
       # Some protocol implementations are referenced but not actually implemented, e.g. Collectable.Atom
       {module, _function, _arity} -> existing_module?(module, module_info_plt)
       _module_vertex -> false
@@ -2647,6 +2835,75 @@ defmodule Hologram.Compiler.CallGraph do
 
   defp layout_module(page_module, module_info_plt) do
     fact(module_info_plt, page_module, :layout_module) || page_module.__layout_module__()
+  end
+
+  # Whether the IR is a literal that can't hold a function.
+  defp literal_ir?(%IR.AtomType{}), do: true
+  defp literal_ir?(%IR.FloatType{}), do: true
+  defp literal_ir?(%IR.IntegerType{}), do: true
+  defp literal_ir?(%IR.StringType{}), do: true
+  defp literal_ir?(_ir), do: false
+
+  # Only the name of a module and the module info PLT are read, so the walk can't raise inside the
+  # agent: an Erlang module has no Elixir function to copy.
+  defp list_async_copy_mfas_in_graph(graph, async_mfas, module_info_plt) do
+    manually_ported_mfas = MapSet.new(@manually_ported_elixir_mfas)
+
+    async_ported_erlang_mfas = MapSet.new(@async_ported_erlang_mfas)
+
+    # An Erlang function without an async version is called the plain way even from waiting code,
+    # so a callback it calls can't be waited for: its callers need no copy for it. Error and struct
+    # building code calls no callback from the app (see no_copy_mfa?/2), so its callers need no copy
+    # for it either.
+    opaque_vertex? = fn
+      @callback_call_vertex ->
+        false
+
+      {module, _function, _arity} = mfa ->
+        if Reflection.alias?(module) do
+          no_copy_mfa?(mfa, module_info_plt)
+        else
+          not MapSet.member?(async_ported_erlang_mfas, mfa)
+        end
+
+      vertex ->
+        is_atom(vertex)
+    end
+
+    callback_callers =
+      graph
+      |> Digraph.reaching([@callback_call_vertex], opaque_vertex?: opaque_vertex?)
+      |> MapSet.new()
+
+    graph
+    |> Digraph.reachable(MapSet.to_list(async_mfas), opaque_vertex?: &is_atom/1)
+    |> Enum.filter(fn
+      {module, _function, _arity} = mfa ->
+        Reflection.alias?(module) and MapSet.member?(callback_callers, mfa) and
+          not MapSet.member?(async_mfas, mfa) and not MapSet.member?(manually_ported_mfas, mfa) and
+          not no_copy_mfa?(mfa, module_info_plt)
+
+      _vertex ->
+        false
+    end)
+    |> MapSet.new()
+  end
+
+  # Whether the Elixir function builds errors or structs, so it gets no waiting copy (see
+  # list_async_copy_mfas/2). A rule rather than a list of names, so it doesn't go stale. Building
+  # a struct calls Kernel.struct!/1,2 or __struct__/1, which reduce over the fields with a callback
+  # of their own, and the exception functions build structs and format with Enum.
+  defp no_copy_mfa?({_module, :__struct__, arity}, _module_info_plt) when arity in [0, 1],
+    do: true
+
+  defp no_copy_mfa?({Kernel, function, _arity}, _module_info_plt)
+       when function in [:struct, :struct!],
+       do: true
+
+  defp no_copy_mfa?({Exception, _function, _arity}, _module_info_plt), do: true
+
+  defp no_copy_mfa?({module, _function, _arity}, module_info_plt) do
+    flag?(module_info_plt, module, :exception?)
   end
 
   defp list_async_mfas_in_graph(graph) do
@@ -3213,6 +3470,13 @@ defmodule Hologram.Compiler.CallGraph do
   # Replaces the agent's graph with what the function makes of it, keeping the modules and the reach.
   defp update_graph(pid, fun) do
     Agent.cast(pid, fn state -> %{state | graph: fun.(state.graph)} end)
+  end
+
+  # The edges from the given function to the waiting and copy functions (see build_waiting_graph/2).
+  defp waiting_edges(graph, mfa, waiting_mfas) do
+    graph
+    |> Digraph.outgoing_edges(mfa)
+    |> Enum.filter(fn {_source, target} -> MapSet.member?(waiting_mfas, target) end)
   end
 
   # One round of build_chunk_reach/4, run inside the agent: walks from the given entries with every

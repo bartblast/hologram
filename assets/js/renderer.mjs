@@ -2,6 +2,7 @@
 
 "use strict";
 
+import ActionLock from "./action_lock.mjs";
 import Bitstring from "./bitstring.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Debouncer from "./debouncer.mjs";
@@ -1899,8 +1900,21 @@ export default class Renderer {
         ),
       );
 
+      const mark = ActionLock.mark();
+      const result = Interpreter.callAnonymousFunction(entry.function, args);
+
+      // A field's function that calls one that awaits a task returns a promise.
+      if (result instanceof Promise) {
+        Interpreter.raiseCantWaitError(
+          result,
+          `derived field ${Interpreter.inspect(entry.name)} in ${module}`,
+          "a derived field can't wait for it",
+          mark,
+        );
+      }
+
       const {ready, value} = Renderer.#derivedValue(
-        Interpreter.callAnonymousFunction(entry.function, args),
+        result,
         entry,
         moduleProxy,
         module,
@@ -2638,12 +2652,20 @@ export default class Renderer {
       vars,
     );
 
+    const mark = ActionLock.mark();
     let dom;
 
     try {
-      dom = Interpreter.callAnonymousFunction(moduleProxy["template/0"](), [
-        markedVars,
-      ]);
+      dom = Interpreter.callAnonymousFunction(
+        Renderer.#notWaitingTemplate(
+          moduleProxy["template/0"](),
+          moduleProxy,
+          mark,
+        ),
+        [markedVars],
+      );
+
+      Renderer.#notWaitingTemplate(dom, moduleProxy, mark);
     } catch (error) {
       if (!Renderer.#isUndefinedVarError(error)) {
         throw error;
@@ -2878,7 +2900,7 @@ export default class Renderer {
     if (!("__derivedEntries__" in moduleProxy)) {
       moduleProxy.__derivedEntries__ =
         "__derived__/0" in moduleProxy
-          ? moduleProxy["__derived__/0"]().data.map((entry) => ({
+          ? Renderer.#notWaitingDerived(moduleProxy).data.map((entry) => ({
               args: Erlang_Maps["get/2"](Type.atom("args"), entry).data,
               function: Erlang_Maps["get/2"](Type.atom("function"), entry),
               name: Erlang_Maps["get/2"](Type.atom("name"), entry),
@@ -3538,10 +3560,22 @@ export default class Renderer {
         state: stateDefaults,
       });
 
+      const mark = ActionLock.mark();
+
       let componentStruct = moduleProxy["init/2"](
         props,
         initialComponentStruct,
       );
+
+      // An init/2 that calls a function that awaits a task returns a promise.
+      if (componentStruct instanceof Promise) {
+        Interpreter.raiseCantWaitError(
+          componentStruct,
+          `${Interpreter.moduleExName(moduleProxy.__exModule__)}.init/2`,
+          "init/2 can't wait for it",
+          mark,
+        );
+      }
 
       const initState = Erlang_Maps["get/2"](
         Type.atom("state"),
@@ -3857,6 +3891,40 @@ export default class Renderer {
         ]),
       ]),
     );
+  }
+
+  // Returns the module's __derived__/0 result, unless it's a promise, which it is when a field's
+  // function calls one that awaits a task, since it holds a capture of each field's function.
+  static #notWaitingDerived(moduleProxy) {
+    const mark = ActionLock.mark();
+    const derived = moduleProxy["__derived__/0"]();
+
+    if (derived instanceof Promise) {
+      Interpreter.raiseCantWaitError(
+        derived,
+        `a derived field in ${Interpreter.moduleExName(moduleProxy.__exModule__)}`,
+        "a derived field can't wait for it",
+        mark,
+      );
+    }
+
+    return derived;
+  }
+
+  // Returns the given template/0 result, or the DOM its template returned, unless it's a promise,
+  // which both are for a template that calls a function that awaits a task. The mark is the
+  // ActionLock.mark() taken before template/0 was called.
+  static #notWaitingTemplate(value, moduleProxy, mark) {
+    if (value instanceof Promise) {
+      Interpreter.raiseCantWaitError(
+        value,
+        `the template of ${Interpreter.moduleExName(moduleProxy.__exModule__)}`,
+        "a template can't wait for it",
+        mark,
+      );
+    }
+
+    return value;
   }
 
   // Returns true when the modifiers map carries a once modifier, which fires the binding a single

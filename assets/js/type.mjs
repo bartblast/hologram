@@ -42,10 +42,19 @@ export default class Type {
   // name is the identity the BEAM gives a function defined inside another one,
   // e.g. "-my_fun/1-fun-0-". The compiler emits it, so a function built by the
   // client runtime rather than by transpiled code carries none.
-  static anonymousFunction(arity, clauses, context, name = null) {
+  // asyncClauses is the waiting body a closure built in waiting code carries, which
+  // Interpreter.asyncCallAnonymousFunction() runs, while JavaScript and the ports run clauses.
+  static anonymousFunction(
+    arity,
+    clauses,
+    context,
+    name = null,
+    asyncClauses = null,
+  ) {
     return {
       type: "anonymous_function",
       arity: arity,
+      asyncClauses: asyncClauses,
       capturedFunction: null,
       capturedModule: null,
       clauses: clauses,
@@ -251,6 +260,8 @@ export default class Type {
     return {
       type: "anonymous_function",
       arity: arity,
+      // A capture's waiting version is the named function's, so it has no waiting body.
+      asyncClauses: null,
       capturedFunction: capturedFunction,
       capturedModule: capturedModule,
       clauses: clauses,

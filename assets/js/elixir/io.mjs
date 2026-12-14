@@ -65,7 +65,7 @@ const Elixir_IO = {
   // Deps: [IO.warn/2]
   "warn_once/3": (_key, messageFun, _stacktraceDropLevels) => {
     return Elixir_IO["warn/2"](
-      Interpreter.callAnonymousFunction(messageFun, []),
+      Interpreter.callAnonymousFunctionSync(messageFun, [], "IO.warn_once/3"),
       Type.list(),
     );
   },

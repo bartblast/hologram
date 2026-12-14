@@ -6,9 +6,9 @@ import {
   buildFunctionClauseErrorMsg,
   defineRuntimeGlobals,
   setDataLayer,
-  sinon,
 } from "../support/helpers.mjs";
 
+import ActionLock from "../../../assets/js/action_lock.mjs";
 import Batches from "../../../assets/js/batches.mjs";
 import Elixir_Task from "../../../assets/js/elixir/task.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
@@ -36,8 +36,8 @@ describe("Elixir_Task", () => {
     });
 
     afterEach(() => {
+      ActionLock.reset();
       Batches.reset();
-      sinon.restore();
       Hologram.dataLayer = null;
     });
 
@@ -53,30 +53,80 @@ describe("Elixir_Task", () => {
       assert.deepStrictEqual(result, Type.integer(42));
     });
 
-    // Awaiting is the one place an action stops running, so the batch it writes to is taken out of
-    // the slot here and put back before the caller goes on - client-only, so this one has no
-    // consistency twin.
-    it("puts the running action's batch back before the caller resumes", async () => {
-      const batch = Batches.open("todos");
+    // Awaiting a task is where an action stops running: it gives up the lock and its batch until
+    // the task settles, then takes both back before the caller goes on - client-only, so this one
+    // has no consistency twin.
+    it("releases the action lock and takes it back before the caller resumes", async () => {
+      let settle;
+      const pending = new Promise((resolve) => (settle = resolve));
+
+      const lock = ActionLock.acquire();
+      lock.batch = Batches.open("todos");
+
+      const awaited = taskAwait(ERTS.registerPromise(pending));
+
+      await Promise.resolve();
+
+      assert.isFalse(ActionLock.isHeld());
+      assert.isNull(Batches.current());
+
+      settle(42);
+      await awaited;
+
+      assert.isTrue(ActionLock.isHeld());
+      assert.strictEqual(Batches.current(), lock.batch);
+    });
+
+    // Its continuation is already on its way before the stop would take effect, so nothing else could
+    // run in between - client-only, so this one has no consistency twin either.
+    it("keeps the lock and the slot for a task that has settled already", async () => {
+      const lock = ActionLock.acquire();
+      lock.batch = Batches.open("todos");
+
       const awaited = taskAwait(taskStruct);
 
-      Batches.open("another action");
+      await Promise.resolve();
+
+      assert.isTrue(ActionLock.isHeld());
+      assert.strictEqual(Batches.current(), lock.batch);
 
       await awaited;
 
-      assert.strictEqual(Batches.current(), batch);
+      assert.isTrue(ActionLock.isHeld());
+      assert.strictEqual(Batches.current(), lock.batch);
     });
 
-    // An app without a data model has no batch to carry - client-only, so this one has no
-    // consistency twin either.
-    it("awaits the task as it is without a data layer", async () => {
-      const carrying = sinon.spy(Batches, "carryAcrossSuspension");
-      Hologram.dataLayer = null;
+    // A render or a callback JavaScript calls awaits outside any action, and has nothing to give
+    // up - client-only, so this one has no consistency twin either.
+    it("leaves the lock and the slot alone outside an action", async () => {
+      const batch = Batches.open("todos");
 
       const result = await taskAwait(taskStruct);
 
       assert.deepStrictEqual(result, Type.integer(42));
-      sinon.assert.notCalled(carrying);
+      assert.isFalse(ActionLock.isHeld());
+      assert.strictEqual(Batches.current(), batch);
+    });
+
+    // An app without a data model has no batch to give up, but its actions still take turns -
+    // client-only, so this one has no consistency twin either.
+    it("releases and takes back the lock without a data layer", async () => {
+      let settle;
+      const pending = new Promise((resolve) => (settle = resolve));
+
+      Hologram.dataLayer = null;
+      ActionLock.acquire();
+
+      const awaited = taskAwait(ERTS.registerPromise(pending));
+
+      await Promise.resolve();
+
+      assert.isFalse(ActionLock.isHeld());
+
+      settle(42);
+
+      assert.deepStrictEqual(await awaited, Type.integer(42));
+      assert.isTrue(ActionLock.isHeld());
     });
 
     // The attempted function clauses come from the clause heads the runtime script

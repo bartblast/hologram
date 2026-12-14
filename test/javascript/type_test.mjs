@@ -62,30 +62,67 @@ describe("Type", () => {
     assert.deepStrictEqual(result, expected);
   });
 
-  it("anonymousFunction()", () => {
-    ERTS.funSequence.reset();
+  describe("anonymousFunction()", () => {
+    it("without name and waiting body", () => {
+      ERTS.funSequence.reset();
 
-    const arity = 3;
-    const clauses = ["clause_dummy_1", "clause_dummy_2"];
+      const arity = 3;
+      const clauses = ["clause_dummy_1", "clause_dummy_2"];
 
-    const context = contextFixture({
-      vars: {a: Type.integer(1), b: Type.integer(2)},
+      const context = contextFixture({
+        vars: {a: Type.integer(1), b: Type.integer(2)},
+      });
+
+      const result = Type.anonymousFunction(arity, clauses, context);
+
+      const expected = {
+        type: "anonymous_function",
+        arity: arity,
+        asyncClauses: null,
+        capturedFunction: null,
+        capturedModule: null,
+        clauses: clauses,
+        context: context,
+        name: null,
+        uniq: 1,
+      };
+
+      assert.deepStrictEqual(result, expected);
     });
 
-    const result = Type.anonymousFunction(arity, clauses, context);
+    it("with name and waiting body", () => {
+      ERTS.funSequence.reset();
 
-    const expected = {
-      type: "anonymous_function",
-      arity: arity,
-      capturedFunction: null,
-      capturedModule: null,
-      clauses: clauses,
-      context: context,
-      name: null,
-      uniq: 1,
-    };
+      const arity = 3;
+      const clauses = ["clause_dummy_1", "clause_dummy_2"];
+      const asyncClauses = ["async_clause_dummy_1", "async_clause_dummy_2"];
 
-    assert.deepStrictEqual(result, expected);
+      const context = contextFixture({
+        vars: {a: Type.integer(1), b: Type.integer(2)},
+      });
+
+      const result = Type.anonymousFunction(
+        arity,
+        clauses,
+        context,
+        "-my_fun/2-fun-0-",
+        asyncClauses,
+      );
+
+      const expected = {
+        type: "anonymous_function",
+        arity: arity,
+        asyncClauses: asyncClauses,
+        capturedFunction: null,
+        capturedModule: null,
+        clauses: clauses,
+        context: context,
+        name: "-my_fun/2-fun-0-",
+        uniq: 1,
+      };
+
+      assert.deepStrictEqual(result, expected);
+    });
   });
 
   it("atom()", () => {
@@ -777,6 +814,7 @@ describe("Type", () => {
     const expected = {
       type: "anonymous_function",
       arity: arity,
+      asyncClauses: null,
       capturedFunction: capturedFunction,
       capturedModule: capturedModule,
       clauses: clauses,

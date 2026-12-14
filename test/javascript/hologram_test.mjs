@@ -5,6 +5,7 @@ import {
   assertBoxedError,
   assertBoxedErrorAsync,
   assertRaisedLater,
+  contextFixture,
   defineRuntimeGlobals,
   encodedSubscriptionReceiptKey,
   errorsRaisedLater,
@@ -15,6 +16,7 @@ import {
   waitForEventLoop,
 } from "./support/helpers.mjs";
 
+import ActionLock from "../../assets/js/action_lock.mjs";
 import ActionQueue from "../../assets/js/action_queue.mjs";
 import App from "../../assets/js/app.mjs";
 import AssetPathRegistry from "../../assets/js/asset_path_registry.mjs";
@@ -891,6 +893,8 @@ describe("Hologram", () => {
     });
 
     afterEach(() => {
+      ActionLock.reset();
+      ActionQueue.entries = [];
       ComponentRegistry.clear();
       Batches.reset();
       Hologram.dataLayer = null;
@@ -1497,21 +1501,29 @@ describe("Hologram", () => {
         assert.isFalse(Overlay.names("MyApp.Task", "t1"));
       });
 
-      // The compiler emits an async function for any action that awaits a command, so two can be
-      // open at once and the second REPLACES the first as the action running. What brings the
-      // first back to its own batch is the round trip Task.await/1 makes - the real one is called
-      // here rather than imitated, since it is the whole of what makes this work.
-      it("keeps two overlapping async actions on their own batches", async () => {
-        let resumeFirst, resumeSecond;
+      // The compiler emits an async function for any action that awaits a task, and such an action
+      // gives way at every await of its code, not only at Task.await/1. The data layer has one slot
+      // for the batch of the action running, so what keeps each action's writes in its own batch
+      // is that no other action runs inside it until it stops at Task.await/1 (see ActionLock).
+      // The real Task.await/1 and a real compiled case are called here rather than imitated, since
+      // they are where an action gives way. Issue #1862 lists the cases.
+      describe("across the pauses of waiting code", () => {
+        // What the encoder emits around a case in waiting code: an await that settles within
+        // microtasks, during which other code may run.
+        const pause = () =>
+          Interpreter.asyncCase(
+            Type.atom("ok"),
+            [
+              {
+                match: Type.atom("ok"),
+                guards: [],
+                body: async (_context) => Type.atom("ok"),
+              },
+            ],
+            contextFixture(),
+          );
 
-        const firstAwaited = new Promise((resolve) => (resumeFirst = resolve));
-        const secondAwaited = new Promise(
-          (resolve) => (resumeSecond = resolve),
-        );
-
-        const suspending = (id, awaited) => async () => {
-          await Elixir_Task["await/1"](ERTS.registerPromise(awaited));
-
+        const write = (id) =>
           Batches.current().append({
             entity_id: id,
             entity_type: "MyApp.Task",
@@ -1519,38 +1531,564 @@ describe("Hologram", () => {
             stamp: 1,
           });
 
-          return Type.componentStruct({state: Type.map()});
+        const awaitTask = (promise) =>
+          Elixir_Task["await/1"](ERTS.registerPromise(promise));
+
+        const pendingTask = () => {
+          let fail, settle;
+
+          const promise = new Promise((resolve, reject) => {
+            settle = resolve;
+            fail = reject;
+          });
+
+          return {fail, promise, settle};
         };
 
-        callNamedFunctionStub
-          .onFirstCall()
-          .callsFake(suspending("t1", firstAwaited));
+        const actionNamed = (name, target) =>
+          Type.actionStruct({
+            name: Type.atom(name),
+            params: Type.map(),
+            target: target,
+          });
 
-        callNamedFunctionStub
-          .onSecondCall()
-          .callsFake(suspending("t2", secondAwaited));
+        const result = () => Type.componentStruct({state: Type.map()});
 
-        Hologram.executeAction(actionFor(registered(cid1)));
-        Hologram.executeAction(actionFor(registered(cid2)));
+        // Runs each action's body by the action's name.
+        const running = (bodies) =>
+          callNamedFunctionStub.callsFake((_module, _fun, args, _context) =>
+            bodies[args.data[0].value](),
+          );
 
-        // The first comes back while the second is still away, which is the order that crosses
-        // them: what the slot holds when the first resumes is the second action's batch.
-        resumeFirst();
-        await waitForEventLoop();
+        const callsOf = (name) =>
+          callNamedFunctionStub
+            .getCalls()
+            .filter((call) => call.args[2].data[0].value === name).length;
 
-        resumeSecond();
-        await waitForEventLoop();
-
-        assert.deepStrictEqual(
+        const pending = () =>
           Batches.pending.map((batch) => [
             batch.target,
-            batch.writes[0].entity_id,
-          ]),
-          [
-            [cid1, "t1"],
-            [cid2, "t2"],
-          ],
-        );
+            batch.writes.map((write) => write.entity_id),
+          ]);
+
+        beforeEach(() => {
+          ActionQueue.entries = [];
+          registered(cid1);
+          registered(cid2);
+        });
+
+        it("keeps another component's action out while one pauses at a case", async () => {
+          running({
+            a: async () => {
+              write("a1");
+              await pause();
+              write("a2");
+
+              return result();
+            },
+            b: () => {
+              write("b1");
+
+              return result();
+            },
+          });
+
+          Hologram.enqueueAction(actionNamed("a", cid1));
+          Hologram.enqueueAction(actionNamed("b", cid2));
+
+          assert.equal(callsOf("b"), 0);
+
+          await waitForEventLoop();
+
+          assert.deepStrictEqual(pending(), [
+            [cid1, ["a1", "a2"]],
+            [cid2, ["b1"]],
+          ]);
+        });
+
+        it("runs another component's action once the one ahead of it stops at Task.await/1", async () => {
+          const task = pendingTask();
+
+          running({
+            a: async () => {
+              write("a1");
+              await awaitTask(task.promise);
+              write("a2");
+
+              return result();
+            },
+            b: () => {
+              write("b1");
+
+              return result();
+            },
+          });
+
+          Hologram.enqueueAction(actionNamed("a", cid1));
+          Hologram.enqueueAction(actionNamed("b", cid2));
+
+          await waitForEventLoop();
+
+          assert.equal(callsOf("b"), 1);
+
+          task.settle("done");
+          await waitForEventLoop();
+
+          assert.deepStrictEqual(pending(), [
+            [cid2, ["b1"]],
+            [cid1, ["a1", "a2"]],
+          ]);
+        });
+
+        // The walk that ran a synchronous action goes on by itself.
+        it("runs the queue no extra time for a synchronous action", () => {
+          running({b: () => result()});
+
+          const queueing = sinon.spy(globalThis, "queueMicrotask");
+
+          Hologram.enqueueAction(actionNamed("b", cid2));
+
+          sinon.assert.notCalled(queueing);
+          assert.isFalse(ActionLock.isHeld());
+        });
+
+        // Case 1.
+        it("keeps two actions awaiting one task on their own batches", async () => {
+          const task = pendingTask();
+
+          const awaiting = (first, second) => async () => {
+            write(first);
+            await awaitTask(task.promise);
+            write(second);
+
+            return result();
+          };
+
+          running({a: awaiting("a1", "a2"), b: awaiting("b1", "b2")});
+
+          Hologram.enqueueAction(actionNamed("a", cid1));
+          Hologram.enqueueAction(actionNamed("b", cid2));
+
+          await waitForEventLoop();
+
+          task.settle("done");
+          await waitForEventLoop();
+
+          assert.deepStrictEqual(pending(), [
+            [cid1, ["a1", "a2"]],
+            [cid2, ["b1", "b2"]],
+          ]);
+
+          assert.isNull(Batches.current());
+          assert.isFalse(ActionLock.isHeld());
+        });
+
+        it("keeps two actions that pause at a case on their own batches", async () => {
+          const pausing = (first, second) => async () => {
+            await pause();
+            write(first);
+            await pause();
+            write(second);
+
+            return result();
+          };
+
+          running({a: pausing("a1", "a2"), b: pausing("b1", "b2")});
+
+          Hologram.enqueueAction(actionNamed("a", cid1));
+          Hologram.enqueueAction(actionNamed("b", cid2));
+
+          await waitForEventLoop();
+
+          assert.deepStrictEqual(pending(), [
+            [cid1, ["a1", "a2"]],
+            [cid2, ["b1", "b2"]],
+          ]);
+        });
+
+        // Case 2.
+        it("sends the writes of an action that returned and none of one that raised, when both pause at a case", async () => {
+          const boom = new Error("boom");
+          let wroteB1 = false;
+
+          running({
+            a: async () => {
+              await pause();
+              write("a1");
+              await pause();
+
+              return result();
+            },
+            b: async () => {
+              await pause();
+              write("b1");
+              wroteB1 = true;
+              await pause();
+
+              throw boom;
+            },
+          });
+
+          const raised = [];
+          const onRejection = (error) => raised.push(error);
+          process.on("unhandledRejection", onRejection);
+
+          try {
+            Hologram.enqueueAction(actionNamed("a", cid1));
+            Hologram.enqueueAction(actionNamed("b", cid2));
+
+            await waitForEventLoop();
+          } finally {
+            process.off("unhandledRejection", onRejection);
+          }
+
+          assert.isTrue(wroteB1);
+          assert.isNotEmpty(raised);
+          assert.isTrue(raised.every((error) => error === boom));
+          assert.deepStrictEqual(pending(), [[cid1, ["a1"]]]);
+          assert.isFalse(Overlay.names("MyApp.Task", "b1"));
+        });
+
+        // Case 3.
+        it("keeps the write of an action that resumes after another user signed in off that user's batch", async () => {
+          const prevActorKey = LocalDatabase.actorKey;
+          const prevActorKeyChanges = LocalDatabase.actorKeyChanges;
+          const prevIsActorKeySet = LocalDatabase.isActorKeySet;
+
+          const opening = sinon.spy(Batches, "open");
+          sinon.stub(console, "warn");
+
+          const taskA = pendingTask();
+
+          running({
+            a: async () => {
+              write("a1");
+              await awaitTask(taskA.promise);
+              write("a2");
+
+              return result();
+            },
+            b: async () => {
+              write("b1");
+              await pause();
+              write("b2");
+
+              return result();
+            },
+          });
+
+          try {
+            LocalDatabase.actorKey = "user_1";
+
+            Hologram.enqueueAction(actionNamed("a", cid1));
+            await waitForEventLoop();
+
+            LocalDatabase.actorKey = "user_2";
+
+            // User 2's action starts as A comes back.
+            taskA.settle("done");
+            Hologram.enqueueAction(actionNamed("b", cid2));
+            await waitForEventLoop();
+
+            assert.deepStrictEqual(
+              opening.returnValues.map((batch) => [
+                batch.actorKey,
+                batch.writes.map((write) => write.entity_id),
+              ]),
+              [
+                ["user_1", ["a1", "a2"]],
+                ["user_2", ["b1", "b2"]],
+              ],
+            );
+          } finally {
+            LocalDatabase.actorKey = prevActorKey;
+            LocalDatabase.actorKeyChanges = prevActorKeyChanges;
+            LocalDatabase.isActorKeySet = prevIsActorKeySet;
+          }
+        });
+
+        // Case 4: a callback that awaits a task, called by code that can't wait for it, which
+        // raises the can't-wait error.
+        describe("a callback given up on after it stopped at Task.await/1", () => {
+          let callbackWrote, task;
+
+          const callback = () =>
+            Type.anonymousFunction(
+              0,
+              [
+                {
+                  params: (_context) => [],
+                  guards: [],
+                  body: async (_context) => {
+                    await awaitTask(task.promise);
+
+                    callbackWrote = true;
+                    write("late");
+
+                    return Type.atom("ok");
+                  },
+                },
+              ],
+              contextFixture(),
+            );
+
+          beforeEach(() => {
+            callbackWrote = false;
+            task = pendingTask();
+          });
+
+          it("leaves the action that raised with nothing sent, and never resumes", async () => {
+            running({
+              a: () => {
+                write("a1");
+                Interpreter.callAnonymousFunctionSync(callback(), []);
+
+                return result();
+              },
+            });
+
+            assert.throw(
+              () => Hologram.enqueueAction(actionNamed("a", cid1)),
+              "awaits a task with Task.await/1",
+            );
+
+            task.settle("done");
+            await waitForEventLoop();
+
+            assert.deepStrictEqual(Batches.pending, []);
+            assert.isNull(Batches.current());
+            assert.isFalse(ActionLock.isHeld());
+            assert.isFalse(callbackWrote);
+          });
+
+          it("leaves the action that rescued the error running on its own batch, and never resumes", async () => {
+            running({
+              a: () => {
+                write("a1");
+
+                try {
+                  Interpreter.callAnonymousFunctionSync(callback(), []);
+                } catch {
+                  write("a2");
+                }
+
+                return result();
+              },
+              b: () => {
+                write("b1");
+
+                return result();
+              },
+            });
+
+            Hologram.enqueueAction(actionNamed("a", cid1));
+            Hologram.enqueueAction(actionNamed("b", cid2));
+
+            task.settle("done");
+            await waitForEventLoop();
+
+            assert.deepStrictEqual(pending(), [
+              [cid1, ["a1", "a2"]],
+              [cid2, ["b1"]],
+            ]);
+
+            assert.equal(callsOf("b"), 1);
+            assert.isNull(Batches.current());
+            assert.isFalse(ActionLock.isHeld());
+            assert.isFalse(callbackWrote);
+          });
+        });
+
+        // A script that dispatches an action and then, in the same run, calls code that raises
+        // the can't-wait error. Giving up the action's stop too would leave it holding the lock
+        // for good, and no action would run again.
+        it("resumes an action that stopped before a callback was given up on in the same run", async () => {
+          const taskA = pendingTask();
+          const callbackTask = pendingTask();
+
+          running({
+            a: async () => {
+              write("a1");
+              await awaitTask(taskA.promise);
+              write("a2");
+
+              return result();
+            },
+            b: () => {
+              write("b1");
+
+              return result();
+            },
+          });
+
+          const waiting = Type.anonymousFunction(
+            0,
+            [
+              {
+                params: (_context) => [],
+                guards: [],
+                body: async (_context) => awaitTask(callbackTask.promise),
+              },
+            ],
+            contextFixture(),
+          );
+
+          Hologram.enqueueAction(actionNamed("a", cid1));
+
+          assert.throw(
+            () => Interpreter.callAnonymousFunctionSync(waiting, []),
+            "awaits a task with Task.await/1",
+          );
+
+          await waitForEventLoop();
+
+          taskA.settle("done");
+          callbackTask.settle("done");
+          await waitForEventLoop();
+
+          Hologram.enqueueAction(actionNamed("b", cid2));
+
+          assert.deepStrictEqual(pending(), [
+            [cid1, ["a1", "a2"]],
+            [cid2, ["b1"]],
+          ]);
+
+          assert.isFalse(ActionLock.isHeld());
+        });
+
+        // The other action ends while this one's task is settled but the lock isn't back yet.
+        it("resumes an action whose task settled while another one paused at a case, once that one ends", async () => {
+          const taskA = pendingTask();
+          const taskB = pendingTask();
+
+          running({
+            a: async () => {
+              write("a1");
+              await awaitTask(taskA.promise);
+              write("a2");
+
+              return result();
+            },
+            b: async () => {
+              await awaitTask(taskB.promise);
+              write("b1");
+              await pause();
+              await pause();
+              write("b2");
+
+              return result();
+            },
+          });
+
+          Hologram.enqueueAction(actionNamed("a", cid1));
+          Hologram.enqueueAction(actionNamed("b", cid2));
+          await waitForEventLoop();
+
+          taskB.settle("done");
+          taskA.settle("done");
+          await waitForEventLoop();
+
+          assert.deepStrictEqual(pending(), [
+            [cid2, ["b1", "b2"]],
+            [cid1, ["a1", "a2"]],
+          ]);
+        });
+
+        // The result is dropped with the page, but the action's own batch is sealed, not the one of
+        // the action that stopped at Task.await/1 meanwhile.
+        it("seals the batch of an action whose page has been left, while another one is away", async () => {
+          const taskA = pendingTask();
+          const taskB = pendingTask();
+
+          running({
+            a: async () => {
+              write("a1");
+              await awaitTask(taskA.promise);
+              write("a2");
+
+              return result();
+            },
+            b: async () => {
+              write("b1");
+              await awaitTask(taskB.promise);
+              write("b2");
+
+              return result();
+            },
+          });
+
+          sinon.stub(console, "warn");
+
+          Hologram.enqueueAction(actionNamed("a", cid1));
+          Hologram.enqueueAction(actionNamed("b", cid2));
+          await waitForEventLoop();
+
+          Hologram.domEpoch = 1;
+          Hologram.registryEpoch = 1;
+
+          try {
+            taskA.settle("done");
+            await waitForEventLoop();
+
+            assert.deepStrictEqual(pending(), [[cid1, ["a1", "a2"]]]);
+            assert.isNull(Batches.current());
+
+            taskB.settle("done");
+            await waitForEventLoop();
+
+            assert.deepStrictEqual(pending(), [
+              [cid1, ["a1", "a2"]],
+              [cid2, ["b1", "b2"]],
+            ]);
+
+            sinon.assert.notCalled(renderStub);
+          } finally {
+            Hologram.domEpoch = 0;
+            Hologram.registryEpoch = 0;
+          }
+        });
+
+        // So that what the action writes while it handles the error goes into its own batch.
+        it("resumes an action whose task failed on its own batch", async () => {
+          const taskA = pendingTask();
+          const taskB = pendingTask();
+
+          running({
+            a: async () => {
+              write("a1");
+
+              try {
+                await awaitTask(taskA.promise);
+              } catch {
+                write("a2");
+              }
+
+              return result();
+            },
+            b: async () => {
+              write("b1");
+              await awaitTask(taskB.promise);
+              write("b2");
+
+              return result();
+            },
+          });
+
+          Hologram.enqueueAction(actionNamed("a", cid1));
+          Hologram.enqueueAction(actionNamed("b", cid2));
+          await waitForEventLoop();
+
+          taskA.fail(new Error("boom"));
+          await waitForEventLoop();
+
+          taskB.settle("done");
+          await waitForEventLoop();
+
+          assert.deepStrictEqual(pending(), [
+            [cid1, ["a1", "a2"]],
+            [cid2, ["b1", "b2"]],
+          ]);
+        });
       });
 
       // An app without a data model has no batch to open: the action runs and writes nothing down.
@@ -4520,6 +5058,8 @@ describe("Hologram", () => {
         } finally {
           globalThis.Hologram.config.liveReload = false;
           LiveReload.pageBundleDigests = new Map();
+          LiveReload.requestedPageDigests = new Map();
+          LiveReload.releasedPages = new Set();
         }
       });
 
@@ -4845,6 +5385,8 @@ describe("Hologram", () => {
       afterEach(() => {
         globalThis.Hologram.config.liveReload = false;
         LiveReload.pageBundleDigests = new Map();
+        LiveReload.requestedPageDigests = new Map();
+        LiveReload.releasedPages = new Set();
         delete window.requestAnimationFrame;
       });
 
@@ -4947,6 +5489,8 @@ describe("Hologram", () => {
         globalThis.Hologram.config.liveReload = false;
         AssetPathRegistry.entries = assetPathEntries;
         LiveReload.pageBundleDigests = new Map();
+        LiveReload.requestedPageDigests = new Map();
+        LiveReload.releasedPages = new Set();
         Hologram.dataLayer = null;
         Hologram.isPageShown = false;
         Hologram.virtualDocument = null;
@@ -5122,6 +5666,8 @@ describe("Hologram", () => {
         Hologram.virtualDocument = null;
         ComponentRegistry.clear();
         LiveReload.pageBundleDigests = new Map();
+        LiveReload.requestedPageDigests = new Map();
+        LiveReload.releasedPages = new Set();
         removeBundleScripts();
       });
 
@@ -5845,6 +6391,35 @@ describe("Hologram", () => {
         assert.equal(ScriptRegistry.statuses.get("bbb"), "requested");
       });
 
+      // A navigation superseded before the mount still runs the bundle once it arrives, so a live
+      // reload must know of it (see LiveReload.handleReload()).
+      it("records the page's bundle digest when it asks for the bundle, before the mount", async () => {
+        try {
+          LiveReload.requestedPageDigests = new Map();
+
+          await Hologram.loadNewPage("/target", payloadFor("requested-digest"));
+
+          assert.isNotNull(MountGate.pendingMount);
+
+          assert.deepStrictEqual(
+            LiveReload.requestedPageDigests,
+            new Map([
+              [
+                "Elixir.Hologram.Test.Fixtures.Module7",
+                new Set(["requested-digest"]),
+              ],
+            ]),
+          );
+
+          assert.equal(
+            Hologram.loadingPageModule().value,
+            "Elixir.Hologram.Test.Fixtures.Module7",
+          );
+        } finally {
+          LiveReload.requestedPageDigests = new Map();
+        }
+      });
+
       // The mount is what registers the page's code and converges the two epochs, and it cannot
       // run before the code it mounts is defined.
       it("holds the mount until the page's bundle has announced itself", async () => {
@@ -5961,6 +6536,8 @@ describe("Hologram", () => {
 
         globalThis.Hologram.config.liveReload = false;
         LiveReload.pageBundleDigests = new Map();
+        LiveReload.requestedPageDigests = new Map();
+        LiveReload.releasedPages = new Set();
 
         delete window.requestAnimationFrame;
         Hologram.virtualDocument = null;
@@ -7720,6 +8297,48 @@ describe("Hologram", () => {
         removeBundleScripts();
         sessionStorage.clear();
         ComponentRegistry.clear();
+      });
+
+      // A live reload of the page reloads the tab while the page loads, and not once it is on
+      // screen (see LiveReload.handleReload()).
+      it("leaves no page loading once the page mounts", async () => {
+        const payload = errorPagePayload();
+
+        await showPage(payload);
+
+        assert.isNotNull(Hologram.loadingPageModule());
+
+        announceBundle(payload);
+
+        assert.isNull(Hologram.loadingPageModule());
+      });
+
+      it("names the page loading when the tab holds its code", async () => {
+        const payload = errorPagePayload();
+
+        await mountPage(payload);
+
+        const requestSpy = sinon.spy(LiveReload, "recordPageBundleRequest");
+
+        try {
+          // The chunk it waits for keeps the mount from running at once.
+          await Hologram.loadNewPage(
+            "/target",
+            errorPagePayload({chunks: ["held-chunk"]}),
+          );
+
+          runFrame();
+
+          // The page's bundle isn't asked for again.
+          sinon.assert.notCalled(requestSpy);
+        } finally {
+          requestSpy.restore();
+        }
+
+        assert.deepStrictEqual(
+          Hologram.loadingPageModule(),
+          Deserializer.deserialize(payload.pageModule),
+        );
       });
 
       it("is shown over the error page once its first render is done", async () => {
@@ -17328,6 +17947,23 @@ describe("Hologram", () => {
 
       assert.isNull(MountGate.pendingMount);
       assert.deepStrictEqual(Array.from(Hologram.deadEpochs), [pageEpoch()]);
+    });
+
+    // The document's own page bundle runs whether or not its first mount does, so a live reload
+    // must know of it from the start.
+    it("records the document's own page bundle for live reload before the first mount", () => {
+      LiveReload.requestedPageDigests = new Map();
+
+      try {
+        Hologram.trackInitialScripts();
+
+        assert.deepStrictEqual(
+          LiveReload.requestedPageDigests,
+          new Map([["Elixir.MyPage", new Set(["my_page_digest"])]]),
+        );
+      } finally {
+        LiveReload.requestedPageDigests = new Map();
+      }
     });
 
     // Another tool can add a script with the same file under a query string of its own.
