@@ -75,6 +75,7 @@ ruleTester.run("no-term-field-access", rule, {
 
     {code: '({type: "map", data})', errors: [literalError]},
     {code: '({"type": "map", data})', errors: [literalError]},
+    {code: '({["type"]: "map", data})', errors: [literalError]},
     {code: '({type: "atom", value: "x"})', errors: [literalError]},
     {code: '({type: "pid", node, segments, origin})', errors: [literalError]},
   ],

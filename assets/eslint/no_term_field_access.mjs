@@ -97,7 +97,6 @@ function isTermLiteral(node) {
 
     if (
       name === "type" &&
-      !property.computed &&
       property.value.type === "Literal" &&
       TERM_TYPES.has(property.value.value)
     ) {
