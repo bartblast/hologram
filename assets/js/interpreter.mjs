@@ -2118,8 +2118,8 @@ export default class Interpreter {
 
   // Lists compare element by element. When the shared elements are equal,
   // the tails decide: a proper list's tail is the empty list, an improper
-  // list's tail is its last stored item, and elements remaining in the
-  // longer list form a nonempty list tail.
+  // list's tail is the last item Type.listItems gives for it, and elements
+  // remaining in the longer list form a nonempty list tail.
   static #compareLists(list1, list2) {
     const isProper1 = Type.isProperList(list1);
     const isProper2 = Type.isProperList(list2);
