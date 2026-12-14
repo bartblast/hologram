@@ -319,8 +319,8 @@ export default class OldDatabases {
           spare.seq++;
           isOwnPair = false;
 
-          // Nor its answered-through number, counted in the same numbering: the server falls back to
-          // the copy for what the writer saw.
+          // Nor its answered-through number, counted in the same numbering: the server counts every
+          // drop of the spare's batches as unseen by it.
           answer = await Batches.answerFor(
             Batch.fromRecord({
               ...record,
