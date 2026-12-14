@@ -6201,6 +6201,45 @@ describe("Erlang_Lists", () => {
       );
     });
 
+    it("starts no comparison while another one is still running", async () => {
+      let running = 0;
+      let mostRunning = 0;
+
+      const fun = Type.anonymousFunction(
+        2,
+        [
+          {
+            params: (_context) => [
+              Type.variablePattern("a"),
+              Type.variablePattern("b"),
+            ],
+            guards: [],
+            body: async (context) => {
+              running += 1;
+              mostRunning = Math.max(mostRunning, running);
+
+              await Promise.resolve();
+              await Promise.resolve();
+
+              running -= 1;
+
+              return lessOrEqual(context);
+            },
+          },
+        ],
+        contextFixture(),
+      );
+
+      const list = Type.list([integer3, integer1, integer2, integer3]);
+
+      assert.deepStrictEqual(
+        await sort(fun, list),
+        Type.list([integer1, integer2, integer3, integer3]),
+      );
+
+      assert.equal(mostRunning, 1);
+    });
+
     it("keeps equal elements in order for a less-or-equal fun, as the server does", async () => {
       const fun = asyncFunFixture(["a", "b"], lessOrEqualKey);
 
