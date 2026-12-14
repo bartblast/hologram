@@ -1,3 +1,5 @@
+/* eslint-disable hologram/no-term-field-access -- regex AST nodes, not terms */
+
 "use strict";
 
 import {POSIX_SETS, SHORTHAND_SETS} from "./regex_char_sets.mjs";

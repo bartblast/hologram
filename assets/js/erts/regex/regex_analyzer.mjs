@@ -1,3 +1,5 @@
+/* eslint-disable hologram/no-term-field-access -- regex AST nodes, not terms */
+
 "use strict";
 
 import {startOptions} from "./regex_options.mjs";
