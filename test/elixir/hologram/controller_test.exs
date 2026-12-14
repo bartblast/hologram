@@ -664,6 +664,14 @@ defmodule Hologram.ControllerTest do
     )
   end
 
+  # Sets when the registry entry's bindings were last replaced, so a test can place a command's
+  # start before or after it without depending on the clock.
+  defp mark_replaced_at(instance_id, replaced_at) do
+    table = SubscriptionRegistry.ets_table_name()
+    [{^instance_id, entry}] = :ets.lookup(table, instance_id)
+    :ets.insert(table, {instance_id, Map.put(entry, :replaced_at, replaced_at)})
+  end
+
   # The build is the tab's data model digest and protocol version, which a tab with no data layer
   # doesn't send.
   defp page_request_body(instance_id, client_claimed_sub_keys, build \\ []) do
@@ -1795,10 +1803,12 @@ defmodule Hologram.ControllerTest do
       assert response == %{
                "action" => serialized_term(nil),
                "chunks" => [],
+               "selfEchoChannels" => serialized_term([]),
                "selfEchoes" => serialized_term([]),
                "status" => 1,
                "subReceiptAdds" => serialized_term([]),
-               "subReceiptDrops" => serialized_term([])
+               "subReceiptDrops" => serialized_term([]),
+               "subReceiptDropsRefused" => false
              }
     end
 
@@ -2306,6 +2316,28 @@ defmodule Hologram.ControllerTest do
                sub_receipt_adds
     end
 
+    # The binding keeps the authorization it was made with, so a receipt signed for the current
+    # user could fail to restore it.
+    test "embeds no receipt entry in the response for a subscription another command already added" do
+      :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      SubscriptionRegistry.apply_deltas("my-instance-id", [{:room_a, "my_target_1"}], [], nil)
+
+      conn =
+        execute_command_request(%{
+          instance_id: "my-instance-id",
+          module: Module6,
+          name: :my_command_putting_subscription,
+          params: %{},
+          target: "my_target_1"
+        })
+
+      %{"subReceiptAdds" => sub_receipt_adds} = Jason.decode!(conn.resp_body)
+
+      assert sub_receipt_adds == serialized_term([])
+    end
+
     test "embeds a drop entry in the response for each newly-dropped subscription" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
       :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
@@ -2364,6 +2396,245 @@ defmodule Hologram.ControllerTest do
                sub_receipt_adds
 
       assert sub_receipt_drops == serialized_term([{:room_a, "my_target_1"}])
+    end
+
+    test "keeps a command's subscription changes off the bindings once the tab's page moved on" do
+      :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
+
+      mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
+
+      capture_log(fn ->
+        execute_command_request(%{
+          instance_id: "my-instance-id",
+          module: Module6,
+          name: :my_command_putting_and_deleting_subscriptions,
+          params: %{},
+          target: "my_target_1"
+        })
+      end)
+
+      assert SubscriptionRegistry.bindings_of("my-instance-id") == %{
+               {:room_a, "my_target_1"} => nil
+             }
+    end
+
+    test "writes no tombstone for a drop refused because the tab's page moved on" do
+      :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
+
+      mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
+
+      capture_log(fn ->
+        execute_command_request(%{
+          instance_id: "my-instance-id",
+          module: Module6,
+          name: :my_command_deleting_subscription,
+          params: %{},
+          target: "my_target_1"
+        })
+      end)
+
+      tombstone_key = {{:instance, "my-instance-id"}, :room_a, "my_target_1"}
+
+      assert :ets.lookup(Tombstone.ets_table_name(), tombstone_key) == []
+    end
+
+    test "still answers a command refused because the tab's page moved on with receipts for its adds and its drops" do
+      :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
+
+      mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
+
+      {conn, _log} =
+        with_log(fn ->
+          execute_command_request(%{
+            instance_id: "my-instance-id",
+            module: Module6,
+            name: :my_command_putting_and_deleting_subscriptions,
+            params: %{},
+            target: "my_target_1"
+          })
+        end)
+
+      %{
+        "subReceiptAdds" => sub_receipt_adds,
+        "subReceiptDrops" => sub_receipt_drops
+      } =
+        Jason.decode!(conn.resp_body)
+
+      assert [
+               4,
+               %{"t" => "l", "d" => [%{"t" => "t", "d" => ["aroom_b", "smy_target_1", _token]}]}
+             ] =
+               sub_receipt_adds
+
+      assert sub_receipt_drops == serialized_term([{:room_a, "my_target_1"}])
+    end
+
+    test "keeps the self echo for a drop refused because the tab's page moved on" do
+      :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
+
+      mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
+
+      {conn, _log} =
+        with_log(fn ->
+          execute_command_request(%{
+            instance_id: "my-instance-id",
+            module: Module6,
+            name: :my_command_deleting_subscription_and_broadcasting,
+            params: %{},
+            sub_receipts: [Receipt.issue(:room_a, "my_target_1", "my-instance-id", nil)],
+            target: "my_target_1"
+          })
+        end)
+
+      %{"selfEchoChannels" => self_echo_channels, "selfEchoes" => self_echoes} =
+        Jason.decode!(conn.resp_body)
+
+      assert self_echo_channels == serialized_term([:room_a])
+
+      assert self_echoes ==
+               serialized_term([
+                 %Component.Action{name: :test_action, params: %{}, target: "my_target_1"}
+               ])
+    end
+
+    test "marks the drops refused when the tab's page moved on" do
+      :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
+
+      mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
+
+      {conn, _log} =
+        with_log(fn ->
+          execute_command_request(%{
+            instance_id: "my-instance-id",
+            module: Module6,
+            name: :my_command_deleting_subscription,
+            params: %{},
+            sub_receipts: [Receipt.issue(:room_a, "my_target_1", "my-instance-id", nil)],
+            target: "my_target_1"
+          })
+        end)
+
+      assert %{
+               "subReceiptDrops" => sub_receipt_drops,
+               "subReceiptDropsRefused" => true
+             } = Jason.decode!(conn.resp_body)
+
+      assert sub_receipt_drops == serialized_term([{:room_a, "my_target_1"}])
+    end
+
+    test "marks the drops applied when the registry applies them" do
+      :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      SubscriptionRegistry.apply_deltas("my-instance-id", [{:room_a, "my_target_1"}], [], nil)
+
+      conn =
+        execute_command_request(%{
+          instance_id: "my-instance-id",
+          module: Module6,
+          name: :my_command_deleting_subscription,
+          params: %{},
+          target: "my_target_1"
+        })
+
+      assert %{"subReceiptDropsRefused" => false} = Jason.decode!(conn.resp_body)
+    end
+
+    test "keeps the self echo for an add refused because the tab's page moved on" do
+      :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+      :ok = SubscriptionRegistry.replace_bindings("my-instance-id", [], nil)
+
+      mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
+
+      {conn, _log} =
+        with_log(fn ->
+          execute_command_request(%{
+            instance_id: "my-instance-id",
+            module: Module6,
+            name: :my_command_putting_subscription_and_broadcasting,
+            params: %{},
+            target: "my_target_1"
+          })
+        end)
+
+      %{"selfEchoChannels" => self_echo_channels, "selfEchoes" => self_echoes} =
+        Jason.decode!(conn.resp_body)
+
+      assert self_echo_channels == serialized_term([:room_a])
+
+      assert self_echoes ==
+               serialized_term([
+                 %Component.Action{name: :test_action, params: %{}, target: "my_target_1"}
+               ])
+    end
+
+    # The page holds an anonymous receipt for the key, which a receipt signed for the current user
+    # would replace.
+    test "embeds no receipt entry for an add the page already held when the tab's page moved on" do
+      :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+      :ok = SubscriptionRegistry.replace_bindings("my-instance-id", [], nil)
+
+      mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
+
+      {conn, _log} =
+        with_log(fn ->
+          execute_command_request(%{
+            instance_id: "my-instance-id",
+            module: Module6,
+            name: :my_command_putting_subscription,
+            params: %{},
+            sub_receipts: [Receipt.issue(:room_a, "my_target_1", "my-instance-id", nil)],
+            target: "my_target_1"
+          })
+        end)
+
+      %{"subReceiptAdds" => sub_receipt_adds} = Jason.decode!(conn.resp_body)
+
+      assert sub_receipt_adds == serialized_term([])
+    end
+
+    test "applies a command's subscription changes when the tab's page moved on before the command started" do
+      :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
+
+      mark_replaced_at("my-instance-id", System.system_time(:millisecond) - 60_000)
+
+      execute_command_request(%{
+        instance_id: "my-instance-id",
+        module: Module6,
+        name: :my_command_putting_and_deleting_subscriptions,
+        params: %{},
+        target: "my_target_1"
+      })
+
+      assert SubscriptionRegistry.bindings_of("my-instance-id") == %{
+               {:room_b, "my_target_1"} => nil
+             }
     end
 
     test "updates Plug.Conn fields related to HTTP response and halts the pipeline when CSRF token validation succeeds" do
@@ -2793,6 +3064,34 @@ defmodule Hologram.ControllerTest do
                    params: %{text: "hi"},
                    target: "my_target_1"
                  }
+               ])
+    end
+
+    test "sets the selfEchoChannels field to the self-echoes' channels, aligned by index" do
+      # Two broadcasts on two channels, each subscribed under the target cid.
+      payload = %{
+        instance_id: "my-instance-id",
+        module: Module6,
+        name: :my_command_self_echo_two_channels,
+        params: %{},
+        sub_receipts: [
+          Receipt.issue(:room_a, "my_target_1", "my-instance-id", nil),
+          Receipt.issue(:room_b, "my_target_1", "my-instance-id", nil)
+        ],
+        target: "my_target_1"
+      }
+
+      conn = execute_command_request(payload)
+
+      %{"selfEchoChannels" => self_echo_channels, "selfEchoes" => self_echoes} =
+        Jason.decode!(conn.resp_body)
+
+      assert self_echo_channels == serialized_term([:room_b, :room_a])
+
+      assert self_echoes ==
+               serialized_term([
+                 %Component.Action{name: :second, params: %{}, target: "my_target_1"},
+                 %Component.Action{name: :first, params: %{}, target: "my_target_1"}
                ])
     end
 

@@ -241,10 +241,12 @@ defmodule Hologram.RouterTest do
       assert Jason.decode!(conn.resp_body) == %{
                "action" => [4, "anil"],
                "chunks" => [],
+               "selfEchoChannels" => [4, %{"t" => "l", "d" => []}],
                "selfEchoes" => [4, %{"t" => "l", "d" => []}],
                "status" => 1,
                "subReceiptAdds" => [4, %{"t" => "l", "d" => []}],
-               "subReceiptDrops" => [4, %{"t" => "l", "d" => []}]
+               "subReceiptDrops" => [4, %{"t" => "l", "d" => []}],
+               "subReceiptDropsRefused" => false
              }
     end
   end

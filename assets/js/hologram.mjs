@@ -701,6 +701,10 @@ export default class Hologram {
       !Hologram.prefetchedPages.has(mapKey) ||
       Hologram.#isPrefetchPageTimedOut(mapKey)
     ) {
+      // The page it replaces is never mounted, and its claim would otherwise be kept up to date
+      // until the next mount.
+      Hologram.#releasePrefetchClaim(Hologram.prefetchedPages.get(mapKey));
+
       Hologram.prefetchedPages.set(mapKey, {
         isNavigateConfirmed: false,
         isPage: true,
@@ -753,12 +757,27 @@ export default class Hologram {
       return;
     }
 
+    // A prefetch made before the last mount, answering into an entry the same link made since: the
+    // receipts its request claimed went with that mount, and the page mounted from them would lose
+    // the ones the tab holds now. The entry's own fetch answers it.
+    if (
+      payload.claimedSubReceipts &&
+      !App.subscriptionReceiptRegistry.claims.has(payload.claimedSubReceipts)
+    ) {
+      return;
+    }
+
+    Hologram.#releasePrefetchClaim(mapValue);
+
     // A navigation begun after the click takes over (see executeLoadPrefetchedPageAction).
     if (mapValue.isNavigateConfirmed) {
       Hologram.prefetchedPages.delete(mapKey);
 
       if ($.navigationCount === mapValue.navigation) {
         Hologram.loadNewPage(mapValue.pagePath, payload);
+      } else {
+        // Dropped for the later navigation, so no mount will take its claim.
+        $.#releaseClaimOf(payload);
       }
     } else {
       mapValue.payload = payload;
@@ -1015,6 +1034,8 @@ export default class Hologram {
     // Ahead of the redirect's check, since where a kept redirect leads was the server's answer for
     // the previous identity too.
     if ($.#isOfEndedIdentity(payload)) {
+      $.#releaseClaimOf(payload);
+
       return $.#fetchForCurrentIdentity(
         payload,
         pagePath,
@@ -1024,7 +1045,10 @@ export default class Hologram {
       );
     }
 
+    // The page it leads to is fetched with a claim of its own.
     if (payload.type === "redirect") {
+      $.#releaseClaimOf(payload);
+
       return Hologram.#followRedirect(
         payload,
         hopCount,
@@ -1058,6 +1082,7 @@ export default class Hologram {
       // forward. Showing this page now would undo what the visitor did last, and the entry it was
       // meant for may not be the browser's any more.
       if ($.navigationCount !== navigation) {
+        $.#releaseClaimOf(payload);
         return;
       }
 
@@ -1070,6 +1095,8 @@ export default class Hologram {
 
       // The identity can have changed while the snapshot was saved or the frame was awaited.
       if ($.#isOfEndedIdentity(payload)) {
+        $.#releaseClaimOf(payload);
+
         $.#fetchForCurrentIdentity(
           payload,
           pagePath,
@@ -3563,6 +3590,20 @@ export default class Hologram {
     return $.#registeredPageModules.has(pageModule.value);
   }
 
+  // A fetched page that won't be mounted lets go of the receipts its request claimed, which the
+  // registry would otherwise keep updating until the next mount.
+  static #releaseClaimOf(payload) {
+    const claim = payload?.claimedSubReceipts;
+
+    if (claim) {
+      App.subscriptionReceiptRegistry.releaseClaim(claim);
+    }
+  }
+
+  static #releasePrefetchClaim(mapValue) {
+    $.#releaseClaimOf(mapValue?.payload);
+  }
+
   static #isPrefetchPageTimedOut(mapKey) {
     return (
       Date.now() - Hologram.prefetchedPages.get(mapKey).timestamp >
@@ -3767,7 +3808,7 @@ export default class Hologram {
         (payload) =>
           // The page on its way is a later navigation's by now.
           isSuperseded()
-            ? null
+            ? $.#releaseClaimOf(payload)
             : Hologram.loadNewPage(pagePath, payload, 0, historyEntryId),
         // Reloaded rather than replaced with the path: the address bar shows the entry's URL
         // already, and a replace to it is a jump within the document when it has a fragment.
@@ -3919,6 +3960,7 @@ export default class Hologram {
     Hologram.#maybeInitAssetPathRegistry();
 
     Hologram.prefetchedPages.clear();
+    App.subscriptionReceiptRegistry.releaseClaims();
 
     // What arrived during the transition waits behind the mount's own actions, so that a page
     // starts the same way however it was reached: on a document load the page's script dispatches
@@ -3929,6 +3971,13 @@ export default class Hologram {
 
     if (mountData) {
       Hologram.queueSelfEchoes(mountData.selfEchoes);
+
+      // A fetched page's adds and drops were worked out from the receipts its request claimed.
+      // Whatever went into the registry since was the left page's - a late command's reply, or
+      // one made after a prefetch - and the page mounted now holds none of it.
+      if (mountData.claimedSubReceipts) {
+        App.subscriptionReceiptRegistry.populate(mountData.claimedSubReceipts);
+      }
 
       App.subscriptionReceiptRegistry.merge(
         mountData.subReceiptAdds,
@@ -4009,7 +4058,9 @@ export default class Hologram {
     return Client.fetchPage(
       toParam,
       (payload) =>
-        isTakenOver() ? null : Hologram.loadNewPage(pagePath, payload),
+        isTakenOver()
+          ? $.#releaseClaimOf(payload)
+          : Hologram.loadNewPage(pagePath, payload),
       () => {
         if (isTakenOver()) {
           return;
@@ -4291,7 +4342,7 @@ export default class Hologram {
       toParam,
       (nextPayload) =>
         isTakenOver()
-          ? null
+          ? $.#releaseClaimOf(nextPayload)
           : Hologram.loadNewPage(
               pagePath,
               nextPayload,
@@ -4389,6 +4440,7 @@ export default class Hologram {
     $.#mountData = {
       actorEntityId: payload.actorEntityId,
       actorKey: payload.actorKey,
+      claimedSubReceipts: payload.claimedSubReceipts ?? null,
       componentRegistry: Deserializer.deserialize(payload.componentRegistry),
       identityPeriod: payload.identityPeriod ?? null,
       pageDigest: payload.pageDigest,

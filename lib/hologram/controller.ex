@@ -303,7 +303,16 @@ defmodule Hologram.Controller do
   """
   @spec handle_command_request(command_conn()) :: Plug.Conn.t()
   def handle_command_request(initial_conn) do
-    initialized_conn = PlugConnUtils.init_conn(initial_conn)
+    # Read first, so that a command whose tab moved to another page after this point is refused
+    # its subscription changes (see apply_subscription_deltas/2). It rides the conn to where the
+    # server struct is built, and the struct's metadata from there.
+    started_at = System.system_time(:millisecond)
+
+    initialized_conn =
+      initial_conn
+      |> PlugConnUtils.init_conn()
+      |> Plug.Conn.put_private(:hologram_command_started_at, started_at)
+
     conn = Session.init(initialized_conn)
 
     if validate_csrf_token(conn) do
@@ -410,12 +419,18 @@ defmodule Hologram.Controller do
     target_subscriptions =
       for {{_channel, cid} = key, _user_id} <- bindings, cid == target, do: key
 
+    initial_server_struct = Server.from(conn)
+
     server_struct = %{
-      Server.from(conn)
+      initial_server_struct
       | cid: target,
         instance_id: instance_id,
         params: params,
-        subscriptions: target_subscriptions
+        subscriptions: target_subscriptions,
+        __meta__: %{
+          initial_server_struct.__meta__
+          | command_started_at: conn.private.hologram_command_started_at
+        }
     }
 
     # Middleware acts on behalf of the session for the same reason the command below does, so it
@@ -461,19 +476,27 @@ defmodule Hologram.Controller do
       # failure (GenServer.call timeout) leaves no half-done state.
       # flush_broadcasts is effectively infallible, so once apply succeeds both
       # side effects land.
-      {sub_receipt_adds, sub_receipt_drops} = apply_subscription_deltas(processed_server_struct)
+      {sub_receipt_adds, sub_receipt_drops, sub_receipt_drops_refused, applied_subscription_ops} =
+        apply_subscription_deltas(processed_server_struct, bindings)
 
       announced_conn = announce_identity_change(conn, server_struct, processed_server_struct)
 
       # Snapshot self-echoes before flush_broadcasts/1 clears the queue. Self-echoes
       # reach every component on the originating instance subscribed to the
       # broadcast channel, so they are materialized against the instance-wide
-      # subscription set rather than the cid-scoped server.subscriptions.
-      self_echoes =
-        Realtime.get_self_echoes(
-          processed_server_struct,
-          instance_subscriptions(bindings, processed_server_struct.__meta__.subscription_ops)
+      # subscription set rather than the cid-scoped server.subscriptions. The channels go along,
+      # aligned by index, so that the client delivers an echo only where the tab holds the
+      # subscription when the reply lands (it may have moved to another page meanwhile). A drop the
+      # registry refused stays out of the set: it leaves the binding on the tab's page, and the echo
+      # is its only copy, since the broadcast skips this instance. A refused add stays in, since the
+      # page the tab moved to can hold the same subscription, and the client delivers the echo only
+      # where it does.
+      {self_echo_channels, self_echoes} =
+        processed_server_struct
+        |> Realtime.get_self_echoes_with_channels(
+          instance_subscriptions(bindings, applied_subscription_ops)
         )
+        |> Enum.unzip()
 
       flushed_server_struct = Realtime.flush_broadcasts(processed_server_struct)
 
@@ -492,10 +515,12 @@ defmodule Hologram.Controller do
         # The chunks the struct types in the action and in the self echoes need, which the client
         # loads before it runs them.
         chunks: ChunkRegistry.lookup_term({next_action, self_echoes}),
+        selfEchoChannels: serialize_to_fragment(self_echo_channels),
         selfEchoes: serialize_to_fragment(self_echoes),
         status: command_status,
         subReceiptAdds: serialize_to_fragment(sub_receipt_adds),
-        subReceiptDrops: serialize_to_fragment(sub_receipt_drops)
+        subReceiptDrops: serialize_to_fragment(sub_receipt_drops),
+        subReceiptDropsRefused: sub_receipt_drops_refused
       }
 
       reply_with_identity =
@@ -1145,24 +1170,50 @@ defmodule Hologram.Controller do
       ) == :ok
   end
 
-  defp apply_subscription_deltas(%Server{__meta__: %{subscription_ops: ops}}) when ops == %{},
-    do: {[], []}
+  defp apply_subscription_deltas(%Server{__meta__: %{subscription_ops: ops}}, _bindings)
+       when ops == %{},
+       do: {[], [], false, ops}
 
-  defp apply_subscription_deltas(%Server{__meta__: %{subscription_ops: ops}} = server) do
+  # `bindings` are the ones the command's receipts name: the subscriptions of the page it was sent
+  # from.
+  defp apply_subscription_deltas(
+         %Server{__meta__: %{subscription_ops: ops} = meta} = server,
+         bindings
+       ) do
     adds = for {key, :put} <- ops, do: key
     drops = for {key, :delete} <- ops, do: key
 
-    {actually_added, actually_dropped} =
-      SubscriptionRegistry.apply_deltas(server.instance_id, adds, drops, server.user_id)
+    case SubscriptionRegistry.apply_deltas(
+           server.instance_id,
+           adds,
+           drops,
+           server.user_id,
+           meta.command_started_at
+         ) do
+      # The tab's page moved on after the command started, so the registry kept its changes off
+      # the next page's bindings. Nothing is tombstoned, since a drop tombstoned now would refuse
+      # the next page's own receipt for the key. The reply still carries receipts for the adds and
+      # lists the drops, as when no connection attached in time: a page that is still current
+      # keeps a consistent receipt registry, and a page that was left skips the merge. An add the
+      # page already held gets no receipt: it keeps the one it has, signed for the identity its
+      # binding was made with. The drops are marked refused: they revoke no token, so a page on its
+      # way that claimed one of their receipts keeps it.
+      :stale ->
+        new_adds = Enum.reject(adds, &Map.has_key?(bindings, &1))
 
-    now = System.system_time(:millisecond)
+        {build_receipts(new_adds, server), drops, true,
+         Map.filter(ops, fn {_key, op} -> op == :put end)}
 
-    Enum.each(actually_dropped, fn {channel, cid} ->
-      key = Tombstone.key({{:instance, server.instance_id}, channel, cid})
-      Tombstone.insert(key, now)
-    end)
+      {actually_added, actually_dropped} ->
+        now = System.system_time(:millisecond)
 
-    {build_receipts(actually_added, server), actually_dropped}
+        Enum.each(actually_dropped, fn {channel, cid} ->
+          key = Tombstone.key({{:instance, server.instance_id}, channel, cid})
+          Tombstone.insert(key, now)
+        end)
+
+        {build_receipts(actually_added, server), actually_dropped, false, ops}
+    end
   end
 
   # The error page shown for the given response (see error_page/1), with its bundle built. In dev the
@@ -1446,7 +1497,7 @@ defmodule Hologram.Controller do
   # holds and the page doesn't declare. `client_claimed_sub_keys` is `[]` for the initial render and the
   # keys the client claims to currently hold for subsequent navigations. It needs no registry read.
   #
-  # Drops here are intentionally NOT tombstoned (unlike `apply_subscription_deltas/1`,
+  # Drops here are intentionally NOT tombstoned (unlike `apply_subscription_deltas/2`,
   # the explicit-removal path). This is the high-frequency cleanup path (every
   # navigation), and a drop means only "the new page didn't re-declare this
   # binding", not an authoritative revocation - tombstoning every navigation
