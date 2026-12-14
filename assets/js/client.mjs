@@ -556,6 +556,7 @@ export default class Client {
         status,
         subReceiptAdds: serializedSubReceiptAdds,
         subReceiptDrops: serializedSubReceiptDrops,
+        subReceiptDropsRefused = false,
       } = await response.json();
 
       if (status === 0) {
@@ -593,6 +594,7 @@ export default class Client {
         App.subscriptionReceiptRegistry.mergeReply(
           Deserializer.deserialize(serializedSubReceiptAdds),
           Deserializer.deserialize(serializedSubReceiptDrops),
+          subReceiptDropsRefused,
         );
       }
 

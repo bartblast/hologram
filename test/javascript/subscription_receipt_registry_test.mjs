@@ -215,6 +215,20 @@ describe("SubscriptionReceiptRegistry", () => {
       assert.equal(claim2.size, 0);
     });
 
+    // The server kept the binding, which the page on its way may hold.
+    it("merges refused drops into the entries but not into the claims", () => {
+      const claim = SubscriptionReceiptRegistry.claim();
+
+      SubscriptionReceiptRegistry.mergeReply(
+        Type.list(),
+        Type.list([key(Type.atom("room_a"), "page")]),
+        true,
+      );
+
+      assert.equal(SubscriptionReceiptRegistry.entries.size, 0);
+      assert.deepStrictEqual(Array.from(claim.keys()), [encodedKeyA()]);
+    });
+
     // A command drops the key, then another one adds it back, while the page is on its way.
     it("merges an add into a claim that held its key when it was taken", () => {
       const claim = SubscriptionReceiptRegistry.claim();

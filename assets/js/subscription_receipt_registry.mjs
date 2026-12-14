@@ -43,12 +43,16 @@ export default class SubscriptionReceiptRegistry {
   }
 
   // Merges a command's reply into the entries, and its drops into every claim. The server revoked
-  // a dropped receipt's token for the whole tab, so no page on its way may be mounted with it. An
+  // a dropped receipt's token for the whole tab, so no page on its way may be mounted with it. Drops
+  // the server refused, because the tab's page moved on, revoked nothing and stay out of the claims:
+  // the page on its way may hold the subscription on the server. An
   // add goes into a claim only for a key the claim held when it was taken: the page's answer adds
   // no receipt for such a key, counting on the claim to hold a valid one. Other adds were made for
   // the page that sent the command, and stay out.
-  static mergeReply(adds, drops) {
+  static mergeReply(adds, drops, dropsRefused = false) {
     $.merge(adds, drops);
+
+    const claimDrops = dropsRefused ? Type.list() : drops;
 
     for (const claim of $.claims) {
       const claimedKeys = $.#claimedKeys.get(claim);
@@ -58,7 +62,7 @@ export default class SubscriptionReceiptRegistry {
         return claimedKeys.has(Type.encodeMapKey(Type.tuple([channel, cid])));
       });
 
-      $.#mergeInto(claim, Type.list(claimedAdds), drops);
+      $.#mergeInto(claim, Type.list(claimedAdds), claimDrops);
     }
   }
 

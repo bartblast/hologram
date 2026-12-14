@@ -474,7 +474,7 @@ defmodule Hologram.Controller do
       # failure (GenServer.call timeout) leaves no half-done state.
       # flush_broadcasts is effectively infallible, so once apply succeeds both
       # side effects land.
-      {sub_receipt_adds, sub_receipt_drops, applied_subscription_ops} =
+      {sub_receipt_adds, sub_receipt_drops, sub_receipt_drops_refused, applied_subscription_ops} =
         apply_subscription_deltas(processed_server_struct, bindings)
 
       announced_conn = announce_identity_change(conn, server_struct, processed_server_struct)
@@ -517,7 +517,8 @@ defmodule Hologram.Controller do
         selfEchoes: serialize_to_fragment(self_echoes),
         status: command_status,
         subReceiptAdds: serialize_to_fragment(sub_receipt_adds),
-        subReceiptDrops: serialize_to_fragment(sub_receipt_drops)
+        subReceiptDrops: serialize_to_fragment(sub_receipt_drops),
+        subReceiptDropsRefused: sub_receipt_drops_refused
       }
 
       reply_with_identity =
@@ -1169,7 +1170,7 @@ defmodule Hologram.Controller do
 
   defp apply_subscription_deltas(%Server{__meta__: %{subscription_ops: ops}}, _bindings)
        when ops == %{},
-       do: {[], [], ops}
+       do: {[], [], false, ops}
 
   # `bindings` are the ones the command's receipts name: the subscriptions of the page it was sent
   # from.
@@ -1193,11 +1194,12 @@ defmodule Hologram.Controller do
       # lists the drops, as when no connection attached in time: a page that is still current
       # keeps a consistent receipt registry, and a page that was left skips the merge. An add the
       # page already held gets no receipt: it keeps the one it has, signed for the identity its
-      # binding was made with.
+      # binding was made with. The drops are marked refused: they revoke no token, so a page on its
+      # way that claimed one of their receipts keeps it.
       :stale ->
         new_adds = Enum.reject(adds, &Map.has_key?(bindings, &1))
 
-        {build_receipts(new_adds, server), drops,
+        {build_receipts(new_adds, server), drops, true,
          Map.filter(ops, fn {_key, op} -> op == :put end)}
 
       {actually_added, actually_dropped} ->
@@ -1208,7 +1210,7 @@ defmodule Hologram.Controller do
           Tombstone.insert(key, now)
         end)
 
-        {build_receipts(actually_added, server), actually_dropped, ops}
+        {build_receipts(actually_added, server), actually_dropped, false, ops}
     end
   end
 

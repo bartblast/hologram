@@ -3534,6 +3534,38 @@ describe("Client", () => {
         }
       });
 
+      // The server kept the binding, which the page on its way may hold.
+      it("leave in the claim of a page on its way the receipt they drop when the server refused the drops", async () => {
+        fetchStub.restore();
+
+        fetchStub = sinon.stub(globalThis, "fetch").resolves({
+          headers: new Headers(),
+          ok: true,
+          json: sinon.stub().resolves({
+            action: serialized(Type.nil()),
+            selfEchoes: serialized(Type.list()),
+            status: 1,
+            subReceiptAdds: serialized(Type.list()),
+            subReceiptDrops: serialized(
+              Type.list([
+                Type.tuple([Type.atom("room_a"), Type.bitstring("layout")]),
+              ]),
+            ),
+            subReceiptDropsRefused: true,
+          }),
+        });
+
+        const claim = App.subscriptionReceiptRegistry.claim();
+
+        try {
+          await Client.sendCommand(command, 3);
+
+          assert.deepStrictEqual(Array.from(claim.values()), [keptReceipt]);
+        } finally {
+          App.subscriptionReceiptRegistry.releaseClaims();
+        }
+      });
+
       it("leave the claim of a page on its way alone once the page has been left", async () => {
         const claim = App.subscriptionReceiptRegistry.claim();
 
