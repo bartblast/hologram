@@ -2859,7 +2859,12 @@ describe("Erlang_Binary", () => {
       );
 
       const fun = syncFunFixture(["matched"], (_context) =>
-        Interpreter.raiseCallbackCantWaitError(Promise.resolve(), inner),
+        Interpreter.raiseCallbackCantWaitError(
+          Promise.resolve(),
+          inner,
+          null,
+          0,
+        ),
       );
 
       assertCallbackCantWaitError(() =>
@@ -3041,7 +3046,12 @@ describe("Erlang_Binary", () => {
       const inner = asyncFunFixture(["matched"], bracket);
 
       const replacement = asyncFunFixture(["matched"], (_context) =>
-        Interpreter.raiseCallbackCantWaitError(Promise.resolve(), inner),
+        Interpreter.raiseCallbackCantWaitError(
+          Promise.resolve(),
+          inner,
+          null,
+          0,
+        ),
       );
 
       await assertBoxedErrorAsync(

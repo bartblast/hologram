@@ -1,5 +1,6 @@
 "use strict";
 
+import ActionLock from "../action_lock.mjs";
 import Bitstring from "../bitstring.mjs";
 import Erlang from "./erlang.mjs";
 import ERTS from "../erts.mjs";
@@ -983,6 +984,7 @@ const Erlang_Binary = {
     // Helper closes over isReplacementFunction and replacement for clarity
     const buildReplacementBytes = (matchedBitstring, insertPositionsOpt) => {
       if (isReplacementFunction) {
+        const mark = ActionLock.mark();
         let replacementResult;
 
         try {
@@ -1016,6 +1018,8 @@ const Erlang_Binary = {
           Interpreter.raiseCallbackCantWaitError(
             replacementResult,
             replacement,
+            null,
+            mark,
           );
         }
 

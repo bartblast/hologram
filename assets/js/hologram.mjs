@@ -1,5 +1,6 @@
 "use strict";
 
+import ActionLock from "./action_lock.mjs";
 import ActionQueue from "./action_queue.mjs";
 import App from "./app.mjs";
 import AssetPathRegistry from "./asset_path_registry.mjs";
@@ -295,6 +296,16 @@ export default class Hologram {
 
   static #pageModule = null;
   static #pageParams = null;
+
+  // The action lock takes the running action's batch out of the slot and puts it back through the
+  // data layer, and runs the queue once an action stops at Task.await/1.
+  static {
+    ActionLock.configure({
+      putBatch: (batch) => Hologram.dataLayer?.resumeBatch(batch),
+      takeBatch: () => Hologram.dataLayer?.suspendBatch(),
+      wake: () => Hologram.#runActions(),
+    });
+  }
   // Made public to make tests easier
   static pendingJsInteropActions = [];
 
@@ -565,7 +576,14 @@ export default class Hologram {
     // An action's writes are one batch: opened here, sealed when it returns, discarded when it
     // raises. That is what makes "the writes of one action" need no bookkeeping from the app - a
     // DB verb writes to whichever batch is open, and there is one open only while an action runs.
-    Hologram.dataLayer?.openBatch(target);
+    // The action names its own batch when it ends, rather than whatever the slot holds then.
+    const batch = Hologram.dataLayer?.openBatch(target) ?? null;
+
+    // The action holds the lock from here until it stops at Task.await/1 or ends, so no other
+    // action's code runs inside it (see ActionLock). #runActions runs an action only while the lock
+    // is free. Taken after the batch opens, so that an open that raises leaves no lock behind.
+    const lock = ActionLock.acquire();
+    lock.batch = batch;
 
     let resultComponentStruct;
 
@@ -579,7 +597,8 @@ export default class Hologram {
     } catch (error) {
       // Nothing half-done: an action that raises leaves no rows behind, and dropping the batch is
       // the whole of putting them back. The error goes on to handleUncaughtError as it always did.
-      Hologram.dataLayer?.discardBatch();
+      Hologram.dataLayer?.discardBatch(batch);
+      ActionLock.end(lock);
 
       throw error;
     }
@@ -587,60 +606,44 @@ export default class Hologram {
     if (resultComponentStruct instanceof Promise) {
       return resultComponentStruct.then(
         (resolved) => {
-          // The await can span a navigation, and the result belongs to the page the action ran on.
-          // Its target may resolve on the destination too - "page", "layout", a cid both pages
-          // use - to an instance that never produced it, and when it does not resolve the registry
-          // write faults. So the result is dropped whole: the struct, the next command, the render,
-          // the next page, as the queue would drop the next action. The synchronous path needs no
-          // such check: the queue compared the epoch just before running the action, and nothing
-          // can navigate inside a synchronous call. Resolved rather than rejected, so that the
-          // queue's finally releases the component and goes on.
-          if ($.#hasPageBeenLeft(epoch)) {
-            // The action's writes are not the page's: a batch outlives the page that made it, so
-            // it is sealed as the action returned rather than dropped with the result.
-            Hologram.dataLayer?.closeBatch();
-
-            // A batch of a user who logged out during the await was stamped when it opened, so the
-            // close sets it aside, and the flush sends only the acting user's writes.
-            Hologram.dataLayer?.flush();
-
-            globalThis.Hologram.isProfilingEnabled = false;
-
-            console.warn(
-              "Hologram: dropped the result of an action whose page has been left:",
-              Interpreter.inspect(name),
+          try {
+            $.#endAsyncAction(
+              resolved,
+              batch,
+              componentModule,
+              name,
+              target,
+              startTime,
+              epoch,
+              actorKeyChanges,
             );
-
-            return;
+          } finally {
+            ActionLock.end(lock);
           }
-
-          Hologram.#processActionResult(
-            resolved,
-            componentModule,
-            name,
-            target,
-            startTime,
-            epoch,
-            actorKeyChanges,
-          );
         },
         (error) => {
-          Hologram.dataLayer?.discardBatch();
+          Hologram.dataLayer?.discardBatch(batch);
+          ActionLock.end(lock);
 
           throw error;
         },
       );
     }
 
-    Hologram.#processActionResult(
-      resultComponentStruct,
-      componentModule,
-      name,
-      target,
-      startTime,
-      epoch,
-      actorKeyChanges,
-    );
+    try {
+      Hologram.#processActionResult(
+        resultComponentStruct,
+        batch,
+        componentModule,
+        name,
+        target,
+        startTime,
+        epoch,
+        actorKeyChanges,
+      );
+    } finally {
+      ActionLock.end(lock);
+    }
   }
 
   // Made public to make tests easier
@@ -2383,6 +2386,56 @@ export default class Hologram {
         (childVnode) => childVnode?.key !== key,
       );
     }
+  }
+
+  // The rest of an asynchronous action, once its promise resolved, still holding the lock.
+  static #endAsyncAction(
+    resolved,
+    batch,
+    componentModule,
+    name,
+    target,
+    startTime,
+    epoch,
+    actorKeyChanges,
+  ) {
+    // The await can span a navigation, and the result belongs to the page the action ran on. Its
+    // target may resolve on the destination too - "page", "layout", a cid both pages use - to an
+    // instance that never produced it, and when it does not resolve the registry write faults. So
+    // the result is dropped whole: the struct, the next command, the render, the next page, as
+    // the queue would drop the next action. The synchronous path needs no such check: the queue
+    // compared the epoch just before running the action, and nothing can navigate inside a
+    // synchronous call. Resolved rather than rejected, so that the queue's finally releases the
+    // component and goes on.
+    if ($.#hasPageBeenLeft(epoch)) {
+      // The action's writes are not the page's: a batch outlives the page that made it, so it is
+      // sealed as the action returned rather than dropped with the result.
+      Hologram.dataLayer?.closeBatch(batch);
+
+      // A batch of a user who logged out during the await was stamped when it opened, so the close
+      // sets it aside, and the flush sends only the acting user's writes.
+      Hologram.dataLayer?.flush();
+
+      globalThis.Hologram.isProfilingEnabled = false;
+
+      console.warn(
+        "Hologram: dropped the result of an action whose page has been left:",
+        Interpreter.inspect(name),
+      );
+
+      return;
+    }
+
+    Hologram.#processActionResult(
+      resolved,
+      batch,
+      componentModule,
+      name,
+      target,
+      startTime,
+      epoch,
+      actorKeyChanges,
+    );
   }
 
   // A document load leaves a shim that buffers whatever the page's script dispatches before the
@@ -4403,6 +4456,7 @@ export default class Hologram {
   // Deps: [:maps.get/2, :maps.get/3, :maps.put/3]
   static #processActionResult(
     resultComponentStruct,
+    batch,
     componentModule,
     name,
     target,
@@ -4420,7 +4474,7 @@ export default class Hologram {
         `action ${Interpreter.inspect(name)}`,
       );
     } catch (error) {
-      Hologram.dataLayer?.discardBatch();
+      Hologram.dataLayer?.discardBatch(batch);
 
       throw error;
     }
@@ -4428,7 +4482,7 @@ export default class Hologram {
     // Sealed BEFORE the render below, so the one frame that follows shows the action's state
     // change and its data change together - which is the whole point of the batch boundary being
     // the action.
-    Hologram.dataLayer?.closeBatch();
+    Hologram.dataLayer?.closeBatch(batch);
 
     let nextAction;
     let nextPage;
@@ -4970,7 +5024,14 @@ export default class Hologram {
           continue;
         }
 
-        if ($.domEpoch !== $.registryEpoch || $.isMounting || $.isRendering) {
+        // And while an action holds the lock: it runs with no other action's code inside it until
+        // it stops at Task.await/1 or ends, which runs the queue again (see ActionLock).
+        if (
+          $.domEpoch !== $.registryEpoch ||
+          $.isMounting ||
+          $.isRendering ||
+          ActionLock.isHeld()
+        ) {
           break;
         }
 

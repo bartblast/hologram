@@ -1,5 +1,6 @@
 "use strict";
 
+import ActionLock from "./action_lock.mjs";
 import Bitstring from "./bitstring.mjs";
 import CallStack from "./erts/call_stack.mjs";
 import ERTS from "./erts.mjs";
@@ -288,10 +289,11 @@ export default class Interpreter {
   // it raises an error that says so instead. The caller, when given, is the text that names the
   // function making the call.
   static callAnonymousFunctionSync(fun, argsArray, caller = null) {
+    const mark = ActionLock.mark();
     const result = Interpreter.callAnonymousFunction(fun, argsArray);
 
     if (result instanceof Promise) {
-      Interpreter.raiseCallbackCantWaitError(result, fun, caller);
+      Interpreter.raiseCallbackCantWaitError(result, fun, caller, mark);
     }
 
     return result;
@@ -1420,7 +1422,7 @@ export default class Interpreter {
 
   // The raiseCantWaitError() for the promise a callback returned to code that can't wait, see
   // callAnonymousFunctionSync().
-  static raiseCallbackCantWaitError(promise, fun, caller = null) {
+  static raiseCallbackCantWaitError(promise, fun, caller, mark) {
     const reason =
       caller === null
         ? "it was called from code that can't wait for it"
@@ -1430,15 +1432,21 @@ export default class Interpreter {
       promise,
       Interpreter.#describeCallback(fun),
       reason,
+      mark,
     );
   }
 
   // Raises in place of carrying on a promise, which is what code that can't wait gets from a
   // function that awaits a task. The waiter names that function, as the sentence's subject, and
-  // the reason says why the code at hand can't wait.
-  static raiseCantWaitError(promise, waiter, reason) {
+  // the reason says why the code at hand can't wait. The mark is the ActionLock.mark() taken right
+  // before the function was called.
+  static raiseCantWaitError(promise, waiter, reason, mark) {
     // Nothing awaits the promise from here on, so its rejection would be reported as unhandled.
     promise.catch(() => {});
+
+    // The function given up on may have stopped at Task.await/1 on the way here. The action that
+    // called it keeps the lock and its batch, and the function never resumes (see ActionLock).
+    ActionLock.abandonSuspensions(mark);
 
     Interpreter.raiseMisuseError(
       `${waiter} awaits a task with Task.await/1, but ${reason}. ` +

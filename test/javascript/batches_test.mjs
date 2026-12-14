@@ -4996,100 +4996,28 @@ describe("Batches", () => {
     });
   });
 
-  describe("carryAcrossSuspension()", () => {
-    const ids = (batch) => batch.writes.map((write) => write.entity_id);
+  describe("close()", () => {
+    // An action names its own batch when it ends, so it seals that one whatever the slot holds.
+    it("seals the batch it is given, leaving the slot to the batch there", () => {
+      const first = Batches.open("first");
+      wrote("t1");
 
-    it("leaves nothing running while the action is away", () => {
-      Batches.open("todos");
-      Batches.carryAcrossSuspension(Promise.resolve());
+      const second = Batches.open("second");
+
+      assert.strictEqual(Batches.close(first), first);
+      assert.deepStrictEqual(Batches.pending, [first]);
+      assert.strictEqual(Batches.current(), second);
+    });
+
+    it("empties the slot when it holds the batch it is given", () => {
+      const batch = Batches.open("todos");
+      wrote("t1");
+
+      Batches.close(batch);
 
       assert.isNull(Batches.current());
     });
 
-    it("puts the action's own batch back when it resumes", async () => {
-      const batch = Batches.open("todos");
-
-      await Batches.carryAcrossSuspension(Promise.resolve());
-
-      assert.strictEqual(Batches.current(), batch);
-    });
-
-    it("answers what the awaited promise answered", async () => {
-      Batches.open("todos");
-
-      const value = await Batches.carryAcrossSuspension(Promise.resolve("x"));
-
-      assert.equal(value, "x");
-    });
-
-    // The whole point of the round trip: an action that comes back from an await must write to,
-    // and close, the batch it opened - not whichever action ran while it was gone.
-    it("keeps the writes of two interleaved actions in their own batches", async () => {
-      let resumeFirst, resumeSecond;
-
-      const firstAwaited = new Promise((resolve) => (resumeFirst = resolve));
-      const secondAwaited = new Promise((resolve) => (resumeSecond = resolve));
-
-      const firstBatch = Batches.open("first");
-      const firstSuspension = Batches.carryAcrossSuspension(firstAwaited);
-
-      const secondBatch = Batches.open("second");
-      const secondSuspension = Batches.carryAcrossSuspension(secondAwaited);
-
-      // The first action comes back while the second is still away, which is the order a stack of
-      // open batches gets wrong: its top is the second one.
-      resumeFirst();
-      await firstSuspension;
-      wrote("t1");
-
-      assert.strictEqual(Batches.close(), firstBatch);
-
-      resumeSecond();
-      await secondSuspension;
-      wrote("t2");
-
-      assert.strictEqual(Batches.close(), secondBatch);
-
-      assert.deepStrictEqual(ids(firstBatch), ["t1"]);
-      assert.deepStrictEqual(ids(secondBatch), ["t2"]);
-    });
-
-    // Awaiting a task twice takes nothing out of the promise registry, so this is what Task.await/1
-    // hands over the second time. The action goes on to raise, and it can only drop its own writes
-    // if it is still the one running.
-    it("leaves the action running when there is nothing to await", () => {
-      const batch = Batches.open("todos");
-
-      assert.throw(() => Batches.carryAcrossSuspension(null), TypeError);
-
-      assert.strictEqual(Batches.current(), batch);
-    });
-
-    // An action that raises after resuming has to drop its own writes, which it can only do if the
-    // failure arrives with the batch back in place.
-    it("puts the batch back when the awaited promise fails", async () => {
-      const batch = Batches.open("first");
-      const suspension = Batches.carryAcrossSuspension(
-        Promise.reject(new Error("boom")),
-      );
-
-      Batches.open("second");
-
-      let errorThrown = false;
-
-      try {
-        await suspension;
-      } catch (error) {
-        errorThrown = true;
-        assert.equal(error.message, "boom");
-      }
-
-      assert.isTrue(errorThrown, "Expected the awaited promise to reject");
-      assert.strictEqual(Batches.discard(), batch);
-    });
-  });
-
-  describe("close()", () => {
     it("seals the open batch and queues it", () => {
       Batches.open("todos");
       wrote("t1");
@@ -6297,6 +6225,17 @@ describe("Batches", () => {
     it("answers nothing when no batch is open", () => {
       assert.isNull(Batches.discard());
     });
+
+    it("drops the batch it is given, leaving the slot to the batch there", () => {
+      const first = Batches.open("first");
+      wrote("t1");
+
+      const second = Batches.open("second");
+
+      assert.strictEqual(Batches.discard(first), first);
+      assert.isFalse(Overlay.names(TODO, "t1"));
+      assert.strictEqual(Batches.current(), second);
+    });
   });
 
   describe("open()", () => {
@@ -6604,7 +6543,7 @@ describe("Batches", () => {
 
       Batches.open("todos");
       Batches.current().append(stored(0, "t1").writes[0]);
-      Batches.carryAcrossSuspension(new Promise(() => {}));
+      Batches.suspend();
 
       Batches.open("todos");
       Batches.current().append({
@@ -6765,6 +6704,18 @@ describe("Batches", () => {
     });
   });
 
+  describe("resume()", () => {
+    it("puts the action's batch back in the slot", () => {
+      const batch = Batches.open("first");
+      Batches.suspend();
+      Batches.open("second");
+
+      Batches.resume(batch);
+
+      assert.strictEqual(Batches.current(), batch);
+    });
+  });
+
   describe("resumeFrom()", () => {
     it("numbers the next sealed batch from above the given one", () => {
       Batches.resumeFrom(41);
@@ -6785,6 +6736,26 @@ describe("Batches", () => {
       wrote("t1");
 
       assert.equal(Batches.close().seq, 51);
+    });
+  });
+
+  describe("suspend()", () => {
+    it("leaves nothing running while the action is away", () => {
+      Batches.open("todos");
+
+      Batches.suspend();
+
+      assert.isNull(Batches.current());
+    });
+
+    // The batch is the action's own until it closes: it stays on the screen while the action waits.
+    it("leaves the batch in the overlay", () => {
+      Batches.open("todos");
+      wrote("t1");
+
+      Batches.suspend();
+
+      assert.isTrue(Overlay.names(TODO, "t1"));
     });
   });
 });
