@@ -1,0 +1,187 @@
+defmodule Hologram.Compiler.Bytecode.ContextTest do
+  use Hologram.Test.BasicCase, async: true
+  import Hologram.Compiler.Bytecode.Context
+
+  alias Hologram.Compiler.Bytecode.BeamFile
+
+  @function %{
+    name: :"a'b",
+    arity: 2,
+    entry: 2,
+    fail: 1,
+    location: {~c"m.erl", 3},
+    body: [{:move, {:x, 0}, {:x, 1}}, {:label, 4}, :return]
+  }
+
+  @other_function %{
+    @function
+    | name: :g,
+      arity: 0,
+      entry: 6,
+      fail: 5,
+      location: nil,
+      body: [:return]
+  }
+
+  @beam_file %BeamFile{
+    module: :"m\"n",
+    exports: MapSet.new(),
+    functions: [@function, @other_function]
+  }
+
+  setup do
+    [context: for_function(new(@beam_file), @function)]
+  end
+
+  test "new/1 names no BIF stub" do
+    beam_file = %{@beam_file | module: :erlang, functions: [%{@function | name: :abs, arity: 1}]}
+
+    assert new(beam_file).functions == %{}
+  end
+
+  describe "for_function/2" do
+    test "sets the function's fields", %{context: context} do
+      assert %{
+               module: :"m\"n",
+               function: :"a'b",
+               arity: 2,
+               entry: 2,
+               fail: 1,
+               location: {~c"m.erl", 3},
+               catch: nil
+             } = context
+
+      assert context.labels == MapSet.new([2, 4])
+      assert context.functions == %{{:"a'b", 2} => "f0", {:g, 0} => "f1"}
+    end
+
+    test "resets the per-function fields and keeps the constants", %{context: context} do
+      {_name, with_register} = operand(context, {:x, 3})
+      {_name, with_constant} = constant(with_register, :ok)
+      {_js, with_jump} = jump(with_constant, 4)
+
+      next =
+        with_jump
+        |> local("h")
+        |> set_catch("throw error;")
+        |> for_function(@other_function)
+
+      assert next.registers == MapSet.new()
+      assert next.locals == MapSet.new()
+      assert next.labels == MapSet.new([6])
+      assert next.catch == nil
+      assert next.jumps? == false
+      assert next.location == nil
+      assert next.constants == %{ok: {"c0", ~s/Type.atom("ok")/}}
+    end
+  end
+
+  describe "operand/2" do
+    test "registers", %{context: context} do
+      {names, context} =
+        Enum.map_reduce(
+          [{:x, 3}, {:y, 0}, {:fr, 1}, {:tr, {:x, 4}, {:t_integer, :any}}],
+          context,
+          &operand(&2, &1)
+        )
+
+      assert names == ["x3", "y0", "fr1", "x4"]
+      assert context.registers == MapSet.new([{:x, 3}, {:y, 0}, {:fr, 1}, {:x, 4}])
+    end
+
+    test "constants", %{context: context} do
+      {names, context} =
+        Enum.map_reduce(
+          [{:atom, :ok}, {:integer, 1}, {:float, 1.0}, {:literal, {1}}, nil],
+          context,
+          &operand(&2, &1)
+        )
+
+      assert names == ["c0", "c1", "c2", "c3", "c4"]
+
+      assert context.constants == %{
+               :ok => {"c0", ~s/Type.atom("ok")/},
+               1 => {"c1", "Type.integer(1n)"},
+               1.0 => {"c2", "Type.float(1.0)"},
+               {1} => {"c3", "Type.tuple([Type.integer(1n)])"},
+               [] => {"c4", "Type.list([])"}
+             }
+
+      assert context.registers == MapSet.new()
+    end
+
+    test "other shapes raise ArgumentError", %{context: context} do
+      assert_raise ArgumentError, "not a register or constant operand: {:f, 4}", fn ->
+        operand(context, {:f, 4})
+      end
+    end
+  end
+
+  describe "constant/2" do
+    test "interns each term once, in first-use order", %{context: context} do
+      {first, after_first} = constant(context, :a)
+      {second, after_second} = constant(after_first, [1, 2])
+      {again, after_again} = constant(after_second, :a)
+
+      assert {first, second, again} == {"c0", "c1", "c0"}
+      assert after_again.constant_order == [[1, 2], :a]
+      assert map_size(after_again.constants) == 2
+    end
+
+    test "raises CompileError naming the literal and the function", %{context: context} do
+      pid = self()
+
+      assert_raise Hologram.CompileError,
+                   "the bytecode compiler can't compile the literal #{inspect(pid)} yet, " <>
+                     ~s/in :"m\\"n"."a'b"\/2/,
+                   fn -> constant(context, pid) end
+    end
+  end
+
+  test "register/2", %{context: context} do
+    assert {"x0", %{registers: registers}} = register(context, {:x, 0})
+    assert registers == MapSet.new([{:x, 0}])
+  end
+
+  test "local/2", %{context: context} do
+    assert local(context, "h").locals == MapSet.new(["h"])
+  end
+
+  describe "jump/2" do
+    test "to the fail label raises a clause error with the arguments", %{context: context} do
+      assert {~s/return Interpreter.raiseFunctionClauseError("m\\"n", "a'b", 2, [x0, x1]);/,
+              %{jumps?: false}} = jump(context, 1)
+    end
+
+    test "to the fail label of a function with arity 0", %{context: context} do
+      assert {~s/return Interpreter.raiseFunctionClauseError("m\\"n", "g", 0, []);/, _context} =
+               jump(for_function(context, @other_function), 5)
+    end
+
+    test "to the fail label of an Elixir module drops the prefix", %{context: context} do
+      assert {~s/return Interpreter.raiseFunctionClauseError("A.B", "a'b", 2, [x0, x1]);/,
+              _context} = jump(%{context | module: A.B}, 1)
+    end
+
+    test "to a body label or the entry", %{context: context} do
+      assert {"{label = 4; continue body;}", %{jumps?: true}} = jump(context, 4)
+      assert {"{label = 2; continue body;}", %{jumps?: true}} = jump(context, 2)
+    end
+
+    test "to label 0 or a label outside the function raises ArgumentError", %{context: context} do
+      for label <- [0, 6] do
+        assert_raise ArgumentError, ~s/no label #{label} in :"m\\"n"."a'b"\/2/, fn ->
+          jump(context, label)
+        end
+      end
+    end
+  end
+
+  test "local_function/2", %{context: context} do
+    assert local_function(context, {:"m\"n", :g, 0}) == "f1"
+  end
+
+  test "set_catch/2", %{context: context} do
+    assert set_catch(context, "throw error;").catch == "throw error;"
+  end
+end

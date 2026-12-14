@@ -1,0 +1,242 @@
+defmodule Hologram.Compiler.Bytecode.Context do
+  @moduledoc false
+
+  alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.Constant
+  alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Encoder
+
+  # The state the instruction families get while one function of a module is compiled.
+  # functions and the constants are module-wide; the other fields belong to the current function.
+  # functions maps each compiled function to its JS name. constants maps each interned term to its
+  # JS name and encoding, and constant_order lists the terms newest first. location is the
+  # {file, line} of the last line instruction, or nil. registers holds the registers the function
+  # uses, locals the other function-local JS variables, labels the labels a jump can target,
+  # jumps? whether the function jumps to one of them and catch the JS of the function's catch
+  # block, or nil.
+  @type t :: %Context{
+          arity: arity | nil,
+          catch: String.t() | nil,
+          constant_order: [term],
+          constants: %{term => {String.t(), String.t()}},
+          entry: pos_integer | nil,
+          fail: pos_integer | nil,
+          function: atom | nil,
+          functions: %{{atom, arity} => String.t()},
+          jumps?: boolean,
+          labels: MapSet.t(pos_integer),
+          locals: MapSet.t(String.t()),
+          location: BeamFile.location() | nil,
+          module: module,
+          registers: MapSet.t(register)
+        }
+
+  @type register :: {:x | :y | :fr, non_neg_integer}
+
+  # The sets are built in the constructors: a MapSet default reads as concrete to Dialyzer and
+  # won't unify with the opaque MapSet.t() in the type (see Hologram.Compiler.IR).
+  defstruct arity: nil,
+            catch: nil,
+            constant_order: [],
+            constants: %{},
+            entry: nil,
+            fail: nil,
+            function: nil,
+            functions: %{},
+            jumps?: false,
+            labels: nil,
+            locals: nil,
+            location: nil,
+            module: nil,
+            registers: nil
+
+  @doc """
+  Builds the module-wide context, naming the module's functions f0, f1, ... in BEAM order.
+
+  Functions the BEAM implements in C (BIFs, whose BEAM code is a stub) get no name: they stay
+  hand-written.
+  """
+  @spec new(BeamFile.t()) :: t
+  def new(%BeamFile{module: module, functions: functions}) do
+    function_names =
+      functions
+      |> Enum.reject(&:erlang.is_builtin(module, &1.name, &1.arity))
+      |> Enum.with_index()
+      |> Map.new(fn {function, index} -> {{function.name, function.arity}, "f#{index}"} end)
+
+    %Context{
+      functions: function_names,
+      labels: MapSet.new(),
+      locals: MapSet.new(),
+      module: module,
+      registers: MapSet.new()
+    }
+  end
+
+  @doc """
+  Starts compiling the given function: resets the per-function fields and keeps the module-wide
+  ones.
+  """
+  @spec for_function(t, BeamFile.function_info()) :: t
+  def for_function(%Context{} = context, function) do
+    # The entry label is a target too: a self-recursive tail call jumps back to it.
+    labels =
+      for {:label, label} <- function.body, into: MapSet.new([function.entry]), do: label
+
+    %{
+      context
+      | arity: function.arity,
+        catch: nil,
+        entry: function.entry,
+        fail: function.fail,
+        function: function.name,
+        jumps?: false,
+        labels: labels,
+        locals: MapSet.new(),
+        location: function.location,
+        registers: MapSet.new()
+    }
+  end
+
+  @doc """
+  Returns the JS of an instruction operand: the name of a register, recording it, or the name of
+  a constant, interning it.
+
+  Raises `ArgumentError` for any other operand shape: families handle their own shapes, like
+  `{:list, ...}` or `{:f, label}`.
+  """
+  @spec operand(t, term) :: {String.t(), t}
+  def operand(context, operand)
+
+  def operand(context, {kind, n} = reg) when kind in [:x, :y, :fr] and is_integer(n),
+    do: register(context, reg)
+
+  def operand(context, {:tr, reg, _type}), do: register(context, reg)
+
+  def operand(context, {kind, term}) when kind in [:atom, :integer, :float, :literal],
+    do: constant(context, term)
+
+  def operand(context, nil), do: constant(context, [])
+
+  def operand(_context, operand) do
+    raise ArgumentError, "not a register or constant operand: #{inspect(operand)}"
+  end
+
+  @doc """
+  Returns the JS name of a register, recording it, for registers an instruction writes without
+  naming them, like the x0 a call writes.
+  """
+  @spec register(t, register) :: {String.t(), t}
+  def register(%Context{registers: registers} = context, {kind, n} = reg)
+      when kind in [:x, :y, :fr] and is_integer(n) do
+    {"#{kind}#{n}", %{context | registers: MapSet.put(registers, reg)}}
+  end
+
+  @doc """
+  Returns the JS name of the constant holding the given term, interning the term on its first
+  use.
+
+  Raises `Hologram.CompileError` naming the term and the function when the term can't be encoded.
+  """
+  @spec constant(t, term) :: {String.t(), t}
+  def constant(%Context{constants: constants} = context, term) do
+    case constants do
+      %{^term => {name, _js}} ->
+        {name, context}
+
+      _no_constant ->
+        name = "c#{map_size(constants)}"
+
+        js =
+          try do
+            Constant.encode(term)
+          rescue
+            ArgumentError ->
+              reraise Hologram.CompileError,
+                      [
+                        message:
+                          "the bytecode compiler can't compile the literal #{inspect(term)} " <>
+                            "yet, in #{function_label(context)}"
+                      ],
+                      __STACKTRACE__
+          end
+
+        {name,
+         %{
+           context
+           | constants: Map.put(constants, term, {name, js}),
+             constant_order: [term | context.constant_order]
+         }}
+    end
+  end
+
+  @doc """
+  Records a function-local JS variable a family needs, declared at the top of the function.
+  """
+  @spec local(t, String.t()) :: t
+  def local(%Context{locals: locals} = context, name) do
+    %{context | locals: MapSet.put(locals, name)}
+  end
+
+  @doc """
+  Returns a statement that jumps to the given label and never falls through.
+
+  A jump to the func_info label raises the function's FunctionClauseError with the argument
+  registers. A jump to any other label marks the function as one that jumps, so the layout gives
+  it the loop that jumps continue. Raises `ArgumentError` for label 0 and for a label outside the
+  function: a family handles `{:f, 0}` itself.
+  """
+  @spec jump(t, non_neg_integer) :: {String.t(), t}
+  def jump(%Context{fail: label} = context, label) do
+    # The x registers hold the arguments at every jump to the func_info label.
+    args = Enum.map_join(0..(context.arity - 1)//1, ", ", &"x#{&1}")
+
+    js =
+      "return Interpreter.raiseFunctionClauseError(" <>
+        "#{encode_module(context.module)}, #{encode_name(context.function)}, " <>
+        "#{context.arity}, [#{args}]);"
+
+    {js, context}
+  end
+
+  def jump(%Context{labels: labels} = context, label) do
+    if MapSet.member?(labels, label) do
+      {"{label = #{label}; continue body;}", %{context | jumps?: true}}
+    else
+      raise ArgumentError, "no label #{label} in #{function_label(context)}"
+    end
+  end
+
+  @doc """
+  Returns the JS name of a local function.
+  """
+  @spec local_function(t, mfa) :: String.t()
+  def local_function(%Context{functions: functions, module: module}, {module, name, arity}) do
+    Map.fetch!(functions, {name, arity})
+  end
+
+  @doc """
+  Sets the JS of the function's catch block. It must rethrow, or set label (and registers) and
+  continue body.
+  """
+  @spec set_catch(t, String.t()) :: t
+  def set_catch(context, js), do: %{context | catch: js}
+
+  # The runtime names an Elixir module's frames without the Elixir prefix, as the encoder does.
+  defp encode_module(module) do
+    case Atom.to_string(module) do
+      "Elixir." <> name -> Encoder.encode_as_string(name)
+      name -> Encoder.encode_as_string(name)
+    end
+  end
+
+  defp encode_name(name) do
+    name
+    |> Atom.to_string()
+    |> Encoder.encode_as_string()
+  end
+
+  defp function_label(%Context{module: module, function: function, arity: arity}) do
+    Exception.format_mfa(module, function, arity)
+  end
+end
