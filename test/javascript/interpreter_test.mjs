@@ -1278,6 +1278,7 @@ describe("Interpreter", () => {
   describe("asyncDotOperator()", () => {
     afterEach(() => {
       delete globalThis.Elixir_Aaa_Bbb;
+      delete globalThis.Erlang_Aaa_Dot;
     });
 
     it("calls the waiting copy of a module's function", async () => {
@@ -1306,19 +1307,16 @@ describe("Interpreter", () => {
     });
 
     it("calls a module's function that has no waiting version", () => {
-      Interpreter.defineManuallyPortedFunction(
-        "Aaa.Bbb",
-        "my_ported/0",
-        "public",
-        () => Type.atom("ported"),
+      Interpreter.defineErlangFunction("aaa_dot", "my_fun", 0, () =>
+        Type.atom("plain"),
       );
 
       const result = Interpreter.asyncDotOperator(
-        Type.alias("Aaa.Bbb"),
-        Type.atom("my_ported"),
+        Type.atom("aaa_dot"),
+        Type.atom("my_fun"),
       );
 
-      assert.deepStrictEqual(result, Type.atom("ported"));
+      assert.deepStrictEqual(result, Type.atom("plain"));
     });
 
     it("handles map key access", () => {
