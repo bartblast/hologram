@@ -4,7 +4,9 @@ import KeyOrder from "./key_order.mjs";
 
 // A persistent map of up to 32 keys in the BEAM's flat layout: two parallel
 // arrays, with the keys sorted by KeyOrder. An instance is never changed after
-// it's built, so a put returns a new map and the old one keeps its contents.
+// it's built, so a put or a delete returns a new map and the old one keeps its
+// contents. A put that gives a stored key the value object it already holds,
+// and a delete of a missing key, return the same map.
 export default class FlatMap {
   static MAX_SIZE = 32;
 
@@ -13,6 +15,35 @@ export default class FlatMap {
   constructor(keys, values) {
     this.keys = keys;
     this.values = values;
+  }
+
+  static delete(map, key) {
+    const index = FlatMap.indexOf(map, key);
+
+    if (index < 0) {
+      return map;
+    }
+
+    const size = map.keys.length;
+
+    if (size === 1) {
+      return FlatMap.EMPTY;
+    }
+
+    const keys = new Array(size - 1);
+    const values = new Array(size - 1);
+
+    for (let i = 0; i < index; ++i) {
+      keys[i] = map.keys[i];
+      values[i] = map.values[i];
+    }
+
+    for (let i = index + 1; i < size; ++i) {
+      keys[i - 1] = map.keys[i];
+      values[i - 1] = map.values[i];
+    }
+
+    return new FlatMap(keys, values);
   }
 
   static get(map, key) {
@@ -54,6 +85,10 @@ export default class FlatMap {
     const index = FlatMap.indexOf(map, key);
 
     if (index >= 0) {
+      if (map.values[index] === value) {
+        return map;
+      }
+
       const values = map.values.slice();
       values[index] = value;
 

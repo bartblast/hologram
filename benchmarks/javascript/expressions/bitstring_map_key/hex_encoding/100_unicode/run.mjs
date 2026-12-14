@@ -9,12 +9,12 @@ const bitstring = Type.bitstring(
   "全息图全息图全息图全全息图全息图全息图全全息图全息图全息图全全息图全息图全息图全全息图全息图全息图全全息图全息图全息图全全息图全息图全息图全全息图全息图全息图全全息图全息图全息图全全息图全息图全息图全",
 );
 
-Bitstring.maybeSetBytesFromText(bitstring);
+const bytes = Bitstring.toBytes(bitstring);
 
 benchmark(() => {
   let _hexString = "";
 
-  for (let i = 0; i < bitstring.bytes.length; i++) {
-    _hexString += bitstring.bytes[i].toString(16).padStart(2, "0");
+  for (let i = 0; i < bytes.length; i++) {
+    _hexString += bytes[i].toString(16).padStart(2, "0");
   }
 });
