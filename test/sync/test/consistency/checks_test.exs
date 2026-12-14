@@ -120,6 +120,48 @@ defmodule HologramSyncTests.Consistency.ChecksTest do
     assert [%{candidates: [2]}] = Checks.leaks([record], entries, @member)
   end
 
+  # A write batch takes its earliest answer time as its commit time, and one never answered keeps
+  # :infinity, which leaves the time an earlier state was superseded to the states after it.
+  test "takes an unanswered batch's state as current until a later state commits" do
+    entries = [
+      %{
+        after_lock_at: 0,
+        committed_at: 1,
+        state: state(%{"name" => "space"}, [@member]),
+        max_seq: 100,
+        min_seq: 100
+      },
+      %{
+        after_lock_at: 5,
+        batch: {"r-1", 1},
+        committed_at: :infinity,
+        state: state(%{"name" => "renamed"}, [@member]),
+        max_seq: 101,
+        min_seq: 101
+      },
+      %{
+        after_lock_at: 20,
+        committed_at: 25,
+        state: state(%{"name" => "again"}, [@member]),
+        max_seq: 102,
+        min_seq: 102
+      }
+    ]
+
+    assert Checks.leaks(
+             [record(%{"name" => "renamed"}, opened_at: 22, received_at: 30)],
+             entries,
+             @member
+           ) == []
+
+    assert [%{candidates: [2]}] =
+             Checks.leaks(
+               [record(%{"name" => "space"}, opened_at: 30, received_at: 40)],
+               entries,
+               @member
+             )
+  end
+
   # A set names its rows' ids, so naming one the user can't read tells them it exists.
   test "flags a row whose sets name a row its user couldn't read", %{entries: entries} do
     record = %{
@@ -705,6 +747,204 @@ defmodule HologramSyncTests.Consistency.ChecksTest do
       assert [%{final_seq: 7, last_seq: 20, problem: :not_final}] =
                Checks.below_final([], entries, @member, 7)
     end
+  end
+
+  describe "landings/2" do
+    # Batch 1 titles the card "mine" over "before", then a writer titles it "later" and locks at 30.
+    setup do
+      entries = [
+        titled_entry("before", 0),
+        titled_entry("mine", 10, batch: {"r-1", 1}),
+        titled_entry("later", 30)
+      ]
+
+      %{entries: entries}
+    end
+
+    test "passes a landing holding the batch's value", %{entries: entries} do
+      assert Checks.landings([landing("mine", 20)], entries) == []
+    end
+
+    test "passes a landing holding a value a later commit locked before the frame wrote", %{
+      entries: entries
+    } do
+      assert Checks.landings([landing("later", 40)], entries) == []
+    end
+
+    test "flags a landing holding a value from before the batch", %{entries: entries} do
+      assert [%{batch: {"r-1", 1}, commit: 1, held: "before", problem: :stale_landing}] =
+               Checks.landings([landing("before", 40)], entries)
+    end
+
+    test "flags a landing holding a later commit's value locked after the frame arrived", %{
+      entries: entries
+    } do
+      assert [%{batch: {"r-1", 1}, held: "later"}] =
+               Checks.landings([landing("later", 25)], entries)
+    end
+
+    test "judges a landing by its highest batch that committed", %{entries: entries} do
+      batches = [{"r-1", 3}, {"r-1", 1}]
+
+      assert Checks.landings([landing("mine", 20, batches)], entries) == []
+
+      assert [%{batch: {"r-1", 1}, commit: 1}] =
+               Checks.landings([landing("before", 20, batches)], entries)
+    end
+
+    test "judges a landing by the highest of its committed batches", %{
+      entries: [_before | entries]
+    } do
+      entries = Enum.concat(entries, [titled_entry("again", 50, batch: {"r-1", 2})])
+
+      assert [%{batch: {"r-1", 2}, commit: 2}] =
+               Checks.landings([landing("mine", 60, [{"r-1", 2}, {"r-1", 1}])], entries)
+    end
+
+    test "passes over a landing whose batches all were refused", %{entries: entries} do
+      assert Checks.landings([landing("before", 40, [{"r-1", 2}])], entries) == []
+    end
+  end
+
+  describe "batches/3" do
+    setup do
+      confirmed = sealed_batch(1, "batch-1", :confirmed)
+      rejected = sealed_batch(2, "batch-2", :rejected)
+
+      records = [
+        %{batch_id: "batch-1", replica_id: "r-1", seq: 1, status: :confirmed},
+        %{batch_id: "batch-2", replica_id: "r-1", seq: 2, status: :rejected}
+      ]
+
+      %{
+        clients: [%{batches: [confirmed, rejected], client: "tab of u", replica_id: "r-1"}],
+        entries: [titled_entry("mine", 10, batch: {"r-1", 1})],
+        records: records
+      }
+    end
+
+    test "passes a batch applied once and one refused, as their answers and records say", %{
+      clients: clients,
+      entries: entries,
+      records: records
+    } do
+      assert Checks.batches(clients, entries, records) == []
+    end
+
+    test "flags a batch never answered", %{entries: entries, records: records} do
+      clients = [
+        %{batches: [sealed_batch(1, "batch-1", nil)], client: "tab of u", replica_id: "r-1"}
+      ]
+
+      assert Checks.batches(clients, entries, records) == [
+               %{
+                 batch: {"r-1", 1},
+                 batch_id: "batch-1",
+                 client: "tab of u",
+                 problem: :unanswered
+               }
+             ]
+    end
+
+    test "flags a confirmed batch with no commit or two", %{clients: clients, records: records} do
+      assert [%{batch: {"r-1", 1}, entries: 0, problem: :entries, status: :confirmed}] =
+               Checks.batches(clients, [], records)
+
+      twice =
+        "mine"
+        |> titled_entry(10, batch: {"r-1", 1})
+        |> List.duplicate(2)
+
+      assert [%{batch: {"r-1", 1}, entries: 2, problem: :entries}] =
+               Checks.batches(clients, twice, records)
+    end
+
+    test "flags a refused batch that committed", %{
+      clients: clients,
+      entries: entries,
+      records: records
+    } do
+      entries = Enum.concat(entries, [titled_entry("theirs", 20, batch: {"r-1", 2})])
+
+      assert [%{batch: {"r-1", 2}, entries: 1, problem: :entries, status: :rejected}] =
+               Checks.batches(clients, entries, records)
+    end
+
+    test "flags a batch the server has no record of", %{
+      clients: clients,
+      entries: entries,
+      records: [_confirmed, rejected]
+    } do
+      assert [%{batch: {"r-1", 1}, batch_id: "batch-1", problem: :no_record}] =
+               Checks.batches(clients, entries, [rejected])
+    end
+
+    test "flags a record whose status or batch id differs from the client's", %{
+      clients: clients,
+      entries: entries,
+      records: [confirmed, rejected]
+    } do
+      records = [%{confirmed | status: :rejected}, %{rejected | batch_id: "batch-3"}]
+
+      assert [
+               %{batch: {"r-1", 1}, problem: :record, status: :confirmed},
+               %{batch: {"r-1", 2}, problem: :record, record: %{batch_id: "batch-3"}}
+             ] = Checks.batches(clients, entries, records)
+    end
+
+    test "flags a commit naming a batch no client sealed", %{
+      clients: clients,
+      entries: entries,
+      records: records
+    } do
+      entries = Enum.concat(entries, [titled_entry("theirs", 20, batch: {"r-2", 1})])
+
+      assert Checks.batches(clients, entries, records) == [
+               %{batch: {"r-2", 1}, client: "the run", problem: :unsealed}
+             ]
+    end
+  end
+
+  defp titled_entry(title, after_lock_at, opts \\ []) do
+    state = put_in(card_state([@member]), [:rows, Card, "c-1", "title"], title)
+
+    Map.merge(
+      %{
+        after_lock_at: after_lock_at,
+        committed_at: after_lock_at + 1,
+        max_seq: nil,
+        min_seq: nil,
+        ops: [],
+        state: state
+      },
+      Map.new(opts)
+    )
+  end
+
+  defp landing(held, received_at, batches \\ [{"r-1", 1}]) do
+    %{
+      batches: batches,
+      field: "title",
+      held: held,
+      id: "c-1",
+      received_at: received_at,
+      type: Card
+    }
+  end
+
+  defp sealed_batch(seq, batch_id, status) do
+    answer =
+      status &&
+        %{answered_at: 5, attempts: 1, body: %{"status" => to_string(status)}, status: status}
+
+    %{
+      answer: answer,
+      batch_id: batch_id,
+      instance_id: nil,
+      sent_at: [1],
+      seq: seq,
+      writes: []
+    }
   end
 
   defp tags_state(numbered) do

@@ -256,6 +256,10 @@ export default class Type {
       case "map":
         return Type.#encodeMapTypeMapKey(term);
 
+      case "pid":
+      case "port":
+        return Type.#encodeIdentifierTypeMapKey(term);
+
       case "reference":
         return Type.#encodeReferenceTypeMapKey(term);
     }
@@ -775,6 +779,11 @@ export default class Type {
     const itemsStr = term.data.map((item) => Type.encodeMapKey(item)).join(",");
 
     return term.type + "(" + itemsStr + ")";
+  }
+
+  // The node goes last, so whatever characters it holds can't shift the origin or the segments.
+  static #encodeIdentifierTypeMapKey(term) {
+    return `${term.type}(${term.origin},${term.segments.join(".")},${term.node})`;
   }
 
   static #encodeMapTypeMapKey(map) {

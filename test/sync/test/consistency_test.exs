@@ -11,7 +11,10 @@ defmodule HologramSyncTests.ConsistencyTest do
 
   # Clients take random writes, access changes, cuts and reconnects, and once the writes stop each
   # holds exactly what its user may read (check 1), having received no row its user couldn't read
-  # when it was sent, nor a set or pair naming one (check 2). The plan comes from the seed:
+  # when it was sent, nor a set or pair naming one (check 2), nor missed a row below a limit it was
+  # told is final (check 3). A frame naming a client's batch as applied never leaves it holding a
+  # value from before the batch (check 4), and every batch a client sent was applied exactly once
+  # or refused, as its answer and the server's record say (check 5). The plan comes from the seed:
   # SYNC_SEED, ExUnit's by default.
   @tag :randomized
   @tag timeout: :infinity
@@ -68,6 +71,7 @@ defmodule HologramSyncTests.ConsistencyTest do
     }
 
     client = %{
+      batches: %{batches: [], replica_id: nil},
       below_final: [],
       differences: [],
       events: [
@@ -84,6 +88,7 @@ defmodule HologramSyncTests.ConsistencyTest do
     state = %{rows: %{Card => %{"card-1" => %{"board_id" => "board-1", "title" => "fresh"}}}}
 
     outcome = %{
+      batches: [],
       below_final: [
         %{
           at: 12,
@@ -127,6 +132,7 @@ defmodule HologramSyncTests.ConsistencyTest do
           }
         ]
       },
+      landings: [],
       leaks: [%{candidates: [0], client: "tab of u", record: record, user_id: "u"}],
       missed_resyncs: []
     }
@@ -186,6 +192,7 @@ defmodule HologramSyncTests.ConsistencyTest do
     client = %{events: [], name: "tab of u", user_id: "u"}
 
     outcome = %{
+      batches: [],
       below_final: [
         %{
           at: 12,
@@ -201,6 +208,7 @@ defmodule HologramSyncTests.ConsistencyTest do
       differences: [],
       failures: [],
       history: %{aborted: [], entries: []},
+      landings: [],
       leaks: [],
       missed_resyncs: []
     }
@@ -211,5 +219,126 @@ defmodule HologramSyncTests.ConsistencyTest do
     assert message =~
              "was told at 12 the numbers of HologramSyncTests.Entities.Card are final up to 9, " <>
                "while commit 1, holding serial 9, got the commit lock after that"
+  end
+
+  test "a failed run's message and trace name the batches a check found and each client's batches" do
+    plan = Plan.generate(7, 3)
+
+    batch = %{
+      answer: %{
+        answered_at: 30,
+        attempts: 2,
+        body: %{"status" => "confirmed"},
+        status: :confirmed
+      },
+      batch_id: "batch-1",
+      instance_id: "instance-1",
+      sent_at: [10, 20],
+      seq: 1,
+      writes: [
+        %{
+          "entity_id" => "card-1",
+          "entity_type" => "Card",
+          "new_data" => %{"title" => "mine"},
+          "op" => "update"
+        }
+      ]
+    }
+
+    client = %{
+      batches: %{batches: [batch], replica_id: "r-1"},
+      events: [],
+      name: "tab of u",
+      records: [],
+      schedule: [],
+      user_id: "u"
+    }
+
+    outcome = %{
+      batches: [
+        %{batch: {"r-1", 1}, batch_id: "batch-1", client: "tab of u", problem: :unanswered},
+        %{
+          batch: {"r-1", 1},
+          batch_id: "batch-1",
+          client: "tab of u",
+          entries: 2,
+          problem: :entries,
+          status: :confirmed
+        },
+        %{
+          batch: {"r-1", 1},
+          batch_id: "batch-1",
+          client: "tab of u",
+          problem: :record,
+          record: %{batch_id: "batch-2", replica_id: "r-1", seq: 1, status: :rejected},
+          status: :confirmed
+        },
+        %{batch: {"r-2", 4}, client: "the run", problem: :unsealed}
+      ],
+      below_final: [],
+      clients: [client],
+      differences: [],
+      failures: [],
+      history: %{aborted: [], entries: []},
+      landings: [
+        %{
+          batch: {"r-1", 1},
+          batches: [{"r-1", 1}],
+          client: "tab of u",
+          commit: 3,
+          field: "title",
+          held: "before",
+          id: "card-1",
+          problem: :stale_landing,
+          received_at: 40,
+          type: Card
+        }
+      ],
+      leaks: [],
+      missed_resyncs: []
+    }
+
+    message =
+      Report.message(outcome, %{runs: 1, seed: 7, steps: 3}, 1, "tmp/sync_consistency/7-1.log")
+
+    assert message =~
+             "Check 4, batches a frame named as applied while the client held a value " <>
+               "from before them: 1."
+
+    assert message =~
+             "Check 5, batches not applied exactly once or refused, as their answer and " <>
+               "record say: 4."
+
+    assert message =~
+             "was told at 40 its batch 1 (replica r-1, commit 3) is applied, and holds " <>
+               ~s(HologramSyncTests.Entities.Card card-1's title as "before")
+
+    assert message =~ "sent batch 1 (replica r-1), which never got an answer"
+
+    assert message =~
+             "sent batch 1 (replica r-1), which was answered confirmed, and committed 2 times"
+
+    assert message =~
+             "was answered confirmed under batch id batch-1, and the server's record says " <>
+               ":rejected under batch id batch-2"
+
+    assert message =~
+             "the run (user nil): committed batch 4 (replica r-2), which no client sealed"
+
+    dir =
+      Path.join(System.tmp_dir!(), "sync_consistency_test_#{System.unique_integer([:positive])}")
+
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    trace =
+      outcome
+      |> Report.write(plan, 1, dir)
+      |> File.read!()
+
+    assert trace =~ "batches of replica r-1:"
+
+    assert trace =~
+             ~s(1 batch-1 sent at [10, 20]: update Card card-1 %{"title" => "mine"} - confirmed ) <>
+               ~s(after 2 sends at 30: %{"status" => "confirmed"})
   end
 end

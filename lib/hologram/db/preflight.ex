@@ -97,13 +97,20 @@ defmodule Hologram.DB.Preflight do
           op.table,
           index.columns,
           op.column,
-          op.after.type,
+          duplicate_check_type(op),
           DDL.not_null_columns(index)
         )
 
       raise_cast_duplicate_keys!(op, index.columns, count_result(statement))
     end)
   end
+
+  # A move between two enum types converts label to label, so it makes no key repeat, but the
+  # rewrite rebuilds an invalid unique index over rows that already repeat its key. PostgreSQL has
+  # no cast between two enum types, so the rows are grouped by their labels as text.
+  defp duplicate_check_type(%{values: _values}), do: "text"
+
+  defp duplicate_check_type(op), do: op.after.type
 
   @doc """
   Validates that filling the NULLs of the given table's column with the given encoded value
@@ -369,7 +376,8 @@ defmodule Hologram.DB.Preflight do
   a create backfill ask the same about the invalid unique indexes that still take writes.
 
   An enum rebuild's removed values exclude the ones an unscoped remap carries: those rows
-  follow the value to its new label rather than losing it.
+  follow the value to its new label rather than losing it. A column moving between two enum
+  types is refused when its rows hold a value the op's :values lack.
   """
   @spec run!(list(%{atom => any}), %{atom => any}, %{module => %{atom => any}}) :: :ok
   def run!(ops, actual, mapping) do
@@ -583,6 +591,19 @@ defmodule Hologram.DB.Preflight do
               "update the rows or re-add the #{pluralize_values(removed_values)}"
     end
   end
+
+  # A move between two enum types takes the rows whose labels the target type holds. The target
+  # values come from the op, since schema reconciliation checks against a read where a type the
+  # diff creates is absent.
+  defp check_enum_move!(op, actual) do
+    missing_values = Map.get(actual.enum_types, op.before.type, []) -- op.values
+
+    if missing_values != [] do
+      check_removed_enum_values!(actual, op.table, op.column, missing_values)
+    end
+  end
+
+  defp check_type_change!(%{values: _values} = op, actual), do: check_enum_move!(op, actual)
 
   defp check_type_change!(op, actual) do
     if op.before.type != op.after.type do

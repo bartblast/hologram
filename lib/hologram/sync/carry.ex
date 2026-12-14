@@ -28,6 +28,7 @@ defmodule Hologram.Sync.Carry do
   alias Hologram.Entity.NotIncluded
   alias Hologram.Query
   alias Hologram.Query.Window
+  alias Hologram.Sync.FinalSeq
   alias Hologram.Sync.Frame
 
   @key {__MODULE__, :entities}
@@ -198,13 +199,15 @@ defmodule Hologram.Sync.Carry do
   Nothing gathered answers with an empty map rather than an empty put, since a page whose props
   read no rows has nothing to say rather than something empty to say. Each row carries the server's
   verdicts for the given user, the render's, as a frame's put does (see
-  `Hologram.Sync.Frame.row_verdicts/2`).
+  `Hologram.Sync.Frame.row_verdicts/2`). Under a pin a doubt replaced partway through (see
+  `Hologram.Sync.FinalSeq.dropped?/0`), each row goes without its sequence numbers, shown or hidden.
   """
   @spec take(Hologram.Server.identity_id() | nil) :: %{
           optional(:put_entity) => %{String.t() => list(map)}
         }
   def take(actor_user_id) do
-    entities = Map.values(gathered())
+    gathered = Map.values(gathered())
+    entities = if FinalSeq.dropped?(), do: Enum.map(gathered, &without_numbers/1), else: gathered
 
     Process.delete(@key)
 
@@ -376,6 +379,19 @@ defmodule Hologram.Sync.Carry do
        |> Enum.sort_by(& &1.id)
        |> Enum.map(&Frame.put_entity(&1, Frame.row_verdicts(actor_user_id, &1)).data)}
     end)
+  end
+
+  # A row read before the render's limit was doubted can hold numbers of the server as it was
+  # before, while the page names no digest, so the browser couldn't tell them from numbers of the
+  # server it holds the digest of. With none, the stream sends the row whole again (see
+  # `Hologram.Sync.Pot`).
+  defp without_numbers(entity) do
+    %{
+      entity
+      | __meta__: %{entity.__meta__ | waiting: %{}},
+        server_created_seq: nil,
+        server_updated_seq: nil
+    }
   end
 
   # One row can be reached from several props, and the same row twice is the same row - what
