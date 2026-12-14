@@ -20,7 +20,6 @@ import Once from "./once.mjs";
 import StringOrder from "./string_order.mjs";
 import Throttler from "./throttler.mjs";
 import Type from "./type.mjs";
-import Utils from "./utils.mjs";
 import Vdom, {
   TRUSTED_HTML_RANGE_END,
   TRUSTED_HTML_RANGE_START,
@@ -602,12 +601,12 @@ export default class Renderer {
       );
     }
 
-    const nodeType = dom.data[0].value;
+    const nodeType = Type.atomToString(Type.tupleGet(dom, 0));
 
     // Cases ordered by expected frequency (most common first)
     switch (nodeType) {
       case "text": {
-        const text = Bitstring.toText(dom.data[1]);
+        const text = Bitstring.toText(Type.tupleGet(dom, 1));
 
         $.#validateTextNesting(text, parentModule, ancestors);
 
@@ -668,7 +667,7 @@ export default class Renderer {
         );
 
       case "expression": {
-        const value = dom.data[1].data[0];
+        const value = Type.tupleGet(Type.tupleGet(dom, 1), 0);
 
         // WARNING: must match render_tree/3's trusted HTML and safe tuple clauses on the server,
         // which come before the script and style one, as these checks come before the value is
@@ -709,7 +708,7 @@ export default class Renderer {
 
       case "page":
         return Renderer.renderDom(
-          dom.data[1],
+          Type.tupleGet(dom, 1),
           context,
           slots,
           Type.bitstring("page"),
@@ -727,12 +726,12 @@ export default class Renderer {
       // WARNING: must match render_tree/3's slot_content clause on the server.
       case "slot_content":
         return Renderer.renderDom(
-          dom.data[2],
+          Type.tupleGet(dom, 2),
           context,
           slots,
           defaultTarget,
           parentTagName,
-          dom.data[1],
+          Type.tupleGet(dom, 1),
           slotsParentModule,
           keyScope,
           $.#openSpelling(ancestors),
@@ -763,7 +762,10 @@ export default class Renderer {
       // compares the HTML, and only a hydration error names the module, which a navigation never
       // raises.
       case "trusted_html":
-        return Vdom.trustedHtmlVnode(Bitstring.toText(dom.data[1]), null);
+        return Vdom.trustedHtmlVnode(
+          Bitstring.toText(Type.tupleGet(dom, 1)),
+          null,
+        );
 
       case "public_comment":
         return Renderer.#renderPublicComment(
@@ -1030,9 +1032,12 @@ export default class Renderer {
   // Deps: [:erlang.float_to_binary/2, String.Chars.to_string/1]
   static toText(term) {
     // Cases ordered by expected frequency (most common first)
-    switch (term.type) {
-      case "atom":
-        return term.value === "nil" ? "" : term.value;
+    switch (Type.typeOf(term)) {
+      case "atom": {
+        const text = Type.atomToString(term);
+
+        return text === "nil" ? "" : text;
+      }
 
       case "bitstring":
         if (Type.isBinary(term)) {
@@ -1041,7 +1046,7 @@ export default class Renderer {
         break;
 
       case "integer":
-        return term.value.toString();
+        return Type.integerToBigInt(term).toString();
 
       case "float":
         return Bitstring.toText(
@@ -1062,10 +1067,9 @@ export default class Renderer {
   static validateDeclaredState(state, moduleProxy, handler) {
     const declaredNames = Renderer.#getDeclaredStateNames(moduleProxy);
 
-    // The map's data is keyed by encoded keys already.
-    const undeclaredKeys = Object.entries(state.data)
-      .filter(([encodedKey, _entry]) => !declaredNames.has(encodedKey))
-      .map(([_encodedKey, [key, _value]]) => key);
+    const undeclaredKeys = Type.mapKeys(state).filter(
+      (key) => !declaredNames.has(Type.encodeMapKey(key)),
+    );
 
     if (undeclaredKeys.length === 0) {
       return;
@@ -1082,31 +1086,25 @@ export default class Renderer {
   }
 
   static valueDomToBitstring(valueDom) {
-    // Cache the property access
-    const valueParts = valueDom.data;
-
     // Early exit for empty case
-    if (valueParts.length === 0) {
+    if (Type.isEmptyList(valueDom)) {
       return Type.bitstring("");
     }
 
-    const bitstringChunks = new Array(valueParts.length);
+    const bitstringChunks = [];
 
-    for (let i = 0; i < valueParts.length; ++i) {
-      // Cache the property access
-      const valuePartData = valueParts[i].data;
-
-      if (valuePartData[0].value === "text") {
-        bitstringChunks[i] = valuePartData[1];
+    for (const part of Type.listItems(valueDom)) {
+      if (Type.atomToString(Type.tupleGet(part, 0)) === "text") {
+        bitstringChunks.push(Type.tupleGet(part, 1));
       } else {
         // expression
-        const value = valuePartData[1].data[0];
+        const value = Type.tupleGet(Type.tupleGet(part, 1), 0);
 
         $.#refuseMarkupValue(value);
 
         const expressionText = $.toText(value);
 
-        bitstringChunks[i] = Type.bitstring(expressionText);
+        bitstringChunks.push(Type.bitstring(expressionText));
       }
     }
 
@@ -1136,10 +1134,13 @@ export default class Renderer {
 
     if (
       Type.isAtom(ref) &&
-      (ref.value === "window" || ref.value === "document")
+      (Type.atomToString(ref) === "window" ||
+        Type.atomToString(ref) === "document")
     ) {
+      const refName = Type.atomToString(ref);
+
       console.error(
-        `Hologram: the drag image needs an element, but :${ref.value} names the ${ref.value}, so the browser's default drag image is used`,
+        `Hologram: the drag image needs an element, but :${refName} names the ${refName}, so the browser's default drag image is used`,
       );
 
       return;
@@ -1168,6 +1169,7 @@ export default class Renderer {
       return;
     }
 
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     for (const [type, value] of dataTransfer.data) {
       if (value === null) {
         store.clearData(type);
@@ -1338,7 +1340,7 @@ export default class Renderer {
     defaultTarget,
     getThrottleTarget = (event) => event.currentTarget,
   ) {
-    const modifiersDom = attrDom.data[2];
+    const modifiersDom = $.#modifiersDom(attrDom);
     const allowDefault = $.#allowDefaultFromModifiers(modifiersDom);
     const debounceMs = $.#debounceMsFromModifiers(modifiersDom);
     const forcePreventDefault = $.#preventDefaultFromModifiers(modifiersDom);
@@ -1358,7 +1360,7 @@ export default class Renderer {
       const dispatch = Hologram.handleUiEvent(
         event,
         effectiveDomEventName,
-        attrDom.data[1],
+        Type.tupleGet(attrDom, 1),
         defaultTarget,
         allowDefault,
         stopPropagation,
@@ -1422,13 +1424,13 @@ export default class Renderer {
     );
 
     return Type.list(
-      Object.values(propsWithPageValues.data).map(([name, value]) => {
+      Type.mapEntries(propsWithPageValues).map(([name, value]) => {
         const propDom = Type.tuple([
-          Type.bitstring(name.value),
+          Type.bitstring(Type.atomToString(name)),
           Type.keywordList([[Type.atom("expression"), Type.tuple([value])]]),
         ]);
 
-        return Type.encodeMapKey(name) in unreadyMap.data
+        return Type.mapHas(unreadyMap, name)
           ? Renderer.#markPropUnready(propDom)
           : propDom;
       }),
@@ -1453,7 +1455,7 @@ export default class Renderer {
     const unready = new Set();
 
     for (const propDom of allowedPropDoms) {
-      const name = Bitstring.toText(propDom.data[0]);
+      const name = Bitstring.toText(Type.tupleGet(propDom, 0));
 
       if (Renderer.#isPropUnready(propDom)) {
         unready.add(name);
@@ -1495,13 +1497,17 @@ export default class Renderer {
   // inert until then, like a DOM-element once binding - click_outside does not go through
   // #buildEventHandler, so its once is wired here rather than inheriting the shared dispatch path.
   static #collectClickOutsideBindings(attrsDom, elementVnode, defaultTarget) {
-    attrsDom.data.forEach((attrDom, attrIndex) => {
+    let nextIndex = 0;
+
+    for (const attrDom of Type.listItems(attrsDom)) {
+      const attrIndex = nextIndex++;
+
       if ($.#eventAttributeName(attrDom) !== "$click_outside") {
-        return;
+        continue;
       }
 
-      const dispatchSpecDom = attrDom.data[1];
-      const once = $.#onceFromModifiers(attrDom.data[2]);
+      const dispatchSpecDom = Type.tupleGet(attrDom, 1);
+      const once = $.#onceFromModifiers($.#modifiersDom(attrDom));
 
       const handler = (event) => {
         if (elementVnode.elm.contains(event.target)) {
@@ -1548,7 +1554,7 @@ export default class Renderer {
         // here - so resolveListenerBindings must never drop it for a reused positional slot.
         once: false,
       });
-    });
+    }
   }
 
   // An element whose $data_transfer declares data, allowed effects or a drag image is a drag
@@ -1580,7 +1586,16 @@ export default class Renderer {
   // A drop target's declared drop effect is set by the same listeners. They run from the window
   // inward, so the nearest drop target that declares one has the last word.
   static #collectDropTargetBindings(attrsDom, place, dataTransfer) {
-    if (!attrsDom.data.some((attrDom) => $.#isEnabledDropBinding(attrDom))) {
+    let hasEnabledDropBinding = false;
+
+    for (const attrDom of Type.listItems(attrsDom)) {
+      if ($.#isEnabledDropBinding(attrDom)) {
+        hasEnabledDropBinding = true;
+        break;
+      }
+    }
+
+    if (!hasEnabledDropBinding) {
       return;
     }
 
@@ -1626,7 +1641,7 @@ export default class Renderer {
 
     const dropSlots = [];
 
-    attrsDom.data.forEach((attrDom) => {
+    for (const attrDom of Type.listItems(attrsDom)) {
       const slotKey = $.listenerBindings.length;
 
       const binding = $.#buildEventBinding(
@@ -1643,7 +1658,7 @@ export default class Renderer {
           binding.eventName,
         );
 
-        const once = $.#onceFromModifiers(attrDom.data[2]);
+        const once = $.#onceFromModifiers($.#modifiersDom(attrDom));
 
         $.listenerBindings.push({
           target,
@@ -1658,7 +1673,7 @@ export default class Renderer {
           dropSlots.push({once, slotKey});
         }
       }
-    });
+    }
 
     $.#collectDropTargetBindings(attrsDom, {target, dropSlots}, dataTransfer);
   }
@@ -1672,21 +1687,25 @@ export default class Renderer {
   // container). The Hologram event type is "reach_<edge>", which selects ReachEvent and carries the
   // edge for a handler that branches on it.
   static #collectReachBindings(attrsDom, elementVnode, defaultTarget) {
-    attrsDom.data.forEach((attrDom, attrIndex) => {
+    let nextIndex = 0;
+
+    for (const attrDom of Type.listItems(attrsDom)) {
+      const attrIndex = nextIndex++;
       const attributeName = $.#eventAttributeName(attrDom);
 
       if (attributeName === null) {
-        return;
+        continue;
       }
 
       const eventName = attributeName.substring(1);
 
       if (!eventName.startsWith("reach_")) {
-        return;
+        continue;
       }
 
       const edge = eventName.substring("reach_".length);
-      const within = $.#withinFromModifiers(attrDom.data[2]);
+      const modifiersDom = $.#modifiersDom(attrDom);
+      const within = $.#withinFromModifiers(modifiersDom);
 
       const handler = $.#buildEventHandler(
         attrDom,
@@ -1702,9 +1721,9 @@ export default class Renderer {
         handler,
         within,
         slotKey: attrIndex,
-        once: $.#onceFromModifiers(attrDom.data[2]),
+        once: $.#onceFromModifiers(modifiersDom),
       });
-    });
+    }
   }
 
   // Records each $resize attribute on the element as a deferred resize-observer binding. Element
@@ -1715,9 +1734,13 @@ export default class Renderer {
   // window on the entry's target (the observed element), as a ResizeObserverEntry has no
   // currentTarget. The Hologram event type is "resize", the same one the window binding dispatches.
   static #collectResizeBindings(attrsDom, elementVnode, defaultTarget) {
-    attrsDom.data.forEach((attrDom, attrIndex) => {
+    let nextIndex = 0;
+
+    for (const attrDom of Type.listItems(attrsDom)) {
+      const attrIndex = nextIndex++;
+
       if ($.#eventAttributeName(attrDom) !== "$resize") {
-        return;
+        continue;
       }
 
       const handler = $.#buildEventHandler(
@@ -1732,9 +1755,9 @@ export default class Renderer {
         vnode: elementVnode,
         handler,
         slotKey: attrIndex,
-        once: $.#onceFromModifiers(attrDom.data[2]),
+        once: $.#onceFromModifiers($.#modifiersDom(attrDom)),
       });
-    });
+    }
   }
 
   // Snabbdom update hook, for an element the diff kept. Only a change asks for focus: a re-render
@@ -1752,6 +1775,7 @@ export default class Renderer {
       $.focusCandidates.push(newVnode.elm);
     }
 
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     if (hadAutofocus && newVnode.data.hologramFocused === false) {
       $.blurCandidates.push(newVnode.elm);
     }
@@ -1866,6 +1890,7 @@ export default class Renderer {
         ),
       );
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       const {ready, value} = Renderer.#derivedValue(
         Interpreter.callAnonymousFunction(entry.function, args),
         entry,
@@ -1875,8 +1900,11 @@ export default class Renderer {
         cid,
       );
 
-      if (!ready || entry.args.some((name) => unready.has(name.value))) {
-        unready.add(entry.name.value);
+      if (
+        !ready ||
+        entry.args.some((name) => unready.has(Type.atomToString(name)))
+      ) {
+        unready.add(Type.atomToString(entry.name));
       }
 
       acc = Erlang_Maps["put/3"](entry.name, value, acc);
@@ -1909,7 +1937,7 @@ export default class Renderer {
   // a map's, in the order of their keys, which both renderers can reproduce.
   static #dataTransferEntries(value) {
     if (Type.isMap(value) && !Type.isStruct(value)) {
-      return Object.values(value.data).sort(([keyA], [keyB]) =>
+      return Type.mapEntries(value).toSorted(([keyA], [keyB]) =>
         Interpreter.compareTerms(keyA, keyB),
       );
     }
@@ -1920,17 +1948,20 @@ export default class Renderer {
       );
     }
 
-    const entries = value.data.map((entry) => entry.data);
+    const entries = Array.from(Type.listItems(value), (entry) =>
+      Type.tupleToArray(entry),
+    );
+
     const seenKeys = new Set();
 
     for (const [key] of entries) {
-      if (seenKeys.has(key.value)) {
+      if (seenKeys.has(Type.atomToString(key))) {
         Interpreter.raiseMisuseError(
           `the $data_transfer attribute takes each key once, but got the ${$.#inspectDataTransferValue(key)} key twice`,
         );
       }
 
-      seenKeys.add(key.value);
+      seenKeys.add(Type.atomToString(key));
     }
 
     return entries;
@@ -1950,7 +1981,7 @@ export default class Renderer {
       null,
     );
 
-    return debounce === null ? null : Number(debounce.value);
+    return debounce === null ? null : Type.integerToNumber(debounce);
   }
 
   // Based on dedupe_attributes/1
@@ -2029,25 +2060,32 @@ export default class Renderer {
     computed,
     stateless,
   ) {
-    const key = Type.encodeMapKey(name);
+    const propValue = Type.mapGet(props, name);
 
-    if (key in props.data) {
-      return props.data[key][1];
+    if (propValue !== undefined) {
+      return propValue;
     }
 
-    if (stateless && Renderer.#getDeclaredStateNames(moduleProxy).has(key)) {
+    if (
+      stateless &&
+      Renderer.#getDeclaredStateNames(moduleProxy).has(Type.encodeMapKey(name))
+    ) {
       Interpreter.raiseError(
         "Hologram.StateError",
         `derived field ${Interpreter.inspect(entry.name)} in ${module} reads state ${Interpreter.inspect(name)}, which a component rendered without a cid doesn't have - give it a cid`,
       );
     }
 
-    if (key in state.data) {
-      return state.data[key][1];
+    const stateValue = Type.mapGet(state, name);
+
+    if (stateValue !== undefined) {
+      return stateValue;
     }
 
-    if (key in computed.data) {
-      return computed.data[key][1];
+    const computedValue = Type.mapGet(computed, name);
+
+    if (computedValue !== undefined) {
+      return computedValue;
     }
 
     Interpreter.raiseMisuseError(
@@ -2084,11 +2122,12 @@ export default class Renderer {
       return "pass it as a param of the page";
     }
 
-    const definition = Renderer.#getPropDefinitions(moduleProxy).data.find(
-      (prop) => Interpreter.isStrictlyEqual(prop.data[0], name),
+    const definition = Renderer.#getPropDefinitions(moduleProxy).find((prop) =>
+      Interpreter.isStrictlyEqual(Type.tupleGet(prop, 0), name),
     );
 
-    return definition && Renderer.#contextKey(definition.data[2]) !== null
+    return definition &&
+      Renderer.#contextKey(Type.tupleGet(definition, 2)) !== null
       ? "the context has no such key"
       : "give it a default or pass it";
   }
@@ -2102,6 +2141,7 @@ export default class Renderer {
   // Returns {ready, value}: a query's answer may not be ready yet (see
   // DataLayer.answerDerivedQuery), any other value is.
   static #derivedValue(value, entry, moduleProxy, module, args, cid) {
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     if (Renderer.#isDerivedQuery(value, entry.type)) {
       const term = Hologram.dataLayer.normalizeQuery(value);
 
@@ -2349,7 +2389,7 @@ export default class Renderer {
   static #eventAttributeName(attrDom) {
     return Renderer.#isSpread(attrDom)
       ? null
-      : Bitstring.toText(attrDom.data[0]);
+      : Bitstring.toText(Type.tupleGet(attrDom, 0));
   }
 
   // Based on expand_attribute/1
@@ -2362,12 +2402,18 @@ export default class Renderer {
   // written literally in the markup keep their authored position.
   static #expandAttribute(attrDom) {
     if (!Renderer.#isSpread(attrDom)) {
-      return [[Bitstring.toText(attrDom.data[0]), attrDom.data[1]]];
+      return [
+        [
+          Bitstring.toText(Type.tupleGet(attrDom, 0)),
+          Type.tupleGet(attrDom, 1),
+        ],
+      ];
     }
 
-    return $.#expandSpreadAttributes(attrDom.data[1].data[0], null).sort(
-      ([nameA], [nameB]) => StringOrder.compare(nameA, nameB),
-    );
+    return $.#expandSpreadAttributes(
+      Type.tupleGet(Type.tupleGet(attrDom, 1), 0),
+      null,
+    ).sort(([nameA], [nameB]) => StringOrder.compare(nameA, nameB));
   }
 
   // Based on expand_attribute_spreads/1
@@ -2377,13 +2423,11 @@ export default class Renderer {
   // positionally, last one wins. A tag with no spread is left alone, so that duplicate names written
   // literally keep behaving as they did.
   static #expandAttributeSpreads(attrsDom) {
-    const hasSpread = attrsDom.data.some((attrDom) =>
-      Renderer.#isSpread(attrDom),
-    );
+    const attrDoms = Type.listToArray(attrsDom);
 
-    const expanded = attrsDom.data.flatMap((attrDom) =>
-      $.#expandAttribute(attrDom),
-    );
+    const hasSpread = attrDoms.some((attrDom) => Renderer.#isSpread(attrDom));
+
+    const expanded = attrDoms.flatMap((attrDom) => $.#expandAttribute(attrDom));
 
     return hasSpread ? $.#dedupeAttributes(expanded) : expanded;
   }
@@ -2396,7 +2440,9 @@ export default class Renderer {
       return [propDom];
     }
 
-    const propDoms = $.#expandSpreadProps(propDom.data[1].data[0]);
+    const propDoms = $.#expandSpreadProps(
+      Type.tupleGet(Type.tupleGet(propDom, 1), 0),
+    );
 
     return Renderer.#isPropUnready(propDom)
       ? propDoms.map((spreadPropDom) =>
@@ -2414,13 +2460,13 @@ export default class Renderer {
   //
   // Returns an array of prop tuples rather than a boxed list, since the caller iterates it anyway.
   static #expandPropSpreads(propsDom) {
-    const hasSpread = propsDom.data.some((propDom) =>
-      Renderer.#isSpread(propDom),
-    );
+    const propDoms = Type.listToArray(propsDom);
+
+    const hasSpread = propDoms.some((propDom) => Renderer.#isSpread(propDom));
 
     return hasSpread
-      ? propsDom.data.flatMap((propDom) => $.#expandProp(propDom))
-      : propsDom.data;
+      ? propDoms.flatMap((propDom) => $.#expandProp(propDom))
+      : propDoms;
   }
 
   // Based on expand_slots/3 (including fallback case)
@@ -2435,19 +2481,21 @@ export default class Renderer {
       return Renderer.#expandSlotsInNodes(dom, slots, supplier);
     }
 
-    if (dom.data[0].value === "component") {
+    const nodeType = Type.atomToString(Type.tupleGet(dom, 0));
+
+    if (nodeType === "component") {
       return Renderer.#expandSlotsInComponentNode(dom, slots, supplier);
     }
 
-    if (dom.data[0].value === "dynamic_tag") {
+    if (nodeType === "dynamic_tag") {
       return Renderer.#expandSlotsInDynamicTagNode(dom, slots, supplier);
     }
 
-    if (dom.data[0].value === "element") {
+    if (nodeType === "element") {
       return Renderer.#expandSlotsInElementNode(dom, slots, supplier);
     }
 
-    if (dom.data[0].value === "loop_item") {
+    if (nodeType === "loop_item") {
       return Renderer.#expandSlotsInLoopItemNode(dom, slots, supplier);
     }
 
@@ -2456,7 +2504,8 @@ export default class Renderer {
 
   // Based on expand_slots/3 (component case)
   static #expandSlotsInComponentNode(dom, slots, supplier) {
-    const [nodeType, moduleAlias, propsDom, childrenDom] = dom.data;
+    const [nodeType, moduleAlias, propsDom, childrenDom] =
+      Type.tupleToArray(dom);
 
     return Type.tuple([
       nodeType,
@@ -2468,7 +2517,7 @@ export default class Renderer {
 
   // Based on expand_slots/3 (dynamic tag case)
   static #expandSlotsInDynamicTagNode(dom, slots, supplier) {
-    const [nodeType, value, attrsDom, childrenDom] = dom.data;
+    const [nodeType, value, attrsDom, childrenDom] = Type.tupleToArray(dom);
 
     return Type.tuple([
       nodeType,
@@ -2483,7 +2532,7 @@ export default class Renderer {
   // The content goes on rendering as written by the template that supplied it, though it now sits
   // in the children of a usage another template wrote.
   static #expandSlotsInElementNode(dom, slots, supplier) {
-    const [nodeType, tagName, attrsDom, childrenDom] = dom.data;
+    const [nodeType, tagName, attrsDom, childrenDom] = Type.tupleToArray(dom);
 
     if (Interpreter.isStrictlyEqual(tagName, Type.bitstring("slot"))) {
       const slotDom = Interpreter.accessKeywordListElement(
@@ -2506,7 +2555,7 @@ export default class Renderer {
 
   // Based on expand_slots/3 (loop item case)
   static #expandSlotsInLoopItemNode(dom, slots, supplier) {
-    const [nodeType, source, nodes] = dom.data;
+    const [nodeType, source, nodes] = Type.tupleToArray(dom);
 
     return Type.tuple([
       nodeType,
@@ -2520,7 +2569,9 @@ export default class Renderer {
   static #expandSlotsInNodes(nodes, slots, supplier) {
     return Erlang_Lists["flatten/1"](
       Type.list(
-        nodes.data.map((node) => Renderer.#expandSlots(node, slots, supplier)),
+        Array.from(Type.listItems(nodes), (node) =>
+          Renderer.#expandSlots(node, slots, supplier),
+        ),
       ),
     );
   }
@@ -2566,17 +2617,19 @@ export default class Renderer {
 
   // Based on evaluate_prop_value/2
   static #evalutatePropValue(propDom) {
-    const [name, valueDom] = propDom.data;
+    const [name, valueDom] = Type.tupleToArray(propDom);
     let evaluatedValue;
 
     if (
-      valueDom.data.length === 1 &&
+      Type.listLength(valueDom) === 1 &&
       Interpreter.isStrictlyEqual(
-        valueDom.data[0].data[0],
+        Type.tupleGet(Type.listHead(valueDom), 0),
         Type.atom("expression"),
       )
     ) {
-      evaluatedValue = $.#expressionValue(valueDom.data[0].data[1]);
+      evaluatedValue = $.#expressionValue(
+        Type.tupleGet(Type.listHead(valueDom), 1),
+      );
     } else {
       evaluatedValue = Renderer.valueDomToBitstring(valueDom);
     }
@@ -2651,9 +2704,13 @@ export default class Renderer {
       Type.list(),
     );
 
-    return keyFilters.data.every((keyFilter) =>
-      KeyboardEvent.matchesKeyFilter(keyFilter, event),
-    );
+    for (const keyFilter of Type.listItems(keyFilters)) {
+      if (!KeyboardEvent.matchesKeyFilter(keyFilter, event)) {
+        return false;
+      }
+    }
+
+    return true;
   }
 
   // Based on explicit_key/1
@@ -2661,17 +2718,17 @@ export default class Renderer {
   // The template author's $key among a component's props: the expression part of its value, which
   // on a dynamic tag follows the key of the tag's place. Null when there is none.
   static #explicitKey(propsDom) {
-    for (const propDom of propsDom.data) {
+    for (const propDom of Type.listItems(propsDom)) {
       if (
         Renderer.#isSpread(propDom) ||
-        Bitstring.toText(propDom.data[0]) !== "$key"
+        Bitstring.toText(Type.tupleGet(propDom, 0)) !== "$key"
       ) {
         continue;
       }
 
-      for (const partDom of propDom.data[1].data) {
+      for (const partDom of Type.listItems(Type.tupleGet(propDom, 1))) {
         if (Type.isRecordTuple(partDom, "expression", 2)) {
-          return $.#expressionValue(partDom.data[1]);
+          return $.#expressionValue(Type.tupleGet(partDom, 1));
         }
       }
     }
@@ -2731,7 +2788,9 @@ export default class Renderer {
   //
   // WARNING: must match expression_value/1 on the server.
   static #expressionValue(expression) {
-    return expression.data.length === 1 ? expression.data[0] : expression;
+    return Type.tupleSize(expression) === 1
+      ? Type.tupleGet(expression, 0)
+      : expression;
   }
 
   // Based on filter_allowed_props/2
@@ -2740,14 +2799,14 @@ export default class Renderer {
   // A from_context prop is not a prop a template may set: it is resolved from a source of its own.
   static #filterAllowedProps(propDoms, moduleProxy) {
     const registeredPropNames = Renderer.#getPropDefinitions(moduleProxy)
-      .data.filter((prop) => Renderer.#contextKey(prop.data[2]) === null)
-      .map((prop) => $.toBitstring(prop.data[0]));
+      .filter((prop) => Renderer.#contextKey(Type.tupleGet(prop, 2)) === null)
+      .map((prop) => $.toBitstring(Type.tupleGet(prop, 0)));
 
     const allowedPropNames = registeredPropNames.concat(Type.bitstring("cid"));
 
     return propDoms.filter((propDom) =>
       allowedPropNames.some((name) =>
-        Interpreter.isStrictlyEqual(name, propDom.data[0]),
+        Interpreter.isStrictlyEqual(name, Type.tupleGet(propDom, 0)),
       ),
     );
   }
@@ -2755,11 +2814,13 @@ export default class Renderer {
   // The first "$"-prefixed attribute of the given name a tag carries, or null. Spread entries can't
   // carry such names, so they are passed over.
   static #findAttribute(attrsDom, name) {
-    return (
-      attrsDom.data.find(
-        (attrDom) => $.#eventAttributeName(attrDom) === name,
-      ) ?? null
-    );
+    for (const attrDom of Type.listItems(attrsDom)) {
+      if ($.#eventAttributeName(attrDom) === name) {
+        return attrDom;
+      }
+    }
+
+    return null;
   }
 
   // The spare element #normalizeFormInputValue writes to for elements of this kind, made the first
@@ -2768,6 +2829,7 @@ export default class Renderer {
   // browser treats it.
   static #formInputValueSpare(element) {
     const key =
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       element.localName === "input" ? element.type : element.localName;
 
     let spare = $.#formInputValueSpares.get(key);
@@ -2776,6 +2838,7 @@ export default class Renderer {
       spare = element.ownerDocument.createElement(element.localName);
 
       if (element.localName === "input") {
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         spare.type = key;
       }
 
@@ -2794,8 +2857,8 @@ export default class Renderer {
       moduleProxy.__constrainedProps__ = Renderer.#getPropDefinitions(
         moduleProxy,
       )
-        .data.map((prop) => {
-          const opts = prop.data[2];
+        .map((prop) => {
+          const opts = Type.tupleGet(prop, 2);
 
           const requiredEntry = Erlang_Lists["keyfind/3"](
             Type.atom("required"),
@@ -2810,12 +2873,15 @@ export default class Renderer {
           );
 
           const required =
-            !Type.isFalse(requiredEntry) && Type.isTrue(requiredEntry.data[1]);
+            !Type.isFalse(requiredEntry) &&
+            Type.isTrue(Type.tupleGet(requiredEntry, 1));
 
-          const values = Type.isFalse(valuesEntry) ? null : valuesEntry.data[1];
+          const values = Type.isFalse(valuesEntry)
+            ? null
+            : Type.tupleGet(valuesEntry, 1);
 
           return required || values !== null
-            ? {name: prop.data[0], required: required, values: values}
+            ? {name: Type.tupleGet(prop, 0), required: required, values: values}
             : null;
         })
         .filter((entry) => entry !== null);
@@ -2829,8 +2895,8 @@ export default class Renderer {
   static #getDeclaredStateNames(moduleProxy) {
     if (!("__declaredStateNames__" in moduleProxy)) {
       moduleProxy.__declaredStateNames__ = new Set(
-        moduleProxy["__state__/0"]().data.map((definition) =>
-          Type.encodeMapKey(definition.data[0]),
+        Array.from(Type.listItems(moduleProxy["__state__/0"]()), (definition) =>
+          Type.encodeMapKey(Type.tupleGet(definition, 0)),
         ),
       );
     }
@@ -2845,15 +2911,20 @@ export default class Renderer {
     if (!("__derivedEntries__" in moduleProxy)) {
       moduleProxy.__derivedEntries__ =
         "__derived__/0" in moduleProxy
-          ? moduleProxy["__derived__/0"]().data.map((entry) => ({
-              args: Erlang_Maps["get/2"](Type.atom("args"), entry).data,
-              function: Erlang_Maps["get/2"](Type.atom("function"), entry),
-              name: Erlang_Maps["get/2"](Type.atom("name"), entry),
-              readsState: Type.isTrue(
-                Erlang_Maps["get/2"](Type.atom("reads_state"), entry),
-              ),
-              type: Erlang_Maps["get/2"](Type.atom("type"), entry),
-            }))
+          ? Array.from(
+              Type.listItems(moduleProxy["__derived__/0"]()),
+              (entry) => ({
+                args: Type.listToArray(
+                  Erlang_Maps["get/2"](Type.atom("args"), entry),
+                ),
+                function: Erlang_Maps["get/2"](Type.atom("function"), entry),
+                name: Erlang_Maps["get/2"](Type.atom("name"), entry),
+                readsState: Type.isTrue(
+                  Erlang_Maps["get/2"](Type.atom("reads_state"), entry),
+                ),
+                type: Erlang_Maps["get/2"](Type.atom("type"), entry),
+              }),
+            )
           : [];
     }
 
@@ -2862,7 +2933,7 @@ export default class Renderer {
 
   static #getPropDefinitions(moduleProxy) {
     if (!("__props__" in moduleProxy)) {
-      moduleProxy.__props__ = moduleProxy["__props__/0"]();
+      moduleProxy.__props__ = Type.listToArray(moduleProxy["__props__/0"]());
     }
 
     return moduleProxy.__props__;
@@ -2876,19 +2947,20 @@ export default class Renderer {
   // Deps: [:lists.keyfind/3]
   static #getStateDefaults(moduleProxy) {
     if (!("__stateDefaults__" in moduleProxy)) {
-      const entries = moduleProxy["__state__/0"]()
-        .data.map((definition) => {
+      const entries = Array.from(
+        Type.listItems(moduleProxy["__state__/0"]()),
+        (definition) => {
           const defaultEntry = Erlang_Lists["keyfind/3"](
             Type.atom("default"),
             Type.integer(1),
-            definition.data[2],
+            Type.tupleGet(definition, 2),
           );
 
           return Type.isFalse(defaultEntry)
             ? null
-            : [definition.data[0], defaultEntry.data[1]];
-        })
-        .filter((entry) => entry !== null);
+            : [Type.tupleGet(definition, 0), Type.tupleGet(defaultEntry, 1)];
+        },
+      ).filter((entry) => entry !== null);
 
       moduleProxy.__stateDefaults__ = Type.map(entries);
     }
@@ -2900,12 +2972,13 @@ export default class Renderer {
   // true, while autofocus={true} and autofocus="autofocus" render as text, and a falsy expression
   // leaves the attribute out entirely.
   static #hasAutofocus(vnode) {
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     return vnode.data.attrs?.autofocus !== undefined;
   }
 
   // Based on has_cid_prop?/1
   static #hasCidProp(props) {
-    return "atom(cid)" in props.data;
+    return Type.mapHas(props, Type.atom("cid"));
   }
 
   // Based on holds_value_in_comment?/1
@@ -2927,51 +3000,65 @@ export default class Renderer {
   // Based on inject_default_prop_values/2
   // Deps: [:lists.keyfind/3, :lists.keymember/3, :maps.is_key/2]
   static #injectDefaultPropValues(props, moduleProxy) {
-    return Renderer.#getPropDefinitions(moduleProxy).data.reduce(
-      (acc, prop) => {
-        if (
-          Type.isFalse(Erlang_Maps["is_key/2"](prop.data[0], acc)) &&
-          Type.isTrue(
-            Erlang_Lists["keymember/3"](
-              Type.atom("default"),
-              Type.integer(1),
-              prop.data[2],
-            ),
-          )
-        ) {
-          // Optimized (mutates map)
-          acc.data[Type.encodeMapKey(prop.data[0])] = [
-            prop.data[0],
-            Erlang_Lists["keyfind/3"](
-              Type.atom("default"),
-              Type.integer(1),
-              prop.data[2],
-            ).data[1],
-          ];
-        }
+    const defaults = [];
+    const defaultedNames = new Set();
 
-        return acc;
-      },
-      Utils.shallowCloneObject(props),
-    );
+    for (const prop of Renderer.#getPropDefinitions(moduleProxy)) {
+      const name = Type.tupleGet(prop, 0);
+      const opts = Type.tupleGet(prop, 2);
+
+      if (
+        Type.isFalse(Erlang_Maps["is_key/2"](name, props)) &&
+        Type.isTrue(
+          Erlang_Lists["keymember/3"](
+            Type.atom("default"),
+            Type.integer(1),
+            opts,
+          ),
+        )
+      ) {
+        const encodedName = Type.encodeMapKey(name);
+
+        // The first default under a name wins, as on the server.
+        if (!defaultedNames.has(encodedName)) {
+          defaultedNames.add(encodedName);
+
+          defaults.push([
+            name,
+            Type.tupleGet(
+              Erlang_Lists["keyfind/3"](
+                Type.atom("default"),
+                Type.integer(1),
+                opts,
+              ),
+              1,
+            ),
+          ]);
+        }
+      }
+    }
+
+    return defaults.length === 0
+      ? props
+      : Type.mapMerge(props, Type.map(defaults));
   }
 
   // Based on inject_props_from_context/3
   // Deps: [:maps.from_list/1, :maps.get/2, :maps.is_key/2, :maps.merge/2]
   static #injectPropsFromContext(propsFromTemplate, moduleProxy, context) {
     const propsFromContextTuples = Renderer.#getPropDefinitions(moduleProxy)
-      .data.filter((prop) => {
-        const contextKey = Renderer.#contextKey(prop.data[2]);
+      .filter((prop) => {
+        const contextKey = Renderer.#contextKey(Type.tupleGet(prop, 2));
         return (
           contextKey !== null &&
           Type.isTrue(Erlang_Maps["is_key/2"](contextKey, context))
         );
       })
       .map((prop) => {
-        const contextKey = Renderer.#contextKey(prop.data[2]);
+        const contextKey = Renderer.#contextKey(Type.tupleGet(prop, 2));
 
         return Type.tuple([
-          prop.data[0],
+          Type.tupleGet(prop, 0),
           Erlang_Maps["get/2"](contextKey, context),
         ]);
       });
@@ -3019,12 +3106,22 @@ export default class Renderer {
       return true;
     }
 
-    if (Type.isList(value) || Type.isTuple(value)) {
-      return value.data.some((item) => $.#holdsQuery(item));
+    if (Type.isTuple(value)) {
+      return Type.tupleToArray(value).some((item) => $.#holdsQuery(item));
+    }
+
+    if (Type.isList(value)) {
+      for (const item of Type.listItems(value)) {
+        if ($.#holdsQuery(item)) {
+          return true;
+        }
+      }
+
+      return false;
     }
 
     if (Type.isMap(value)) {
-      return Object.values(value.data).some(
+      return Type.mapEntries(value).some(
         ([key, item]) => $.#holdsQuery(key) || $.#holdsQuery(item),
       );
     }
@@ -3044,7 +3141,9 @@ export default class Renderer {
     }
 
     const rowType =
-      Type.isList(type) && type.data.length === 1 ? type.data[0] : type;
+      Type.isList(type) && Type.listLength(type) === 1
+        ? Type.listHead(type)
+        : type;
 
     return (
       Renderer.#isEntityTypeAlias(value) &&
@@ -3064,28 +3163,35 @@ export default class Renderer {
 
     if (
       Type.isList(type) &&
-      type.data.length === 1 &&
-      Type.isAtom(type.data[0])
+      Type.listLength(type) === 1 &&
+      Type.isAtom(Type.listHead(type))
     ) {
-      const elementType = type.data[0];
+      const elementType = Type.listHead(type);
 
       if (!Renderer.#isEntityTypeAlias(elementType)) {
         return true;
       }
 
-      return (
-        Type.isList(value) &&
-        value.data.every((element) =>
-          Type.isStruct(element, Interpreter.moduleExName(elementType)),
-        )
-      );
+      if (!Type.isList(value)) {
+        return false;
+      }
+
+      const elementModule = Interpreter.moduleExName(elementType);
+
+      for (const element of Type.listItems(value)) {
+        if (!Type.isStruct(element, elementModule)) {
+          return false;
+        }
+      }
+
+      return true;
     }
 
     if (!Type.isAtom(type)) {
       return true;
     }
 
-    switch (type.value) {
+    switch (Type.atomToString(type)) {
       case "atom":
         return Type.isAtom(value);
 
@@ -3114,9 +3220,8 @@ export default class Renderer {
     }
   }
 
-  // Based on nested_spread_value?/1
-  // Maps and keyword lists compose nested attribute names, everything else is a leaf value. Structs
-  // are excluded, since they are ordinary values which stringify through String.Chars, e.g. Date.
+  /* eslint-disable hologram/no-term-field-access -- #2252 converts the rest of the renderer */
+
   // Whether the attribute is a $drop binding that isn't disabled ($drop={nil}).
   static #isEnabledDropBinding(attrDom) {
     return (
@@ -3175,6 +3280,9 @@ export default class Renderer {
     );
   }
 
+  // Based on nested_spread_value?/1
+  // Maps and keyword lists compose nested attribute names, everything else is a leaf value. Structs
+  // are excluded, since they are ordinary values which stringify through String.Chars, e.g. Date.
   static #isNestedSpreadValue(value) {
     return (
       (Type.isMap(value) && !Type.isStruct(value)) || Type.isKeywordList(value)
@@ -3632,6 +3740,12 @@ export default class Renderer {
 
       return acc;
     }, []);
+  }
+
+  // Returns an event attribute's modifiers map, or null for one written without modifiers, whose
+  // tuple has no third element.
+  static #modifiersDom(attrDom) {
+    return Type.tupleSize(attrDom) === 3 ? Type.tupleGet(attrDom, 2) : null;
   }
 
   // The moves settleFocus() decides on, made while FocusEvent.isRuntimeFocusChange is set.
@@ -6322,6 +6436,8 @@ export default class Renderer {
 
     return $.#mergeNeighbouringTextNodes(writtenChildren);
   }
+
+  /* eslint-enable hologram/no-term-field-access */
 }
 
 const $ = Renderer;
