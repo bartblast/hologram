@@ -538,9 +538,14 @@ export default class Interpreter {
   static consOperator(head, tail) {
     if (Type.isProperList(tail)) {
       return Type.list([head].concat(tail.data));
-    } else {
-      return Type.improperList([head, tail]);
     }
+
+    // The tail's data already ends with its own improper tail.
+    if (Type.isImproperList(tail)) {
+      return Type.improperList([head].concat(tail.data));
+    }
+
+    return Type.improperList([head, tail]);
   }
 
   static defineElixirFunction(

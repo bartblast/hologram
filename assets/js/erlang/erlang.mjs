@@ -114,6 +114,10 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "++", [left, right]);
     }
 
+    if (left.data.length === 0) {
+      return right;
+    }
+
     const data = left.data.concat(Type.isList(right) ? right.data : [right]);
 
     return Type.isProperList(right) ? Type.list(data) : Type.improperList(data);

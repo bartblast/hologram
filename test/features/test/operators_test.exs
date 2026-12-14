@@ -88,6 +88,13 @@ defmodule HologramFeatureTests.OperatorsTest do
       |> assert_text(css("#result"), inspect(@list_a ++ @list_b))
     end
 
+    feature "++ (empty left list)", %{session: session} do
+      session
+      |> visit(OperatorsPage)
+      |> click(css("button[id='++ (empty left list)']"))
+      |> assert_text(css("#result"), inspect(3))
+    end
+
     feature "--", %{session: session} do
       session
       |> visit(OperatorsPage)
@@ -286,6 +293,13 @@ defmodule HologramFeatureTests.OperatorsTest do
       |> visit(OperatorsPage)
       |> click(css("button[id='::']"))
       |> assert_text(css("#result"), expected)
+    end
+
+    feature "| (improper list tail)", %{session: session} do
+      session
+      |> visit(OperatorsPage)
+      |> click(css("button[id='| (improper list tail)']"))
+      |> assert_text(css("#result"), inspect({true, true}))
     end
   end
 
