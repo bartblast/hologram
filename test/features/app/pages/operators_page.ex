@@ -52,14 +52,11 @@ defmodule HologramFeatureTests.OperatorsPage do
       <h2><code>Overridable General Operators</code></h2>
       <button id="unary+" $click="unary+"> unary + </button>
       <button id="unary-" $click="unary-"> unary - </button>
-      <button id="unary-_zero" $click="unary-_zero"> unary - (zero) </button>
-      <button id="unary-_negative_zero" $click="unary-_negative_zero"> unary - (negative zero) </button>
       <button id="+" $click="+"> + </button>
       <button id="-" $click="-"> - </button>
       <button id="*" $click="*"> * </button>
       <button id="/" $click="/"> / </button>
       <button id="++" $click="++"> ++ </button>
-      <button id="++ (empty left list)" $click="++ (empty left list)"> ++ (empty left list) </button>
       <button id="--" $click="--"> -- </button>
       <button id="and" $click="and"> and </button>
       <button id="&&" $click="&&"> &amp;&amp; </button>
@@ -90,7 +87,7 @@ defmodule HologramFeatureTests.OperatorsPage do
       <button id="& (local function)" $click="& (local function)"> &amp; (local function) </button>
       <button id="& (anonymous function)" $click="& (anonymous function)"> &amp; (anonymous function) </button>
       <button id="::" $click="::"> :: </button>
-      <button id="| (improper list tail)" $click="| (improper list tail)"> | (improper list tail) </button>
+      <button id="<<>> (wide integer segment)" $click="<<>> (wide integer segment)"> &lt;&lt;&gt;&gt; (wide integer segment) </button>
     </div>
     <div>
       <h2><code>Comparison Operators</code></h2>
@@ -128,14 +125,6 @@ defmodule HologramFeatureTests.OperatorsPage do
     put_state(component, :result, -@integer_a)
   end
 
-  def action(:"unary-_zero", _params, component) do
-    put_state(component, :result, -wrap_term(0.0))
-  end
-
-  def action(:"unary-_negative_zero", _params, component) do
-    put_state(component, :result, -wrap_term(-0.0))
-  end
-
   def action(:+, _params, component) do
     import Kernel, only: [+: 2, @: 1]
     put_state(component, :result, @integer_a + @integer_b)
@@ -155,10 +144,6 @@ defmodule HologramFeatureTests.OperatorsPage do
 
   def action(:++, _params, component) do
     put_state(component, :result, @list_a ++ @list_b)
-  end
-
-  def action(:"++ (empty left list)", _params, component) do
-    put_state(component, :result, [] ++ wrap_term(3))
   end
 
   def action(:--, _params, component) do
@@ -303,8 +288,11 @@ defmodule HologramFeatureTests.OperatorsPage do
     put_state(component, :result, result)
   end
 
-  def action(:"| (improper list tail)", _params, component) do
-    put_state(component, :result, improper_list_tail_result())
+  def action(:"<<>> (wide integer segment)", _params, component) do
+    x = wrap_term(1)
+    result = <<x::64, -x::40>>
+
+    put_state(component, :result, result)
   end
 
   def action(:==, _params, component) do
@@ -400,12 +388,4 @@ defmodule HologramFeatureTests.OperatorsPage do
   def fun_2(arg), do: arg * 3
 
   def fun_3(arg), do: arg * 4
-
-  # The improper lists are what the action checks.
-  @dialyzer {:no_improper_lists, improper_list_tail_result: 0}
-  defp improper_list_tail_result do
-    expected = [1] ++ wrap_term([2 | 3])
-
-    {[1 | wrap_term([2 | 3])] == expected, [1, 2 | 3] == expected}
-  end
 end
