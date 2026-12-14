@@ -1057,10 +1057,14 @@ jobs:
       # Step: Start the runner image's preinstalled Postgres server, aligned with the
       # zero-config test defaults (localhost:5432, postgres/postgres) - the feature app
       # declares entities, which activates the Hologram database.
+      # Then turn on the server's stall logging and start sampling the machine and the
+      # server's sessions, for the "Collect Postgres diagnostics" step below.
       - name: Start Postgres
         run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" prepare
           sudo systemctl start postgresql.service
           sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
+          bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" start
 
       # Step: Execute this partition's share of the feature tests app Elixir tests.
       # Mix sorts the test files and deals them round-robin across the partitions,
@@ -1069,6 +1073,28 @@ jobs:
       # matrix above.
       - name: Run feature tests app Elixir tests
         run: mix test --warnings-as-errors --partitions 8
+
+      # Step: Put the Postgres server's log next to the samples "Start Postgres" began, and
+      # decide whether to upload them: when the job failed, or in a passing job when the log
+      # shows a lock wait or a statement of 5 s or more, or a lock wait the client cancelled or
+      # that was still going on. A query that got no answer was seen to be cancelled after 15 s
+      # and tried again on another connection, so a stall can pass unnoticed. A statement
+      # cancelled while not waiting on a lock logs nothing the trigger reads. Prints a summary
+      # either way.
+      - name: Collect Postgres diagnostics
+        id: postgres-diagnostics
+        if: ${{ !cancelled() }}
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" collect "${{ job.status }}"
+
+      # Step: Archive what the server and the machine were doing - a stalled query is
+      # diagnosable only from this side, because the client's timeout destroys the evidence
+      # when it fires.
+      - name: Archive Postgres diagnostics
+        if: ${{ !cancelled() && steps.postgres-diagnostics.outputs.upload == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: database-diagnostics-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}-partition-${{ matrix.partition }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diagnostics
 
       # Step: Archive the browser screenshots of tests that failed.
       - name: Archive fail screenshots
@@ -1189,16 +1215,42 @@ jobs:
       # Step: Start the runner image's preinstalled Postgres server, aligned with the
       # zero-config test defaults (localhost:5432, postgres/postgres) - the feature app
       # declares entities, which activates the Hologram database.
+      # Then turn on the server's stall logging and start sampling the machine and the
+      # server's sessions, for the "Collect Postgres diagnostics" step below.
       - name: Start Postgres
         run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" prepare
           sudo systemctl start postgresql.service
           sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
+          bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" start
 
       # Step: Execute the feature tests that touch the SSE stream, over HTTP/2. The rest of
       # the suite doesn't touch the transport and runs over HTTP/1.1 in feature_tests. The
       # codebase checks run there too, so this job repeats none of them.
       - name: Run feature tests app Elixir tests over HTTPS
         run: mix test --warnings-as-errors test/commands_test.exs test/realtime_test.exs test/sse_response_test.exs
+
+      # Step: Put the Postgres server's log next to the samples "Start Postgres" began, and
+      # decide whether to upload them: when the job failed, or in a passing job when the log
+      # shows a lock wait or a statement of 5 s or more, or a lock wait the client cancelled or
+      # that was still going on. A query that got no answer was seen to be cancelled after 15 s
+      # and tried again on another connection, so a stall can pass unnoticed. A statement
+      # cancelled while not waiting on a lock logs nothing the trigger reads. Prints a summary
+      # either way.
+      - name: Collect Postgres diagnostics
+        id: postgres-diagnostics
+        if: ${{ !cancelled() }}
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" collect "${{ job.status }}"
+
+      # Step: Archive what the server and the machine were doing - a stalled query is
+      # diagnosable only from this side, because the client's timeout destroys the evidence
+      # when it fires.
+      - name: Archive Postgres diagnostics
+        if: ${{ !cancelled() && steps.postgres-diagnostics.outputs.upload == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: https-database-diagnostics-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diagnostics
 
       # Step: Archive the browser screenshots of tests that failed.
       - name: Archive fail screenshots
@@ -1361,14 +1413,40 @@ jobs:
       # Step: Start the runner image's preinstalled Postgres server, aligned with the
       # zero-config test defaults (localhost:5432, postgres/postgres) - the cluster app
       # declares entities, which activates the Hologram database on every node it boots.
+      # Then turn on the server's stall logging and start sampling the machine and the
+      # server's sessions, for the "Collect Postgres diagnostics" step below.
       - name: Start Postgres
         run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" prepare
           sudo systemctl start postgresql.service
           sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
+          bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" start
 
       # Step: Execute cluster tests app Elixir tests.
       - name: Run cluster tests app Elixir tests
         run: mix test --warnings-as-errors
+
+      # Step: Put the Postgres server's log next to the samples "Start Postgres" began, and
+      # decide whether to upload them: when the job failed, or in a passing job when the log
+      # shows a lock wait or a statement of 5 s or more, or a lock wait the client cancelled or
+      # that was still going on. A query that got no answer was seen to be cancelled after 15 s
+      # and tried again on another connection, so a stall can pass unnoticed. A statement
+      # cancelled while not waiting on a lock logs nothing the trigger reads. Prints a summary
+      # either way.
+      - name: Collect Postgres diagnostics
+        id: postgres-diagnostics
+        if: ${{ !cancelled() }}
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" collect "${{ job.status }}"
+
+      # Step: Archive what the server and the machine were doing - a stalled query is
+      # diagnosable only from this side, because the client's timeout destroys the evidence
+      # when it fires.
+      - name: Archive Postgres diagnostics
+        if: ${{ !cancelled() && steps.postgres-diagnostics.outputs.upload == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: cluster-database-diagnostics-${{ matrix.elixir }}-${{ matrix.otp }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diagnostics
 
       # Step: Archive the browser screenshots of tests that failed.
       - name: Archive fail screenshots
@@ -2015,14 +2093,40 @@ jobs:
       # Step: Start the runner image's preinstalled Postgres server, aligned with the
       # zero-config test defaults (localhost:5432, postgres/postgres) - the sync app
       # declares entities, which activates the Hologram database.
+      # Then turn on the server's stall logging and start sampling the machine and the
+      # server's sessions, for the "Collect Postgres diagnostics" step below.
       - name: Start Postgres
         run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" prepare
           sudo systemctl start postgresql.service
           sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
+          bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" start
 
       # Step: Execute sync tests app Elixir tests.
       - name: Run sync tests app Elixir tests
         run: mix test --warnings-as-errors
+
+      # Step: Put the Postgres server's log next to the samples "Start Postgres" began, and
+      # decide whether to upload them: when the job failed, or in a passing job when the log
+      # shows a lock wait or a statement of 5 s or more, or a lock wait the client cancelled or
+      # that was still going on. A query that got no answer was seen to be cancelled after 15 s
+      # and tried again on another connection, so a stall can pass unnoticed. A statement
+      # cancelled while not waiting on a lock logs nothing the trigger reads. Prints a summary
+      # either way.
+      - name: Collect Postgres diagnostics
+        id: postgres-diagnostics
+        if: ${{ !cancelled() }}
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" collect "${{ job.status }}"
+
+      # Step: Archive what the server and the machine were doing - a stalled query is
+      # diagnosable only from this side, because the client's timeout destroys the evidence
+      # when it fires.
+      - name: Archive Postgres diagnostics
+        if: ${{ !cancelled() && steps.postgres-diagnostics.outputs.upload == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: sync-database-diagnostics-${{ matrix.elixir }}-${{ matrix.otp }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diagnostics
 
       # Step: Archive the randomized consistency run's trace when it failed.
       - name: Archive sync consistency traces

@@ -663,6 +663,38 @@ defmodule Hologram.DB.DDLTest do
              ]
     end
 
+    test "renders a move between two enum types with a cast through text" do
+      op = %{
+        op: :alter_column,
+        table: "task",
+        column: "status",
+        before: %{type: "a", collation: nil, null: true},
+        after: %{type: "b", collation: nil, null: true},
+        values: ["todo", "done"]
+      }
+
+      assert statements(op) == [
+               ~s(ALTER TABLE "hologram_data"."task" ) <>
+                 ~s(ALTER COLUMN "status" TYPE "hologram_data"."b" ) <>
+                 ~s(USING "status"::text::"hologram_data"."b")
+             ]
+    end
+
+    test "renders a type change to an enum type without values with a direct cast" do
+      op = %{
+        op: :alter_column,
+        table: "task",
+        column: "status",
+        before: %{type: "int4", collation: nil, null: true},
+        after: %{type: "b", collation: nil, null: true}
+      }
+
+      assert statements(op) == [
+               ~s(ALTER TABLE "hologram_data"."task" ) <>
+                 ~s(ALTER COLUMN "status" TYPE "hologram_data"."b" USING "status"::"hologram_data"."b")
+             ]
+    end
+
     test "combines type and nullability actions in one statement" do
       op = %{
         op: :alter_column,

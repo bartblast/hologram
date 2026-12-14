@@ -919,8 +919,19 @@ defmodule Hologram.DB.SchemaReconciler do
 
   defp log_notable_op(_op, _mapping), do: :ok
 
+  # A replaced enum type is renamed aside before it drops, so its drop is logged under the name
+  # the developer knows. A rename pairing two types never targets a dropped one.
   defp log_notable_ops(ops, mapping) do
-    Enum.each(ops, &log_notable_op(&1, mapping))
+    original_names =
+      for %{op: :rename_enum_type, from: from, to: to} <- ops, into: %{}, do: {to, from}
+
+    Enum.each(ops, fn
+      %{op: :drop_enum_type, enum_type: name} = op when is_map_key(original_names, name) ->
+        log_notable_op(%{op | enum_type: original_names[name]}, mapping)
+
+      op ->
+        log_notable_op(op, mapping)
+    end)
   end
 
   defp marker_table_exists? do

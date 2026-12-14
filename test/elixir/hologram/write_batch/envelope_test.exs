@@ -626,6 +626,41 @@ defmodule Hologram.WriteBatch.EnvelopeTest do
       end
     end
 
+    test "parses a batch without answered_through into an envelope without it" do
+      assert {:ok, %Envelope{answered_through: nil}} = parse(raw([]))
+    end
+
+    test "parses a null answered_through as none" do
+      batch =
+        []
+        |> raw()
+        |> Map.put("answered_through", nil)
+
+      assert {:ok, %Envelope{answered_through: nil}} = parse(batch)
+    end
+
+    test "keeps answered_through" do
+      for value <- [0, 7, 9_223_372_036_854_775_807] do
+        batch =
+          []
+          |> raw()
+          |> Map.put("answered_through", value)
+
+        assert {:ok, %Envelope{answered_through: ^value}} = parse(batch)
+      end
+    end
+
+    test "refuses an answered_through that is not a non-negative integer within the bigint range" do
+      for value <- [-1, 1.0, "1", 9_223_372_036_854_775_808] do
+        batch =
+          []
+          |> raw()
+          |> Map.put("answered_through", value)
+
+        assert parse(batch) == {:error, "answered_through must be a non-negative integer"}
+      end
+    end
+
     test "refuses an instance id that is not a string" do
       assert parse(%{raw([]) | "instance_id" => 1}) == {:error, "instance_id must be a string"}
     end

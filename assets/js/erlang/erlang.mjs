@@ -114,6 +114,10 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "++", [left, right]);
     }
 
+    if (left.data.length === 0) {
+      return right;
+    }
+
     const data = left.data.concat(Type.isList(right) ? right.data : [right]);
 
     return Type.isProperList(right) ? Type.list(data) : Type.improperList(data);
@@ -127,7 +131,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarith", "erlang", "-", [number]);
     }
 
-    return number.value == 0 ? number : Type[number.type](-number.value);
+    return Type[number.type](-number.value);
   },
   // End -/1
   // Deps: []

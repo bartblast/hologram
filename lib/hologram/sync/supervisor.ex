@@ -104,14 +104,17 @@ defmodule Hologram.Sync.Supervisor do
   # Named, so a session that finds the log replaced can wake it (see `Hologram.Sync.Session`).
   defp dispatcher_child(instance) do
     {Dispatcher,
+     doubts: &FinalSeq.doubts/0,
+     final_checked: &FinalSeq.checked?/0,
      handler: &Live.route/4,
      instance: instance,
      name: instance.dispatcher,
      notifications: instance.sync_notifications,
      on_loss: &cut_sessions_on_loss/0,
-     publish: &FinalSeq.publish/2,
+     publish: &FinalSeq.publish/3,
      published: &FinalSeq.published/0,
-     read_edge: instance.read_edge}
+     read_edge: instance.read_edge,
+     vouch: &FinalSeq.vouch/2}
   end
 
   defp instance(opts), do: Keyword.get_lazy(opts, :instance, &Instance.default/0)

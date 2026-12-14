@@ -85,6 +85,18 @@ defmodule Hologram.DB.Instance.Store do
   end
 
   @doc """
+  Returns the doubt counter of the instance with the given id (see `Hologram.Sync.FinalSeq`), or nil
+  when `put_new_doubts/2` put none.
+  """
+  @spec doubts(String.t()) :: :atomics.atomics_ref() | nil
+  def doubts(instance_id) do
+    case :ets.lookup(@table, {:doubts, instance_id}) do
+      [{_key, ref}] -> ref
+      [] -> nil
+    end
+  end
+
+  @doc """
   Ends the lease of the given instance: it's shared with no process and claims no process any
   more, and every process of its test is told the test has ended.
   """
@@ -107,7 +119,8 @@ defmodule Hologram.DB.Instance.Store do
   Returns what `put_final_seq/2` put last for the instance with the given id, or nil when it put
   nothing.
   """
-  @spec final_seq(String.t()) :: {:atomics.atomics_ref(), String.t() | nil} | nil
+  @spec final_seq(String.t()) ::
+          {:atomics.atomics_ref(), String.t() | nil, String.t() | nil} | nil
   def final_seq(instance_id) do
     case :ets.lookup(@table, {:final_seq, instance_id}) do
       [{_key, published}] -> published
@@ -155,12 +168,26 @@ defmodule Hologram.DB.Instance.Store do
   end
 
   @doc """
-  Keeps the cell and the digest of the sync tokens the instance with the given id publishes its
-  final limit with (see `Hologram.Sync.FinalSeq`).
+  Keeps the cell, the digest of the sync tokens and the server run the instance with the given id
+  publishes its final limit with (see `Hologram.Sync.FinalSeq`).
   """
-  @spec put_final_seq(String.t(), {:atomics.atomics_ref(), String.t() | nil}) :: :ok
+  @spec put_final_seq(
+          String.t(),
+          {:atomics.atomics_ref(), String.t() | nil, String.t() | nil}
+        ) :: :ok
   def put_final_seq(instance_id, published) do
     :ets.insert(@table, {{:final_seq, instance_id}, published})
+
+    :ok
+  end
+
+  @doc """
+  Keeps the given doubt counter for the instance with the given id (see `Hologram.Sync.FinalSeq`)
+  unless one is kept for it already.
+  """
+  @spec put_new_doubts(String.t(), :atomics.atomics_ref()) :: :ok
+  def put_new_doubts(instance_id, ref) do
+    :ets.insert_new(@table, {{:doubts, instance_id}, ref})
 
     :ok
   end
