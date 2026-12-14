@@ -1,0 +1,210 @@
+defmodule Hologram.Compiler.Bytecode do
+  @moduledoc """
+  Compiles a module's BEAM bytecode to JavaScript.
+
+  The output is an IIFE that declares the module's constants once, then registers every compiled
+  function with `Interpreter.defineErlangFunction`, local functions with `isExported` false. Each
+  function takes its arguments as the registers `x0`, `x1`, ... and declares every other register
+  and local it uses at its top. A function without labels, jumps or a catch block is straight
+  code. Any other function runs a labeled loop around a switch on `label`, one case per label,
+  consecutive cases falling through like BEAM code, wrapped in `try` when it has a catch block.
+
+  The layout handles labels and line instructions itself and sends every other instruction to
+  the instruction family that claims its key: the opcode, or `{opcode, name}` for instructions
+  like `{:test, :is_list, ...}` or `{:bif, :raise, ...}`, which is looked up first. A family
+  module has `instructions/0`, returning the keys it claims, and
+  `encode(instruction, context) :: {iodata, context}`, using the helpers of
+  `Hologram.Compiler.Bytecode.Context`. The statements it returns must:
+
+    1. use only declared names: registers and locals recorded through the context helpers,
+       constants, local functions and the runtime globals,
+    2. wrap any temporary declaration in its own `{ ... }` block, since all cases of a switch
+       share one scope,
+    3. jump only through `Context.jump/2` (`continue body;` also works from inside the family's
+       own loop),
+    4. never fall through after a jump or a return,
+    5. write the current location (`context.location`) onto the function's frame with
+       `Interpreter.setFrameLocation(file, line)` before a call or a raise, since frames are
+       registered without a file or line,
+    6. never change a term in place: each constant is one JS object shared by every call, so
+       neither compiled code nor the runtime functions it calls may mutate a term they get.
+  """
+
+  alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Bytecode.Instructions
+  alias Hologram.Compiler.Encoder
+
+  @families [
+    Instructions.Moves,
+    Instructions.Calls,
+    Instructions.Collections,
+    Instructions.Binaries,
+    Instructions.Exceptions,
+    Instructions.Funs
+  ]
+
+  @register_kinds [:x, :y, :fr]
+
+  @doc """
+  Returns the JS of the given module, encoding its instructions with the given families.
+
+  Functions the BEAM implements in C (BIFs, whose BEAM code is a stub) are skipped: they stay
+  hand-written. Raises `Hologram.CompileError` for an instruction no family claims, and
+  `ArgumentError` when two families claim one key.
+  """
+  @spec compile(BeamFile.t(), [module]) :: String.t()
+  def compile(%BeamFile{} = beam_file, families \\ @families) do
+    table = build_table(families)
+    module_context = Context.new(beam_file)
+
+    {functions_js, context} =
+      beam_file.functions
+      |> Enum.filter(&Map.has_key?(module_context.functions, {&1.name, &1.arity}))
+      |> Enum.map_reduce(module_context, &compile_function(&1, &2, beam_file.exports, table))
+
+    IO.iodata_to_binary(["(() => {\n", constants_js(context), functions_js, "})();\n"])
+  end
+
+  defp build_table(families) do
+    for family <- families, key <- family.instructions(), reduce: %{} do
+      table -> put_family(table, key, family)
+    end
+  end
+
+  defp put_family(table, key, family) do
+    case table do
+      %{^key => other} ->
+        raise ArgumentError, "#{inspect(other)} and #{inspect(family)} both claim #{inspect(key)}"
+
+      _no_family ->
+        Map.put(table, key, family)
+    end
+  end
+
+  defp compile_function(function, module_context, exports, table) do
+    function_context = Context.for_function(module_context, function)
+
+    {body_js, context} =
+      Enum.map_reduce(function.body, function_context, &compile_instruction(&1, &2, table))
+
+    loop? =
+      context.jumps? or context.catch != nil or
+        Enum.any?(function.body, &match?({:label, _label}, &1))
+
+    params = Enum.map_join(0..(function.arity - 1)//1, ", ", &"x#{&1}")
+    exported? = MapSet.member?(exports, {function.name, function.arity})
+
+    js = [
+      "const ",
+      Map.fetch!(context.functions, {function.name, function.arity}),
+      " = Interpreter.defineErlangFunction(",
+      encode_atom(context.module),
+      ", ",
+      encode_atom(function.name),
+      ", ",
+      Integer.to_string(function.arity),
+      ", (",
+      params,
+      ") => {\n",
+      declarations_js(context),
+      if(loop?, do: loop_js(context, body_js), else: body_js),
+      if(exported?, do: "});\n", else: "}, false);\n")
+    ]
+
+    {js, context}
+  end
+
+  defp compile_instruction({:label, label}, context, _table), do: {"case #{label}:\n", context}
+
+  defp compile_instruction({:line, [{:location, file, line}]}, context, _table),
+    do: {[], %{context | location: {file, line}}}
+
+  defp compile_instruction({:line, []}, context, _table), do: {[], %{context | location: nil}}
+
+  defp compile_instruction(instruction, context, _table)
+       when is_tuple(instruction) and elem(instruction, 0) in [:executable_line, :debug_line],
+       do: {[], context}
+
+  defp compile_instruction(instruction, context, table) do
+    {js, context} = family!(instruction, context, table).encode(instruction, context)
+    {[js, "\n"], context}
+  end
+
+  defp family!(instruction, context, table) do
+    keys = instruction_keys(instruction)
+
+    case Enum.find_value(keys, &Map.get(table, &1)) do
+      nil ->
+        raise Hologram.CompileError,
+          message:
+            "the bytecode compiler can't compile the #{key_name(hd(keys))} instruction yet, " <>
+              "in #{Exception.format_mfa(context.module, context.function, context.arity)}"
+
+      family ->
+        family
+    end
+  end
+
+  # An atom second element names the test or BIF (nil is the [] operand, not a name).
+  defp instruction_keys(opcode) when is_atom(opcode), do: [opcode]
+
+  defp instruction_keys(instruction) do
+    opcode = elem(instruction, 0)
+    name = if tuple_size(instruction) > 1, do: elem(instruction, 1)
+
+    if is_atom(name) and name != nil, do: [{opcode, name}, opcode], else: [opcode]
+  end
+
+  defp key_name({opcode, name}), do: "#{opcode} #{name}"
+
+  defp key_name(opcode), do: Atom.to_string(opcode)
+
+  defp constants_js(%Context{constant_order: []}), do: []
+
+  defp constants_js(context) do
+    constants =
+      context.constant_order
+      |> Enum.reverse()
+      |> Enum.map_join(", ", fn term ->
+        {name, js} = Map.fetch!(context.constants, term)
+        "#{name} = #{js}"
+      end)
+
+    ["const ", constants, ";\n"]
+  end
+
+  # Params aren't declared, x0 always is: a call writes it even in a function of arity 0.
+  defp declarations_js(context) do
+    registers =
+      context.registers
+      |> MapSet.put({:x, 0})
+      |> Enum.reject(fn {kind, n} -> kind == :x and n < context.arity end)
+      |> Enum.sort_by(fn {kind, n} -> {Enum.find_index(@register_kinds, &(&1 == kind)), n} end)
+      |> Enum.map(fn {kind, n} -> "#{kind}#{n}" end)
+
+    case registers ++ Enum.sort(context.locals) do
+      [] -> []
+      names -> ["let ", Enum.join(names, ", "), ";\n"]
+    end
+  end
+
+  defp loop_js(context, body_js) do
+    switch_js = ["switch (label) {\ncase #{context.entry}:\n", body_js, "}\n"]
+
+    loop_js =
+      if context.catch do
+        ["body: for (;;) try {\n", switch_js, "} catch (error) {\n", context.catch, "\n}\n"]
+      else
+        ["body: for (;;) {\n", switch_js, "}\n"]
+      end
+
+    ["let label = #{context.entry};\n", loop_js]
+  end
+
+  defp encode_atom(atom) do
+    atom
+    |> Atom.to_string()
+    |> Encoder.encode_as_string()
+  end
+end

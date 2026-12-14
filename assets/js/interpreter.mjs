@@ -574,22 +574,35 @@ export default class Interpreter {
     }
   }
 
-  static defineErlangFunction(moduleExName, functionName, arity, jsFunction) {
+  // Returns the registered wrapper. Local functions (isExported false) are
+  // callable through the module proxy but stay out of __exports__.
+  static defineErlangFunction(
+    moduleExName,
+    functionName,
+    arity,
+    jsFunction,
+    isExported = true,
+  ) {
     const moduleJsName = Interpreter.moduleJsName(moduleExName);
     const functionArityStr = `${functionName}/${arity}`;
 
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName, "erlang");
 
-    globalThis[moduleJsName][functionArityStr] =
-      Interpreter.#buildFrameTrackingWrapper(
-        moduleExName,
-        functionName,
-        arity,
-        null,
-        jsFunction,
-      );
+    const wrapper = Interpreter.#buildFrameTrackingWrapper(
+      moduleExName,
+      functionName,
+      arity,
+      null,
+      jsFunction,
+    );
 
-    globalThis[moduleJsName].__exports__.add(functionArityStr);
+    globalThis[moduleJsName][functionArityStr] = wrapper;
+
+    if (isExported) {
+      globalThis[moduleJsName].__exports__.add(functionArityStr);
+    }
+
+    return wrapper;
   }
 
   // Registers the clause heads a manually ported function stands in for, so its
@@ -1451,6 +1464,18 @@ export default class Interpreter {
     const frame = CallStack.peek();
 
     if (frame) {
+      frame.line = line;
+    }
+  }
+
+  // Like setFrameLine(), but also records the source file, for code compiled
+  // from BEAM bytecode, whose functions are registered without a file and can
+  // have lines in other files (an included header).
+  static setFrameLocation(file, line) {
+    const frame = CallStack.peek();
+
+    if (frame) {
+      frame.file = file;
       frame.line = line;
     }
   }
