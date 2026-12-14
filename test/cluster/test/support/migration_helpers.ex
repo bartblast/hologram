@@ -12,6 +12,7 @@ defmodule HologramClusterTests.MigrationHelpers do
   alias Hologram.DB.Mapper
   alias Hologram.DB.ModelHistory
   alias Hologram.Entity.Model
+  alias Hologram.Migration.History
   alias Hologram.Migration.Loader
   alias Hologram.Migrator
   alias Hologram.Reflection
@@ -141,6 +142,17 @@ defmodule HologramClusterTests.MigrationHelpers do
   end
 
   @doc """
+  Returns the client digest a tab built at the given version greets with: the data model digest
+  the migration table records for it, combined with the versions of the files up to it.
+  """
+  @spec recorded_client_digest(String.t()) :: String.t()
+  def recorded_client_digest(version) do
+    version
+    |> recorded_digest()
+    |> versions_client_digest(version)
+  end
+
+  @doc """
   Returns the data model digest the migration table records for the given version.
   """
   @spec recorded_digest(String.t()) :: String.t()
@@ -154,6 +166,18 @@ defmodule HologramClusterTests.MigrationHelpers do
 
       ModelHistory.decode_digest(data_model_digest)
     end)
+  end
+
+  @doc """
+  Returns the client digest of the given data model digest with the versions of the files up to
+  the given version, as a build of that point would carry it.
+  """
+  @spec versions_client_digest(String.t(), String.t()) :: String.t()
+  def versions_client_digest(data_model_digest, version) do
+    versions =
+      for %{version: file_version} <- migrations(), file_version <= version, do: file_version
+
+    History.client_digest(data_model_digest, versions)
   end
 
   @doc """

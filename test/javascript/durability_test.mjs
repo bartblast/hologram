@@ -2376,16 +2376,21 @@ describe("Durability", () => {
 
       sinon.stub(Date, "now").returns(1_000);
 
+      let timeout;
+
       try {
         const opened = await Promise.race([
           Durability.open().then(() => true),
-          new Promise((resolve) => setTimeout(() => resolve(false), 500)),
+          new Promise((resolve) => {
+            timeout = setTimeout(() => resolve(false), 500);
+          }),
         ]);
 
         assert.isTrue(opened);
         assert.equal(Durability.mode, "indexeddb");
         assert.equal(Durability.inFlight, 1);
       } finally {
+        clearTimeout(timeout);
         held = false;
         other.db.close();
       }

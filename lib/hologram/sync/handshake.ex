@@ -16,6 +16,7 @@ defmodule Hologram.Sync.Handshake do
   alias Hologram.DB.Codec
   alias Hologram.DB.QueryCache
   alias Hologram.Entity.Model
+  alias Hologram.Migration.History
   alias Hologram.Policy
   alias Hologram.StaleDataModelError
   alias Hologram.Sync.Frame
@@ -103,7 +104,7 @@ defmodule Hologram.Sync.Handshake do
     cond do
       not Model.exists?() -> :no_sync
       protocol_version != Frame.protocol_version() -> {:reload, :protocol_version}
-      true -> sync_model(greeting, page, data_model_digest, Model.digest())
+      true -> sync_model(greeting, page, data_model_digest, History.client_digest())
     end
   rescue
     StaleDataModelError -> :held

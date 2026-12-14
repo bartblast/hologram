@@ -457,14 +457,18 @@ export default class Bitstring {
       };
     }
 
+    // The Number builder uses 32-bit bitwise ops, which keep only the low 32 bits
+    // of the value, so it's exact only for segments of 32 bits or less.
+    // Wider segments and values outside the safe integer range go to the BigInt builder.
     if (
+      $.calculateSegmentBitCount(segment) <= 32 &&
       value >= BigInt(Number.MIN_SAFE_INTEGER) &&
       value <= BigInt(Number.MAX_SAFE_INTEGER)
     ) {
-      return $.#fromSegmentWithIntegerWithinNumberRangeValue(segment);
+      return $.#fromSegmentWithIntegerValueUpTo32Bits(segment);
     }
 
-    return $.#fromSegmentWithIntegerOutsideNumberRangeValue(segment);
+    return $.#fromSegmentWithIntegerValueAsBigInt(segment);
   }
 
   static fromSegmentWithStringValue(segment) {
@@ -1100,7 +1104,10 @@ export default class Bitstring {
     return sign * Math.pow(2, exponent - 15) * (1 + fraction / 1024);
   }
 
-  static #fromSegmentWithIntegerWithinNumberRangeValue(segment) {
+  // Expects a segment of 32 bits or less with a safe integer value.
+  // Bitwise ops convert the value to 32 bits, keeping its low 32 bits,
+  // and only the low bitCount bits end up in the segment, so the result is exact.
+  static #fromSegmentWithIntegerValueUpTo32Bits(segment) {
     const numberValue = Number(segment.value.value);
     const isLittleEndian = $.#isLittleEndian(segment);
 
@@ -1146,22 +1153,14 @@ export default class Bitstring {
       };
     }
 
-    // Hybrid approach: bitwise operations for small integers, division for larger ones
-    const usesBitwiseOps = Math.abs(numberValue) < 0x100000000; // 2^32
-
     if (isLittleEndian) {
       // Little endian: LSB first
 
       let remainingValue = numberValue;
 
       for (let i = 0; i < completeBytes; i++) {
-        if (usesBitwiseOps) {
-          bytesArray[i] = remainingValue & 0xff;
-          remainingValue = remainingValue >>> 8;
-        } else {
-          bytesArray[i] = remainingValue % 256;
-          remainingValue = Math.floor(remainingValue / 256);
-        }
+        bytesArray[i] = remainingValue & 0xff;
+        remainingValue = remainingValue >>> 8;
       }
 
       // Handle leftover bits
@@ -1174,57 +1173,23 @@ export default class Bitstring {
     } else {
       // Big endian: MSB first
 
-      if (usesBitwiseOps) {
-        // Fast bit shifting approach for small integers
+      const totalBitsInInteger = 32;
 
-        const totalBitsInInteger = 32;
+      // Shift the segment's bits to the top of the 32-bit integer
+      const initialShift = totalBitsInInteger - bitCount;
 
-        // Calculate shift to align with MSB
+      let shiftedValue = numberValue << initialShift;
 
-        const initialShift = totalBitsInInteger - bitCount;
+      // For complete bytes
+      for (let i = 0; i < completeBytes; i++) {
+        bytesArray[i] = (shiftedValue >>> (totalBitsInInteger - 8)) & 0xff;
+        shiftedValue = shiftedValue << 8;
+      }
 
-        let shiftedValue =
-          initialShift > 0 ? numberValue << initialShift : numberValue;
-
-        // For complete bytes
-        for (let i = 0; i < completeBytes; i++) {
-          bytesArray[i] = (shiftedValue >>> (totalBitsInInteger - 8)) & 0xff;
-          shiftedValue = shiftedValue << 8;
-        }
-
-        // Handle leftover bits
-        if (leftoverBits > 0) {
-          bytesArray[completeBytes] =
-            (shiftedValue >>> (totalBitsInInteger - 8)) & 0xff;
-        }
-      } else {
-        // Division approach for larger integers
-
-        let remainingValue = numberValue;
-
-        // For big-endian, we need to start with the most significant bits
-        // Calculate bytes from most significant to least significant
-        for (let i = 0; i < completeBytes; i++) {
-          // Calculate how many bits we still need to shift
-          const bitsToShift = (completeBytes - i - 1) * 8 + leftoverBits;
-
-          // Create a divisor based on that shift
-          const divisor = Math.pow(2, bitsToShift);
-
-          // Extract the current byte
-          const byteValue = Math.floor(remainingValue / divisor);
-          bytesArray[i] = byteValue & 0xff;
-
-          // Remove the processed bits
-          remainingValue = remainingValue % divisor;
-        }
-
-        // Handle leftover bits
-        if (leftoverBits > 0) {
-          // For leftover bits, we shift them to the most significant bits of the last byte
-          bytesArray[completeBytes] =
-            (remainingValue << (8 - leftoverBits)) & 0xff;
-        }
+      // Handle leftover bits
+      if (leftoverBits > 0) {
+        bytesArray[completeBytes] =
+          (shiftedValue >>> (totalBitsInInteger - 8)) & 0xff;
       }
     }
 
@@ -1237,7 +1202,7 @@ export default class Bitstring {
     };
   }
 
-  static #fromSegmentWithIntegerOutsideNumberRangeValue(segment) {
+  static #fromSegmentWithIntegerValueAsBigInt(segment) {
     const value = segment.value.value;
     const isLittleEndian = $.#isLittleEndian(segment);
 

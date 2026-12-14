@@ -287,6 +287,15 @@ defmodule HologramFeatureTests.OperatorsTest do
       |> click(css("button[id='^ (pinned binary in bitstring pattern)']"))
       |> assert_text(css("#result"), inspect("c"))
     end
+
+    feature "<<>> (wide integer segment)", %{session: session} do
+      expected = inspect(<<1::64, -1::40>>)
+
+      session
+      |> visit(OperatorsPage)
+      |> click(css("button[id='<<>> (wide integer segment)']"))
+      |> assert_text(css("#result"), expected)
+    end
   end
 
   describe "comparison operators" do
