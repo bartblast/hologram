@@ -4617,18 +4617,18 @@ describe("Interpreter", () => {
 
     afterEach(() => {
       delete globalThis.Erlang_Aaa_Bbb;
+      delete globalThis.Erlang_Ddd;
     });
 
     it("initiates the module global var if it is not initiated yet", () => {
+      assert.isUndefined(globalThis.Erlang_Ddd);
+
       Interpreter.defineAsyncErlangFunction("ddd", "my_fun_d", 3, async () =>
         Type.atom("ok"),
       );
 
       assert.isDefined(globalThis.Erlang_Ddd);
       assert.isDefined(globalThis.Erlang_Ddd["my_fun_d@async/3"]);
-
-      // cleanup
-      delete globalThis.Erlang_Ddd;
     });
 
     it("defines the function under the async key, next to the port", async () => {
@@ -5471,17 +5471,17 @@ describe("Interpreter", () => {
 
     afterEach(() => {
       delete globalThis.Elixir_Aaa_Bbb;
+      delete globalThis.Elixir_Ddd;
       ERTS.moduleMetadata = {};
     });
 
     it("initiates the module global var if it is not initiated yet", () => {
+      assert.isUndefined(globalThis.Elixir_Ddd);
+
       Interpreter.defineElixirFunctionCopy("Ddd", "my_fun_d", 4, "public", []);
 
       assert.isDefined(globalThis.Elixir_Ddd);
       assert.isDefined(globalThis.Elixir_Ddd["my_fun_d@async/4"]);
-
-      // cleanup
-      delete globalThis.Elixir_Ddd;
     });
 
     it("defines the copy under the async key, next to the function", async () => {
