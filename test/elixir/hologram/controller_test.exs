@@ -2294,7 +2294,9 @@ defmodule Hologram.ControllerTest do
                sub_receipt_adds
     end
 
-    test "embeds a receipt entry in the response for a subscription another command already added" do
+    # The binding keeps the authorization it was made with, so a receipt signed for the current
+    # user could fail to restore it.
+    test "embeds no receipt entry in the response for a subscription another command already added" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
       :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
 
@@ -2311,11 +2313,7 @@ defmodule Hologram.ControllerTest do
 
       %{"subReceiptAdds" => sub_receipt_adds} = Jason.decode!(conn.resp_body)
 
-      assert [
-               4,
-               %{"t" => "l", "d" => [%{"t" => "t", "d" => ["aroom_a", "smy_target_1", _token]}]}
-             ] =
-               sub_receipt_adds
+      assert sub_receipt_adds == serialized_term([])
     end
 
     test "embeds a drop entry in the response for each newly-dropped subscription" do

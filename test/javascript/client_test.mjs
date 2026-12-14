@@ -3078,9 +3078,10 @@ describe("Client", () => {
     });
 
     // The server picked the echoes' targets from the subscriptions the command was sent with. When
-    // the reply names each echo's channel, an echo goes only where the tab holds the receipt for
-    // its {channel, target}: after a navigation the registry answers for the page mounted since,
-    // which can hold the target cid without that subscription.
+    // the reply names each echo's channel and the page the command was sent from has been left, an
+    // echo goes only where the tab holds the receipt for its {channel, target}: the registry answers
+    // for the page mounted since, which can hold the target cid without that subscription. While
+    // the page is still the one mounted, the targets are its own subscriptions.
     describe("with selfEchoChannels", () => {
       const roomA = Type.atom("room_a");
       const roomB = Type.atom("room_b");
@@ -3109,7 +3110,7 @@ describe("Client", () => {
         });
       };
 
-      it("schedules an echo whose {channel, target} the registry holds", async () => {
+      it("schedules an echo whose {channel, target} the registry holds, once the page has been left", async () => {
         App.subscriptionReceiptRegistry.merge(
           Type.list([receipt(roomA)]),
           Type.list(),
@@ -3117,7 +3118,7 @@ describe("Client", () => {
 
         stubEchoReply({channels: [roomA], echoes: [echo("self_echo")]});
 
-        await Client.sendCommand(command);
+        await Client.sendCommand(command, 2);
         await waitForEventLoop();
 
         sinon.assert.calledOnceWithExactly(
@@ -3127,7 +3128,7 @@ describe("Client", () => {
         );
       });
 
-      it("skips an echo whose {channel, target} the registry lacks", async () => {
+      it("skips an echo whose {channel, target} the registry lacks, once the page has been left", async () => {
         App.subscriptionReceiptRegistry.merge(
           Type.list([receipt(roomB)]),
           Type.list(),
@@ -3138,7 +3139,7 @@ describe("Client", () => {
           echoes: [echo("self_echo_a"), echo("self_echo_b")],
         });
 
-        await Client.sendCommand(command);
+        await Client.sendCommand(command, 2);
         await waitForEventLoop();
 
         sinon.assert.calledOnceWithExactly(
@@ -3182,13 +3183,28 @@ describe("Client", () => {
         sinon.assert.notCalled(schedulePushedActionStub);
       });
 
-      it("skips an echo whose target is registered but holds no receipt", async () => {
+      it("skips an echo whose target is registered but holds no receipt, once the page has been left", async () => {
         stubEchoReply({channels: [roomA], echoes: [echo("self_echo")]});
 
-        await Client.sendCommand(command);
+        await Client.sendCommand(command, 2);
         await waitForEventLoop();
 
         sinon.assert.notCalled(schedulePushedActionStub);
+      });
+
+      // Another command on the page put the same subscription first, and its reply, with the
+      // receipt, is still on its way.
+      it("schedules an echo whose target holds no receipt while the page is still the one mounted", async () => {
+        stubEchoReply({channels: [roomA], echoes: [echo("self_echo")]});
+
+        await Client.sendCommand(command, 3);
+        await waitForEventLoop();
+
+        sinon.assert.calledOnceWithExactly(
+          schedulePushedActionStub,
+          echo("self_echo"),
+          [],
+        );
       });
     });
 

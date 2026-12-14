@@ -630,11 +630,13 @@ export default class Client {
       // that page, the way SSE skips a pushed action for a cid the page does not hold. The server
       // picked the targets from the subscriptions the command was sent with, so one of them can
       // be a component only the page since left had, or one the page mounted since holds without
-      // the subscription. So an echo also needs the receipt for its {channel, target}, checked
-      // after the merge so that a subscription the command itself made passes. A reply from a
-      // server of an earlier release names no channels, and its echoes get the target check alone.
+      // the subscription. So once the page the command was sent from has been left, an echo also
+      // needs the receipt for its {channel, target}. While that page is still the one mounted, the
+      // targets are its own subscriptions, and the receipt check is skipped: a receipt another
+      // command's reply carries may still be on its way. A reply from a server of an earlier release
+      // names no channels, and its echoes get the target check alone.
       const selfEchoChannels =
-        serializedSelfEchoChannels === undefined
+        serializedSelfEchoChannels === undefined || !Hologram.isPageLeft(epoch)
           ? null
           : Deserializer.deserialize(serializedSelfEchoChannels).data;
 
