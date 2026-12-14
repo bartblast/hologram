@@ -7,6 +7,11 @@ import KeyOrder from "./key_order.mjs";
 // it's built, so a put or a delete returns a new map and the old one keeps its
 // contents. A put that gives a stored key the value object it already holds,
 // and a delete of a missing key, return the same map.
+//
+// It iterates in its stored order, KeyOrder. That matches the BEAM's order
+// when at most one key is a top-level atom and no key is or holds a pid, port,
+// reference or fun. Atoms are numbered by first use in the running client, so
+// for keys holding atoms the order can differ between page loads.
 export default class FlatMap {
   static MAX_SIZE = 32;
 
@@ -46,6 +51,18 @@ export default class FlatMap {
     return new FlatMap(keys, values);
   }
 
+  // Returns new [key, value] pairs in iteration order.
+  static entries(map) {
+    const size = map.keys.length;
+    const entries = new Array(size);
+
+    for (let i = 0; i < size; ++i) {
+      entries[i] = [map.keys[i], map.values[i]];
+    }
+
+    return entries;
+  }
+
   static get(map, key) {
     const index = FlatMap.indexOf(map, key);
 
@@ -77,6 +94,12 @@ export default class FlatMap {
     }
 
     return -low - 1;
+  }
+
+  // Returns the map's own keys array, so callers must never change it: a sort or
+  // a push would break the binary search, or every map for EMPTY.
+  static keys(map) {
+    return map.keys;
   }
 
   // Returns null when the map is full and the key is new: the caller moves the
@@ -123,5 +146,11 @@ export default class FlatMap {
 
   static size(map) {
     return map.keys.length;
+  }
+
+  // Returns the map's own values array, so callers must never change it, as
+  // with keys.
+  static values(map) {
+    return map.values;
   }
 }
