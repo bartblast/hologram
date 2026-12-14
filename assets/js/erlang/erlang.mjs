@@ -1384,7 +1384,7 @@ const Erlang = {
 
       // Spec: Module and Function must be atoms, Arity must be an integer.
       // OTP raises badarg when any component has the wrong shape; without
-      // this check we'd reach .value on the wrong term and either throw
+      // this check we'd read the accessors on the wrong term and either throw
       // (relabelled by the outer wrapper) or build a malformed function.
       if (
         !Type.isAtom(moduleResult.term) ||
