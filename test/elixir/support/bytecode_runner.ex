@@ -244,12 +244,14 @@ defmodule Hologram.Test.BytecodeRunner do
 
   # An absolute file URL, since a path relative to the script breaks when the tmp dir goes through
   # a symlink (node resolves the script's real path). Path.expand/1 gives forward slashes, also on
-  # Windows, where the URL needs a third slash before the drive letter.
+  # Windows, where the URL needs a third slash before the drive letter. Every character but the
+  # unreserved ones and the path and drive separators is escaped, so a # or ? in the path isn't
+  # read as a fragment or query.
   defp import_url(path_in_root) do
     path =
       @root
       |> Path.join(path_in_root)
-      |> URI.encode()
+      |> URI.encode(&(URI.char_unreserved?(&1) or &1 in ~c"/:"))
 
     if String.starts_with?(path, "/"), do: "file://" <> path, else: "file:///" <> path
   end
