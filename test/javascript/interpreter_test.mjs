@@ -4499,6 +4499,38 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(result, Type.atom("expr_a"));
     });
 
+    it("returns the registered wrapper", () => {
+      const result = Interpreter.defineErlangFunction(
+        "aaa_bbb",
+        "my_fun_c",
+        0,
+        () => Type.atom("expr_c"),
+      );
+
+      assert.strictEqual(result, globalThis.Erlang_Aaa_Bbb["my_fun_c/0"]);
+    });
+
+    it("adds the function to the exports by default", () => {
+      assert.isTrue(globalThis.Erlang_Aaa_Bbb.__exports__.has("my_fun_a/2"));
+    });
+
+    it("registers a local function outside the exports", () => {
+      Interpreter.defineErlangFunction(
+        "aaa_bbb",
+        "my_fun_c",
+        0,
+        () => Type.atom("expr_c"),
+        false,
+      );
+
+      assert.deepStrictEqual(
+        globalThis.Erlang_Aaa_Bbb["my_fun_c/0"](),
+        Type.atom("expr_c"),
+      );
+
+      assert.isFalse(globalThis.Erlang_Aaa_Bbb.__exports__.has("my_fun_c/0"));
+    });
+
     describe("frame tracking", () => {
       beforeEach(() => {
         CallStack.reset();
