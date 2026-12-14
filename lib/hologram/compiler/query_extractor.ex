@@ -974,7 +974,7 @@ defmodule Hologram.Compiler.QueryExtractor do
 
   # A module the PLT holds is read from it, one it lacks is built into it, so that the next read of
   # it, by this walk or another, finds it. Looked up before the build is asked for: building
-  # nothing still lists the consolidated beams of the code path (see
+  # nothing still lists the consolidated beams (see
   # Hologram.Compiler.build_ir_plt/1).
   defp module_funs(module, ir_plt) do
     ir =

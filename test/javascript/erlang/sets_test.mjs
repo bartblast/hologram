@@ -3,15 +3,22 @@
 import {
   assert,
   assertBoxedError,
+  assertBoxedErrorAsync,
   assertBoxedFalse,
   assertBoxedTrue,
+  assertCallbackCantWaitError,
+  asyncFunFixture,
+  waitingFunFixture,
   buildArgumentErrorMsg,
   buildCaseClauseErrorMsg,
   buildErlangErrorMsg,
   buildFunctionClauseErrorMsg,
+  callsInOrder,
+  catchAsync,
   contextFixture,
   defineRuntimeGlobals,
   freeze,
+  syncFunFixture,
 } from "../support/helpers.mjs";
 
 import Erlang_Erlang from "../../../assets/js/erlang/erlang.mjs";
@@ -363,6 +370,96 @@ describe("Erlang_Sets", () => {
         errorFrame("sets", "filter", Type.list([atomAbc, set123])),
       ]);
     });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("raises when the fun waits", () => {
+      const fun = waitingFunFixture(["elem"], (_context) => Type.boolean(true));
+
+      assertCallbackCantWaitError(() => Erlang_Sets["filter/2"](fun, set123));
+    });
+  });
+
+  // The server has no async version, so these have no Elixir consistency
+  // tests: the sync version's tests cover the behavior the two share.
+  describe("filter@async/2", () => {
+    const filter = Erlang_Sets["filter@async/2"];
+
+    const body = (context) => Erlang_Erlang[">/2"](context.vars.elem, integer1);
+
+    const expected = Erlang_Sets["from_list/2"](
+      Type.list([integer2, integer3]),
+      opts,
+    );
+
+    it("filters empty set", async () => {
+      const fun = asyncFunFixture(["elem"], body);
+
+      assert.deepStrictEqual(await filter(fun, emptySet), emptySet);
+    });
+
+    it("filters non-empty set with a callback that returns a value", async () => {
+      const fun = syncFunFixture(["elem"], body);
+
+      assert.deepStrictEqual(await filter(fun, set123), expected);
+    });
+
+    it("waits for each callback that returns a promise", async () => {
+      const calls = [];
+      const fun = asyncFunFixture(["elem"], body, calls);
+
+      assert.deepStrictEqual(await filter(fun, set123), expected);
+      assert.deepStrictEqual(
+        calls,
+        callsInOrder([integer1, integer2, integer3]),
+      );
+    });
+
+    it("raises FunctionClauseError if the first argument is not an anonymous function with arity 1", async () => {
+      const fun = asyncFunFixture(["x", "y"], body);
+
+      await assertBoxedErrorAsync(
+        () => filter(fun, set123),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":sets.filter/2", [fun, set123]),
+      );
+    });
+
+    it("raises FunctionClauseError if the second argument is not a set", async () => {
+      const fun = asyncFunFixture(["elem"], body);
+
+      await assertBoxedErrorAsync(
+        () => filter(fun, atomAbc),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":sets.filter/2", [fun, atomAbc]),
+      );
+    });
+
+    it("raises ErlangError at the first callback that resolves to a non-boolean", async () => {
+      const calls = [];
+
+      const fun = asyncFunFixture(
+        ["elem"],
+        (_context) => Type.atom("not_a_boolean"),
+        calls,
+      );
+
+      await assertBoxedErrorAsync(
+        () => filter(fun, set123),
+        "ErlangError",
+        buildErlangErrorMsg("{:bad_filter, :not_a_boolean}"),
+      );
+
+      assert.deepStrictEqual(calls, callsInOrder([integer1]));
+    });
+
+    it("error frame carries args", async () => {
+      const fun = asyncFunFixture(["elem"], body);
+      const caught = await catchAsync(() => filter(fun, atomAbc));
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        errorFrame("sets", "filter", Type.list([fun, atomAbc])),
+      ]);
+    });
   });
 
   describe("fold/3", () => {
@@ -531,6 +628,85 @@ describe("Erlang_Sets", () => {
           "fold",
           Type.list([atomAbc, Type.integer(0), set123]),
         ),
+      ]);
+    });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("raises when the fun waits", () => {
+      const fun = waitingFunFixture(["elem", "acc"], (_context) =>
+        Type.integer(0),
+      );
+
+      assertCallbackCantWaitError(() =>
+        Erlang_Sets["fold/3"](fun, Type.integer(0), set123),
+      );
+    });
+  });
+
+  // The server has no async version, so these have no Elixir consistency
+  // tests: the sync version's tests cover the behavior the two share.
+  describe("fold@async/3", () => {
+    const fold = Erlang_Sets["fold@async/3"];
+
+    const body = (context) =>
+      Interpreter.consOperator(context.vars.elem, context.vars.acc);
+
+    it("folds over an empty set", async () => {
+      const fun = asyncFunFixture(["elem", "acc"], body);
+
+      assert.deepStrictEqual(await fold(fun, emptyList, emptySet), emptyList);
+    });
+
+    it("folds over a non-empty set with a callback that returns a value", async () => {
+      const fun = syncFunFixture(["elem", "acc"], body);
+
+      assert.deepStrictEqual(
+        await fold(fun, emptyList, set123),
+        Type.list([integer3, integer2, integer1]),
+      );
+    });
+
+    it("waits for each callback that returns a promise", async () => {
+      const calls = [];
+      const fun = asyncFunFixture(["elem", "acc"], body, calls);
+
+      assert.deepStrictEqual(
+        await fold(fun, emptyList, set123),
+        Type.list([integer3, integer2, integer1]),
+      );
+
+      assert.deepStrictEqual(
+        calls,
+        callsInOrder([integer1, integer2, integer3]),
+      );
+    });
+
+    it("raises FunctionClauseError if the first argument is not an anonymous function with arity 2", async () => {
+      const fun = asyncFunFixture(["elem"], body);
+
+      await assertBoxedErrorAsync(
+        () => fold(fun, emptyList, set123),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":sets.fold/3", [fun, emptyList, set123]),
+      );
+    });
+
+    it("raises FunctionClauseError if the third argument is not a set", async () => {
+      const fun = asyncFunFixture(["elem", "acc"], body);
+
+      await assertBoxedErrorAsync(
+        () => fold(fun, emptyList, atomAbc),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":sets.fold/3", [fun, emptyList, atomAbc]),
+      );
+    });
+
+    it("error frame carries args", async () => {
+      const fun = asyncFunFixture(["elem", "acc"], body);
+      const caught = await catchAsync(() => fold(fun, emptyList, atomAbc));
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        errorFrame("sets", "fold", Type.list([fun, emptyList, atomAbc])),
       ]);
     });
   });

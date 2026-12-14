@@ -10,6 +10,7 @@ import {
 
 import App from "../../assets/js/app.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
+import Interpreter from "../../assets/js/interpreter.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import TrustedTypes from "../../assets/js/trusted_types.mjs";
 
@@ -53,6 +54,29 @@ describe("ScriptRegistry", () => {
         ["AAAAAAAA", deps],
         ["BBBBBBBB", deps],
       ]);
+    });
+
+    it("names each script as the one being defined while its define runs, and none after", () => {
+      const digests = [];
+
+      globalThis.Hologram.pendingScripts = [
+        {
+          define: () => digests.push(Interpreter.definingScriptDigest),
+          digest: "AAAAAAAA",
+        },
+        {
+          define: () => {
+            digests.push(Interpreter.definingScriptDigest);
+            throw new Error("define failed");
+          },
+          digest: "BBBBBBBB",
+        },
+      ];
+
+      assert.throws(() => ScriptRegistry.defineLoaded(deps), "define failed");
+
+      assert.deepStrictEqual(digests, ["AAAAAAAA", "BBBBBBBB"]);
+      assert.isNull(Interpreter.definingScriptDigest);
     });
 
     it("leaves no script pending", () => {

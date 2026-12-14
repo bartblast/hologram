@@ -729,9 +729,12 @@ const Erlang_Binary = {
         Type.list(),
       );
     } catch (error) {
-      // Re-raise with this arity's own identity - the BEAM reports the
-      // called function's frame, not the delegate's.
-      if (error.struct) {
+      // Re-raise a badarg with this arity's own identity - the BEAM reports
+      // the called function's frame, not the delegate's. Every error OTP's
+      // replace/4 raises is a badarg, so any other one is Hologram's own, like
+      // the error for a callback that can't be waited for, and is carried out
+      // unchanged.
+      if (error.struct && Type.isStruct(error.struct, "ArgumentError")) {
         Interpreter.raiseBifError("badarg", "binary", "replace", [
           subject,
           pattern,
@@ -744,6 +747,30 @@ const Erlang_Binary = {
   },
   // End replace/3
   // Deps: [:binary.replace/4]
+
+  // Start async replace/3
+  "replace@async/3": async (subject, pattern, replacement) => {
+    try {
+      return await Erlang_Binary["replace@async/4"](
+        subject,
+        pattern,
+        replacement,
+        Type.list(),
+      );
+    } catch (error) {
+      // As in the sync version, only a badarg gets this arity's identity.
+      if (error.struct && Type.isStruct(error.struct, "ArgumentError")) {
+        Interpreter.raiseBifError("badarg", "binary", "replace", [
+          subject,
+          pattern,
+          replacement,
+        ]);
+      }
+
+      throw error;
+    }
+  },
+  // End async replace/3
 
   // Start replace/4
   "replace/4": (subject, pattern, replacement, options) => {
@@ -977,15 +1004,25 @@ const Erlang_Binary = {
         let replacementResult;
 
         try {
-          replacementResult = Interpreter.callAnonymousFunction(replacement, [
-            matchedBitstring,
-          ]);
+          replacementResult = Interpreter.callAnonymousFunctionSync(
+            replacement,
+            [matchedBitstring],
+          );
         } catch (error) {
           // OTP's replace/4 ends its body with a catch-all over every kind, so
           // whatever the replacement fun raises, throws or exits with leaves
           // this function as badarg instead. A fault in the runtime itself is
-          // not one of those and is carried out unchanged.
-          if (error instanceof HologramBoxedError) {
+          // not one of those and is carried out unchanged, and neither is
+          // Hologram's own misuse error, like the one for a fun that awaits a
+          // task or for a callback inside the fun that can't be waited for,
+          // which nothing raises on the BEAM.
+          if (
+            error instanceof HologramBoxedError &&
+            !(
+              error.struct &&
+              Type.isStruct(error.struct, "Hologram.MisuseError")
+            )
+          ) {
             raiseBadarg();
           }
 
@@ -1199,6 +1236,99 @@ const Erlang_Binary = {
   },
   // End replace/4
   // Deps: [:erlang.iolist_to_binary/1, :binary.compile_pattern/1, :binary.match/3, :binary.split/3]
+
+  // Start async replace/4
+  "replace@async/4": async (subject, pattern, replacement, options) => {
+    if (!Type.isAnonymousFunction(replacement) || replacement.arity !== 1) {
+      return Erlang_Binary["replace/4"](subject, pattern, replacement, options);
+    }
+
+    // A first run of the sync version, with a stand-in for the replacement
+    // fun that records each match, lists the matches in the order the sync
+    // version calls the fun. The stand-in is a copy of the fun with other
+    // clauses. Whatever the first run raises comes from checking the args,
+    // before any call of the fun, so a run with the fun itself raises it too,
+    // with the fun in the error frame. A second run puts the awaited results
+    // in.
+    const standIn = (body) => ({
+      ...replacement,
+      clauses: [
+        {
+          params: (_context) => [Type.variablePattern("matched")],
+          guards: [],
+          body: (context) => body(context.vars.matched),
+        },
+      ],
+    });
+
+    const matches = [];
+
+    try {
+      Erlang_Binary["replace/4"](
+        subject,
+        pattern,
+        standIn((matched) => {
+          matches.push(matched);
+          return matched;
+        }),
+        options,
+      );
+    } catch (error) {
+      if (error instanceof HologramBoxedError) {
+        Erlang_Binary["replace/4"](subject, pattern, replacement, options);
+      }
+
+      throw error;
+    }
+
+    const raiseBadarg = () => {
+      Interpreter.raiseBifError("badarg", "binary", "replace", [
+        subject,
+        pattern,
+        replacement,
+        options,
+      ]);
+    };
+
+    const results = [];
+
+    for (const matched of matches) {
+      let result;
+
+      try {
+        result = await Interpreter.asyncCallAnonymousFunction(replacement, [
+          matched,
+        ]);
+      } catch (error) {
+        // Whatever the fun raises, throws or exits with leaves as badarg, but
+        // Hologram's own misuse error, as in the sync version.
+        if (
+          error instanceof HologramBoxedError &&
+          !(error.struct && Type.isStruct(error.struct, "Hologram.MisuseError"))
+        ) {
+          raiseBadarg();
+        }
+
+        throw error;
+      }
+
+      if (!Type.isBinary(result)) {
+        raiseBadarg();
+      }
+
+      results.push(result);
+    }
+
+    let index = 0;
+
+    return Erlang_Binary["replace/4"](
+      subject,
+      pattern,
+      standIn((_matched) => results[index++]),
+      options,
+    );
+  },
+  // End async replace/4
 
   // Start split/2
   "split/2": (subject, pattern) => {

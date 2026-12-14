@@ -4153,7 +4153,7 @@ defmodule Hologram.WriteBatchTest do
       assert EntityOperations.get(Project, project.id)
     end
 
-    test "refuses a delete a row whose delete the writer's replica dropped before the copy refuses when the batch does not say which answers its writer had" do
+    test "drops a delete a row whose delete the writer's replica dropped before the copy refuses when the batch does not say which answers its writer had" do
       project = create_project()
       task = create_task(project)
       replica_id = UUID.uuid4()
@@ -4172,8 +4172,14 @@ defmodule Hologram.WriteBatchTest do
       project_batch =
         envelope([seen_delete(project, stamp)], replica_id: replica_id, seq: 2, copy: copy)
 
-      assert run(project_batch, server()) ==
-               rejected(0, {:referenced_by, %{entity_type: Todo, relationship: :project}})
+      project_id = project.id
+
+      assert {:ok,
+              %{"status" => "confirmed", "replacement_values" => %{"0" => %{"id" => ^project_id}}}} =
+               run(project_batch, server())
+
+      assert %{title: "edited"} = EntityOperations.get(Todo, task.id)
+      assert EntityOperations.get(Project, project.id)
     end
 
     test "drops a delete a row whose delete the writer's replica dropped refuses when the writer had no answer for that batch, though the copy passed it" do

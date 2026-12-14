@@ -106,7 +106,7 @@ const Erlang_Sets = {
     }
 
     const predicate = ([key, _value]) => {
-      const result = Interpreter.callAnonymousFunction(fun, [key]);
+      const result = Interpreter.callAnonymousFunctionSync(fun, [key]);
 
       if (!Type.isBoolean(result)) {
         Erlang["error/1"](Type.tuple([Type.atom("bad_filter"), result]));
@@ -119,6 +119,32 @@ const Erlang_Sets = {
   },
   // End filter/2
   // Deps: [:erlang.error/1]
+
+  // Start async filter/2
+  "filter@async/2": async (fun, set) => {
+    if (!Type.isAnonymousFunction(fun) || fun.arity !== 1 || !Type.isMap(set)) {
+      Interpreter.raiseFunctionClauseError("sets", "filter", 2, [fun, set]);
+    }
+
+    const entries = [];
+
+    for (const entry of Object.values(set.data)) {
+      const result = await Interpreter.asyncCallAnonymousFunction(fun, [
+        entry[0],
+      ]);
+
+      if (!Type.isBoolean(result)) {
+        Erlang["error/1"](Type.tuple([Type.atom("bad_filter"), result]));
+      }
+
+      if (Type.isTrue(result)) {
+        entries.push(entry);
+      }
+    }
+
+    return Type.map(entries);
+  },
+  // End async filter/2
 
   // Start fold/3
   "fold/3": (fun, initialAcc, set) => {
@@ -133,11 +159,32 @@ const Erlang_Sets = {
     const elements = Erlang_Maps["keys/1"](set);
 
     return Type.listToArray(elements).reduce((acc, elem) => {
-      return Interpreter.callAnonymousFunction(fun, [elem, acc]);
+      return Interpreter.callAnonymousFunctionSync(fun, [elem, acc]);
     }, initialAcc);
   },
   // End fold/3
   // Deps: [:maps.keys/1]
+
+  // Start async fold/3
+  "fold@async/3": async (fun, initialAcc, set) => {
+    if (!Type.isAnonymousFunction(fun) || fun.arity !== 2 || !Type.isMap(set)) {
+      Interpreter.raiseFunctionClauseError("sets", "fold", 3, [
+        fun,
+        initialAcc,
+        set,
+      ]);
+    }
+
+    const elements = Erlang_Maps["keys/1"](set);
+    let acc = initialAcc;
+
+    for (const elem of elements.data) {
+      acc = await Interpreter.asyncCallAnonymousFunction(fun, [elem, acc]);
+    }
+
+    return acc;
+  },
+  // End async fold/3
 
   // Start from_list/2
   "from_list/2": (list, opts) => {

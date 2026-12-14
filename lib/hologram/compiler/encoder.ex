@@ -49,6 +49,10 @@ defmodule Hologram.Compiler.Encoder do
   # it, and the place that needs one is deep inside that code.
   @literal_sets_key {__MODULE__, :literal_sets}
 
+  # Looked up at every call site in waiting code, so they're maps built once at compile time.
+  @async_ported_erlang_mfas Map.new(CallGraph.async_ported_erlang_mfas(), &{&1, true})
+  @manually_ported_elixir_mfas Map.new(CallGraph.manually_ported_elixir_mfas(), &{&1, true})
+
   @doc """
   Encodes Elixir or Erlang alias as JavaScript class name.
 
@@ -124,7 +128,8 @@ defmodule Hologram.Compiler.Encoder do
   end
 
   @doc """
-  Encodes an Elixir function into a JavaScript statement.
+  Encodes an Elixir function into a JavaScript statement, with its waiting copy when it is in the
+  copy set (see `encode_elixir_function_versions/6`).
   """
   @spec encode_elixir_function(
           String.t(),
@@ -135,14 +140,61 @@ defmodule Hologram.Compiler.Encoder do
           Context.t()
         ) :: String.t()
   def encode_elixir_function(module_name, function, arity, visibility, clauses, context) do
-    async? = MapSet.member?(context.async_mfas, {context.module, function, arity})
-    clause_context = %{context | arity: arity, async?: async?, function: function}
+    {plain_js, with_copy_js} =
+      encode_elixir_function_versions(module_name, function, arity, visibility, clauses, context)
 
-    with_literal_sets(clause_context, fn sets_context ->
+    with_copy_js || plain_js
+  end
+
+  @doc """
+  Encodes an Elixir function into the two JavaScript statements a bundle picks from: the function
+  alone, and the function followed by its waiting copy, nil when the function isn't in the copy set
+  (see `CallGraph.list_async_copy_mfas/2`). A bundle whose waiting code can't reach the function
+  leaves the copy out. Each statement declares the literal sets it uses, so the copy's sets aren't
+  declared in the plain one.
+  """
+  @spec encode_elixir_function_versions(
+          String.t(),
+          atom,
+          non_neg_integer,
+          :public | :private,
+          list(IR.FunctionClause.t()),
+          Context.t()
+        ) :: {String.t(), String.t() | nil}
+  def encode_elixir_function_versions(module_name, function, arity, visibility, clauses, context) do
+    mfa = {context.module, function, arity}
+    async? = MapSet.member?(context.async_mfas, mfa)
+
+    # A waiting function is waiting code, like a copy, so its closures get a waiting body too.
+    clause_context = %{context | arity: arity, async?: async?, copy?: async?, function: function}
+    sets_context = %{clause_context | literal_sets?: true}
+
+    try do
       clauses_js = encode_as_array(clauses, sets_context)
 
-      ~s/Interpreter.defineElixirFunction("#{module_name}", "#{function}", #{arity}, "#{visibility}", #{clauses_js});/
-    end)
+      function_js =
+        ~s/Interpreter.defineElixirFunction("#{module_name}", "#{function}", #{arity}, "#{visibility}", #{clauses_js});/
+
+      plain_js = declare_literal_sets(function_js, clause_context)
+
+      # The copy's sets are numbered after the function's, so the function's keep their names in
+      # both statements.
+      with_copy_js =
+        if MapSet.member?(context.async_copy_mfas, mfa) do
+          copy_clauses_js = encode_as_array(clauses, %{sets_context | async?: true, copy?: true})
+
+          declare_literal_sets(
+            function_js <>
+              "\n" <>
+              ~s/Interpreter.defineElixirFunctionCopy("#{module_name}", "#{function}", #{arity}, "#{visibility}", #{copy_clauses_js});/,
+            clause_context
+          )
+        end
+
+      {plain_js, with_copy_js}
+    after
+      Process.delete(@literal_sets_key)
+    end
   end
 
   @doc """
@@ -179,6 +231,32 @@ defmodule Hologram.Compiler.Encoder do
 
       ~s/Interpreter.defineFunctionClauseHeads("#{module_name}", "#{function}", #{arity}, "#{visibility}", #{heads_js});/
     end)
+  end
+
+  @doc """
+  Generates the interpreter function definition JavaScript statement for the async version of the
+  given ported Erlang function, the one waiting code calls (see
+  `Hologram.Compiler.CallGraph.async_ported_erlang_mfas/0`).
+
+  Raises if the function has no async version.
+
+  ## Examples
+
+      iex> encode_async_erlang_function(:lists, :map, 2, "/path/to/erlang")
+      "Interpreter.defineAsyncErlangFunction(\\"lists\\", \\"map\\", 2, async (fun, list) => { ... });"
+  """
+  @spec encode_async_erlang_function(module, atom, integer, String.t()) :: String.t()
+  def encode_async_erlang_function(module, function, arity, erlang_js_dir) do
+    case Compiler.get_async_erlang_function_js(module, function, arity, erlang_js_dir) do
+      nil ->
+        raise ArgumentError,
+              "no async version of :#{module}.#{function}/#{arity} in #{erlang_js_dir}"
+
+      js_code ->
+        normalized_js_code = StringUtils.normalize_newlines(js_code)
+
+        ~s/Interpreter.defineAsyncErlangFunction("#{module}", "#{function}", #{arity}, #{normalized_js_code});/
+    end
   end
 
   @doc """
@@ -229,8 +307,13 @@ defmodule Hologram.Compiler.Encoder do
   def encode_ir(%IR.AnonymousFunctionCall{function: function, args: args, line: line}, context) do
     function_js = encode_ir(function, context)
     args_js = encode_as_array(args, context)
-    call = "Interpreter.callAnonymousFunction(#{function_js}, #{args_js})"
-    awaited_call = if context.async?, do: "(await #{call})", else: call
+
+    awaited_call =
+      if context.async? do
+        "(await Interpreter.asyncCallAnonymousFunction(#{function_js}, #{args_js}))"
+      else
+        "Interpreter.callAnonymousFunctionSync(#{function_js}, #{args_js})"
+      end
 
     maybe_encode_frame_line(awaited_call, line, context)
   end
@@ -244,12 +327,24 @@ defmodule Hologram.Compiler.Encoder do
         },
         context
       ) do
+    # The clauses JavaScript, the ports and plain code call are encoded as outside waiting code,
+    # so closures inside them get no waiting body. A closure whose own body waits already is
+    # waiting code, so in waiting code that one body is the waiting body too.
     async? = has_async_call?(clauses, context)
-    clause_context = %{context | async?: async?}
+    clause_context = %{context | async?: async?, copy?: async? and context.copy?}
     clauses_js = encode_as_array(clauses, clause_context)
     name_js = encode_anonymous_function_name(context)
 
-    "Type.anonymousFunction(#{arity}, #{clauses_js}, context#{name_js})"
+    # A closure built in waiting code also carries a waiting body, the one waiting code that calls
+    # it runs (see Interpreter.asyncCallAnonymousFunction()).
+    if context.copy? and not async? do
+      async_clauses_js = encode_as_array(clauses, %{context | async?: true})
+      name_js = if name_js == "", do: ", null", else: name_js
+
+      "Type.anonymousFunction(#{arity}, #{clauses_js}, context#{name_js}, #{async_clauses_js})"
+    else
+      "Type.anonymousFunction(#{arity}, #{clauses_js}, context#{name_js})"
+    end
   end
 
   def encode_ir(
@@ -272,8 +367,10 @@ defmodule Hologram.Compiler.Encoder do
 
     captured_module_js = encode_as_string(captured_module_str, true)
 
+    # Waiting code calls a capture's named function's waiting version, so its clauses are encoded
+    # as outside waiting code.
     async? = has_async_call?(clauses, context)
-    clause_context = %{context | async?: async?}
+    clause_context = %{context | async?: async?, copy?: false}
     clauses_js = encode_as_array(clauses, clause_context)
 
     "Type.functionCapture(#{captured_module_js}, #{captured_function_js}, #{arity}, #{clauses_js}, context)"
@@ -422,7 +519,15 @@ defmodule Hologram.Compiler.Encoder do
     left_js = encode_ir(left, context)
     right_js = encode_ir(right, context)
 
-    maybe_encode_frame_line("Interpreter.dotOperator(#{left_js}, #{right_js})", line, context)
+    # In waiting code a module's function is called through its waiting version.
+    js =
+      if context.async? do
+        "(await Interpreter.asyncDotOperator(#{left_js}, #{right_js}))"
+      else
+        "Interpreter.dotOperator(#{left_js}, #{right_js})"
+      end
+
+    maybe_encode_frame_line(js, line, context)
   end
 
   def encode_ir(%IR.FloatType{value: value}, _context) do
@@ -1241,12 +1346,11 @@ defmodule Hologram.Compiler.Encoder do
     function_js = encode_ir(function, context)
     args_js = encode_ir(args, context)
 
-    call = "Interpreter.callNamedFunction(#{module_js}, #{function_js}, #{args_js}, context)"
-
+    # In waiting code the function is called through its waiting version.
     if context.async? do
-      "(await #{call})"
+      "(await Interpreter.asyncCallNamedFunction(#{module_js}, #{function_js}, #{args_js}, context))"
     else
-      call
+      "Interpreter.callNamedFunction(#{module_js}, #{function_js}, #{args_js}, context)"
     end
   end
 
@@ -1331,12 +1435,15 @@ defmodule Hologram.Compiler.Encoder do
       class = encode_as_class_name(module.value)
       args_js = Enum.map_join(args, ", ", &encode_ir(&1, context))
 
-      call = "#{class}[\"#{function}/#{arity}\"](#{args_js})"
+      cond do
+        MapSet.member?(context.async_mfas, mfa) ->
+          "(await #{class}[\"#{function}/#{arity}\"](#{args_js}))"
 
-      if MapSet.member?(context.async_mfas, mfa) do
-        "(await #{call})"
-      else
-        call
+        context.async? and waiting_version?(mfa) ->
+          "(await #{class}[\"#{function}@async/#{arity}\"](#{args_js}))"
+
+        true ->
+          "#{class}[\"#{function}/#{arity}\"](#{args_js})"
       end
     end
   end
@@ -1637,13 +1744,34 @@ defmodule Hologram.Compiler.Encoder do
   defp short_circuit_operator(:andalso), do: " && "
   defp short_circuit_operator(:orelse), do: " || "
 
+  # Whether waiting code calls the given function through its waiting version, keyed
+  # "<fun>@async/<arity>": every Elixir function but the manually ported ones has one (its waiting
+  # copy, or else an alias of the function itself), and so do the Erlang functions that have an
+  # async version. The rest are called the plain way.
+  defp waiting_version?({module, _function, _arity} = mfa) do
+    if Reflection.alias?(module) do
+      not is_map_key(@manually_ported_elixir_mfas, mfa)
+    else
+      is_map_key(@async_ported_erlang_mfas, mfa)
+    end
+  end
+
   # Encodes a statement whose code can look values up in literal sets, and declares the sets it
   # used in front of it, in a block that keeps their names to that statement. The encoder is given
   # the context that says so. The sets collected in the process dictionary on the way are taken
   # out again whatever happens, so none outlives the statement it belongs to.
   defp with_literal_sets(context, encoder) do
-    statement_js = encoder.(%{context | literal_sets?: true})
+    context
+    |> Map.put(:literal_sets?, true)
+    |> encoder.()
+    |> declare_literal_sets(context)
+  after
+    Process.delete(@literal_sets_key)
+  end
 
+  # Puts the declarations of the literal sets collected so far in front of the given statement, in
+  # a block of its own.
+  defp declare_literal_sets(statement_js, context) do
     declarations_js =
       @literal_sets_key
       |> Process.get(%{})
@@ -1654,7 +1782,5 @@ defmodule Hologram.Compiler.Encoder do
     else
       "{\n#{declarations_js}#{statement_js}\n}"
     end
-  after
-    Process.delete(@literal_sets_key)
   end
 end
