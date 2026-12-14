@@ -198,10 +198,12 @@ defmodule Hologram.WriteBatchTest do
       "writes" => writes
     }
 
-    case Keyword.fetch(opts, :copy) do
-      {:ok, copy} -> Map.put(raw, "copy", copy)
-      :error -> raw
-    end
+    Enum.reduce([copy: "copy", answered_through: "answered_through"], raw, fn {key, field}, acc ->
+      case Keyword.fetch(opts, key) do
+        {:ok, value} -> Map.put(acc, field, value)
+        :error -> acc
+      end
+    end)
   end
 
   # The cursor of a client whose copy stands at the log's last entry, under the given digest of the
@@ -4151,7 +4153,7 @@ defmodule Hologram.WriteBatchTest do
       assert EntityOperations.get(Project, project.id)
     end
 
-    test "refuses a delete a row whose delete the writer's replica dropped before the copy refuses" do
+    test "refuses a delete a row whose delete the writer's replica dropped before the copy refuses when the batch does not say which answers its writer had" do
       project = create_project()
       task = create_task(project)
       replica_id = UUID.uuid4()
@@ -4169,6 +4171,65 @@ defmodule Hologram.WriteBatchTest do
 
       project_batch =
         envelope([seen_delete(project, stamp)], replica_id: replica_id, seq: 2, copy: copy)
+
+      assert run(project_batch, server()) ==
+               rejected(0, {:referenced_by, %{entity_type: Todo, relationship: :project}})
+    end
+
+    test "drops a delete a row whose delete the writer's replica dropped refuses when the writer had no answer for that batch, though the copy passed it" do
+      project = create_project()
+      task = create_task(project)
+      replica_id = UUID.uuid4()
+      stamp = max(stamp_above(project), stamp_above(task))
+
+      :ok = EntityOperations.update(Todo, task.id, %{title: "edited"}, stamp: stamp + 1_000)
+
+      task_batch = envelope([seen_delete(task, stamp)], replica_id: replica_id)
+
+      assert {:ok, %{"status" => "confirmed"}} = run(task_batch, server())
+
+      # A frame moves the copy past the task's batch before its answer arrives.
+      create_project()
+      copy = copy_cursor()
+
+      project_batch =
+        envelope([seen_delete(project, stamp)],
+          replica_id: replica_id,
+          seq: 2,
+          copy: copy,
+          answered_through: 0
+        )
+
+      project_id = project.id
+
+      assert {:ok,
+              %{"status" => "confirmed", "replacement_values" => %{"0" => %{"id" => ^project_id}}}} =
+               run(project_batch, server())
+
+      assert %{title: "edited"} = EntityOperations.get(Todo, task.id)
+      assert EntityOperations.get(Project, project.id)
+    end
+
+    test "refuses a delete a row whose delete the writer's replica dropped refuses when the writer had the answer for that batch, though the copy is from before it" do
+      project = create_project()
+      task = create_task(project)
+      replica_id = UUID.uuid4()
+      copy = copy_cursor()
+      stamp = max(stamp_above(project), stamp_above(task))
+
+      :ok = EntityOperations.update(Todo, task.id, %{title: "edited"}, stamp: stamp + 1_000)
+
+      task_batch = envelope([seen_delete(task, stamp)], replica_id: replica_id, copy: copy)
+
+      assert {:ok, %{"status" => "confirmed"}} = run(task_batch, server())
+
+      project_batch =
+        envelope([seen_delete(project, stamp)],
+          replica_id: replica_id,
+          seq: 2,
+          copy: copy,
+          answered_through: 1
+        )
 
       assert run(project_batch, server()) ==
                rejected(0, {:referenced_by, %{entity_type: Todo, relationship: :project}})

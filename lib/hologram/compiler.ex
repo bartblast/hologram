@@ -2,6 +2,7 @@ defmodule Hologram.Compiler do
   @moduledoc false
 
   alias Hologram.Auth.RoleGrant
+  alias Hologram.Commons.CryptographicUtils
   alias Hologram.Commons.FileUtils
   alias Hologram.Commons.PathUtils
   alias Hologram.Commons.PLT
@@ -25,6 +26,7 @@ defmodule Hologram.Compiler do
   alias Hologram.Entity.ServerOnly
   alias Hologram.Entity.Validator
   alias Hologram.Job
+  alias Hologram.Migration.History
   alias Hologram.Policy
   alias Hologram.Policy.Edges
   alias Hologram.Query.Ordering
@@ -203,7 +205,7 @@ defmodule Hologram.Compiler do
         }
 
   @typedoc """
-  What the client's data layer is compiled with (see `build_sync_constants/2`).
+  What the client's data layer is compiled with (see `build_sync_constants/3`).
   """
   @type sync_constants :: %{
           data_model_digest: String.t() | nil,
@@ -459,7 +461,7 @@ defmodule Hologram.Compiler do
 
   Whether the app has a grant store at all is not asked here: a data model with no user entity
   type has none - the framework's grant entity joins the data model only with one - and what syncs
-  the grant rows checks that where it reads this list (see `build_sync_constants/2`).
+  the grant rows checks that where it reads this list (see `build_sync_constants/3`).
   """
   @spec pages_checking_permissions([{module, page_reach}]) :: list(module)
   def pages_checking_permissions(reach_by_page) do
@@ -498,13 +500,13 @@ defmodule Hologram.Compiler do
   What it gates is build-wide: the related rows a checking query embeds beside the rows it returns
   (see `Hologram.Query.Window.embed/2`), the types sync sends for the rules to read, and the
   server's verdicts its rows carry. The rules and roles ship with every build that has a data model (see
-  `build_sync_constants/2`).
+  `build_sync_constants/3`).
 
   Whether the data model has a grant store is not asked: one with no user entity type has none,
   but its pages still check rules that name no role - an app with no logins calls `can?/3` for
   the anonymous session, and the browser answers it from the server's verdicts like any other. What
   needs the grant store, the grant type's rows, checks for it on its own (see
-  `build_sync_constants/2`).
+  `build_sync_constants/3`).
   """
   @spec permission_checking?(%{module => kept_page_reach}) :: boolean
   def permission_checking?(reach_by_page) do
@@ -680,6 +682,11 @@ defmodule Hologram.Compiler do
     * `{:page, page}` - the digests of the chunks a page preloads, sorted: the ones its own types
       need and the ones the given shared types need. A page that preloads none has an empty list.
 
+    * `:chunks_digest` - a digest of the build's chunks: the first 16 bytes of the SHA-256 of
+      their digests, sorted and joined with commas, as lowercase hex. It changes when any chunk's
+      code does, and a build with no chunks has one too. The document sends it to the client,
+      which stamps page snapshots with it.
+
   A chunk's digest names its file (see `Hologram.Router.Helpers.chunk_bundle_path/1`).
 
   Takes the chunks' bundle infos by signature (see `bundle/4`), each page's types (see
@@ -721,7 +728,18 @@ defmodule Hologram.Compiler do
         {{:page, page}, digests}
       end)
 
-    chunk_registry_plt = PLT.start(items: type_items ++ page_items, supervisor: opts[:supervisor])
+    chunks_digest =
+      bundle_infos_by_signature
+      |> Map.values()
+      |> Enum.map(& &1.digest)
+      |> Enum.uniq()
+      |> Enum.sort()
+      |> Enum.join(",")
+      |> CryptographicUtils.short_digest(16)
+
+    items = [{:chunks_digest, chunks_digest} | type_items ++ page_items]
+
+    chunk_registry_plt = PLT.start(items: items, supervisor: opts[:supervisor])
 
     chunk_registry_plt_dump_path =
       Path.join([opts[:build_dir], Reflection.chunk_registry_plt_dump_file_name()])
@@ -815,8 +833,9 @@ defmodule Hologram.Compiler do
   module info PLT's keys.
   Pass `plt:` to fill an existing PLT instead of starting one; the compile task passes the PLT it keeps between
   compiles.
-  A module with a consolidated beam on the code path is read from it, whatever beam the VM loaded the
-  module from.
+  A module with a consolidated beam (see `Hologram.Reflection.list_consolidated_beams/0`) is read from it,
+  whatever beam the VM loaded the module from, and whether or not the consolidated directory is on the code
+  path yet.
   Neither an entity type's struct, its derived `Inspect` implementation, nor a struct literal of it in
   any module holds a default of a server-only attribute in the IR, and nor does a pattern of the whole
   struct, see `hide_server_only_defaults/2`.
@@ -880,7 +899,7 @@ defmodule Hologram.Compiler do
   from the given IR PLT, which the modules it lacks are built into first. They name what the page's
   code reads of the data model without a walk of it: a relationship it includes or a path goes
   through, a derived field it reads, a field a template reads off a row (see
-  `build_sync_constants/2`). Every function is read but Elixir's and Hologram's, which never name
+  `build_sync_constants/3`). Every function is read but Elixir's and Hologram's, which never name
   the app's model, and the generated functions of entity types and Ecto schemas
   (`__relationships__/0`, `__schema__/1` and the like), which name every relationship and field
   their module declares. Kept whole, not narrowed to the names the model declares now: a model
@@ -1072,7 +1091,7 @@ defmodule Hologram.Compiler do
   """
   @spec build_missing_ir!(PLT.t(), [module]) :: PLT.t()
   def build_missing_ir!(ir_plt, modules) do
-    # Asked before building: build_ir_plt/1 scans the code path for consolidated beams first, which
+    # Asked before building: build_ir_plt/1 lists the consolidated beams first, which
     # costs more than reading a module's IR from the PLT.
     case Enum.reject(modules, &PLT.member?(ir_plt, &1)) do
       [] -> ir_plt
@@ -1087,8 +1106,9 @@ defmodule Hologram.Compiler do
   Each module's BEAM is read once. A module whose entry in `old_plt` has the same mtime and size as its BEAM
   now, and whose BEAM was last written at least a second before `dumped_at` (the mtime of the dump `old_plt`
   was loaded from, in posix seconds), reuses that entry without reading the BEAM. Pass nil as `dumped_at` to
-  read every BEAM. A module with a consolidated beam on the code path is read from it, whatever beam the VM
-  loaded the module from.
+  read every BEAM. A module with a consolidated beam (see `Hologram.Reflection.list_consolidated_beams/0`) is
+  read from it, whatever beam the VM loaded the module from, and whether or not the consolidated directory is
+  on the code path yet.
   """
   @spec build_module_info_plt!(PLT.t(), non_neg_integer | nil, T.opts()) :: PLT.t()
   def build_module_info_plt!(old_plt, dumped_at, opts \\ []) do
@@ -1153,7 +1173,7 @@ defmodule Hologram.Compiler do
 
   @doc """
   Builds the page types PLT, where the keys are page modules and the values are the synced types a
-  session on each page fills first (see the `:page_types` of `build_sync_constants/2`), and returns
+  session on each page fills first (see the `:page_types` of `build_sync_constants/3`), and returns
   it with the path to dump it at.
   """
   @spec build_page_types_plt(%{module => list(module)}, T.opts()) :: {PLT.t(), T.file_path()}
@@ -2648,9 +2668,14 @@ defmodule Hologram.Compiler do
   one nobody may read, so no row of it ever reaches a client, and the model leaves it out unless a
   page reaches it or reads the session user.
 
-  `:data_model_digest` is the digest of the project's data model, of every entity type and global
-  role the module info PLT records, whatever the pages reach. It is nil when the PLT records no
-  entity type: the application declares no data model.
+  `:data_model_digest` is the client digest of the build (see
+  `Hologram.Migration.History.client_digest/2`): the digest of the project's data model, of every
+  entity type and global role the module info PLT records, whatever the pages reach, with the given
+  versions of the release's finalized migrations (see `Hologram.Migration.History.release_versions/0`)
+  - so that two builds share it only when they have the same model and the same migration files,
+  and a migration that leaves the model's digest as it was still sets a tab of the build before it
+  apart. It is the model's digest itself for a project with no finalized migration, and nil when the
+  PLT records no entity type: the application declares no data model.
 
   `:policy_digest` is the digest of the rules of those same entity types (see
   `Hologram.Policy.digest/1`), nil with the data model digest. A client greets with it, and a server
@@ -2690,10 +2715,11 @@ defmodule Hologram.Compiler do
   the page the client opened is answered before the rest of the app's rows arrive (see
   `Hologram.Sync.PageTypes`).
 
-  Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_sync_constants_2/README.md
+  Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_sync_constants_3/README.md
   """
-  @spec build_sync_constants(%{module => kept_page_reach}, PLT.t()) :: sync_constants
-  def build_sync_constants(reach_by_page, module_info_plt) do
+  @spec build_sync_constants(%{module => kept_page_reach}, PLT.t(), list(String.t())) ::
+          sync_constants
+  def build_sync_constants(reach_by_page, module_info_plt, migration_versions) do
     # One listing, from the module info PLT, for the mentions, the checked set and the data model
     # digest.
     all_entity_types = Reflection.list_entities(module_info_plt)
@@ -2781,7 +2807,7 @@ defmodule Hologram.Compiler do
       |> MapSet.new()
 
     %{
-      data_model_digest: data_model_digest(all_entity_types, role_modules),
+      data_model_digest: data_model_digest(all_entity_types, role_modules, migration_versions),
       entity_types: entity_types,
       lazy_types: Enum.filter(synced_types, &MapSet.member?(lazy_entity_types, &1)),
       page_types: page_types,
@@ -2794,12 +2820,12 @@ defmodule Hologram.Compiler do
 
   @doc """
   Builds the JavaScript statement that sets the client's data layer constants,
-  `globalThis.Hologram.sync`, from the given sync constants (see `build_sync_constants/2`): the
+  `globalThis.Hologram.sync`, from the given sync constants (see `build_sync_constants/3`): the
   global roles with the role modules carrying each, the model of the entity types the client holds,
-  the digest of the project's data model, the digest of the rules it was rendered with, the sync
-  protocol version, the entity types sync sends rows of - which a query the browser answers may
-  only read - those of them sync sends only the rows of the queries reading them, and the user
-  entity type.
+  the build's client digest of the project's data model, the digest of the rules it was rendered
+  with, the sync protocol version, the entity types sync sends rows of - which a query the browser
+  answers may only read - those of them sync sends only the rows of the queries reading them, and
+  the user entity type.
 
   The statement goes into the data model bundle (see `build_data_model_js/1`), which the build
   writes next to the runtime bundle, so a data model edit leaves the runtime bundle as it is. The
@@ -2809,7 +2835,7 @@ defmodule Hologram.Compiler do
   server.
 
   `null` when the APPLICATION declares no entity type - the sync constants carry no data model
-  digest then (see `build_sync_constants/2`) - which is the fact `application.ex` gates the database
+  digest then (see `build_sync_constants/3`) - which is the fact `application.ex` gates the database
   children on and `Handshake.check/1` refuses sync by. The three answer alike on purpose: the
   bundle claims a data layer exactly when the server has one. Null rather than nothing, so a
   client reads one unambiguous value instead of probing for a missing global - and rather than
@@ -2935,7 +2961,8 @@ defmodule Hologram.Compiler do
   module of `editable_modules` that is not among `editable_beams` now is looked up as
   `build_module_info_plt!/3` looks up every module, and loses its entry only when the VM has no beam
   for it: a deleted module is purged, while a consolidated protocol whose directory is off the code
-  path for a moment (Phoenix's reloader takes it off while it recompiles) keeps its entry. Leaving
+  path for a moment (Phoenix's reloader takes it off while it recompiles) and is not read from Mix's
+  consolidation directory instead, as in an umbrella, keeps its entry. Leaving
   the entries a scan into a new PLT would copy is what makes a compile that changed nothing cheap: a
   stat per beam, no read.
   """
@@ -3551,7 +3578,8 @@ defmodule Hologram.Compiler do
       |> Map.new(fn {page_module, reach} ->
         {page_module, %{reach | checks_permissions?: false}}
       end)
-      |> build_sync_constants(module_info_plt)
+      # No migration versions: only the page types are read, not the data model digest.
+      |> build_sync_constants(module_info_plt, [])
 
     Map.new(reach_by_page, fn {page_module, _reach} ->
       types =
@@ -4978,14 +5006,17 @@ defmodule Hologram.Compiler do
     |> Enum.map(fn {name, _type, _opts} -> name end)
   end
 
-  # The digest of the data model the given entity type and global role modules declare, or nil
-  # for a project that declares no entity type and so has no data model.
-  defp data_model_digest([], _role_modules), do: nil
+  # The client digest (see Hologram.Migration.History.client_digest/2) of the data model the given
+  # entity type and global role modules declare with the given migration versions, the one the
+  # running build answers a client's greeting by - or nil for a project that declares no entity type
+  # and so has no data model.
+  defp data_model_digest([], _role_modules, _migration_versions), do: nil
 
-  defp data_model_digest(entity_types, role_modules) do
+  defp data_model_digest(entity_types, role_modules, migration_versions) do
     entity_types
     |> Model.from_modules(role_modules)
     |> Model.digest()
+    |> History.client_digest(migration_versions)
   end
 
   # The application Reflection.list_module_applications/0 names for the module: the first loaded
@@ -5351,7 +5382,7 @@ defmodule Hologram.Compiler do
 
   defp struct_value(_key, value, _values), do: value
 
-  # The entity types sync sends rows of (see build_sync_constants/2), for the build or one page: the
+  # The entity types sync sends rows of (see build_sync_constants/3), for the build or one page: the
   # reached ones, and where permissions are checked on the client, the types their rules read rows of through
   # relationships and the grant type. A chain's types stop before its first type no session may
   # read (see `Hologram.Policy.readable_prefix/2`): no client gets such a row, nor any row reached
@@ -6504,7 +6535,7 @@ defmodule Hologram.Compiler do
   end
 
   # The given entity types and every one they lead to by a name among the given atoms, to a
-  # fixpoint (see build_sync_constants/2), with what each name was found to lead to so far. Each
+  # fixpoint (see build_sync_constants/3), with what each name was found to lead to so far. Each
   # round follows the names of the types the round before added only.
   defp named_entity_types(entity_types, added_types, atoms, named_by) do
     {named, named_by} =
@@ -6660,7 +6691,7 @@ defmodule Hologram.Compiler do
   end
 
   # A page module defines no props, so it never reads anything from the context through one. What
-  # this decides also puts the user type among the synced types (see `build_sync_constants/2`).
+  # this decides also puts the user type among the synced types (see `build_sync_constants/3`).
   defp reads_session_user?(module) do
     Reflection.has_function?(module, :__props__, 0) and
       Enum.any?(module.__props__(), fn {_name, _type, opts} ->
@@ -6906,7 +6937,8 @@ defmodule Hologram.Compiler do
     end)
   end
 
-  # A module with a consolidated beam on the code path is read from it, whatever the VM has loaded.
+  # A module with a consolidated beam is read from it, whatever the VM has loaded, see
+  # Hologram.Reflection.list_consolidated_beams/0 for which beams those are.
   # The compile Phoenix's reloader runs takes the consolidated directory off the code path and
   # purges its modules, a protocol the compiler calls in that window is loaded from its own beam
   # again and stays so, and :code.which/1 then names that beam: another digest, mtime and size

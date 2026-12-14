@@ -34,6 +34,19 @@ defmodule Hologram.ExJsConsistency.Erlang.RandTest do
       assert :rand.uniform(1) == 1
     end
 
+    test "argument above JS Number.MAX_SAFE_INTEGER returns integer between 1 and that argument" do
+      # Number.MAX_SAFE_INTEGER == 9_007_199_254_740_991
+      max = 18_446_744_073_709_551_617
+
+      for _i <- 1..100 do
+        result = :rand.uniform(max)
+
+        assert is_integer(result)
+        assert result >= 1
+        assert result <= max
+      end
+    end
+
     # TODO: client error message for this case is inconsistent with server error message
     test "raises FunctionClauseError if argument is a float" do
       assert_error FunctionClauseError, @expected_err_msg, fn ->

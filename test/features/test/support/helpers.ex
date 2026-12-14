@@ -4,6 +4,7 @@ defmodule HologramFeatureTests.Helpers do
 
   alias Hologram.Assets.PageDigestRegistry
   alias Hologram.Auth.RoleGrant
+  alias Hologram.Commons.PLT
   alias Hologram.DB
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
@@ -1336,6 +1337,40 @@ defmodule HologramFeatureTests.Helpers do
     Browser.execute_script(session, script)
   end
 
+  @doc """
+  Serves the page under another digest, as the server does once a rebuild or a deploy changed its
+  code: its bundle is copied under the new digest (same code, a new name) and the registry names
+  the copy. Both are undone when the test exits.
+  """
+  @spec give_page_another_digest(module) :: :ok
+  def give_page_another_digest(page_module) do
+    table_name = PageDigestRegistry.ets_table_name()
+    plt = %PLT{table_name: table_name, table_ref: :ets.whereis(table_name)}
+
+    old_digest = PageDigestRegistry.lookup(page_module)
+
+    # 5 random bytes encode to 8 chars of esbuild's base32 alphabet, the shape of a real digest.
+    new_digest =
+      5
+      |> :crypto.strong_rand_bytes()
+      |> Base.encode32()
+
+    old_bundle_path = page_bundle_file_path(page_module, old_digest)
+    new_bundle_path = page_bundle_file_path(page_module, new_digest)
+
+    File.cp!(old_bundle_path, new_bundle_path)
+    File.cp!(old_bundle_path <> ".gz", new_bundle_path <> ".gz")
+    File.cp!(old_bundle_path <> ".map", new_bundle_path <> ".map")
+    PLT.put(plt, page_module, new_digest)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      PLT.put(plt, page_module, old_digest)
+      File.rm(new_bundle_path)
+      File.rm(new_bundle_path <> ".gz")
+      File.rm(new_bundle_path <> ".map")
+    end)
+  end
+
   def go_back(session) do
     Browser.execute_script(session, "history.back();")
   end
@@ -1451,6 +1486,63 @@ defmodule HologramFeatureTests.Helpers do
 
       return originalFetch(...args);
     };
+    """
+
+    Browser.execute_script(session, script)
+  end
+
+  @doc """
+  Holds every write request the page makes BEFORE it is sent, until `release_write_requests/1`,
+  and then its answer, until `release_write_answers/1`, then returns the `session`. Once both are
+  released, later writes go straight through.
+
+  What it buys a test: the server applies a batch while the browser still waits for its answer, and
+  the frames sent meanwhile reach the browser, so its place in the log passes the batch first. The
+  library's `hold_write_requests/1` and `hold_write_answers/1` share one gate, which can't switch
+  from one to the other while a request is parked.
+
+  The abort race is the one of the library's gate: a parked request that ignored the sender's abort
+  signal would wait forever, and the queue behind it with it.
+  """
+  @spec hold_write_requests_and_answers(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def hold_write_requests_and_answers(session) do
+    script = """
+    (() => {
+      const real = globalThis.fetch.bind(globalThis);
+      const gate = {};
+
+      gate.requests = new Promise((resolve) => {
+        gate.releaseRequests = resolve;
+      });
+
+      gate.answers = new Promise((resolve) => {
+        gate.releaseAnswers = resolve;
+      });
+
+      globalThis.__hologramWriteRequestAndAnswerGate = gate;
+
+      globalThis.fetch = (url, opts = {}) => {
+        if (typeof url !== "string" || !url.endsWith("/hologram/write")) {
+          return real(url, opts);
+        }
+
+        const aborted = new Promise((_resolve, reject) => {
+          const abort = () => reject(new DOMException("aborted", "AbortError"));
+
+          if (opts.signal?.aborted) {
+            abort();
+          }
+
+          opts.signal?.addEventListener("abort", abort);
+        });
+
+        const sent = gate.requests
+          .then(() => real(url, opts))
+          .then((response) => gate.answers.then(() => response));
+
+        return Promise.race([sent, aborted]);
+      };
+    })();
     """
 
     Browser.execute_script(session, script)
@@ -1713,6 +1805,30 @@ defmodule HologramFeatureTests.Helpers do
     """
 
     Browser.execute_script(session, script)
+  end
+
+  @doc """
+  Sends the answers `hold_write_requests_and_answers/1` holds, and holds none from here on, then
+  returns the `session`.
+  """
+  @spec release_write_answers(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def release_write_answers(session) do
+    Browser.execute_script(
+      session,
+      "globalThis.__hologramWriteRequestAndAnswerGate.releaseAnswers();"
+    )
+  end
+
+  @doc """
+  Sends the write requests `hold_write_requests_and_answers/1` holds, and holds none from here on,
+  then returns the `session`. Their answers stay held until `release_write_answers/1`.
+  """
+  @spec release_write_requests(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def release_write_requests(session) do
+    Browser.execute_script(
+      session,
+      "globalThis.__hologramWriteRequestAndAnswerGate.releaseRequests();"
+    )
   end
 
   @doc """
@@ -2686,6 +2802,17 @@ defmodule HologramFeatureTests.Helpers do
       {:ok, %{rows: [[newest_seq]]}} -> newest_seq
       {:ok, %{rows: []}} -> nil
     end
+  end
+
+  # The file the page's bundle with the given digest is served from, in the dir the compiler writes
+  # the bundles to.
+  defp page_bundle_file_path(page_module, digest) do
+    bundle_file_name =
+      page_module
+      |> RouterHelpers.page_bundle_path(digest)
+      |> Path.basename()
+
+    Path.join(Reflection.bundles_dir(), bundle_file_name)
   end
 
   # The seq of the place a cursor names, its first dot-separated segment, or -1 for no place yet,

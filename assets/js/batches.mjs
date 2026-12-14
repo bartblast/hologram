@@ -1121,12 +1121,21 @@ export default class Batches {
 
   // Stamped with its user here rather than at seal: an action can be suspended across a login, and
   // what it wrote before and after that is still the work of the user who started it. The copy is
-  // stamped here for the same reason: the action read the rows as they stood when it started.
+  // stamped here for the same reason: the action read the rows as they stood when it started, and
+  // so is which batches had their answers then.
+  //
+  // Answers arrive in number order (one batch in flight, sent oldest first), and settling takes a
+  // batch off `pending`, so every numbered batch below the lowest pending one is answered or no
+  // longer in this tab's overlay - either way the writer sees its base rows. A batch still filing
+  // has no number yet and will get one above `#seq`, so it counts as unanswered. Should answers
+  // ever come out of order, the number only comes out lower, which the server reads as more drops
+  // unseen: a delete loses as a conflict rather than being refused.
   static open(target) {
     const batch = new Batch(target);
 
     batch.actorKey = LocalDatabase.actorKey ?? null;
     batch.actorKeyChanges = LocalDatabase.actorKeyChanges;
+    batch.answeredThrough = Batches.#answeredThrough();
     batch.copy = SyncStream.syncCursor;
 
     Batches.#running = batch;
@@ -1217,6 +1226,17 @@ export default class Batches {
   // batch in the shared queue, which removes the case rather than detecting it.
   static resumeFrom(seq) {
     Batches.#seq = Math.max(Batches.#seq, seq);
+  }
+
+  // See open().
+  static #answeredThrough() {
+    const numbered = Batches.pending.filter((batch) => batch.seq !== null);
+
+    if (numbered.length === 0) {
+      return Batches.#seq;
+    }
+
+    return Math.min(...numbered.map((batch) => batch.seq)) - 1;
   }
 
   // The number a batch ships under, and its place in the queue once it has one.

@@ -4,6 +4,7 @@ import {
   assert,
   assertBoxedError,
   defineRuntimeGlobals,
+  sinon,
 } from "../support/helpers.mjs";
 
 import Erlang_Rand from "../../../assets/js/erlang/rand.mjs";
@@ -43,6 +44,63 @@ describe("Erlang_Rand", () => {
       const result = uniform(Type.integer(1));
 
       assert.deepStrictEqual(result, Type.integer(1));
+    });
+
+    it("argument above JS Number.MAX_SAFE_INTEGER returns integer between 1 and that argument", () => {
+      // Number.MAX_SAFE_INTEGER == 9_007_199_254_740_991
+      const max = 2n ** 64n + 1n;
+
+      for (let i = 0; i < 100; i++) {
+        const result = uniform(Type.integer(max));
+
+        assert.isTrue(Type.isInteger(result));
+        assert.isTrue(result.value >= 1n);
+        assert.isTrue(result.value <= max);
+      }
+    });
+
+    // The draws below are stubbed, so these tests have no Elixir counterpart.
+    describe("with stubbed Math.random", () => {
+      // Number.MAX_SAFE_INTEGER == 9_007_199_254_740_991
+      // 2n ** 53n + 3n draws 54 bits: a 22-bit top chunk, then a 32-bit chunk.
+      const max = 2n ** 53n + 3n;
+
+      afterEach(() => {
+        sinon.restore();
+      });
+
+      it("returns the exact draw for an argument above JS Number.MAX_SAFE_INTEGER", () => {
+        // Top chunk 2 ** 21, low chunk 1: draw 2n ** 53n + 1n
+        sinon
+          .stub(Math, "random")
+          .onCall(0)
+          .returns(0.5)
+          .onCall(1)
+          .returns(1.5 / 2 ** 32);
+
+        const result = uniform(Type.integer(max));
+
+        assert.deepStrictEqual(result, Type.integer(2n ** 53n + 2n));
+      });
+
+      it("rejects a draw not below an argument above JS Number.MAX_SAFE_INTEGER", () => {
+        // Top chunk 2 ** 21, low chunk 3: draw 2n ** 53n + 3n, rejected
+        // Top chunk 0, low chunk 5: draw 5n
+        sinon
+          .stub(Math, "random")
+          .onCall(0)
+          .returns(0.5)
+          .onCall(1)
+          .returns(3.5 / 2 ** 32)
+          .onCall(2)
+          .returns(0)
+          .onCall(3)
+          .returns(5.5 / 2 ** 32);
+
+        const result = uniform(Type.integer(max));
+
+        assert.deepStrictEqual(result, Type.integer(6n));
+      });
     });
 
     // TODO: client error message for this case is inconsistent with server error message

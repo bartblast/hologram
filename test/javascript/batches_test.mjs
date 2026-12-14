@@ -1657,10 +1657,16 @@ describe("Batches", () => {
           Tabs.ready();
           Batches.flush();
 
+          let timeout;
+
           await Promise.race([
             flushed,
-            new Promise((resolve) => setTimeout(resolve, 500)),
+            new Promise((resolve) => {
+              timeout = setTimeout(resolve, 500);
+            }),
           ]);
+
+          clearTimeout(timeout);
 
           assert.deepStrictEqual(sent, [1, 2]);
           assert.equal(Tabs.name, NEXT);
@@ -1673,10 +1679,16 @@ describe("Batches", () => {
 
           failReads(Infinity);
 
+          let timeout;
+
           await Promise.race([
             Batches.flush(),
-            new Promise((resolve) => setTimeout(resolve, 500)),
+            new Promise((resolve) => {
+              timeout = setTimeout(resolve, 500);
+            }),
           ]);
+
+          clearTimeout(timeout);
 
           assert.deepStrictEqual(sent, [2]);
           assert.equal(Tabs.name, GROUP);
@@ -6322,6 +6334,65 @@ describe("Batches", () => {
       SyncStream.syncCursor = null;
 
       assert.isNull(Batches.open("todos").copy);
+    });
+
+    describe("answeredThrough", () => {
+      const confirmed = {
+        overridden_values: {},
+        replacement_values: {},
+        status: "confirmed",
+      };
+
+      const sealed = (id) => {
+        Batches.open("todos");
+        wrote(id);
+
+        return Batches.close();
+      };
+
+      it("is the highest number seen when no batch is pending", () => {
+        Batches.resumeFrom(5);
+
+        assert.equal(Batches.open("todos").answeredThrough, 5);
+      });
+
+      it("is one below the lowest pending number", () => {
+        Batches.resumeFrom(3);
+
+        sealed("t1");
+        sealed("t2");
+
+        assert.deepStrictEqual(
+          Batches.pending.map((batch) => batch.seq),
+          [4, 5],
+        );
+
+        assert.equal(Batches.open("todos").answeredThrough, 3);
+      });
+
+      // Its number, once it has one, is above every number seen.
+      it("is the highest number seen when the only pending batch has no number yet", () => {
+        Batches.resumeFrom(5);
+
+        const batch = new Batch("todos");
+
+        batch.append(write("t1"));
+        Batches.pending.push(batch);
+
+        assert.isNull(batch.seq);
+        assert.equal(Batches.open("todos").answeredThrough, 5);
+      });
+
+      it("moves past a pending batch once it is settled", () => {
+        sinon.stub(SyncStream, "scheduleRender");
+
+        sealed("t1");
+        sealed("t2");
+
+        Batches.settle(1, confirmed);
+
+        assert.equal(Batches.open("todos").answeredThrough, 1);
+      });
     });
 
     it("puts the batch in the overlay at once, so an action reads its own writes", () => {

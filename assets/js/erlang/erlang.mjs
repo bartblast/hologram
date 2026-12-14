@@ -114,6 +114,10 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "++", [left, right]);
     }
 
+    if (left.data.length === 0) {
+      return right;
+    }
+
     const data = left.data.concat(Type.isList(right) ? right.data : [right]);
 
     return Type.isProperList(right) ? Type.list(data) : Type.improperList(data);
@@ -127,7 +131,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarith", "erlang", "-", [number]);
     }
 
-    return number.value == 0 ? number : Type[number.type](-number.value);
+    return Type[number.type](-number.value);
   },
   // End -/1
   // Deps: []
@@ -1655,10 +1659,8 @@ const Erlang = {
       ]);
     }
 
-    // TODO: support integers outside Number range
-    return Type.integer(
-      Math.trunc(Number(integer1.value) / Number(integer2.value)),
-    );
+    // JavaScript's / operator on BigInt truncates toward zero, like Erlang's div
+    return Type.integer(integer1.value / integer2.value);
   },
   // End div/2
   // Deps: []

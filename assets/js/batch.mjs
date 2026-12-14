@@ -24,6 +24,14 @@ export default class Batch {
   // asks.
   actorKeyChanges = 0;
 
+  // The highest number of this replica's batches up to which the writer held every answer when the
+  // action opened this batch: each batch numbered at or below it that the tab knew of was answered
+  // or no longer shown, and none above it was. Null when it doesn't say, for a batch an older
+  // bundle kept or one sent under a spare pair, whose numbers are another count. It lets the server
+  // tell a delete an earlier batch lost, whose row the writer saw come back, from one still
+  // unanswered (see WriteBatch).
+  answeredThrough = null;
+
   // The place in the log the writer's copy stood at when the action opened this batch (the sync
   // cursor as it was then), or null when it had none. What the writes were made against: it lets
   // the server tell an entity the writer never saw from one it did (a delete blocked only by rows
@@ -170,7 +178,8 @@ export default class Batch {
     const batch = new Batch(null);
 
     batch.actorKey = record.actorKey;
-    // A record an older bundle kept has none.
+    // A record an older bundle kept has neither.
+    batch.answeredThrough = record.answeredThrough ?? null;
     batch.copy = record.copy ?? null;
     batch.filed = true;
     batch.id = record.id;
@@ -222,16 +231,17 @@ export default class Batch {
   // their bundle spoke, and the write endpoint is told the model alone. So a server that changes
   // how a batch is spelled has to go on reading the spelling before it.
   //
-  // Six things, each here because rebuilding without it would be wrong: the writes, which are
+  // Seven things, each here because rebuilding without it would be wrong: the writes, which are
   // what gets sent; the number, which identifies the batch under one replica id and is the order it
   // ships in; the id, which is what the server knows the batch by when it is sent again under
-  // another one; who made it, which decides who may send it; the copy it was made against, which
-  // decides what the server counts as seen by its writer; and which of its writes the server has
-  // settled, without which a moved counter is added a second time on the next load, and a row its
-  // user may not read is filed.
+  // another one; who made it, which decides who may send it; the copy it was made against and the
+  // batches whose answers its writer had, which decide what the server counts as seen by its
+  // writer; and which of its writes the server has settled, without which a moved counter is added
+  // a second time on the next load, and a row its user may not read is filed.
   record() {
     return {
       actorKey: this.actorKey,
+      answeredThrough: this.answeredThrough,
       copy: this.copy,
       id: this.id,
       seq: this.seq,
