@@ -9291,7 +9291,7 @@ result = JS.get(obj, :value)  # 51
 
 ##### Awaiting Inside Callbacks
 
-`Task.await/1` works inside callbacks, whether you pass them to `Enum` and `Map` functions or to your own, as long as they run in an action:
+`Task.await/1` works inside callbacks, whether you pass them to `Enum` and `Map` functions or to your own, as long as they run in an action, or in any function the action calls, at any depth:
 
 ```elixir
 def action(:load_users, %{ids: ids}, component) do
@@ -9317,14 +9317,14 @@ users =
 
 Some code can't wait for a task. A function that awaits one raises an error there, and the error names the function. The code that can't wait is:
 
-- Templates, `init/2` and derived fields. Await the task in an action and put the result in state. A template that calls a function that awaits raises on every render in the browser, even when the call sits in a branch that never runs, because the whole template becomes code that waits.
+- Templates, `init/2` and derived fields. Await the task in an action, or a function it calls, and put the result in state. A template that calls a function that awaits raises on every render in the browser, even when the call sits in a branch that never runs, because the whole template becomes code that waits.
 - Callbacks inside an Elixir function that JavaScript calls, like one you pass to `JS.call/3`.
 - Functions Hologram implements in JavaScript that take a callback, like `URI.encode/2` and `DB.transaction`.
 - Calls the compiler can't follow, like `apply/3` or a call through a module held in a variable. `mod.run(items, fn item -> ... end)` raises when the callback awaits, while the same call written as `MyApp.Impl.run(items, fn item -> ... end)` waits.
 
 Where a callback can't wait, a `for` comprehension in the action can, since it runs as part of the action.
 
-The compiler can't see what a function stored in state or props does, so an action that calls one doesn't know it may have to wait. If the stored function awaits a task itself, the call can raise. Have the stored function return the task, and await it in the action:
+The compiler can't see what a function stored in state or props does, so an action that calls one doesn't know it may have to wait. If the stored function awaits a task itself, the call can raise. Have the stored function return the task, and await it in the action or in a function it calls by name:
 
 ```elixir
 # The stored function returns the task
