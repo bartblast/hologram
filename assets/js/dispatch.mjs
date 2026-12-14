@@ -46,8 +46,9 @@ export default class Dispatch {
   // Deps: [:maps.get/2]
   static isAction(dispatch) {
     return (
-      Erlang_Maps["get/2"](Type.atom("__struct__"), dispatch).value ===
-      "Elixir.Hologram.Component.Action"
+      Type.atomToString(
+        Erlang_Maps["get/2"](Type.atom("__struct__"), dispatch),
+      ) === "Elixir.Hologram.Component.Action"
     );
   }
 
@@ -58,11 +59,11 @@ export default class Dispatch {
   // dispatch itself can never disagree on which key names it.
   static isDisabled(specDom) {
     if (Dispatch.#isExpressionShorthandSyntax(specDom)) {
-      return Type.isNil(specDom.data[0].data[1].data[0]);
+      return Type.isNil(Type.tupleGet(Dispatch.#expression(specDom), 0));
     }
 
     if (Dispatch.#isExpressionLonghandSyntax(specDom)) {
-      const specKeywordList = specDom.data[0].data[1].data[0];
+      const specKeywordList = Type.tupleGet(Dispatch.#expression(specDom), 0);
 
       const actionName = Interpreter.accessKeywordListElement(
         specKeywordList,
@@ -88,7 +89,7 @@ export default class Dispatch {
   static isTrue(specDom) {
     return (
       Dispatch.#isExpressionShorthandSyntax(specDom) &&
-      Type.isTrue(specDom.data[0].data[1].data[0])
+      Type.isTrue(Type.tupleGet(Dispatch.#expression(specDom), 0))
     );
   }
 
@@ -106,7 +107,7 @@ export default class Dispatch {
   // which is equivalent to [{:expression, {[{:action, :my_action}, {:target, "my_target"}, {:params, %{a: 1, b: 2}}]}}]
   // Deps: [:maps.put/3]
   #constructFromExpressionLonghandSyntaxSpec(specDom) {
-    const specKeywordList = specDom.data[0].data[1].data[0];
+    const specKeywordList = Type.tupleGet(Dispatch.#expression(specDom), 0);
 
     const actionName = Interpreter.accessKeywordListElement(
       specKeywordList,
@@ -164,12 +165,16 @@ export default class Dispatch {
   // Spec DOM: [expression: {:my_action, a: 1, b: 2}],
   // which is equivalent to [{:expression, {:my_action, [{:a, 1}, {:b, 2}]}}]
   #constructFromExpressionShorthandSyntaxSpec() {
-    this.name = this.#specDom.data[0].data[1].data[0];
+    const expression = Dispatch.#expression(this.#specDom);
+
+    this.name = Type.tupleGet(expression, 0);
     this.target = this.#defaultTarget;
     this.delay = Type.integer(0);
 
     const paramsKeywordList =
-      this.#specDom.data[0].data[1].data[1] || Type.keywordList();
+      Type.tupleSize(expression) > 1
+        ? Type.tupleGet(expression, 1)
+        : Type.keywordList();
 
     this.#buildParamsMap(paramsKeywordList);
   }
@@ -190,7 +195,7 @@ export default class Dispatch {
   // Example: $click="my_action"
   // Spec DOM: [text: "my_action"], which is equivalent to [{:text, "my_action"}]
   #constructFromTextSyntaxSpec() {
-    const nameBitstring = this.#specDom.data[0].data[1];
+    const nameBitstring = Type.tupleGet(Type.listHead(this.#specDom), 1);
     const nameText = Bitstring.toText(nameBitstring);
 
     this.name = Type.atom(nameText);
@@ -199,33 +204,51 @@ export default class Dispatch {
     this.delay = Type.integer(0);
   }
 
+  // The expression tuple of a spec DOM that is a single {:expression, tuple} node.
+  static #expression(specDom) {
+    return Type.tupleGet(Type.listHead(specDom), 1);
+  }
+
+  // The first element of the expression tuple of a spec DOM that is a single
+  // {:expression, tuple} node, or null for any other spec DOM or an empty tuple.
+  static #expressionHead(specDom) {
+    if (!Dispatch.#isSingleNodeOfKind(specDom, "expression")) {
+      return null;
+    }
+
+    const expression = Dispatch.#expression(specDom);
+
+    return Type.tupleSize(expression) > 0 ? Type.tupleGet(expression, 0) : null;
+  }
+
   // Example: $click={action: :my_action, target: "my_target", params: %{a: 1, b: 2}}
   // Spec DOM: [expression: {[action: :my_action, target: "my_target", params: %{a: 1, b: 2}]}],
   // which is equivalent to [{:expression, {[{:action, :my_action}, {:target, "my_target"}, {:params, %{a: 1, b: 2}}]}}]
   static #isExpressionLonghandSyntax(specDom) {
-    return (
-      specDom.data.length === 1 &&
-      specDom.data[0].data[0].value === "expression" &&
-      Type.isList(specDom.data[0].data[1].data[0])
-    );
+    const head = Dispatch.#expressionHead(specDom);
+
+    return head !== null && Type.isList(head);
   }
 
   // Example: $click={:my_action, a: 1, b: 2}
   // Spec DOM: [expression: {:my_action, a: 1, b: 2}],
   // which is equivalent to [{:expression, {:my_action, [{:a, 1}, {:b, 2}]}}]
   static #isExpressionShorthandSyntax(specDom) {
+    const head = Dispatch.#expressionHead(specDom);
+
+    return head !== null && Type.isAtom(head);
+  }
+
+  static #isSingleNodeOfKind(specDom, kind) {
     return (
-      specDom.data.length === 1 &&
-      specDom.data[0].data[0].value === "expression" &&
-      Type.isAtom(specDom.data[0].data[1].data[0])
+      Type.listLength(specDom) === 1 &&
+      Type.atomToString(Type.tupleGet(Type.listHead(specDom), 0)) === kind
     );
   }
 
   // Example: $click="my_action"
   // Spec DOM: [text: "my_action"], which is equivalent to [{:text, "my_action"}]
   static #isTextSyntax(specDom) {
-    return (
-      specDom.data.length === 1 && specDom.data[0].data[0].value === "text"
-    );
+    return Dispatch.#isSingleNodeOfKind(specDom, "text");
   }
 }

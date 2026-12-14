@@ -97,7 +97,6 @@ export default [
       "assets/js/data_layer.mjs",
       "assets/js/database_notice.mjs",
       "assets/js/deserializer.mjs",
-      "assets/js/dispatch.mjs",
       "assets/js/durability.mjs",
       "assets/js/error_overlay.mjs",
       "assets/js/erts.mjs",
@@ -115,7 +114,6 @@ export default [
       "assets/js/serializer.mjs",
       "assets/js/stacktrace.mjs",
       "assets/js/uncaught_error_overlay.mjs",
-      "assets/js/vdom.mjs",
       // #2255 erts, events and errors
       "assets/js/errors/boxed_error.mjs",
       "assets/js/erts/application_env.mjs",
