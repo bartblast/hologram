@@ -71,6 +71,176 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("asyncCallNamedFunction()", () => {
+    beforeEach(() => {
+      // def my_fun(x), do: {:plain, x}
+      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun", 1, "public", [
+        {
+          params: (_context) => [Type.variablePattern("x")],
+          guards: [],
+          body: (context) => Type.tuple([Type.atom("plain"), context.vars.x]),
+        },
+      ]);
+
+      // defp my_private(x), do: x
+      Interpreter.defineElixirFunction("Aaa.Bbb", "my_private", 1, "private", [
+        {
+          params: (_context) => [Type.variablePattern("x")],
+          guards: [],
+          body: (context) => context.vars.x,
+        },
+      ]);
+    });
+
+    afterEach(() => {
+      delete globalThis.Elixir_Aaa_Bbb;
+      delete globalThis.Erlang_Aaa_Bbb;
+    });
+
+    it("calls the function itself when it has no waiting copy", async () => {
+      const result = await Interpreter.asyncCallNamedFunction(
+        Type.alias("Aaa.Bbb"),
+        Type.atom("my_fun"),
+        Type.list([Type.integer(1)]),
+        contextFixture(),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.atom("plain"), Type.integer(1)]),
+      );
+    });
+
+    it("calls the waiting copy", async () => {
+      // def my_fun(x), do: {:copy, x}
+      Interpreter.defineElixirFunctionCopy("Aaa.Bbb", "my_fun", 1, "public", [
+        {
+          params: (_context) => [Type.variablePattern("x")],
+          guards: [],
+          body: async (context) =>
+            Type.tuple([Type.atom("copy"), context.vars.x]),
+        },
+      ]);
+
+      const result = await Interpreter.asyncCallNamedFunction(
+        Type.alias("Aaa.Bbb"),
+        Type.atom("my_fun"),
+        Type.list([Type.integer(1)]),
+        contextFixture(),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.atom("copy"), Type.integer(1)]),
+      );
+    });
+
+    it("calls the async version of an Erlang function that has one", async () => {
+      Interpreter.defineErlangFunction("aaa_bbb", "my_fun", 1, () =>
+        Type.atom("sync"),
+      );
+
+      Interpreter.defineAsyncErlangFunction("aaa_bbb", "my_fun", 1, async () =>
+        Type.atom("async"),
+      );
+
+      const result = await Interpreter.asyncCallNamedFunction(
+        Type.atom("aaa_bbb"),
+        Type.atom("my_fun"),
+        Type.list([Type.integer(1)]),
+        contextFixture(),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("async"));
+    });
+
+    it("calls an Erlang function that has no async version", () => {
+      Interpreter.defineErlangFunction("aaa_bbb", "my_fun", 1, () =>
+        Type.atom("sync"),
+      );
+
+      const result = Interpreter.asyncCallNamedFunction(
+        Type.atom("aaa_bbb"),
+        Type.atom("my_fun"),
+        Type.list([Type.integer(1)]),
+        contextFixture(),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("sync"));
+    });
+
+    it("calls a manually ported function, which has no waiting version", () => {
+      Interpreter.defineManuallyPortedFunction(
+        "Aaa.Bbb",
+        "my_ported/1",
+        "public",
+        () => Type.atom("ported"),
+      );
+
+      const result = Interpreter.asyncCallNamedFunction(
+        Type.alias("Aaa.Bbb"),
+        Type.atom("my_ported"),
+        Type.list([Type.integer(1)]),
+        contextFixture(),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("ported"));
+    });
+
+    it("calls a private function from its own module", async () => {
+      const result = await Interpreter.asyncCallNamedFunction(
+        Type.alias("Aaa.Bbb"),
+        Type.atom("my_private"),
+        Type.list([Type.integer(1)]),
+        contextFixture({module: Type.alias("Aaa.Bbb")}),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(1));
+    });
+
+    it("raises UndefinedFunctionError for a private function of another module", () => {
+      assertBoxedError(
+        () =>
+          Interpreter.asyncCallNamedFunction(
+            Type.alias("Aaa.Bbb"),
+            Type.atom("my_private"),
+            Type.list([Type.integer(1)]),
+            contextFixture({module: Type.alias("Ccc")}),
+          ),
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(Type.alias("Aaa.Bbb"), "my_private", 1),
+      );
+    });
+
+    it("raises UndefinedFunctionError for an undefined function", () => {
+      assertBoxedError(
+        () =>
+          Interpreter.asyncCallNamedFunction(
+            Type.alias("Aaa.Bbb"),
+            Type.atom("my_fun"),
+            Type.list([Type.integer(1), Type.integer(2)]),
+            contextFixture(),
+          ),
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(Type.alias("Aaa.Bbb"), "my_fun", 2),
+      );
+    });
+
+    it("raises UndefinedFunctionError for a module that isn't available", () => {
+      assertBoxedError(
+        () =>
+          Interpreter.asyncCallNamedFunction(
+            Type.alias("Xxx"),
+            Type.atom("my_fun"),
+            Type.list([Type.integer(1)]),
+            contextFixture(),
+          ),
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(Type.alias("Xxx"), "my_fun", 1, false),
+      );
+    });
+  });
+
   describe("asyncCase()", () => {
     it("returns a Promise", () => {
       const condition = Type.integer(1);
@@ -624,6 +794,65 @@ describe("Interpreter", () => {
       const result = await Interpreter.asyncCond(clauses, context);
 
       assert.deepStrictEqual(result, Type.atom("delayed"));
+    });
+  });
+
+  describe("asyncDotOperator()", () => {
+    afterEach(() => {
+      delete globalThis.Elixir_Aaa_Bbb;
+    });
+
+    it("calls the waiting copy of a module's function", async () => {
+      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun", 0, "public", [
+        {
+          params: (_context) => [],
+          guards: [],
+          body: (_context) => Type.atom("plain"),
+        },
+      ]);
+
+      Interpreter.defineElixirFunctionCopy("Aaa.Bbb", "my_fun", 0, "public", [
+        {
+          params: (_context) => [],
+          guards: [],
+          body: async (_context) => Type.atom("copy"),
+        },
+      ]);
+
+      const result = await Interpreter.asyncDotOperator(
+        Type.alias("Aaa.Bbb"),
+        Type.atom("my_fun"),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("copy"));
+    });
+
+    it("calls a module's function that has no waiting version", () => {
+      Interpreter.defineManuallyPortedFunction(
+        "Aaa.Bbb",
+        "my_ported/0",
+        "public",
+        () => Type.atom("ported"),
+      );
+
+      const result = Interpreter.asyncDotOperator(
+        Type.alias("Aaa.Bbb"),
+        Type.atom("my_ported"),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("ported"));
+    });
+
+    it("handles map key access", () => {
+      const key = Type.atom("b");
+      const value = Type.integer(2);
+
+      const left = Type.map([
+        [Type.atom("a"), Type.integer(1)],
+        [key, value],
+      ]);
+
+      assert.deepStrictEqual(Interpreter.asyncDotOperator(left, key), value);
     });
   });
 
@@ -4035,12 +4264,202 @@ describe("Interpreter", () => {
       });
     });
 
+    it("registers the function under the async key when it has no waiting copy", () => {
+      assert.strictEqual(
+        globalThis.Elixir_Aaa_Bbb["my_fun_a@async/1"],
+        globalThis.Elixir_Aaa_Bbb["my_fun_a/1"],
+      );
+    });
+
+    it("replaces a waiting copy defined before it", () => {
+      Interpreter.defineElixirFunctionCopy("Aaa.Bbb", "my_fun_h", 0, "public", [
+        {
+          params: (_context) => [],
+          guards: [],
+          body: async (_context) => Type.atom("copy"),
+        },
+      ]);
+
+      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_h", 0, "public", [
+        {
+          params: (_context) => [],
+          guards: [],
+          body: (_context) => Type.atom("plain"),
+        },
+      ]);
+
+      assert.deepStrictEqual(
+        globalThis.Elixir_Aaa_Bbb["my_fun_h/0"](),
+        Type.atom("plain"),
+      );
+
+      assert.strictEqual(
+        globalThis.Elixir_Aaa_Bbb["my_fun_h@async/0"],
+        globalThis.Elixir_Aaa_Bbb["my_fun_h/0"],
+      );
+    });
+
+    it("replaces the alias of a function defined again", () => {
+      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_a", 1, "public", [
+        {
+          params: (_context) => [Type.integer(1)],
+          guards: [],
+          body: (_context) => Type.atom("redefined"),
+        },
+      ]);
+
+      assert.strictEqual(
+        globalThis.Elixir_Aaa_Bbb["my_fun_a@async/1"],
+        globalThis.Elixir_Aaa_Bbb["my_fun_a/1"],
+      );
+    });
+
+    it("doesn't export the async key", () => {
+      assert.deepStrictEqual(
+        globalThis.Elixir_Aaa_Bbb.__exports__,
+        new Set(["my_fun_a/1"]),
+      );
+    });
+
+    it("raises UndefinedFunctionError naming the function when an undefined function's async key is read", () => {
+      assertBoxedError(
+        () => globalThis.Elixir_Aaa_Bbb["my_fun_x@async/5"],
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(Type.alias("Aaa.Bbb"), "my_fun_x", 5),
+      );
+    });
+
     it("raises UndefinedFunctionError when undefined Elixir/Erlang function is being called", () => {
       assertBoxedError(
         () => globalThis.Elixir_Aaa_Bbb["my_fun_x/5"],
         "UndefinedFunctionError",
         buildUndefinedFunctionErrorMsg(Type.alias("Aaa.Bbb"), "my_fun_x", 5),
       );
+    });
+  });
+
+  describe("defineElixirFunctionCopy()", () => {
+    beforeEach(() => {
+      // def my_fun(1), do: :plain
+      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun", 1, "public", [
+        {
+          params: (_context) => [Type.integer(1)],
+          guards: [],
+          body: (_context) => Type.atom("plain"),
+        },
+      ]);
+
+      // def my_fun(1), do: :copy
+      Interpreter.defineElixirFunctionCopy("Aaa.Bbb", "my_fun", 1, "public", [
+        {
+          params: (_context) => [Type.integer(1)],
+          guards: [],
+          body: async (_context) => Type.atom("copy"),
+        },
+      ]);
+    });
+
+    afterEach(() => {
+      delete globalThis.Elixir_Aaa_Bbb;
+      ERTS.moduleMetadata = {};
+    });
+
+    it("initiates the module global var if it is not initiated yet", () => {
+      Interpreter.defineElixirFunctionCopy("Ddd", "my_fun_d", 4, "public", []);
+
+      assert.isDefined(globalThis.Elixir_Ddd);
+      assert.isDefined(globalThis.Elixir_Ddd["my_fun_d@async/4"]);
+
+      // cleanup
+      delete globalThis.Elixir_Ddd;
+    });
+
+    it("defines the copy under the async key, next to the function", async () => {
+      assert.deepStrictEqual(
+        await globalThis.Elixir_Aaa_Bbb["my_fun@async/1"](Type.integer(1)),
+        Type.atom("copy"),
+      );
+
+      assert.deepStrictEqual(
+        globalThis.Elixir_Aaa_Bbb["my_fun/1"](Type.integer(1)),
+        Type.atom("plain"),
+      );
+    });
+
+    it("replaces the alias defineElixirFunction() registered", () => {
+      assert.notStrictEqual(
+        globalThis.Elixir_Aaa_Bbb["my_fun@async/1"],
+        globalThis.Elixir_Aaa_Bbb["my_fun/1"],
+      );
+    });
+
+    it("doesn't export the copy", () => {
+      assert.deepStrictEqual(
+        globalThis.Elixir_Aaa_Bbb.__exports__,
+        new Set(["my_fun/1"]),
+      );
+
+      Interpreter.defineElixirFunctionCopy(
+        "Aaa.Bbb",
+        "my_fun_b",
+        0,
+        "public",
+        [],
+      );
+
+      assert.deepStrictEqual(
+        globalThis.Elixir_Aaa_Bbb.__exports__,
+        new Set(["my_fun/1"]),
+      );
+    });
+
+    it("raises FunctionClauseError naming the function itself", async () => {
+      await assertBoxedErrorAsync(
+        () => globalThis.Elixir_Aaa_Bbb["my_fun@async/1"](Type.integer(2)),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg("Aaa.Bbb.my_fun/1", [Type.integer(2)]),
+      );
+    });
+
+    it("pushes the function's own frame until the copy's promise settles", async () => {
+      CallStack.reset();
+      globalThis.Hologram.config = {stacktraces: true};
+      ERTS.moduleMetadata = {"Aaa.Bbb": {file: "lib/aaa/bbb.ex"}};
+
+      let framesDuringCall;
+
+      Interpreter.defineElixirFunctionCopy("Aaa.Bbb", "my_fun_c", 0, "public", [
+        {
+          params: (_context) => [],
+          guards: [],
+          body: async (_context) => {
+            await Promise.resolve();
+            framesDuringCall = CallStack.snapshot();
+            return Type.atom("ok");
+          },
+          line: 12,
+        },
+      ]);
+
+      try {
+        await globalThis.Elixir_Aaa_Bbb["my_fun_c@async/0"]();
+
+        assert.deepStrictEqual(framesDuringCall, [
+          {
+            module: "Aaa.Bbb",
+            function: "my_fun_c",
+            arityOrArgs: 0,
+            file: "lib/aaa/bbb.ex",
+            line: 12,
+            errorInfo: null,
+          },
+        ]);
+
+        assert.deepStrictEqual(CallStack.snapshot(), []);
+      } finally {
+        globalThis.Hologram.config = {stacktraces: false};
+        CallStack.reset();
+      }
     });
   });
 
@@ -4204,6 +4623,58 @@ describe("Interpreter", () => {
       assert.equal(
         globalThis.Elixir_MyModuleExName["my_defined_fun/3"](),
         "my_defined_fun/3 result",
+      );
+    });
+
+    it("registers the function under its async key too", () => {
+      Interpreter.defineManuallyPortedFunction(
+        "MyModuleExName",
+        "my_defined_fun/3",
+        "public",
+        () => "my_defined_fun/3 result",
+      );
+
+      assert.equal(
+        globalThis.Elixir_MyModuleExName["my_defined_fun@async/3"](),
+        "my_defined_fun/3 result",
+      );
+
+      assert.isFalse(
+        globalThis.Elixir_MyModuleExName.__exports__.has(
+          "my_defined_fun@async/3",
+        ),
+      );
+    });
+
+    it("replaces a copy defined before", () => {
+      Interpreter.defineElixirFunctionCopy(
+        "MyModuleExName",
+        "my_defined_fun",
+        3,
+        "public",
+        [
+          {
+            params: (_context) => [
+              Type.variablePattern("a"),
+              Type.variablePattern("b"),
+              Type.variablePattern("c"),
+            ],
+            guards: [],
+            body: async (_context) => Type.atom("copy"),
+          },
+        ],
+      );
+
+      Interpreter.defineManuallyPortedFunction(
+        "MyModuleExName",
+        "my_defined_fun/3",
+        "public",
+        () => "my_defined_fun/3 result",
+      );
+
+      assert.strictEqual(
+        globalThis.Elixir_MyModuleExName["my_defined_fun@async/3"],
+        globalThis.Elixir_MyModuleExName["my_defined_fun/3"],
       );
     });
 

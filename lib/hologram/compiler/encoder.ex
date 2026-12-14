@@ -135,13 +135,28 @@ defmodule Hologram.Compiler.Encoder do
           Context.t()
         ) :: String.t()
   def encode_elixir_function(module_name, function, arity, visibility, clauses, context) do
-    async? = MapSet.member?(context.async_mfas, {context.module, function, arity})
+    mfa = {context.module, function, arity}
+    async? = MapSet.member?(context.async_mfas, mfa)
     clause_context = %{context | arity: arity, async?: async?, function: function}
 
+    # A function in the copy set gets a second, waiting copy of its clauses (see
+    # CallGraph.list_async_copy_mfas/2), the one waiting code calls. Both definitions share the
+    # block that declares their literal sets.
     with_literal_sets(clause_context, fn sets_context ->
       clauses_js = encode_as_array(clauses, sets_context)
 
-      ~s/Interpreter.defineElixirFunction("#{module_name}", "#{function}", #{arity}, "#{visibility}", #{clauses_js});/
+      function_js =
+        ~s/Interpreter.defineElixirFunction("#{module_name}", "#{function}", #{arity}, "#{visibility}", #{clauses_js});/
+
+      if MapSet.member?(context.async_copy_mfas, mfa) do
+        copy_clauses_js = encode_as_array(clauses, %{sets_context | async?: true, copy?: true})
+
+        function_js <>
+          "\n" <>
+          ~s/Interpreter.defineElixirFunctionCopy("#{module_name}", "#{function}", #{arity}, "#{visibility}", #{copy_clauses_js});/
+      else
+        function_js
+      end
     end)
   end
 
@@ -448,7 +463,15 @@ defmodule Hologram.Compiler.Encoder do
     left_js = encode_ir(left, context)
     right_js = encode_ir(right, context)
 
-    maybe_encode_frame_line("Interpreter.dotOperator(#{left_js}, #{right_js})", line, context)
+    # In waiting code a module's function is called through its waiting version.
+    js =
+      if context.async? do
+        "(await Interpreter.asyncDotOperator(#{left_js}, #{right_js}))"
+      else
+        "Interpreter.dotOperator(#{left_js}, #{right_js})"
+      end
+
+    maybe_encode_frame_line(js, line, context)
   end
 
   def encode_ir(%IR.FloatType{value: value}, _context) do
@@ -1267,12 +1290,11 @@ defmodule Hologram.Compiler.Encoder do
     function_js = encode_ir(function, context)
     args_js = encode_ir(args, context)
 
-    call = "Interpreter.callNamedFunction(#{module_js}, #{function_js}, #{args_js}, context)"
-
+    # In waiting code the function is called through its waiting version.
     if context.async? do
-      "(await #{call})"
+      "(await Interpreter.asyncCallNamedFunction(#{module_js}, #{function_js}, #{args_js}, context))"
     else
-      call
+      "Interpreter.callNamedFunction(#{module_js}, #{function_js}, #{args_js}, context)"
     end
   end
 
@@ -1357,12 +1379,15 @@ defmodule Hologram.Compiler.Encoder do
       class = encode_as_class_name(module.value)
       args_js = Enum.map_join(args, ", ", &encode_ir(&1, context))
 
-      call = "#{class}[\"#{function}/#{arity}\"](#{args_js})"
+      cond do
+        MapSet.member?(context.async_mfas, mfa) ->
+          "(await #{class}[\"#{function}/#{arity}\"](#{args_js}))"
 
-      if MapSet.member?(context.async_mfas, mfa) do
-        "(await #{call})"
-      else
-        call
+        context.async? and waiting_version?(mfa) ->
+          "(await #{class}[\"#{function}@async/#{arity}\"](#{args_js}))"
+
+        true ->
+          "#{class}[\"#{function}/#{arity}\"](#{args_js})"
       end
     end
   end
@@ -1662,6 +1687,18 @@ defmodule Hologram.Compiler.Encoder do
 
   defp short_circuit_operator(:andalso), do: " && "
   defp short_circuit_operator(:orelse), do: " || "
+
+  # Whether waiting code calls the given function through its waiting version, keyed
+  # "<fun>@async/<arity>": every Elixir function but the manually ported ones has one (its waiting
+  # copy, or else an alias of the function itself), and so do the Erlang functions that have an
+  # async version. The rest are called the plain way.
+  defp waiting_version?({module, _function, _arity} = mfa) do
+    if Reflection.alias?(module) do
+      mfa not in CallGraph.manually_ported_elixir_mfas()
+    else
+      mfa in CallGraph.async_ported_erlang_mfas()
+    end
+  end
 
   # Encodes a statement whose code can look values up in literal sets, and declares the sets it
   # used in front of it, in a block that keeps their names to that statement. The encoder is given

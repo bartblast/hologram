@@ -309,34 +309,41 @@ export default class Interpreter {
   // Unit test maintenance in interpreter_test.mjs would be problematic because tests would need to be updated
   // each time Hologram.Compiler.Encoder's implementation changes.
   static callNamedFunction(module, functionName, args, context) {
-    const moduleProxy = Interpreter.moduleProxy(module);
     const arity = args.data.length;
     const functionArityStr = `${functionName.value}/${arity}`;
 
-    if (typeof moduleProxy === "undefined") {
-      Interpreter.raiseUndefinedFunctionError(
-        module,
-        functionName.value,
-        arity,
-        false,
-      );
-    }
-
-    // A context with no module, like a function capture's, is no module's own code, so no private
-    // function is local to it.
-    if (
-      moduleProxy.__exports__ &&
-      !moduleProxy.__exports__.has(functionArityStr) &&
-      (context.module === null || !Interpreter.isEqual(module, context.module))
-    ) {
-      Interpreter.raiseUndefinedFunctionError(
-        module,
-        functionName.value,
-        arity,
-      );
-    }
+    const moduleProxy = Interpreter.#namedFunctionModuleProxy(
+      module,
+      functionName,
+      arity,
+      functionArityStr,
+      context,
+    );
 
     return moduleProxy[functionArityStr](...args.data);
+  }
+
+  // The callNamedFunction() waiting code makes: the same checks, then the function's waiting
+  // version is called - its waiting copy, an alias of the function itself, or an Erlang function's
+  // async version - and the function itself when it has none, like a manually ported function or
+  // an Erlang function that calls no callbacks. The caller awaits the result.
+  static asyncCallNamedFunction(module, functionName, args, context) {
+    const arity = args.data.length;
+    const functionArityStr = `${functionName.value}/${arity}`;
+
+    const moduleProxy = Interpreter.#namedFunctionModuleProxy(
+      module,
+      functionName,
+      arity,
+      functionArityStr,
+      context,
+    );
+
+    const asyncFunctionArityStr = `${functionName.value}@async/${arity}`;
+
+    return asyncFunctionArityStr in moduleProxy
+      ? moduleProxy[asyncFunctionArityStr](...args.data)
+      : moduleProxy[functionArityStr](...args.data);
   }
 
   // SYNC/ASYNC PAIR: When modifying this function, also update asyncCase().
@@ -571,19 +578,55 @@ export default class Interpreter {
 
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName);
 
-    globalThis[moduleJsName][`${functionName}/${arity}`] =
-      Interpreter.#buildElixirFunction(
-        moduleExName,
-        functionName,
-        arity,
-        visibility,
-        clauses,
-        ERTS.moduleMetadata[moduleExName]?.file ?? null,
-      );
+    const moduleProxy = globalThis[moduleJsName];
+
+    const fun = Interpreter.#buildElixirFunction(
+      moduleExName,
+      functionName,
+      arity,
+      visibility,
+      clauses,
+      ERTS.moduleMetadata[moduleExName]?.file ?? null,
+    );
+
+    moduleProxy[`${functionName}/${arity}`] = fun;
+
+    // Waiting code calls every Elixir function but the manually ported ones through
+    // "<fun>@async/<arity>", so the function is registered there too. A function in the copy set
+    // has its waiting copy defined right after it, which replaces this alias.
+    moduleProxy[`${functionName}@async/${arity}`] = fun;
 
     if (visibility === "public") {
-      globalThis[moduleJsName].__exports__.add(`${functionName}/${arity}`);
+      moduleProxy.__exports__.add(`${functionName}/${arity}`);
     }
+  }
+
+  // Registers the waiting copy of an Elixir function, the one waiting code calls, whose calls
+  // wait for what they call (see Hologram.Compiler.CallGraph.list_async_copy_mfas/2). It's keyed
+  // "<fun>@async/<arity>" next to the function, frames and errors name the function itself, and
+  // it isn't exported, so apply/3 and function_exported?/3 see only the function, as on the
+  // server.
+  static defineElixirFunctionCopy(
+    moduleExName,
+    functionName,
+    arity,
+    visibility,
+    clauses,
+  ) {
+    const moduleJsName = Interpreter.moduleJsName("Elixir." + moduleExName);
+
+    Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName);
+
+    const copy = Interpreter.#buildElixirFunction(
+      moduleExName,
+      functionName,
+      arity,
+      visibility,
+      clauses,
+      ERTS.moduleMetadata[moduleExName]?.file ?? null,
+    );
+
+    globalThis[moduleJsName][`${functionName}@async/${arity}`] = copy;
   }
 
   static defineErlangFunction(moduleExName, functionName, arity, jsFunction) {
@@ -636,14 +679,20 @@ export default class Interpreter {
 
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName);
 
-    globalThis[moduleJsName][functionArityStr] =
-      Interpreter.#buildFrameTrackingWrapper(
-        moduleExName,
-        functionName,
-        arity,
-        null,
-        fun,
-      );
+    const wrapper = Interpreter.#buildFrameTrackingWrapper(
+      moduleExName,
+      functionName,
+      arity,
+      null,
+      fun,
+    );
+
+    globalThis[moduleJsName][functionArityStr] = wrapper;
+
+    // Waiting code calls a manually ported function by its plain key, but a function defined here
+    // that the compiler also encodes, like an entity type's __struct__/1, is called by its waiting
+    // one.
+    globalThis[moduleJsName][`${functionName}@async/${arity}`] = wrapper;
 
     if (visibility === "public") {
       globalThis[moduleJsName].__exports__.add(functionArityStr);
@@ -674,6 +723,22 @@ export default class Interpreter {
     }
 
     // otherwise treat the operator as map key access
+    return Erlang_Maps["get/2"](right, left);
+  }
+
+  // The dotOperator() waiting code makes: a module's function is called through its waiting
+  // version when it has one. The caller awaits the result.
+  // Deps: [:maps.get/2]
+  static asyncDotOperator(left, right) {
+    if (Type.isAtom(left)) {
+      const moduleProxy = Interpreter.moduleProxy(left);
+      const asyncFunctionArityStr = `${right.value}@async/0`;
+
+      return asyncFunctionArityStr in moduleProxy
+        ? moduleProxy[asyncFunctionArityStr]()
+        : moduleProxy[`${right.value}/0`]();
+    }
+
     return Erlang_Maps["get/2"](right, left);
   }
 
@@ -1064,9 +1129,10 @@ export default class Interpreter {
 
           const [functionName, arity] = functionArityStr.split("/");
 
+          // A waiting call names the function the way the plain call does.
           Interpreter.raiseUndefinedFunctionError(
             target.__exModule__,
-            functionName,
+            functionName.replace(/@async$/, ""),
             Number(arity),
           );
         },
@@ -2833,6 +2899,42 @@ export default class Interpreter {
     }
 
     return right;
+  }
+
+  // The proxy of the module a named call is made on, once the call is known to be allowed.
+  static #namedFunctionModuleProxy(
+    module,
+    functionName,
+    arity,
+    functionArityStr,
+    context,
+  ) {
+    const moduleProxy = Interpreter.moduleProxy(module);
+
+    if (typeof moduleProxy === "undefined") {
+      Interpreter.raiseUndefinedFunctionError(
+        module,
+        functionName.value,
+        arity,
+        false,
+      );
+    }
+
+    // A context with no module, like a function capture's, is no module's own code, so no private
+    // function is local to it.
+    if (
+      moduleProxy.__exports__ &&
+      !moduleProxy.__exports__.has(functionArityStr) &&
+      (context.module === null || !Interpreter.isEqual(module, context.module))
+    ) {
+      Interpreter.raiseUndefinedFunctionError(
+        module,
+        functionName.value,
+        arity,
+      );
+    }
+
+    return moduleProxy;
   }
 
   static #raiseCondClauseError() {
