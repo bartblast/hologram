@@ -9319,7 +9319,7 @@ Some code can't wait for a task. A function that awaits one raises an error ther
 
 - Templates, `init/2` and derived fields. Await the task in an action, or a function it calls, and put the result in state. A template that calls a function that awaits raises on every render in the browser, even when the call sits in a branch that never runs, because the whole template becomes code that waits.
 - Callbacks inside an Elixir function that JavaScript calls, like one you pass to `JS.call/3`.
-- Functions Hologram implements in JavaScript that take a callback, like `URI.encode/2` and `DB.transaction`.
+- Functions Hologram implements in JavaScript that take a callback and have no waiting version, like `URI.encode/2` and `DB.transaction`.
 - Calls the compiler can't follow, like `apply/3` or a call through a module held in a variable. `mod.run(items, fn item -> ... end)` raises when the callback awaits, while the same call written as `MyApp.Impl.run(items, fn item -> ... end)` waits.
 
 Where a callback can't wait, a `for` comprehension in the action can, since it runs as part of the action.
