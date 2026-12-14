@@ -22,7 +22,12 @@ defmodule Hologram.Compiler.Bytecode do
        share one scope,
     3. jump only through `Context.jump/2` (`continue body;` also works from inside the family's
        own loop),
-    4. never fall through after a jump or a return.
+    4. never fall through after a jump or a return,
+    5. write the current location (`context.location`) onto the function's frame with
+       `Interpreter.setFrameLocation(file, line)` before a call or a raise, since frames are
+       registered without a file or line,
+    6. never change a term in place: each constant is one JS object shared by every call, so
+       neither compiled code nor the runtime functions it calls may mutate a term they get.
   """
 
   alias Hologram.Compiler.Bytecode.BeamFile

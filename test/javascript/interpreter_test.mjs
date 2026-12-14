@@ -12151,6 +12151,40 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("setFrameLocation()", () => {
+    beforeEach(() => {
+      CallStack.reset();
+    });
+
+    afterEach(() => {
+      CallStack.reset();
+    });
+
+    it("records the file and line on the frame the call is being made from", () => {
+      CallStack.push({
+        module: "my_module",
+        function: "my_fun",
+        arityOrArgs: 1,
+        file: null,
+        line: null,
+        errorInfo: null,
+      });
+
+      Interpreter.setFrameLocation("my_header.hrl", 22);
+
+      const frame = CallStack.peek();
+
+      assert.equal(frame.file, "my_header.hrl");
+      assert.equal(frame.line, 22);
+    });
+
+    it("records nothing when no frame is being tracked", () => {
+      Interpreter.setFrameLocation("my_header.hrl", 22);
+
+      assert.deepStrictEqual(CallStack.snapshot(), []);
+    });
+  });
+
   describe("toBoolean()", () => {
     const callerFrame = () => ({
       module: "MyModule",

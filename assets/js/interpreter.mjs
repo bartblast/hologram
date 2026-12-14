@@ -1468,6 +1468,18 @@ export default class Interpreter {
     }
   }
 
+  // Like setFrameLine(), but also records the source file, for code compiled
+  // from BEAM bytecode, whose functions are registered without a file and can
+  // have lines in other files (an included header).
+  static setFrameLocation(file, line) {
+    const frame = CallStack.peek();
+
+    if (frame) {
+      frame.file = file;
+      frame.line = line;
+    }
+  }
+
   // The JavaScript boolean of a boxed boolean, which is what a short-circuit
   // operator tests an operand by. Anything else is a badarg carrying the term,
   // attributed to the function the operator sits in - the operators have no
