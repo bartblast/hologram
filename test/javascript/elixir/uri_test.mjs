@@ -3,10 +3,10 @@ import {
   assertBoxedError,
   assertBoxedStrictEqual,
   assertCallbackCantWaitError,
-  asyncFunFixture,
   buildFunctionClauseErrorMsg,
   contextFixture,
   defineRuntimeGlobals,
+  waitingFunFixture,
 } from "../support/helpers.mjs";
 
 import Elixir_URI from "../../../assets/js/elixir/uri.mjs";
@@ -24,7 +24,7 @@ describe("Elixir_URI", () => {
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the predicate waits", () => {
-      const predicate = asyncFunFixture(["byte"], (_context) =>
+      const predicate = waitingFunFixture(["byte"], (_context) =>
         Type.boolean(true),
       );
 
