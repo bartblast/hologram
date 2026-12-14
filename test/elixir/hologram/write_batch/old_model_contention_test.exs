@@ -25,6 +25,9 @@ defmodule Hologram.WriteBatch.OldModelContentionTest do
 
   @old_digest "0123456789abcdef0123456789abcdef"
 
+  # What a bundle built at the batch's point sends (see `History.client_digest/2`).
+  @old_client_digest History.client_digest(@old_digest, ["20260101000000000"])
+
   # A minute, as stamps count it.
   @minute 60 * 1_000_000
 
@@ -121,7 +124,7 @@ defmodule Hologram.WriteBatch.OldModelContentionTest do
     batch = %{
       "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
-      "data_model_digest" => @old_digest,
+      "data_model_digest" => @old_client_digest,
       "replica_id" => UUID.uuid4(),
       "seq" => 1,
       "writes" => writes

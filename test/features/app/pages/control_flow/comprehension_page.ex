@@ -22,11 +22,18 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionPage do
       <button $click="basic_bitstring_generator"> Basic bitstring generator </button>
       <button $click="bitstring_generator_with_filter"> Bitstring generator with filter </button>
       <button $click="bitstring_generator_with_leftover_bits"> Bitstring generator with leftover bits </button>
+      <button $click="bitstring_generator_with_matching_source"> Bitstring generator with matching source </button>
       <button $click="bitstring_generator_with_multi_segment_pattern"> Bitstring generator with multi-segment pattern </button>
       <button $click="bitstring_generator_with_prefix_mismatch"> Bitstring generator with prefix mismatch </button>
+      <button $click="binding_filter"> Binding filter </button>
       <button $click="dependent_generator"> Dependent generator </button>
+      <button $click="generator_after_binding_filter"> Generator after binding filter </button>
+      <button $click="generator_with_matching_source"> Generator with matching source </button>
       <button $click="guarding_filter"> Guarding filter </button>
+      <button $click="later_generator_with_matching_source"> Later generator with matching source </button>
+      <button $click="pending_match_before_comprehension"> Pending match before comprehension </button>
       <button $click="reducer_with_all_rejecting_filter"> Reducer with all-rejecting filter </button>
+      <button $click="reducer_with_binding_filter"> Reducer with binding filter </button>
       <button $click="reducer_with_bitstring_generator"> Reducer with bitstring generator </button>
       <button $click="reducer_with_clause_dispatch"> Reducer with clause dispatch </button>
       <button $click="reducer_with_empty_generator"> Reducer with empty generator </button>
@@ -36,6 +43,7 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionPage do
       <button $click="reducer_with_selective_filter"> Reducer with selective filter </button>
       <button $click="reducer_with_single_generator"> Reducer with single generator </button>
       <button $click="reducer_with_unmatched_accumulator"> Reducer with unmatched accumulator </button>
+      <button $click="shadowing_binding_filter"> Shadowing binding filter </button>
       <button $click="unique_with_map_and_subset"> Unique with a map and its subset </button>
     </p>
     <p>
@@ -67,6 +75,12 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionPage do
     put_state(component, :result, result)
   end
 
+  def action(:bitstring_generator_with_matching_source, _params, component) do
+    result = for <<b <- elem({y, y} = {<<1, 2>>, <<1, 2>>}, 0)>>, do: b
+
+    put_state(component, :result, result)
+  end
+
   def action(:bitstring_generator_with_multi_segment_pattern, _params, component) do
     result = for <<a::8, (b::8 <- <<1, 2, 3, 4>>)>>, do: {a, b}
 
@@ -79,8 +93,26 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionPage do
     put_state(component, :result, result)
   end
 
+  def action(:binding_filter, _params, component) do
+    result = for x <- [1, 2], y = x * 2, y < 3, do: {x, y}
+
+    put_state(component, :result, result)
+  end
+
   def action(:dependent_generator, _params, component) do
     result = for x <- [1, 2], y <- [x, x + 10], do: {x, y}
+
+    put_state(component, :result, result)
+  end
+
+  def action(:generator_after_binding_filter, _params, component) do
+    result = for x <- [1, 2], y = x, z <- [y], do: z
+
+    put_state(component, :result, result)
+  end
+
+  def action(:generator_with_matching_source, _params, component) do
+    result = for z <- elem({y, y} = {[1, 3], [1, 3]}, 0), do: z
 
     put_state(component, :result, result)
   end
@@ -91,10 +123,33 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionPage do
     put_state(component, :result, result)
   end
 
+  def action(:later_generator_with_matching_source, _params, component) do
+    y = 5
+
+    result = for x <- [1], z <- elem({y, y} = {[x], [x]}, 0), do: {z, y}
+
+    put_state(component, :result, result)
+  end
+
+  def action(:pending_match_before_comprehension, _params, component) do
+    result = {w = 1, for(z <- [1, 3], do: z)}
+
+    put_state(component, :result, {result, w})
+  end
+
   def action(:reducer_with_all_rejecting_filter, _params, component) do
     result =
       for x <- [1, 2], x > 10, reduce: 200 do
         acc -> acc + x
+      end
+
+    put_state(component, :result, result)
+  end
+
+  def action(:reducer_with_binding_filter, _params, component) do
+    result =
+      for x <- [1, 2], y = x * 2, y < 3, reduce: 0 do
+        acc -> acc + y
       end
 
     put_state(component, :result, result)
@@ -180,6 +235,14 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionPage do
     for x <- [1], reduce: 0 do
       :nomatch -> x
     end
+  end
+
+  def action(:shadowing_binding_filter, _params, component) do
+    y = 100
+
+    result = for x <- [1, 2], y = x * 2, do: y
+
+    put_state(component, :result, {result, y})
   end
 
   def action(:unique_with_map_and_subset, _params, component) do

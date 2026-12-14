@@ -16,6 +16,7 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Entity.Model
   alias Hologram.LiveReload
   alias Hologram.LiveReload.Diagnostic
+  alias Hologram.Migration.History
   alias Hologram.Migrator.Dev
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
@@ -1180,6 +1181,7 @@ defmodule Hologram.ControllerTest do
                :actorKey,
                :assetManifest,
                :chunks,
+               :chunksDigest,
                :componentRegistry,
                :csrfToken,
                :identityTag,
@@ -1268,6 +1270,7 @@ defmodule Hologram.ControllerTest do
       assert decoded["actorKey"] == "u02x9QDX4pOzriCIlt0xKjn"
 
       assert decoded["chunks"] == ["AAAAAAAA"]
+      assert decoded["chunksDigest"] == "fedcba9876543210fedcba9876543210"
       assert decoded["csrfToken"] == "my_csrf_token"
       assert decoded["identityTag"] == "my_identity_tag"
       assert decoded["userSeal"] == "my_user_seal"
@@ -7811,6 +7814,26 @@ defmodule Hologram.ControllerTest do
 
       assert_page(conn)
       assert_received :page_init_ran
+    end
+
+    # A migration that ends at the same model can still change what its rows mean, so a tab of the
+    # same model built from fewer migration files runs another build.
+    test "refuses a tab of the server's data model built from other migration files" do
+      on_exit(&History.reset_cache/0)
+
+      :persistent_term.put(
+        {History, :client_digest, Model.digest()},
+        History.client_digest(Model.digest(), ["20260101000000000"])
+      )
+
+      conn =
+        request_page_from_build(
+          data_model_digest: Model.digest(),
+          protocol_version: Frame.protocol_version()
+        )
+
+      assert_refused(conn)
+      refute_received :page_init_ran
     end
 
     test "answers a tab with no data layer with the page" do
