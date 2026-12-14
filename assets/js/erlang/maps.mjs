@@ -74,7 +74,11 @@ const Erlang_Maps = {
     let acc = initialAcc;
 
     for (const [key, value] of Object.values(map.data)) {
-      acc = await Interpreter.callAnonymousFunction(fun, [key, value, acc]);
+      acc = await Interpreter.asyncCallAnonymousFunction(fun, [
+        key,
+        value,
+        acc,
+      ]);
     }
 
     return acc;
@@ -254,7 +258,7 @@ const Erlang_Maps = {
       if (encodedKey in map2.data) {
         result.data[encodedKey] = [
           key,
-          await Interpreter.callAnonymousFunction(fun, [
+          await Interpreter.asyncCallAnonymousFunction(fun, [
             key,
             value,
             map2.data[encodedKey][1],
@@ -373,7 +377,7 @@ const Erlang_Maps = {
     for (const [key, value] of Object.values(mapOrIterator.data)) {
       entries.push([
         key,
-        await Interpreter.callAnonymousFunction(fun, [key, value]),
+        await Interpreter.asyncCallAnonymousFunction(fun, [key, value]),
       ]);
     }
 
@@ -477,7 +481,7 @@ const Erlang_Maps = {
       const value1 = result.data[encodedKey]?.[1];
 
       const newValue = value1
-        ? await Interpreter.callAnonymousFunction(combiner, [
+        ? await Interpreter.asyncCallAnonymousFunction(combiner, [
             key,
             value1,
             value2,

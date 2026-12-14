@@ -309,7 +309,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "apply", [fun, args]);
     }
 
-    return await Interpreter.callAnonymousFunction(fun, args.data);
+    return await Interpreter.asyncCallAnonymousFunction(fun, args.data);
   },
   // End async apply/2
 

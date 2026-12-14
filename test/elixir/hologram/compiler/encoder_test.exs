@@ -87,7 +87,7 @@ defmodule Hologram.Compiler.EncoderTest do
 
     test "async", %{ir: ir} do
       assert encode_ir(ir, %Context{async?: true}) ==
-               "(await Interpreter.callAnonymousFunction(context.vars.my_fun, [Type.integer(1n), Type.integer(2n)]))"
+               "(await Interpreter.asyncCallAnonymousFunction(context.vars.my_fun, [Type.integer(1n), Type.integer(2n)]))"
     end
 
     test "records the line it is called on", %{ir: ir} do
@@ -97,7 +97,7 @@ defmodule Hologram.Compiler.EncoderTest do
 
     test "records the line before awaiting an async call", %{ir: ir} do
       assert encode_ir(%{ir | line: 123}, %Context{async?: true}) ==
-               "(Interpreter.setFrameLine(123), (await Interpreter.callAnonymousFunction(context.vars.my_fun, [Type.integer(1n), Type.integer(2n)])))"
+               "(Interpreter.setFrameLine(123), (await Interpreter.asyncCallAnonymousFunction(context.vars.my_fun, [Type.integer(1n), Type.integer(2n)])))"
     end
   end
 
@@ -206,6 +206,45 @@ defmodule Hologram.Compiler.EncoderTest do
         """)
 
       assert encode_ir(ir) == expected
+    end
+
+    test "in waiting code, a capture has a plain body and no waiting body" do
+      # &Calendar.ISO.parse_date/2
+      ir = %IR.AnonymousFunctionType{
+        arity: 2,
+        captured_module: Calendar.ISO,
+        captured_function: :parse_date,
+        clauses: [
+          %IR.FunctionClause{
+            params: [
+              %IR.Variable{name: :"$1"},
+              %IR.Variable{name: :"$2"}
+            ],
+            guards: [],
+            body: %IR.Block{
+              expressions: [
+                %IR.RemoteFunctionCall{
+                  module: %IR.AtomType{value: Calendar.ISO},
+                  function: :parse_date,
+                  args: [
+                    %IR.Variable{name: :"$1"},
+                    %IR.Variable{name: :"$2"}
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+
+      expected =
+        normalize_newlines("""
+        Type.functionCapture("Calendar.ISO", "parse_date", 2, [{params: (context) => [Type.variablePattern("$1"), Type.variablePattern("$2")], guards: [], body: (context) => {
+        return Elixir_Calendar_ISO["parse_date/2"](context.vars["$1"], context.vars["$2"]);
+        }}], context)\
+        """)
+
+      assert encode_ir(ir, %Context{async?: true, copy?: true}) == expected
     end
 
     test "with Elixir module/function capture info answered from the IR PLT" do
@@ -611,6 +650,201 @@ defmodule Hologram.Compiler.EncoderTest do
       }
 
       assert encode_ir(ir, %Context{module: Aaa.Bbb}) =~ ", context)"
+    end
+
+    test "in waiting code also carries a waiting body" do
+      # fn x -> Ccc.my_fun(x) end
+      ir = %IR.AnonymousFunctionType{
+        arity: 1,
+        captured_function: nil,
+        captured_module: nil,
+        clauses: [
+          %IR.FunctionClause{
+            params: [%IR.Variable{name: :x}],
+            guards: [],
+            body: %IR.Block{
+              expressions: [
+                %IR.RemoteFunctionCall{
+                  module: %IR.AtomType{value: Ccc},
+                  function: :my_fun,
+                  args: [%IR.Variable{name: :x}]
+                }
+              ]
+            }
+          }
+        ]
+      }
+
+      context = %Context{async?: true, copy?: true, module: Aaa.Bbb}
+
+      expected =
+        normalize_newlines("""
+        Type.anonymousFunction(1, [{params: (context) => [Type.variablePattern("x")], guards: [], body: (context) => {
+        return Elixir_Ccc["my_fun/1"](context.vars.x);
+        }}], context, null, [{params: (context) => [Type.variablePattern("x")], guards: [], body: async (context) => {
+        return (await Elixir_Ccc["my_fun@async/1"](context.vars.x));
+        }}])\
+        """)
+
+      assert encode_ir(ir, context) == expected
+    end
+
+    test "in waiting code inside a definition is named and carries a waiting body" do
+      # fn x -> x end
+      ir = %IR.AnonymousFunctionType{
+        arity: 1,
+        captured_function: nil,
+        captured_module: nil,
+        clauses: [
+          %IR.FunctionClause{
+            params: [%IR.Variable{name: :x}],
+            guards: [],
+            body: %IR.Block{expressions: [%IR.Variable{name: :x}]}
+          }
+        ]
+      }
+
+      context = %Context{
+        arity: 2,
+        async?: true,
+        copy?: true,
+        function: :my_fun,
+        module: Aaa.Bbb
+      }
+
+      assert encode_ir(ir, context) =~ ~s/}}], context, "-my_fun\/2-fun-0-", [{params: /
+    end
+
+    test "in waiting code, a closure nested in the plain body has no waiting body and one nested in the waiting body has one" do
+      # fn x -> fn y -> y end end
+      ir = %IR.AnonymousFunctionType{
+        arity: 1,
+        captured_function: nil,
+        captured_module: nil,
+        clauses: [
+          %IR.FunctionClause{
+            params: [%IR.Variable{name: :x}],
+            guards: [],
+            body: %IR.Block{
+              expressions: [
+                %IR.AnonymousFunctionType{
+                  arity: 1,
+                  captured_function: nil,
+                  captured_module: nil,
+                  clauses: [
+                    %IR.FunctionClause{
+                      params: [%IR.Variable{name: :y}],
+                      guards: [],
+                      body: %IR.Block{expressions: [%IR.Variable{name: :y}]}
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+
+      context = %Context{async?: true, copy?: true, module: Aaa.Bbb}
+
+      expected =
+        normalize_newlines("""
+        Type.anonymousFunction(1, [{params: (context) => [Type.variablePattern("x")], guards: [], body: (context) => {
+        return Type.anonymousFunction(1, [{params: (context) => [Type.variablePattern("y")], guards: [], body: (context) => {
+        return context.vars.y;
+        }}], context);
+        }}], context, null, [{params: (context) => [Type.variablePattern("x")], guards: [], body: async (context) => {
+        return Type.anonymousFunction(1, [{params: (context) => [Type.variablePattern("y")], guards: [], body: (context) => {
+        return context.vars.y;
+        }}], context, null, [{params: (context) => [Type.variablePattern("y")], guards: [], body: async (context) => {
+        return context.vars.y;
+        }}]);
+        }}])\
+        """)
+
+      assert encode_ir(ir, context) == expected
+    end
+
+    test "in waiting code, a closure whose body waits has that one body, and closures in it carry a waiting body" do
+      # fn x -> Aaa.Bbb.some_async(fn y -> y end) end
+      ir = %IR.AnonymousFunctionType{
+        arity: 1,
+        captured_function: nil,
+        captured_module: nil,
+        clauses: [
+          %IR.FunctionClause{
+            params: [%IR.Variable{name: :x}],
+            guards: [],
+            body: %IR.Block{
+              expressions: [
+                %IR.RemoteFunctionCall{
+                  module: %IR.AtomType{value: Aaa.Bbb},
+                  function: :some_async,
+                  args: [
+                    %IR.AnonymousFunctionType{
+                      arity: 1,
+                      captured_function: nil,
+                      captured_module: nil,
+                      clauses: [
+                        %IR.FunctionClause{
+                          params: [%IR.Variable{name: :y}],
+                          guards: [],
+                          body: %IR.Block{expressions: [%IR.Variable{name: :y}]}
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+
+      context = %Context{
+        async?: true,
+        async_mfas: MapSet.new([{Aaa.Bbb, :some_async, 1}]),
+        copy?: true,
+        module: Aaa.Bbb
+      }
+
+      expected =
+        normalize_newlines("""
+        Type.anonymousFunction(1, [{params: (context) => [Type.variablePattern("x")], guards: [], body: async (context) => {
+        return (await Elixir_Aaa_Bbb["some_async/1"](Type.anonymousFunction(1, [{params: (context) => [Type.variablePattern("y")], guards: [], body: (context) => {
+        return context.vars.y;
+        }}], context, null, [{params: (context) => [Type.variablePattern("y")], guards: [], body: async (context) => {
+        return context.vars.y;
+        }}])));
+        }}], context)\
+        """)
+
+      assert encode_ir(ir, context) == expected
+    end
+
+    test "outside waiting code carries no waiting body" do
+      # fn x -> x end
+      ir = %IR.AnonymousFunctionType{
+        arity: 1,
+        captured_function: nil,
+        captured_module: nil,
+        clauses: [
+          %IR.FunctionClause{
+            params: [%IR.Variable{name: :x}],
+            guards: [],
+            body: %IR.Block{expressions: [%IR.Variable{name: :x}]}
+          }
+        ]
+      }
+
+      expected =
+        normalize_newlines("""
+        Type.anonymousFunction(1, [{params: (context) => [Type.variablePattern("x")], guards: [], body: (context) => {
+        return context.vars.x;
+        }}], context)\
+        """)
+
+      assert encode_ir(ir, %Context{async?: true, module: Aaa.Bbb}) == expected
     end
   end
 
@@ -1940,6 +2174,50 @@ defmodule Hologram.Compiler.EncoderTest do
         """)
 
       assert encode_elixir_function("Aaa.Bbb", :fun_2, 1, :private, clauses, context) == expected
+    end
+
+    test "closures in a waiting function and in a waiting copy carry a waiting body" do
+      # def fun_5, do: fn x -> x end
+      clauses = [
+        %IR.FunctionClause{
+          params: [],
+          guards: [],
+          body: %IR.Block{
+            expressions: [
+              %IR.AnonymousFunctionType{
+                arity: 1,
+                captured_function: nil,
+                captured_module: nil,
+                clauses: [
+                  %IR.FunctionClause{
+                    params: [%IR.Variable{name: :x}],
+                    guards: [],
+                    body: %IR.Block{expressions: [%IR.Variable{name: :x}]}
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+
+      waiting_context = %Context{module: Aaa.Bbb, async_mfas: MapSet.new([{Aaa.Bbb, :fun_5, 0}])}
+
+      assert encode_elixir_function("Aaa.Bbb", :fun_5, 0, :public, clauses, waiting_context) =~
+               ~s/}}], context, "-fun_5\/0-fun-0-", [{params: /
+
+      copy_context = %Context{
+        module: Aaa.Bbb,
+        async_copy_mfas: MapSet.new([{Aaa.Bbb, :fun_5, 0}])
+      }
+
+      [function_js, copy_js] =
+        "Aaa.Bbb"
+        |> encode_elixir_function(:fun_5, 0, :public, clauses, copy_context)
+        |> String.split("\nInterpreter.defineElixirFunctionCopy(")
+
+      assert function_js =~ ~s/}}], context, "-fun_5\/0-fun-0-");/
+      assert copy_js =~ ~s/}}], context, "-fun_5\/0-fun-0-", [{params: /
     end
 
     test "a function outside the copy set gets no waiting copy", %{clauses: clauses} do

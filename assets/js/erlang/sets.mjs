@@ -128,7 +128,9 @@ const Erlang_Sets = {
     const entries = [];
 
     for (const entry of Object.values(set.data)) {
-      const result = await Interpreter.callAnonymousFunction(fun, [entry[0]]);
+      const result = await Interpreter.asyncCallAnonymousFunction(fun, [
+        entry[0],
+      ]);
 
       if (!Type.isBoolean(result)) {
         Erlang["error/1"](Type.tuple([Type.atom("bad_filter"), result]));
@@ -176,7 +178,7 @@ const Erlang_Sets = {
     let acc = initialAcc;
 
     for (const elem of elements.data) {
-      acc = await Interpreter.callAnonymousFunction(fun, [elem, acc]);
+      acc = await Interpreter.asyncCallAnonymousFunction(fun, [elem, acc]);
     }
 
     return acc;

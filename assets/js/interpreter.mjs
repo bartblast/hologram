@@ -222,6 +222,54 @@ export default class Interpreter {
       Interpreter.raiseBadArityError(fun, argsArray);
     }
 
+    return Interpreter.#callAnonymousFunctionClauses(
+      fun,
+      fun.clauses,
+      argsArray,
+    );
+  }
+
+  // The callAnonymousFunction() waiting code makes. A closure built in waiting code runs its
+  // waiting body (asyncClauses), one built elsewhere its only body. A capture of a named function
+  // calls that function's waiting version, so it needs no waiting body of its own. The caller
+  // awaits the result.
+  static asyncCallAnonymousFunction(fun, argsArray) {
+    if (argsArray.length !== fun.arity) {
+      Interpreter.raiseBadArityError(fun, argsArray);
+    }
+
+    // A capture of a function the client doesn't have, like a server-only one, runs its own body,
+    // which raises what the capture raises outside waiting code.
+    if (fun.capturedModule !== null) {
+      const module = fun.capturedModule.startsWith(":")
+        ? Type.atom(fun.capturedModule.slice(1))
+        : Type.alias(fun.capturedModule);
+
+      const moduleProxy = Interpreter.moduleProxy(module);
+
+      if (
+        typeof moduleProxy !== "undefined" &&
+        `${fun.capturedFunction}/${fun.arity}` in moduleProxy
+      ) {
+        return Interpreter.asyncCallNamedFunction(
+          module,
+          Type.atom(fun.capturedFunction),
+          Type.list(argsArray),
+          fun.context,
+        );
+      }
+    }
+
+    return Interpreter.#callAnonymousFunctionClauses(
+      fun,
+      fun.asyncClauses ?? fun.clauses,
+      argsArray,
+    );
+  }
+
+  // Runs the first of the given clauses of the anonymous function that matches the args, which
+  // callAnonymousFunction() and asyncCallAnonymousFunction() have checked the arity of.
+  static #callAnonymousFunctionClauses(fun, clauses, argsArray) {
     // A capture of a named function pushes no frame of its own - the call
     // delegates to the named function, whose own dispatch wrapper pushes the
     // frame, matching the BEAM where such a capture IS the named function.
@@ -250,7 +298,7 @@ export default class Interpreter {
     try {
       const args = Type.list(argsArray);
 
-      for (const clause of fun.clauses) {
+      for (const clause of clauses) {
         const contextClone = Interpreter.cloneContext(fun.context);
         const pattern = Type.list(clause.params(contextClone));
 
@@ -283,7 +331,7 @@ export default class Interpreter {
       // No clause matched, so the loop above never recorded a line. The BEAM
       // reports the first clause, which is where the function starts.
       if (frame) {
-        frame.line = fun.clauses[0]?.line ?? null;
+        frame.line = clauses[0]?.line ?? null;
       }
 
       Interpreter.raiseFunctionClauseError(

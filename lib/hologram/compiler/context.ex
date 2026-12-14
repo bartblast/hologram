@@ -10,7 +10,9 @@ defmodule Hologram.Compiler.Context do
   # ir_plt is the IR PLT of the compile being encoded, when there is one; it answers
   # which modules are Elixir modules without consulting their code path.
   # async_copy_mfas are the functions that get a waiting copy (see
-  # CallGraph.list_async_copy_mfas/2), and copy? marks the waiting copy being encoded.
+  # CallGraph.list_async_copy_mfas/2), and copy? marks waiting code being encoded - a waiting
+  # copy or a waiting function, or the waiting body of a closure built there - whose closures get
+  # a waiting body.
   # literal_sets? says the code being encoded has a place where the sets of
   # literals it looks values up in get declared.
   @type t :: %__MODULE__{

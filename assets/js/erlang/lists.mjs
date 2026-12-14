@@ -102,7 +102,9 @@ const Erlang_Lists = {
       : list.data.length - 1;
 
     for (let i = 0; i < properLength; i++) {
-      const res = await Interpreter.callAnonymousFunction(fun, [list.data[i]]);
+      const res = await Interpreter.asyncCallAnonymousFunction(fun, [
+        list.data[i],
+      ]);
 
       if (!Type.isTrue(res)) {
         return Type.boolean(false);
@@ -169,7 +171,9 @@ const Erlang_Lists = {
       : list.data.length - 1;
 
     for (let i = 0; i < properLength; i++) {
-      const res = await Interpreter.callAnonymousFunction(fun, [list.data[i]]);
+      const res = await Interpreter.asyncCallAnonymousFunction(fun, [
+        list.data[i],
+      ]);
 
       if (Type.isTrue(res)) {
         return Type.boolean(true);
@@ -255,7 +259,7 @@ const Erlang_Lists = {
     const filtered = [];
 
     for (const elem of list.data) {
-      const result = await Interpreter.callAnonymousFunction(fun, [elem]);
+      const result = await Interpreter.asyncCallAnonymousFunction(fun, [elem]);
 
       if (!Type.isBoolean(result)) {
         Erlang["error/1"](Type.tuple([Type.atom("bad_filter"), result]));
@@ -340,7 +344,9 @@ const Erlang_Lists = {
     const mappedResults = [];
 
     for (const elem of list.data) {
-      mappedResults.push(await Interpreter.callAnonymousFunction(fun, [elem]));
+      mappedResults.push(
+        await Interpreter.asyncCallAnonymousFunction(fun, [elem]),
+      );
     }
 
     // Concatenates back-to-front, as the sync version does.
@@ -445,7 +451,10 @@ const Erlang_Lists = {
     let acc = initialAcc;
 
     for (let i = 0; i < properLength; i++) {
-      acc = await Interpreter.callAnonymousFunction(fun, [list.data[i], acc]);
+      acc = await Interpreter.asyncCallAnonymousFunction(fun, [
+        list.data[i],
+        acc,
+      ]);
     }
 
     if (!list.isProper) {
@@ -526,7 +535,10 @@ const Erlang_Lists = {
     let acc = initialAcc;
 
     for (let i = list.data.length - 1; i >= 0; i--) {
-      acc = await Interpreter.callAnonymousFunction(fun, [list.data[i], acc]);
+      acc = await Interpreter.asyncCallAnonymousFunction(fun, [
+        list.data[i],
+        acc,
+      ]);
     }
 
     return acc;
@@ -586,7 +598,7 @@ const Erlang_Lists = {
       : list.data.length - 1;
 
     for (let i = 0; i < properLength; i++) {
-      await Interpreter.callAnonymousFunction(fun, [list.data[i]]);
+      await Interpreter.asyncCallAnonymousFunction(fun, [list.data[i]]);
     }
 
     if (!list.isProper) {
@@ -951,7 +963,9 @@ const Erlang_Lists = {
 
     // One callback at a time, in order, as the server runs them.
     for (let i = 0; i < properLength; i++) {
-      mapped.push(await Interpreter.callAnonymousFunction(fun, [list.data[i]]));
+      mapped.push(
+        await Interpreter.asyncCallAnonymousFunction(fun, [list.data[i]]),
+      );
     }
 
     if (!list.isProper) {
@@ -1047,7 +1061,7 @@ const Erlang_Lists = {
     const mappedElements = [];
 
     for (let i = 0; i < elementsCount; ++i) {
-      const result = await Interpreter.callAnonymousFunction(fun, [
+      const result = await Interpreter.asyncCallAnonymousFunction(fun, [
         list.data[i],
         acc,
       ]);
@@ -1486,7 +1500,7 @@ const Erlang_Lists = {
     // Awaits fun. The server matches the result of fun with a case on true
     // and false.
     const compare = async (left, right) => {
-      const result = await Interpreter.callAnonymousFunction(fun, [
+      const result = await Interpreter.asyncCallAnonymousFunction(fun, [
         left,
         right,
       ]);

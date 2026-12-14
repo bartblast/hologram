@@ -137,7 +137,9 @@ defmodule Hologram.Compiler.Encoder do
   def encode_elixir_function(module_name, function, arity, visibility, clauses, context) do
     mfa = {context.module, function, arity}
     async? = MapSet.member?(context.async_mfas, mfa)
-    clause_context = %{context | arity: arity, async?: async?, function: function}
+
+    # A waiting function is waiting code, like a copy, so its closures get a waiting body too.
+    clause_context = %{context | arity: arity, async?: async?, copy?: async?, function: function}
 
     # A function in the copy set gets a second, waiting copy of its clauses (see
     # CallGraph.list_async_copy_mfas/2), the one waiting code calls. Both definitions share the
@@ -270,8 +272,13 @@ defmodule Hologram.Compiler.Encoder do
   def encode_ir(%IR.AnonymousFunctionCall{function: function, args: args, line: line}, context) do
     function_js = encode_ir(function, context)
     args_js = encode_as_array(args, context)
-    call = "Interpreter.callAnonymousFunction(#{function_js}, #{args_js})"
-    awaited_call = if context.async?, do: "(await #{call})", else: call
+
+    awaited_call =
+      if context.async? do
+        "(await Interpreter.asyncCallAnonymousFunction(#{function_js}, #{args_js}))"
+      else
+        "Interpreter.callAnonymousFunction(#{function_js}, #{args_js})"
+      end
 
     maybe_encode_frame_line(awaited_call, line, context)
   end
@@ -285,12 +292,24 @@ defmodule Hologram.Compiler.Encoder do
         },
         context
       ) do
+    # The clauses JavaScript, the ports and plain code call are encoded as outside waiting code,
+    # so closures inside them get no waiting body. A closure whose own body waits already is
+    # waiting code, so in waiting code that one body is the waiting body too.
     async? = has_async_call?(clauses, context)
-    clause_context = %{context | async?: async?}
+    clause_context = %{context | async?: async?, copy?: async? and context.copy?}
     clauses_js = encode_as_array(clauses, clause_context)
     name_js = encode_anonymous_function_name(context)
 
-    "Type.anonymousFunction(#{arity}, #{clauses_js}, context#{name_js})"
+    # A closure built in waiting code also carries a waiting body, the one waiting code that calls
+    # it runs (see Interpreter.asyncCallAnonymousFunction()).
+    if context.copy? and not async? do
+      async_clauses_js = encode_as_array(clauses, %{context | async?: true})
+      name_js = if name_js == "", do: ", null", else: name_js
+
+      "Type.anonymousFunction(#{arity}, #{clauses_js}, context#{name_js}, #{async_clauses_js})"
+    else
+      "Type.anonymousFunction(#{arity}, #{clauses_js}, context#{name_js})"
+    end
   end
 
   def encode_ir(
@@ -313,8 +332,10 @@ defmodule Hologram.Compiler.Encoder do
 
     captured_module_js = encode_as_string(captured_module_str, true)
 
+    # Waiting code calls a capture's named function's waiting version, so its clauses are encoded
+    # as outside waiting code.
     async? = has_async_call?(clauses, context)
-    clause_context = %{context | async?: async?}
+    clause_context = %{context | async?: async?, copy?: false}
     clauses_js = encode_as_array(clauses, clause_context)
 
     "Type.functionCapture(#{captured_module_js}, #{captured_function_js}, #{arity}, #{clauses_js}, context)"

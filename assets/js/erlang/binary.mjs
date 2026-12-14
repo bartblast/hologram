@@ -1247,7 +1247,7 @@ const Erlang_Binary = {
       let result;
 
       try {
-        result = await Interpreter.callAnonymousFunction(replacement, [
+        result = await Interpreter.asyncCallAnonymousFunction(replacement, [
           matched,
         ]);
       } catch (error) {

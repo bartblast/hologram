@@ -71,6 +71,325 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("asyncCallAnonymousFunction()", () => {
+    const context = contextFixture({module: Type.alias("Aaa.Bbb")});
+
+    const clausesReturning = (tag) => [
+      {
+        params: (_context) => [Type.variablePattern("x")],
+        guards: [],
+        body: (context) => Type.tuple([Type.atom(tag), context.vars.x]),
+      },
+    ];
+
+    const asyncClausesReturning = (tag) => [
+      {
+        params: (_context) => [Type.variablePattern("x")],
+        guards: [],
+        body: async (context) => Type.tuple([Type.atom(tag), context.vars.x]),
+      },
+    ];
+
+    beforeEach(() => {
+      // def my_fun(x), do: {:plain, x}
+      Interpreter.defineElixirFunction(
+        "Aaa.Bbb",
+        "my_fun",
+        1,
+        "public",
+        clausesReturning("plain"),
+      );
+
+      // def my_fun(x), do: {:copy, x}, the waiting copy
+      Interpreter.defineElixirFunctionCopy(
+        "Aaa.Bbb",
+        "my_fun",
+        1,
+        "public",
+        asyncClausesReturning("copy"),
+      );
+
+      // defp my_private(x), do: {:plain, x}
+      Interpreter.defineElixirFunction(
+        "Aaa.Bbb",
+        "my_private",
+        1,
+        "private",
+        clausesReturning("plain"),
+      );
+
+      // defp my_private(x), do: {:copy, x}, the waiting copy
+      Interpreter.defineElixirFunctionCopy(
+        "Aaa.Bbb",
+        "my_private",
+        1,
+        "private",
+        asyncClausesReturning("copy"),
+      );
+    });
+
+    afterEach(() => {
+      delete globalThis.Elixir_Aaa_Bbb;
+      delete globalThis.Erlang_Aaa_Bbb;
+    });
+
+    it("runs the waiting body of a closure that has one", async () => {
+      const fun = Type.anonymousFunction(
+        1,
+        clausesReturning("plain"),
+        context,
+        null,
+        asyncClausesReturning("waiting"),
+      );
+
+      const result = await Interpreter.asyncCallAnonymousFunction(fun, [
+        Type.integer(1),
+      ]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.atom("waiting"), Type.integer(1)]),
+      );
+    });
+
+    it("runs the only body of a closure that has no waiting body", async () => {
+      const fun = Type.anonymousFunction(1, clausesReturning("plain"), context);
+
+      const result = await Interpreter.asyncCallAnonymousFunction(fun, [
+        Type.integer(1),
+      ]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.atom("plain"), Type.integer(1)]),
+      );
+    });
+
+    it("calls the waiting copy of an Elixir function a capture names", async () => {
+      const fun = Interpreter.buildFunctionCapture(
+        Type.alias("Aaa.Bbb"),
+        Type.atom("my_fun"),
+        1,
+      );
+
+      const result = await Interpreter.asyncCallAnonymousFunction(fun, [
+        Type.integer(1),
+      ]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.atom("copy"), Type.integer(1)]),
+      );
+    });
+
+    it("calls the waiting copy of a private function a capture in its module names", async () => {
+      // &my_private/1, built in Aaa.Bbb
+      const fun = Type.functionCapture(
+        "Aaa.Bbb",
+        "my_private",
+        1,
+        clausesReturning("plain"),
+        context,
+      );
+
+      const result = await Interpreter.asyncCallAnonymousFunction(fun, [
+        Type.integer(1),
+      ]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.atom("copy"), Type.integer(1)]),
+      );
+    });
+
+    it("calls the async version of an Erlang function a capture names", async () => {
+      Interpreter.defineErlangFunction("aaa_bbb", "my_fun", 1, () =>
+        Type.atom("sync"),
+      );
+
+      Interpreter.defineAsyncErlangFunction("aaa_bbb", "my_fun", 1, async () =>
+        Type.atom("async"),
+      );
+
+      const fun = Interpreter.buildFunctionCapture(
+        Type.atom("aaa_bbb"),
+        Type.atom("my_fun"),
+        1,
+      );
+
+      const result = await Interpreter.asyncCallAnonymousFunction(fun, [
+        Type.integer(1),
+      ]);
+
+      assert.deepStrictEqual(result, Type.atom("async"));
+    });
+
+    it("runs the body of a capture whose function the client doesn't have", () => {
+      // Like &Hologram.DB.sql/1, whose body raises the server-only error
+      const fun = Type.functionCapture(
+        "Xxx",
+        "my_fun",
+        1,
+        [
+          {
+            params: (_context) => [Type.variablePattern("$1")],
+            guards: [],
+            body: (_context) => Type.atom("raised"),
+          },
+        ],
+        context,
+      );
+
+      const result = Interpreter.asyncCallAnonymousFunction(fun, [
+        Type.integer(1),
+      ]);
+
+      assert.deepStrictEqual(result, Type.atom("raised"));
+    });
+
+    it("raises BadArityError when a closure gets the wrong number of args", () => {
+      const fun = Type.anonymousFunction(
+        1,
+        clausesReturning("plain"),
+        context,
+        null,
+        asyncClausesReturning("waiting"),
+      );
+
+      const args = [Type.integer(1), Type.integer(2)];
+
+      assertBoxedError(
+        () => Interpreter.asyncCallAnonymousFunction(fun, args),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, args),
+      );
+    });
+
+    it("raises BadArityError when a capture gets the wrong number of args", () => {
+      const fun = Interpreter.buildFunctionCapture(
+        Type.alias("Aaa.Bbb"),
+        Type.atom("my_fun"),
+        1,
+      );
+
+      const args = [Type.integer(1), Type.integer(2)];
+
+      assertBoxedError(
+        () => Interpreter.asyncCallAnonymousFunction(fun, args),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, args),
+      );
+    });
+
+    it("raises FunctionClauseError when no clause of the waiting body matches", async () => {
+      const fun = Type.anonymousFunction(
+        1,
+        clausesReturning("plain"),
+        contextFixture({module: "Aaa.Bbb"}),
+        "-my_fun/0-fun-0-",
+        [
+          {
+            params: (_context) => [Type.integer(1)],
+            guards: [],
+            body: async (_context) => Type.atom("ok"),
+          },
+        ],
+      );
+
+      await assertBoxedErrorAsync(
+        () => Interpreter.asyncCallAnonymousFunction(fun, [Type.integer(2)]),
+        "FunctionClauseError",
+        "no function clause matching in anonymous fn/1 in Aaa.Bbb.my_fun/0\n\nThe following arguments were given to anonymous fn/1 in Aaa.Bbb.my_fun/0:\n\n    # 1\n    2\n",
+      );
+    });
+
+    describe("frame tracking", () => {
+      beforeEach(() => {
+        CallStack.reset();
+        globalThis.Hologram.config = {stacktraces: true};
+      });
+
+      afterEach(() => {
+        ERTS.moduleMetadata = {};
+        globalThis.Hologram.config = {stacktraces: false};
+      });
+
+      it("keeps the closure's frame until its waiting body settles", async () => {
+        let framesAfterAwait;
+
+        const fun = Type.anonymousFunction(
+          1,
+          clausesReturning("plain"),
+          contextFixture({module: "Aaa.Bbb"}),
+          "-my_fun/0-fun-0-",
+          [
+            {
+              params: (_context) => [Type.variablePattern("x")],
+              guards: [],
+              body: async (_context) => {
+                await Promise.resolve();
+                framesAfterAwait = CallStack.snapshot();
+                return Type.atom("ok");
+              },
+              line: 11,
+            },
+          ],
+        );
+
+        const promise = Interpreter.asyncCallAnonymousFunction(fun, [
+          Type.integer(1),
+        ]);
+
+        assert.strictEqual(CallStack.snapshot().length, 1);
+
+        await promise;
+
+        assert.deepStrictEqual(framesAfterAwait, [
+          {
+            module: "Aaa.Bbb",
+            function: "-my_fun/0-fun-0-",
+            arityOrArgs: 1,
+            file: null,
+            line: 11,
+            errorInfo: null,
+          },
+        ]);
+
+        assert.deepStrictEqual(CallStack.snapshot(), []);
+      });
+
+      it("pushes no frame of its own for a capture", async () => {
+        let framesDuringCall;
+
+        Interpreter.defineElixirFunctionCopy("Aaa.Bbb", "my_fun", 1, "public", [
+          {
+            params: (_context) => [Type.variablePattern("x")],
+            guards: [],
+            body: async (_context) => {
+              framesDuringCall = CallStack.snapshot();
+              return Type.atom("ok");
+            },
+          },
+        ]);
+
+        const fun = Interpreter.buildFunctionCapture(
+          Type.alias("Aaa.Bbb"),
+          Type.atom("my_fun"),
+          1,
+        );
+
+        await Interpreter.asyncCallAnonymousFunction(fun, [Type.integer(1)]);
+
+        assert.deepStrictEqual(
+          framesDuringCall.map((frame) => frame.function),
+          ["my_fun"],
+        );
+
+        assert.deepStrictEqual(CallStack.snapshot(), []);
+      });
+    });
+  });
+
   describe("asyncCallNamedFunction()", () => {
     beforeEach(() => {
       // def my_fun(x), do: {:plain, x}
