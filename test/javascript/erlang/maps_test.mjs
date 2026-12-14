@@ -1785,11 +1785,19 @@ describe("Erlang_Maps", () => {
 
     it("doesn't change the first map", async () => {
       const fun = asyncFunFixture(params, body);
-      const map1Copy = Type.cloneMap(map1);
 
-      await mergeWith(fun, map1, map2);
+      const buildMap1 = () =>
+        Type.map([
+          [Type.integer(1), Type.integer(10)],
+          [Type.integer(2), Type.integer(20)],
+          [Type.integer(3), Type.integer(30)],
+        ]);
 
-      assert.deepStrictEqual(map1, map1Copy);
+      const map = buildMap1();
+
+      await mergeWith(fun, map, map2);
+
+      assert.deepStrictEqual(map, buildMap1());
     });
 
     it("raises ArgumentError if the first argument is not an anonymous function with arity 3", async () => {
