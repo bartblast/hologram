@@ -30,7 +30,7 @@ const Erlang_Sets = {
     // handed the tail in place of a list. Options carrying the version are
     // answered before the tail is ever reached.
     const improper = Type.isImproperList(opts);
-    const optsItems = Type.listToArray(opts);
+    const optsItems = improper ? Type.listToArray(opts) : null;
     const pairs = improper ? Type.list(optsItems.slice(0, -1)) : opts;
 
     const versionOptTuple = Erlang_Lists["keyfind/3"](
@@ -163,10 +163,19 @@ const Erlang_Sets = {
       );
     }
 
+    // Keys that share an encoded slot aren't always identical terms (0.0 and
+    // -0.0), so the result keeps set1's own entries, in set2's order.
+    const set1Entries = new Map(
+      Type.mapEntries(set1).map((entry) => [
+        Type.encodeMapKey(entry[0]),
+        entry,
+      ]),
+    );
+
     return Type.map(
       Type.mapKeys(set2)
-        .filter((key) => Type.mapHas(set1, key))
-        .map((key) => [key, Type.mapGet(set1, key)]),
+        .map((key) => set1Entries.get(Type.encodeMapKey(key)))
+        .filter((entry) => entry !== undefined),
     );
   },
   // End intersection/2
