@@ -106,8 +106,8 @@ export default class KeyHash {
     return KeyHash.#mix(state, chunkCount);
   }
 
-  // An improper list stores its tail as its last item, so the items and the
-  // flag together tell [1, 2] and [1 | 2] apart.
+  // An improper list gives its heads, then its tail as the last item, so the
+  // items and the flag together tell [1, 2] and [1 | 2] apart.
   static #feedList(state, list) {
     let itemCount = 0;
 

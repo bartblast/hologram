@@ -144,8 +144,8 @@ export default class KeyOrder {
 
   // Lists compare element by element. When the shared elements are equal,
   // the tails decide: a proper list's tail is the empty list, an improper
-  // list's tail is its last stored item, and elements remaining in the
-  // longer list form a nonempty list tail.
+  // list's tail is the last item listToArray gives, and elements remaining
+  // in the longer list form a nonempty list tail.
   static #compareLists(list1, list2) {
     const items1 = Type.listToArray(list1);
     const items2 = Type.listToArray(list2);

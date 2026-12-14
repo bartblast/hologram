@@ -208,10 +208,11 @@ export default class HashMap {
   }
 
   // Returns the node itself when the key isn't under it, otherwise the node's
-  // replacement: a TrieNode, a Leaf when only one key is left under a node
-  // below the root, or null when no key is left. A node below the root holds
-  // at least 2 keys, as in a fresh build, so it never ends up empty or with a
-  // lone leaf, and the root always stays a TrieNode.
+  // replacement: a TrieNode, or a Leaf when only one key is left under a node
+  // below the root. A removed leaf's slot is dropped. A node below the root
+  // holds at least 2 keys, as in a fresh build, so it never ends up empty or
+  // with a lone leaf, and the root always stays a TrieNode (an empty one after
+  // the last key goes, which delete swaps for EMPTY).
   static #deleteFromNode(node, shift, hash, key) {
     const bit = HashMap.#bit(hash, shift);
 
