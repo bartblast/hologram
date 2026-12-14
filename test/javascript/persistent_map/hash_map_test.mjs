@@ -30,6 +30,28 @@ function fromIntegers(count) {
   return map;
 }
 
+// Puts each key, as its own value, under its forced hash.
+function fromHashes(keysAndHashes) {
+  let map = HashMap.EMPTY;
+
+  for (const [key, hash] of keysAndHashes) {
+    map = HashMap.put(map, key, key, hash);
+  }
+
+  return map;
+}
+
+function fromMixedKeys() {
+  const keys = mixedKeys();
+  let map = HashMap.EMPTY;
+
+  for (let i = 0; i < keys.length; ++i) {
+    map = HashMap.put(map, keys[i], integer(i));
+  }
+
+  return map;
+}
+
 // Follows the hash nibbles from the root down to the first slot that isn't a
 // trie node.
 function slotAt(map, hash) {
@@ -271,6 +293,104 @@ describe("HashMap", () => {
     });
   });
 
+  describe("entries()", () => {
+    it("gives no entries for the empty trie", () => {
+      assert.deepStrictEqual(HashMap.entries(HashMap.EMPTY), []);
+    });
+
+    it("gives keys whose hashes differ in the low nibble by that nibble", () => {
+      const map = fromHashes([
+        [integer(1), 0xf],
+        [integer(2), 0x1],
+        [integer(3), 0x7],
+      ]);
+
+      assert.deepStrictEqual(HashMap.keys(map), [
+        integer(2),
+        integer(3),
+        integer(1),
+      ]);
+    });
+
+    it("gives keys that share the low nibble by the next one, depth first", () => {
+      const map = fromHashes([
+        [integer(1), 0x02],
+        [integer(2), 0x31],
+        [integer(3), 0x00],
+        [integer(4), 0x21],
+        [integer(5), 0x01],
+      ]);
+
+      assert.deepStrictEqual(HashMap.keys(map), [
+        integer(3),
+        integer(5),
+        integer(4),
+        integer(2),
+        integer(1),
+      ]);
+    });
+
+    it("gives a collision node's keys in KeyOrder order at its place in the walk", () => {
+      const map = fromHashes([
+        [integer(1), 0x6],
+        [atom("b"), 0x5],
+        [integer(2), 0x5],
+        [float(1.5), 0x5],
+        [integer(3), 0x4],
+      ]);
+
+      assert.instanceOf(slotAt(map, 0x5).slot, CollisionNode);
+
+      assert.deepStrictEqual(HashMap.keys(map), [
+        integer(3),
+        integer(2),
+        float(1.5),
+        atom("b"),
+        integer(1),
+      ]);
+    });
+
+    it("gives each key with its value", () => {
+      let map = HashMap.EMPTY;
+      map = HashMap.put(map, integer(1), integer(10), 0x2);
+      map = HashMap.put(map, integer(2), integer(20), 0x1);
+
+      assert.deepStrictEqual(HashMap.entries(map), [
+        [integer(2), integer(20)],
+        [integer(1), integer(10)],
+      ]);
+    });
+
+    it("gives the same order for the same keys whatever the puts and deletes that built the trie", () => {
+      const keys = mixedKeys();
+      let mapA = HashMap.EMPTY;
+      let mapB = HashMap.EMPTY;
+      let mapC = HashMap.EMPTY;
+
+      for (const key of keys.slice(0, 50)) {
+        mapA = HashMap.put(mapA, key, key);
+      }
+
+      for (const key of keys.slice(0, 50).reverse()) {
+        mapB = HashMap.put(mapB, key, key);
+      }
+
+      for (const key of keys) {
+        mapC = HashMap.put(mapC, key, key);
+      }
+
+      for (const key of keys.slice(50)) {
+        mapC = HashMap.delete(mapC, key);
+      }
+
+      const entries = HashMap.entries(mapA);
+
+      assert.equal(entries.length, 50);
+      assert.deepStrictEqual(HashMap.entries(mapB), entries);
+      assert.deepStrictEqual(HashMap.entries(mapC), entries);
+    });
+  });
+
   describe("get()", () => {
     it("reads the value of each of a few hundred mixed keys", () => {
       const keys = mixedKeys();
@@ -323,6 +443,24 @@ describe("HashMap", () => {
       assert.isTrue(HashMap.has(map, integer(49)));
       assert.isFalse(HashMap.has(map, integer(50)));
       assert.isFalse(HashMap.has(map, float(0.0)));
+    });
+  });
+
+  describe("keys()", () => {
+    it("gives no keys for the empty trie", () => {
+      assert.deepStrictEqual(HashMap.keys(HashMap.EMPTY), []);
+    });
+
+    it("gives the keys of entries(), one per key in the trie", () => {
+      const map = fromMixedKeys();
+      const keys = HashMap.keys(map);
+
+      assert.equal(keys.length, HashMap.size(map));
+
+      assert.deepStrictEqual(
+        keys,
+        HashMap.entries(map).map(([key]) => key),
+      );
     });
   });
 
@@ -621,6 +759,24 @@ describe("HashMap", () => {
 
     it("gives an empty flat map for an empty trie", () => {
       assert.deepStrictEqual(HashMap.toFlatMap(HashMap.EMPTY), FlatMap.EMPTY);
+    });
+  });
+
+  describe("values()", () => {
+    it("gives no values for the empty trie", () => {
+      assert.deepStrictEqual(HashMap.values(HashMap.EMPTY), []);
+    });
+
+    it("gives the values of entries(), one per key in the trie", () => {
+      const map = fromMixedKeys();
+      const values = HashMap.values(map);
+
+      assert.equal(values.length, HashMap.size(map));
+
+      assert.deepStrictEqual(
+        values,
+        HashMap.entries(map).map(([_key, value]) => value),
+      );
     });
   });
 });

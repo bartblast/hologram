@@ -31,6 +31,26 @@ function fromIntegers(count) {
   return map;
 }
 
+// Keys of several types, put in an order other than KeyOrder.
+function shuffledMap() {
+  const entries = [
+    [Type.bitstring("s"), integer(60)],
+    [atom("a"), integer(30)],
+    [list([]), integer(50)],
+    [integer(1), integer(10)],
+    [tuple([]), integer(40)],
+    [float(1.5), integer(20)],
+  ];
+
+  let map = FlatMap.EMPTY;
+
+  for (const [key, value] of entries) {
+    map = FlatMap.put(map, key, value);
+  }
+
+  return map;
+}
+
 describe("FlatMap", () => {
   beforeEach(() => {
     AtomOrder.reset();
@@ -94,6 +114,44 @@ describe("FlatMap", () => {
       assert.equal(FlatMap.size(FlatMap.EMPTY), 0);
       assert.isFalse(FlatMap.has(FlatMap.EMPTY, integer(1)));
       assert.isUndefined(FlatMap.get(FlatMap.EMPTY, integer(1)));
+    });
+  });
+
+  describe("entries()", () => {
+    it("gives no entries for the empty map", () => {
+      assert.deepStrictEqual(FlatMap.entries(FlatMap.EMPTY), []);
+    });
+
+    it("gives the entries in KeyOrder order whatever the order of puts", () => {
+      const map = shuffledMap();
+
+      assert.deepStrictEqual(FlatMap.entries(map), [
+        [integer(1), integer(10)],
+        [float(1.5), integer(20)],
+        [atom("a"), integer(30)],
+        [tuple([]), integer(40)],
+        [list([]), integer(50)],
+        [Type.bitstring("s"), integer(60)],
+      ]);
+    });
+
+    it("gives top-level atom keys in AtomOrder order", () => {
+      // Numbers the atoms in an order other than by name or by put.
+      for (const name of ["c", "a", "b"]) {
+        AtomOrder.number(name);
+      }
+
+      let map = FlatMap.EMPTY;
+
+      for (const name of ["a", "b", "c"]) {
+        map = FlatMap.put(map, atom(name), atom(name));
+      }
+
+      assert.deepStrictEqual(FlatMap.entries(map), [
+        [atom("c"), atom("c")],
+        [atom("a"), atom("a")],
+        [atom("b"), atom("b")],
+      ]);
     });
   });
 
@@ -172,6 +230,29 @@ describe("FlatMap", () => {
       assert.equal(FlatMap.indexOf(map, integer(5)), -1);
       assert.equal(FlatMap.indexOf(map, integer(15)), -2);
       assert.equal(FlatMap.indexOf(map, integer(25)), -3);
+    });
+  });
+
+  describe("keys()", () => {
+    it("gives no keys for the empty map", () => {
+      assert.deepStrictEqual(FlatMap.keys(FlatMap.EMPTY), []);
+    });
+
+    it("gives the keys in KeyOrder order whatever the order of puts", () => {
+      assert.deepStrictEqual(FlatMap.keys(shuffledMap()), [
+        integer(1),
+        float(1.5),
+        atom("a"),
+        tuple([]),
+        list([]),
+        Type.bitstring("s"),
+      ]);
+    });
+
+    it("returns the map's own keys array", () => {
+      const map = shuffledMap();
+
+      assert.strictEqual(FlatMap.keys(map), map.keys);
     });
   });
 
@@ -260,6 +341,29 @@ describe("FlatMap", () => {
 
       assert.equal(FlatMap.size(map), 32);
       assert.deepStrictEqual(FlatMap.get(map, integer(31)), atom("new"));
+    });
+  });
+
+  describe("values()", () => {
+    it("gives no values for the empty map", () => {
+      assert.deepStrictEqual(FlatMap.values(FlatMap.EMPTY), []);
+    });
+
+    it("gives the values in the KeyOrder order of their keys", () => {
+      assert.deepStrictEqual(FlatMap.values(shuffledMap()), [
+        integer(10),
+        integer(20),
+        integer(30),
+        integer(40),
+        integer(50),
+        integer(60),
+      ]);
+    });
+
+    it("returns the map's own values array", () => {
+      const map = shuffledMap();
+
+      assert.strictEqual(FlatMap.values(map), map.values);
     });
   });
 });
