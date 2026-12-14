@@ -149,54 +149,55 @@ defmodule Hologram.Compiler.BytecodeTest do
   defp function(body), do: %{@g | body: body}
 
   test "lays out a module" do
-    assert compile(@beam_file, @families) == """
-           (() => {
-           const c0 = Type.integer(3n), c1 = Type.integer(1n), c2 = Type.integer(10n), c3 = Type.atom("caught");
-           const f0 = Interpreter.defineErlangFunction("m", "count", 1, (x0) => {
-           let x1;
-           let label = 2;
-           body: for (;;) {
-           switch (label) {
-           case 2:
-           if (!(x0 < c0)) {label = 4; continue body;}
-           x0 = x0 + c1;
-           {label = 2; continue body;}
-           case 4:
-           x1 = x0;
-           case 5:
-           x0 = x1 + c2;
-           return x0;
-           }
-           }
-           });
-           const f1 = Interpreter.defineErlangFunction("m", "safe", 1, (x0) => {
-           let h;
-           let label = 7;
-           body: for (;;) try {
-           switch (label) {
-           case 7:
-           h = 1;
-           throw x0;
-           case 8:
-           x0 = c3;
-           return x0;
-           }
-           } catch (error) {
-           {label = 8; continue body;}
-           }
-           });
-           const f2 = Interpreter.defineErlangFunction("m", "f", 0, () => {
-           let x0;
-           x0 = f3();
-           return x0;
-           });
-           const f3 = Interpreter.defineErlangFunction("m", "g", 0, () => {
-           let x0;
-           x0 = c3;
-           return x0;
-           }, false);
-           })();
-           """
+    assert compile(@beam_file, @families) ==
+             normalize_newlines("""
+             (() => {
+             const c0 = Type.integer(3n), c1 = Type.integer(1n), c2 = Type.integer(10n), c3 = Type.atom("caught");
+             const f0 = Interpreter.defineErlangFunction("m", "count", 1, (x0) => {
+             let x1;
+             let label = 2;
+             body: for (;;) {
+             switch (label) {
+             case 2:
+             if (!(x0 < c0)) {label = 4; continue body;}
+             x0 = x0 + c1;
+             {label = 2; continue body;}
+             case 4:
+             x1 = x0;
+             case 5:
+             x0 = x1 + c2;
+             return x0;
+             }
+             }
+             });
+             const f1 = Interpreter.defineErlangFunction("m", "safe", 1, (x0) => {
+             let h;
+             let label = 7;
+             body: for (;;) try {
+             switch (label) {
+             case 7:
+             h = 1;
+             throw x0;
+             case 8:
+             x0 = c3;
+             return x0;
+             }
+             } catch (error) {
+             {label = 8; continue body;}
+             }
+             });
+             const f2 = Interpreter.defineErlangFunction("m", "f", 0, () => {
+             let x0;
+             x0 = f3();
+             return x0;
+             });
+             const f3 = Interpreter.defineErlangFunction("m", "g", 0, () => {
+             let x0;
+             x0 = c3;
+             return x0;
+             }, false);
+             })();
+             """)
   end
 
   @tag :tmp_dir
