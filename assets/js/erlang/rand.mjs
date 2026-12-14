@@ -29,8 +29,32 @@ const Erlang_Rand = {
       Interpreter.raiseFunctionClauseError("rand", "uniform_s", 2);
     }
 
-    // TODO: support integers outside Number range
-    return Type.integer(Math.floor(Math.random() * Number(integer.value)) + 1);
+    // Draws uniformly from [0, N) with BigInt rejection sampling, so integers
+    // outside the JS number range get every value with equal chance.
+    const maxDraw = integer.value - 1n;
+
+    if (maxDraw === 0n) {
+      return Type.integer(1n);
+    }
+
+    const bitLength = maxDraw.toString(2).length;
+    const topChunkBits = bitLength % 32 || 32;
+    let draw;
+
+    do {
+      draw = 0n;
+
+      for (
+        let chunkBits = topChunkBits, remaining = bitLength;
+        remaining > 0;
+        remaining -= chunkBits, chunkBits = 32
+      ) {
+        const chunk = Math.floor(Math.random() * 2 ** chunkBits);
+        draw = (draw << BigInt(chunkBits)) | BigInt(chunk);
+      }
+    } while (draw > maxDraw);
+
+    return Type.integer(draw + 1n);
   },
   // End uniform/1
   // Deps: []

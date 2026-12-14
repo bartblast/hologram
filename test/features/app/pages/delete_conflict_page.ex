@@ -20,6 +20,7 @@ defmodule HologramFeatureTests.DeleteConflictPage do
     <p>
       <button $click="add_track"> Add a track </button>
       <button $click="delete_album"> Delete the album </button>
+      <button $click="delete_track"> Delete the first track </button>
       <button $click="rename_track"> Rename the first track </button>
       <button $click="show_albums"> Show the albums </button>
     </p>
@@ -48,6 +49,16 @@ defmodule HologramFeatureTests.DeleteConflictPage do
     |> Enum.each(&DB.delete!/1)
 
     DB.delete!(read_album())
+
+    component
+  end
+
+  def action(:delete_track, _params, component) do
+    Track
+    |> filter(title: "t1")
+    |> one()
+    |> DB.read()
+    |> DB.delete!()
 
     component
   end

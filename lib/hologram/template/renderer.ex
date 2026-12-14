@@ -574,7 +574,11 @@ defmodule Hologram.Template.Renderer do
   # One limit for the whole render, so a number every query of the page reads is final in all of
   # them or in none: one shown in a list and hidden in another would leave the page disagreeing
   # with what the browser works out from the rows it carries. A render again for a user signed in
-  # during it is a render of its own, and pins a limit of its own.
+  # during it is a render of its own, and pins a limit of its own. The one exception is a limit
+  # doubted partway through the render: a query run after that reads no number as final, and pins 0
+  # with no digest for the rest of the render (see `Hologram.Sync.FinalSeq.with_limit/1`), so the
+  # page names no digest and carries no number, since the queries before it read theirs from the
+  # server as it was before the doubt (see `Hologram.Sync.Carry.take/1`).
   defp render_page_once(page_module, params, server_struct, opts) do
     FinalSeq.with_pinned(fn ->
       Context.with_actor(server_struct.user_id, fn ->
@@ -1312,7 +1316,7 @@ defmodule Hologram.Template.Renderer do
 
   # The browser answers a derived field's query from the rows sync sends it, so every type the query
   # reads has to be one sync sends. The build lists those from the names browser code spells (see
-  # Hologram.Compiler.build_sync_constants/2), so a type reached only through a name the code builds
+  # Hologram.Compiler.build_sync_constants/3), so a type reached only through a name the code builds
   # at run time is missing - and without this the browser would show the rows the render carried and
   # never update them.
   #
@@ -2554,7 +2558,9 @@ defmodule Hologram.Template.Renderer do
           write_json_script_children(children)
 
         tag_name in @raw_text_elems ->
-          write_code_children(children, tag_name)
+          written_children = write_code_children(children, tag_name)
+          validate_code_nesting(written_children, tag_name, children_ancestors, env)
+          written_children
 
         true ->
           children
@@ -3304,6 +3310,33 @@ defmodule Hologram.Template.Renderer do
             "in #{namespace_label(namespace)}"
     end
   end
+
+  # Refuses the code of a script or a style that ends a <noscript> around it. The code is checked as
+  # written, after the values in it are escaped, since a value can complete a "</noscript" the
+  # literal text starts. Only in HTML: in SVG or MathML the "<" is printed as an entity.
+  #
+  # WARNING: must match the client renderer's #validateCodeNesting (renderer.mjs).
+  defp validate_code_nesting(nodes, tag_name, [%{namespace: :html} | _ancestors], env) do
+    code = Enum.map_join(nodes, fn {:text, text} -> text end)
+
+    case Nesting.check_code(code, env.ancestors) do
+      :ok ->
+        :ok
+
+      {:error, index, explanation} ->
+        raise Hologram.MisuseError,
+          message:
+            nesting_message(
+              ~s("</noscript" in a <#{tag_name}>),
+              env.parent_module,
+              env.ancestors,
+              index,
+              explanation
+            )
+    end
+  end
+
+  defp validate_code_nesting(_nodes, _tag_name, _children_ancestors, _env), do: :ok
 
   # Refuses an HTML comment the browser's HTML parser would read as text.
   #

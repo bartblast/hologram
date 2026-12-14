@@ -50,6 +50,17 @@ defmodule Hologram.Assets.ChunkRegistry do
   end
 
   @doc """
+  Returns the digest of the build's chunks (see `Hologram.Compiler.build_chunk_registry_plt/4`),
+  which changes when any chunk's code does.
+  """
+  @spec lookup_chunks_digest :: String.t()
+  def lookup_chunks_digest do
+    impl().ets_table_name()
+    |> plt()
+    |> PLT.get!(:chunks_digest)
+  end
+
+  @doc """
   Returns the digests of the chunks the given page module preloads, sorted: the ones the types its
   client code and the runtime's name need, and the one with the implementations of the types synced
   rows can hold (see `Hologram.Compiler.merge_held_chunks/2`). A chunk's digest names its file (see

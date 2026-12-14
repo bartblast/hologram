@@ -5,11 +5,7 @@ defmodule HologramFeatureTests.LiveReloadTest do
   use HologramFeatureTests.TestCase, async: false
 
   alias Hologram.Assets.ManifestCache
-  alias Hologram.Assets.PageDigestRegistry
   alias Hologram.Assets.PathRegistry
-  alias Hologram.Commons.PLT
-  alias Hologram.Reflection
-  alias Hologram.Router.Helpers, as: RouterHelpers
   alias HologramFeatureTests.LiveReload.Page1
   alias HologramFeatureTests.LiveReload.Page2
   alias HologramFeatureTests.LiveReload.Page3
@@ -31,17 +27,6 @@ defmodule HologramFeatureTests.LiveReloadTest do
     Phoenix.PubSub.broadcast(Hologram.PubSub, "hologram_live_reload", message)
   end
 
-  # The file the page's bundle with the given digest is served from, in the dir the compiler writes
-  # the bundles to.
-  defp bundle_file_path(page_module, digest) do
-    bundle_file_name =
-      page_module
-      |> RouterHelpers.page_bundle_path(digest)
-      |> Path.basename()
-
-    Path.join(Reflection.bundles_dir(), bundle_file_name)
-  end
-
   defp computed_color(session) do
     script_result(session, "return getComputedStyle(document.getElementById('styled')).color;")
   end
@@ -56,37 +41,6 @@ defmodule HologramFeatureTests.LiveReloadTest do
       |> Base.encode16(case: :lower)
 
     "assets/live_reload_digest-#{digest}.css"
-  end
-
-  # Serves the page under another digest, as the server does once a live reload has rebuilt it:
-  # its bundle is copied under the new digest (same code, a new name) and the registry names the
-  # copy. Both are undone when the test exits.
-  defp give_page_another_digest(page_module) do
-    table_name = PageDigestRegistry.ets_table_name()
-    plt = %PLT{table_name: table_name, table_ref: :ets.whereis(table_name)}
-
-    old_digest = PageDigestRegistry.lookup(page_module)
-
-    # 5 random bytes encode to 8 chars of esbuild's base32 alphabet, the shape of a real digest.
-    new_digest =
-      5
-      |> :crypto.strong_rand_bytes()
-      |> Base.encode32()
-
-    old_bundle_path = bundle_file_path(page_module, old_digest)
-    new_bundle_path = bundle_file_path(page_module, new_digest)
-
-    File.cp!(old_bundle_path, new_bundle_path)
-    File.cp!(old_bundle_path <> ".gz", new_bundle_path <> ".gz")
-    File.cp!(old_bundle_path <> ".map", new_bundle_path <> ".map")
-    PLT.put(plt, page_module, new_digest)
-
-    on_exit(fn ->
-      PLT.put(plt, page_module, old_digest)
-      File.rm(new_bundle_path)
-      File.rm(new_bundle_path <> ".gz")
-      File.rm(new_bundle_path <> ".map")
-    end)
   end
 
   # Every document load renders a new instance id, an in-app navigation keeps it. Read directly
