@@ -1,11 +1,140 @@
 "use strict";
 
-// What a fake clock replaces and a test must give back. A test that leaves one of these faked
-// breaks every file after it: the runtime's timers are armed for real and cleared through a fake
-// that does not know them, so a retry or a watchdog nothing can cancel fires in a later test. A
-// throwing root afterEach stops the run, so the run ends at the test that leaked, named in the
-// error, and the leak is fixed where it is made. The original is still put back, for the root
-// hooks Mocha runs after that.
+// The real timer functions, kept before the wrappers below take their place on globalThis.
+const REAL_TIMERS = {
+  clearInterval: globalThis.clearInterval,
+  clearTimeout: globalThis.clearTimeout,
+  setInterval: globalThis.setInterval,
+  setTimeout: globalThis.setTimeout,
+};
+
+// A real timer a test sets and leaves pending is a leak: it fires in a later test, often in
+// another file, and nothing points back to the test that set it. #2337's identity asks used up a
+// later test's stubbed fetch answers that way. The wrappers below track each timer set while a
+// test runs, and root afterEach clears the ones still pending and fails the test by name, with
+// where each timer was set.
+//
+// Timers jsdom sets for its own events (storage, selectionchange, toggle) are left out: nothing in
+// the runtime listens to those events, and about 280 tests queue one through Logger and the session
+// storage writes. The guard decides by the timer's direct caller only, so a runtime listener that
+// jsdom's event dispatch calls is still tracked.
+//
+// Only a passed test's timers are reported. Any other test's are only cleared: a test that failed,
+// or whose beforeEach hook failed, often leaves a deadline or a retry armed, and a throwing root
+// afterEach ends the whole run, which would hide every failure after it.
+//
+// Known limit: work a test leaves running on a promise can arm a timer after the check, and that
+// timer belongs to no test or to a later one. No test does that today.
+const pendingTimers = new Map();
+
+let currentTest = null;
+
+// The first stack line outside this file and outside sinon, whose spies and stubs on setTimeout add
+// their own frames.
+function directCaller(callSite) {
+  const lines = callSite.stack.split("\n").slice(1);
+
+  return (
+    lines.find(
+      (line) =>
+        !line.includes("root_hooks.mjs") && !/[\\/]sinon[\\/]/.test(line),
+    ) ?? lines[0]
+  );
+}
+
+function isSetByJsdom(caller) {
+  return /node_modules[\\/]jsdom[\\/]/.test(caller);
+}
+
+// "at fn (file:///.../test/javascript/x.mjs:1:2)" becomes "test/javascript/x.mjs:1:2".
+function formatCaller(caller) {
+  const location = caller
+    .trim()
+    .replace(/^at /, "")
+    .replace(/^.*\((.*)\)$/, "$1");
+
+  return location.replace(
+    /^(?:file:\/\/)?.*?[\\/](?=(?:test|assets)[\\/])/,
+    "",
+  );
+}
+
+function wrapSet(kind, removeOnFire) {
+  const realSet = REAL_TIMERS[kind];
+
+  return function (callback, delay, ...args) {
+    if (currentTest === null || typeof callback !== "function") {
+      return realSet(callback, delay, ...args);
+    }
+
+    const caller = directCaller(new Error());
+
+    if (isSetByJsdom(caller)) {
+      return realSet(callback, delay, ...args);
+    }
+
+    let key;
+
+    const wrappedCallback = removeOnFire
+      ? function (...callbackArgs) {
+          pendingTimers.delete(key);
+          return callback.apply(this, callbackArgs);
+        }
+      : callback;
+
+    const handle = realSet(wrappedCallback, delay, ...args);
+    key = Number(handle);
+    pendingTimers.set(key, {caller, delay, kind, test: currentTest});
+
+    return handle;
+  };
+}
+
+function wrapClear(kind) {
+  const realClear = REAL_TIMERS[kind];
+
+  return function (handle) {
+    pendingTimers.delete(Number(handle));
+    return realClear(handle);
+  };
+}
+
+globalThis.setTimeout = wrapSet("setTimeout", true);
+globalThis.setInterval = wrapSet("setInterval", false);
+globalThis.clearTimeout = wrapClear("clearTimeout");
+globalThis.clearInterval = wrapClear("clearInterval");
+
+// Clears every timer the test left pending and returns how each was set.
+function clearPendingTimers(test) {
+  const left = [];
+
+  for (const [key, timer] of pendingTimers) {
+    if (timer.test !== test) {
+      continue;
+    }
+
+    pendingTimers.delete(key);
+
+    if (timer.kind === "setTimeout") {
+      REAL_TIMERS.clearTimeout(key);
+    } else {
+      REAL_TIMERS.clearInterval(key);
+    }
+
+    left.push(
+      `a real ${timer.kind} (${timer.delay ?? 0} ms) set at ${formatCaller(timer.caller)}`,
+    );
+  }
+
+  return left;
+}
+
+// What a fake clock replaces and a test must give back: the real Date and the timer wrappers
+// above. A test that leaves one of these faked breaks every file after it: the runtime's timers are
+// armed for real and cleared through a fake that does not know them, so a retry or a watchdog
+// nothing can cancel fires in a later test. A throwing root afterEach stops the run, so the run
+// ends at the test that leaked, named in the error, and the leak is fixed where it is made. The
+// original is still put back, for the root hooks Mocha runs after that.
 const ORIGINALS = {
   Date: globalThis.Date,
   clearInterval: globalThis.clearInterval,
@@ -52,6 +181,7 @@ export const mochaHooks = {
   },
 
   beforeEach() {
+    currentTest = this.currentTest;
     testStartSync = currentSync();
   },
 
@@ -69,6 +199,14 @@ export const mochaHooks = {
       restoreSync(testStartSync);
       leaks.push(SYNC_LEAK);
     }
+
+    const timersLeft = clearPendingTimers(this.currentTest);
+
+    if (this.currentTest.isPassed()) {
+      leaks.push(...timersLeft);
+    }
+
+    currentTest = null;
 
     if (leaks.length > 0) {
       throw new Error(
