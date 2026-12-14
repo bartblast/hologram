@@ -202,7 +202,7 @@ describe("SubscriptionReceiptRegistry", () => {
       ]);
     });
 
-    it("merges only the drops into every claim", () => {
+    it("merges the drops into every claim, but not an add for a key the claim didn't hold", () => {
       const claim1 = SubscriptionReceiptRegistry.claim();
       const claim2 = SubscriptionReceiptRegistry.claim();
 
@@ -213,6 +213,21 @@ describe("SubscriptionReceiptRegistry", () => {
 
       assert.equal(claim1.size, 0);
       assert.equal(claim2.size, 0);
+    });
+
+    // A command drops the key, then another one adds it back, while the page is on its way.
+    it("merges an add into a claim that held its key when it was taken", () => {
+      const claim = SubscriptionReceiptRegistry.claim();
+      const readded = receipt(Type.atom("room_a"), "page", "token-a2");
+
+      SubscriptionReceiptRegistry.mergeReply(
+        Type.list(),
+        Type.list([key(Type.atom("room_a"), "page")]),
+      );
+
+      SubscriptionReceiptRegistry.mergeReply(Type.list([readded]), Type.list());
+
+      assert.deepStrictEqual(Array.from(claim), [[encodedKeyA(), readded]]);
     });
 
     it("leaves a released claim alone", () => {

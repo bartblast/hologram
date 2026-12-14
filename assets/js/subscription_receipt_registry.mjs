@@ -12,6 +12,10 @@ export default class SubscriptionReceiptRegistry {
   // The copies of `entries` that page requests still on their way claimed (see `claim/0`).
   static claims = new Set();
 
+  // The keys each claim held when it was taken, which the page request's adds and drops were worked
+  // out from (see `mergeReply/2`).
+  static #claimedKeys = new WeakMap();
+
   // A copy of the entries, which a page request claims and the page's mount starts the registry
   // from (see Hologram.#mountPage). Kept in `claims` until the next mount, or until the request
   // brings no page, so that what the live connection sends meanwhile goes into it too (see
@@ -19,6 +23,7 @@ export default class SubscriptionReceiptRegistry {
   static claim() {
     const claim = new Map($.entries);
     $.claims.add(claim);
+    $.#claimedKeys.set(claim, new Set(claim.keys()));
 
     return claim;
   }
@@ -38,13 +43,22 @@ export default class SubscriptionReceiptRegistry {
   }
 
   // Merges a command's reply into the entries, and its drops into every claim. The server revoked
-  // a dropped receipt's token for the whole tab, so no page on its way may be mounted with it. The
-  // adds stay out of the claims, since they were made for the page that sent the command.
+  // a dropped receipt's token for the whole tab, so no page on its way may be mounted with it. An
+  // add goes into a claim only for a key the claim held when it was taken: the page's answer adds
+  // no receipt for such a key, counting on the claim to hold a valid one. Other adds were made for
+  // the page that sent the command, and stay out.
   static mergeReply(adds, drops) {
     $.merge(adds, drops);
 
     for (const claim of $.claims) {
-      $.#mergeInto(claim, Type.list(), drops);
+      const claimedKeys = $.#claimedKeys.get(claim);
+
+      const claimedAdds = adds.data.filter((triple) => {
+        const [channel, cid] = triple.data;
+        return claimedKeys.has(Type.encodeMapKey(Type.tuple([channel, cid])));
+      });
+
+      $.#mergeInto(claim, Type.list(claimedAdds), drops);
     }
   }
 
