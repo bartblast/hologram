@@ -3,6 +3,7 @@
 import {
   assert,
   assertBoxedError,
+  assertBoxedStrictEqual,
   defineRuntimeGlobals,
 } from "./support/helpers.mjs";
 
@@ -1668,7 +1669,7 @@ describe("Bitstring", () => {
       assert.equal(result, value);
     });
 
-    it("when size is specified", () => {
+    it("bitstring segment with size", () => {
       const value = Bitstring.fromBytes([0xaa, 0xbb, 0xcc]); // 10101010, 10111011, 11001100
 
       const segment = Type.bitstringSegment(value, {
@@ -1682,6 +1683,46 @@ describe("Bitstring", () => {
       expected.leftoverBitCount = 4;
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("binary segment with size, value with bytes", () => {
+      const value = Bitstring.fromBytes([0xaa, 0xbb, 0xcc]);
+
+      const segment = Type.bitstringSegment(value, {
+        type: "binary",
+        size: Type.integer(2),
+      });
+
+      const result = Bitstring.fromSegmentWithBitstringValue(segment);
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([0xaa, 0xbb]));
+    });
+
+    it("binary segment with size and explicit unit", () => {
+      const value = Bitstring.fromBytes([0xaa, 0xbb, 0xcc, 0xdd]);
+
+      const segment = Type.bitstringSegment(value, {
+        type: "binary",
+        size: Type.integer(1),
+        unit: 16n,
+      });
+
+      const result = Bitstring.fromSegmentWithBitstringValue(segment);
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([0xaa, 0xbb]));
+    });
+
+    it("binary segment with size, value with text only", () => {
+      const value = Type.bitstring("abc");
+
+      const segment = Type.bitstringSegment(value, {
+        type: "binary",
+        size: Type.integer(1),
+      });
+
+      const result = Bitstring.fromSegmentWithBitstringValue(segment);
+
+      assertBoxedStrictEqual(result, Type.bitstring("a"));
     });
   });
 
