@@ -757,10 +757,12 @@ defmodule Hologram.Reflection do
   end
 
   @doc """
-  Lists the consolidated protocol beams on the code path, as a map of module to beam path with the
-  path as a charlist: the `Elixir.`-named beams in every consolidated protocols directory on the code
-  path, walked in code path order, with a module taken from the first directory that has it. Empty
-  when protocols are not consolidated, or the directory is off the code path.
+  Lists the consolidated protocol beams, as a map of module to beam path with the path as a charlist:
+  the `Elixir.`-named beams in every consolidated protocols directory on the code path, and in Mix's
+  consolidation directory when it is off the code path, which it is during `mix compile` until Mix puts
+  it there. The directories are walked in code path order, with Mix's directory first when it is off the
+  path, and a module is taken from the first directory that has it. Empty when protocols are not
+  consolidated.
   """
   @spec list_consolidated_beams() :: %{module => charlist}
   def list_consolidated_beams do
@@ -827,10 +829,12 @@ defmodule Hologram.Reflection do
   @doc """
   Lists the beams a save can rewrite while the VM runs, as `{module, beam_path}` pairs with the path as a
   charlist: the `Elixir.`-named beams in the ebin directory of every editable application (see
-  `list_editable_apps/0`) and in every consolidated protocols directory on the code path. The directories
-  are walked in code path order and a module is listed once, from the first directory that has it, which
-  is the beam the VM loads: a protocol of the project that is consolidated is listed from the consolidated
-  directory.
+  `list_editable_apps/0`) and in every consolidated protocols directory on the code path, and in Mix's
+  consolidation directory when it is off the code path, which it is during `mix compile` until Mix puts
+  it there. The directories are walked in code path order, with Mix's directory first when it is off the
+  path, and a module is listed once, from the first directory that has it, which is the beam the VM loads
+  once the consolidated directory is on the path: a protocol of the project that is consolidated is listed
+  from the consolidated directory.
   """
   @spec list_editable_beams() :: list({module, charlist})
   def list_editable_beams do
@@ -840,9 +844,11 @@ defmodule Hologram.Reflection do
           is_list(lib_dir),
           do: expand_dir(lib_dir, "ebin")
 
-    :code.get_path()
-    |> Enum.map(&expand_dir(&1, "."))
-    |> Enum.filter(&(&1 in ebin_dirs or Path.basename(&1) == "consolidated"))
+    mix_dir = mix_consolidation_dir()
+
+    mix_dir
+    |> list_beam_dirs()
+    |> Enum.filter(&(&1 in ebin_dirs or consolidated_dir?(&1, mix_dir)))
     |> Enum.flat_map(&list_beams_in_dir/1)
     |> Enum.uniq_by(fn {module, _beam_path} -> module end)
   end
@@ -1455,7 +1461,9 @@ defmodule Hologram.Reflection do
 
   # TODO: Remove when Hologram.Compiler.resolve_beam_source/2 goes (see the
   # removal note there), unless something else uses it by then - it exists to
-  # keep the purged-consolidated-beam fallback off the single-app path.
+  # keep the purged-consolidated-beam fallback off the single-app path. It also
+  # keeps mix_consolidation_dir/0 from reading Mix's consolidation directory in
+  # an umbrella, so keep that check when removing it.
   @doc """
   Returns true if the code runs in an umbrella project, or false otherwise.
 
@@ -1654,6 +1662,23 @@ defmodule Hologram.Reflection do
     end
   end
 
+  # The code path directories, in code path order, each as an expanded path, with Mix's consolidation
+  # directory prepended when it is off the code path, the way Mix prepends it when it puts it there.
+  # During mix compile the directory is off the path until compile.elixir consolidates protocols, which
+  # it does only when it compiled something, or until every compiler has run, so a compiler running in
+  # between would otherwise read each protocol's own beam on one run and the consolidated beam on another.
+  defp list_beam_dirs(mix_dir) do
+    code_path_dirs = Enum.map(:code.get_path(), &expand_dir(&1, "."))
+
+    case mix_dir do
+      nil ->
+        code_path_dirs
+
+      dir ->
+        if dir in code_path_dirs, do: code_path_dirs, else: [dir | code_path_dirs]
+    end
+  end
+
   # A beam can belong to a module that is not loaded yet, whose name is not an atom yet.
   # sobelow_skip ["DOS.StringToAtom"]
   defp list_beams_in_dir(dir) do
@@ -1672,12 +1697,19 @@ defmodule Hologram.Reflection do
     |> Enum.filter(fn {module, _beam_path} -> alias?(module) end)
   end
 
-  # The directories named "consolidated" on the code path, in code path order, each as an expanded
-  # path.
+  # The consolidated protocols directories that list_beam_dirs/1 lists, in its order.
   defp list_consolidated_dirs do
-    :code.get_path()
-    |> Enum.map(&expand_dir(&1, "."))
-    |> Enum.filter(&(Path.basename(&1) == "consolidated"))
+    mix_dir = mix_consolidation_dir()
+
+    mix_dir
+    |> list_beam_dirs()
+    |> Enum.filter(&consolidated_dir?(&1, mix_dir))
+  end
+
+  # A directory named "consolidated", or Mix's consolidation directory whatever its name: a project
+  # can name it with the :consolidation_path option.
+  defp consolidated_dir?(dir, mix_dir) do
+    dir == mix_dir or Path.basename(dir) == "consolidated"
   end
 
   # The modules of the given OTP applications whose beam exports the given function, from the
@@ -1736,6 +1768,19 @@ defmodule Hologram.Reflection do
 
   # The module of the beam at the given path when its export table has the function, else nil. A
   # beam that cannot be read (removed after it was found, or not a beam) exports nothing.
+  # Mix's consolidated protocols directory as an expanded path, or nil outside a Mix project, in an
+  # umbrella, or when the directory does not exist, which is the case when protocols are not
+  # consolidated, since Mix then deletes it. In an umbrella root run the children's compile.elixir
+  # deletes the root's directory and the root rebuilds it only after every child compiled, so it never
+  # exists while the compilers run, and if Mix ever stopped deleting it, it would hold the previous run's
+  # consolidation.
+  defp mix_consolidation_dir do
+    if Code.ensure_loaded?(Mix.Project) and Mix.Project.get() != nil and not umbrella?() do
+      dir = Path.expand(Mix.Project.consolidation_path())
+      if File.dir?(dir), do: dir
+    end
+  end
+
   defp module_exporting(beam_path, function, arity) do
     case :beam_lib.chunks(beam_path, [:exports]) do
       {:ok, {module, [{:exports, exports}]}} -> if {function, arity} in exports, do: module
