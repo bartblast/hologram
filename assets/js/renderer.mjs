@@ -3220,13 +3220,11 @@ export default class Renderer {
     }
   }
 
-  /* eslint-disable hologram/no-term-field-access -- #2252 converts the rest of the renderer */
-
   // Whether the attribute is a $drop binding that isn't disabled ($drop={nil}).
   static #isEnabledDropBinding(attrDom) {
     return (
       $.#eventAttributeName(attrDom) === "$drop" &&
-      !Dispatch.isDisabled(attrDom.data[1])
+      !Dispatch.isDisabled(Type.tupleGet(attrDom, 1))
     );
   }
 
@@ -3298,8 +3296,8 @@ export default class Renderer {
   static #isPhoenixSafeTuple(value) {
     return (
       Type.isTuple(value) &&
-      value.data.length === 2 &&
-      Interpreter.isStrictlyEqual(value.data[0], Type.atom("safe"))
+      Type.tupleSize(value) === 2 &&
+      Interpreter.isStrictlyEqual(Type.tupleGet(value, 0), Type.atom("safe"))
     );
   }
 
@@ -3307,8 +3305,11 @@ export default class Renderer {
   // the names Hologram.Template.PropReads records, as a list or the :all atom.
   static #isPropUnready(propDom) {
     return (
-      propDom.data.length === 3 &&
-      Interpreter.isStrictlyEqual(propDom.data[2], Type.atom("unready"))
+      Type.tupleSize(propDom) === 3 &&
+      Interpreter.isStrictlyEqual(
+        Type.tupleGet(propDom, 2),
+        Type.atom("unready"),
+      )
     );
   }
 
@@ -3346,7 +3347,7 @@ export default class Renderer {
   static #isUndefinedVarError(error) {
     if (
       !(error instanceof HologramBoxedError) ||
-      error.kind.value !== "error" ||
+      Type.atomToString(error.kind) !== "error" ||
       error.struct === null
     ) {
       return false;
@@ -3384,11 +3385,11 @@ export default class Renderer {
   // WARNING: must match item_key_part/1 on the server.
   // Deps: [:maps.get/3]
   static #itemKeyPart(source) {
-    if (!Type.isTuple(source) || source.data.length !== 1) {
+    if (!Type.isTuple(source) || Type.tupleSize(source) !== 1) {
       return null;
     }
 
-    const item = source.data[0];
+    const item = Type.tupleGet(source, 0);
 
     if (!Type.isMap(item)) {
       return null;
@@ -3438,12 +3439,14 @@ export default class Renderer {
   // WARNING: must match key_body/1 on the server.
   static #keyBody(value) {
     if (Type.isInteger(value)) {
-      return `i${value.value.toString()}`;
+      return `i${Type.integerToBigInt(value).toString()}`;
     }
 
     if (Type.isTuple(value)) {
       return Identifier.check(value) === null
-        ? `t${value.data.map((element) => $.#keyBody(element)).join(",")}`
+        ? `t${Type.tupleToArray(value)
+            .map((element) => $.#keyBody(element))
+            .join(",")}`
         : null;
     }
 
@@ -3451,13 +3454,12 @@ export default class Renderer {
       return `s${$.#escapeKeyText(Bitstring.toText(value))}`;
     }
 
-    if (
-      Type.isAtom(value) &&
-      value.value !== "nil" &&
-      value.value !== "true" &&
-      value.value !== "false"
-    ) {
-      return `a${$.#escapeKeyText(value.value)}`;
+    if (Type.isAtom(value)) {
+      const text = Type.atomToString(value);
+
+      if (text !== "nil" && text !== "true" && text !== "false") {
+        return `a${$.#escapeKeyText(text)}`;
+      }
     }
 
     return null;
@@ -3486,6 +3488,7 @@ export default class Renderer {
   static #mapEventName(eventName, tagName, attrsVdom) {
     if (eventName === "change") {
       if (tagName === "input") {
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         const inputType = $.#lowercaseTypeValue(attrsVdom?.type || "text");
 
         if (inputType !== "checkbox" && inputType !== "radio") {
@@ -3504,7 +3507,11 @@ export default class Renderer {
   // The given prop, or a prop's spread, told not ready. What is told takes the place of the names
   // recorded with it.
   static #markPropUnready(propDom) {
-    return Type.tuple([propDom.data[0], propDom.data[1], Type.atom("unready")]);
+    return Type.tuple([
+      Type.tupleGet(propDom, 0),
+      Type.tupleGet(propDom, 1),
+      Type.atom("unready"),
+    ]);
   }
 
   // The given DOM of an evaluated template with each prop told not ready whose recorded names (see
@@ -3513,7 +3520,9 @@ export default class Renderer {
   static #markUnreadyProps(dom, unreadyMap) {
     if (Type.isList(dom)) {
       return Type.list(
-        dom.data.map((node) => Renderer.#markUnreadyProps(node, unreadyMap)),
+        Array.from(Type.listItems(dom), (node) =>
+          Renderer.#markUnreadyProps(node, unreadyMap),
+        ),
       );
     }
 
@@ -3521,16 +3530,16 @@ export default class Renderer {
       return dom;
     }
 
-    switch (dom.data[0].value) {
+    switch (Type.atomToString(Type.tupleGet(dom, 0))) {
       case "component":
       case "dynamic_tag": {
-        const [nodeType, tag, propsDom, childrenDom] = dom.data;
+        const [nodeType, tag, propsDom, childrenDom] = Type.tupleToArray(dom);
 
         return Type.tuple([
           nodeType,
           tag,
           Type.list(
-            propsDom.data.map((propDom) =>
+            Array.from(Type.listItems(propsDom), (propDom) =>
               Renderer.#readsUnready(propDom, unreadyMap)
                 ? Renderer.#markPropUnready(propDom)
                 : propDom,
@@ -3542,11 +3551,14 @@ export default class Renderer {
 
       case "element":
       case "loop_item":
-      case "public_comment":
+      case "public_comment": {
+        const elements = Type.tupleToArray(dom);
+
         return Type.tuple([
-          ...dom.data.slice(0, -1),
-          Renderer.#markUnreadyProps(dom.data.at(-1), unreadyMap),
+          ...elements.slice(0, -1),
+          Renderer.#markUnreadyProps(elements.at(-1), unreadyMap),
         ]);
+      }
 
       default:
         return dom;
@@ -3911,8 +3923,10 @@ export default class Renderer {
       }
     }
 
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     spare.value = value;
 
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     return spare.value;
   }
 
@@ -3920,8 +3934,8 @@ export default class Renderer {
   // Deps: [:erlang.binary_to_atom/1]
   static #normalizePropName(propDom) {
     return Type.tuple([
-      Erlang["binary_to_atom/1"](propDom.data[0]),
-      propDom.data[1],
+      Erlang["binary_to_atom/1"](Type.tupleGet(propDom, 0)),
+      Type.tupleGet(propDom, 1),
     ]);
   }
 
@@ -4001,12 +4015,16 @@ export default class Renderer {
     if (Type.isStruct(term, "Hologram.Component.NotComputed")) {
       acc.push(term);
     } else if (Type.isMap(term)) {
-      for (const [key, value] of Object.values(term.data)) {
+      for (const [key, value] of Type.mapEntries(term)) {
         Renderer.#placeholdersIn(key, acc);
         Renderer.#placeholdersIn(value, acc);
       }
-    } else if (Type.isList(term) || Type.isTuple(term)) {
-      for (const item of term.data) {
+    } else if (Type.isList(term)) {
+      for (const item of Type.listItems(term)) {
+        Renderer.#placeholdersIn(item, acc);
+      }
+    } else if (Type.isTuple(term)) {
+      for (const item of Type.tupleToArray(term)) {
         Renderer.#placeholdersIn(item, acc);
       }
     }
@@ -4055,7 +4073,9 @@ export default class Renderer {
     }
 
     const ref = $.#validateRef(
-      $.#expressionValue(attrDom.data[1].data[0].data[1]),
+      $.#expressionValue(
+        Type.tupleGet(Type.listHead(Type.tupleGet(attrDom, 1)), 1),
+      ),
     );
 
     const key = Type.encodeMapKey(ref);
@@ -4119,15 +4139,23 @@ export default class Renderer {
   // Whether the names Hologram.Template.PropReads recorded with the given prop hold one in the given
   // unready map, which isn't empty. An event's modifiers, a map, are no record.
   static #readsUnready(propDom, unreadyMap) {
-    const reads = propDom.data[2];
-
-    if (reads === undefined) {
+    if (Type.tupleSize(propDom) < 3) {
       return false;
     }
 
-    return Type.isList(reads)
-      ? reads.data.some((name) => Type.encodeMapKey(name) in unreadyMap.data)
-      : Interpreter.isStrictlyEqual(reads, Type.atom("all"));
+    const reads = Type.tupleGet(propDom, 2);
+
+    if (!Type.isList(reads)) {
+      return Interpreter.isStrictlyEqual(reads, Type.atom("all"));
+    }
+
+    for (const name of Type.listItems(reads)) {
+      if (Type.mapHas(unreadyMap, name)) {
+        return true;
+      }
+    }
+
+    return false;
   }
 
   // Based on ref_example/1
@@ -4181,17 +4209,22 @@ export default class Renderer {
     isControlledCheckedAttr,
   ) {
     // Handle empty attribute: []
-    if (valueDom.data.length === 0) {
+    if (Type.isEmptyList(valueDom)) {
       return [name, true];
     }
 
     // Handle single expressions: [expression: {value}]
+    const partValue =
+      Type.listLength(valueDom) === 1
+        ? Type.tupleGet(Type.listHead(valueDom), 1)
+        : null;
+
     if (
-      valueDom.data.length === 1 &&
-      Type.isTuple(valueDom.data[0].data[1]) &&
-      valueDom.data[0].data[1].data.length === 1
+      partValue !== null &&
+      Type.isTuple(partValue) &&
+      Type.tupleSize(partValue) === 1
     ) {
-      const expressionValue = valueDom.data[0].data[1].data[0];
+      const expressionValue = Type.tupleGet(partValue, 0);
 
       // Refused before a checked attribute reads only the value's truthiness, as the server, which
       // stringifies every attribute value, refuses it.
@@ -4240,7 +4273,7 @@ export default class Renderer {
     // them. Left empty when the element isn't checked.
     const nestingAttrs = [];
 
-    if (attrsDom.data.length === 0) {
+    if (Type.isEmptyList(attrsDom)) {
       return {attrs, isJsonScript: false, nestingAttrs, props};
     }
 
@@ -4344,9 +4377,9 @@ export default class Renderer {
     keyScope,
     ancestors,
   ) {
-    const moduleProxy = Interpreter.moduleProxy(dom.data[1]);
-    const propsDom = dom.data[2];
-    let childrenDom = dom.data[3];
+    const moduleProxy = Interpreter.moduleProxy(Type.tupleGet(dom, 1));
+    const propsDom = Type.tupleGet(dom, 2);
+    let childrenDom = Type.tupleGet(dom, 3);
 
     const expandedChildrenDom = Renderer.#expandSlots(
       childrenDom,
@@ -4367,7 +4400,12 @@ export default class Renderer {
 
     props = Renderer.#injectDefaultPropValues(props, moduleProxy);
 
-    Renderer.#validateProps(props, moduleProxy, dom.data[1], parentModule);
+    Renderer.#validateProps(
+      props,
+      moduleProxy,
+      Type.tupleGet(dom, 1),
+      parentModule,
+    );
 
     const componentKeyScope = Renderer.#componentKeyScope(
       Renderer.#explicitKey(propsDom),
@@ -4448,7 +4486,9 @@ export default class Renderer {
       return null;
     }
 
-    const value = $.#expressionValue(attrDom.data[1].data[0].data[1]);
+    const value = $.#expressionValue(
+      Type.tupleGet(Type.listHead(Type.tupleGet(attrDom, 1)), 1),
+    );
 
     const dataTransfer = {
       data: [],
@@ -4459,7 +4499,7 @@ export default class Renderer {
     };
 
     for (const [key, entryValue] of $.#dataTransferEntries(value)) {
-      const keyName = Type.isAtom(key) ? key.value : null;
+      const keyName = Type.isAtom(key) ? Type.atomToString(key) : null;
 
       if (
         !["data", "drop_effect", "effects_allowed", "image"].includes(keyName)
@@ -4477,6 +4517,7 @@ export default class Renderer {
 
       switch (keyName) {
         case "data":
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           dataTransfer.data = $.#renderDragData(entryValue);
           dataTransfer.isSource = true;
           break;
@@ -4504,7 +4545,7 @@ export default class Renderer {
   static #renderDragData(value) {
     const entries =
       Type.isMap(value) && !Type.isStruct(value)
-        ? Object.values(value.data).sort(([typeA], [typeB]) =>
+        ? Type.mapEntries(value).toSorted(([typeA], [typeB]) =>
             Interpreter.compareTerms(typeA, typeB),
           )
         : null;
@@ -4533,14 +4574,12 @@ export default class Renderer {
   // when the drag starts, since only then is it known what the page renders.
   static #renderDragImage(value) {
     const entries =
-      Type.isMap(value) && !Type.isStruct(value)
-        ? Object.values(value.data)
-        : [];
+      Type.isMap(value) && !Type.isStruct(value) ? Type.mapEntries(value) : [];
 
     const image = Object.fromEntries(
       entries
         .filter(([key]) => Type.isAtom(key))
-        .map(([key, entryValue]) => [key.value, entryValue]),
+        .map(([key, entryValue]) => [Type.atomToString(key), entryValue]),
     );
 
     const isImage =
@@ -4559,28 +4598,37 @@ export default class Renderer {
 
     return {
       ref: Type.isNil(image.ref) ? null : image.ref,
-      x: "x" in image ? Number(image.x.value) : 0,
-      y: "y" in image ? Number(image.y.value) : 0,
+      x: "x" in image ? Type.integerToNumber(image.x) : 0,
+      y: "y" in image ? Type.integerToNumber(image.y) : 0,
     };
   }
 
   // A $data_transfer drop_effect: one of the drop effects, on a tag with a $drop binding.
   static #renderDropEffect(value, attrsDom) {
-    if (!Type.isAtom(value) || !DROP_EFFECTS.includes(value.value)) {
+    const effect = Type.isAtom(value) ? Type.atomToString(value) : null;
+
+    if (!DROP_EFFECTS.includes(effect)) {
       Interpreter.raiseMisuseError(
         `the $data_transfer drop_effect takes :none, :copy, :move or :link, got ${$.#inspectDataTransferValue(value)}`,
       );
     }
 
-    if (
-      !attrsDom.data.some((attr) => $.#eventAttributeName(attr) === "$drop")
-    ) {
+    let hasDropBinding = false;
+
+    for (const attr of Type.listItems(attrsDom)) {
+      if ($.#eventAttributeName(attr) === "$drop") {
+        hasDropBinding = true;
+        break;
+      }
+    }
+
+    if (!hasDropBinding) {
       Interpreter.raiseMisuseError(
         "the $data_transfer drop_effect goes on a tag with a $drop binding, which makes it a drop target",
       );
     }
 
-    return value.value;
+    return effect;
   }
 
   // Based on render_tree/3 (dynamic tag cases)
@@ -4595,9 +4643,9 @@ export default class Renderer {
     keyScope,
     ancestors,
   ) {
-    const value = dom.data[1].data[0];
-    const attrsDom = dom.data[2];
-    const childrenDom = dom.data[3];
+    const value = Type.tupleGet(Type.tupleGet(dom, 1), 0);
+    const attrsDom = Type.tupleGet(dom, 2);
+    const childrenDom = Type.tupleGet(dom, 3);
 
     // Mirrors the server's is_binary/1 guard - a non-binary bitstring is not a tag name.
     if (Type.isBinary(value)) {
@@ -4607,7 +4655,7 @@ export default class Renderer {
       // have, and anything else renders as an element like any other dynamic tag.
       const rendersElement =
         !["document", "slot", "window"].includes(tagName) ||
-        childrenDom.data.length > 0;
+        !Type.isEmptyList(childrenDom);
 
       if ($.#findAttribute(attrsDom, "$ref") !== null) {
         $.#validateRefTag(tagName, rendersElement);
@@ -4656,6 +4704,8 @@ export default class Renderer {
       ancestors,
     );
   }
+
+  /* eslint-disable hologram/no-term-field-access -- #2252 converts the rest of the renderer */
 
   // Based on rendered_from/1
   static #renderedFrom(parentModule) {
