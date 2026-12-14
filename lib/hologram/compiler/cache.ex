@@ -89,7 +89,11 @@ defmodule Hologram.Compiler.Cache do
           sync_constants_js: String.t()
         }
 
-  @type encoding_inputs :: %{async_mfas: MapSet.t(mfa), client_stacktraces?: boolean}
+  @type encoding_inputs :: %{
+          async_copy_mfas: MapSet.t(mfa),
+          async_mfas: MapSet.t(mfa),
+          client_stacktraces?: boolean
+        }
 
   @type page_state :: %{bundle_info: map, chunk_types: [module], modules: MapSet.t(module)}
 
@@ -484,8 +488,10 @@ defmodule Hologram.Compiler.Cache do
 
   @doc """
   Keeps what the kept function encodings depend on besides their modules' IR: the async MFAs, which
-  decide what a function awaits and whether it is awaited, and the client stacktraces setting. The
-  next compile keeps the encodings only while its own inputs are equal to these.
+  decide what a function awaits and whether it is awaited, the async copy MFAs, which decide which
+  functions get a waiting copy, and the client stacktraces setting. The next compile keeps the
+  encodings only while its own inputs other than the copy MFAs are equal to these; a change of the
+  copy MFAs drops only the encodings of the modules whose functions entered or left them.
   """
   @spec put_encoding_inputs(encoding_inputs) :: :ok
   def put_encoding_inputs(encoding_inputs) do

@@ -421,12 +421,32 @@ defmodule Hologram.Realtime.SSE do
       # (a registry restart empties the table while streams live on) - and applying
       # against a missing entry would park this pump for the whole attach window.
       # Staying silent leaves the ask to the requester's republish cadence instead.
-      {:apply_deltas_remote, instance_id, adds, drops, authorizing_user_id, reply_to, waiter_ref} ->
+      #
+      # The ask keeps the shape of earlier releases so their holders still apply it during a
+      # rolling deploy, which is why the last slot carries two things: the asker's waiter ref
+      # and the time the command started, as a pair. The pair gates the deltas, so a command
+      # that began before this tab's page moved on is refused here, as it would be on the
+      # asker's node. A bare ref is an ask from a node on an earlier release, which carries
+      # no start time and so applies ungated. The slot goes back unchanged either way, since
+      # that's what the asker finds its waiter by.
+      {:apply_deltas_remote, instance_id, adds, drops, authorizing_user_id, reply_to, slot} ->
         if SubscriptionRegistry.bindings_of(instance_id) do
-          result =
-            SubscriptionRegistry.apply_deltas(instance_id, adds, drops, authorizing_user_id)
+          started_at =
+            case slot do
+              {_waiter_ref, started_at} -> started_at
+              _waiter_ref -> nil
+            end
 
-          send(reply_to, {:apply_deltas_remote_reply, instance_id, waiter_ref, result})
+          result =
+            SubscriptionRegistry.apply_deltas(
+              instance_id,
+              adds,
+              drops,
+              authorizing_user_id,
+              started_at
+            )
+
+          send(reply_to, {:apply_deltas_remote_reply, instance_id, slot, result})
         end
 
         {:cont, conn}

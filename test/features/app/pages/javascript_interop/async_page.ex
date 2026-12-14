@@ -5,6 +5,7 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
   import Hologram.Commons.KernelUtils, only: [inspect: 1]
   import Kernel, except: [inspect: 1]
 
+  alias HologramFeatureTests.Components.JavaScriptInterop.StoredFunctionComponent
   alias HologramFeatureTests.ModuleFixture3
 
   # :erlang.andalso/2 and :erlang.orelse/2 are short-circuit operators rather than exported
@@ -21,9 +22,10 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
   layout HologramFeatureTests.Components.DefaultLayout
 
   state :result, :any
+  state :stored_fun, :any
 
   def init(_params, component, _server) do
-    put_state(component, :result, nil)
+    put_state(component, result: nil, stored_fun: nil)
   end
 
   def template do
@@ -74,6 +76,46 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
       <button $click="call_promise_method"> Call promise method </button>
     </p>
     <p>
+      <button $click="await_stored_task_fun"> Await stored task fun </button>
+    </p>
+    <p>
+      <button $click="callback_enum_filter"> Callback Enum.filter </button>
+    </p>
+    <p>
+      <button $click="callback_enum_map_capture"> Callback Enum.map capture </button>
+    </p>
+    <p>
+      <button $click="callback_enum_map_fn"> Callback Enum.map fn </button>
+    </p>
+    <p>
+      <button $click="callback_enum_map_over_map"> Callback Enum.map over map </button>
+    </p>
+    <p>
+      <button $click="callback_enum_reduce"> Callback Enum.reduce </button>
+    </p>
+    <p>
+      <button $click="callback_js_in_waiting_action"> Callback JS in waiting action </button>
+    </p>
+    <p>
+      <button $click="callback_nested"> Callback nested </button>
+    </p>
+    <p>
+      <button $click="callback_own_function"> Callback own function </button>
+    </p>
+    <p>
+      <button $click="callback_task_await_capture"> Callback Task.await capture </button>
+    </p>
+    <p>
+      <button $click="callback_uri_encode"> Callback URI.encode </button>
+    </p>
+    <p>
+      <button $click="store_task_fun"> Store task fun </button>
+    </p>
+    <p>
+      <button $click="store_waiting_fun"> Store waiting fun </button>
+    </p>
+    <StoredFunctionComponent cid="stored_function" fun={@stored_fun} />
+    <p>
       Call result: <strong id="call_result"><code>{inspect(@result)}</code></strong>
     </p>
     """
@@ -114,6 +156,13 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
     is_int = apply(Kernel, :is_integer, [result])
 
     put_state(component, :result, {result, is_int})
+  end
+
+  # The stored function hands its task over, so the action, which awaits, does the waiting.
+  def action(:await_stored_task_fun, _params, component) do
+    result = Task.await(component.state.stored_fun.())
+
+    put_state(component, :result, {result, is_integer(result)})
   end
 
   def action(:async_case, _params, component) do
@@ -238,6 +287,72 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
     put_state(component, :result, result)
   end
 
+  # Enum.filter/2 runs its own compiled recursion rather than a ported function.
+  def action(:callback_enum_filter, _params, component) do
+    result = Enum.filter([1, 2, 3, 4], fn x -> await_sum(x, 0) > 2 end)
+
+    put_state(component, :result, result)
+  end
+
+  def action(:callback_enum_map_capture, _params, component) do
+    result = Enum.map([10, 20, 30], &add_ten/1)
+
+    put_state(component, :result, result)
+  end
+
+  def action(:callback_enum_map_fn, _params, component) do
+    result = Enum.map([10, 20, 30], fn x -> await_sum(x, 10) end)
+
+    put_state(component, :result, result)
+  end
+
+  # A map goes through the Enumerable protocol's implementation for maps.
+  def action(:callback_enum_map_over_map, _params, component) do
+    result = Enum.map(%{a: 1, b: 2}, fn {key, value} -> {key, await_sum(value, 10)} end)
+
+    put_state(component, :result, result)
+  end
+
+  def action(:callback_enum_reduce, _params, component) do
+    result = Enum.reduce([1, 2, 3], 100, fn x, acc -> await_sum(x, acc) end)
+
+    put_state(component, :result, result)
+  end
+
+  # JavaScript calls the callback itself, so it gets a plain value even though the action waits.
+  def action(:callback_js_in_waiting_action, _params, component) do
+    multiplier = await_sum(1, 2)
+    result = JS.call(:helpers, :mapArray, [[1, 2, 3], fn x -> x * multiplier end])
+
+    put_state(component, :result, result)
+  end
+
+  def action(:callback_nested, _params, component) do
+    result = Enum.map([[10], [20, 30]], fn list -> Enum.map(list, &add_ten/1) end)
+
+    put_state(component, :result, result)
+  end
+
+  def action(:callback_own_function, _params, component) do
+    result = twice(&add_ten/1, 1)
+
+    put_state(component, :result, result)
+  end
+
+  def action(:callback_task_await_capture, _params, component) do
+    tasks = [JS.call(:helpers, :asyncSum, [1, 2]), JS.call(:helpers, :asyncSum, [3, 4])]
+    result = Enum.map(tasks, &Task.await/1)
+
+    put_state(component, :result, result)
+  end
+
+  # URI.encode/2 is ported by hand and calls the callback without waiting for it.
+  def action(:callback_uri_encode, _params, component) do
+    result = URI.encode("ab", fn char -> await_sum(char, 0) > 0 end)
+
+    put_state(component, :result, result)
+  end
+
   def action(:call_async_method, _params, component) do
     result =
       :helpers
@@ -256,9 +371,27 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
     put_state(component, :result, {result, is_integer(result)})
   end
 
+  def action(:store_task_fun, _params, component) do
+    put_state(component, :stored_fun, fn -> JS.call(:helpers, :asyncSum, [30, 12]) end)
+  end
+
+  def action(:store_waiting_fun, _params, component) do
+    put_state(component, :stored_fun, fn -> await_sum(30, 12) end)
+  end
+
+  defp add_ten(x) do
+    await_sum(x, 10)
+  end
+
   defp await_sum(a, b) do
     :helpers
     |> JS.call(:asyncSum, [a, b])
     |> Task.await()
+  end
+
+  defp twice(fun, x) do
+    x
+    |> fun.()
+    |> fun.()
   end
 end

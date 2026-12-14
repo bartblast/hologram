@@ -174,6 +174,11 @@ defmodule Hologram.Realtime.SSETest do
     conn
   end
 
+  defp replaced_at_of(instance_id) do
+    [{^instance_id, entry}] = :ets.lookup(SubscriptionRegistry.ets_table_name(), instance_id)
+    entry.replaced_at
+  end
+
   # Puts the env var back as it was before the test, set or not.
   defp put_hologram_env(env) do
     previous = System.get_env("HOLOGRAM_ENV")
@@ -1021,7 +1026,7 @@ defmodule Hologram.Realtime.SSETest do
       send(
         self(),
         {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [], "test-user-id", self(),
-         make_ref()}
+         {make_ref(), nil}}
       )
 
       process_message(conn, nil, nil)
@@ -1041,12 +1046,12 @@ defmodule Hologram.Realtime.SSETest do
       send(
         self(),
         {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [], "test-user-id", self(),
-         waiter_ref}
+         {waiter_ref, nil}}
       )
 
       process_message(conn, nil, nil)
 
-      assert_receive {:apply_deltas_remote_reply, ^instance_id, ^waiter_ref,
+      assert_receive {:apply_deltas_remote_reply, ^instance_id, {^waiter_ref, nil},
                       {[{:room_a, "page"}], []}}
     end
 
@@ -1068,12 +1073,12 @@ defmodule Hologram.Realtime.SSETest do
       send(
         self(),
         {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [{:room_b, "page"}],
-         "test-user-id", self(), waiter_ref}
+         "test-user-id", self(), {waiter_ref, nil}}
       )
 
       process_message(conn, nil, nil)
 
-      assert_receive {:apply_deltas_remote_reply, ^instance_id, ^waiter_ref, {[], []}}
+      assert_receive {:apply_deltas_remote_reply, ^instance_id, {^waiter_ref, nil}, {[], []}}
     end
 
     test "registers the binding once when the same request is delivered twice" do
@@ -1085,7 +1090,7 @@ defmodule Hologram.Realtime.SSETest do
 
       request =
         {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [], "test-user-id", self(),
-         waiter_ref}
+         {waiter_ref, nil}}
 
       send(self(), request)
       send(self(), request)
@@ -1100,10 +1105,10 @@ defmodule Hologram.Realtime.SSETest do
 
       # The first answer carries the applied deltas, the duplicate answers filtered-empty
       # - and the requester drops whichever arrives after its waiter is gone.
-      assert_receive {:apply_deltas_remote_reply, ^instance_id, ^waiter_ref,
+      assert_receive {:apply_deltas_remote_reply, ^instance_id, {^waiter_ref, nil},
                       {[{:room_a, "page"}], []}}
 
-      assert_receive {:apply_deltas_remote_reply, ^instance_id, ^waiter_ref, {[], []}}
+      assert_receive {:apply_deltas_remote_reply, ^instance_id, {^waiter_ref, nil}, {[], []}}
 
       refute_receive {:sub, :room_a}
     end
@@ -1117,7 +1122,7 @@ defmodule Hologram.Realtime.SSETest do
       send(
         self(),
         {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [], "test-user-id", self(),
-         make_ref()}
+         {make_ref(), nil}}
       )
 
       process_message(conn, nil, nil)
@@ -1134,10 +1139,101 @@ defmodule Hologram.Realtime.SSETest do
       send(
         self(),
         {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [], "test-user-id", self(),
-         make_ref()}
+         {make_ref(), nil}}
       )
 
       assert process_message(conn, nil, nil) == {:cont, conn}
+    end
+
+    test "stays silent when this node does not hold the connection" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+
+      conn = prepared_test_conn()
+      waiter_ref = make_ref()
+
+      send(
+        self(),
+        {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [], "test-user-id", self(),
+         {waiter_ref, nil}}
+      )
+
+      assert process_message(conn, nil, nil) == {:cont, conn}
+
+      assert SubscriptionRegistry.bindings_of(instance_id) == nil
+      refute_receive {:apply_deltas_remote_reply, ^instance_id, {^waiter_ref, nil}, _result}
+    end
+
+    test "replies :stale and applies nothing when the command started before the bindings were replaced" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      :ok = SubscriptionRegistry.register_connection(instance_id, self())
+      :ok = SubscriptionRegistry.replace_bindings(instance_id, [], "test-user-id")
+
+      started_at = replaced_at_of(instance_id) - 1
+
+      conn = prepared_test_conn()
+      waiter_ref = make_ref()
+
+      send(
+        self(),
+        {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [], "test-user-id", self(),
+         {waiter_ref, started_at}}
+      )
+
+      capture_log(fn -> process_message(conn, nil, nil) end)
+
+      assert_receive {:apply_deltas_remote_reply, ^instance_id, {^waiter_ref, ^started_at},
+                      :stale}
+
+      assert SubscriptionRegistry.bindings_of(instance_id) == %{}
+    end
+
+    test "applies a command that started after the bindings were replaced" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      :ok = SubscriptionRegistry.register_connection(instance_id, self())
+      :ok = SubscriptionRegistry.replace_bindings(instance_id, [], "test-user-id")
+
+      started_at = replaced_at_of(instance_id) + 1
+
+      conn = prepared_test_conn()
+      waiter_ref = make_ref()
+
+      send(
+        self(),
+        {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [], "test-user-id", self(),
+         {waiter_ref, started_at}}
+      )
+
+      process_message(conn, nil, nil)
+
+      assert_receive {:apply_deltas_remote_reply, ^instance_id, {^waiter_ref, ^started_at},
+                      {[{:room_a, "page"}], []}}
+    end
+  end
+
+  # The slot a node on an earlier release sends, a bare ref with no start time.
+  describe "process_message/4 on {:apply_deltas_remote, ...} with a bare waiter ref" do
+    test "applies the deltas ungated, even when the bindings were replaced since" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      :ok = SubscriptionRegistry.register_connection(instance_id, self())
+      :ok = SubscriptionRegistry.replace_bindings(instance_id, [], "test-user-id")
+
+      conn = prepared_test_conn()
+      waiter_ref = make_ref()
+
+      send(
+        self(),
+        {:apply_deltas_remote, instance_id, [{:room_a, "page"}], [], "test-user-id", self(),
+         waiter_ref}
+      )
+
+      process_message(conn, nil, nil)
+
+      assert_receive {:apply_deltas_remote_reply, ^instance_id, ^waiter_ref,
+                      {[{:room_a, "page"}], []}}
+
+      assert SubscriptionRegistry.bindings_of(instance_id) == %{
+               {:room_a, "page"} => "test-user-id"
+             }
     end
 
     test "stays silent when this node does not hold the connection" do
@@ -1154,7 +1250,6 @@ defmodule Hologram.Realtime.SSETest do
 
       assert process_message(conn, nil, nil) == {:cont, conn}
 
-      assert SubscriptionRegistry.bindings_of(instance_id) == nil
       refute_receive {:apply_deltas_remote_reply, ^instance_id, ^waiter_ref, _result}
     end
   end

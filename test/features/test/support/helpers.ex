@@ -4,6 +4,7 @@ defmodule HologramFeatureTests.Helpers do
 
   alias Hologram.Assets.PageDigestRegistry
   alias Hologram.Auth.RoleGrant
+  alias Hologram.Commons.PLT
   alias Hologram.DB
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
@@ -127,35 +128,44 @@ defmodule HologramFeatureTests.Helpers do
       )
     rescue
       Wallaby.JSError ->
-        script = "return globalThis.Hologram?.['lastBoxedError'];"
+        # Read without checking the browser log: a page whose render raised raises again in every
+        # render that follows, and the data layer schedules some by itself, so more copies of the
+        # error can reach the log after the one rescued here.
+        {:ok, result} =
+          session.driver.execute_script(
+            session,
+            "return globalThis.Hologram?.['lastBoxedError'];",
+            [],
+            check_logs: false
+          )
 
-        Browser.execute_script(session, script, [], fn result ->
-          assert result,
-                 "Expected exception #{inspect(expected_module)} but the page holds no Elixir exception for the JavaScript error it raised"
+        assert result,
+               "Expected exception #{inspect(expected_module)} but the page holds no Elixir exception for the JavaScript error it raised"
 
-          assert result["module"] == inspect(expected_module),
-                 "Expected exception #{inspect(expected_module)} but got #{result["module"]} (#{result["message"]})"
+        assert result["module"] == inspect(expected_module),
+               "Expected exception #{inspect(expected_module)} but got #{result["module"]} (#{result["message"]})"
 
-          message = fn expected_display, actual_msg ->
-            """
-            Wrong message for #{inspect(expected_module)}
-            expected:
-              "#{expected_display}"
-            actual:
-              "#{actual_msg}"\
-            """
-          end
+        message = fn expected_display, actual_msg ->
+          """
+          Wrong message for #{inspect(expected_module)}
+          expected:
+            "#{expected_display}"
+          actual:
+            "#{actual_msg}"\
+          """
+        end
 
-          # A regex is matched rather than compared, and shows as its source - it has no
-          # string form to interpolate.
-          if is_regex(expected_msg) do
-            assert result["message"] =~ expected_msg,
-                   message.(Regex.source(expected_msg), result["message"])
-          else
-            assert result["message"] == expected_msg,
-                   message.(expected_msg, result["message"])
-          end
-        end)
+        # A regex is matched rather than compared, and shows as its source - it has no
+        # string form to interpolate.
+        if is_regex(expected_msg) do
+          expected_display = Regex.source(expected_msg)
+
+          assert result["message"] =~ expected_msg,
+                 message.(expected_display, result["message"])
+        else
+          assert result["message"] == expected_msg,
+                 message.(expected_msg, result["message"])
+        end
     end
   end
 
@@ -1334,6 +1344,40 @@ defmodule HologramFeatureTests.Helpers do
     """
 
     Browser.execute_script(session, script)
+  end
+
+  @doc """
+  Serves the page under another digest, as the server does once a rebuild or a deploy changed its
+  code: its bundle is copied under the new digest (same code, a new name) and the registry names
+  the copy. Both are undone when the test exits.
+  """
+  @spec give_page_another_digest(module) :: :ok
+  def give_page_another_digest(page_module) do
+    table_name = PageDigestRegistry.ets_table_name()
+    plt = %PLT{table_name: table_name, table_ref: :ets.whereis(table_name)}
+
+    old_digest = PageDigestRegistry.lookup(page_module)
+
+    # 5 random bytes encode to 8 chars of esbuild's base32 alphabet, the shape of a real digest.
+    new_digest =
+      5
+      |> :crypto.strong_rand_bytes()
+      |> Base.encode32()
+
+    old_bundle_path = page_bundle_file_path(page_module, old_digest)
+    new_bundle_path = page_bundle_file_path(page_module, new_digest)
+
+    File.cp!(old_bundle_path, new_bundle_path)
+    File.cp!(old_bundle_path <> ".gz", new_bundle_path <> ".gz")
+    File.cp!(old_bundle_path <> ".map", new_bundle_path <> ".map")
+    PLT.put(plt, page_module, new_digest)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      PLT.put(plt, page_module, old_digest)
+      File.rm(new_bundle_path)
+      File.rm(new_bundle_path <> ".gz")
+      File.rm(new_bundle_path <> ".map")
+    end)
   end
 
   def go_back(session) do
@@ -2767,6 +2811,17 @@ defmodule HologramFeatureTests.Helpers do
       {:ok, %{rows: [[newest_seq]]}} -> newest_seq
       {:ok, %{rows: []}} -> nil
     end
+  end
+
+  # The file the page's bundle with the given digest is served from, in the dir the compiler writes
+  # the bundles to.
+  defp page_bundle_file_path(page_module, digest) do
+    bundle_file_name =
+      page_module
+      |> RouterHelpers.page_bundle_path(digest)
+      |> Path.basename()
+
+    Path.join(Reflection.bundles_dir(), bundle_file_name)
   end
 
   # The seq of the place a cursor names, its first dot-separated segment, or -1 for no place yet,
