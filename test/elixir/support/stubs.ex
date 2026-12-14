@@ -455,7 +455,7 @@ defmodule Hologram.Test.Stubs do
     File.rm(dump_path)
 
     PLT.start()
-    |> PLT.put(:chunks_digest, "0123456789abcdef0123456789abcdef")
+    |> PLT.put(:chunks_digest, "fedcba9876543210fedcba9876543210")
     |> PLT.put({:page, :module_a}, ["AAAAAAAA", "CCCCCCCC"])
     |> PLT.put({:page, :module_b}, [])
     |> PLT.put({:type, Date}, ["BBBBBBBB", "CCCCCCCC"])

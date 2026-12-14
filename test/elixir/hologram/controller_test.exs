@@ -1269,7 +1269,7 @@ defmodule Hologram.ControllerTest do
       assert decoded["actorKey"] == "u02x9QDX4pOzriCIlt0xKjn"
 
       assert decoded["chunks"] == ["AAAAAAAA"]
-      assert decoded["chunksDigest"] == "0123456789abcdef0123456789abcdef"
+      assert decoded["chunksDigest"] == "fedcba9876543210fedcba9876543210"
       assert decoded["csrfToken"] == "my_csrf_token"
       assert decoded["identityTag"] == "my_identity_tag"
       assert decoded["userSeal"] == "my_user_seal"
