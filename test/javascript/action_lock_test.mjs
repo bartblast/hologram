@@ -560,11 +560,12 @@ describe("ActionLock", () => {
 
     // Every module of ported functions the runtime defines, leaving out the compiled module the
     // helpers' cases call, whose waiting copies are code like any action's.
+    // Only Erlang modules hold async ports. Every Elixir function has an @async alias, so the
+    // Elixir modules other test files define would count here.
     const portModuleNames = () =>
       Object.getOwnPropertyNames(globalThis).filter(
         (name) =>
-          /^(Erlang|Elixir_)/.test(name) &&
-          name !== "Elixir_Aaa_Bbb" &&
+          /^Erlang(_|$)/.test(name) &&
           typeof globalThis[name] === "object" &&
           globalThis[name] !== null,
       );
