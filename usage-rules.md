@@ -336,6 +336,9 @@ For additional details beyond these rules, see deps/hologram/llms-full.txt or ht
 - `JS.eval`, `JS.exec` and `~JS` work under Hologram's Content Security Policy and need no `'unsafe-eval'`.
 - Never build `JS.eval` / `JS.exec` code from user input, since it runs as code with the page's nonce. Pass values with `JS.call/3` instead.
 - Async: JS Promises become Elixir Tasks. Use `Task.await/1` to get the result.
+- `Task.await/1` works inside callbacks passed to `Enum`, `Map` and the app's own functions, when they run in an action. Each callback waits before the next starts. To run tasks at the same time, start them all, then `Enum.map(tasks, &Task.await/1)`.
+- Templates, `init/2`, derived fields, callbacks inside functions JavaScript calls, `URI.encode/2`, `DB.transaction`, `apply/3` and calls through a module held in a variable can't wait. A function that awaits a task raises there. Await the task in the action, or use a `for` comprehension in it in place of the callback. A template that calls a function that awaits raises on every client render, even from a branch that never runs.
+- A function stored in state or props should return the task, not await it. The action awaits it: `Task.await(component.props.load_user.())`. A stored function that awaits itself can raise.
 - Dispatch actions from JS: `Hologram.dispatchAction("action_name", "page", {key: value})`. Available immediately - calls before the runtime loads are queued and replayed on mount (safe for inline `<script>`).
 - Get an element a template names with `$ref`: `JS.element(:search)`. `JS.element(:window)` and `JS.element(:document)` return the window and the document as native values too.
 - Dispatch DOM events from Elixir: `JS.dispatch_event(target, "my:event", detail: %{value: 42})`.
