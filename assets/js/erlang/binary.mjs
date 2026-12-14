@@ -706,9 +706,12 @@ const Erlang_Binary = {
         Type.list(),
       );
     } catch (error) {
-      // Re-raise with this arity's own identity - the BEAM reports the
-      // called function's frame, not the delegate's.
-      if (error.struct) {
+      // Re-raise a badarg with this arity's own identity - the BEAM reports
+      // the called function's frame, not the delegate's. Every error OTP's
+      // replace/4 raises is a badarg, so any other one is Hologram's own, like
+      // the error for a callback that can't be waited for, and is carried out
+      // unchanged.
+      if (error.struct && Type.isStruct(error.struct, "ArgumentError")) {
         Interpreter.raiseBifError("badarg", "binary", "replace", [
           subject,
           pattern,
@@ -721,6 +724,30 @@ const Erlang_Binary = {
   },
   // End replace/3
   // Deps: [:binary.replace/4]
+
+  // Start async replace/3
+  "replace@async/3": async (subject, pattern, replacement) => {
+    try {
+      return await Erlang_Binary["replace@async/4"](
+        subject,
+        pattern,
+        replacement,
+        Type.list(),
+      );
+    } catch (error) {
+      // As in the sync version, only a badarg gets this arity's identity.
+      if (error.struct && Type.isStruct(error.struct, "ArgumentError")) {
+        Interpreter.raiseBifError("badarg", "binary", "replace", [
+          subject,
+          pattern,
+          replacement,
+        ]);
+      }
+
+      throw error;
+    }
+  },
+  // End async replace/3
 
   // Start replace/4
   "replace/4": (subject, pattern, replacement, options) => {

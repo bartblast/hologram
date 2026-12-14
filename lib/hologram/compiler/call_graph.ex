@@ -389,9 +389,10 @@ defmodule Hologram.Compiler.CallGraph do
   # Ported Erlang functions that call callbacks. Each has an async version in its JS file, between
   # "// Start async <fun>/<arity>" and "// End async <fun>/<arity>" markers, which awaits the
   # callbacks. Waiting code calls it, so a callback that awaits a task is waited for, and it's
-  # rendered right after the port wherever the port is. An async version calls nothing the port
-  # doesn't, so it has no "Deps" comment of its own.
+  # rendered right after the port wherever the port is. An async version calls nothing but what the
+  # port calls and the async versions of those, so it has no "Deps" comment of its own.
   @async_ported_erlang_mfas [
+    {:binary, :replace, 3},
     {:binary, :replace, 4},
     {:erlang, :apply, 2},
     {:lists, :all, 2},
@@ -2851,9 +2852,9 @@ defmodule Hologram.Compiler.CallGraph do
     async_ported_erlang_mfas = MapSet.new(@async_ported_erlang_mfas)
 
     # An Erlang function without an async version is called the plain way even from waiting code,
-    # so a callback it calls can't be waited for, like :binary.replace/3, which calls
-    # :binary.replace/4: its callers need no copy for it. Error and struct building code calls no
-    # callback from the app (see no_copy_mfa?/2), so its callers need no copy for it either.
+    # so a callback it calls can't be waited for: its callers need no copy for it. Error and struct
+    # building code calls no callback from the app (see no_copy_mfa?/2), so its callers need no copy
+    # for it either.
     opaque_vertex? = fn
       @callback_call_vertex ->
         false

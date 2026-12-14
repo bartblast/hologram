@@ -2650,16 +2650,27 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       call_graph =
         start()
-        |> add_edge({MyModule, :action, 3}, {MyModule, :replace_3, 1})
-        |> add_edge({MyModule, :replace_3, 1}, {:binary, :replace, 3})
-        |> add_edge({MyModule, :action, 3}, {MyModule, :replace_4, 1})
-        |> add_edge({MyModule, :replace_4, 1}, {:binary, :replace, 4})
+        |> add_edge({MyModule, :action, 3}, {MyModule, :plain_port_caller, 1})
+        |> add_edge({MyModule, :plain_port_caller, 1}, {:my_erlang_module, :fun, 1})
+        |> add_edge({:my_erlang_module, :fun, 1}, {:lists, :map, 2})
+        |> add_edge({MyModule, :action, 3}, {MyModule, :map_caller, 1})
+        |> add_edge({MyModule, :map_caller, 1}, {:lists, :map, 2})
         |> add_non_discoverable_edges()
 
-      assert has_edge?(call_graph, {:binary, :replace, 3}, {:binary, :replace, 4})
-
       assert list_async_copy_mfas(call_graph, async_mfas) ==
-               MapSet.new([{MyModule, :replace_4, 1}])
+               MapSet.new([{MyModule, :map_caller, 1}])
+    end
+
+    test "lists functions that reach the callback only through :binary.replace/3" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      call_graph =
+        start()
+        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, {:binary, :replace, 3})
+        |> add_non_discoverable_edges()
+
+      assert list_async_copy_mfas(call_graph, async_mfas) == MapSet.new([{MyModule, :helper, 1}])
     end
 
     test "lists functions built with an anonymous function call" do
@@ -4991,6 +5002,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   test "async_ported_erlang_mfas/0" do
     result = async_ported_erlang_mfas()
 
+    assert {:binary, :replace, 3} in result
     assert {:lists, :foldl, 3} in result
     assert {:lists, :map, 2} in result
   end
