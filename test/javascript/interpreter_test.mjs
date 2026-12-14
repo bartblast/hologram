@@ -6849,6 +6849,66 @@ describe("Interpreter", () => {
         );
       });
 
+      // No Elixir code builds this segment (a pinned binary gets size(byte_size(x))), so it's built by hand
+      it("binary segment without size before the last segment, value that isn't valid UTF-8, text already read", () => {
+        const segmentValue = Bitstring.fromBytes([255, 254]);
+        Bitstring.maybeSetTextFromBytes(segmentValue);
+        assert.isFalse(segmentValue.text);
+
+        const myBitstring = Bitstring.fromBytes([255, 254, 1]);
+
+        const result = Interpreter.matchOperator(
+          myBitstring,
+          Type.bitstringPattern([
+            Type.bitstringSegment(segmentValue, {type: "binary"}),
+            Type.bitstringSegment(Type.variablePattern("rest"), {
+              type: "binary",
+            }),
+          ]),
+          context,
+        );
+
+        assertBoxedStrictEqual(result, myBitstring);
+
+        assertBoxedStrictEqual(
+          context.vars.__matched__.rest,
+          Bitstring.fromBytes([1]),
+        );
+      });
+
+      // <<"ab"::binary-size(2), rest::binary>> = "abc"
+      it("sized binary segment takes its size in bytes", () => {
+        const myBitstring = Type.bitstring("abc");
+
+        const result = Interpreter.matchOperator(
+          myBitstring,
+          Type.bitstringPattern([
+            Type.bitstringSegment(Type.bitstring("ab"), {
+              type: "binary",
+              size: Type.integer(2),
+            }),
+            Type.bitstringSegment(Type.variablePattern("rest"), {
+              type: "binary",
+            }),
+          ]),
+          context,
+        );
+
+        assertBoxedStrictEqual(result, myBitstring);
+
+        assertBoxedStrictEqual(
+          context.vars.__matched__.rest,
+          Type.bitstring("c"),
+        );
+
+        assert.deepStrictEqual(context.vars, {
+          a: Type.integer(9),
+          __matched__: {
+            rest: context.vars.__matched__.rest,
+          },
+        });
+      });
+
       describe("last segment matching", () => {
         // <<prefix::size(8), rest::binary>> = "hello"
         it("last binary segment without size consumes all remaining bits", () => {

@@ -87,6 +87,8 @@ defmodule HologramFeatureTests.OperatorsPage do
       <button id="& (local function)" $click="& (local function)"> &amp; (local function) </button>
       <button id="& (anonymous function)" $click="& (anonymous function)"> &amp; (anonymous function) </button>
       <button id="::" $click="::"> :: </button>
+      <button id=":: (sized binary segment)" $click=":: (sized binary segment)"> :: (sized binary segment) </button>
+      <button id="^ (pinned binary in bitstring pattern)" $click="^ (pinned binary in bitstring pattern)"> ^ (pinned binary in bitstring pattern) </button>
       <button id="<<>> (wide integer segment)" $click="<<>> (wide integer segment)"> &lt;&lt;&gt;&gt; (wide integer segment) </button>
     </div>
     <div>
@@ -286,6 +288,20 @@ defmodule HologramFeatureTests.OperatorsPage do
     result = <<x::float>>
 
     put_state(component, :result, result)
+  end
+
+  def action(:":: (sized binary segment)", _params, component) do
+    x = wrap_term("ab")
+    result = <<x::binary-size(1)>>
+
+    put_state(component, :result, result)
+  end
+
+  def action(:"^ (pinned binary in bitstring pattern)", _params, component) do
+    x = wrap_term("ab")
+    <<^x::binary, rest::binary>> = wrap_term("abc")
+
+    put_state(component, :result, rest)
   end
 
   def action(:"<<>> (wide integer segment)", _params, component) do

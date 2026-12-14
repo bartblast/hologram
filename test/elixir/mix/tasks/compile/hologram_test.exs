@@ -66,8 +66,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module8
   alias Hologram.Test.Fixtures.Page.Module18, as: PageModule18
 
-  # The module is most of the lib suite's serial phase, so CI runs it in a job of its own (see the
-  # lib_tests matrix in .github/workflows/ci.yml).
+  # The module is most of the lib suite's serial phase, so CI runs it in a job of its own, split
+  # across two jobs on the slow tiers (see lib_compile_task_tests in .github/workflows/ci.yml).
   @moduletag :compile_task
 
   @lib_js_dir Path.join([Reflection.root_dir(), "assets", "js"])
@@ -3664,6 +3664,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
   end
 
   describe "kept compile state" do
+    # On the slow tiers CI runs these tests in a job apart from the module's other tests (see
+    # lib_compile_task_tests in .github/workflows/ci.yml).
+    @describetag :kept_compile_state
+
     setup do
       # Reset on the way out too: a test here can leave faked entries in the cache that nothing
       # rereads, such as a library module's, which no compile checks against its beam.
