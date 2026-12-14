@@ -111,33 +111,23 @@ defmodule Hologram.WriteBatch.Record do
 
   @doc """
   Returns those of the given rows, each as its entity type and id, whose delete a batch of the given
-  replica dropped, in the order given. `{:seq, n}` counts the replica's batches numbered above n,
-  `{:time, time}` the ones processed after the given time.
+  replica numbered above the given number dropped, in the order given.
 
   Read for a delete of the row they point at, which they refuse: a writer whose earlier batch lost
   their delete didn't see them stay. Through the replica's key, so it reads that replica's batches
   only.
   """
-  @spec dropped_since(
-          list({module, String.t()}),
-          String.t(),
-          {:seq, non_neg_integer} | {:time, DateTime.t()}
-        ) :: list({module, String.t()})
-  def dropped_since([], _replica_id, _since), do: []
+  @spec dropped_since(list({module, String.t()}), String.t(), non_neg_integer) ::
+          list({module, String.t()})
+  def dropped_since([], _replica_id, _seq), do: []
 
-  def dropped_since(rows, replica_id, since) do
-    {condition, bound} =
-      case since do
-        {:seq, seq} -> {~s("seq" > $4), seq}
-        {:time, time} -> {~s("processed_at" > $4), time}
-      end
-
+  def dropped_since(rows, replica_id, seq) do
     statement = """
     SELECT "row"."index"
     FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS "row" ("entity_type", "id", "index")
     WHERE EXISTS (
       SELECT 1 FROM "#{Mapper.system_schema()}"."write_batch"
-      WHERE "replica_id" = $3 AND #{condition}
+      WHERE "replica_id" = $3 AND "seq" > $4
         AND "dropped_deletes" @> jsonb_build_array(jsonb_build_array("row"."entity_type", "row"."id"))
     )
     ORDER BY "row"."index"
@@ -147,7 +137,7 @@ defmodule Hologram.WriteBatch.Record do
       Enum.map(rows, fn {entity_type, _id} -> Codec.encode_enum_value(entity_type) end),
       Enum.map(rows, fn {_entity_type, id} -> id end),
       Codec.encode(replica_id, :uuid),
-      bound
+      seq
     ]
 
     {:ok, %Postgrex.Result{rows: found}} = Connection.query(statement, params)

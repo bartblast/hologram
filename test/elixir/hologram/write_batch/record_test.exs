@@ -276,50 +276,27 @@ defmodule Hologram.WriteBatch.RecordTest do
 
   describe "dropped_since/3" do
     test "returns nothing for no rows" do
-      assert dropped_since([], @replica_id, {:time, ~U[2020-01-01 00:00:00.000000Z]}) == []
+      assert dropped_since([], @replica_id, 0) == []
     end
 
     test "returns the given rows a batch of the replica dropped the delete of, in the given order" do
       project = {Module14, Entity.generate_id()}
       task_1 = {Module15, Entity.generate_id()}
       task_2 = {Module15, Entity.generate_id()}
-      time = ~U[2020-01-01 00:00:00.000000Z]
 
       confirmed_dropping(@replica_id, 1, [task_1])
       confirmed_dropping(@replica_id, 2, [project])
       confirmed(@replica_id, 3)
 
-      assert dropped_since([project, task_2, task_1], @replica_id, {:time, time}) == [
-               project,
-               task_1
-             ]
-    end
-
-    test "leaves out a batch processed at or before the time" do
-      task = {Module15, Entity.generate_id()}
-
-      confirmed_dropping(@replica_id, 1, [task])
-      set_back_processed_at()
-
-      assert dropped_since([task], @replica_id, {:time, ~U[2020-01-01 00:00:00.000000Z]}) == []
-    end
-
-    test "leaves out another replica's batch" do
-      task = {Module15, Entity.generate_id()}
-      time = ~U[2020-01-01 00:00:00.000000Z]
-
-      confirmed_dropping(@other_replica_id, 1, [task])
-
-      assert dropped_since([task], @replica_id, {:time, time}) == []
+      assert dropped_since([project, task_2, task_1], @replica_id, 0) == [project, task_1]
     end
 
     test "leaves out a row of another type with the same id" do
       id = Entity.generate_id()
-      time = ~U[2020-01-01 00:00:00.000000Z]
 
       confirmed_dropping(@replica_id, 1, [{Module14, id}])
 
-      assert dropped_since([{Module15, id}], @replica_id, {:time, time}) == []
+      assert dropped_since([{Module15, id}], @replica_id, 0) == []
     end
 
     test "returns the given rows a batch of the replica numbered above the given number dropped the delete of" do
@@ -329,7 +306,7 @@ defmodule Hologram.WriteBatch.RecordTest do
       confirmed_dropping(@replica_id, 2, [task])
       confirmed_dropping(@replica_id, 3, [project])
 
-      assert dropped_since([project, task], @replica_id, {:seq, 2}) == [project]
+      assert dropped_since([project, task], @replica_id, 2) == [project]
     end
 
     test "leaves out a batch numbered at or below the given number" do
@@ -338,7 +315,7 @@ defmodule Hologram.WriteBatch.RecordTest do
       confirmed_dropping(@replica_id, 1, [task])
       confirmed_dropping(@replica_id, 2, [task])
 
-      assert dropped_since([task], @replica_id, {:seq, 2}) == []
+      assert dropped_since([task], @replica_id, 2) == []
     end
 
     test "leaves out another replica's batch numbered above the given number" do
@@ -346,7 +323,7 @@ defmodule Hologram.WriteBatch.RecordTest do
 
       confirmed_dropping(@other_replica_id, 2, [task])
 
-      assert dropped_since([task], @replica_id, {:seq, 1}) == []
+      assert dropped_since([task], @replica_id, 1) == []
     end
   end
 

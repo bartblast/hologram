@@ -1774,17 +1774,16 @@ defmodule Hologram.WriteBatch do
   # same writer lost, in this batch or in an earlier one whose answer the writer didn't have when the
   # action opened this batch, was unseen too: the writer took it for gone. Once the answer is there,
   # the row is back on the writer's screen, so they saw it. A batch that doesn't say which answers
-  # its writer had falls back to a guess: a drop by a batch processed after the copy's time was
-  # unseen. That guess misses when the clocks of a batch and of a place differ by a little, or when
-  # a frame moved the copy past a batch before its answer arrived, and a miss refuses the delete.
-  # A drop recorded under the replica the writer had before a pair switch is found by neither, since
-  # only the current replica's batches are read, so it refuses the delete.
+  # its writer had counts every drop of its replica as unseen: its writer may not have had any of
+  # them, and losing the delete keeps the batch's other writes, where refusing it would lose them.
+  # A drop recorded under the replica the writer had before a pair switch is never found, since only
+  # the current replica's batches are read, so it refuses the delete.
   defp blocked_only_by_unseen?(%Write{entity_id: id, entity_type: entity_type}, batch) do
     case batch.copy_place do
       nil ->
         false
 
-      {copy_seq, _transaction_id, copy_at} ->
+      {copy_seq, _transaction_id, _copy_at} ->
         %{replica_id: replica_id} = Ref.get()
 
         referrers =
@@ -1801,13 +1800,9 @@ defmodule Hologram.WriteBatch do
           |> Enum.uniq()
           |> Enum.reject(&MapSet.member?(batch.dropped, &1))
 
-        since =
-          case batch.answered_through do
-            nil -> {:time, DateTime.from_unix!(copy_at, :microsecond)}
-            answered_through -> {:seq, answered_through}
-          end
-
-        referrers != [] and (rest == [] or Record.dropped_since(rest, replica_id, since) == rest)
+        referrers != [] and
+          (rest == [] or
+             Record.dropped_since(rest, replica_id, batch.answered_through || 0) == rest)
     end
   end
 
