@@ -2520,6 +2520,32 @@ defmodule Hologram.ControllerTest do
                ])
     end
 
+    # The page holds an anonymous receipt for the key, which a receipt signed for the current user
+    # would replace.
+    test "embeds no receipt entry for an add the page already held when the tab's page moved on" do
+      :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+      :ok = SubscriptionRegistry.replace_bindings("my-instance-id", [], nil)
+
+      mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
+
+      {conn, _log} =
+        with_log(fn ->
+          execute_command_request(%{
+            instance_id: "my-instance-id",
+            module: Module6,
+            name: :my_command_putting_subscription,
+            params: %{},
+            sub_receipts: [Receipt.issue(:room_a, "my_target_1", "my-instance-id", nil)],
+            target: "my_target_1"
+          })
+        end)
+
+      %{"subReceiptAdds" => sub_receipt_adds} = Jason.decode!(conn.resp_body)
+
+      assert sub_receipt_adds == serialized_term([])
+    end
+
     test "applies a command's subscription changes when the tab's page moved on before the command started" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
       :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
