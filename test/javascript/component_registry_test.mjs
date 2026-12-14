@@ -864,5 +864,30 @@ describe("ComponentRegistry", () => {
         newDerived,
       );
     });
+
+    it("removes the fields the action removed when the registry's struct changed since it started", () => {
+      const started = ComponentRegistry.getComponentStruct(cid4);
+
+      const result = Erlang_Maps["remove/2"](
+        Type.atom("emitted_context"),
+        started,
+      );
+
+      const newProps = Type.map([[Type.atom("prop_a"), Type.integer(1)]]);
+
+      ComponentRegistry.putComponentProps(cid4, newProps);
+      ComponentRegistry.putComponentStruct(cid4, result, started);
+
+      const componentStruct = ComponentRegistry.getComponentStruct(cid4);
+
+      assert.isFalse(
+        Type.mapHas(componentStruct, Type.atom("emitted_context")),
+      );
+
+      assert.strictEqual(
+        Type.mapGet(componentStruct, Type.atom("props")),
+        newProps,
+      );
+    });
   });
 });

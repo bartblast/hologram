@@ -187,7 +187,8 @@ export default class ComponentRegistry {
   // An action passes the struct it started with as started. When something else wrote to the
   // registry while the action ran, say a render that put new props or derived fields while an async
   // action waited, only the fields the action changed against started are put into the registry's
-  // struct, so the other writes stay. Otherwise the given struct itself is stored.
+  // struct, and the fields it removed are removed from it, so the other writes stay. Otherwise the
+  // given struct itself is stored.
   static putComponentStruct(cid, componentStruct, started = null) {
     ComponentRegistry.#updateStruct(cid, (currentStruct) => {
       if (started === null || currentStruct === started) {
@@ -199,6 +200,12 @@ export default class ComponentRegistry {
       for (const [key, value] of Type.mapEntries(componentStruct)) {
         if (value !== Type.mapGet(started, key)) {
           newStruct = Type.mapPut(newStruct, key, value);
+        }
+      }
+
+      for (const key of Type.mapKeys(started)) {
+        if (!Type.mapHas(componentStruct, key)) {
+          newStruct = Type.mapDelete(newStruct, key);
         }
       }
 

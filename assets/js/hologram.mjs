@@ -471,7 +471,7 @@ export default class Hologram {
       Type.integer(0),
     );
 
-    if (Type.integerToNumber(delay) === 0) {
+    if (Type.isInteger(delay) && Type.integerToNumber(delay) === 0) {
       ActionQueue.enqueue(action, epoch, actorKeyChanges);
     } else {
       Hologram.scheduleAction(action, epoch, actorKeyChanges);
@@ -868,7 +868,7 @@ export default class Hologram {
             // Enqueuing directly keeps an undelayed dispatch synchronous on a stable page - an
             // idle queue runs it at once - which is what lets a raising action reach the "error"
             // event the feature tests read.
-            if (Type.integerToNumber(delay) === 0) {
+            if (Type.isInteger(delay) && Type.integerToNumber(delay) === 0) {
               return Hologram.enqueueAction(dispatch, epoch, actorKeyChanges);
             } else {
               return Hologram.scheduleAction(dispatch, epoch, actorKeyChanges);
@@ -4541,7 +4541,7 @@ export default class Hologram {
       // promise (see the result.finally in #runActions). After a synchronous parent the
       // microtask's walk finds nothing left to do. A chain with no delay doesn't yield until it
       // ends, so an action that puts itself again with no delay is an infinite loop.
-      if (Type.integerToNumber(delay) === 0) {
+      if (Type.isInteger(delay) && Type.integerToNumber(delay) === 0) {
         ActionQueue.enqueue(nextAction, epoch, actorKeyChanges);
         queueMicrotask(() => $.#runActions());
       } else {

@@ -210,15 +210,14 @@ export default class Dispatch {
   }
 
   // The first element of the expression tuple of a spec DOM that is a single
-  // {:expression, tuple} node, or null for any other spec DOM or an empty tuple.
+  // {:expression, tuple} node, or null for any other spec DOM.
+  // An empty expression tuple gives undefined, so the syntax checks throw on it.
   static #expressionHead(specDom) {
     if (!Dispatch.#isSingleNodeOfKind(specDom, "expression")) {
       return null;
     }
 
-    const expression = Dispatch.#expression(specDom);
-
-    return Type.tupleSize(expression) > 0 ? Type.tupleGet(expression, 0) : null;
+    return Type.tupleGet(Dispatch.#expression(specDom), 0);
   }
 
   // Example: $click={action: :my_action, target: "my_target", params: %{a: 1, b: 2}}
