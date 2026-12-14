@@ -22,16 +22,19 @@ import Type from "../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-// What a promise has come to once every microtask has run, before the next macrotask.
-const outcomeWithinMicrotasks = async (promise) => {
+// What the promise start returns has come to once every microtask has run, before the next
+// macrotask. The macrotask's timer is set before start runs, so a timer start sets itself can't
+// settle the promise in time.
+const outcomeWithinMicrotasks = async (start) => {
+  const nextMacrotask = waitForEventLoop();
   let outcome = "pending";
 
-  Promise.resolve(promise).then(
+  Promise.resolve(start()).then(
     () => (outcome = "resolved"),
     (error) => (outcome = error),
   );
 
-  await waitForEventLoop();
+  await nextMacrotask;
 
   return outcome;
 };
@@ -201,7 +204,7 @@ describe("ActionLock", () => {
 
       task.settle("done");
 
-      assert.equal(await outcomeWithinMicrotasks(resumed), "pending");
+      assert.equal(await outcomeWithinMicrotasks(() => resumed), "pending");
       assert.strictEqual(Batches.current(), second.batch);
     });
 
@@ -231,7 +234,7 @@ describe("ActionLock", () => {
       ActionLock.end(lock);
       task.settle("done");
 
-      assert.equal(await outcomeWithinMicrotasks(resumed), "pending");
+      assert.equal(await outcomeWithinMicrotasks(() => resumed), "pending");
       assert.isFalse(ActionLock.isHeld());
     });
 
@@ -245,7 +248,7 @@ describe("ActionLock", () => {
       const other = ActionLock.acquire();
       task.settle("done");
 
-      assert.equal(await outcomeWithinMicrotasks(resumed), "pending");
+      assert.equal(await outcomeWithinMicrotasks(() => resumed), "pending");
 
       ActionLock.end(other);
 
@@ -280,7 +283,7 @@ describe("ActionLock", () => {
 
       task.settle("done");
 
-      assert.equal(await outcomeWithinMicrotasks(resumed), "pending");
+      assert.equal(await outcomeWithinMicrotasks(() => resumed), "pending");
     });
 
     // An action that stopped earlier in the same run, like one a script dispatched before calling
@@ -309,7 +312,7 @@ describe("ActionLock", () => {
 
       givenUpTask.settle("done");
 
-      assert.equal(await outcomeWithinMicrotasks(givenUp), "pending");
+      assert.equal(await outcomeWithinMicrotasks(() => givenUp), "pending");
       assert.isTrue(ActionLock.isHeld());
       assert.strictEqual(Batches.current(), lock.batch);
     });
@@ -621,7 +624,7 @@ describe("ActionLock", () => {
     for (const [name, args] of Object.entries(helpers)) {
       it(`Interpreter.${name}() settles within microtasks`, async () => {
         assert.equal(
-          await outcomeWithinMicrotasks(Interpreter[name](...args())),
+          await outcomeWithinMicrotasks(() => Interpreter[name](...args())),
           "resolved",
         );
       });
@@ -633,7 +636,7 @@ describe("ActionLock", () => {
           const port = portModules[moduleName][key];
 
           assert.equal(
-            await outcomeWithinMicrotasks(port(...args())),
+            await outcomeWithinMicrotasks(() => port(...args())),
             "resolved",
           );
         });
