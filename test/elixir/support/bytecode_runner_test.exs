@@ -1,0 +1,138 @@
+defmodule Hologram.Test.BytecodeRunnerTest do
+  use Hologram.Test.BasicCase, async: true
+  import Hologram.Test.BytecodeRunner
+
+  alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Test.BytecodeRunner
+
+  @moduletag :tmp_dir
+
+  # Test-only family: one made-up instruction per way a function can end.
+  defmodule Ending do
+    @moduledoc false
+
+    @spec instructions() :: [atom | {atom, atom}]
+    def instructions, do: [:clause_fail, :js_throw]
+
+    @spec encode(BeamFile.instruction(), Context.t()) :: {iodata, Context.t()}
+    def encode(instruction, context)
+
+    def encode(:clause_fail, context), do: Context.jump(context, context.fail)
+
+    def encode(:js_throw, context), do: {~s/throw new Error("compiled code broke");/, context}
+  end
+
+  @identity_source """
+  -module(bytecode_runner_test_identity).
+  -export([id/1]).
+  id(X) -> X.
+  """
+
+  defp ending_beam_file(instruction) do
+    %BeamFile{
+      module: :bytecode_runner_test_ending,
+      exports: MapSet.new([{:f, 1}]),
+      functions: [%{name: :f, arity: 1, entry: 2, fail: 1, location: nil, body: [instruction]}]
+    }
+  end
+
+  test "terms round-trip through a compiled identity function", %{tmp_dir: tmp_dir} do
+    values = [
+      0,
+      -5,
+      123_456_789_012_345_678_901_234_567_890,
+      -123_456_789_012_345_678_901_234_567_890,
+      1.5,
+      0.0,
+      -0.0,
+      -1.0e300,
+      :abc,
+      :"it's \"quoted\"",
+      "",
+      "abc",
+      "zażółć",
+      <<255, 0, 128>>,
+      <<1, 2, 3::5>>,
+      <<1::1>>,
+      [],
+      [1, [2, :a], "b"],
+      [1, 2 | 3],
+      [1 | :tail],
+      {},
+      {1, {2, {3.0}}},
+      %{},
+      %{:a => 1, "b" => [2, %{c: {3}}], {4} => -0.0}
+    ]
+
+    assert_runs_like_beam(@identity_source, Enum.map(values, &{:id, [&1]}), tmp_dir)
+  end
+
+  test "a JS-built arg comes back as its inspect text", %{tmp_dir: tmp_dir} do
+    binary = compile_erlang(@identity_source)
+    pid_js = ~s/Type.pid("my_node@my_host", [0, 11, 222], "client")/
+
+    assert run_js(binary, [{:id, [{:js, pid_js}]}], tmp_dir) == [
+             {:ok, {:js_term, :pid, "#PID<0.11.222>"}}
+           ]
+  end
+
+  test "a JS-built fun comes back as its inspect text", %{tmp_dir: tmp_dir} do
+    binary = compile_erlang(@identity_source)
+    context_js = ~s/Interpreter.buildContext({module: Type.alias("MyModule")})/
+    fun_js = "Type.anonymousFunction(1, [], #{context_js})"
+
+    assert [{:ok, {:js_term, :anonymous_function, text}}] =
+             run_js(binary, [{:id, [{:js, fun_js}]}], tmp_dir)
+
+    assert is_binary(text)
+  end
+
+  # Node resolves the script's real path, so imports relative to the symlinked path would break.
+  # Skipped where no symlink can be made (Windows without the privilege).
+  test "runs in a tmp dir reached through a symlink", %{tmp_dir: tmp_dir} do
+    real_dir = Path.join(tmp_dir, "a/b/c")
+    link_dir = Path.join(tmp_dir, "link")
+    File.mkdir_p!(real_dir)
+
+    if File.ln_s(real_dir, link_dir) == :ok do
+      assert run_js(compile_erlang(@identity_source), [{:id, [:a]}], link_dir) == [{:ok, :a}]
+    end
+  end
+
+  test "run_beam/2 gives values and caught errors" do
+    binary = compile_erlang(@identity_source)
+
+    assert run_beam(binary, [{:id, [:a]}, {:id, []}]) == [
+             {:ok, :a},
+             {:error, :error, :undef}
+           ]
+  end
+
+  test "instruction_keys/1 lists the instructions without module_info/0,1" do
+    keys = instruction_keys(compile_erlang(@identity_source))
+
+    assert :return in keys
+    refute :call_ext_only in keys
+  end
+
+  test "a raised error comes back as its kind and value", %{tmp_dir: tmp_dir} do
+    families = [Ending, BytecodeRunner.Return]
+
+    assert [{:error, :error, error}] =
+             run_js(ending_beam_file(:clause_fail), [{:f, [7]}], tmp_dir, families: families)
+
+    assert %FunctionClauseError{
+             module: :bytecode_runner_test_ending,
+             function: :f,
+             arity: 1,
+             args: [7]
+           } = error
+  end
+
+  test "a JS exception that isn't a raised error fails the run", %{tmp_dir: tmp_dir} do
+    assert_raise RuntimeError, ~r/compiled code broke/, fn ->
+      run_js(ending_beam_file(:js_throw), [{:f, [7]}], tmp_dir, families: [Ending])
+    end
+  end
+end

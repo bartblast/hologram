@@ -149,8 +149,6 @@ export default [
       "assets/js/elixir/hologram/entity.mjs",
       "assets/js/elixir/hologram/job.mjs",
       "assets/js/elixir/hologram/js.mjs",
-      // #2258 erlang
-      "assets/js/erlang/erlang.mjs",
       // #2259 erlang modules
       "assets/js/erlang/binary.mjs",
       "assets/js/erlang/maps.mjs",
