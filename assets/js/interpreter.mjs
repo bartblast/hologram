@@ -90,7 +90,9 @@ export default class Interpreter {
       keywordList,
     );
 
-    return Type.isTuple(keyfindRes) ? keyfindRes.data[1] : defaultValue;
+    return Type.isTuple(keyfindRes)
+      ? Type.tupleGet(keyfindRes, 1)
+      : defaultValue;
   }
 
   // TODO: Remove when structural comparison is fully implemented.
@@ -128,7 +130,7 @@ export default class Interpreter {
       stacktrace,
     );
 
-    return result.data[0];
+    return Type.tupleGet(result, 0);
   }
 
   // Boxes the stacktrace carried on an error. A trace given to :erlang.raise/3
@@ -188,13 +190,15 @@ export default class Interpreter {
       },
     ];
 
-    const capturedModule = module.value.startsWith("Elixir.")
+    const moduleStr = Type.atomToString(module);
+
+    const capturedModule = moduleStr.startsWith("Elixir.")
       ? Interpreter.moduleExName(module)
-      : `:${module.value}`;
+      : `:${moduleStr}`;
 
     return Type.functionCapture(
       capturedModule,
-      functionName.value,
+      Type.atomToString(functionName),
       arity,
       clauses,
       Interpreter.buildContext(),
@@ -310,13 +314,15 @@ export default class Interpreter {
   // each time Hologram.Compiler.Encoder's implementation changes.
   static callNamedFunction(module, functionName, args, context) {
     const moduleProxy = Interpreter.moduleProxy(module);
-    const arity = args.data.length;
-    const functionArityStr = `${functionName.value}/${arity}`;
+    const functionNameStr = Type.atomToString(functionName);
+    const argsArray = Type.listToArray(args);
+    const arity = argsArray.length;
+    const functionArityStr = `${functionNameStr}/${arity}`;
 
     if (typeof moduleProxy === "undefined") {
       Interpreter.raiseUndefinedFunctionError(
         module,
-        functionName.value,
+        functionNameStr,
         arity,
         false,
       );
@@ -329,14 +335,10 @@ export default class Interpreter {
       !moduleProxy.__exports__.has(functionArityStr) &&
       (context.module === null || !Interpreter.isEqual(module, context.module))
     ) {
-      Interpreter.raiseUndefinedFunctionError(
-        module,
-        functionName.value,
-        arity,
-      );
+      Interpreter.raiseUndefinedFunctionError(module, functionNameStr, arity);
     }
 
-    return moduleProxy[functionArityStr](...args.data);
+    return moduleProxy[functionArityStr](...argsArray);
   }
 
   // SYNC/ASYNC PAIR: When modifying this function, also update asyncCase().
@@ -539,16 +541,7 @@ export default class Interpreter {
   }
 
   static consOperator(head, tail) {
-    if (Type.isProperList(tail)) {
-      return Type.list([head].concat(tail.data));
-    }
-
-    // The tail's data already ends with its own improper tail.
-    if (Type.isImproperList(tail)) {
-      return Type.improperList([head].concat(tail.data));
-    }
-
-    return Type.improperList([head, tail]);
+    return Type.cons(head, tail);
   }
 
   static defineElixirFunction(
@@ -673,7 +666,7 @@ export default class Interpreter {
   static dotOperator(left, right) {
     // if left argument is a boxed atom, treat the operator as a remote function call
     if (Type.isAtom(left)) {
-      const functionArityStr = `${right.value}/0`;
+      const functionArityStr = `${Type.atomToString(right)}/0`;
       return Interpreter.moduleProxy(left)[functionArityStr]();
     }
 
@@ -703,10 +696,14 @@ export default class Interpreter {
   // the section off for an empty stacktrace.
   // Deps: [Exception.format_stacktrace/1]
   static formatBoxedError(error) {
-    const banner = `** (${error.type}) ${error.text}`;
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    const errorType = error.type;
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    const errorText = error.text;
+    const banner = `** (${errorType}) ${errorText}`;
     const boxedStacktrace = $.boxStacktrace(error);
 
-    if (boxedStacktrace.data.length === 0) {
+    if (Type.isEmptyList(boxedStacktrace)) {
       return banner;
     }
 
@@ -728,7 +725,7 @@ export default class Interpreter {
   // Renders the exception struct's module the way the server renders it in
   // an error banner: inspect(exception.__struct__).
   static getErrorType(jsError) {
-    const structModule = jsError.struct.data["atom(__struct__)"][1];
+    const structModule = Type.mapGet(jsError.struct, Type.atom("__struct__"));
 
     return Interpreter.inspect(structModule);
   }
@@ -773,7 +770,7 @@ export default class Interpreter {
   // TODO: implement opts param
   static inspect(term, opts = Type.keywordList()) {
     // Cases ordered by expected frequency (most common first)
-    switch (term?.type) {
+    switch (Type.typeOf(term)) {
       case "atom":
         return Interpreter.#inspectAtom(term, opts);
 
@@ -787,7 +784,7 @@ export default class Interpreter {
         return Interpreter.#inspectList(term, opts);
 
       case "integer":
-        return term.value.toString();
+        return Type.integerToBigInt(term).toString();
 
       case "tuple":
         return Interpreter.#inspectTuple(term, opts);
@@ -952,14 +949,8 @@ export default class Interpreter {
       });
     }
 
-    const encodedPairs = pairs.map(([key, value]) => [
-      Type.encodeMapKey(key),
-      key,
-      value,
-    ]);
-
-    for (const [encodedKey, key] of encodedPairs) {
-      if (!(encodedKey in map.data)) {
+    for (const [key, _value] of pairs) {
+      if (!Type.mapHas(map, key)) {
         Interpreter.#raiseOnLine(line, () => {
           throw new HologramBoxedError(
             Interpreter.#boxErrorReason(["badkey", key]),
@@ -968,13 +959,7 @@ export default class Interpreter {
       }
     }
 
-    const newMap = Type.cloneMap(map);
-
-    for (const [encodedKey, key, value] of encodedPairs) {
-      newMap.data[encodedKey] = [key, value];
-    }
-
-    return newMap;
+    return Type.mapMerge(map, Type.map(pairs));
   }
 
   // context.vars.__matched__ keeps track of already pattern matched variables,
@@ -1103,12 +1088,12 @@ export default class Interpreter {
   }
 
   static moduleExName(alias) {
-    return alias.value.slice(7);
+    return Type.atomToString(alias).slice(7);
   }
 
   // Based on: Hologram.Compiler.Encoder.encode_as_class_name/1
   static moduleJsName(alias) {
-    const aliasStr = Type.isAtom(alias) ? alias.value : alias;
+    const aliasStr = Type.isAtom(alias) ? Type.atomToString(alias) : alias;
 
     if (aliasStr === "erlang") {
       return "Erlang";
@@ -1500,9 +1485,11 @@ export default class Interpreter {
   // frame of their own. The line is the operator's, which is the line the BEAM
   // reports the error on.
   static toBoolean(term, line) {
-    if (term.type === "atom") {
-      if (term.value === "true") return true;
-      if (term.value === "false") return false;
+    if (Type.isAtom(term)) {
+      const atomStr = Type.atomToString(term);
+
+      if (atomStr === "true") return true;
+      if (atomStr === "false") return false;
     }
 
     Interpreter.#raiseOnLine(line, () => {
@@ -2410,32 +2397,33 @@ export default class Interpreter {
   }
 
   static #inspectAtom(term, _opts) {
+    const atomStr = Type.atomToString(term);
+
     if (Type.isBoolean(term) || Type.isNil(term)) {
-      return term.value;
+      return atomStr;
     }
 
     // An alias drops its "Elixir." prefix, unless what follows is Elixir
     // itself - the prefix is then what tells :"Elixir.Elixir" from :Elixir.
-    if (ALIAS_REGEX.test(term.value)) {
+    if (ALIAS_REGEX.test(atomStr)) {
       const isElixirItself =
-        term.value === "Elixir" ||
-        term.value === "Elixir.Elixir" ||
-        term.value.startsWith("Elixir.Elixir.");
+        atomStr === "Elixir" ||
+        atomStr === "Elixir.Elixir" ||
+        atomStr.startsWith("Elixir.Elixir.");
 
-      return isElixirItself ? term.value : $.moduleExName(term);
+      return isElixirItself ? atomStr : $.moduleExName(term);
     }
 
-    return Interpreter.inspectAtomAs("literal", term.value);
+    return Interpreter.inspectAtomAs("literal", atomStr);
   }
 
   static #inspectBitstring(term, _opts) {
     if (Bitstring.isPrintableText(term)) {
-      return `"${Interpreter.#escapeText(term.text)}"`;
+      return `"${Interpreter.#escapeText(Bitstring.cachedText(term))}"`;
     }
 
-    Bitstring.maybeSetBytesFromText(term);
-
-    const {bytes, leftoverBitCount} = term;
+    const bytes = Bitstring.toBytes(term);
+    const leftoverBitCount = Bitstring.leftoverBitCount(term);
 
     if (leftoverBitCount === 0) {
       return `<<${bytes.join(", ")}>>`;
@@ -2458,7 +2446,7 @@ export default class Interpreter {
   // writes them.
   // Deps: [:erlang.float_to_binary/2]
   static #inspectFloat(term, _opts) {
-    const value = term.value;
+    const value = Type.floatToNumber(term);
 
     if (!Number.isFinite(value)) {
       return String(value);
@@ -2478,47 +2466,50 @@ export default class Interpreter {
   static #inspectKeywordList(term, opts) {
     return (
       "[" +
-      term.data
-        .map(
-          (item) =>
-            Interpreter.inspect(item.data[0], opts).substring(1) +
-            ": " +
-            Interpreter.inspect(item.data[1], opts),
-        )
-        .join(", ") +
+      Array.from(
+        Type.listItems(term),
+        (item) =>
+          Interpreter.inspect(Type.tupleGet(item, 0), opts).substring(1) +
+          ": " +
+          Interpreter.inspect(Type.tupleGet(item, 1), opts),
+      ).join(", ") +
       "]"
     );
   }
 
   static #inspectList(term, opts) {
     if (Interpreter.#isPrintableCharlist(term)) {
-      const text = term.data
-        .map(({value}) => String.fromCodePoint(Number(value)))
-        .join("");
+      const text = Array.from(Type.listItems(term), (item) =>
+        String.fromCodePoint(Type.integerToNumber(item)),
+      ).join("");
 
       return `~c"${Interpreter.#escapeText(text)}"`;
     }
 
-    if (term.data.length !== 0 && Type.isKeywordList(term)) {
+    if (!Type.isEmptyList(term) && Type.isKeywordList(term)) {
       return Interpreter.#inspectKeywordList(term, opts);
     }
 
-    if (term.isProper) {
+    if (Type.isProperList(term)) {
       return (
         "[" +
-        term.data.map((elem) => Interpreter.inspect(elem, opts)).join(", ") +
+        Array.from(Type.listItems(term), (elem) =>
+          Interpreter.inspect(elem, opts),
+        ).join(", ") +
         "]"
       );
     }
 
+    const items = Type.listToArray(term);
+
     return (
       "[" +
-      term.data
+      items
         .slice(0, -1)
         .map((elem) => Interpreter.inspect(elem, opts))
         .join(", ") +
       " | " +
-      Interpreter.inspect(term.data.slice(-1)[0], opts) +
+      Interpreter.inspect(items.at(-1), opts) +
       "]"
     );
   }
@@ -2540,31 +2531,30 @@ export default class Interpreter {
         Type.atom("sort_maps"),
       ) || Type.boolean(false);
 
-    if (Type.isTrue(optSortMaps)) {
-      term = Type.map(
-        Erlang_Lists["sort/1"](Erlang_Maps["to_list/1"](term)).data.map(
-          (tuple) => tuple.data,
-        ),
-      );
-    }
+    // The sorted pairs stay an array: a map rebuilt from them wouldn't keep
+    // their order.
+    const pairs = Type.isTrue(optSortMaps)
+      ? Array.from(
+          Type.listItems(
+            Erlang_Lists["sort/1"](Erlang_Maps["to_list/1"](term)),
+          ),
+          (tuple) => Type.tupleToArray(tuple),
+        )
+      : Type.mapEntries(term);
 
-    // Mirrors Inspect.List.keyword?/1: an alias key keeps the whole map in the
-    // "key => value" form, since Foo: would read as the atom :Foo, not Foo.
-    const isAtomKeyMap = Object.values(term.data).every(
-      ([key, _value]) => Type.isAtom(key) && !Type.isAlias(key),
-    );
+    const isAtomKeyMap = Interpreter.#isAtomKeyMapPairs(pairs);
 
     let itemsStr = "";
 
     if (isAtomKeyMap) {
-      itemsStr = Object.values(term.data)
+      itemsStr = pairs
         .map(
           ([key, value]) =>
-            `${Interpreter.inspectAtomAs("key", key.value)} ${Interpreter.inspect(value, opts)}`,
+            `${Interpreter.inspectAtomAs("key", Type.atomToString(key))} ${Interpreter.inspect(value, opts)}`,
         )
         .join(", ");
     } else {
-      itemsStr = Object.values(term.data)
+      itemsStr = pairs
         .map(
           ([key, value]) =>
             `${Interpreter.inspect(key, opts)} => ${Interpreter.inspect(
@@ -2585,7 +2575,9 @@ export default class Interpreter {
     const step = Erlang_Maps["get/2"](Type.atom("step"), term);
 
     const stepStr =
-      step.value > 1 ? `//${Interpreter.inspect(step, opts)}` : "";
+      Type.integerToNumber(step) > 1
+        ? `//${Interpreter.inspect(step, opts)}`
+        : "";
 
     return `${Interpreter.inspect(first, opts)}..${Interpreter.inspect(last, opts)}${stepStr}`;
   }
@@ -2602,7 +2594,9 @@ export default class Interpreter {
   static #inspectTuple(term, opts) {
     return (
       "{" +
-      term.data.map((elem) => Interpreter.inspect(elem, opts)).join(", ") +
+      Type.tupleToArray(term)
+        .map((elem) => Interpreter.inspect(elem, opts))
+        .join(", ") +
       "}"
     );
   }
@@ -2622,21 +2616,43 @@ export default class Interpreter {
     }
   }
 
+  // Mirrors Inspect.List.keyword?/1: an alias key keeps the whole map in the
+  // "key => value" form, since Foo: would read as the atom :Foo, not Foo.
+  static #isAtomKeyMapPairs(pairs) {
+    for (const [key, _value] of pairs) {
+      if (!Type.isAtom(key) || Type.isAlias(key)) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
   // Mirrors List.ascii_printable?/1 on a proper, nonempty list: 7..13 are the
   // characters "\a\b\t\n\v\f\r", 27 is "\e", and 32..126 are the printable
   // ASCII ones. Such a list is what Elixir shows as a charlist.
   static #isPrintableCharlist(term) {
-    if (!term.isProper || term.data.length === 0) {
+    if (!Type.isProperList(term) || Type.isEmptyList(term)) {
       return false;
     }
 
-    return term.data.every(
-      (item) =>
-        item.type === "integer" &&
-        ((item.value >= 7n && item.value <= 13n) ||
-          item.value === 27n ||
-          (item.value >= 32n && item.value <= 126n)),
-    );
+    for (const item of Type.listItems(term)) {
+      if (!Type.isInteger(item)) {
+        return false;
+      }
+
+      const value = Type.integerToBigInt(item);
+
+      if (!(
+        (value >= 7n && value <= 13n) ||
+        value === 27n ||
+        (value >= 32n && value <= 126n)
+      )) {
+        return false;
+      }
+    }
+
+    return true;
   }
 
   // TODO: reenable when debug mode is implemented
@@ -2669,7 +2685,9 @@ export default class Interpreter {
 
     for (let i = 0; i < left.segments.length; i++) {
       const segment = left.segments[i];
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       const segmentType = segment.type;
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       const segmentValue = segment.value;
       const isLastSegment = i === left.segments.length - 1;
 
@@ -2757,6 +2775,7 @@ export default class Interpreter {
     // shared, then evaluate the guards against the committed bindings.
     if (
       Interpreter.isMatched(clause.kind, error.kind, context) &&
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       Interpreter.isMatched(clause.value, error.value, context)
     ) {
       Interpreter.updateVarsToMatchedValues(context);
@@ -2927,6 +2946,7 @@ export default class Interpreter {
   // Lockstep list walks call it in counted loops, never for...of with break,
   // which would finish the iterator.
   static #nextListItem(items) {
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     return items.next().value;
   }
 
@@ -3003,8 +3023,10 @@ export default class Interpreter {
     }
 
     const qualifier = qualifiers[index];
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    const qualifierType = qualifier.type;
 
-    if (qualifier.type === "filter") {
+    if (qualifierType === "filter") {
       if (Type.isTruthy(qualifier.filter(context))) {
         // Commits in place: the context is the per-item clone the generator made.
         Interpreter.updateVarsToMatchedValues(context);
@@ -3015,7 +3037,7 @@ export default class Interpreter {
       return;
     }
 
-    if (qualifier.type === "bitstring_generator") {
+    if (qualifierType === "bitstring_generator") {
       // A match in the source stays pending on a throwaway copy: later qualifiers can't see it.
       const source = qualifier.body(Interpreter.cloneContext(context));
 
@@ -3096,8 +3118,10 @@ export default class Interpreter {
     }
 
     const qualifier = qualifiers[index];
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    const qualifierType = qualifier.type;
 
-    if (qualifier.type === "filter") {
+    if (qualifierType === "filter") {
       if (Type.isTruthy(await qualifier.filter(context))) {
         // Commits in place: the context is the per-item clone the generator made.
         Interpreter.updateVarsToMatchedValues(context);
@@ -3113,7 +3137,7 @@ export default class Interpreter {
       return;
     }
 
-    if (qualifier.type === "bitstring_generator") {
+    if (qualifierType === "bitstring_generator") {
       // A match in the source stays pending on a throwaway copy: later qualifiers can't see it.
       const source = await qualifier.body(Interpreter.cloneContext(context));
 
