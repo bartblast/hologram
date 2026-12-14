@@ -472,7 +472,8 @@ defmodule Hologram.DB.DDL do
   server_updated_seq and updated_at - last, everything else alphabetical). :add_column, :drop_column, and
   :drop_table render one statement each. :alter_column renders one ALTER TABLE
   statement combining a type action (with COLLATE and a USING cast) and a nullability
-  action, as needed.
+  action, as needed. An :alter_column carrying :values moves the column between two enum types,
+  and its USING cast goes through text.
 
   :add_foreign_key renders a named ADD CONSTRAINT referencing the target table's id
   column with the delete action - :drop_foreign_key and :rename_constraint render
@@ -549,8 +550,10 @@ defmodule Hologram.DB.DDL do
       if op.before.type != op.after.type or op.before.collation != op.after.collation do
         column = Mapper.quote_identifier(op.column)
         type = column_type(op.after)
+        # PostgreSQL has no cast between two enum types, so a move between them goes through text.
+        source = if Map.has_key?(op, :values), do: "#{column}::text", else: column
 
-        ["ALTER COLUMN #{column} TYPE #{type} USING #{column}::#{type_sql(op.after.type)}"]
+        ["ALTER COLUMN #{column} TYPE #{type} USING #{source}::#{type_sql(op.after.type)}"]
       else
         []
       end

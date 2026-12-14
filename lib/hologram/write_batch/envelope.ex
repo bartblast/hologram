@@ -34,7 +34,8 @@ defmodule Hologram.WriteBatch.Envelope do
 
   @ops "create, update, delete, cancel, add_relationship, delete_relationship"
 
-  defstruct batch_id: nil,
+  defstruct answered_through: nil,
+            batch_id: nil,
             copy: nil,
             data_model_digest: nil,
             instance_id: nil,
@@ -43,6 +44,7 @@ defmodule Hologram.WriteBatch.Envelope do
             writes: []
 
   @type t :: %__MODULE__{
+          answered_through: non_neg_integer | nil,
           batch_id: String.t() | nil,
           copy: String.t() | nil,
           data_model_digest: String.t() | nil,
@@ -121,8 +123,10 @@ defmodule Hologram.WriteBatch.Envelope do
          {:ok, replica_id} <- replica_id(raw),
          {:ok, seq} <- seq(raw),
          {:ok, data_model_digest} <- data_model_digest(raw),
-         {:ok, copy} <- copy(raw) do
+         {:ok, copy} <- copy(raw),
+         {:ok, answered_through} <- answered_through(raw) do
       envelope = %__MODULE__{
+        answered_through: answered_through,
         batch_id: batch_id,
         copy: copy,
         data_model_digest: data_model_digest,
@@ -146,6 +150,17 @@ defmodule Hologram.WriteBatch.Envelope do
       nil -> {:ok, %{}}
       ops when is_map(ops) -> decode_attribute_ops(ops, entity_type)
       _other -> {:error, "attribute_ops must be an object"}
+    end
+  end
+
+  # The highest number of the replica's batches up to which the browser held every answer when the
+  # batch was opened, or nil when the browser doesn't say. Batches numbered above it had no answer
+  # there.
+  defp answered_through(raw) do
+    case Map.get(raw, "answered_through") do
+      nil -> {:ok, nil}
+      value when is_integer(value) and value >= 0 and value <= @max_seq -> {:ok, value}
+      _other -> {:error, "answered_through must be a non-negative integer"}
     end
   end
 

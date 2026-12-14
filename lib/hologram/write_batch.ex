@@ -115,7 +115,7 @@ defmodule Hologram.WriteBatch do
     case Envelope.data_model_digest(raw) do
       {:ok, data_model_digest} ->
         result =
-          if data_model_digest == Model.digest() do
+          if data_model_digest == History.client_digest() do
             parse_and_apply(raw, server_struct, nil, clock_allowance_ms)
           else
             translate_and_apply(raw, server_struct, clock_allowance_ms)
@@ -270,7 +270,7 @@ defmodule Hologram.WriteBatch do
       references = widened_references(envelope.writes, translation)
       last_serial = if references != [], do: Oplog.last_serial()
 
-      {answer, dropped} = apply_writes(envelope.writes, envelope.copy)
+      {answer, dropped} = apply_writes(envelope.writes, envelope.copy, envelope.answered_through)
 
       result =
         answer
@@ -284,6 +284,8 @@ defmodule Hologram.WriteBatch do
         recorded_translation(translation),
         MapSet.to_list(dropped)
       )
+
+      run_before_commit(envelope)
 
       result
     end)
@@ -492,13 +494,15 @@ defmodule Hologram.WriteBatch do
   # writer's copy stood at, read once for every write (see copy_place/1), and what its writes did so
   # far that a later write is judged by: the rows it created and the rows whose delete it dropped.
   # Those rows come back beside the answer, for the batch's record to keep: a later batch of the same
-  # replica judges a delete by them too.
-  defp apply_writes(writes, copy) do
+  # replica judges a delete by them too. It also keeps up to which of its replica's batches the
+  # writer had the answers, when the batch says.
+  defp apply_writes(writes, copy, answered_through) do
     verdicts =
       writes
       |> calls()
       |> Enum.reduce(
         %{
+          answered_through: answered_through,
           copy_place: copy_place(copy),
           created: MapSet.new(),
           dropped: MapSet.new(),
@@ -1446,7 +1450,7 @@ defmodule Hologram.WriteBatch do
   end
 
   defp replayed_answer(record, batch, raw, actor_id) do
-    if record.translation || raw["data_model_digest"] != Model.digest() do
+    if record.translation || raw["data_model_digest"] != History.client_digest() do
       replay(record, raw, actor_id)
     else
       current_answer(record.result, Map.get(batch, :writes, []), actor_id)
@@ -1461,7 +1465,7 @@ defmodule Hologram.WriteBatch do
 
   defp recorded_translation(%{info: info}) do
     %{
-      "data_model_digest" => Model.digest(),
+      "data_model_digest" => History.client_digest(),
       "filled" => info.filled,
       "holds" => info.holds,
       "moved" => info.moved,
@@ -1617,7 +1621,8 @@ defmodule Hologram.WriteBatch do
       unwritten: recorded["unwritten"]
     }
 
-    case recorded["data_model_digest"] == Model.digest() && retranslate(raw, info, actor_id) do
+    case recorded["data_model_digest"] == History.client_digest() &&
+           retranslate(raw, info, actor_id) do
       {translated, writes} ->
         answer
         |> current_answer(writes, actor_id)
@@ -1730,6 +1735,18 @@ defmodule Hologram.WriteBatch do
     end
   end
 
+  # A seam for tests only, never set in an app: a test that keeps its own history of commits sets
+  # it to a function that takes the same lock and reads the same state its own writers do, so a
+  # batch's commit joins that history in the order PostgreSQL commits it. It runs as the
+  # transaction's last step, after every row lock the batch takes, and only for a batch that lands:
+  # a refusal rolls back before it and a batch answered from its record never gets here.
+  defp run_before_commit(envelope) do
+    case Application.get_env(:hologram, :__write_batch_before_commit__) do
+      nil -> :ok
+      before_commit -> before_commit.(envelope)
+    end
+  end
+
   # A delete refused only by rows pointed at its row after the writer's copy - by someone else, or by
   # a delete of its writer's that lost - loses to them the way it loses to an edit made since: the
   # row stays, answered whole, and the batch goes on. A writer who saw what refuses it is refused, as
@@ -1754,10 +1771,14 @@ defmodule Hologram.WriteBatch do
 
   # The row itself is among what points at it when it points at itself, and that never refuses its
   # delete: its edges go first, and its own reference goes with it. A row whose own delete by the
-  # same writer lost, in this batch or in one processed after the copy, was unseen too: the writer
-  # took it for gone. One processed before the copy's place most likely had its answer by then,
-  # which a writer gets before its copy passes it - the time of a batch and the time of a place come
-  # from clocks that can differ by a little, and a miss there refuses the delete.
+  # same writer lost, in this batch or in an earlier one whose answer the writer didn't have when the
+  # action opened this batch, was unseen too: the writer took it for gone. Once the answer is there,
+  # the row is back on the writer's screen, so they saw it. A batch that doesn't say which answers
+  # its writer had falls back to a guess: a drop by a batch processed after the copy's time was
+  # unseen. That guess misses when the clocks of a batch and of a place differ by a little, or when
+  # a frame moved the copy past a batch before its answer arrived, and a miss refuses the delete.
+  # A drop recorded under the replica the writer had before a pair switch is found by neither, since
+  # only the current replica's batches are read, so it refuses the delete.
   defp blocked_only_by_unseen?(%Write{entity_id: id, entity_type: entity_type}, batch) do
     case batch.copy_place do
       nil ->
@@ -1780,10 +1801,13 @@ defmodule Hologram.WriteBatch do
           |> Enum.uniq()
           |> Enum.reject(&MapSet.member?(batch.dropped, &1))
 
-        referrers != [] and
-          (rest == [] or
-             Record.dropped_since(rest, replica_id, DateTime.from_unix!(copy_at, :microsecond)) ==
-               rest)
+        since =
+          case batch.answered_through do
+            nil -> {:time, DateTime.from_unix!(copy_at, :microsecond)}
+            answered_through -> {:seq, answered_through}
+          end
+
+        referrers != [] and (rest == [] or Record.dropped_since(rest, replica_id, since) == rest)
     end
   end
 

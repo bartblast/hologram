@@ -12,6 +12,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
   alias Hologram.DB
   alias Hologram.Entity
   alias Hologram.Entity.Model
+  alias Hologram.Migration.History
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Realtime.Tombstone
   alias Hologram.Runtime.CSRFProtection
@@ -280,6 +281,32 @@ defmodule Hologram.ControllerCommandIdentityTest do
     conn =
       execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
         data_model_digest: "a3f9c2",
+        protocol_version: Frame.protocol_version(),
+        identity_tag: tag_of(@anonymous_session)
+      })
+
+    identity = reply(conn)["identity"]
+
+    assert identity["actorEntityId"] == user.id
+    refute Map.has_key?(identity, "syncTokensDigest")
+    refute Map.has_key?(identity, "userRow")
+  end
+
+  # A migration that ends at the same model can still change what its rows mean, so a tab of the
+  # same model built from other migration files files the row under other names.
+  test "names no row to a tab of the server's data model built from other migration files" do
+    on_exit(&History.reset_cache/0)
+
+    :persistent_term.put(
+      {History, :client_digest, Model.digest()},
+      History.client_digest(Model.digest(), ["20260101000000000"])
+    )
+
+    user = create_user("command_identity_17@example.com")
+
+    conn =
+      execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
+        data_model_digest: Model.digest(),
         protocol_version: Frame.protocol_version(),
         identity_tag: tag_of(@anonymous_session)
       })

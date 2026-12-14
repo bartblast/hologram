@@ -19,6 +19,7 @@ describe("Writes", () => {
 
     const batch = {
       actorKey: "i42",
+      answeredThrough: 6,
       copy: "cursor-1",
       id: "4fXPgrMlrHtYA9xPEmAuCe",
       seq: 7,
@@ -120,6 +121,7 @@ describe("Writes", () => {
 
       assert.deepStrictEqual(JSON.parse(sentBody()), {
         actor_key: "i42",
+        answered_through: 6,
         batch_id: "4fXPgrMlrHtYA9xPEmAuCe",
         copy: "cursor-1",
         data_model_digest: "test-data-model-digest",

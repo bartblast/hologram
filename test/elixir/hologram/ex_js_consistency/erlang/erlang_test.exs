@@ -165,6 +165,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.++([], [1, 2]) == [1, 2]
     end
 
+    test "first list is empty and the second argument is an improper list" do
+      assert :erlang.++([], [2 | 3]) == [2 | 3]
+    end
+
+    test "first list is empty and the second argument is not a list" do
+      assert :erlang.++([], 3) == 3
+    end
+
     test "second list is empty" do
       assert :erlang.++([1, 2], []) == [1, 2]
     end
@@ -209,7 +217,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
 
     test "0.0 (float)" do
-      assert :erlang.-(0.0) == 0.0
+      number = wrap_term(0.0)
+      assert :erlang.-(number) === -0.0
+    end
+
+    test "-0.0 (float)" do
+      number = wrap_term(-0.0)
+      assert :erlang.-(number) === 0.0
     end
 
     test "0 (integer)" do

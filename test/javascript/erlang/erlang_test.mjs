@@ -327,6 +327,25 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("first list is empty and the second argument is an improper list", () => {
+      const left = Type.list();
+      const right = Type.improperList([Type.integer(2), Type.integer(3)]);
+
+      const result = testedFun(left, right);
+      const expected = Type.improperList([Type.integer(2), Type.integer(3)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("first list is empty and the second argument is not a list", () => {
+      const left = Type.list();
+      const right = Type.integer(3);
+
+      const result = testedFun(left, right);
+
+      assert.deepStrictEqual(result, Type.integer(3));
+    });
+
     it("second list is empty", () => {
       const left = Type.list([Type.integer(1), Type.integer(2)]);
       const right = Type.list();
@@ -392,7 +411,11 @@ describe("Erlang", () => {
     });
 
     it("0.0 (float)", () => {
-      assert.deepStrictEqual(testedFun(Type.float(0.0)), Type.float(0.0));
+      assert.deepStrictEqual(testedFun(Type.float(0.0)), Type.float(-0.0));
+    });
+
+    it("-0.0 (float)", () => {
+      assert.deepStrictEqual(testedFun(Type.float(-0.0)), Type.float(0.0));
     });
 
     it("0 (integer)", () => {

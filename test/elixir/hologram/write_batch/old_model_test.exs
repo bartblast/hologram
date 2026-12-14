@@ -54,6 +54,9 @@ defmodule Hologram.WriteBatch.OldModelTest do
   @old_shared Hologram.Test.Fixtures.Policy.OldShared
   @old_ticket Hologram.Test.Fixtures.WriteBatch.OldTicket
   @old_version "20260101000000000"
+
+  # What a bundle built at the batch's point sends (see `History.client_digest/2`).
+  @old_client_digest History.client_digest(@old_digest, [@old_version])
   @current_version "20260201000000000"
 
   setup do
@@ -174,7 +177,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
       "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
       "replica_id" => Keyword.get(opts, :replica_id, UUID.uuid4()),
-      "data_model_digest" => Keyword.get(opts, :data_model_digest, @old_digest),
+      "data_model_digest" => Keyword.get(opts, :data_model_digest, @old_client_digest),
       "seq" => 1,
       "writes" => writes
     }
@@ -241,6 +244,96 @@ defmodule Hologram.WriteBatch.OldModelTest do
               %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}}
 
     assert EntityOperations.get(Task, task.id).phase == "review"
+  end
+
+  # A tab built before a migration whose file swaps a task's phase and signer through a temporary
+  # name, ending at a model of the same digest: its batch names the running model's digest itself,
+  # and the running build's client digest is another, as its files are more.
+  test "lands the update of a tab built before a swap ending at the same model under the swapped name" do
+    Lens.reset_cache()
+
+    swap =
+      for {from, to} <- [phase: :middle, signer: :phase, middle: :signer],
+          do: %{op: :rename_attribute, entity_type: Task, from: from, to: to}
+
+    migrations = [
+      %{
+        ops: [
+          %{op: :create_entity_type, entity_type: Task},
+          %{op: :add_attribute, entity_type: Task, name: :phase, type: :string, opts: []},
+          %{op: :add_attribute, entity_type: Task, name: :signer, type: :string, opts: []}
+        ],
+        version: @old_version
+      },
+      %{ops: swap, version: @current_version}
+    ]
+
+    history = %{
+      History.build(%{}, migrations)
+      | data_model_digest: Model.digest(),
+        positions: %{Model.digest() => [@old_version]}
+    }
+
+    :persistent_term.put({History, :history, Model.digest()}, {:ok, history})
+
+    :persistent_term.put(
+      {History, :client_digest, Model.digest()},
+      History.client_digest(Model.digest(), [@old_version, @current_version])
+    )
+
+    task = create_task()
+    batch = envelope([update_write(task, %{"phase" => "ann"})], data_model_digest: Model.digest())
+
+    assert {:ok, %{"status" => "confirmed"}} = run(batch, server())
+
+    assert %{phase: "draft", signer: "ann"} = EntityOperations.get(Task, task.id)
+  end
+
+  # A bundle of a Hologram from before client digests sends the bare digest of its model.
+  test "lands an old update from a bundle built before client digests under its current name" do
+    task = create_task()
+    batch = envelope([update_write(task, %{"stage" => "review"})], data_model_digest: @old_digest)
+
+    assert {:ok, %{"status" => "confirmed"}} = run(batch, server())
+
+    assert EntityOperations.get(Task, task.id).phase == "review"
+  end
+
+  # Its bare digest is the running model's, and a bundle of either point sends it, one with a
+  # task's phase and signer the other way around.
+  test "refuses the batch of a bundle built before client digests whose digest two points have" do
+    swap =
+      for {from, to} <- [phase: :middle, signer: :phase, middle: :signer],
+          do: %{op: :rename_attribute, entity_type: Task, from: from, to: to}
+
+    migrations = [
+      %{
+        ops: [
+          %{op: :create_entity_type, entity_type: Task},
+          %{op: :add_attribute, entity_type: Task, name: :phase, type: :string, opts: []},
+          %{op: :add_attribute, entity_type: Task, name: :signer, type: :string, opts: []}
+        ],
+        version: @old_version
+      },
+      %{ops: swap, version: @current_version}
+    ]
+
+    recorded = %{@old_version => Model.digest(), @current_version => Model.digest()}
+    history = %{History.build(recorded, migrations) | data_model_digest: Model.digest()}
+
+    :persistent_term.put({History, :history, Model.digest()}, {:ok, history})
+
+    :persistent_term.put(
+      {History, :client_digest, Model.digest()},
+      History.client_digest(Model.digest(), [@old_version, @current_version])
+    )
+
+    task = create_task()
+    batch = envelope([update_write(task, %{"phase" => "ann"})], data_model_digest: Model.digest())
+
+    assert run(batch, server()) == rejected(nil, :unknown_data_model)
+
+    assert EntityOperations.get(Task, task.id).phase == "draft"
   end
 
   test "lands an old edge of a renamed relationship under its current name" do
@@ -2596,7 +2689,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
          ]}
       )
 
-      {:ok, steps} = History.steps_since(@old_digest)
+      {:ok, steps} = History.steps_since(@old_client_digest)
 
       assert {:ok, %{"writes" => []}, %{untranslated_values: %{"0" => %{"primary_id" => nil}}}} =
                [old_note_update(note, %{"primary_id" => nil})]
@@ -2788,7 +2881,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
   # The given writes of the given acting user rewritten along the stood history, with what is left
   # out of them.
   defp translated(writes, actor_id \\ nil) do
-    {:ok, steps} = History.steps_since(@old_digest)
+    {:ok, steps} = History.steps_since(@old_client_digest)
 
     with {:ok, %{"writes" => writes}, info} <-
            writes
@@ -3095,7 +3188,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
        ]}
     )
 
-    {:ok, steps} = History.steps_since(@old_digest)
+    {:ok, steps} = History.steps_since(@old_client_digest)
 
     assert {:ok, %{"writes" => [created]}, _info} =
              [old_note_create(new_data)]
@@ -3202,7 +3295,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
       "stamp" => stamp_above(task)
     }
 
-    {:ok, steps} = History.steps_since(@old_digest)
+    {:ok, steps} = History.steps_since(@old_client_digest)
 
     assert {:ok, %{"writes" => [%{"op" => "add_relationship"}]}, _info} =
              [write]
@@ -4323,7 +4416,51 @@ defmodule Hologram.WriteBatch.OldModelTest do
     Auth.revoke_role(user, :member, resource)
 
     assert {:ok, %{"replacement_values" => %{"0" => %{"$withheld" => true}}}} =
-             run(%{batch | "data_model_digest" => @old_digest}, server(member.id))
+             run(%{batch | "data_model_digest" => @old_client_digest}, server(member.id))
+  end
+
+  # The running build's digest names its migration files with its model, so a tab of the build
+  # resending a batch is answered as one of the build, whose writes are read as they arrived.
+  test "answers a grant made again since for a resent revocation of a build whose migrations make its digest" do
+    on_exit(&History.reset_cache/0)
+
+    client_digest = History.client_digest(Model.digest(), [@old_version, @current_version])
+    :persistent_term.put({History, :client_digest, Model.digest()}, client_digest)
+
+    member = create_user("client-digest-revoke-member@example.com")
+    user = create_user("client-digest-revoke-user@example.com")
+    resource = DB.create!(Shared.new())
+
+    Auth.grant_role(member, :member, resource)
+    Auth.grant_role(user, :member, resource)
+
+    id = RoleGrant.derive_id(user.id, Shared, resource.id, :member)
+    grant = EntityOperations.get(RoleGrant, id)
+
+    write = %{
+      "op" => "delete",
+      "entity_type" => inspect(RoleGrant),
+      "entity_id" => id,
+      "old_data" => %{
+        "entity_id" => resource.id,
+        "entity_type" => inspect(Shared),
+        "role" => "member",
+        "user_id" => user.id
+      },
+      "stamp" => stamp_above(grant)
+    }
+
+    batch = envelope([write], data_model_digest: client_digest)
+
+    assert {:ok, %{"status" => "confirmed", "replacement_values" => %{}}} =
+             run(batch, server(member.id))
+
+    Auth.grant_role(user, :member, resource)
+
+    assert {:ok, %{"replacement_values" => %{"0" => row}}} = run(batch, server(member.id))
+
+    assert row["id"] == id
+    assert row["role"] == "member"
   end
 
   test "answers a grant made again since for a resent old revocation its own model recorded" do
@@ -4364,7 +4501,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
     # The resend as the old tab spells it: under the labels its model had and the id they derive.
     resend = %{
       batch
-      | "data_model_digest" => @old_digest,
+      | "data_model_digest" => @old_client_digest,
         "writes" => [old_grant("delete", user.id, resource, :associate)]
     }
 
@@ -4862,7 +4999,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
 
     resend = %{
       batch
-      | "data_model_digest" => @old_digest,
+      | "data_model_digest" => @old_client_digest,
         "writes" => writes.(old_revocation, "spot_id")
     }
 
@@ -4909,7 +5046,12 @@ defmodule Hologram.WriteBatch.OldModelTest do
     stand_widen()
 
     update = update_write(task, %{"stage" => "review", "tags_id" => label.id})
-    resend = %{native | "data_model_digest" => @old_digest, "writes" => [update, revocation]}
+
+    resend = %{
+      native
+      | "data_model_digest" => @old_client_digest,
+        "writes" => [update, revocation]
+    }
 
     assert {:ok, %{"replacement_values" => %{"1" => %{"id" => ^id}} = resent}} =
              run(resend, server(member.id))
@@ -5125,7 +5267,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
 
   # What the rewriting of the given writes of the given acting user takes for sent back unchanged.
   defp unchanged(writes, actor_id \\ nil) do
-    {:ok, steps} = History.steps_since(@old_digest)
+    {:ok, steps} = History.steps_since(@old_client_digest)
 
     {:ok, _translated, info} =
       writes
@@ -5196,7 +5338,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
         {[add_old_status([:pending, :approved, :rejected]) | added], ops}
       )
 
-      {:ok, lens} = Lens.for_digest(@old_digest)
+      {:ok, lens} = Lens.for_digest(@old_client_digest)
 
       lens
       |> Lens.computed_fields(Task)
@@ -5454,7 +5596,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
        ]}
     )
 
-    {:ok, steps} = History.steps_since(@old_digest)
+    {:ok, steps} = History.steps_since(@old_client_digest)
 
     note = create_note(%{title: "stored"})
 
