@@ -575,6 +575,21 @@ defmodule Hologram.RouterTest do
       assert conn.status == nil
     end
 
+    test "leaves a request path with an empty segment to the app's own routes" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module1, :dummy_module_1_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-router-module1//123/xyz")
+        |> Plug.Test.init_test_session(%{})
+        |> call([])
+
+      assert conn.halted == false
+      assert conn.resp_body == nil
+      assert conn.state == :unset
+      assert conn.status == nil
+    end
+
     test "leaves a POST to /hologram/mutation to the app's own routes" do
       conn =
         :post

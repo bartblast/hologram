@@ -38,6 +38,24 @@ defmodule HologramFeatureTests.RoutingTest do
     |> assert_text(css("#param_b"), ~s'"foo/bar"')
   end
 
+  # The request falls through to the app's router, which matches no route either.
+  feature "route with an empty path segment", %{session: session} do
+    session
+    |> visit("/routing/route-with-params//abc/123")
+    |> assert_script_result(
+      "return performance.getEntriesByType('navigation')[0].responseStatus;",
+      404
+    )
+    |> refute_has(css("h1", text: "Route With Params Page"))
+  end
+
+  feature "route with a trailing slash", %{session: session} do
+    session
+    |> visit("/routing/route-with-params/abc/123/")
+    |> assert_text("Route With Params Page")
+    |> assert_text(css("#page_params"), inspect(%{a: "abc", b: 123}))
+  end
+
   # Use hardcoded paths so the server resolves the URL (a link click navigates by page module).
   describe "param route next to a deeper static route" do
     feature "param value that a deeper static route also uses", %{session: session} do

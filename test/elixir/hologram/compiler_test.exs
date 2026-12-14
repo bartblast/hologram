@@ -12496,6 +12496,72 @@ defmodule Hologram.CompilerTest do
       end
     end
 
+    test "raises error if any of the pages has a route with an empty segment in the middle", %{
+      module_info_plt: module_info_plt
+    } do
+      plt =
+        page_module_info_plt(module_info_plt, [Module11], [
+          {Module9,
+           %{
+             route: "/admin//users",
+             error_statuses: nil,
+             layout_module: Hologram.Test.Fixtures.LayoutFixture
+           }}
+        ])
+
+      expected_msg =
+        ~s{page 'Hologram.Test.Fixtures.Compiler.Module9' has a route with an empty segment: "/admin//users" (remove the extra slash to fix it)}
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_page_modules([Module11, Module9], plt)
+      end
+    end
+
+    test "raises error if any of the pages has a route starting with a double slash", %{
+      module_info_plt: module_info_plt
+    } do
+      plt =
+        page_module_info_plt(module_info_plt, [], [
+          {Module9,
+           %{
+             route: "//admin",
+             error_statuses: nil,
+             layout_module: Hologram.Test.Fixtures.LayoutFixture
+           }}
+        ])
+
+      expected_msg =
+        ~s{page 'Hologram.Test.Fixtures.Compiler.Module9' has a route with an empty segment: "//admin" (remove the extra slash to fix it)}
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_page_modules([Module9], plt)
+      end
+    end
+
+    test "accepts a route with a trailing slash", %{module_info_plt: module_info_plt} do
+      plt =
+        page_module_info_plt(module_info_plt, [], [
+          {Module9,
+           %{
+             route: "/admin/",
+             error_statuses: nil,
+             layout_module: Hologram.Test.Fixtures.LayoutFixture
+           }}
+        ])
+
+      assert validate_page_modules([Module9], plt) == :ok
+    end
+
+    test "accepts the root route", %{module_info_plt: module_info_plt} do
+      plt =
+        page_module_info_plt(module_info_plt, [], [
+          {Module9,
+           %{route: "/", error_statuses: nil, layout_module: Hologram.Test.Fixtures.LayoutFixture}}
+        ])
+
+      assert validate_page_modules([Module9], plt) == :ok
+    end
+
     test "asks the page for a route built at runtime, and accepts a string", %{
       module_info_plt: module_info_plt
     } do
