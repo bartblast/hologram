@@ -2469,6 +2469,35 @@ defmodule Hologram.ControllerTest do
                ])
     end
 
+    test "keeps the self echo for an add refused because the tab's page moved on" do
+      :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+      :ok = SubscriptionRegistry.replace_bindings("my-instance-id", [], nil)
+
+      mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
+
+      {conn, _log} =
+        with_log(fn ->
+          execute_command_request(%{
+            instance_id: "my-instance-id",
+            module: Module6,
+            name: :my_command_putting_subscription_and_broadcasting,
+            params: %{},
+            target: "my_target_1"
+          })
+        end)
+
+      %{"selfEchoChannels" => self_echo_channels, "selfEchoes" => self_echoes} =
+        Jason.decode!(conn.resp_body)
+
+      assert self_echo_channels == serialized_term([:room_a])
+
+      assert self_echoes ==
+               serialized_term([
+                 %Component.Action{name: :test_action, params: %{}, target: "my_target_1"}
+               ])
+    end
+
     test "applies a command's subscription changes when the tab's page moved on before the command started" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
       :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)

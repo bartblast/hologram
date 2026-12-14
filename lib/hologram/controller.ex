@@ -484,9 +484,11 @@ defmodule Hologram.Controller do
       # broadcast channel, so they are materialized against the instance-wide
       # subscription set rather than the cid-scoped server.subscriptions. The channels go along,
       # aligned by index, so that the client delivers an echo only where the tab holds the
-      # subscription when the reply lands (it may have moved to another page meanwhile). The
-      # set takes in only the changes the registry applied: a drop it refused leaves the binding on
-      # the tab's page, and the echo is its only copy, since the broadcast skips this instance.
+      # subscription when the reply lands (it may have moved to another page meanwhile). A drop the
+      # registry refused stays out of the set: it leaves the binding on the tab's page, and the echo
+      # is its only copy, since the broadcast skips this instance. A refused add stays in, since the
+      # page the tab moved to can hold the same subscription, and the client delivers the echo only
+      # where it does.
       {self_echo_channels, self_echoes} =
         processed_server_struct
         |> Realtime.get_self_echoes_with_channels(
@@ -1185,7 +1187,7 @@ defmodule Hologram.Controller do
       # lists the drops, as when no connection attached in time: a page that is still current
       # keeps a consistent receipt registry, and a page that was left skips the merge.
       :stale ->
-        {build_receipts(adds, server), drops, %{}}
+        {build_receipts(adds, server), drops, Map.filter(ops, fn {_key, op} -> op == :put end)}
 
       {actually_added, actually_dropped} ->
         now = System.system_time(:millisecond)
