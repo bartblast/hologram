@@ -15,12 +15,12 @@ export default class SubscriptionReceiptRegistry {
   // Both args are Hologram-typed lists of tuples - adds carries
   // {channel, cid, token} triples; drops carries {channel, cid} pairs.
   static merge(adds, drops) {
-    for (const drop of drops.data) {
+    for (const drop of Type.listItems(drops)) {
       $.entries.delete(Type.encodeMapKey(drop));
     }
 
-    for (const triple of adds.data) {
-      const [channel, cid] = triple.data;
+    for (const triple of Type.listItems(adds)) {
+      const [channel, cid] = Type.tupleToArray(triple);
       const encodedKey = Type.encodeMapKey(Type.tuple([channel, cid]));
       $.entries.set(encodedKey, triple);
     }
@@ -40,7 +40,7 @@ export default class SubscriptionReceiptRegistry {
     $.entries = new Map();
 
     for (const [_encodedKey, triple] of entries) {
-      const [channel, cid] = triple.data;
+      const [channel, cid] = Type.tupleToArray(triple);
       const encodedKey = Type.encodeMapKey(Type.tuple([channel, cid]));
       $.entries.set(encodedKey, triple);
     }

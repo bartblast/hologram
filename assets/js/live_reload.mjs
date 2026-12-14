@@ -2,6 +2,7 @@
 
 import AssetPathRegistry from "./asset_path_registry.mjs";
 import ErrorOverlay from "./error_overlay.mjs";
+import Type from "./type.mjs";
 
 const OVERLAY_ID = "hologram-live-reload-error-overlay";
 
@@ -28,14 +29,15 @@ export default class LiveReload {
   static #swapCount = 0;
 
   // The pages arrive as the server names them ("Elixir.MyApp.HomePage"), which is the
-  // value of the boxed page module atom. The tab reloads when its own page is among them,
+  // text of the page module atom. The tab reloads when its own page is among them,
   // or the page an error page was rendered in place of, or when every tab must: the runtime
   // or chunk scripts were rebuilt, or an asset of the app other than CSS changed.
   static handleReload(pages, currentPageModule, requestedPageModule = null) {
     if (
       pages === "all" ||
-      pages.includes(currentPageModule.value) ||
-      pages.includes(requestedPageModule?.value)
+      pages.includes(Type.atomToString(currentPageModule)) ||
+      (requestedPageModule &&
+        pages.includes(Type.atomToString(requestedPageModule)))
     ) {
       $.reload();
     }
@@ -57,7 +59,7 @@ export default class LiveReload {
       return false;
     }
 
-    const heldDigest = $.pageBundleDigests.get(pageModule.value);
+    const heldDigest = $.pageBundleDigests.get(Type.atomToString(pageModule));
 
     return heldDigest !== undefined && heldDigest !== pageDigest;
   }
@@ -68,11 +70,11 @@ export default class LiveReload {
       return null;
     }
 
-    return $.pageBundleDigests.get(pageModule.value) ?? null;
+    return $.pageBundleDigests.get(Type.atomToString(pageModule)) ?? null;
   }
 
   static recordPageBundle(pageModule, pageDigest) {
-    $.pageBundleDigests.set(pageModule.value, pageDigest);
+    $.pageBundleDigests.set(Type.atomToString(pageModule), pageDigest);
   }
 
   static reload() {

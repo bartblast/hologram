@@ -46,8 +46,10 @@ export default class ElementRefRegistry {
   // no template, so a miss for one adds nothing. For a declared ref it gives the advice for a
   // lookup inside an action, or the advice passed instead, or none when that is null.
   static missingElementHint(ref, declaredRefAdvice = ACTION_LOOKUP_ADVICE) {
-    const name = Type.isAtom(ref) ? ref.value : ref.data[0].value;
-    const partCount = Type.isAtom(ref) ? 0 : ref.data.length - 1;
+    const name = Type.atomToString(
+      Type.isAtom(ref) ? ref : Type.tupleGet(ref, 0),
+    );
+    const partCount = Type.isAtom(ref) ? 0 : Type.tupleSize(ref) - 1;
     const names = $.refNames();
 
     if (
@@ -96,7 +98,7 @@ export default class ElementRefRegistry {
   static refNames() {
     return $.pageModule === null
       ? []
-      : ($.pageRefNames.get($.pageModule.value) ?? []);
+      : ($.pageRefNames.get(Type.atomToString($.pageModule)) ?? []);
   }
 
   static replace(elementsByRef, pageModule) {

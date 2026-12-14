@@ -471,7 +471,7 @@ export default class Hologram {
       Type.integer(0),
     );
 
-    if (delay.value === 0n) {
+    if (Type.integerToNumber(delay) === 0) {
       ActionQueue.enqueue(action, epoch, actorKeyChanges);
     } else {
       Hologram.scheduleAction(action, epoch, actorKeyChanges);
@@ -868,7 +868,7 @@ export default class Hologram {
             // Enqueuing directly keeps an undelayed dispatch synchronous on a stable page - an
             // idle queue runs it at once - which is what lets a raising action reach the "error"
             // event the feature tests read.
-            if (delay.value === 0n) {
+            if (Type.integerToNumber(delay) === 0) {
               return Hologram.enqueueAction(dispatch, epoch, actorKeyChanges);
             } else {
               return Hologram.scheduleAction(dispatch, epoch, actorKeyChanges);
@@ -926,7 +926,9 @@ export default class Hologram {
     // page last raised. Both parts are taken as the error derived them, so an
     // error that failed to derive is still reported, with the fault named.
     GlobalRegistry.set("lastBoxedError", {
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       module: error.type,
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       message: error.text,
     });
 
@@ -945,12 +947,14 @@ export default class Hologram {
     const entry = $.#navigationTiming();
 
     if (entry !== undefined) {
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       return entry.type === "back_forward";
     }
 
     // Older browsers record it only through the deprecated API.
     return (
       performance.navigation !== undefined &&
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       performance.navigation.type === PerformanceNavigation.TYPE_BACK_FORWARD
     );
   }
@@ -1023,6 +1027,7 @@ export default class Hologram {
       );
     }
 
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     if (payload.type === "redirect") {
       return Hologram.#followRedirect(
         payload,
@@ -1160,7 +1165,7 @@ export default class Hologram {
   // Made public to make tests easier
   // Deps: [:maps.get/2, :maps.get/3, :maps.put/3]
   static queueActionsFromServerInits() {
-    for (const [cid, entry] of Object.values(ComponentRegistry.entries.data)) {
+    for (const [cid, entry] of Type.mapEntries(ComponentRegistry.entries)) {
       const componentStruct = Erlang_Maps["get/2"](Type.atom("struct"), entry);
 
       const nextAction = Erlang_Maps["get/3"](
@@ -1193,7 +1198,7 @@ export default class Hologram {
 
   // Made public to make tests easier
   static queueSelfEchoes(selfEchoes) {
-    for (const action of selfEchoes.data) {
+    for (const action of Type.listItems(selfEchoes)) {
       Hologram.enqueueActionAfterDelay(action, $.registryEpoch);
     }
   }
@@ -1702,7 +1707,7 @@ export default class Hologram {
 
     setTimeout(() => {
       Hologram.enqueueAction(action, epoch, actorKeyChanges, isPushed);
-    }, Number(delay.value));
+    }, Type.integerToNumber(delay));
   }
 
   // Schedules an action the server pushed: a command reply's next action or self echo, or an action
@@ -2546,7 +2551,7 @@ export default class Hologram {
 
   // Deps: [:maps.get/2]
   static #getActionName(action) {
-    return Erlang_Maps["get/2"](Type.atom("name"), action).value;
+    return Type.atomToString(Erlang_Maps["get/2"](Type.atom("name"), action));
   }
 
   static #getEventImplementation(eventType) {
@@ -3438,6 +3443,7 @@ export default class Hologram {
   // untaggedEntries). Where the browser keeps no record of how the document was loaded, it is
   // taken for a navigation.
   static #isLoadOfExistingEntry() {
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     const type = $.#navigationTiming()?.type;
 
     return type === "reload" || type === "back_forward";
@@ -3448,6 +3454,7 @@ export default class Hologram {
       return false;
     }
 
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     const type = $.#navigationTiming()?.type;
 
     return type === "reload" || type === "back_forward";
@@ -3497,6 +3504,7 @@ export default class Hologram {
   // element is nonceable: an attribute holding "<script" or "<style" is the trace of an injected
   // unclosed tag that has absorbed the real element's attributes, its nonce among them.
   static #isNonceable(element) {
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     return Array.from(element.attributes).every(({name, value}) => {
       const text = `${name} ${value}`.toLowerCase();
       return !text.includes("<script") && !text.includes("<style");
@@ -3512,7 +3520,7 @@ export default class Hologram {
   }
 
   static #isPageModuleRegistered(pageModule) {
-    return $.#registeredPageModules.has(pageModule.value);
+    return $.#registeredPageModules.has(Type.atomToString(pageModule));
   }
 
   static #isPrefetchPageTimedOut(mapKey) {
@@ -3569,10 +3577,15 @@ export default class Hologram {
     const pageModule = Deserializer.deserialize(bootData.pageModule);
     const requestedPage = $.#deserializeRequestedPage(bootData.requestedPage);
 
+    // A snapshot or document without a requested page gives undefined.
+    const requestedPageModuleName = (page) =>
+      page ? Type.atomToString(page.pageModule) : undefined;
+
     if (
-      pageSnapshot.pageModule.value !== pageModule.value ||
-      pageSnapshot.requestedPage?.pageModule.value !==
-        requestedPage?.pageModule.value
+      Type.atomToString(pageSnapshot.pageModule) !==
+        Type.atomToString(pageModule) ||
+      requestedPageModuleName(pageSnapshot.requestedPage) !==
+        requestedPageModuleName(requestedPage)
     ) {
       return false;
     }
@@ -4036,7 +4049,9 @@ export default class Hologram {
         $.#failBoot();
 
         if (error instanceof HologramBoxedError) {
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           error.name = error.type;
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           error.message = error.text;
         }
 
@@ -4471,7 +4486,7 @@ export default class Hologram {
 
       console.log(
         "Hologram: action",
-        `:${name.value}`,
+        `:${Type.atomToString(name)}`,
         "executed in",
         PerformanceTimer.diff(startTime),
       );
@@ -4526,7 +4541,7 @@ export default class Hologram {
       // promise (see the result.finally in #runActions). After a synchronous parent the
       // microtask's walk finds nothing left to do. A chain with no delay doesn't yield until it
       // ends, so an action that puts itself again with no delay is an infinite loop.
-      if (delay.value === 0n) {
+      if (Type.integerToNumber(delay) === 0) {
         ActionQueue.enqueue(nextAction, epoch, actorKeyChanges);
         queueMicrotask(() => $.#runActions());
       } else {
@@ -4593,7 +4608,7 @@ export default class Hologram {
   }
 
   static #registerPageModule(pageModule) {
-    $.#registeredPageModules.add(pageModule.value);
+    $.#registeredPageModules.add(Type.atomToString(pageModule));
   }
 
   // One write to OPFS under a key at a time, in the order they were asked for. Saves under a key can
@@ -4672,6 +4687,7 @@ export default class Hologram {
       const root = await navigator.storage.getDirectory();
       const fileHandle = await root.getFileHandle(snapshotKey, {create: false});
       const file = await fileHandle.getFile();
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       const serializedOpfsSnapshot = await file.text();
 
       const deserializedSnapshot = Deserializer.deserialize(
@@ -4695,6 +4711,7 @@ export default class Hologram {
       const root = await navigator.storage.getDirectory();
       const fileHandle = await root.getFileHandle(storageKey, {create: false});
       const file = await fileHandle.getFile();
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       const serialized = await file.text();
       $.#adoptStoredEts(Deserializer.deserialize(serialized));
       return;
@@ -5167,6 +5184,7 @@ export default class Hologram {
       return false;
     }
 
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     return note !== null && $.#navigationTiming()?.type === "reload";
   }
 

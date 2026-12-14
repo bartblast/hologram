@@ -133,7 +133,7 @@ export default class Sse {
   static buildHandshakePayload() {
     const receipts = Array.from(
       App.subscriptionReceiptRegistry.entries.values(),
-    ).map((triple) => triple.data[2]);
+    ).map((triple) => Type.tupleGet(triple, 2));
 
     const entries = [
       [Type.atom("instance_id"), Type.bitstring(App.instanceId)],
@@ -328,7 +328,7 @@ export default class Sse {
 
       if (IdentityTracker.period !== receiptsPeriod) {
         $.#dropRefusedReceipts(presentedReceipts, refreshed);
-      } else if (presentedReceipts.size > 0 && refreshed.data.length === 0) {
+      } else if (presentedReceipts.size > 0 && Type.isEmptyList(refreshed)) {
         // A write held for that identity exists only in this tab's memory, so it goes out before
         // the page does. A sender that failed says so in the check below.
         await sending?.catch(() => {});
@@ -385,6 +385,7 @@ export default class Sse {
       // chunks the struct types in it need, which are loaded before the action runs (see
       // Hologram.schedulePushedAction). The other events carry the serialized term alone.
       $.eventSource.addEventListener("action", (event) => {
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         const {action: serializedAction, chunks} = JSON.parse(event.data);
         const action = Deserializer.deserialize(serializedAction);
         const target = Erlang_Maps["get/2"](Type.atom("target"), action);
@@ -402,16 +403,18 @@ export default class Sse {
       });
 
       $.eventSource.addEventListener("add_sub_receipts", (event) => {
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         const receipts = Deserializer.deserialize(event.data);
         App.subscriptionReceiptRegistry.merge(receipts, Type.list());
       });
 
       $.eventSource.addEventListener("broadcast", (event) => {
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         const {chunks, data} = JSON.parse(event.data);
         const envelope = Deserializer.deserialize(data);
-        const [actionName, params, cidsList] = envelope.data;
+        const [actionName, params, cidsList] = Type.tupleToArray(envelope);
 
-        for (const cid of cidsList.data) {
+        for (const cid of Type.listItems(cidsList)) {
           if (!ComponentRegistry.isCidRegistered(cid)) continue;
 
           const action = Type.actionStruct({
@@ -428,6 +431,7 @@ export default class Sse {
       // terms: the server builds them outside any page, from a compile error and a list of
       // page names.
       $.eventSource.addEventListener("compilation_error", (event) => {
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         LiveReload.showErrorOverlay(JSON.parse(event.data));
       });
 
@@ -449,10 +453,12 @@ export default class Sse {
       });
 
       $.eventSource.addEventListener("css_changed", (event) => {
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         LiveReload.swapStylesheets(JSON.parse(event.data));
       });
 
       $.eventSource.addEventListener("drop_sub_receipts", (event) => {
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         const keys = Deserializer.deserialize(event.data);
         App.subscriptionReceiptRegistry.purge(keys);
       });
@@ -465,6 +471,7 @@ export default class Sse {
       });
 
       $.eventSource.addEventListener("refresh_sub_receipts", (event) => {
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         const refreshed = Deserializer.deserialize(event.data);
         App.subscriptionReceiptRegistry.merge(refreshed, Type.list());
       });
@@ -473,6 +480,7 @@ export default class Sse {
 
       $.eventSource.addEventListener("reload", (event) => {
         LiveReload.handleReload(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           JSON.parse(event.data),
           Hologram.pageModule(),
           Hologram.requestedPageModule(),
@@ -504,6 +512,7 @@ export default class Sse {
       // No retry cap: the receipt-expiry path inside `connect()` handles the
       // "give up and reload" case organically once stored receipts age out.
       $.eventSource.onerror = (event) => {
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         $.handleStreamLoss(event.type);
       };
     } catch (error) {
@@ -697,8 +706,10 @@ export default class Sse {
   // that replaced a presented receipt under the same key too.
   static #dropRefusedReceipts(presentedReceipts, refreshed) {
     const refreshedKeys = new Set(
-      refreshed.data.map((triple) =>
-        Type.encodeMapKey(Type.tuple(triple.data.slice(0, 2))),
+      Array.from(Type.listItems(refreshed), (triple) =>
+        Type.encodeMapKey(
+          Type.tuple([Type.tupleGet(triple, 0), Type.tupleGet(triple, 1)]),
+        ),
       ),
     );
 

@@ -53,7 +53,7 @@ export default class Client {
     // a node that does not hold the connection.
     const subReceipts = Array.from(
       App.subscriptionReceiptRegistry.entries.values(),
-    ).map((triple) => triple.data[2]);
+    ).map((triple) => Type.tupleGet(triple, 2));
 
     const entries = [
       [Type.atom("instance_id"), Type.bitstring(App.instanceId)],
@@ -83,22 +83,21 @@ export default class Client {
   static buildPageQueryString(params) {
     if (Type.isList(params)) {
       params = Type.map(
-        params.data.map((param) => [param.data[0], param.data[1]]),
+        Array.from(Type.listItems(params), (param) => [
+          Type.tupleGet(param, 0),
+          Type.tupleGet(param, 1),
+        ]),
       );
     }
 
     let queryParts = [];
 
-    Object.values(params.data).forEach((param) => {
-      const key = param[0];
-
-      if (key.type !== "atom") {
+    Type.mapEntries(params).forEach(([key, value]) => {
+      if (!Type.isAtom(key)) {
         throw new HologramRuntimeError(
           `invalid param key type (only atom type is allowed), got: ${Interpreter.inspect(key)}`,
         );
       }
-
-      const value = param[1];
 
       // A nil value is left out as if not given, so the server takes the param's default again,
       // rather than sending the string "nil".
@@ -107,9 +106,9 @@ export default class Client {
       }
 
       if (
-        value.type !== "atom" &&
-        value.type !== "float" &&
-        value.type !== "integer" &&
+        !Type.isAtom(value) &&
+        !Type.isFloat(value) &&
+        !Type.isInteger(value) &&
         !Type.isBinary(value)
       ) {
         throw new HologramRuntimeError(
@@ -117,11 +116,9 @@ export default class Client {
         );
       }
 
-      const encodedKey = encodeURIComponent(key.value);
+      const encodedKey = encodeURIComponent(Type.atomToString(key));
 
-      const rawValue = Type.isBitstring(value)
-        ? Bitstring.toText(value)
-        : value.value.toString();
+      const rawValue = $.#paramValueToString(value);
 
       const encodedValue = encodeURIComponent(rawValue);
 
@@ -137,7 +134,9 @@ export default class Client {
   static buildPageRequestPayload() {
     const clientClaimedSubKeys = Array.from(
       App.subscriptionReceiptRegistry.entries.values(),
-    ).map((triple) => Type.tuple([triple.data[0], triple.data[1]]));
+    ).map((triple) =>
+      Type.tuple([Type.tupleGet(triple, 0), Type.tupleGet(triple, 1)]),
+    );
 
     const entries = [
       [Type.atom("client_claimed_sub_keys"), Type.list(clientClaimedSubKeys)],
@@ -244,8 +243,8 @@ export default class Client {
       pageModule = toParam;
       queryString = "";
     } else {
-      pageModule = toParam.data[0];
-      queryString = $.buildPageQueryString(toParam.data[1]);
+      pageModule = Type.tupleGet(toParam, 0);
+      queryString = $.buildPageQueryString(Type.tupleGet(toParam, 1));
     }
 
     try {
@@ -571,7 +570,7 @@ export default class Client {
       // was on its way. What the reply pushes was made for a user the tab doesn't follow, and would
       // write as the one it holds.
       if (replyTag !== null && replyTag !== IdentityTracker.tag) {
-        if (!Type.isNil(nextAction) || selfEchoes.data.length > 0) {
+        if (!Type.isNil(nextAction) || !Type.isEmptyList(selfEchoes)) {
           console.warn(
             "Hologram: dropped the actions of a command's reply that was made for another identity than the latest one:",
             Interpreter.inspect(
@@ -617,7 +616,7 @@ export default class Client {
       // that page, the way SSE skips a pushed action for a cid the page does not hold. The server
       // picked the targets from the subscriptions the command was sent with, so one of them can
       // be a component only the page since left had.
-      for (const action of selfEchoes.data) {
+      for (const action of Type.listItems(selfEchoes)) {
         const target = Erlang_Maps["get/2"](Type.atom("target"), action);
 
         if (ComponentRegistry.isCidRegistered(target)) {
@@ -765,6 +764,23 @@ export default class Client {
 
   static #handleFetchPageError(message) {
     throw new HologramRuntimeError(`page fetch failed: ${message}`);
+  }
+
+  // The text of an atom, float, integer or string param value, as it goes into the query string.
+  static #paramValueToString(value) {
+    switch (Type.typeOf(value)) {
+      case "atom":
+        return Type.atomToString(value);
+
+      case "float":
+        return Type.floatToNumber(value).toString();
+
+      case "integer":
+        return Type.integerToBigInt(value).toString();
+
+      default:
+        return Bitstring.toText(value);
+    }
   }
 }
 
