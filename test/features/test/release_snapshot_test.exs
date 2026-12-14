@@ -36,7 +36,7 @@ defmodule HologramFeatureTests.ReleaseSnapshotTest do
         |> mark_document()
         |> reload()
         |> wait_for_unmarked_document()
-        |> await_page_mount(Page2)
+        |> assert_page(Page2)
         |> disable_live_reload()
 
       give_page_another_digest(Page1)
@@ -59,7 +59,7 @@ defmodule HologramFeatureTests.ReleaseSnapshotTest do
       |> mark_document()
       |> reload()
       |> wait_for_unmarked_document()
-      |> await_page_mount(Page2)
+      |> assert_page(Page2)
       |> disable_live_reload()
       |> go_back()
       |> assert_page(Page1)
