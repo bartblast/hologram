@@ -687,9 +687,9 @@ export default class Type {
     return Type.atom("nil");
   }
 
-  // Returns an integer or float term's value as a JS number or BigInt, only for <, >, <= and >=
-  // between number terms (JS orders numbers and BigInts exactly across both).
-  // Never use it for === or arithmetic, where the two kinds don't mix.
+  // Returns an integer or float term's value as a JS number or BigInt, only for <, >, <=, >=
+  // and loose == between number terms (JS orders and loosely compares numbers and BigInts
+  // exactly across both). Never use it for === or arithmetic, where the two kinds don't mix.
   static numberValue(term) {
     return term.value;
   }
