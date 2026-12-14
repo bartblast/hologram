@@ -109,6 +109,31 @@ function isTermLiteral(node) {
   return hasTermType && hasTermField;
 }
 
+// Whether the node is the name Type or Bitstring bound to the accessor module: an import, or no
+// binding in the file at all (a global).
+function isAccessorModule(node, context) {
+  if (
+    node.type !== "Identifier" ||
+    (node.name !== "Type" && node.name !== "Bitstring")
+  ) {
+    return false;
+  }
+
+  for (
+    let scope = context.sourceCode.getScope(node);
+    scope;
+    scope = scope.upper
+  ) {
+    const variable = scope.set.get(node.name);
+
+    if (variable && variable.defs.length > 0) {
+      return variable.defs.every((def) => def.type === "ImportBinding");
+    }
+  }
+
+  return true;
+}
+
 export default {
   meta: {
     type: "problem",
@@ -136,11 +161,9 @@ export default {
         }
 
         // Type and Bitstring are the accessor modules, not terms, so a call like
-        // Bitstring.leftoverBitCount(b) is the accessor, not a field read.
-        if (
-          node.object.type === "Identifier" &&
-          (node.object.name === "Type" || node.object.name === "Bitstring")
-        ) {
+        // Bitstring.leftoverBitCount(b) is the accessor, not a field read. A local binding with
+        // the same name, like a parameter called Type, shadows the module and gets no pass.
+        if (isAccessorModule(node.object, context)) {
           return;
         }
 

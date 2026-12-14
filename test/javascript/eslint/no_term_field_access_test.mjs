@@ -39,6 +39,8 @@ ruleTester.run("no-term-field-access", rule, {
 
     // Calls to the accessor modules
     "Bitstring.leftoverBitCount(b)",
+    'import Bitstring from "./bitstring.mjs"; Bitstring.leftoverBitCount(b)',
+    'import Type from "./type.mjs"; function f() { return Type.typeOf(x); }',
     "Type.typeOf(x)",
     '"data" in x',
 
@@ -78,6 +80,18 @@ ruleTester.run("no-term-field-access", rule, {
     {code: "tuple.data[1]", errors: [fieldError("data")]},
     {code: "b.leftoverBitCount", errors: [fieldError("leftoverBitCount")]},
     {code: "Type.list().data", errors: [fieldError("data")]},
+    {
+      code: "function read(Type) { return Type.data; }",
+      errors: [fieldError("data")],
+    },
+    {
+      code: "const Bitstring = term; Bitstring.leftoverBitCount",
+      errors: [fieldError("leftoverBitCount")],
+    },
+    {
+      code: 'import Type from "./type.mjs"; function f() { const Type = x; return Type.value; }',
+      errors: [fieldError("value")],
+    },
 
     {code: '({type: "map", data})', errors: [literalError]},
     {code: '({"type": "map", data})', errors: [literalError]},
