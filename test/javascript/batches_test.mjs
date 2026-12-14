@@ -1657,10 +1657,16 @@ describe("Batches", () => {
           Tabs.ready();
           Batches.flush();
 
+          let timeout;
+
           await Promise.race([
             flushed,
-            new Promise((resolve) => setTimeout(resolve, 500)),
+            new Promise((resolve) => {
+              timeout = setTimeout(resolve, 500);
+            }),
           ]);
+
+          clearTimeout(timeout);
 
           assert.deepStrictEqual(sent, [1, 2]);
           assert.equal(Tabs.name, NEXT);
@@ -1673,10 +1679,16 @@ describe("Batches", () => {
 
           failReads(Infinity);
 
+          let timeout;
+
           await Promise.race([
             Batches.flush(),
-            new Promise((resolve) => setTimeout(resolve, 500)),
+            new Promise((resolve) => {
+              timeout = setTimeout(resolve, 500);
+            }),
           ]);
+
+          clearTimeout(timeout);
 
           assert.deepStrictEqual(sent, [2]);
           assert.equal(Tabs.name, GROUP);
