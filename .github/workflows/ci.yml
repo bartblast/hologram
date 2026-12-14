@@ -42,17 +42,18 @@ concurrency:
 #   GitHub's 6 hour default, holding a runner and hiding its log.
 # - A test step that passes its limit fails, so the diagnostics steps after it still run. A job
 #   that passes its limit is cancelled and skips them, which is why each job limit leaves room
-#   after its test step.
+#   for the steps before and after its test steps.
 # - A step limit is twice the step's longest successful time, rounded up to a multiple of 5,
-#   at least 10. A job limit is the larger of twice the job's longest successful time and its
-#   step limit plus 10, rounded up to a multiple of 5, at least 20.
+#   at least 10. A job limit is the larger of twice the job's longest successful time and the
+#   sum of its step limits plus twice the longest successful time of the rest of the job,
+#   rounded up to a multiple of 5, at least 20.
 # - The job limit also caps the retries of the deps download steps.
 # - Raise a limit when a job or step grows close to it.
 jobs:
   lib_tests:
     runs-on: ${{ matrix.os }}
     if: ${{ !github.event.pull_request.draft }}
-    timeout-minutes: 40
+    timeout-minutes: 45
     name: Lib Tests on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
     strategy:
       fail-fast: false
@@ -705,7 +706,7 @@ jobs:
   lib_checks:
     runs-on: ubuntu-latest
     if: ${{ !github.event.pull_request.draft }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     name: Lib Checks on ubuntu-latest, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
     strategy:
       fail-fast: false
@@ -1602,7 +1603,7 @@ jobs:
     # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     name: Ecosystem Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
     defaults:
       run:
@@ -2072,7 +2073,7 @@ jobs:
     # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     name: Umbrella Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
     defaults:
       run:
