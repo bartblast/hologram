@@ -590,7 +590,7 @@ export default class Client {
       // either. A reply whose page has been left changes none: the registry answers for the page
       // mounted since, whose subscriptions the left page's command knew nothing of.
       if (!Hologram.isPageLeft(epoch)) {
-        App.subscriptionReceiptRegistry.merge(
+        App.subscriptionReceiptRegistry.mergeReply(
           Deserializer.deserialize(serializedSubReceiptAdds),
           Deserializer.deserialize(serializedSubReceiptDrops),
         );

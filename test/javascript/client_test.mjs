@@ -3504,6 +3504,31 @@ describe("Client", () => {
           [encodedSubscriptionReceiptKey(Type.atom("room_b"), "layout")],
         );
       });
+
+      // A page fetched in advance, mounted later, would present the token the command revoked.
+      it("leave out of the claim of a page on its way the receipt they drop, while the page is still the one mounted", async () => {
+        const claim = App.subscriptionReceiptRegistry.claim();
+
+        try {
+          await Client.sendCommand(command, 3);
+
+          assert.equal(claim.size, 0);
+        } finally {
+          App.subscriptionReceiptRegistry.releaseClaims();
+        }
+      });
+
+      it("leave the claim of a page on its way alone once the page has been left", async () => {
+        const claim = App.subscriptionReceiptRegistry.claim();
+
+        try {
+          await Client.sendCommand(command, 2);
+
+          assert.deepStrictEqual(Array.from(claim.values()), [keptReceipt]);
+        } finally {
+          App.subscriptionReceiptRegistry.releaseClaims();
+        }
+      });
     });
   });
 

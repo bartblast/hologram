@@ -37,6 +37,17 @@ export default class SubscriptionReceiptRegistry {
     $.#mergeInto($.entries, adds, drops);
   }
 
+  // Merges a command's reply into the entries, and its drops into every claim. The server revoked
+  // a dropped receipt's token for the whole tab, so no page on its way may be mounted with it. The
+  // adds stay out of the claims, since they were made for the page that sent the command.
+  static mergeReply(adds, drops) {
+    $.merge(adds, drops);
+
+    for (const claim of $.claims) {
+      $.#mergeInto(claim, Type.list(), drops);
+    }
+  }
+
   // Merges what the live connection sends into the entries and into every claim. The connection
   // speaks for the tab whatever page is mounted, so the page a claim is mounted with keeps it -
   // unlike a command's reply, which speaks for the page that sent the command.

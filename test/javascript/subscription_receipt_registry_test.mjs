@@ -175,6 +175,59 @@ describe("SubscriptionReceiptRegistry", () => {
     });
   });
 
+  describe("mergeReply()", () => {
+    const encodedKeyA = () =>
+      encodedSubscriptionReceiptKey(Type.atom("room_a"), "page");
+
+    const encodedKeyB = () =>
+      encodedSubscriptionReceiptKey(Type.atom("room_b"), "page");
+
+    beforeEach(() => {
+      SubscriptionReceiptRegistry.merge(
+        Type.list([receipt(Type.atom("room_a"), "page", "token-a")]),
+        Type.list(),
+      );
+    });
+
+    it("merges the adds and drops into the entries", () => {
+      const added = receipt(Type.atom("room_b"), "page", "token-b");
+
+      SubscriptionReceiptRegistry.mergeReply(
+        Type.list([added]),
+        Type.list([key(Type.atom("room_a"), "page")]),
+      );
+
+      assert.deepStrictEqual(Array.from(SubscriptionReceiptRegistry.entries), [
+        [encodedKeyB(), added],
+      ]);
+    });
+
+    it("merges only the drops into every claim", () => {
+      const claim1 = SubscriptionReceiptRegistry.claim();
+      const claim2 = SubscriptionReceiptRegistry.claim();
+
+      SubscriptionReceiptRegistry.mergeReply(
+        Type.list([receipt(Type.atom("room_b"), "page", "token-b")]),
+        Type.list([key(Type.atom("room_a"), "page")]),
+      );
+
+      assert.equal(claim1.size, 0);
+      assert.equal(claim2.size, 0);
+    });
+
+    it("leaves a released claim alone", () => {
+      const claim = SubscriptionReceiptRegistry.claim();
+      SubscriptionReceiptRegistry.releaseClaim(claim);
+
+      SubscriptionReceiptRegistry.mergeReply(
+        Type.list(),
+        Type.list([key(Type.atom("room_a"), "page")]),
+      );
+
+      assert.isTrue(claim.has(encodedKeyA()));
+    });
+  });
+
   describe("merge() with claims", () => {
     it("leaves the claims alone", () => {
       const claim = SubscriptionReceiptRegistry.claim();
