@@ -136,6 +136,72 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
       assert compile([{:test, :is_tagged_tuple, {:f, 3}, [{:x, 0}, 3, {:atom, :"it's \"ok\""}]}]) =~
                ~s/\nif (!(Type.isRecordTuple(x0, "it's \\"ok\\"", 3))) {label = 3; continue body;}\n/
     end
+
+    test "comparisons" do
+      for {name, condition} <- [
+            is_eq: "Interpreter.isEqual(x0, c0)",
+            is_eq_exact: "Interpreter.isStrictlyEqual(x0, c0)",
+            is_ge: "Interpreter.compareTerms(x0, c0) !== -1",
+            is_lt: "Interpreter.compareTerms(x0, c0) === -1",
+            is_ne: "!Interpreter.isEqual(x0, c0)",
+            is_ne_exact: "!Interpreter.isStrictlyEqual(x0, c0)"
+          ] do
+        assert compile([{:test, name, {:f, 3}, [{:x, 0}, {:atom, :a}]}]) =~
+                 "\nif (!(#{condition})) {label = 3; continue body;}\n"
+      end
+    end
+
+    test "select_val on atoms, to a local label and the fail label" do
+      list = [{:atom, :a}, {:f, 3}, {:atom, :"b\"c"}, {:f, 4}]
+
+      assert compile([{:select_val, {:x, 0}, {:f, 1}, {:list, list}}, {:label, 4}]) =~
+               ~s/\nswitch (Type.isAtom(x0) ? Type.atomToString(x0) : null) {\n/ <>
+                 ~s/case "a": {label = 3; continue body;}\n/ <>
+                 ~s/case "b\\"c": {label = 4; continue body;}\n/ <>
+                 ~s/default: return Interpreter.raiseFunctionClauseError("m", "f", 1, [x0]);\n}\n/
+    end
+
+    test "select_val on integers" do
+      list = [{:integer, -5}, {:f, 3}, {:integer, 100_000_000_000_000_000_000}, {:f, 1}]
+
+      assert compile([{:select_val, {:tr, {:x, 0}, :any}, {:f, 3}, {:list, list}}]) =~
+               "\nswitch (Type.isInteger(x0) ? Type.integerToBigInt(x0) : null) {\n" <>
+                 "case -5n: {label = 3; continue body;}\n" <>
+                 "case 100000000000000000000n: " <>
+                 ~s/return Interpreter.raiseFunctionClauseError("m", "f", 1, [x0]);\n/ <>
+                 "default: {label = 3; continue body;}\n}\n"
+    end
+
+    test "select_val on floats is an if-chain that tells -0.0 from 0.0" do
+      list = [{:float, -0.0}, {:f, 3}, {:float, 0.0}, {:f, 4}, {:float, 1.0e20}, {:f, 4}]
+
+      assert compile([{:select_val, {:x, 0}, {:f, 1}, {:list, list}}, {:label, 4}]) =~
+               "\nif (Type.isFloat(x0) && Object.is(Type.floatToNumber(x0), -0.0)) " <>
+                 "{label = 3; continue body;}\n" <>
+                 "if (Type.isFloat(x0) && Object.is(Type.floatToNumber(x0), 0.0)) " <>
+                 "{label = 4; continue body;}\n" <>
+                 "if (Type.isFloat(x0) && Object.is(Type.floatToNumber(x0), 1.0e20)) " <>
+                 "{label = 4; continue body;}\n" <>
+                 ~s/return Interpreter.raiseFunctionClauseError("m", "f", 1, [x0]);\n/
+    end
+
+    test "select_val on mixed values raises" do
+      list = [{:atom, :a}, {:f, 3}, {:integer, 1}, {:f, 3}]
+
+      assert_raise Hologram.CompileError, ~r/can't compile \{:select_val, .* in :m\.f\/1/, fn ->
+        compile([{:select_val, {:x, 0}, {:f, 1}, {:list, list}}])
+      end
+    end
+
+    test "select_tuple_arity" do
+      list = [1, {:f, 3}, 2, {:f, 4}]
+
+      assert compile([{:select_tuple_arity, {:x, 0}, {:f, 1}, {:list, list}}, {:label, 4}]) =~
+               "\nswitch (Type.tupleSize(x0)) {\n" <>
+                 "case 1: {label = 3; continue body;}\n" <>
+                 "case 2: {label = 4; continue body;}\n" <>
+                 ~s/default: return Interpreter.raiseFunctionClauseError("m", "f", 1, [x0]);\n}\n/
+    end
   end
 
   describe "running" do
@@ -307,6 +373,135 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
       """
 
       assert_runs_like_beam(source, [{:int, [1, 2]}, {:int, [1, :a]}, {:int, [:a, 2]}], tmp_dir)
+    end
+
+    # A boolean result folds into a bif (#2279), so the comparisons return yes or no. Maps, funs,
+    # ports and refs are left out: the runtime can't order them yet (#1821).
+    test "comparisons", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(moves_test_compare).
+      -export([eq/2, eqx/2, lt/2, ge/2]).
+      eq(X, Y) when X == Y -> yes; eq(_, _) -> no.
+      eqx(X, Y) when X =:= Y -> yes; eqx(_, _) -> no.
+      lt(X, Y) when X < Y -> yes; lt(_, _) -> no.
+      ge(X, Y) when X >= Y -> yes; ge(_, _) -> no.
+      """
+
+      assert_keys(compile_erlang(source), [
+        {:test, :is_eq},
+        {:test, :is_eq_exact},
+        {:test, :is_lt},
+        {:test, :is_ge}
+      ])
+
+      pairs = [
+        [1, 1],
+        [1, 1.0],
+        [1.0, 1],
+        [1, 2],
+        [2, 1.5],
+        [:a, :a],
+        [:a, :b],
+        [1, :a],
+        [:a, {}],
+        [{1, :a}, {1.0, :a}],
+        [{1, 2}, {1, 3}],
+        [{1}, {1, 2}],
+        [[1, 2], [1.0, 2]],
+        [[1], [1 | 2]],
+        [[], [1]],
+        [{}, []],
+        ["ab", "ab"],
+        ["ab", "b"],
+        [<<1::3>>, <<1::4>>]
+      ]
+
+      calls = for name <- [:eq, :eqx, :lt, :ge], args <- pairs, do: {name, args}
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    # A lone /= compiles to is_eq with swapped branches, so ne needs a second guard.
+    test "is_ne and is_ne_exact", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(moves_test_ne).
+      -export([ne/2, nex/2]).
+      ne(X, Y) when X /= Y, is_atom(X) -> yes; ne(_, Y) when is_atom(Y) -> y; ne(_, _) -> no.
+      nex(X, Y) when X =/= Y, is_atom(X) -> yes; nex(_, Y) when is_atom(Y) -> y; nex(_, _) -> no.
+      """
+
+      assert_keys(compile_erlang(source), [{:test, :is_ne}, {:test, :is_ne_exact}])
+
+      pairs = [[:a, :a], [:a, :b], [:a, 1], [1, 1.0], [1, :a], [1.0, 1], [[1], [1.0]]]
+      calls = for name <- [:ne, :nex], args <- pairs, do: {name, args}
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "select_val on atoms and integers", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(moves_test_select).
+      -export([sel/1, sel_int/1]).
+      sel(a) -> 1; sel(b) -> 2; sel(c) -> 3.
+      sel_int(-5) -> neg; sel_int(0) -> zero; sel_int(100000000000000000000) -> big;
+      sel_int(_) -> other.
+      """
+
+      assert_keys(compile_erlang(source), [:select_val])
+
+      sel = for arg <- [:a, :b, :c, :d, 1, "a"], do: {:sel, [arg]}
+
+      sel_int =
+        for arg <- [-5, 0, 100_000_000_000_000_000_000, 5, 0.0, -5.0, :a],
+            do: {:sel_int, [arg]}
+
+      assert_runs_like_beam(source, sel ++ sel_int, tmp_dir)
+    end
+
+    test "select_val on floats", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(moves_test_select_float).
+      -export([f/1, zero/1]).
+      f(1.0) -> a; f(2.0) -> b; f(_) -> c.
+      zero(+0.0) -> pos; zero(-0.0) -> neg; zero(_) -> other.
+      """
+
+      assert_keys(compile_erlang(source), [:select_val])
+
+      f = for arg <- [1.0, 2.0, 3.0, 1, :a], do: {:f, [arg]}
+      zero = for arg <- [0.0, -0.0, 0, 1.0], do: {:zero, [arg]}
+
+      assert_runs_like_beam(source, f ++ zero, tmp_dir)
+    end
+
+    test "select_tuple_arity", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(moves_test_tuple_arity).
+      -export([tup/1]).
+      tup({_}) -> one; tup({_, _}) -> two; tup({_, _, _}) -> three; tup(_) -> other.
+      """
+
+      assert_keys(compile_erlang(source), [:select_tuple_arity])
+
+      calls = for arg <- [{1}, {1, 2}, {1, 2, 3}, {}, {1, 2, 3, 4}, :a, [1]], do: {:tup, [arg]}
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    # The catch-all clause keeps it from ending in case_end (#2282), and no clause binds a tuple
+    # element, which would need get_tuple_element (#2280).
+    test "nested case", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(moves_test_case).
+      -export([nested/1]).
+      nested(X) -> case X of a -> 1; {_, _} -> 2; Y when is_integer(Y) -> int; _ -> other end.
+      """
+
+      assert_keys(compile_erlang(source), [{:test, :is_eq_exact}, {:test, :test_arity}])
+
+      calls = for arg <- [:a, {1, 2}, {1}, 5, 5.0, :b], do: {:nested, [arg]}
+
+      assert_runs_like_beam(source, calls, tmp_dir)
     end
 
     # The compiler emits swap only before calls (#2279).

@@ -28,13 +28,26 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
     is_tuple: "Type.isTuple($)"
   }
 
-  @tests Map.keys(@type_tests) ++ [:is_function2, :is_tagged_tuple, :test_arity]
+  # The JS condition of each comparison, with $1 and $2 standing for the operands.
+  @comparisons %{
+    is_eq: "Interpreter.isEqual($1, $2)",
+    is_eq_exact: "Interpreter.isStrictlyEqual($1, $2)",
+    is_ge: "Interpreter.compareTerms($1, $2) !== -1",
+    is_lt: "Interpreter.compareTerms($1, $2) === -1",
+    is_ne: "!Interpreter.isEqual($1, $2)",
+    is_ne_exact: "!Interpreter.isStrictlyEqual($1, $2)"
+  }
+
+  @tests Map.keys(@type_tests) ++
+           Map.keys(@comparisons) ++ [:is_function2, :is_tagged_tuple, :test_arity]
 
   @doc """
   Returns the instruction keys this family encodes.
   """
   @spec instructions() :: [atom | {atom, atom}]
-  def instructions, do: [:move, :swap, :jump | Enum.map(@tests, &{:test, &1})]
+  def instructions do
+    [:move, :swap, :jump, :select_val, :select_tuple_arity | Enum.map(@tests, &{:test, &1})]
+  end
 
   @doc """
   Returns the JS of the given instruction.
@@ -58,6 +71,59 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
     {condition, condition_context} = condition(name, args, context)
     {jump, new_context} = Context.jump(condition_context, label)
     {"if (!(#{condition})) #{jump}", new_context}
+  end
+
+  # Every case ends in a jump, so nothing falls through.
+  def encode({:select_val, selector, {:f, fail}, {:list, list}} = instruction, context) do
+    {selector, selector_context} = Context.operand(context, selector)
+    pairs = Enum.chunk_every(list, 2)
+
+    case value_tags(pairs) do
+      [:atom] ->
+        switch(
+          selector_context,
+          "Type.isAtom(#{selector}) ? Type.atomToString(#{selector}) : null",
+          pairs,
+          fail,
+          &encode_name/1
+        )
+
+      [:integer] ->
+        switch(
+          selector_context,
+          "Type.isInteger(#{selector}) ? Type.integerToBigInt(#{selector}) : null",
+          pairs,
+          fail,
+          &"#{&1}n"
+        )
+
+      [:float] ->
+        float_chain(selector_context, selector, pairs, fail)
+
+      _other ->
+        raise Hologram.CompileError,
+          message:
+            "the bytecode compiler can't compile #{inspect(instruction)}, " <>
+              "in #{Exception.format_mfa(context.module, context.function, context.arity)}"
+    end
+  end
+
+  # The validator guarantees a tuple here.
+  def encode({:select_tuple_arity, tuple, {:f, fail}, {:list, list}}, context) do
+    {tuple, tuple_context} = Context.operand(context, tuple)
+    pairs = for [size, label] <- Enum.chunk_every(list, 2), do: [{:size, size}, label]
+    switch(tuple_context, "Type.tupleSize(#{tuple})", pairs, fail, &Integer.to_string/1)
+  end
+
+  defp condition(name, [left, right], context) when is_map_key(@comparisons, name) do
+    {[left, right], new_context} = operands(context, [left, right])
+
+    js =
+      @comparisons[name]
+      |> String.replace("$1", left)
+      |> String.replace("$2", right)
+
+    {js, new_context}
   end
 
   defp condition(name, [arg], context) when is_map_key(@type_tests, name) do
@@ -87,12 +153,52 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
   defp condition(:is_tagged_tuple, [term, size, {:atom, tag}], context) do
     {term, new_context} = Context.operand(context, term)
 
-    tag_js =
-      tag
-      |> Atom.to_string()
-      |> Encoder.encode_as_string()
+    {"Type.isRecordTuple(#{term}, #{encode_name(tag)}, #{size})", new_context}
+  end
 
-    {"Type.isRecordTuple(#{term}, #{tag_js}, #{size})", new_context}
+  defp encode_name(atom) do
+    atom
+    |> Atom.to_string()
+    |> Encoder.encode_as_string()
+  end
+
+  # A switch would treat 0.0 and -0.0 as one value, so floats are matched with Object.is. The
+  # literals are written as Constant.encode/1 writes floats, which keeps -0.0.
+  defp float_chain(context, selector, pairs, fail) do
+    {branches, branches_context} =
+      Enum.map_reduce(pairs, context, fn [{:float, value}, {:f, label}], acc ->
+        {jump, new_acc} = Context.jump(acc, label)
+        literal = :erlang.float_to_binary(value, [:short])
+
+        condition =
+          "Type.isFloat(#{selector}) && Object.is(Type.floatToNumber(#{selector}), #{literal})"
+
+        {"if (#{condition}) #{jump}\n", new_acc}
+      end)
+
+    {fail_jump, new_context} = Context.jump(branches_context, fail)
+    {[branches, fail_jump], new_context}
+  end
+
+  defp switch(context, discriminant, pairs, fail, encode_value) do
+    {cases, cases_context} =
+      Enum.map_reduce(pairs, context, fn [{_tag, value}, {:f, label}], acc ->
+        {jump, new_acc} = Context.jump(acc, label)
+        {"case #{encode_value.(value)}: #{jump}\n", new_acc}
+      end)
+
+    {fail_jump, new_context} = Context.jump(cases_context, fail)
+    {["switch (", discriminant, ") {\n", cases, "default: ", fail_jump, "\n}"], new_context}
+  end
+
+  # The distinct tags of select_val's values, nil for a value that isn't a tagged literal.
+  defp value_tags(pairs) do
+    pairs
+    |> Enum.map(fn
+      [{tag, _value}, _label] -> tag
+      _pair -> nil
+    end)
+    |> Enum.uniq()
   end
 
   defp operands(context, operands),
