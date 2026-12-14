@@ -174,9 +174,16 @@ describe("FlatMap", () => {
       assert.notStrictEqual(newMap.values, oldMap.values);
     });
 
-    it("returns a new map when replacing a value with the same value", () => {
+    it("returns the same map when putting the stored value object", () => {
+      const map = fromIntegers(3);
+      const value = FlatMap.get(map, integer(1));
+
+      assert.strictEqual(FlatMap.put(map, integer(1), value), map);
+    });
+
+    it("returns a new map when putting an equal but separate value", () => {
       const oldMap = fromIntegers(3);
-      const value = FlatMap.get(oldMap, integer(1));
+      const value = integer(10);
 
       const newMap = FlatMap.put(oldMap, integer(1), value);
 

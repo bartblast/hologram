@@ -93,6 +93,20 @@ describe("PersistentMap", () => {
       assert.deepStrictEqual(PersistentMap.get(map, integer(5)), atom("five"));
     });
 
+    it("returns the same flat map when putting the stored value object", () => {
+      const map = fromIntegers(5);
+      const value = PersistentMap.get(map, integer(2));
+
+      assert.strictEqual(PersistentMap.put(map, integer(2), value), map);
+    });
+
+    it("returns the same trie when putting the stored value object", () => {
+      const map = fromIntegers(33);
+      const value = PersistentMap.get(map, integer(2));
+
+      assert.strictEqual(PersistentMap.put(map, integer(2), value), map);
+    });
+
     it("keeps every key readable past 33 keys", () => {
       const map = fromIntegers(500);
 

@@ -100,9 +100,14 @@ export default class HashMap {
   }
 
   // Replacing the value of a stored key keeps the size, a new key adds one.
+  // Giving a stored key the value object it already holds returns the same map.
   static put(map, key, value, hash = KeyHash.hash(key)) {
     const result = {added: false};
     const root = HashMap.#putInNode(map.root, 0, hash, key, value, result);
+
+    if (root === map.root) {
+      return map;
+    }
 
     return new HashMap(root, result.added ? map.size + 1 : map.size);
   }
@@ -177,6 +182,10 @@ export default class HashMap {
     const index = FlatMap.indexOf(node, key);
 
     if (index >= 0) {
+      if (node.values[index] === value) {
+        return node;
+      }
+
       const values = node.values.slice();
       values[index] = value;
 
@@ -193,6 +202,7 @@ export default class HashMap {
     );
   }
 
+  // Returns the node itself when the put changes nothing under it.
   static #putInNode(node, shift, hash, key, value, result) {
     const bit = HashMap.#bit(hash, shift);
     const index = HashMap.#slotIndex(node.bitmap, bit);
@@ -220,7 +230,7 @@ export default class HashMap {
       );
     } else if (slot instanceof Leaf) {
       if (slot.hash === hash && KeyOrder.compare(slot.key, key) === 0) {
-        newSlot = new Leaf(hash, slot.key, value);
+        newSlot = slot.value === value ? slot : new Leaf(hash, slot.key, value);
       } else {
         result.added = true;
 
@@ -232,6 +242,11 @@ export default class HashMap {
       }
     } else {
       newSlot = HashMap.#putInCollisionNode(slot, key, value, result);
+    }
+
+    // Nothing changed below this node, so the node itself stays.
+    if (newSlot === slot) {
+      return node;
     }
 
     const slots = node.slots.slice();

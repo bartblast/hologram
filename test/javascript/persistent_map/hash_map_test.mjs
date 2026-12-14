@@ -178,14 +178,37 @@ describe("HashMap", () => {
       assert.equal(HashMap.size(map), 100);
     });
 
-    it("returns a new trie when replacing a value with the same value", () => {
+    it("returns the same map when putting the stored value object", () => {
+      const map = fromIntegers(10);
+      const value = HashMap.get(map, integer(1));
+
+      assert.strictEqual(HashMap.put(map, integer(1), value), map);
+    });
+
+    it("returns a new map when putting an equal but separate value", () => {
       const oldMap = fromIntegers(10);
-      const value = HashMap.get(oldMap, integer(1));
+      const value = integer(10);
 
       const newMap = HashMap.put(oldMap, integer(1), value);
 
       assert.notStrictEqual(newMap, oldMap);
+      assert.notStrictEqual(newMap.root, oldMap.root);
       assert.strictEqual(HashMap.get(newMap, integer(1)), value);
+    });
+
+    it("returns the same map when putting the stored value object in a collision node", () => {
+      const hash = 0xabcdef01;
+      let map = HashMap.EMPTY;
+
+      for (let i = 1; i <= 3; ++i) {
+        map = HashMap.put(map, integer(i), integer(i * 10), hash);
+      }
+
+      assert.instanceOf(slotAt(map, hash).slot, CollisionNode);
+
+      const value = HashMap.get(map, integer(2), hash);
+
+      assert.strictEqual(HashMap.put(map, integer(2), value, hash), map);
     });
 
     it("shares the slots off the key's path with the old trie", () => {
