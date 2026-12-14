@@ -1699,6 +1699,28 @@ describe("Interpreter", () => {
 
         assert.equal(result, 1);
       });
+
+      it("list remainder follows integer tail", () => {
+        const result = Interpreter.compareTerms(
+          Type.list([Type.integer(1), Type.integer(2)]),
+          Type.improperList([Type.integer(1), Type.integer(2)]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("atom tail precedes improper list remainder", () => {
+        const result = Interpreter.compareTerms(
+          Type.improperList([Type.integer(1), Type.atom("x")]),
+          Type.improperList([
+            Type.integer(1),
+            Type.integer(2),
+            Type.integer(3),
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
     });
 
     describe("number types (float or integer)", () => {
@@ -5666,6 +5688,14 @@ describe("Interpreter", () => {
       assert.isFalse(Interpreter.isEqual(left, right));
     });
 
+    // [1] == [1.0, 2]
+    it("returns false for boxed lists of different lengths", () => {
+      const left = Type.list([Type.integer(1)]);
+      const right = Type.list([Type.float(1.0), Type.integer(2)]);
+
+      assert.isFalse(Interpreter.isEqual(left, right));
+    });
+
     // {1} == {1.0}
     it("returns true for a boxed tuple holding an integer equal to a tuple holding a float", () => {
       const left = Type.tuple([Type.integer(1)]);
@@ -6034,6 +6064,27 @@ describe("Interpreter", () => {
         const list2 = Type.list([Type.integer(1), Type.float(3.45)]);
 
         assert.isFalse(isStrictlyEqual(list1, list2));
+      });
+
+      it("different lengths", () => {
+        const list1 = Type.list([Type.integer(1)]);
+        const list2 = Type.list([Type.integer(1), Type.integer(2)]);
+
+        assert.isFalse(isStrictlyEqual(list1, list2));
+      });
+
+      it("proper and improper with the same items", () => {
+        const list1 = Type.list([Type.integer(1), Type.integer(2)]);
+        const list2 = Type.improperList([Type.integer(1), Type.integer(2)]);
+
+        assert.isFalse(isStrictlyEqual(list1, list2));
+      });
+
+      it("equal improper", () => {
+        const list1 = Type.improperList([Type.integer(1), Type.integer(2)]);
+        const list2 = Type.improperList([Type.integer(1), Type.integer(2)]);
+
+        assert.isTrue(isStrictlyEqual(list1, list2));
       });
     });
 
@@ -8934,6 +8985,129 @@ describe("Interpreter", () => {
     //     assert.deepStrictEqual(vars, expectedVars);
     //   });
     // });
+
+    describe("list and tuple shapes", () => {
+      const x = Type.variablePattern("x");
+      const y = Type.variablePattern("y");
+
+      const integer1 = Type.integer(1);
+      const integer2 = Type.integer(2);
+      const integer3 = Type.integer(3);
+
+      // [x, y] = [1, 2]
+      it("list with the same shape", () => {
+        const right = Type.list([integer1, integer2]);
+
+        const result = Interpreter.matchOperator(
+          right,
+          Type.list([x, y]),
+          context,
+          false,
+        );
+
+        assert.deepStrictEqual(result, right);
+
+        assert.deepStrictEqual(context.vars.__matched__, {
+          x: integer1,
+          y: integer2,
+        });
+      });
+
+      // [x, y] = [1, 2, 3]
+      it("list length mismatch", () => {
+        const result = Interpreter.matchOperator(
+          Type.list([integer1, integer2, integer3]),
+          Type.list([x, y]),
+          context,
+          false,
+        );
+
+        assert.isFalse(result);
+        assert.deepStrictEqual(context.vars.__matched__, {});
+      });
+
+      // [x | y] = [1, 2]
+      it("improper list pattern against a proper list with the same items", () => {
+        const result = Interpreter.matchOperator(
+          Type.list([integer1, integer2]),
+          Type.improperList([x, y]),
+          context,
+          false,
+        );
+
+        assert.isFalse(result);
+        assert.deepStrictEqual(context.vars.__matched__, {});
+      });
+
+      // [x, y] = [1 | 2]
+      it("proper list pattern against an improper list with the same items", () => {
+        const result = Interpreter.matchOperator(
+          Type.improperList([integer1, integer2]),
+          Type.list([x, y]),
+          context,
+          false,
+        );
+
+        assert.isFalse(result);
+        assert.deepStrictEqual(context.vars.__matched__, {});
+      });
+
+      // [x, 2] = [1, 3]
+      it("list element mismatch", () => {
+        const result = Interpreter.matchOperator(
+          Type.list([integer1, integer3]),
+          Type.list([x, integer2]),
+          context,
+          false,
+        );
+
+        assert.isFalse(result);
+      });
+
+      // {x, y} = {1, 2}
+      it("tuple with the same shape", () => {
+        const right = Type.tuple([integer1, integer2]);
+
+        const result = Interpreter.matchOperator(
+          right,
+          Type.tuple([x, y]),
+          context,
+          false,
+        );
+
+        assert.deepStrictEqual(result, right);
+
+        assert.deepStrictEqual(context.vars.__matched__, {
+          x: integer1,
+          y: integer2,
+        });
+      });
+
+      // {x, y} = {1, 2, 3}
+      it("tuple size mismatch", () => {
+        const result = Interpreter.matchOperator(
+          Type.tuple([integer1, integer2, integer3]),
+          Type.tuple([x, y]),
+          context,
+          false,
+        );
+
+        assert.isFalse(result);
+        assert.deepStrictEqual(context.vars.__matched__, {});
+      });
+
+      // {x, 2} = {1, 3}
+      it("tuple element mismatch", () => {
+        const result = Interpreter.matchOperator(
+          Type.tuple([integer1, integer3]),
+          Type.tuple([x, integer2]),
+          context,
+          false,
+        );
+
+        assert.isFalse(result);
+      });
+    });
 
     describe("map type", () => {
       const map = Type.map([

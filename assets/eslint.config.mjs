@@ -92,8 +92,6 @@ export default [
       "test/javascript/type_test.mjs",
 
       // Skip list
-      // #2253 interpreter
-      "assets/js/interpreter.mjs",
       // #2254 runtime
       "assets/js/batches.mjs",
       "assets/js/client.mjs",
