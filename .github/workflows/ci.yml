@@ -38,10 +38,22 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.draft && 'draft-' || '' }}${{ (github.event_name == 'push' && github.run_id) || github.event.pull_request.number || github.ref_name }}
   cancel-in-progress: true
 
+# - Every job and test step has a time limit, so a hung job ends instead of running until
+#   GitHub's 6 hour default, holding a runner and hiding its log.
+# - A test step that passes its limit fails, so the diagnostics steps after it still run. A job
+#   that passes its limit is cancelled and skips them, which is why each job limit leaves room
+#   for the steps before and after its test steps.
+# - A step limit is twice the step's longest successful time, rounded up to a multiple of 5,
+#   at least 10. A job limit is the larger of twice the job's longest successful time and the
+#   sum of its step limits plus twice the longest successful time of the rest of the job,
+#   rounded up to a multiple of 5, at least 20.
+# - The job limit also caps the retries of the deps download steps.
+# - Raise a limit when a job or step grows close to it.
 jobs:
   lib_tests:
     runs-on: ${{ matrix.os }}
     if: ${{ !github.event.pull_request.draft }}
+    timeout-minutes: 45
     name: Lib Tests on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
     strategy:
       fail-fast: false
@@ -163,23 +175,35 @@ jobs:
       - name: Run lib Elixir tests
         env:
           ELIXIR_ERL_OPTIONS: ${{ runner.os == 'Linux' && '+MIscs 4096' || '' }}
+        timeout-minutes: 30
         run: mix test --warnings-as-errors --exclude consistency --exclude compile_task --exclude database
 
       # Step: Execute lib JavaScript tests.
       - name: Run lib JavaScript tests
+        timeout-minutes: 10
         run: mix test.js
 
   lib_compile_task_tests:
     runs-on: ${{ matrix.os }}
     if: ${{ !github.event.pull_request.draft }}
-    name: Lib Compile Task Tests on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}
+    timeout-minutes: 25
+    name: Lib Compile Task Tests (${{ matrix.part }}) on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}
     strategy:
       fail-fast: false
       # Mix.Tasks.Compile.HologramTest (tagged :compile_task) is most of the lib suite's serial
-      # phase, and a test module cannot be split across jobs, so it runs in a job of its own on
-      # every tier, alongside the rest of the suite. The split is by tag rather than with
-      # --partitions, which sorts the test files and deals them out in turn: the module's job
-      # would then also get every Nth other file.
+      # phase, so it runs in a job of its own on every tier, alongside the rest of the suite. The
+      # split is by tag rather than with --partitions, which sorts the test files and deals them
+      # out in turn: the module's job would then also get every Nth other file.
+      #
+      # --partitions deals out whole files, so it can't split the module itself. The two slowest
+      # tiers split it by tag instead, into the kept compile state tests (tagged
+      # :kept_compile_state) and the rest, about 54% and 46% of the time. Each half pays for its
+      # own setup_all compile. The other two tiers take about 9.5 minutes in one job, under the
+      # slowest other jobs of a run, and every job takes a slot of the 40-job limit, so they
+      # stay whole. Split another tier when its job becomes the slowest of a run.
+      #
+      # A split tier must list both parts: a missing one runs its tests in no job and nothing
+      # fails. The other tests part excludes the tag, so a new describe lands there.
       #
       # The module's file is named in the test step rather than selected with
       # --only compile_task: selecting by tag makes ExUnit load every test file of the suite
@@ -191,15 +215,33 @@ jobs:
           - os: ubuntu-latest
             elixir: "1.19.5"
             otp: "28.5"
+            part: kept compile state
+            filter: "--only kept_compile_state"
+          - os: ubuntu-latest
+            elixir: "1.19.5"
+            otp: "28.5"
+            part: other tests
+            filter: "--exclude kept_compile_state"
           - os: ubuntu-latest
             elixir: "1.20.0"
             otp: "28.5"
+            part: all tests
+            filter: ""
           - os: ubuntu-latest
             elixir: "1.20.0"
             otp: "29.0"
+            part: all tests
+            filter: ""
           - os: windows-2022
             elixir: "1.20.0"
             otp: "29.0"
+            part: kept compile state
+            filter: "--only kept_compile_state"
+          - os: windows-2022
+            elixir: "1.20.0"
+            otp: "29.0"
+            part: other tests
+            filter: "--exclude kept_compile_state"
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
@@ -252,11 +294,13 @@ jobs:
       # --exclude database tells the suite's test helper not to boot the database, so this job
       # needs no server.
       - name: Run lib compile task tests
-        run: mix test --warnings-as-errors --exclude database test/elixir/mix/tasks/compile/hologram_test.exs
+        timeout-minutes: 20
+        run: mix test --warnings-as-errors --exclude database ${{ matrix.filter }} test/elixir/mix/tasks/compile/hologram_test.exs
 
   lib_database_tests:
     runs-on: ${{ matrix.os }}
     if: ${{ !github.event.pull_request.draft }}
+    timeout-minutes: 40
     name: Lib Database Tests (partition ${{ matrix.partition }} of ${{ matrix.partitions }}) on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}
     strategy:
       fail-fast: false
@@ -665,6 +709,7 @@ jobs:
       # Mix sorts the test files and deals them out in turn across the partitions, selecting
       # this runner's share with MIX_TEST_PARTITION.
       - name: Run lib database tests
+        timeout-minutes: 30
         run: mix test --warnings-as-errors --only database --partitions ${{ matrix.partitions }}
 
       # Step: On failure, put the server's whole log next to the samples. The Windows server
@@ -688,6 +733,7 @@ jobs:
   lib_checks:
     runs-on: ubuntu-latest
     if: ${{ !github.event.pull_request.draft }}
+    timeout-minutes: 25
     name: Lib Checks on ubuntu-latest, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
     strategy:
       fail-fast: false
@@ -860,11 +906,13 @@ jobs:
       # Step: Execute lib Elixir consistency tests. --exclude database tells the suite's test
       # helper not to boot the database, so this job needs no server.
       - name: Run lib Elixir consistency tests
+        timeout-minutes: 10
         run: mix test --warnings-as-errors --only consistency --exclude database
 
   feature_tests:
     runs-on: ubuntu-latest
     if: ${{ !github.event.pull_request.draft }}
+    timeout-minutes: 35
     name: Feature Tests (partition ${{ matrix.partition }}) on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
     defaults:
       run:
@@ -1057,10 +1105,14 @@ jobs:
       # Step: Start the runner image's preinstalled Postgres server, aligned with the
       # zero-config test defaults (localhost:5432, postgres/postgres) - the feature app
       # declares entities, which activates the Hologram database.
+      # Then turn on the server's stall logging and start sampling the machine and the
+      # server's sessions, for the "Collect Postgres diagnostics" step below.
       - name: Start Postgres
         run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" prepare
           sudo systemctl start postgresql.service
           sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
+          bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" start
 
       # Step: Execute this partition's share of the feature tests app Elixir tests.
       # Mix sorts the test files and deals them round-robin across the partitions,
@@ -1068,7 +1120,30 @@ jobs:
       # picked up without a list to maintain. Must stay in sync with the partition
       # matrix above.
       - name: Run feature tests app Elixir tests
+        timeout-minutes: 25
         run: mix test --warnings-as-errors --partitions 8
+
+      # Step: Put the Postgres server's log next to the samples "Start Postgres" began, and
+      # decide whether to upload them: when the job failed, or in a passing job when the log
+      # shows a lock wait or a statement of 5 s or more, or a lock wait the client cancelled or
+      # that was still going on. A query that got no answer was seen to be cancelled after 15 s
+      # and tried again on another connection, so a stall can pass unnoticed. A statement
+      # cancelled while not waiting on a lock logs nothing the trigger reads. Prints a summary
+      # either way.
+      - name: Collect Postgres diagnostics
+        id: postgres-diagnostics
+        if: ${{ !cancelled() }}
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" collect "${{ job.status }}"
+
+      # Step: Archive what the server and the machine were doing - a stalled query is
+      # diagnosable only from this side, because the client's timeout destroys the evidence
+      # when it fires.
+      - name: Archive Postgres diagnostics
+        if: ${{ !cancelled() && steps.postgres-diagnostics.outputs.upload == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: database-diagnostics-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}-partition-${{ matrix.partition }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diagnostics
 
       # Step: Archive the browser screenshots of tests that failed.
       - name: Archive fail screenshots
@@ -1095,6 +1170,7 @@ jobs:
     # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    timeout-minutes: 20
     name: Feature Tests over HTTPS on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
     defaults:
       run:
@@ -1189,16 +1265,43 @@ jobs:
       # Step: Start the runner image's preinstalled Postgres server, aligned with the
       # zero-config test defaults (localhost:5432, postgres/postgres) - the feature app
       # declares entities, which activates the Hologram database.
+      # Then turn on the server's stall logging and start sampling the machine and the
+      # server's sessions, for the "Collect Postgres diagnostics" step below.
       - name: Start Postgres
         run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" prepare
           sudo systemctl start postgresql.service
           sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
+          bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" start
 
       # Step: Execute the feature tests that touch the SSE stream, over HTTP/2. The rest of
       # the suite doesn't touch the transport and runs over HTTP/1.1 in feature_tests. The
       # codebase checks run there too, so this job repeats none of them.
       - name: Run feature tests app Elixir tests over HTTPS
+        timeout-minutes: 10
         run: mix test --warnings-as-errors test/commands_test.exs test/realtime_test.exs test/sse_response_test.exs
+
+      # Step: Put the Postgres server's log next to the samples "Start Postgres" began, and
+      # decide whether to upload them: when the job failed, or in a passing job when the log
+      # shows a lock wait or a statement of 5 s or more, or a lock wait the client cancelled or
+      # that was still going on. A query that got no answer was seen to be cancelled after 15 s
+      # and tried again on another connection, so a stall can pass unnoticed. A statement
+      # cancelled while not waiting on a lock logs nothing the trigger reads. Prints a summary
+      # either way.
+      - name: Collect Postgres diagnostics
+        id: postgres-diagnostics
+        if: ${{ !cancelled() }}
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" collect "${{ job.status }}"
+
+      # Step: Archive what the server and the machine were doing - a stalled query is
+      # diagnosable only from this side, because the client's timeout destroys the evidence
+      # when it fires.
+      - name: Archive Postgres diagnostics
+        if: ${{ !cancelled() && steps.postgres-diagnostics.outputs.upload == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: https-database-diagnostics-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diagnostics
 
       # Step: Archive the browser screenshots of tests that failed.
       - name: Archive fail screenshots
@@ -1225,6 +1328,7 @@ jobs:
     # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    timeout-minutes: 20
     name: Cluster Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
     defaults:
       run:
@@ -1361,14 +1465,41 @@ jobs:
       # Step: Start the runner image's preinstalled Postgres server, aligned with the
       # zero-config test defaults (localhost:5432, postgres/postgres) - the cluster app
       # declares entities, which activates the Hologram database on every node it boots.
+      # Then turn on the server's stall logging and start sampling the machine and the
+      # server's sessions, for the "Collect Postgres diagnostics" step below.
       - name: Start Postgres
         run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" prepare
           sudo systemctl start postgresql.service
           sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
+          bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" start
 
       # Step: Execute cluster tests app Elixir tests.
       - name: Run cluster tests app Elixir tests
+        timeout-minutes: 10
         run: mix test --warnings-as-errors
+
+      # Step: Put the Postgres server's log next to the samples "Start Postgres" began, and
+      # decide whether to upload them: when the job failed, or in a passing job when the log
+      # shows a lock wait or a statement of 5 s or more, or a lock wait the client cancelled or
+      # that was still going on. A query that got no answer was seen to be cancelled after 15 s
+      # and tried again on another connection, so a stall can pass unnoticed. A statement
+      # cancelled while not waiting on a lock logs nothing the trigger reads. Prints a summary
+      # either way.
+      - name: Collect Postgres diagnostics
+        id: postgres-diagnostics
+        if: ${{ !cancelled() }}
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" collect "${{ job.status }}"
+
+      # Step: Archive what the server and the machine were doing - a stalled query is
+      # diagnosable only from this side, because the client's timeout destroys the evidence
+      # when it fires.
+      - name: Archive Postgres diagnostics
+        if: ${{ !cancelled() && steps.postgres-diagnostics.outputs.upload == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: cluster-database-diagnostics-${{ matrix.elixir }}-${{ matrix.otp }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diagnostics
 
       # Step: Archive the browser screenshots of tests that failed.
       - name: Archive fail screenshots
@@ -1394,6 +1525,7 @@ jobs:
     # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    timeout-minutes: 20
     name: Cowboy Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
     defaults:
       run:
@@ -1549,6 +1681,7 @@ jobs:
 
       # Step: Execute cowboy tests app Elixir tests.
       - name: Run cowboy tests app Elixir tests
+        timeout-minutes: 10
         run: mix test --warnings-as-errors
 
       # Step: Archive the browser screenshots of tests that failed.
@@ -1575,6 +1708,7 @@ jobs:
     # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    timeout-minutes: 30
     name: Ecosystem Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
     defaults:
       run:
@@ -1710,6 +1844,7 @@ jobs:
 
       # Step: Execute ecosystem tests app Elixir tests.
       - name: Run ecosystem tests app Elixir tests
+        timeout-minutes: 10
         run: mix test --warnings-as-errors
 
       # Step: Archive the browser screenshots of tests that failed.
@@ -1736,6 +1871,7 @@ jobs:
     # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    timeout-minutes: 20
     name: Minimal Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
     defaults:
       run:
@@ -1871,6 +2007,7 @@ jobs:
 
       # Step: Execute minimal tests app Elixir tests.
       - name: Run minimal tests app Elixir tests
+        timeout-minutes: 10
         run: mix test --warnings-as-errors
   sync_tests:
     runs-on: ubuntu-latest
@@ -1879,6 +2016,7 @@ jobs:
     # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    timeout-minutes: 20
     name: Sync Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
     defaults:
       run:
@@ -2015,14 +2153,41 @@ jobs:
       # Step: Start the runner image's preinstalled Postgres server, aligned with the
       # zero-config test defaults (localhost:5432, postgres/postgres) - the sync app
       # declares entities, which activates the Hologram database.
+      # Then turn on the server's stall logging and start sampling the machine and the
+      # server's sessions, for the "Collect Postgres diagnostics" step below.
       - name: Start Postgres
         run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" prepare
           sudo systemctl start postgresql.service
           sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
+          bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" start
 
       # Step: Execute sync tests app Elixir tests.
       - name: Run sync tests app Elixir tests
+        timeout-minutes: 10
         run: mix test --warnings-as-errors
+
+      # Step: Put the Postgres server's log next to the samples "Start Postgres" began, and
+      # decide whether to upload them: when the job failed, or in a passing job when the log
+      # shows a lock wait or a statement of 5 s or more, or a lock wait the client cancelled or
+      # that was still going on. A query that got no answer was seen to be cancelled after 15 s
+      # and tried again on another connection, so a stall can pass unnoticed. A statement
+      # cancelled while not waiting on a lock logs nothing the trigger reads. Prints a summary
+      # either way.
+      - name: Collect Postgres diagnostics
+        id: postgres-diagnostics
+        if: ${{ !cancelled() }}
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" collect "${{ job.status }}"
+
+      # Step: Archive what the server and the machine were doing - a stalled query is
+      # diagnosable only from this side, because the client's timeout destroys the evidence
+      # when it fires.
+      - name: Archive Postgres diagnostics
+        if: ${{ !cancelled() && steps.postgres-diagnostics.outputs.upload == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: sync-database-diagnostics-${{ matrix.elixir }}-${{ matrix.otp }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diagnostics
 
       # Step: Archive the randomized consistency run's trace when it failed.
       - name: Archive sync consistency traces
@@ -2039,6 +2204,7 @@ jobs:
     # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    timeout-minutes: 25
     name: Umbrella Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
     defaults:
       run:
@@ -2193,6 +2359,7 @@ jobs:
 
       # Step: Execute umbrella tests app Elixir tests.
       - name: Run umbrella tests app Elixir tests
+        timeout-minutes: 10
         run: mix test --warnings-as-errors
 
       # Step: Archive the browser screenshots of tests that failed.

@@ -10,9 +10,9 @@ defmodule Hologram.Controller do
   alias Hologram.Auth
   alias Hologram.Auth.Context
   alias Hologram.Component.Action
-  alias Hologram.Entity.Model
   alias Hologram.LiveReload
   alias Hologram.LiveReload.Diagnostic
+  alias Hologram.Migration.History
   alias Hologram.Migrator.Dev
   alias Hologram.Migrator.DevNotice
   alias Hologram.Page
@@ -140,7 +140,8 @@ defmodule Hologram.Controller do
   `build_page_data_payload/1`), so the two cannot drift apart: the chunks, the page digest, the
   mount data and the realtime bookkeeping, every term among them in Hologram's term format as a
   nested JSON value. Without the tree, which the markup itself is. The document-wide values a
-  navigation already has join them: the asset manifest, the CSRF token, the identity tag (see
+  navigation already has join them: the asset manifest, the digest of the build's chunks (see
+  `Hologram.Assets.ChunkRegistry.lookup_chunks_digest/0`), the CSRF token, the identity tag (see
   `Hologram.Runtime.Session.identity_tag/1`), the instance id, the data layer's replica id with
   the token proving it was minted for this session, and the sealed statement of the user (see
   `Hologram.Runtime.Session.seal_user/1`).
@@ -162,6 +163,7 @@ defmodule Hologram.Controller do
     |> page_fields()
     |> Map.merge(%{
       assetManifest: Jason.Fragment.new(asset_manifest_json),
+      chunksDigest: ChunkRegistry.lookup_chunks_digest(),
       csrfToken: csrf_token,
       identityTag: identity_tag,
       instanceId: instance_id,
@@ -272,8 +274,8 @@ defmodule Hologram.Controller do
   """
   @spec extract_params(String.t(), module) :: %{String.t() => String.t()}
   def extract_params(url_path, page_module) do
-    route_segments = String.split(page_module.__route__(), "/")
-    url_path_segments = String.split(url_path, "/")
+    route_segments = String.split(page_module.__route__(), "/", trim: true)
+    url_path_segments = String.split(url_path, "/", trim: true)
 
     route_segments
     |> Enum.zip(url_path_segments)
@@ -1863,7 +1865,7 @@ defmodule Hologram.Controller do
     # The row is filed under the tab's model, by its bundle's sync code.
     {user_rows, sync_tokens_digest} =
       Renderer.try_session_user_rows(user_id, fn ->
-        client_identity.data_model_digest == Model.digest() and
+        client_identity.data_model_digest == History.client_digest() and
           client_identity.protocol_version == Frame.protocol_version()
       end)
 
@@ -2386,7 +2388,7 @@ defmodule Hologram.Controller do
   defp other_build?(%{data_model_digest: nil}), do: false
 
   defp other_build?(%{data_model_digest: data_model_digest, protocol_version: protocol_version}) do
-    data_model_digest != Model.digest() or protocol_version != Frame.protocol_version()
+    data_model_digest != History.client_digest() or protocol_version != Frame.protocol_version()
   end
 
   # No page for the client to file, and no page-data header, so the client loads the page as a new

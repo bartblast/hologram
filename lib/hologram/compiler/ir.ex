@@ -641,8 +641,14 @@ defmodule Hologram.Compiler.IR do
   end
 
   def for_term!(term) when is_list(term) do
-    data = Enum.map(term, &for_term!/1)
-    %IR.ListType{data: data}
+    case for_list_cells!(term, []) do
+      {data, nil} ->
+        %IR.ListType{data: data}
+
+      # An improper list becomes nested cons operators, the same IR as the [1, 2 | 3] literal.
+      {data, tail_ir} ->
+        List.foldr(data, tail_ir, &%IR.ConsOperator{head: &1, tail: &2})
+    end
   end
 
   # sobelow_skip ["DOS.Regex"]
@@ -739,6 +745,15 @@ defmodule Hologram.Compiler.IR do
   end
 
   def has_call_to?(_term, _module, _mfas), do: false
+
+  # Walks the list cell by cell rather than through Enum, which raises on an improper list: one
+  # whose last tail is not an empty list. Returns the elements' IR and the improper tail's IR,
+  # or nil for a proper list.
+  defp for_list_cells!([head | tail], acc), do: for_list_cells!(tail, [for_term!(head) | acc])
+
+  defp for_list_cells!([], acc), do: {Enum.reverse(acc), nil}
+
+  defp for_list_cells!(tail, acc), do: {Enum.reverse(acc), for_term!(tail)}
 
   defp build_function_capture_ir(function_capture, module, function) do
     function_capture

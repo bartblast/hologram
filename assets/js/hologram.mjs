@@ -977,8 +977,10 @@ export default class Hologram {
   // Whether the snapshot of the history entry a new document is loaded for can be restored into
   // it: only when the document was loaded by Back or Forward; only for the identity the server
   // has just rendered the document for, since a snapshot taken for another can hold another
-  // user's state; and only into the page and the code it was taken with, as a snapshot that does
-  // not fit mounts from the state the server has just rendered instead. The snapshot is the one
+  // user's state; and only into the page and the code it was taken with, in every build, as a
+  // snapshot that does not fit mounts from the state the server has just rendered instead. The code
+  // is the document's: its page bundle, runtime, data model and chunks, whose digests the boot data
+  // holds, so a snapshot from before a deploy that changed any of them is passed over. The snapshot is the one
   // found under the URL the document was loaded under (see #getPageSnapshot). A Back or Forward load
   // the server redirected has none to restore: in Chrome and Firefox it carries no id to look one up
   // under.
@@ -996,11 +998,12 @@ export default class Hologram {
       isBackForwardLoad &&
       IdentityTracker.isCurrentTag(pageSnapshot.identityTag) &&
       $.#isSnapshotOfDocumentPage(pageSnapshot) &&
-      LiveReload.snapshotFits(
+      LiveReload.snapshotMatches(
         pageSnapshot,
         globalThis.Hologram.initialPageDigest,
         $.#runtimeDigest(),
         $.#dataModelBundleDigest(),
+        $.#chunksDigest(),
       )
     );
   }
@@ -1266,6 +1269,7 @@ export default class Hologram {
     const bootData = JSON.parse(block.textContent);
 
     globalThis.Hologram.assetManifest = bootData.assetManifest;
+    globalThis.Hologram.chunksDigest = bootData.chunksDigest;
     globalThis.Hologram.csrfToken = bootData.csrfToken;
     globalThis.Hologram.identityTag = bootData.identityTag;
     globalThis.Hologram.initialChunkDigests = bootData.chunks;
@@ -2024,6 +2028,11 @@ export default class Hologram {
   // Mirrors Hologram.Router.Helpers.chunk_bundle_path/1
   static #chunkBundlePath(chunkDigest) {
     return `/hologram/chunk-${chunkDigest}.js`;
+  }
+
+  // The digest of the chunk files of the build the document was served from, sent in the boot data.
+  static #chunksDigest() {
+    return globalThis.Hologram.chunksDigest ?? null;
   }
 
   static #dataModelBundleDigest() {
@@ -2931,12 +2940,16 @@ export default class Hologram {
     MountGate.cancel();
     MountGate.require([]);
 
-    // Asked for now, so that they load while the server is asked for the page's bundle.
-    const snapshotChunksLoaded = $.#loadSnapshotChunks(pageSnapshot);
-
     // Closes the transition. A snapshot is restored only once its chunks are in, so that one that
-    // cannot be restored leaves the tab as it was, and the entry's page is asked for instead.
-    const mount = async (isPageModuleRegistered, pageBundleDigests) => {
+    // cannot be restored leaves the tab as it was, and the entry's page is asked for instead. The
+    // chunks are asked for only once the snapshot has passed every check of its code: an old
+    // snapshot's chunks can still come from the HTTP cache, and loaded they would define old struct
+    // code over the current one.
+    const mount = async (
+      isPageModuleRegistered,
+      pageBundleDigests,
+      snapshotChunksLoaded,
+    ) => {
       const loaded = await snapshotChunksLoaded;
 
       // A later navigation took over meanwhile, or the page's bundle failed to load, which ended
@@ -3001,34 +3014,71 @@ export default class Hologram {
     if ($.#isPageModuleRegistered(pageModule)) {
       MountGate.require([]);
 
-      return mount(true, []);
+      return mount(true, [], $.#loadSnapshotChunks(pageSnapshot));
     }
 
-    await Client.fetchPageDigest(
-      pageModule,
-      (pageDigest) => {
-        // The scripts required and the mount waiting are the later navigation's by now.
-        if (isSuperseded()) {
-          return null;
-        }
+    // Whether the failure callback ran through: the request's promise reports the same failure.
+    let hasFailed = false;
 
-        LiveReload.recordPageBundle(pageModule, pageDigest);
+    try {
+      await Client.fetchPageDigest(
+        pageModule,
+        (pageDigest) => {
+          // The scripts required and the mount waiting are the later navigation's by now.
+          if (isSuperseded()) {
+            return null;
+          }
 
-        MountGate.require([pageDigest]);
-        $.#requestPageBundle(pageModule, pageDigest);
+          // The snapshot was taken with another bundle of the page than the one the server serves
+          // it under now (see #isSnapshotOutdated), so it gives way to the entry's page, the way a
+          // snapshot that cannot be restored does in mount. The bundle is not asked for: the page
+          // the server renders brings its own.
+          if (pageDigest !== (pageSnapshot.pageDigest ?? null)) {
+            if ($.#isStopped() || $.#entryUrl() !== entryUrl) {
+              return $.#loadAfresh(navigation, null);
+            }
 
-        return mount(false, [pageDigest]);
-      },
-      (_resp) => {
-        // The mount that would have closed this transition is never going to run.
-        $.deadEpochs.add(epoch);
+            return $.#loadHistoryEntryPage(
+              historyEntryId,
+              pageSnapshot,
+              epoch,
+              navigation,
+            );
+          }
 
-        throw new HologramRuntimeError(
-          "Failed to fetch page bundle path for: " +
-            Interpreter.inspect(pageModule),
-        );
-      },
-    );
+          // Asked for before the bundle, so that both load together.
+          const snapshotChunksLoaded = $.#loadSnapshotChunks(pageSnapshot);
+
+          LiveReload.recordPageBundle(pageModule, pageDigest);
+
+          MountGate.require([pageDigest]);
+          $.#requestPageBundle(pageModule, pageDigest);
+
+          return mount(false, [pageDigest], snapshotChunksLoaded);
+        },
+        // The server didn't name the page's bundle: the socket is down, the answer timed out, or
+        // the lookup failed, the page being one a deploy removed or renamed, which closes the
+        // socket. Nothing says the snapshot can be restored, so the entry is loaded afresh, the way
+        // a snapshot that cannot be read back is.
+        () => {
+          // When superseded, the scripts required and the mount waiting are the later navigation's.
+          if (!isSuperseded()) {
+            // The mount that would have closed this transition is never going to run.
+            $.deadEpochs.add(epoch);
+            $.#loadAfresh(navigation, null);
+          }
+
+          // Last, so that a throw from this callback itself still surfaces: with the socket down,
+          // the request calls it inside its promise's executor, which turns the throw into the
+          // promise's failure.
+          hasFailed = true;
+        },
+      );
+    } catch (error) {
+      if (!hasFailed) {
+        throw error;
+      }
+    }
   }
 
   // Hands a page to the browser: as a new history entry, or in place of the entry the tab is on
@@ -3626,17 +3676,38 @@ export default class Hologram {
   }
 
   // Whether a snapshot Back or Forward is about to restore was taken with code other than the
-  // page's current one, or the tab holds the page's code in an older version: either way, the
-  // page is loaded afresh instead. Asks the server which bundle serves the page now, which is worth
-  // a round trip only where live reload runs; if no answer comes, the snapshot is restored as it
-  // always was.
+  // code the page would run on now, or the tab holds the page's code in an older version: either
+  // way, the page is loaded afresh instead.
   //
-  // An error page's snapshot is always outdated where live reload runs. The page it stands in for
+  // In every build the snapshot's runtime, data model and chunks are compared with the document's,
+  // and its page bundle with the one the tab holds for the page, with no round trip. When the tab
+  // holds none, the page bundle is compared with the server's answer once the tab asks which
+  // bundle serves the page (see handlePopstateEvent), so it passes here.
+  //
+  // Where live reload runs, the server is asked which bundle serves the page now instead, since
+  // the page's code changes under a tab that holds it; if no answer comes, the snapshot is checked
+  // as in every build. An error page's snapshot is always outdated there. The page it stands in for
   // decided to deny the request, and the snapshot doesn't hold which code of that page decided, so
   // the requested page is asked for again, which also runs its middleware with its current code.
   static async #isSnapshotOutdated(pageSnapshot) {
+    const isOutdatedLocally = () => {
+      const pageModule = pageSnapshot.pageModule;
+
+      const pageDigest = $.#isPageModuleRegistered(pageModule)
+        ? LiveReload.heldPageDigest(pageModule)
+        : (pageSnapshot.pageDigest ?? null);
+
+      return !LiveReload.snapshotMatches(
+        pageSnapshot,
+        pageDigest,
+        $.#runtimeDigest(),
+        $.#dataModelBundleDigest(),
+        $.#chunksDigest(),
+      );
+    };
+
     if (!globalThis.Hologram.config.liveReload) {
-      return false;
+      return isOutdatedLocally();
     }
 
     if (pageSnapshot.requestedPage) {
@@ -3648,15 +3719,16 @@ export default class Hologram {
     try {
       currentPageDigest = await Client.fetchPageDigest(pageSnapshot.pageModule);
     } catch {
-      return false;
+      return isOutdatedLocally();
     }
 
     return (
-      !LiveReload.snapshotFits(
+      !LiveReload.snapshotMatches(
         pageSnapshot,
         currentPageDigest,
         $.#runtimeDigest(),
         $.#dataModelBundleDigest(),
+        $.#chunksDigest(),
       ) ||
       LiveReload.holdsOldPageBundle(pageSnapshot.pageModule, currentPageDigest)
     );
@@ -4885,6 +4957,7 @@ export default class Hologram {
       LiveReload.heldPageDigest(pageSnapshot.pageModule),
       $.#runtimeDigest(),
       $.#dataModelBundleDigest(),
+      $.#chunksDigest(),
     );
 
     Hologram.dataLayer?.restoreAnswers(fits ? pageSnapshot.lazyAnswers : []);
@@ -5097,6 +5170,9 @@ export default class Hologram {
       chunkDigests: Array.from($.#chunkDigests).filter((digest) =>
         ScriptRegistry.isLoaded([digest]),
       ),
+      // The digest of every chunk file of the build the document was served from (see
+      // Hologram.Assets.ChunkRegistry), so that struct code from another build passes it over.
+      chunksDigest: $.#chunksDigest(),
       componentRegistryEntries: ComponentRegistry.entries,
       dataModelBundleDigest: $.#dataModelBundleDigest(),
       // The identity the page's state was produced for. The snapshot is restored only for it: in

@@ -16,6 +16,7 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Entity.Model
   alias Hologram.LiveReload
   alias Hologram.LiveReload.Diagnostic
+  alias Hologram.Migration.History
   alias Hologram.Migrator.Dev
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
@@ -956,6 +957,18 @@ defmodule Hologram.ControllerTest do
 
       assert extract_params(url_path, Module1) == %{"aaa" => "hello world", "bbb" => "foo/bar"}
     end
+
+    test "ignores a trailing slash" do
+      url_path = "/hologram-test-fixtures-runtime-controller-module1/111/ccc/222/"
+
+      assert extract_params(url_path, Module1) == %{"aaa" => "111", "bbb" => "222"}
+    end
+
+    test "extracts params from URL path without a leading slash" do
+      url_path = "hologram-test-fixtures-runtime-controller-module1/111/ccc/222"
+
+      assert extract_params(url_path, Module1) == %{"aaa" => "111", "bbb" => "222"}
+    end
   end
 
   describe "apply_cookie_ops/2" do
@@ -1188,6 +1201,7 @@ defmodule Hologram.ControllerTest do
                :actorKey,
                :assetManifest,
                :chunks,
+               :chunksDigest,
                :componentRegistry,
                :csrfToken,
                :identityTag,
@@ -1276,6 +1290,7 @@ defmodule Hologram.ControllerTest do
       assert decoded["actorKey"] == "u02x9QDX4pOzriCIlt0xKjn"
 
       assert decoded["chunks"] == ["AAAAAAAA"]
+      assert decoded["chunksDigest"] == "fedcba9876543210fedcba9876543210"
       assert decoded["csrfToken"] == "my_csrf_token"
       assert decoded["identityTag"] == "my_identity_tag"
       assert decoded["userSeal"] == "my_user_seal"
@@ -1629,6 +1644,12 @@ defmodule Hologram.ControllerTest do
     # A scheme with no authority still names something other than a path within this app.
     test "resolves a target carrying a scheme to no module" do
       to = "https://" <> Module4.__route__()
+
+      assert resolve_redirect_target(to) == {:redirect, to, nil, nil}
+    end
+
+    test "resolves a path with an empty segment to no module" do
+      to = "/hologram-test-fixtures-runtime-controller-module1//111/ccc/222"
 
       assert resolve_redirect_target(to) == {:redirect, to, nil, nil}
     end
@@ -8110,6 +8131,26 @@ defmodule Hologram.ControllerTest do
 
       assert_page(conn)
       assert_received :page_init_ran
+    end
+
+    # A migration that ends at the same model can still change what its rows mean, so a tab of the
+    # same model built from fewer migration files runs another build.
+    test "refuses a tab of the server's data model built from other migration files" do
+      on_exit(&History.reset_cache/0)
+
+      :persistent_term.put(
+        {History, :client_digest, Model.digest()},
+        History.client_digest(Model.digest(), ["20260101000000000"])
+      )
+
+      conn =
+        request_page_from_build(
+          data_model_digest: Model.digest(),
+          protocol_version: Frame.protocol_version()
+        )
+
+      assert_refused(conn)
+      refute_received :page_init_ran
     end
 
     test "answers a tab with no data layer with the page" do

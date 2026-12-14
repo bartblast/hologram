@@ -9,6 +9,7 @@ defmodule Hologram.Sync.FrameTest do
   alias Hologram.Entity
   alias Hologram.Entity.Metadata
   alias Hologram.Entity.Model
+  alias Hologram.Migration.History
   alias Hologram.Policy
   alias Hologram.Sync.PackedIds
   alias Hologram.Sync.WireData
@@ -67,6 +68,16 @@ defmodule Hologram.Sync.FrameTest do
     :persistent_term.put(QueryCacheStub.persistent_term_key(), %{permission_checking?: true})
 
     on_exit(fn -> :persistent_term.erase(QueryCacheStub.persistent_term_key()) end)
+  end
+
+  # The running build's client digest, stood in its cache as one of a build with migration files,
+  # which differs from the model's own digest.
+  @client_digest "0123456789abcdef0123456789abcdef"
+
+  defp stand_client_digest do
+    on_exit(&History.reset_cache/0)
+
+    :persistent_term.put({History, :client_digest, Model.digest()}, @client_digest)
   end
 
   describe "deltas/4" do
@@ -506,10 +517,12 @@ defmodule Hologram.Sync.FrameTest do
              }
     end
 
-    test "stamps the model the values were read under" do
+    test "stamps the client digest of the build the values were read under" do
+      stand_client_digest()
+
       envelope = encode_deltas_envelope(42, @cursor, [], nil, nil, nil)
 
-      assert String.contains?(envelope, Model.digest())
+      assert envelope_data(envelope)["data_model_digest"] == @client_digest
     end
 
     test "stamps the protocol version the frame is spelled in" do
@@ -824,6 +837,14 @@ defmodule Hologram.Sync.FrameTest do
 
       assert encode_synced_envelope(42, {:types, [Module2], nil}, nil, nil, nil) ==
                "event: synced\nid: 42\ndata: #{encoded}\n\n"
+    end
+
+    test "stamps the client digest of the build the server runs" do
+      stand_client_digest()
+
+      envelope = encode_synced_envelope(42, :all, nil, nil, nil)
+
+      assert envelope_data(envelope)["data_model_digest"] == @client_digest
     end
 
     test "names every entity type it says is complete, the way a frame names a row's type" do

@@ -98,6 +98,12 @@ defmodule Hologram.Runtime.DeserializerTest do
       assert deserialize_stored(json) == %{__struct__: Hologram.File, path: "a.txt"}
     end
 
+    test "improper list" do
+      assert [1, 2 | 3]
+             |> Serializer.serialize_for_storage!()
+             |> deserialize_stored() == [1, 2 | 3]
+    end
+
     test "Hologram.Query struct" do
       query = %Hologram.Query{entity: Module1, trust: true}
 
@@ -263,6 +269,24 @@ defmodule Hologram.Runtime.DeserializerTest do
     test "list" do
       data = %{"t" => "l", "d" => ["i1", "f2.34"]}
       assert deserialize(4, data) == [1, 2.34]
+    end
+
+    test "list, improper" do
+      data = %{"t" => "il", "d" => ["i1", "i2"]}
+      assert deserialize(4, data) == [1 | 2]
+    end
+
+    test "list, improper, with more items" do
+      data = %{"t" => "il", "d" => ["i1", "i2", "i3"]}
+      assert deserialize(4, data) == [1, 2 | 3]
+    end
+
+    test "list, improper, with fewer than 2 items" do
+      data = %{"t" => "il", "d" => ["i1"]}
+
+      assert_raise FunctionClauseError, fn ->
+        deserialize(4, data)
+      end
     end
 
     test "map" do

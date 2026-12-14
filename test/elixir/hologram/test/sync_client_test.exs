@@ -3,10 +3,12 @@ defmodule Hologram.Test.SyncClientTest do
 
   import Hologram.Test.SyncClient
 
+  alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Sync.Frame
   alias Hologram.Sync.Request
   alias Hologram.Test.SyncClient
+  alias Hologram.WriteBatch.Envelope
 
   defp client_holding(frames) do
     %SyncClient{frames: frames, request_id: make_ref()}
@@ -104,6 +106,25 @@ defmodule Hologram.Test.SyncClientTest do
       params = greeting_params(page: "MyApp.BoardPage")
 
       refute Keyword.has_key?(params, :cursor)
+    end
+
+    test "names the replica pair a tab holds" do
+      params =
+        greeting_params(
+          page: "MyApp.BoardPage",
+          replica_id: "my_replica_id",
+          replica_token: "my_replica_token"
+        )
+
+      assert params[:replica_id] == "my_replica_id"
+      assert params[:replica_token] == "my_replica_token"
+    end
+
+    test "names no replica pair unless told to" do
+      params = greeting_params(page: "MyApp.BoardPage")
+
+      refute Keyword.has_key?(params, :replica_id)
+      refute Keyword.has_key?(params, :replica_token)
     end
   end
 
@@ -212,6 +233,48 @@ defmodule Hologram.Test.SyncClientTest do
     end
   end
 
+  describe "post_write_batch/4" do
+    # A host's JSON parser would read a body sent as JSON before the write route reads it itself,
+    # and the route would find none. The browser sends no content type; :httpc always sends one, so
+    # it sends one no parser takes. Answered by a bare socket that hands the request it got to the
+    # test.
+    test "sends the batch with a content type no host parser reads" do
+      {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+      {:ok, port} = :inet.port(listener)
+      test_pid = self()
+
+      Task.start_link(fn ->
+        {:ok, socket} = :gen_tcp.accept(listener)
+        send(test_pid, {:request, receive_request(socket, "")})
+
+        :ok =
+          :gen_tcp.send(
+            socket,
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n" <>
+              "content-length: 2\r\nconnection: close\r\n\r\n{}"
+          )
+
+        :gen_tcp.close(socket)
+      end)
+
+      session = %{
+        boot_data: %{"actorKey" => "u0123", "replicaId" => "r1", "replicaToken" => "t1"},
+        cookie: "my_cookie",
+        csrf_token: "my_csrf_token"
+      }
+
+      batch = %{batch_id: "b1", data_model_digest: "d1", instance_id: "i1", seq: 1, writes: []}
+
+      assert post_write_batch("http://127.0.0.1:#{port}", session, batch, 5_000) ==
+               {:ok, 200, %{}}
+
+      assert_received {:request, request}
+
+      assert request =~ ~r/^content-type: application\/octet-stream\r$/mi
+      assert request =~ ~r/^x-csrf-token: my_csrf_token\r$/mi
+    end
+  end
+
   describe "subscribe/5" do
     test "raises for a client whose page gave it no CSRF token" do
       client = client_holding([])
@@ -269,6 +332,99 @@ defmodule Hologram.Test.SyncClientTest do
                Request.decode(request)
 
       assert Request.decode_args(encoded_args) == [:open, 2]
+    end
+  end
+
+  describe "write_batch_body/2" do
+    setup do
+      session = %{
+        boot_data: %{
+          "actorKey" => "u0123",
+          "csrfToken" => "my_csrf_token",
+          "instanceId" => "my_page_instance",
+          "replicaId" => "my_replica_id",
+          "replicaToken" => "my_replica_token"
+        },
+        cookie: "my_cookie",
+        csrf_token: "my_csrf_token"
+      }
+
+      writes = [%{"op" => "update", "type" => "MyApp.Board"}]
+
+      [session: session, writes: writes]
+    end
+
+    test "names the batch, the page's actor and replica pair, and this build's model", %{
+      session: session,
+      writes: writes
+    } do
+      batch = %{
+        batch_id: "my_batch_id",
+        instance_id: "my_stream_instance",
+        seq: 3,
+        writes: writes
+      }
+
+      assert write_batch_body(session, batch) == %{
+               "actor_key" => "u0123",
+               "batch_id" => "my_batch_id",
+               "data_model_digest" => Model.digest(),
+               "instance_id" => "my_stream_instance",
+               "replica_id" => "my_replica_id",
+               "replica_token" => "my_replica_token",
+               "seq" => 3,
+               "writes" => writes
+             }
+    end
+
+    test "names the page's instance when the batch names none", %{
+      session: session,
+      writes: writes
+    } do
+      batch = %{batch_id: "my_batch_id", seq: 1, writes: writes}
+
+      assert write_batch_body(session, batch)["instance_id"] == "my_page_instance"
+    end
+
+    test "speaks as a stale client when told to", %{session: session, writes: writes} do
+      batch = %{batch_id: "my_batch_id", data_model_digest: "a3f9c2", seq: 1, writes: writes}
+
+      assert write_batch_body(session, batch)["data_model_digest"] == "a3f9c2"
+    end
+
+    test "is a batch the server reads", %{session: session} do
+      batch_id = Entity.generate_id()
+      replica_id = UUID.uuid4()
+      batch = %{batch_id: batch_id, seq: 2, writes: []}
+      session = put_in(session, [:boot_data, "replicaId"], replica_id)
+
+      body =
+        session
+        |> write_batch_body(batch)
+        |> Jason.encode!()
+        |> Jason.decode!()
+
+      assert {:ok, %{batch_id: ^batch_id, replica_id: ^replica_id, seq: 2}} =
+               Envelope.identity(body)
+    end
+
+    test "raises for a session whose page gave it no boot data", %{writes: writes} do
+      session = %{boot_data: nil, cookie: "my_cookie", csrf_token: nil}
+      batch = %{batch_id: "my_batch_id", seq: 1, writes: writes}
+
+      assert_raise RuntimeError,
+                   "the session has no boot data, since its page is no Hologram page",
+                   fn -> write_batch_body(session, batch) end
+    end
+  end
+
+  # Reads up to the end of the request's headers.
+  defp receive_request(socket, received) do
+    if String.contains?(received, "\r\n\r\n") do
+      received
+    else
+      {:ok, data} = :gen_tcp.recv(socket, 0, 5_000)
+      receive_request(socket, received <> data)
     end
   end
 end

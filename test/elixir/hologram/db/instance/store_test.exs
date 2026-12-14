@@ -150,6 +150,21 @@ defmodule Hologram.DB.Instance.StoreTest do
     end
   end
 
+  describe "doubts/1" do
+    test "returns nil when nothing was put" do
+      start_supervised!(Store)
+
+      assert doubts("a") == nil
+    end
+
+    test "returns nil for an instance nothing was put for" do
+      start_supervised!(Store)
+      put_new_doubts("a", :atomics.new(1, signed: false))
+
+      assert doubts("b") == nil
+    end
+  end
+
   describe "final_seq/1" do
     test "returns nil when nothing was put" do
       start_supervised!(Store)
@@ -159,7 +174,7 @@ defmodule Hologram.DB.Instance.StoreTest do
 
     test "returns nil for an instance nothing was put for" do
       start_supervised!(Store)
-      put_final_seq("a", {:atomics.new(1, signed: true), "log"})
+      put_final_seq("a", {:atomics.new(2, signed: true), "log", nil})
 
       assert final_seq("b") == nil
     end
@@ -214,11 +229,34 @@ defmodule Hologram.DB.Instance.StoreTest do
     end
   end
 
+  describe "put_new_doubts/2" do
+    test "keeps the counter put first for the instance" do
+      start_supervised!(Store)
+      first = :atomics.new(1, signed: false)
+
+      assert put_new_doubts("a", first) == :ok
+      assert put_new_doubts("a", :atomics.new(1, signed: false)) == :ok
+
+      assert doubts("a") == first
+    end
+
+    test "keeps what another process puts" do
+      start_supervised!(Store)
+      counter = :atomics.new(1, signed: false)
+
+      fn -> put_new_doubts("a", counter) end
+      |> Task.async()
+      |> Task.await()
+
+      assert doubts("a") == counter
+    end
+  end
+
   describe "put_final_seq/2" do
     test "keeps what was put last for the instance" do
       start_supervised!(Store)
-      first = {:atomics.new(1, signed: true), "first_log"}
-      second = {:atomics.new(1, signed: true), "second_log"}
+      first = {:atomics.new(2, signed: true), "first_log", nil}
+      second = {:atomics.new(2, signed: true), "second_log", "second_log/1"}
 
       assert put_final_seq("a", first) == :ok
       assert put_final_seq("a", second) == :ok
@@ -228,7 +266,7 @@ defmodule Hologram.DB.Instance.StoreTest do
 
     test "keeps what another process puts" do
       start_supervised!(Store)
-      published = {:atomics.new(1, signed: true), "log"}
+      published = {:atomics.new(2, signed: true), "log", "log/1"}
 
       fn -> put_final_seq("a", published) end
       |> Task.async()
