@@ -72,10 +72,10 @@ describe("ActionLock", () => {
     });
 
     it("answers a token of an action that hasn't ended, with no batch yet", () => {
-      assert.deepStrictEqual(ActionLock.acquire(), {
-        batch: null,
-        isEnded: false,
-      });
+      const token = ActionLock.acquire();
+
+      assert.isNull(token.batch);
+      assert.isFalse(token.isEnded);
     });
   });
 
@@ -351,6 +351,36 @@ describe("ActionLock", () => {
       ActionLock.reset();
 
       assert.isFalse(ActionLock.isHeld());
+    });
+
+    it("keeps a stop made before it from resuming", async () => {
+      const task = pendingPromise();
+
+      ActionLock.acquire();
+      const resumed = ActionLock.suspend(task.promise);
+
+      await Promise.resolve();
+
+      ActionLock.reset();
+      task.settle("value");
+
+      assert.equal(await outcomeWithinMicrotasks(() => resumed), "pending");
+      assert.isFalse(ActionLock.isHeld());
+    });
+
+    it("leaves a stop made after it to resume", async () => {
+      const task = pendingPromise();
+
+      ActionLock.reset();
+      ActionLock.acquire();
+      const resumed = ActionLock.suspend(task.promise);
+
+      await Promise.resolve();
+
+      task.settle("value");
+
+      assert.equal(await outcomeWithinMicrotasks(() => resumed), "resolved");
+      assert.isTrue(ActionLock.isHeld());
     });
   });
 

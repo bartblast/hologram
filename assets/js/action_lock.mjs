@@ -41,6 +41,9 @@ export default class ActionLock {
     wake: () => {},
   };
 
+  // How many times reset() has run. A token made before the last reset is stale (see reset).
+  static #resetCount = 0;
+
   // Actions whose task settled while another one held the lock, oldest first, each waiting for the
   // lock to come back to it.
   static #resumers = [];
@@ -53,7 +56,7 @@ export default class ActionLock {
   // carries the batch the action opened and whether the action has ended, and every later step
   // checks it, so a stop or an end that isn't the holder's changes nothing.
   static acquire() {
-    const token = {batch: null, isEnded: false};
+    const token = {batch: null, isEnded: false, resetCount: $.#resetCount};
 
     $.#holder = token;
 
@@ -101,8 +104,11 @@ export default class ActionLock {
     return $.#unapplied.length;
   }
 
+  // A stop made before the reset never resumes: its action belongs to the state the reset
+  // cleared.
   static reset() {
     $.#holder = null;
+    $.#resetCount += 1;
     $.#resumers = [];
     $.#unapplied = [];
   }
@@ -198,7 +204,11 @@ export default class ActionLock {
   static #resume(suspension, proceed) {
     const {state, token} = suspension;
 
-    if (state === "abandoned" || token.isEnded) {
+    if (
+      state === "abandoned" ||
+      token.isEnded ||
+      token.resetCount !== $.#resetCount
+    ) {
       suspension.state = "abandoned";
       return;
     }
