@@ -454,9 +454,11 @@ defmodule Hologram.CompilerTest do
   end
 
   # Reproduces what the compile Phoenix's reloader runs leaves behind: the protocol loaded from its
-  # own beam while its consolidated beam is back on the code path. Returns the own beam path and the
-  # consolidated one, and restores the consolidated module when the test exits.
-  defp load_protocol_from_own_beam(protocol) do
+  # own beam while its consolidated beam is back on the code path. With `off_code_path: true` the
+  # consolidated dir stays off the code path, as it is during mix compile until Mix puts it there.
+  # Returns the own beam path and the consolidated one, and restores the consolidated dir and module
+  # when the test exits.
+  defp load_protocol_from_own_beam(protocol, opts \\ []) do
     consolidated_beam_path = :code.which(protocol)
 
     # The test build consolidates protocols.
@@ -474,9 +476,13 @@ defmodule Hologram.CompilerTest do
     :code.delete(protocol)
     Code.delete_path(consolidated_dir)
     {:module, ^protocol} = Code.ensure_loaded(protocol)
-    Code.prepend_path(consolidated_dir)
+
+    unless opts[:off_code_path] do
+      Code.prepend_path(consolidated_dir)
+    end
 
     on_exit(fn ->
+      Code.prepend_path(consolidated_dir)
       :code.purge(protocol)
       :code.delete(protocol)
       {:module, ^protocol} = Code.ensure_loaded(protocol)
@@ -4719,6 +4725,18 @@ defmodule Hologram.CompilerTest do
       refute PLT.get!(ir_plt, protocol) == IR.for_module(protocol, own_beam_path)
     end
 
+    test "builds a protocol's IR from its consolidated beam while the consolidated dir is off the code path" do
+      protocol = Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
+
+      {own_beam_path, consolidated_beam_path} =
+        load_protocol_from_own_beam(protocol, off_code_path: true)
+
+      ir_plt = build_ir_plt(modules: [protocol])
+
+      assert PLT.get!(ir_plt, protocol) == IR.for_module(protocol, consolidated_beam_path)
+      refute PLT.get!(ir_plt, protocol) == IR.for_module(protocol, own_beam_path)
+    end
+
     test "hides the server-only defaults of an entity type" do
       ir_plt = build_ir_plt(modules: [ReadersReport])
 
@@ -5139,6 +5157,18 @@ defmodule Hologram.CompilerTest do
     test "reads a protocol from its consolidated beam when the VM loaded it from its own beam" do
       protocol = Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
       {own_beam_path, consolidated_beam_path} = load_protocol_from_own_beam(protocol)
+
+      plt = build_module_info_plt!(PLT.start(), nil)
+
+      assert PLT.get!(plt, protocol) == Reflection.beam_info(consolidated_beam_path)
+      refute PLT.get!(plt, protocol) == Reflection.beam_info(own_beam_path)
+    end
+
+    test "reads a protocol from its consolidated beam while the consolidated dir is off the code path" do
+      protocol = Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
+
+      {own_beam_path, consolidated_beam_path} =
+        load_protocol_from_own_beam(protocol, off_code_path: true)
 
       plt = build_module_info_plt!(PLT.start(), nil)
 
@@ -10970,8 +11000,9 @@ defmodule Hologram.CompilerTest do
     test "checks a module that left the listing while the VM still has its beam", %{
       empty_diff: empty_diff
     } do
-      # A consolidated protocol whose directory is off the code path for a moment is listed nowhere,
-      # yet the VM loads it from another beam.
+      # A consolidated protocol whose directory is off the code path for a moment, in an umbrella,
+      # where Mix's consolidation dir is not read, is listed nowhere, yet the VM loads it from another
+      # beam.
       beam_path = :code.which(Hologram.Reflection)
 
       old_info = %{Reflection.beam_info(beam_path) | digest: 1}
