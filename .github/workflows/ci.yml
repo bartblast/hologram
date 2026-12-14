@@ -186,15 +186,24 @@ jobs:
   lib_compile_task_tests:
     runs-on: ${{ matrix.os }}
     if: ${{ !github.event.pull_request.draft }}
-    timeout-minutes: 45
-    name: Lib Compile Task Tests on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}
+    timeout-minutes: 25
+    name: Lib Compile Task Tests (${{ matrix.part }}) on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}
     strategy:
       fail-fast: false
       # Mix.Tasks.Compile.HologramTest (tagged :compile_task) is most of the lib suite's serial
-      # phase, and a test module cannot be split across jobs, so it runs in a job of its own on
-      # every tier, alongside the rest of the suite. The split is by tag rather than with
-      # --partitions, which sorts the test files and deals them out in turn: the module's job
-      # would then also get every Nth other file.
+      # phase, so it runs in a job of its own on every tier, alongside the rest of the suite. The
+      # split is by tag rather than with --partitions, which sorts the test files and deals them
+      # out in turn: the module's job would then also get every Nth other file.
+      #
+      # --partitions deals out whole files, so it can't split the module itself. The two slowest
+      # tiers split it by tag instead, into the kept compile state tests (tagged
+      # :kept_compile_state) and the rest, about 54% and 46% of the time. Each half pays for its
+      # own setup_all compile. The other two tiers take about 9.5 minutes in one job, under the
+      # slowest other jobs of a run, and every job takes a slot of the 40-job limit, so they
+      # stay whole. Split another tier when its job becomes the slowest of a run.
+      #
+      # A split tier must list both parts: a missing one runs its tests in no job and nothing
+      # fails. The other tests part excludes the tag, so a new describe lands there.
       #
       # The module's file is named in the test step rather than selected with
       # --only compile_task: selecting by tag makes ExUnit load every test file of the suite
@@ -206,15 +215,33 @@ jobs:
           - os: ubuntu-latest
             elixir: "1.19.5"
             otp: "28.5"
+            part: kept compile state
+            filter: "--only kept_compile_state"
+          - os: ubuntu-latest
+            elixir: "1.19.5"
+            otp: "28.5"
+            part: other tests
+            filter: "--exclude kept_compile_state"
           - os: ubuntu-latest
             elixir: "1.20.0"
             otp: "28.5"
+            part: all tests
+            filter: ""
           - os: ubuntu-latest
             elixir: "1.20.0"
             otp: "29.0"
+            part: all tests
+            filter: ""
           - os: windows-2022
             elixir: "1.20.0"
             otp: "29.0"
+            part: kept compile state
+            filter: "--only kept_compile_state"
+          - os: windows-2022
+            elixir: "1.20.0"
+            otp: "29.0"
+            part: other tests
+            filter: "--exclude kept_compile_state"
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
@@ -267,8 +294,8 @@ jobs:
       # --exclude database tells the suite's test helper not to boot the database, so this job
       # needs no server.
       - name: Run lib compile task tests
-        timeout-minutes: 35
-        run: mix test --warnings-as-errors --exclude database test/elixir/mix/tasks/compile/hologram_test.exs
+        timeout-minutes: 20
+        run: mix test --warnings-as-errors --exclude database ${{ matrix.filter }} test/elixir/mix/tasks/compile/hologram_test.exs
 
   lib_database_tests:
     runs-on: ${{ matrix.os }}
