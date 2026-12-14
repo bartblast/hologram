@@ -8,6 +8,7 @@ import {
   assertCallbackCantWaitError,
   asyncFunFixture,
   buildArgumentErrorMsg,
+  buildCantWaitErrorMsg,
   callsInOrder,
   catchAsync,
   contextFixture,
@@ -2850,6 +2851,26 @@ describe("Erlang_Binary", () => {
         ),
       );
     });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("passes on the can't-wait error a callback inside the fun raises", () => {
+      const inner = asyncFunFixture(["matched"], (_context) =>
+        Bitstring.fromText("x"),
+      );
+
+      const fun = syncFunFixture(["matched"], (_context) =>
+        Interpreter.raiseCallbackCantWaitError(Promise.resolve(), inner),
+      );
+
+      assertCallbackCantWaitError(() =>
+        Erlang_Binary["replace/4"](
+          Bitstring.fromText("abc"),
+          Bitstring.fromText("b"),
+          fun,
+          Type.list(),
+        ),
+      );
+    });
   });
 
   // The server has no async version, so these have no Elixir consistency
@@ -3013,6 +3034,23 @@ describe("Erlang_Binary", () => {
         () => replace(subject, pattern, replacement, global),
         "ArgumentError",
         buildArgumentErrorMsg(4, "invalid options"),
+      );
+    });
+
+    it("passes on the can't-wait error a callback inside the callback raises", async () => {
+      const inner = asyncFunFixture(["matched"], bracket);
+
+      const replacement = asyncFunFixture(["matched"], (_context) =>
+        Interpreter.raiseCallbackCantWaitError(Promise.resolve(), inner),
+      );
+
+      await assertBoxedErrorAsync(
+        () => replace(subject, pattern, replacement, global),
+        "Hologram.MisuseError",
+        buildCantWaitErrorMsg(
+          "the anonymous function in MyModule",
+          "it was called from code that can't wait for it",
+        ),
       );
     });
 

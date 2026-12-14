@@ -993,8 +993,17 @@ const Erlang_Binary = {
           // OTP's replace/4 ends its body with a catch-all over every kind, so
           // whatever the replacement fun raises, throws or exits with leaves
           // this function as badarg instead. A fault in the runtime itself is
-          // not one of those and is carried out unchanged.
-          if (error instanceof HologramBoxedError) {
+          // not one of those and is carried out unchanged, and neither is
+          // Hologram's own misuse error, like the one for a callback inside
+          // the fun that can't be waited for, which nothing raises on the
+          // BEAM.
+          if (
+            error instanceof HologramBoxedError &&
+            !(
+              error.struct &&
+              Type.isStruct(error.struct, "Hologram.MisuseError")
+            )
+          ) {
             raiseBadarg();
           }
 
@@ -1287,9 +1296,12 @@ const Erlang_Binary = {
           matched,
         ]);
       } catch (error) {
-        // Whatever the fun raises, throws or exits with leaves as badarg, as
-        // in the sync version.
-        if (error instanceof HologramBoxedError) {
+        // Whatever the fun raises, throws or exits with leaves as badarg, but
+        // Hologram's own misuse error, as in the sync version.
+        if (
+          error instanceof HologramBoxedError &&
+          !(error.struct && Type.isStruct(error.struct, "Hologram.MisuseError"))
+        ) {
           raiseBadarg();
         }
 
