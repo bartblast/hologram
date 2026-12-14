@@ -14,10 +14,11 @@ const REAL_TIMERS = {
 // test runs, and root afterEach clears the ones still pending and fails the test by name, with
 // where each timer was set.
 //
-// Timers jsdom sets for its own events (storage, selectionchange, toggle) are left out: nothing in
+// Only the timers jsdom sets for storage, selectionchange and toggle events are left out: nothing in
 // the runtime listens to those events, and about 280 tests queue one through Logger and the session
-// storage writes. The guard decides by the timer's direct caller only, so a runtime listener that
-// jsdom's event dispatch calls is still tracked.
+// storage writes. Any other timer jsdom sets counts, like the one for a history move, which fires
+// popstate. The guard decides by the timer's direct caller only, so a runtime listener that jsdom's
+// event dispatch calls is still tracked.
 //
 // Only a passed test's timers are reported. Any other test's are only cleared: a test that failed,
 // or whose beforeEach hook failed, often leaves a deadline or a retry armed, and a throwing root
@@ -42,8 +43,12 @@ function directCaller(callSite) {
   );
 }
 
-function isSetByJsdom(caller) {
-  return /node_modules[\\/]jsdom[\\/]/.test(caller);
+const IGNORED_JSDOM_EVENT_SOURCE =
+  /node_modules[\\/]jsdom[\\/]lib[\\/]jsdom[\\/]living[\\/](?:webstorage[\\/]Storage-impl|selection[\\/]Selection-impl|nodes[\\/]HTMLDetailsElement-impl)\.js:/;
+
+// Whether jsdom set the timer for a storage, selectionchange or toggle event.
+function isIgnoredJsdomEventTimer(caller) {
+  return IGNORED_JSDOM_EVENT_SOURCE.test(caller);
 }
 
 // "at fn (file:///.../test/javascript/x.mjs:1:2)" becomes "test/javascript/x.mjs:1:2".
@@ -69,7 +74,7 @@ function wrapSet(kind, removeOnFire) {
 
     const caller = directCaller(new Error());
 
-    if (isSetByJsdom(caller)) {
+    if (isIgnoredJsdomEventTimer(caller)) {
       return realSet(callback, delay, ...args);
     }
 
