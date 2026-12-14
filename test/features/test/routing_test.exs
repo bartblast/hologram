@@ -1,6 +1,8 @@
 defmodule HologramFeatureTests.RoutingTest do
   use HologramFeatureTests.TestCase, async: true
 
+  alias HologramFeatureTests.Routing.ParamFallbackPage
+  alias HologramFeatureTests.Routing.ParamFallbackStaticPage
   alias HologramFeatureTests.Routing.QueryParamsLinksPage
   alias HologramFeatureTests.Routing.RouteWithoutParamsPage
   alias HologramFeatureTests.Routing.RouteWithParamsPage
@@ -34,6 +36,30 @@ defmodule HologramFeatureTests.RoutingTest do
     |> assert_text("Route With Percent Encoded Params Page")
     |> assert_text(css("#param_a"), ~s'"hello world"')
     |> assert_text(css("#param_b"), ~s'"foo/bar"')
+  end
+
+  # Use hardcoded paths so the server resolves the URL (a link click navigates by page module).
+  describe "param route next to a deeper static route" do
+    feature "param value that a deeper static route also uses", %{session: session} do
+      session
+      |> visit("/routing/param-fallback/shoes")
+      |> assert_page(ParamFallbackPage, category: "shoes")
+      |> assert_text(css("#category"), ~s'"shoes"')
+    end
+
+    feature "other param value", %{session: session} do
+      session
+      |> visit("/routing/param-fallback/shirts")
+      |> assert_page(ParamFallbackPage, category: "shirts")
+      |> assert_text(css("#category"), ~s'"shirts"')
+    end
+
+    feature "deeper static route", %{session: session} do
+      session
+      |> visit("/routing/param-fallback/shoes/size-guide")
+      |> assert_page(ParamFallbackStaticPage)
+      |> assert_text("Param Fallback Static Page")
+    end
   end
 
   describe "query params" do
