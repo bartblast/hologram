@@ -8521,6 +8521,40 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "ported Erlang function bodies" do
+    # A page bundle gets a ported function's body alone, which sees only the runtime's script deps
+    # and the other Erlang modules. A class a port file imports past those is missing there.
+    test "every port file imports only what a page bundle defines" do
+      script_deps = ~w(
+        Bitstring
+        ERTS
+        ElementRefRegistry
+        HologramBoxedError
+        HologramInterpreterError
+        Interpreter
+        MemoryStorage
+        Type
+        Utils
+      )
+
+      undefined =
+        @erlang_js_dir
+        |> Path.join("*.mjs")
+        |> Path.wildcard()
+        |> Enum.flat_map(fn path ->
+          ~r/^import (\w+) from/m
+          |> Regex.scan(File.read!(path), capture: :all_but_first)
+          |> List.flatten()
+          |> Enum.reject(
+            &(&1 in script_deps or &1 == "Erlang" or String.starts_with?(&1, "Erlang_"))
+          )
+          |> Enum.map(&{Path.basename(path), &1})
+        end)
+
+      assert undefined == []
+    end
+  end
+
   describe "get_erlang_function_js/4" do
     test ":erlang module function that is implemented" do
       result = get_erlang_function_js(:erlang, :+, 2, @erlang_js_dir)

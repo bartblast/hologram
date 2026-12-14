@@ -1,6 +1,5 @@
 "use strict";
 
-import ActionLock from "../action_lock.mjs";
 import Bitstring from "../bitstring.mjs";
 import Erlang from "./erlang.mjs";
 import ERTS from "../erts.mjs";
@@ -984,21 +983,21 @@ const Erlang_Binary = {
     // Helper closes over isReplacementFunction and replacement for clarity
     const buildReplacementBytes = (matchedBitstring, insertPositionsOpt) => {
       if (isReplacementFunction) {
-        const mark = ActionLock.mark();
         let replacementResult;
 
         try {
-          replacementResult = Interpreter.callAnonymousFunction(replacement, [
-            matchedBitstring,
-          ]);
+          replacementResult = Interpreter.callAnonymousFunctionSync(
+            replacement,
+            [matchedBitstring],
+          );
         } catch (error) {
           // OTP's replace/4 ends its body with a catch-all over every kind, so
           // whatever the replacement fun raises, throws or exits with leaves
           // this function as badarg instead. A fault in the runtime itself is
           // not one of those and is carried out unchanged, and neither is
-          // Hologram's own misuse error, like the one for a callback inside
-          // the fun that can't be waited for, which nothing raises on the
-          // BEAM.
+          // Hologram's own misuse error, like the one for a fun that awaits a
+          // task or for a callback inside the fun that can't be waited for,
+          // which nothing raises on the BEAM.
           if (
             error instanceof HologramBoxedError &&
             !(
@@ -1010,17 +1009,6 @@ const Erlang_Binary = {
           }
 
           throw error;
-        }
-
-        // Checked outside the try, since the error it raises isn't the fun's own and so doesn't
-        // turn into badarg.
-        if (replacementResult instanceof Promise) {
-          Interpreter.raiseCallbackCantWaitError(
-            replacementResult,
-            replacement,
-            null,
-            mark,
-          );
         }
 
         if (!Type.isBinary(replacementResult)) {
