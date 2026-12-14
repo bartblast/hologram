@@ -16,6 +16,13 @@ defmodule Hologram.Test.BytecodeRunner do
 
   @result_marker "BYTECODE_RUNNER_RESULT "
 
+  @js_term_types %{
+    "anonymous_function" => :anonymous_function,
+    "pid" => :pid,
+    "port" => :port,
+    "reference" => :reference
+  }
+
   @type call :: {atom, [term | {:js, String.t()}]}
 
   @type result :: {:ok, term} | {:error, atom, term}
@@ -85,7 +92,7 @@ defmodule Hologram.Test.BytecodeRunner do
     module_js = Bytecode.compile(beam_file, Keyword.get(opts, :families, @families))
 
     script_path = Path.join(tmp_dir, "run.mjs")
-    File.write!(script_path, script_js(beam_file.module, module_js, calls, tmp_dir))
+    File.write!(script_path, script_js(beam_file.module, module_js, calls))
 
     {output, status} =
       System.cmd(
@@ -208,7 +215,7 @@ defmodule Hologram.Test.BytecodeRunner do
     System.find_executable("node") || raise "node is not on the PATH"
   end
 
-  defp script_js(module, module_js, calls, tmp_dir) do
+  defp script_js(module, module_js, calls) do
     calls_js =
       Enum.map_join(calls, ",\n", fn {name, args} ->
         args_js = Enum.map_join(args, ", ", &arg_js/1)
@@ -216,11 +223,11 @@ defmodule Hologram.Test.BytecodeRunner do
       end)
 
     """
-    import Bitstring from "#{import_path("assets/js/bitstring.mjs", tmp_dir)}";
-    import Interpreter from "#{import_path("assets/js/interpreter.mjs", tmp_dir)}";
-    import Type from "#{import_path("assets/js/type.mjs", tmp_dir)}";
-    import {defineRuntimeGlobals} from "#{import_path("test/javascript/support/helpers.mjs", tmp_dir)}";
-    import {runCalls} from "#{import_path("test/javascript/support/bytecode_runner.mjs", tmp_dir)}";
+    import Bitstring from "#{import_url("assets/js/bitstring.mjs")}";
+    import Interpreter from "#{import_url("assets/js/interpreter.mjs")}";
+    import Type from "#{import_url("assets/js/type.mjs")}";
+    import {defineRuntimeGlobals} from "#{import_url("test/javascript/support/helpers.mjs")}";
+    import {runCalls} from "#{import_url("test/javascript/support/bytecode_runner.mjs")}";
 
     defineRuntimeGlobals();
 
@@ -235,15 +242,16 @@ defmodule Hologram.Test.BytecodeRunner do
 
   defp arg_js(term), do: Constant.encode(term)
 
-  # Relative to the script, with forward slashes, so the import works on Windows too.
-  defp import_path(path_in_root, tmp_dir) do
-    relative =
+  # An absolute file URL, since a path relative to the script breaks when the tmp dir goes through
+  # a symlink (node resolves the script's real path). Path.expand/1 gives forward slashes, also on
+  # Windows, where the URL needs a third slash before the drive letter.
+  defp import_url(path_in_root) do
+    path =
       @root
       |> Path.join(path_in_root)
-      |> Path.relative_to(Path.expand(tmp_dir), force: true)
-      |> String.replace("\\", "/")
+      |> URI.encode()
 
-    if String.starts_with?(relative, "."), do: relative, else: "./" <> relative
+    if String.starts_with?(path, "/"), do: "file://" <> path, else: "file:///" <> path
   end
 
   defp decode_result(json) do
@@ -292,5 +300,5 @@ defmodule Hologram.Test.BytecodeRunner do
     do: Map.new(entries, fn [key, value] -> {decode_term(key), decode_term(value)} end)
 
   defp decode_term(%{"js_term" => type, "text" => text}),
-    do: {:js_term, String.to_existing_atom(type), text}
+    do: {:js_term, Map.fetch!(@js_term_types, type), text}
 end

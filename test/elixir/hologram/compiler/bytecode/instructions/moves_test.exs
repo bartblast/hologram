@@ -9,7 +9,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
 
   @families [Moves, BytecodeRunner.Return]
 
-  @fun_js "Type.anonymousFunction(2, [], Interpreter.buildContext())"
+  # A fun needs a module in its context, or Interpreter.inspect/1 crashes on it.
+  @context_js ~s/Interpreter.buildContext({module: Type.alias("MovesTest")})/
+
+  @fun_js "Type.anonymousFunction(2, [], #{@context_js})"
   @pid_js ~s/Type.pid("nonode@nohost", [0, 11, 222], "server")/
   @port_js ~s/Type.port("nonode@nohost", [0, 11], "server")/
   @ref_js ~s/Type.reference("nonode@nohost", 0, [3, 2, 1])/
@@ -274,7 +277,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
 
       assert_runs_like_beam(source, [{:fun2, [:a]}, {:fun2, [{1, 2}]}], tmp_dir)
 
-      fun1_js = "Type.anonymousFunction(1, [], Interpreter.buildContext())"
+      fun1_js = "Type.anonymousFunction(1, [], #{@context_js})"
 
       assert run_js(binary, [{:fun2, [{:js, @fun_js}]}, {:fun2, [{:js, fun1_js}]}], tmp_dir) ==
                [{:ok, :yes}, {:ok, :no}]

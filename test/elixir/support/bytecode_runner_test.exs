@@ -77,6 +77,29 @@ defmodule Hologram.Test.BytecodeRunnerTest do
            ]
   end
 
+  test "a JS-built fun comes back as its inspect text", %{tmp_dir: tmp_dir} do
+    binary = compile_erlang(@identity_source)
+    context_js = ~s/Interpreter.buildContext({module: Type.alias("MyModule")})/
+    fun_js = "Type.anonymousFunction(1, [], #{context_js})"
+
+    assert [{:ok, {:js_term, :anonymous_function, text}}] =
+             run_js(binary, [{:id, [{:js, fun_js}]}], tmp_dir)
+
+    assert is_binary(text)
+  end
+
+  # Node resolves the script's real path, so imports relative to the symlinked path would break.
+  # Skipped where no symlink can be made (Windows without the privilege).
+  test "runs in a tmp dir reached through a symlink", %{tmp_dir: tmp_dir} do
+    real_dir = Path.join(tmp_dir, "a/b/c")
+    link_dir = Path.join(tmp_dir, "link")
+    File.mkdir_p!(real_dir)
+
+    if File.ln_s(real_dir, link_dir) == :ok do
+      assert run_js(compile_erlang(@identity_source), [{:id, [:a]}], link_dir) == [{:ok, :a}]
+    end
+  end
+
   test "run_beam/2 gives values and caught errors" do
     binary = compile_erlang(@identity_source)
 
