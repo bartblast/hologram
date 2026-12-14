@@ -7,13 +7,13 @@ import {benchmark} from "../../../../support/helpers.mjs";
 
 const bitstring = Type.bitstring("全息图全息图全息图全");
 
-Bitstring.maybeSetBytesFromText(bitstring);
+const bytes = Bitstring.toBytes(bitstring);
 
 benchmark(() => {
   let binaryString = "";
 
-  for (let i = 0; i < bitstring.bytes.length; i++) {
-    binaryString += String.fromCharCode(bitstring.bytes[i]);
+  for (let i = 0; i < bytes.length; i++) {
+    binaryString += String.fromCharCode(bytes[i]);
   }
 
   btoa(binaryString);

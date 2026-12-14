@@ -78,7 +78,12 @@ export default [
     // "// eslint-disable-next-line hologram/no-term-field-access -- not a term", or, in a file whose
     // every hit is not a term, with one file-level
     // "/* eslint-disable hologram/no-term-field-access -- <what the objects are> */" at the top.
-    files: ["assets/js/**/*.mjs", "test/javascript/**/*.mjs"],
+    files: [
+      "assets/js/**/*.mjs",
+      "benchmarks/javascript/**/*.mjs",
+      "scripts/**/*.mjs",
+      "test/javascript/**/*.mjs",
+    ],
     ignores: [
       // The modules that own the term fields, and their storage tests
       "assets/js/bitstring.mjs",
