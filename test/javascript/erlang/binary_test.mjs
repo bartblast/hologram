@@ -397,6 +397,19 @@ describe("Erlang_Binary", () => {
           assertBoxedStrictEqual(result, expected);
         });
       });
+
+      describe("binary that isn't valid UTF-8, text already read", () => {
+        it("multiple times", () => {
+          const subject = Bitstring.fromBytes([255, 254]);
+          Bitstring.maybeSetTextFromBytes(subject);
+          assert.isFalse(subject.text);
+
+          const result = testedFun(subject, Type.integer(2));
+          const expected = Bitstring.fromBytes([255, 254, 255, 254]);
+
+          assertBoxedStrictEqual(result, expected);
+        });
+      });
     });
 
     describe("invalid arguments", () => {

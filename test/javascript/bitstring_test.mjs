@@ -493,6 +493,26 @@ describe("Bitstring", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("concatenates binary that isn't valid UTF-8, text already read, with text bitstring", () => {
+      const bs1 = Bitstring.fromBytes([255, 254]);
+      Bitstring.maybeSetTextFromBytes(bs1);
+      assert.isFalse(bs1.text);
+
+      const bs2 = Bitstring.fromText("a");
+
+      const result = Bitstring.concat([bs1, bs2]);
+
+      const expected = {
+        type: "bitstring",
+        text: null,
+        bytes: new Uint8Array([255, 254, 97]),
+        leftoverBitCount: 0,
+        hex: null,
+      };
+
+      assert.deepStrictEqual(result, expected);
+    });
+
     describe("handles bitstrings with leftover bits", () => {
       it("when leftover bits are in the first single-byte bitstring", () => {
         // 10101 (5 bits)
@@ -1657,6 +1677,21 @@ describe("Bitstring", () => {
       ]);
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("creates a bitstring from a segment with binary that isn't valid UTF-8, text already read, and a string-valued segment", () => {
+      const value = Bitstring.fromBytes([255, 254]);
+      Bitstring.maybeSetTextFromBytes(value);
+      assert.isFalse(value.text);
+
+      const segments = [
+        Type.bitstringSegment(value, {type: "binary"}),
+        Type.bitstringSegment(Type.string("a"), {type: "binary"}),
+      ];
+
+      const result = Bitstring.fromSegments(segments);
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([255, 254, 97]));
     });
   });
 
@@ -6049,6 +6084,16 @@ describe("Bitstring", () => {
       });
 
       assert.equal(Bitstring.resolveSegmentSize(segment), 3);
+    });
+
+    it("calculates size for binary segment with bitstring value that isn't valid UTF-8, text already read", () => {
+      const value = Bitstring.fromBytes([255, 254]);
+      Bitstring.maybeSetTextFromBytes(value);
+      assert.isFalse(value.text);
+
+      const segment = Type.bitstringSegment(value, {type: "binary"});
+
+      assert.equal(Bitstring.resolveSegmentSize(segment), 2);
     });
 
     it("returns 64 for float segments by default", () => {
