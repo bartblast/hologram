@@ -613,6 +613,7 @@ export default class Hologram {
 
           Hologram.#processActionResult(
             resolved,
+            componentStruct,
             componentModule,
             name,
             target,
@@ -631,6 +632,7 @@ export default class Hologram {
 
     Hologram.#processActionResult(
       resultComponentStruct,
+      componentStruct,
       componentModule,
       name,
       target,
@@ -4368,8 +4370,11 @@ export default class Hologram {
   }
 
   // Deps: [:maps.get/2, :maps.get/3, :maps.put/3]
+  // startedComponentStruct is the struct the action started with (see
+  // ComponentRegistry.putComponentStruct).
   static #processActionResult(
     resultComponentStruct,
+    startedComponentStruct,
     componentModule,
     name,
     target,
@@ -4456,7 +4461,11 @@ export default class Hologram {
         savedComponentStruct,
       );
 
-      ComponentRegistry.putComponentStruct(target, savedComponentStruct);
+      ComponentRegistry.putComponentStruct(
+        target,
+        savedComponentStruct,
+        startedComponentStruct,
+      );
 
       globalThis.Hologram.isProfilingEnabled = false;
 

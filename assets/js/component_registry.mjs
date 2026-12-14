@@ -23,32 +23,25 @@ export default class ComponentRegistry {
     ComponentRegistry.previousUserCids = new Set();
   }
 
-  // Optimized (mutates derived field in-place)
-  //
   // The struct holds no derived fields until they are computed again, so reading one raises. The
   // names of the props that aren't ready stay, since the struct still holds those props.
   static clearComponentDerived(cid) {
     const componentStruct = ComponentRegistry.getComponentStruct(cid);
-    const props = componentStruct.data["atom(props)"][1];
+    const props = Type.mapGet(componentStruct, Type.atom("props"));
 
-    const propNames = Object.entries(
-      ComponentRegistry.getUnready(componentStruct).data,
-    ).filter(([key]) => key in props.data);
+    const propNames = Type.mapEntries(
+      ComponentRegistry.getUnready(componentStruct),
+    ).filter(([name]) => Type.mapHas(props, name));
 
-    ComponentRegistry.putComponentDerived(
-      cid,
-      Type.map(),
-      Type.map(propNames.map(([_key, nameAndValue]) => nameAndValue)),
-    );
+    ComponentRegistry.putComponentDerived(cid, Type.map(), Type.map(propNames));
 
     ComponentRegistry.currentDerivedCids.delete(Type.encodeMapKey(cid));
   }
 
-  // Optimized (mutates next_action field in-place)
   static clearNextAction(cid) {
-    const entry = ComponentRegistry.entries.data[Type.encodeMapKey(cid)][1];
-    const componentStruct = entry.data["atom(struct)"][1];
-    componentStruct.data["atom(next_action)"][1] = Type.nil();
+    ComponentRegistry.#updateStruct(cid, (componentStruct) =>
+      Type.mapPut(componentStruct, Type.atom("next_action"), Type.nil()),
+    );
   }
 
   // null instead of boxed nil is returned by default on purpose, because the function is not used by transpiled code.
@@ -100,9 +93,11 @@ export default class ComponentRegistry {
   // The map of the names of the props and fields of the given struct that aren't ready, empty when
   // all are. A struct in a page snapshot that an earlier build saved can have no __meta__ field.
   static getUnready(componentStruct) {
-    const meta = componentStruct.data["atom(__meta__)"]?.[1];
+    const meta = Type.mapGet(componentStruct, Type.atom("__meta__"));
 
-    return meta?.data["atom(unready)"][1] ?? Type.map();
+    return meta === undefined
+      ? Type.map()
+      : Type.mapGet(meta, Type.atom("unready"));
   }
 
   // Deps: [:maps.is_key/2]
@@ -123,7 +118,9 @@ export default class ComponentRegistry {
   // until a render finishes with it.
   static markForPreviousUser() {
     ComponentRegistry.previousUserCids = new Set(
-      Object.keys(ComponentRegistry.entries.data),
+      Type.mapKeys(ComponentRegistry.entries).map((cid) =>
+        Type.encodeMapKey(cid),
+      ),
     );
   }
 
@@ -136,66 +133,79 @@ export default class ComponentRegistry {
     ComponentRegistry.previousUserCids = new Set();
   }
 
-  // Optimized (mutates derived field in-place)
-  //
   // With the names of the props and fields that aren't ready, as the map
   // Hologram.Component.ready?/2 reads, empty when every prop and field is ready.
   static putComponentDerived(cid, derived, unready = Type.map()) {
-    const key = Type.encodeMapKey(cid);
-    const entry = ComponentRegistry.entries.data[key][1];
-    const componentStruct = entry.data["atom(struct)"][1];
-    componentStruct.data["atom(derived)"][1] = derived;
-    ComponentRegistry.#putUnready(componentStruct, unready);
-    ComponentRegistry.currentDerivedCids.add(key);
+    ComponentRegistry.#updateStruct(cid, (componentStruct) =>
+      ComponentRegistry.#putUnready(
+        Type.mapPut(componentStruct, Type.atom("derived"), derived),
+        unready,
+      ),
+    );
+
+    ComponentRegistry.currentDerivedCids.add(Type.encodeMapKey(cid));
   }
 
-  // Optimized (mutates emitted_context field in-place)
   static putComponentEmittedContext(cid, emittedContext) {
-    const entry = ComponentRegistry.entries.data[Type.encodeMapKey(cid)][1];
-    const componentStruct = entry.data["atom(struct)"][1];
-    componentStruct.data["atom(emitted_context)"][1] = emittedContext;
+    ComponentRegistry.#updateStruct(cid, (componentStruct) =>
+      Type.mapPut(
+        componentStruct,
+        Type.atom("emitted_context"),
+        emittedContext,
+      ),
+    );
   }
 
-  // Optimized (mutates props field in-place)
-  //
   // With the names of the props that aren't ready (see putComponentDerived), so that a render which
   // raises before it computes the derived fields doesn't leave the names of earlier props. The names
   // of derived fields stay, since the struct still holds their earlier values.
   static putComponentProps(cid, props, unready = Type.map()) {
-    const entry = ComponentRegistry.entries.data[Type.encodeMapKey(cid)][1];
-    const componentStruct = entry.data["atom(struct)"][1];
-    const earlierProps = componentStruct.data["atom(props)"][1];
-    const earlierUnready = ComponentRegistry.getUnready(componentStruct);
+    ComponentRegistry.#updateStruct(cid, (componentStruct) => {
+      const earlierProps = Type.mapGet(componentStruct, Type.atom("props"));
+      const earlierUnready = ComponentRegistry.getUnready(componentStruct);
 
-    const fieldNames = Object.entries(earlierUnready.data).filter(
-      ([key]) => !(key in earlierProps.data) && !(key in props.data),
-    );
-
-    componentStruct.data["atom(props)"][1] = props;
-
-    if (fieldNames.length === 0) {
-      ComponentRegistry.#putUnready(componentStruct, unready);
-    } else {
-      ComponentRegistry.#putUnready(
-        componentStruct,
-        Type.map([
-          ...fieldNames.map(([_key, nameAndValue]) => nameAndValue),
-          ...Object.values(unready.data),
-        ]),
+      const fieldNames = Type.mapEntries(earlierUnready).filter(
+        ([name]) =>
+          !Type.mapHas(earlierProps, name) && !Type.mapHas(props, name),
       );
-    }
+
+      const newUnready =
+        fieldNames.length === 0
+          ? unready
+          : Type.map([...fieldNames, ...Type.mapEntries(unready)]);
+
+      return ComponentRegistry.#putUnready(
+        Type.mapPut(componentStruct, Type.atom("props"), props),
+        newUnready,
+      );
+    });
   }
 
-  // Optimized (mutates entries/struct field in-place)
-  //
   // The struct's derived fields were computed from the state it had before, so they are no
   // longer current (see isDerivedCurrent).
-  static putComponentStruct(cid, componentStruct) {
-    const key = Type.encodeMapKey(cid);
-    ComponentRegistry.entries.data[key][1].data["atom(struct)"][1] =
-      componentStruct;
+  //
+  // An action passes the struct it started with as started. When something else wrote to the
+  // registry while the action ran, say a render that put new props or derived fields while an async
+  // action waited, only the fields the action changed against started are put into the registry's
+  // struct, so the other writes stay. Otherwise the given struct itself is stored.
+  static putComponentStruct(cid, componentStruct, started = null) {
+    ComponentRegistry.#updateStruct(cid, (currentStruct) => {
+      if (started === null || currentStruct === started) {
+        return componentStruct;
+      }
 
-    ComponentRegistry.currentDerivedCids.delete(key);
+      let newStruct = currentStruct;
+
+      for (const [key, value] of Type.mapEntries(componentStruct)) {
+        if (value !== Type.mapGet(started, key)) {
+          newStruct = Type.mapPut(newStruct, key, value);
+        }
+      }
+
+      return newStruct;
+    });
+
+    ComponentRegistry.currentDerivedCids.delete(Type.encodeMapKey(cid));
   }
 
   // A render computes every derived field it reaches again, from the rows as they stand when it
@@ -211,23 +221,33 @@ export default class ComponentRegistry {
     }
   }
 
-  // Optimized (mutates entries field in-place)
   static putEntry(cid, entry) {
-    ComponentRegistry.entries.data[Type.encodeMapKey(cid)] = [cid, entry];
+    ComponentRegistry.entries = Type.mapPut(
+      ComponentRegistry.entries,
+      cid,
+      entry,
+    );
   }
 
-  // Optimized (mutates __meta__ field in-place, as the derived and props fields are, so that a copy
-  // an action made of the struct holds names that agree with those fields)
-  //
-  // The metadata struct is replaced, never changed, since two structs can share it.
+  // Returns the struct with a new metadata struct that holds the given names, adding the __meta__
+  // field to a struct that has none (see getUnready).
   static #putUnready(componentStruct, unready) {
-    const meta = Type.componentMetadataStruct({unready});
-    const pair = componentStruct.data["atom(__meta__)"];
+    return Type.mapPut(
+      componentStruct,
+      Type.atom("__meta__"),
+      Type.componentMetadataStruct({unready}),
+    );
+  }
 
-    if (pair) {
-      pair[1] = meta;
-    } else {
-      componentStruct.data["atom(__meta__)"] = [Type.atom("__meta__"), meta];
-    }
+  // Builds the entry's new struct with fun, then a new entry and new entries holding it. Structs
+  // taken from the registry earlier keep their fields.
+  static #updateStruct(cid, fun) {
+    const entry = Type.mapGet(ComponentRegistry.entries, cid);
+    const componentStruct = Type.mapGet(entry, Type.atom("struct"));
+
+    ComponentRegistry.putEntry(
+      cid,
+      Type.mapPut(entry, Type.atom("struct"), fun(componentStruct)),
+    );
   }
 }

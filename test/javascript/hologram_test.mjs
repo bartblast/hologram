@@ -2219,7 +2219,7 @@ describe("Hologram", () => {
       it("writes no struct from a dropped result", async () => {
         await settleAfterNavigation();
 
-        assert.strictEqual(
+        assert.deepStrictEqual(
           ComponentRegistry.getComponentStruct(cid1),
           originalStruct,
         );
@@ -2268,7 +2268,7 @@ describe("Hologram", () => {
       it("drops the result while a navigation away from its page is still in flight", async () => {
         await settleAfterNavigation({registryEpoch: 0});
 
-        assert.strictEqual(
+        assert.deepStrictEqual(
           ComponentRegistry.getComponentStruct(cid1),
           originalStruct,
         );
@@ -2279,7 +2279,7 @@ describe("Hologram", () => {
       it("drops the result while a history restore away from its page is still in flight", async () => {
         await settleAfterNavigation({domEpoch: 0});
 
-        assert.strictEqual(
+        assert.deepStrictEqual(
           ComponentRegistry.getComponentStruct(cid1),
           originalStruct,
         );

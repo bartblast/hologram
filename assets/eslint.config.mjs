@@ -95,7 +95,6 @@ export default [
       // #2254 runtime
       "assets/js/batches.mjs",
       "assets/js/client.mjs",
-      "assets/js/component_registry.mjs",
       "assets/js/connection.mjs",
       "assets/js/data_layer.mjs",
       "assets/js/database_notice.mjs",
