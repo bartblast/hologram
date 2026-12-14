@@ -3,6 +3,7 @@
 import AtomOrder from "./atom_order.mjs";
 import Bitstring from "../bitstring.mjs";
 import StringOrder from "../string_order.mjs";
+import Type from "../type.mjs";
 
 // The order a persistent map sorts its keys in: the BEAM's exact term order,
 // where every integer comes before every float and two terms are equal only
@@ -27,12 +28,13 @@ export default class KeyOrder {
 
   // Returns -1, 0 or 1.
   static compare(term1, term2) {
-    if (term1.type === "atom" && term2.type === "atom") {
-      if (term1.value === term2.value) return 0;
+    if (Type.isAtom(term1) && Type.isAtom(term2)) {
+      const name1 = Type.atomToString(term1);
+      const name2 = Type.atomToString(term2);
 
-      return AtomOrder.number(term1.value) < AtomOrder.number(term2.value)
-        ? -1
-        : 1;
+      if (name1 === name2) return 0;
+
+      return AtomOrder.number(name1) < AtomOrder.number(name2) ? -1 : 1;
     }
 
     return KeyOrder.compareNested(term1, term2);
@@ -40,28 +42,38 @@ export default class KeyOrder {
 
   // Compares terms that sit inside a key, where atoms compare by name.
   static compareNested(term1, term2) {
-    const rank1 = KeyOrder.#TYPE_RANKS[term1.type];
-    const rank2 = KeyOrder.#TYPE_RANKS[term2.type];
+    const type1 = Type.typeOf(term1);
+    const rank1 = KeyOrder.#TYPE_RANKS[type1];
+    const rank2 = KeyOrder.#TYPE_RANKS[Type.typeOf(term2)];
 
     if (rank1 !== rank2) {
       return rank1 < rank2 ? -1 : 1;
     }
 
-    switch (term1.type) {
+    switch (type1) {
       case "anonymous_function":
         return KeyOrder.#compareFuns(term1, term2);
 
       case "atom":
-        return StringOrder.compare(term1.value, term2.value);
+        return StringOrder.compare(
+          Type.atomToString(term1),
+          Type.atomToString(term2),
+        );
 
       case "bitstring":
         return Bitstring.compare(term1, term2);
 
       case "float":
-        return KeyOrder.#compareFloats(term1.value, term2.value);
+        return KeyOrder.#compareFloats(
+          Type.floatToNumber(term1),
+          Type.floatToNumber(term2),
+        );
 
       case "integer":
-        return KeyOrder.#compareValues(term1.value, term2.value);
+        return KeyOrder.#compareValues(
+          Type.integerToBigInt(term1),
+          Type.integerToBigInt(term2),
+        );
 
       case "list":
         return KeyOrder.#compareLists(term1, term2);
@@ -135,18 +147,18 @@ export default class KeyOrder {
   // list's tail is its last stored item, and elements remaining in the
   // longer list form a nonempty list tail.
   static #compareLists(list1, list2) {
-    const elementCount1 = list1.isProper
-      ? list1.data.length
-      : list1.data.length - 1;
+    const items1 = Type.listToArray(list1);
+    const items2 = Type.listToArray(list2);
+    const isProper1 = Type.isProperList(list1);
+    const isProper2 = Type.isProperList(list2);
 
-    const elementCount2 = list2.isProper
-      ? list2.data.length
-      : list2.data.length - 1;
+    const elementCount1 = isProper1 ? items1.length : items1.length - 1;
+    const elementCount2 = isProper2 ? items2.length : items2.length - 1;
 
     const sharedCount = Math.min(elementCount1, elementCount2);
 
     for (let i = 0; i < sharedCount; ++i) {
-      const itemOrder = KeyOrder.compareNested(list1.data[i], list2.data[i]);
+      const itemOrder = KeyOrder.compareNested(items1[i], items2[i]);
 
       if (itemOrder !== 0) {
         return itemOrder;
@@ -157,35 +169,36 @@ export default class KeyOrder {
     const exhausted2 = elementCount2 === sharedCount;
 
     if (exhausted1 && exhausted2) {
-      if (list1.isProper && list2.isProper) return 0;
+      if (isProper1 && isProper2) return 0;
 
       // The empty tail of a proper list against an improper list's tail
-      if (list1.isProper) return -KeyOrder.#compareTailWithList(list2);
-      if (list2.isProper) return KeyOrder.#compareTailWithList(list1);
+      if (isProper1) return -KeyOrder.#compareTailWithList(items2);
+      if (isProper2) return KeyOrder.#compareTailWithList(items1);
 
-      return KeyOrder.compareNested(list1.data.at(-1), list2.data.at(-1));
+      return KeyOrder.compareNested(items1.at(-1), items2.at(-1));
     }
 
     if (exhausted1) {
       // The empty tail precedes any nonempty list remainder
-      if (list1.isProper) return -1;
+      if (isProper1) return -1;
 
-      return KeyOrder.#compareTailWithList(list1);
+      return KeyOrder.#compareTailWithList(items1);
     }
 
-    if (list2.isProper) return 1;
+    if (isProper2) return 1;
 
-    return -KeyOrder.#compareTailWithList(list2);
+    return -KeyOrder.#compareTailWithList(items2);
   }
 
   // Maps compare by size, then by their keys in ascending order, then by the
   // values in that key order. Today's maps can hold two keys that key order
   // calls equal (separately evaluated captures of one function get different
   // uniqs), so the sort breaks key ties by value, to keep the result
-  // independent of the stored entry order.
+  // independent of the stored entry order. It sorts copies, as the entries
+  // array may be the map's own storage.
   static #compareMaps(map1, map2) {
-    const entries1 = Object.values(map1.data);
-    const entries2 = Object.values(map2.data);
+    const entries1 = Type.mapEntries(map1).slice();
+    const entries2 = Type.mapEntries(map2).slice();
 
     if (entries1.length !== entries2.length) {
       return entries1.length < entries2.length ? -1 : 1;
@@ -234,12 +247,15 @@ export default class KeyOrder {
   }
 
   static #compareTuples(tuple1, tuple2) {
-    if (tuple1.data.length !== tuple2.data.length) {
-      return tuple1.data.length < tuple2.data.length ? -1 : 1;
+    const items1 = Type.tupleToArray(tuple1);
+    const items2 = Type.tupleToArray(tuple2);
+
+    if (items1.length !== items2.length) {
+      return items1.length < items2.length ? -1 : 1;
     }
 
-    for (let i = 0; i < tuple1.data.length; ++i) {
-      const itemOrder = KeyOrder.compareNested(tuple1.data[i], tuple2.data[i]);
+    for (let i = 0; i < items1.length; ++i) {
+      const itemOrder = KeyOrder.compareNested(items1[i], items2[i]);
 
       if (itemOrder !== 0) {
         return itemOrder;
@@ -257,9 +273,11 @@ export default class KeyOrder {
 
   // Compares an improper list's tail with any list, such as the empty tail of
   // a proper list or the elements remaining in a longer list. The tail is
-  // never a list, so its type rank alone decides.
-  static #compareTailWithList(improperList) {
-    const tailRank = KeyOrder.#TYPE_RANKS[improperList.data.at(-1).type];
+  // never a list, so its type rank alone decides. Takes the improper list's
+  // items, the tail last.
+  static #compareTailWithList(improperListItems) {
+    const tailRank =
+      KeyOrder.#TYPE_RANKS[Type.typeOf(improperListItems.at(-1))];
 
     return tailRank < KeyOrder.#TYPE_RANKS.list ? -1 : 1;
   }
