@@ -3,6 +3,7 @@
 import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
 
 import AtomOrder from "../../../assets/js/persistent_map/atom_order.mjs";
+import FlatMap from "../../../assets/js/persistent_map/flat_map.mjs";
 import HashMap, {
   CollisionNode,
   Leaf,
@@ -564,6 +565,62 @@ describe("HashMap", () => {
 
       assert.equal(HashMap.size(map), 32);
       assert.deepStrictEqual(map, fromIntegers(32));
+    });
+  });
+
+  describe("toFlatMap()", () => {
+    it("gives the same flat map as putting the keys into a flat map", () => {
+      const keys = [
+        integer(3),
+        float(1.5),
+        atom("b"),
+        atom("a"),
+        Type.bitstring("text"),
+        tuple([atom("ok"), integer(1)]),
+        list([integer(1), integer(2)]),
+        Type.improperList([integer(1), integer(2)]),
+        Type.map([[integer(1), atom("x")]]),
+        Type.pid("my_node", [0, 1, 0], "server"),
+        float(-0.0),
+        float(0.0),
+        list([]),
+        tuple([]),
+      ];
+
+      for (let i = 0; i < 18; ++i) {
+        keys.push(integer(100 + i));
+      }
+
+      let hashMap = HashMap.EMPTY;
+      let flatMap = FlatMap.EMPTY;
+
+      for (let i = 0; i < keys.length; ++i) {
+        hashMap = HashMap.put(hashMap, keys[i], integer(i));
+        flatMap = FlatMap.put(flatMap, keys[i], integer(i));
+      }
+
+      assert.equal(HashMap.size(hashMap), 32);
+      assert.deepStrictEqual(HashMap.toFlatMap(hashMap), flatMap);
+    });
+
+    it("takes the keys out of collision nodes", () => {
+      let hashMap = HashMap.EMPTY;
+      let flatMap = FlatMap.EMPTY;
+
+      for (let i = 0; i < 6; ++i) {
+        // Pairs of keys share a hash.
+        const hash = (i >> 1) * 0x11111111;
+
+        hashMap = HashMap.put(hashMap, integer(i), integer(i * 10), hash);
+        flatMap = FlatMap.put(flatMap, integer(i), integer(i * 10));
+      }
+
+      assert.instanceOf(slotAt(hashMap, 0x11111111).slot, CollisionNode);
+      assert.deepStrictEqual(HashMap.toFlatMap(hashMap), flatMap);
+    });
+
+    it("gives an empty flat map for an empty trie", () => {
+      assert.deepStrictEqual(HashMap.toFlatMap(HashMap.EMPTY), FlatMap.EMPTY);
     });
   });
 });

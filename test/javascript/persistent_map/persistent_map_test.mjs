@@ -45,6 +45,87 @@ describe("PersistentMap", () => {
     AtomOrder.reset();
   });
 
+  describe("delete()", () => {
+    it("removes a key from a flat map", () => {
+      const map = PersistentMap.delete(fromIntegers(5), integer(2));
+
+      assert.instanceOf(map, FlatMap);
+      assert.equal(PersistentMap.size(map), 4);
+      assert.isFalse(PersistentMap.has(map, integer(2)));
+      assert.deepStrictEqual(PersistentMap.get(map, integer(4)), integer(40));
+    });
+
+    it("returns the same flat map when deleting a missing key", () => {
+      const map = fromIntegers(5);
+
+      assert.strictEqual(PersistentMap.delete(map, integer(5)), map);
+    });
+
+    it("returns the same trie when deleting a missing key", () => {
+      const map = fromIntegers(40);
+
+      assert.strictEqual(PersistentMap.delete(map, integer(40)), map);
+    });
+
+    it("keeps a trie of 33 keys left a trie", () => {
+      const map = PersistentMap.delete(fromIntegers(34), integer(33));
+
+      assert.instanceOf(map, HashMap);
+      assertHasIntegers(map, 33);
+    });
+
+    it("moves a trie left with 32 keys back to a flat map", () => {
+      const map = PersistentMap.delete(fromIntegers(33), integer(32));
+
+      assert.instanceOf(map, FlatMap);
+      assert.deepStrictEqual(map, fromIntegers(32));
+    });
+
+    it("gives the same flat map as a fresh build when deleting a middle key", () => {
+      const map = PersistentMap.delete(fromIntegers(33), integer(5));
+
+      let expected = PersistentMap.empty();
+
+      for (let i = 0; i < 33; ++i) {
+        if (i !== 5) {
+          expected = PersistentMap.put(expected, integer(i), integer(i * 10));
+        }
+      }
+
+      assert.instanceOf(map, FlatMap);
+      assert.deepStrictEqual(map, expected);
+    });
+
+    it("leaves the old trie unchanged when moving to a flat map", () => {
+      const trie = fromIntegers(33);
+
+      PersistentMap.delete(trie, integer(32));
+
+      assert.instanceOf(trie, HashMap);
+      assertHasIntegers(trie, 33);
+    });
+
+    it("returns the empty map when deleting the last key", () => {
+      let map = fromIntegers(40);
+
+      for (let i = 0; i < 40; ++i) {
+        map = PersistentMap.delete(map, integer(i));
+      }
+
+      assert.strictEqual(map, PersistentMap.empty());
+    });
+
+    it("round-trips a delete and a put of the same key back to a trie", () => {
+      const trie = fromIntegers(33);
+      const flatMap = PersistentMap.delete(trie, integer(7));
+      const map = PersistentMap.put(flatMap, integer(7), integer(70));
+
+      assert.instanceOf(flatMap, FlatMap);
+      assert.instanceOf(map, HashMap);
+      assert.deepStrictEqual(map, trie);
+    });
+  });
+
   describe("empty()", () => {
     it("returns the shared empty flat map", () => {
       const map = PersistentMap.empty();

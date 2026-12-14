@@ -133,6 +133,25 @@ export default class HashMap {
     return map.size;
   }
 
+  // Moves the entries of a trie of at most 32 keys to a flat map, with the keys
+  // sorted by KeyOrder.
+  static toFlatMap(map) {
+    const entries = [];
+    HashMap.#collectEntries(map.root, entries);
+
+    entries.sort((entryA, entryB) => KeyOrder.compare(entryA[0], entryB[0]));
+
+    const keys = new Array(entries.length);
+    const values = new Array(entries.length);
+
+    for (let i = 0; i < entries.length; ++i) {
+      keys[i] = entries[i][0];
+      values[i] = entries[i][1];
+    }
+
+    return new FlatMap(keys, values);
+  }
+
   static #bit(hash, shift) {
     return 1 << ((hash >>> shift) & 0xf);
   }
@@ -146,6 +165,20 @@ export default class HashMap {
     }
 
     return count;
+  }
+
+  static #collectEntries(node, entries) {
+    for (const slot of node.slots) {
+      if (slot instanceof TrieNode) {
+        HashMap.#collectEntries(slot, entries);
+      } else if (slot instanceof Leaf) {
+        entries.push([slot.key, slot.value]);
+      } else {
+        for (let i = 0; i < slot.keys.length; ++i) {
+          entries.push([slot.keys[i], slot.values[i]]);
+        }
+      }
+    }
   }
 
   // Returns the node itself when it doesn't have the key, and a leaf when the
