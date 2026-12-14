@@ -1189,7 +1189,7 @@ defmodule Hologram.Controller do
       :stale ->
         {build_receipts(adds, server), drops, Map.filter(ops, fn {_key, op} -> op == :put end)}
 
-      {actually_added, actually_dropped} ->
+      {_actually_added, actually_dropped} ->
         now = System.system_time(:millisecond)
 
         Enum.each(actually_dropped, fn {channel, cid} ->
@@ -1197,7 +1197,9 @@ defmodule Hologram.Controller do
           Tombstone.insert(key, now)
         end)
 
-        {build_receipts(actually_added, server), actually_dropped, ops}
+        # Every put gets a receipt, a key another command bound first included: the page checks a
+        # self echo's channel against its receipts, and that command's reply may come in later.
+        {build_receipts(adds, server), actually_dropped, ops}
     end
   end
 

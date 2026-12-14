@@ -2294,6 +2294,30 @@ defmodule Hologram.ControllerTest do
                sub_receipt_adds
     end
 
+    test "embeds a receipt entry in the response for a subscription another command already added" do
+      :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      SubscriptionRegistry.apply_deltas("my-instance-id", [{:room_a, "my_target_1"}], [], nil)
+
+      conn =
+        execute_command_request(%{
+          instance_id: "my-instance-id",
+          module: Module6,
+          name: :my_command_putting_subscription,
+          params: %{},
+          target: "my_target_1"
+        })
+
+      %{"subReceiptAdds" => sub_receipt_adds} = Jason.decode!(conn.resp_body)
+
+      assert [
+               4,
+               %{"t" => "l", "d" => [%{"t" => "t", "d" => ["aroom_a", "smy_target_1", _token]}]}
+             ] =
+               sub_receipt_adds
+    end
+
     test "embeds a drop entry in the response for each newly-dropped subscription" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
       :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
