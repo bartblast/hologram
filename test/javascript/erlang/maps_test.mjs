@@ -6,6 +6,7 @@ import {
   assertBoxedErrorAsync,
   assertBoxedFalse,
   assertBoxedTrue,
+  assertCallbackCantWaitError,
   asyncFunFixture,
   buildArgumentErrorMsg,
   buildBadMapErrorMsg,
@@ -217,6 +218,21 @@ describe("Erlang_Maps", () => {
           ),
         "ArgumentError",
         "errors were found at the given arguments:\n\n  * 1st argument: not a fun that takes three arguments\n  * 3rd argument: not a map or an iterator\n",
+      );
+    });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("raises when the fun waits", () => {
+      const fun = asyncFunFixture(["key", "value", "acc"], (_context) =>
+        Type.integer(0),
+      );
+
+      assertCallbackCantWaitError(() =>
+        Erlang_Maps["fold/3"](
+          fun,
+          Type.integer(0),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        ),
       );
     });
   });
@@ -949,6 +965,21 @@ describe("Erlang_Maps", () => {
         "errors were found at the given arguments:\n\n  * 1st argument: not a fun that takes three arguments\n  * 2nd argument: not a map\n  * 3rd argument: not a map\n",
       );
     });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("raises when the fun waits", () => {
+      const fun = asyncFunFixture(["key", "value1", "value2"], (_context) =>
+        Type.integer(0),
+      );
+
+      assertCallbackCantWaitError(() =>
+        Erlang_Maps["intersect_with/3"](
+          fun,
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+          Type.map([[Type.atom("a"), Type.integer(2)]]),
+        ),
+      );
+    });
   });
 
   // The server has no async version, so these have no Elixir consistency
@@ -1312,6 +1343,20 @@ describe("Erlang_Maps", () => {
         "errors were found at the given arguments:\n\n  * 1st argument: not a fun that takes two arguments\n  * 2nd argument: not a map or an iterator\n",
       );
     });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("raises when the fun waits", () => {
+      const fun = asyncFunFixture(["key", "value"], (_context) =>
+        Type.integer(0),
+      );
+
+      assertCallbackCantWaitError(() =>
+        Erlang_Maps["map/2"](
+          fun,
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        ),
+      );
+    });
   });
 
   // The server has no async version, so these have no Elixir consistency
@@ -1671,6 +1716,21 @@ describe("Erlang_Maps", () => {
           ),
         "ArgumentError",
         "errors were found at the given arguments:\n\n  * 1st argument: not a fun that takes three arguments\n  * 2nd argument: not a map\n  * 3rd argument: not a map\n",
+      );
+    });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("raises when the fun waits", () => {
+      const fun = asyncFunFixture(["key", "value1", "value2"], (_context) =>
+        Type.integer(0),
+      );
+
+      assertCallbackCantWaitError(() =>
+        Erlang_Maps["merge_with/3"](
+          fun,
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+          Type.map([[Type.atom("a"), Type.integer(2)]]),
+        ),
       );
     });
   });

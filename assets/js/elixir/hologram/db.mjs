@@ -998,7 +998,11 @@ const Elixir_Hologram_DB = {
     openTransactions += 1;
 
     try {
-      const result = Interpreter.callAnonymousFunction(fun, []);
+      const result = Interpreter.callAnonymousFunctionSync(
+        fun,
+        [],
+        "Hologram.DB.transaction/2",
+      );
 
       if (resultTagged(result, "error")) {
         batch.writes.length = mark;

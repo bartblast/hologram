@@ -7,6 +7,7 @@ import {
   assertBoxedStrictEqual,
   boxedErrorMessage,
   buildBadArityErrorMsg,
+  buildCantWaitErrorMsg,
   buildCaseClauseErrorMsg,
   buildFunctionClauseErrorMsg,
   buildMatchErrorMsg,
@@ -15,6 +16,7 @@ import {
   contextFixture,
   defineRuntimeGlobals,
   sinon,
+  waitForEventLoop,
 } from "./support/helpers.mjs";
 
 import {defineModule1Fixture as defineInterpreterModule1Fixture} from "./support/fixtures/ex_js_consistency/interpreter/module_1.mjs";
@@ -1891,6 +1893,206 @@ describe("Interpreter", () => {
         a: Type.integer(1),
         b: Type.integer(20),
       },
+    });
+  });
+
+  describe("callAnonymousFunctionSync()", () => {
+    const context = contextFixture({module: Type.alias("Aaa.Bbb")});
+
+    const clauses = (body) => [
+      {
+        params: (_context) => [Type.variablePattern("x")],
+        guards: [],
+        body,
+      },
+    ];
+
+    const waitingClauses = clauses(async (context) => context.vars.x);
+
+    it("returns what a callback that doesn't wait returns", () => {
+      const fun = Type.anonymousFunction(
+        1,
+        clauses((context) => context.vars.x),
+        context,
+      );
+
+      const result = Interpreter.callAnonymousFunctionSync(fun, [
+        Type.integer(1),
+      ]);
+
+      assert.deepStrictEqual(result, Type.integer(1));
+    });
+
+    it("raises for a callback that waits, naming the function it was defined in", () => {
+      const fun = Type.anonymousFunction(
+        1,
+        waitingClauses,
+        context,
+        "-my_fun/0-fun-0-",
+      );
+
+      assertBoxedError(
+        () => Interpreter.callAnonymousFunctionSync(fun, [Type.integer(1)]),
+        "Hologram.MisuseError",
+        buildCantWaitErrorMsg(
+          "the anonymous function in Aaa.Bbb.my_fun/0",
+          "it was called from code that can't wait for it",
+        ),
+      );
+    });
+
+    it("raises for a callback that waits, defined outside of any function", () => {
+      const fun = Type.anonymousFunction(1, waitingClauses, context);
+
+      assertBoxedError(
+        () => Interpreter.callAnonymousFunctionSync(fun, [Type.integer(1)]),
+        "Hologram.MisuseError",
+        buildCantWaitErrorMsg(
+          "the anonymous function in Aaa.Bbb",
+          "it was called from code that can't wait for it",
+        ),
+      );
+    });
+
+    it("raises for a callback that waits, defined outside of any module", () => {
+      const fun = Type.anonymousFunction(
+        1,
+        waitingClauses,
+        contextFixture({module: null}),
+      );
+
+      assertBoxedError(
+        () => Interpreter.callAnonymousFunctionSync(fun, [Type.integer(1)]),
+        "Hologram.MisuseError",
+        buildCantWaitErrorMsg(
+          "an anonymous function",
+          "it was called from code that can't wait for it",
+        ),
+      );
+    });
+
+    it("raises for a capture of a function that waits", () => {
+      // &Aaa.Bbb.my_fun/1
+      const fun = Type.functionCapture(
+        "Aaa.Bbb",
+        "my_fun",
+        1,
+        waitingClauses,
+        context,
+      );
+
+      assertBoxedError(
+        () => Interpreter.callAnonymousFunctionSync(fun, [Type.integer(1)]),
+        "Hologram.MisuseError",
+        buildCantWaitErrorMsg(
+          "the function &Aaa.Bbb.my_fun/1",
+          "it was called from code that can't wait for it",
+        ),
+      );
+    });
+
+    it("names the caller when given", () => {
+      const fun = Type.anonymousFunction(1, waitingClauses, context);
+
+      assertBoxedError(
+        () =>
+          Interpreter.callAnonymousFunctionSync(
+            fun,
+            [Type.integer(1)],
+            "URI.encode/2",
+          ),
+        "Hologram.MisuseError",
+        buildCantWaitErrorMsg(
+          "the anonymous function in Aaa.Bbb",
+          "it was called from URI.encode/2, which can't wait for it",
+        ),
+      );
+    });
+
+    describe("plain function reached from waiting code by a call the compiler can't follow", () => {
+      beforeEach(() => {
+        // def run(fun), do: fun.(1), with no waiting copy, so its waiting key is the plain
+        // function itself
+        Interpreter.defineElixirFunction("Aaa.Bbb", "run", 1, "public", [
+          {
+            params: (_context) => [Type.variablePattern("fun")],
+            guards: [],
+            body: (context) =>
+              Interpreter.callAnonymousFunctionSync(context.vars.fun, [
+                Type.integer(1),
+              ]),
+          },
+        ]);
+      });
+
+      afterEach(() => {
+        delete globalThis.Elixir_Aaa_Bbb;
+      });
+
+      const callback = () => Type.anonymousFunction(1, waitingClauses, context);
+
+      const expectedMessage = buildCantWaitErrorMsg(
+        "the anonymous function in Aaa.Bbb",
+        "it was called from code that can't wait for it",
+      );
+
+      it("raises when reached through apply/3", () => {
+        assertBoxedError(
+          () =>
+            Interpreter.asyncCallNamedFunction(
+              Type.alias("Aaa.Bbb"),
+              Type.atom("run"),
+              Type.list([callback()]),
+              context,
+            ),
+          "Hologram.MisuseError",
+          expectedMessage,
+        );
+      });
+
+      it("raises when reached through a capture passed around", () => {
+        const capture = Interpreter.buildFunctionCapture(
+          Type.alias("Aaa.Bbb"),
+          Type.atom("run"),
+          1,
+        );
+
+        assertBoxedError(
+          () => Interpreter.asyncCallAnonymousFunction(capture, [callback()]),
+          "Hologram.MisuseError",
+          expectedMessage,
+        );
+      });
+    });
+
+    it("leaves no unhandled rejection when the callback's promise rejects", async () => {
+      const unhandledRejections = [];
+      const onUnhandledRejection = (reason) => unhandledRejections.push(reason);
+
+      process.on("unhandledRejection", onUnhandledRejection);
+
+      try {
+        const fun = Type.anonymousFunction(
+          1,
+          clauses(async (_context) => {
+            await waitForEventLoop();
+            Interpreter.raiseArgumentError("rejected later");
+          }),
+          context,
+        );
+
+        assert.throws(
+          () => Interpreter.callAnonymousFunctionSync(fun, [Type.integer(1)]),
+          HologramBoxedError,
+        );
+
+        await waitForEventLoop();
+        await waitForEventLoop();
+      } finally {
+        process.off("unhandledRejection", onUnhandledRejection);
+      }
+
+      assert.deepStrictEqual(unhandledRejections, []);
     });
   });
 

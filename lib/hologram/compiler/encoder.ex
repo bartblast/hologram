@@ -308,7 +308,7 @@ defmodule Hologram.Compiler.Encoder do
       if context.async? do
         "(await Interpreter.asyncCallAnonymousFunction(#{function_js}, #{args_js}))"
       else
-        "Interpreter.callAnonymousFunction(#{function_js}, #{args_js})"
+        "Interpreter.callAnonymousFunctionSync(#{function_js}, #{args_js})"
       end
 
     maybe_encode_frame_line(awaited_call, line, context)

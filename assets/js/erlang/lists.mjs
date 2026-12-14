@@ -68,7 +68,7 @@ const Erlang_Lists = {
       : list.data.length - 1;
 
     for (let i = 0; i < properLength; i++) {
-      const res = Interpreter.callAnonymousFunction(fun, [list.data[i]]);
+      const res = Interpreter.callAnonymousFunctionSync(fun, [list.data[i]]);
 
       if (!Type.isTrue(res)) {
         return Type.boolean(false);
@@ -137,7 +137,7 @@ const Erlang_Lists = {
       : list.data.length - 1;
 
     for (let i = 0; i < properLength; i++) {
-      const res = Interpreter.callAnonymousFunction(fun, [list.data[i]]);
+      const res = Interpreter.callAnonymousFunctionSync(fun, [list.data[i]]);
 
       if (Type.isTrue(res)) {
         return Type.boolean(true);
@@ -227,7 +227,7 @@ const Erlang_Lists = {
 
     return Type.list(
       list.data.filter((elem) => {
-        const result = Interpreter.callAnonymousFunction(fun, [elem]);
+        const result = Interpreter.callAnonymousFunctionSync(fun, [elem]);
 
         if (!Type.isBoolean(result)) {
           Erlang["error/1"](Type.tuple([Type.atom("bad_filter"), result]));
@@ -295,7 +295,7 @@ const Erlang_Lists = {
     }
 
     const mappedResults = list.data.map((elem) =>
-      Interpreter.callAnonymousFunction(fun, [elem]),
+      Interpreter.callAnonymousFunctionSync(fun, [elem]),
     );
 
     // The server concatenates the mapped results back-to-front, so an
@@ -412,7 +412,7 @@ const Erlang_Lists = {
     let acc = initialAcc;
 
     for (let i = 0; i < properLength; i++) {
-      acc = Interpreter.callAnonymousFunction(fun, [list.data[i], acc]);
+      acc = Interpreter.callAnonymousFunctionSync(fun, [list.data[i], acc]);
     }
 
     // The server folds the proper prefix before failing on the tail, so the
@@ -499,7 +499,7 @@ const Erlang_Lists = {
     }
 
     return list.data.reduceRight(
-      (acc, elem) => Interpreter.callAnonymousFunction(fun, [elem, acc]),
+      (acc, elem) => Interpreter.callAnonymousFunctionSync(fun, [elem, acc]),
       initialAcc,
     );
   },
@@ -563,7 +563,7 @@ const Erlang_Lists = {
       : list.data.length - 1;
 
     for (let i = 0; i < properLength; i++) {
-      Interpreter.callAnonymousFunction(fun, [list.data[i]]);
+      Interpreter.callAnonymousFunctionSync(fun, [list.data[i]]);
     }
 
     // The server applies the fun through the proper prefix before failing
@@ -929,7 +929,7 @@ const Erlang_Lists = {
     const mapped = [];
 
     for (let i = 0; i < properLength; i++) {
-      mapped.push(Interpreter.callAnonymousFunction(fun, [list.data[i]]));
+      mapped.push(Interpreter.callAnonymousFunctionSync(fun, [list.data[i]]));
     }
 
     // The server maps the proper prefix before failing on the tail.
@@ -1007,7 +1007,7 @@ const Erlang_Lists = {
     const mappedElements = [];
 
     for (let i = 0; i < elementsCount; ++i) {
-      const result = Interpreter.callAnonymousFunction(fun, [
+      const result = Interpreter.callAnonymousFunctionSync(fun, [
         list.data[i],
         acc,
       ]);
@@ -1411,7 +1411,7 @@ const Erlang_Lists = {
 
     // The server matches the result of fun with a case on true and false.
     const compare = (left, right) => {
-      const result = Interpreter.callAnonymousFunction(fun, [left, right]);
+      const result = Interpreter.callAnonymousFunctionSync(fun, [left, right]);
 
       if (!Type.isBoolean(result)) {
         Interpreter.raiseCaseClauseError(result);

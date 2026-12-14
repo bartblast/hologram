@@ -82,7 +82,7 @@ defmodule Hologram.Compiler.EncoderTest do
 
     test "sync", %{ir: ir} do
       assert encode_ir(ir) ==
-               "Interpreter.callAnonymousFunction(context.vars.my_fun, [Type.integer(1n), Type.integer(2n)])"
+               "Interpreter.callAnonymousFunctionSync(context.vars.my_fun, [Type.integer(1n), Type.integer(2n)])"
     end
 
     test "async", %{ir: ir} do
@@ -92,7 +92,7 @@ defmodule Hologram.Compiler.EncoderTest do
 
     test "records the line it is called on", %{ir: ir} do
       assert encode_ir(%{ir | line: 123}) ==
-               "(Interpreter.setFrameLine(123), Interpreter.callAnonymousFunction(context.vars.my_fun, [Type.integer(1n), Type.integer(2n)]))"
+               "(Interpreter.setFrameLine(123), Interpreter.callAnonymousFunctionSync(context.vars.my_fun, [Type.integer(1n), Type.integer(2n)]))"
     end
 
     test "records the line before awaiting an async call", %{ir: ir} do

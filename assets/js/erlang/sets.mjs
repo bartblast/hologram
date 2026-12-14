@@ -105,7 +105,7 @@ const Erlang_Sets = {
     }
 
     const predicate = ([key, _value]) => {
-      const result = Interpreter.callAnonymousFunction(fun, [key]);
+      const result = Interpreter.callAnonymousFunctionSync(fun, [key]);
 
       if (!Type.isBoolean(result)) {
         Erlang["error/1"](Type.tuple([Type.atom("bad_filter"), result]));
@@ -158,7 +158,7 @@ const Erlang_Sets = {
     const elements = Erlang_Maps["keys/1"](set);
 
     return elements.data.reduce((acc, elem) => {
-      return Interpreter.callAnonymousFunction(fun, [elem, acc]);
+      return Interpreter.callAnonymousFunctionSync(fun, [elem, acc]);
     }, initialAcc);
   },
   // End fold/3

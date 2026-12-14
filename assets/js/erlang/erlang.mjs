@@ -294,7 +294,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "apply", [fun, args]);
     }
 
-    return Interpreter.callAnonymousFunction(fun, args.data);
+    return Interpreter.callAnonymousFunctionSync(fun, args.data);
   },
   // End apply/2
   // Deps: []

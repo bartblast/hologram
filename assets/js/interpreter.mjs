@@ -282,6 +282,21 @@ export default class Interpreter {
     );
   }
 
+  // The callAnonymousFunction() code that can't wait makes: compiled code outside waiting code,
+  // the sync versions of the ports and the manually ported functions that call a callback. A
+  // callback that awaits a task returns a promise, which such code would carry on as a value, so
+  // it raises an error that says so instead. The caller, when given, is the text that names the
+  // function making the call.
+  static callAnonymousFunctionSync(fun, argsArray, caller = null) {
+    const result = Interpreter.callAnonymousFunction(fun, argsArray);
+
+    if (result instanceof Promise) {
+      Interpreter.raiseCallbackCantWaitError(result, fun, caller);
+    }
+
+    return result;
+  }
+
   // Runs the first of the given clauses of the anonymous function that matches the args, which
   // callAnonymousFunction() and asyncCallAnonymousFunction() have checked the arity of.
   static #callAnonymousFunctionClauses(fun, clauses, argsArray) {
@@ -1403,6 +1418,37 @@ export default class Interpreter {
     throw error;
   }
 
+  // The raiseCantWaitError() for the promise a callback returned to code that can't wait, see
+  // callAnonymousFunctionSync().
+  static raiseCallbackCantWaitError(promise, fun, caller = null) {
+    const reason =
+      caller === null
+        ? "it was called from code that can't wait for it"
+        : `it was called from ${caller}, which can't wait for it`;
+
+    Interpreter.raiseCantWaitError(
+      promise,
+      Interpreter.#describeCallback(fun),
+      reason,
+    );
+  }
+
+  // Raises in place of carrying on a promise, which is what code that can't wait gets from a
+  // function that awaits a task. The waiter names that function, as the sentence's subject, and
+  // the reason says why the code at hand can't wait.
+  static raiseCantWaitError(promise, waiter, reason) {
+    // Nothing awaits the promise from here on, so its rejection would be reported as unhandled.
+    promise.catch(() => {});
+
+    Interpreter.raiseMisuseError(
+      `${waiter} awaits a task with Task.await/1, but ${reason}. ` +
+        "Code can't wait in a template, init/2, a derived field, a callback JavaScript calls " +
+        "or a function called in a way the compiler can't follow, like apply/3 or a function " +
+        "capture passed around. Await the task in an action instead, or use a for comprehension " +
+        "in place of the callback.",
+    );
+  }
+
   static raiseCaseClauseError(term) {
     Interpreter.#raiseFieldBearingError("CaseClauseError", [
       [Type.atom("term"), term],
@@ -1870,6 +1916,26 @@ export default class Interpreter {
     }
 
     return await body(context);
+  }
+
+  // The ".name/arity" of the function definition an anonymous function was defined in, or "" for
+  // one defined outside of any function definition, which carries no name. The name is rendered
+  // the way a remote call's is, so one that isn't a valid identifier - a fun defined in a test,
+  // say - comes out quoted.
+  static #anonymousFunctionDefinition(fun) {
+    if (fun.name === null) {
+      return "";
+    }
+
+    const source = fun.name.replace(/^-/, "").replace(/-fun-\d+-$/, "");
+
+    // The arity follows the last slash - what precedes it is the name, which
+    // may hold slashes of its own when it needed quoting to be defined.
+    const slashIndex = source.lastIndexOf("/");
+    const parentName = source.slice(0, slashIndex);
+    const parentArity = source.slice(slashIndex + 1);
+
+    return `.${Interpreter.inspectAtomAs("remote_call", parentName)}/${parentArity}`;
   }
 
   static #areBitstringsEqual(bitstring1, bitstring2) {
@@ -2345,6 +2411,22 @@ export default class Interpreter {
     });
   }
 
+  // Names a callback, as the subject of a sentence.
+  static #describeCallback(fun) {
+    if (fun.capturedModule !== null) {
+      return `the function &${fun.capturedModule}.${fun.capturedFunction}/${fun.arity}`;
+    }
+
+    if (!fun.context.module) {
+      return "an anonymous function";
+    }
+
+    const moduleName = Interpreter.moduleExName(fun.context.module);
+    const definition = Interpreter.#anonymousFunctionDefinition(fun);
+
+    return `the anonymous function in ${moduleName}${definition}`;
+  }
+
   static #evaluateCatchClauses(clauses, error, context) {
     for (const clause of clauses) {
       const contextClone = Interpreter.cloneContext(context);
@@ -2483,23 +2565,7 @@ export default class Interpreter {
     // defined in, taken from the same source :erlang.fun_info/1 reports them.
     const id = `${term.uniq}.${term.uniq}`;
 
-    // A fun defined outside of any function definition carries no name, and is
-    // then shown by its defining module alone. The name of the definition it
-    // does come from is rendered the way a remote call's is, so one that isn't
-    // a valid identifier - a fun defined in a test, say - comes out quoted.
-    let definition = "";
-
-    if (term.name !== null) {
-      const source = term.name.replace(/^-/, "").replace(/-fun-\d+-$/, "");
-
-      // The arity follows the last slash - what precedes it is the name, which
-      // may hold slashes of its own when it needed quoting to be defined.
-      const slashIndex = source.lastIndexOf("/");
-      const parentName = source.slice(0, slashIndex);
-      const parentArity = source.slice(slashIndex + 1);
-
-      definition = `.${Interpreter.inspectAtomAs("remote_call", parentName)}/${parentArity}`;
-    }
+    const definition = Interpreter.#anonymousFunctionDefinition(term);
 
     return `#Function<${id}/${term.arity} in ${moduleName}${definition}>`;
   }

@@ -5,6 +5,7 @@ import {
   assertBoxedError,
   assertBoxedErrorAsync,
   assertBoxedStrictEqual,
+  assertCallbackCantWaitError,
   asyncFunFixture,
   buildArgumentErrorMsg,
   callsInOrder,
@@ -2821,6 +2822,22 @@ describe("Erlang_Binary", () => {
           Type.list([subject, pattern, replacement, options]),
         ),
       ]);
+    });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("raises when the fun waits", () => {
+      const fun = asyncFunFixture(["matched"], (_context) =>
+        Bitstring.fromText("x"),
+      );
+
+      assertCallbackCantWaitError(() =>
+        Erlang_Binary["replace/4"](
+          Bitstring.fromText("abc"),
+          Bitstring.fromText("b"),
+          fun,
+          Type.list(),
+        ),
+      );
     });
   });
 

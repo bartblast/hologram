@@ -7,6 +7,7 @@ import {
   assertBoxedFalse,
   assertBoxedStrictEqual,
   assertBoxedTrue,
+  assertCallbackCantWaitError,
   asyncFunFixture,
   buildArgumentErrorMsg,
   buildBadArityErrorMsg,
@@ -1968,6 +1969,15 @@ describe("Erlang", () => {
         () => apply(funMultipleArgs, args),
         "BadArityError",
         buildBadArityErrorMsg(funMultipleArgs, args.data),
+      );
+    });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("raises when the fun waits", () => {
+      const fun = asyncFunFixture(["elem"], (_context) => Type.integer(0));
+
+      assertCallbackCantWaitError(() =>
+        Erlang["apply/2"](fun, Type.list([Type.integer(1)])),
       );
     });
   });

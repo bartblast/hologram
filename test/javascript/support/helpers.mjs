@@ -146,6 +146,22 @@ export function assertBoxedTrue(boxed) {
   assert.isTrue(Type.isTrue(boxed));
 }
 
+// Asserts that the call raises the error code that can't wait gives when it gets the promise a
+// fun built by asyncFunFixture() returns, called from the given caller, or from code that names
+// none.
+export function assertCallbackCantWaitError(callable, caller = null) {
+  const reason =
+    caller === null
+      ? "it was called from code that can't wait for it"
+      : `it was called from ${caller}, which can't wait for it`;
+
+  assertBoxedError(
+    callable,
+    "Hologram.MisuseError",
+    buildCantWaitErrorMsg("the anonymous function in MyModule", reason),
+  );
+}
+
 function assertCapturedBoxedError(
   error,
   expectedErrorType,
@@ -275,6 +291,17 @@ export function buildBadFunctionErrorMsg(term) {
 // Keep this message in sync with build_bad_map_error_msg in Hologram.Commons.TestUtils.
 export function buildBadMapErrorMsg(arg) {
   return "expected a map, got:\n\n    " + Interpreter.inspect(arg) + "\n";
+}
+
+// Keep this message in sync with Interpreter.raiseCantWaitError().
+export function buildCantWaitErrorMsg(waiter, reason) {
+  return (
+    `${waiter} awaits a task with Task.await/1, but ${reason}. ` +
+    "Code can't wait in a template, init/2, a derived field, a callback JavaScript calls " +
+    "or a function called in a way the compiler can't follow, like apply/3 or a function " +
+    "capture passed around. Await the task in an action instead, or use a for comprehension " +
+    "in place of the callback."
+  );
 }
 
 // Keep this message in sync with build_case_clause_error_msg in Hologram.Commons.TestUtils.

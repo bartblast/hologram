@@ -974,6 +974,15 @@ const Erlang_Binary = {
           throw error;
         }
 
+        // Checked outside the try, since the error it raises isn't the fun's own and so doesn't
+        // turn into badarg.
+        if (replacementResult instanceof Promise) {
+          Interpreter.raiseCallbackCantWaitError(
+            replacementResult,
+            replacement,
+          );
+        }
+
         if (!Type.isBinary(replacementResult)) {
           raiseBadarg();
         }

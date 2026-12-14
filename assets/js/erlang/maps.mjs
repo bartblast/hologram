@@ -46,7 +46,7 @@ const Erlang_Maps = {
 
     return Object.values(map.data).reduce(
       (acc, [key, value]) =>
-        Interpreter.callAnonymousFunction(fun, [key, value, acc]),
+        Interpreter.callAnonymousFunctionSync(fun, [key, value, acc]),
       initialAcc,
     );
   },
@@ -212,7 +212,7 @@ const Erlang_Maps = {
       if (encodedKey in map2.data) {
         result.data[encodedKey] = [
           key,
-          Interpreter.callAnonymousFunction(fun, [
+          Interpreter.callAnonymousFunctionSync(fun, [
             key,
             value,
             map2.data[encodedKey][1],
@@ -352,7 +352,7 @@ const Erlang_Maps = {
     return Type.map(
       Object.values(mapOrIterator.data).map(([key, value]) => [
         key,
-        Interpreter.callAnonymousFunction(fun, [key, value]),
+        Interpreter.callAnonymousFunctionSync(fun, [key, value]),
       ]),
     );
   },
@@ -438,7 +438,7 @@ const Erlang_Maps = {
       const value1 = result.data[encodedKey]?.[1];
 
       const newValue = value1
-        ? Interpreter.callAnonymousFunction(combiner, [key, value1, value2])
+        ? Interpreter.callAnonymousFunctionSync(combiner, [key, value1, value2])
         : value2;
 
       result.data[encodedKey] = [key, newValue];

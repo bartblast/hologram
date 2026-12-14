@@ -7,6 +7,7 @@ import {
   assertBoxedFalse,
   assertBoxedStrictEqual,
   assertBoxedTrue,
+  assertCallbackCantWaitError,
   asyncFunFixture,
   buildArgumentErrorMsg,
   buildCaseClauseErrorMsg,
@@ -398,6 +399,15 @@ describe("Erlang_Lists", () => {
         errorFrame("lists", "all_1", Type.list([fun, integer3])),
       ]);
     });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("raises when the fun waits", () => {
+      const fun = asyncFunFixture(["elem"], (_context) => Type.boolean(true));
+
+      assertCallbackCantWaitError(() =>
+        Erlang_Lists["all/2"](fun, Type.list([Type.integer(1)])),
+      );
+    });
   });
 
   // The server has no async version, so these have no Elixir consistency
@@ -754,6 +764,15 @@ describe("Erlang_Lists", () => {
         errorFrame("lists", "any_1", Type.list([fun, integer3])),
       ]);
     });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("raises when the fun waits", () => {
+      const fun = asyncFunFixture(["elem"], (_context) => Type.boolean(true));
+
+      assertCallbackCantWaitError(() =>
+        Erlang_Lists["any/2"](fun, Type.list([Type.integer(1)])),
+      );
+    });
   });
 
   // The server has no async version, so these have no Elixir consistency
@@ -1028,6 +1047,15 @@ describe("Erlang_Lists", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         errorFrame("lists", "filter", Type.list([atomAbc, list])),
       ]);
+    });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("raises when the fun waits", () => {
+      const fun = asyncFunFixture(["elem"], (_context) => Type.boolean(true));
+
+      assertCallbackCantWaitError(() =>
+        Erlang_Lists["filter/2"](fun, Type.list([Type.integer(1)])),
+      );
     });
   });
 
@@ -1372,6 +1400,15 @@ describe("Erlang_Lists", () => {
           ertsErrorInfo(),
         ),
       ]);
+    });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("raises when the fun waits", () => {
+      const fun = asyncFunFixture(["elem"], (_context) => Type.list());
+
+      assertCallbackCantWaitError(() =>
+        Erlang_Lists["flatmap/2"](fun, Type.list([Type.integer(1)])),
+      );
     });
   });
 
@@ -1983,6 +2020,21 @@ describe("Erlang_Lists", () => {
         ),
       ]);
     });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("raises when the fun waits", () => {
+      const fun = asyncFunFixture(["elem", "acc"], (_context) =>
+        Type.integer(0),
+      );
+
+      assertCallbackCantWaitError(() =>
+        Erlang_Lists["foldl/3"](
+          fun,
+          Type.integer(0),
+          Type.list([Type.integer(1)]),
+        ),
+      );
+    });
   });
 
   // The server has no async version, so these have no Elixir consistency
@@ -2291,6 +2343,21 @@ describe("Erlang_Lists", () => {
         errorFrame("lists", "foldr_1", Type.list([fun, acc, integer3])),
       ]);
     });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("raises when the fun waits", () => {
+      const fun = asyncFunFixture(["elem", "acc"], (_context) =>
+        Type.integer(0),
+      );
+
+      assertCallbackCantWaitError(() =>
+        Erlang_Lists["foldr/3"](
+          fun,
+          Type.integer(0),
+          Type.list([Type.integer(1)]),
+        ),
+      );
+    });
   });
 
   // The server has no async version, so these have no Elixir consistency
@@ -2527,6 +2594,15 @@ describe("Erlang_Lists", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         errorFrame("lists", "foreach_1", Type.list([fun, integer3])),
       ]);
+    });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("raises when the fun waits", () => {
+      const fun = asyncFunFixture(["elem"], (_context) => Type.atom("ok"));
+
+      assertCallbackCantWaitError(() =>
+        Erlang_Lists["foreach/2"](fun, Type.list([Type.integer(1)])),
+      );
     });
   });
 
@@ -4104,6 +4180,15 @@ describe("Erlang_Lists", () => {
         errorFrame("lists", "map_1", Type.list([fun, integer3])),
       ]);
     });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("raises when the fun waits", () => {
+      const fun = asyncFunFixture(["elem"], (_context) => Type.integer(0));
+
+      assertCallbackCantWaitError(() =>
+        Erlang_Lists["map/2"](fun, Type.list([Type.integer(1)])),
+      );
+    });
   });
 
   // The server has no async version, so these have no Elixir consistency
@@ -4470,6 +4555,21 @@ describe("Erlang_Lists", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         errorFrame("lists", "mapfoldl_1", Type.list([fun, integer3, integer3])),
       ]);
+    });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("raises when the fun waits", () => {
+      const fun = asyncFunFixture(["elem", "acc"], (_context) =>
+        Type.tuple([Type.integer(0), Type.integer(0)]),
+      );
+
+      assertCallbackCantWaitError(() =>
+        Erlang_Lists["mapfoldl/3"](
+          fun,
+          Type.integer(0),
+          Type.list([Type.integer(1)]),
+        ),
+      );
     });
   });
 
@@ -6035,6 +6135,20 @@ describe("Erlang_Lists", () => {
           Type.list([integer2, integer1, fun, integer3, emptyList, emptyList]),
         ),
       ]);
+    });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("raises when the fun waits", () => {
+      const fun = asyncFunFixture(["left", "right"], (_context) =>
+        Type.boolean(true),
+      );
+
+      assertCallbackCantWaitError(() =>
+        Erlang_Lists["sort/2"](
+          fun,
+          Type.list([Type.integer(1), Type.integer(2)]),
+        ),
+      );
     });
   });
 

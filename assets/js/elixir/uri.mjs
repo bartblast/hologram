@@ -51,9 +51,11 @@ const Elixir_URI = {
       } else {
         // Generic path: apply predicate to each byte
 
-        const predicateResult = Interpreter.callAnonymousFunction(predicate, [
-          Type.integer(byte),
-        ]);
+        const predicateResult = Interpreter.callAnonymousFunctionSync(
+          predicate,
+          [Type.integer(byte)],
+          "URI.encode/2",
+        );
 
         shouldEncode = !Type.isTrue(predicateResult);
       }
