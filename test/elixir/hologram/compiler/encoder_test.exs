@@ -2283,9 +2283,15 @@ defmodule Hologram.Compiler.EncoderTest do
               right,
             );
 
-            const result = leftValue.value + rightValue.value;
+            if (type === "float") {
+              return Type.float(
+                Type.floatToNumber(leftValue) + Type.floatToNumber(rightValue),
+              );
+            }
 
-            return type === "float" ? Type.float(result) : Type.integer(result);
+            return Type.integer(
+              Type.integerToBigInt(leftValue) + Type.integerToBigInt(rightValue),
+            );
           });\
         """)
 
