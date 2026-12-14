@@ -100,7 +100,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   @compile_fixtures_dir Path.join([@fixtures_dir, "mix", "tasks", "compile", "hologram"])
 
   # A function's JavaScript is produced by one call of this, however it is reached.
-  @encode_function_mfa {Hologram.Compiler.Encoder, :encode_elixir_function, 6}
+  @encode_function_mfa {Hologram.Compiler.Encoder, :encode_elixir_function_versions, 6}
 
   @num_pages Enum.count(Reflection.list_pages())
 
@@ -977,6 +977,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
     Cache.put_runtime(%{runtime | bundle_info: old_bundle_info})
 
     old_bundle_info
+  end
+
+  # The JS of the given page's kept bundle.
+  defp page_bundle_js(page_module) do
+    {:ok, page_state} = PLT.get(cache_state().pages_plt, page_module)
+    File.read!(page_state.bundle_info.static_bundle_path)
   end
 
   # Adds the MFA to the kept copy MFAs, as if an earlier compile had listed a copy of it.
@@ -4415,6 +4421,34 @@ defmodule Mix.Tasks.Compile.HologramTest do
       test_page_bundles(opts)
     end
 
+    test "only the page whose waiting code comes to reach a copy is rebuilt with it", %{
+      opts: opts
+    } do
+      run(opts)
+
+      %{call_graph: call_graph} = cache_state()
+      copied = {Module2, :template, 0}
+      copy_js = ~s/defineElixirFunctionCopy("#{Reflection.module_name(Module2)}","template",0/
+
+      # The page's template comes to wait and to call its layout's template, which comes to call a
+      # callback, so the layout's template gets a waiting copy. Module3 has the same layout but no
+      # waiting code. The edit of another page makes the compile walk the graph again, and the
+      # changed copies of the layout rebuild both pages.
+      CallGraph.add_edge(call_graph, {Module1, :template, 0}, {Task, :await, 1})
+      CallGraph.add_edge(call_graph, {Module1, :template, 0}, copied)
+      CallGraph.add_edge(call_graph, copied, {:"$callback_call", :call, 0})
+      fake_edit(Module7)
+
+      {record_built, recorded_built} = record_calls()
+      run(Keyword.put(opts, :bundles_built, record_built))
+
+      assert Module3 in List.flatten(recorded_built.())
+
+      assert MapSet.member?(cache_state().encoding_inputs.async_copy_mfas, copied)
+      assert page_bundle_js(Module1) =~ copy_js
+      refute page_bundle_js(Module3) =~ copy_js
+    end
+
     test "changed copy MFAs of a runtime module rebuild the runtime bundle", %{opts: opts} do
       run(opts)
 
@@ -6077,8 +6111,16 @@ defmodule Mix.Tasks.Compile.HologramTest do
       run(opts)
       run(opts)
 
-      %{call_graph: call_graph, encoding_inputs: encoding_inputs} = cache_state()
-      copy_mfas = CallGraph.list_async_copy_mfas(call_graph, encoding_inputs.async_mfas)
+      %{
+        call_graph: call_graph,
+        encoding_inputs: encoding_inputs,
+        module_info_plt: module_info_plt
+      } =
+        cache_state()
+
+      # The kept call graph still names the module info PLT of the compile that built it.
+      current_call_graph = %{call_graph | module_info_plt: module_info_plt}
+      copy_mfas = CallGraph.list_async_copy_mfas(current_call_graph, encoding_inputs.async_mfas)
 
       assert encoding_inputs.async_copy_mfas == copy_mfas
     end

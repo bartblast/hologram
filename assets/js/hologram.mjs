@@ -290,6 +290,9 @@ export default class Hologram {
   // announcement instead, so the state waits here rather than being passed along.
   static #mountData = null;
 
+  // The page a navigation in flight is to mount (see loadingPageModule()).
+  static #loadingPageModule = null;
+
   static #pageModule = null;
   static #pageParams = null;
   // Made public to make tests easier
@@ -1147,6 +1150,12 @@ export default class Hologram {
     return Hologram.#pageModule;
   }
 
+  // The module of the page a navigation in flight is to mount, which hasn't mounted or been
+  // restored since, or null.
+  static loadingPageModule() {
+    return Hologram.#loadingPageModule;
+  }
+
   // Made public to make tests easier
   //
   // What a snapshot is kept under, in memory and in storage. The URL goes in as a hash, since the
@@ -1776,6 +1785,8 @@ export default class Hologram {
   // src that isn't a URL, which the src property then gives as written, and which is none of the
   // document's own.
   static trackInitialScripts() {
+    $.#recordInitialPageBundle();
+
     const initialScripts = $.#initialScripts();
 
     const withInitialDigest = (src, callback) => {
@@ -2971,6 +2982,10 @@ export default class Hologram {
       $.#mountWhenReady(isPageModuleRegistered);
     };
 
+    // Whether or not the tab holds the page's code, a live reload of it before the mount reloads
+    // the tab (see LiveReload.handleReload()).
+    $.#loadingPageModule = pageModule;
+
     if ($.#isPageModuleRegistered(pageModule)) {
       MountGate.require([]);
 
@@ -3399,6 +3414,19 @@ export default class Hologram {
     );
   }
 
+  // The document's own page bundle runs whether or not its first mount does, so a live reload must
+  // know of it before then (see LiveReload.handleReload()).
+  static #recordInitialPageBundle() {
+    const pageDigest = globalThis.Hologram.initialPageDigest;
+
+    if (pageDigest !== undefined) {
+      LiveReload.recordPageBundleRequest(
+        Deserializer.deserialize($.#bootData.pageModule),
+        pageDigest,
+      );
+    }
+  }
+
   // The scripts #initialScriptDigests names, each as {digest, path}, the path built the way a
   // navigation builds the one it requests.
   static #initialScripts() {
@@ -3759,6 +3787,7 @@ export default class Hologram {
     $.#mountData = null;
 
     Hologram.#pageModule = mountData.pageModule;
+    Hologram.#loadingPageModule = null;
     Hologram.#pageParams = mountData.pageParams;
     Hologram.#requestedPage = mountData.requestedPage;
 
@@ -4286,6 +4315,10 @@ export default class Hologram {
 
     const pageModule = Deserializer.deserialize(payload.pageModule);
     const isPageModuleRegistered = $.#isPageModuleRegistered(pageModule);
+
+    // Whether or not the tab holds the page's code, a live reload of it before the mount reloads
+    // the tab (see LiveReload.handleReload()).
+    $.#loadingPageModule = pageModule;
 
     // The fetch is started before the patch, which is local work, so the network has a head start
     // on it. Nothing the bundle does can run before the patch is done, since it cannot execute
@@ -4818,6 +4851,8 @@ export default class Hologram {
   // Fetches a page's own code, which announces itself when it has run (see ScriptRegistry). A
   // bundle that cannot be fetched ends the navigation: see handleScriptFailure.
   static #requestPageBundle(pageModule, pageDigest) {
+    LiveReload.recordPageBundleRequest(pageModule, pageDigest);
+
     ScriptRegistry.request([
       {digest: pageDigest, path: $.#pageBundlePath(pageModule, pageDigest)},
     ]);
@@ -4865,6 +4900,7 @@ export default class Hologram {
     App.subscriptionReceiptRegistry.populate(subscriptionReceipts);
 
     Hologram.#pageModule = pageModule;
+    Hologram.#loadingPageModule = null;
     Hologram.#pageParams = pageParams;
 
     // A snapshot taken before snapshots saved the requested page has none.

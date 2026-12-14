@@ -2,6 +2,7 @@
 
 import AssetPathRegistry from "./asset_path_registry.mjs";
 import ErrorOverlay from "./error_overlay.mjs";
+import Interpreter from "./interpreter.mjs";
 
 const OVERLAY_ID = "hologram-live-reload-error-overlay";
 
@@ -17,6 +18,15 @@ export default class LiveReload {
   // now serves under another digest has code this tab holds in an older version.
   static pageBundleDigests = new Map();
 
+  // The digests of every bundle this tab asked for each page, by the page module's value,
+  // whether or not the page then mounted: a navigation superseded after its bundle was asked
+  // for may still have run it.
+  static requestedPageDigests = new Map();
+
+  // The pages whose scripts this tab let go of the waiting copies of, by the page module's
+  // value (see handleReload).
+  static releasedPages = new Set();
+
   // The copies a swap adds while it runs, which are not swapped themselves.
   static #swapCopies = new WeakSet();
 
@@ -29,15 +39,37 @@ export default class LiveReload {
 
   // The pages arrive as the server names them ("Elixir.MyApp.HomePage"), which is the
   // value of the boxed page module atom. The tab reloads when its own page is among them,
-  // or the page an error page was rendered in place of, or when every tab must: the runtime
-  // or chunk scripts were rebuilt, or an asset of the app other than CSS changed.
-  static handleReload(pages, currentPageModule, requestedPageModule = null) {
+  // or the page an error page was rendered in place of, or the page a navigation in flight is
+  // loading, which would otherwise mount code the rebuild let go of, or when every tab must: the
+  // runtime or chunk scripts were rebuilt, or an asset of the app other than CSS changed.
+  //
+  // The waiting copies of every script this tab ran for a rebuilt page it stays off are let go:
+  // they can be stale, and another page's plain definition may replace them again (see
+  // Interpreter.releaseScriptCopies()). Such a page is loaded afresh when visited again, even
+  // under a digest this tab ran, since its script may be among those let go.
+  static handleReload(
+    pages,
+    currentPageModule,
+    requestedPageModule = null,
+    loadingPageModule = null,
+  ) {
     if (
       pages === "all" ||
       pages.includes(currentPageModule.value) ||
-      pages.includes(requestedPageModule?.value)
+      pages.includes(requestedPageModule?.value) ||
+      pages.includes(loadingPageModule?.value)
     ) {
       $.reload();
+      return;
+    }
+
+    for (const page of pages) {
+      const digests = $.#ranPageDigests(page);
+
+      if (digests.size > 0) {
+        digests.forEach((digest) => Interpreter.releaseScriptCopies(digest));
+        $.releasedPages.add(page);
+      }
     }
   }
 
@@ -49,17 +81,23 @@ export default class LiveReload {
     ErrorOverlay.hide(OVERLAY_ID);
   }
 
-  // Whether this tab holds the page's code under a digest other than the given one, the
-  // digest the server serves the page under now. Answered only where live reload runs:
-  // elsewhere a digest can change only with a deploy, which is not this module's concern.
+  // Whether this tab may hold the page's code in a version other than the one under the given
+  // digest, the digest the server serves the page under now: it ran a script of the page under
+  // another digest, or a live reload let go of the page's scripts' waiting copies. Answered only
+  // where live reload runs: elsewhere a digest can change only with a deploy, which is not this
+  // module's concern.
   static holdsOldPageBundle(pageModule, pageDigest) {
     if (!globalThis.Hologram.config.liveReload) {
       return false;
     }
 
-    const heldDigest = $.pageBundleDigests.get(pageModule.value);
+    if ($.releasedPages.has(pageModule.value)) {
+      return true;
+    }
 
-    return heldDigest !== undefined && heldDigest !== pageDigest;
+    return [...$.#ranPageDigests(pageModule.value)].some(
+      (digest) => digest !== pageDigest,
+    );
   }
 
   // The digest of the bundle this tab loaded for the page, or null when it loaded none.
@@ -73,6 +111,12 @@ export default class LiveReload {
 
   static recordPageBundle(pageModule, pageDigest) {
     $.pageBundleDigests.set(pageModule.value, pageDigest);
+  }
+
+  static recordPageBundleRequest(pageModule, pageDigest) {
+    const digests = $.requestedPageDigests.get(pageModule.value) ?? new Set();
+    digests.add(pageDigest);
+    $.requestedPageDigests.set(pageModule.value, digests);
   }
 
   static reload() {
@@ -326,6 +370,19 @@ export default class LiveReload {
       heading: "Compilation Error",
       id: OVERLAY_ID,
     });
+  }
+
+  // The digests of the page's scripts this tab may have run: the one it mounted and every one it
+  // asked for.
+  static #ranPageDigests(page) {
+    const digests = new Set($.requestedPageDigests.get(page));
+    const heldDigest = $.pageBundleDigests.get(page);
+
+    if (heldDigest !== undefined) {
+      digests.add(heldDigest);
+    }
+
+    return digests;
   }
 }
 

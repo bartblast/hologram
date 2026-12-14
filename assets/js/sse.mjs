@@ -476,6 +476,7 @@ export default class Sse {
           JSON.parse(event.data),
           Hologram.pageModule(),
           Hologram.requestedPageModule(),
+          Hologram.loadingPageModule(),
         );
       });
 

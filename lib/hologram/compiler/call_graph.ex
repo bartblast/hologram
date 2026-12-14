@@ -1164,6 +1164,30 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
+  Returns the part of the call graph waiting code calls through waiting code: the async MFAs and the
+  copy MFAs it holds, and the edges between them. A call from waiting code to any other function
+  runs that function's plain version, so nothing it calls needs a copy for it. A page's bundle
+  holds the copies its own waiting code reaches in it (see `Compiler.list_page_copy_mfas/3`).
+
+  Must be called on the graph the copy MFAs were listed on (see `list_async_copy_mfas/2`). The
+  walk runs inside the call graph's agent, and only the small graph it returns is copied out.
+  """
+  @spec build_waiting_graph(t, %{copy_mfas: MapSet.t(mfa), mfas: MapSet.t(mfa)}) :: Digraph.t()
+  def build_waiting_graph(call_graph, async_sets) do
+    waiting_mfas = MapSet.union(async_sets.mfas, async_sets.copy_mfas)
+
+    read_graph(call_graph.pid, fn graph ->
+      present_mfas = Enum.filter(waiting_mfas, &Digraph.has_vertex?(graph, &1))
+
+      edges = Enum.flat_map(present_mfas, &waiting_edges(graph, &1, waiting_mfas))
+
+      Digraph.new()
+      |> Digraph.add_vertices(present_mfas)
+      |> Digraph.add_edges(edges)
+    end)
+  end
+
+  @doc """
   Returns a MapSet of MFAs that transitively call `Task.await/1`.
 
   Must be called on the original call graph before `remove_manually_ported_mfas/1`
@@ -3445,6 +3469,13 @@ defmodule Hologram.Compiler.CallGraph do
   # Replaces the agent's graph with what the function makes of it, keeping the modules and the reach.
   defp update_graph(pid, fun) do
     Agent.cast(pid, fn state -> %{state | graph: fun.(state.graph)} end)
+  end
+
+  # The edges from the given function to the waiting and copy functions (see build_waiting_graph/2).
+  defp waiting_edges(graph, mfa, waiting_mfas) do
+    graph
+    |> Digraph.outgoing_edges(mfa)
+    |> Enum.filter(fn {_source, target} -> MapSet.member?(waiting_mfas, target) end)
   end
 
   # One round of build_chunk_reach/4, run inside the agent: walks from the given entries with every

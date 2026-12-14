@@ -2397,6 +2397,54 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
+  describe "build_waiting_graph/2" do
+    test "holds the waiting and copy functions and the calls between them" do
+      async_sets = %{
+        copy_mfas: MapSet.new([{MyModule, :helper, 1}, {OtherModule, :fun, 2}]),
+        mfas: MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
+      }
+
+      waiting_graph =
+        start()
+        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
+        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, {OtherModule, :fun, 2})
+        |> add_edge({MyModule, :action, 3}, {MyModule, :plain, 0})
+        |> add_edge({MyModule, :plain, 0}, {OtherModule, :fun, 2})
+        |> build_waiting_graph(async_sets)
+
+      assert Digraph.sorted_vertices(waiting_graph) ==
+               Enum.sort([
+                 {MyModule, :action, 3},
+                 {MyModule, :helper, 1},
+                 {OtherModule, :fun, 2},
+                 {Task, :await, 1}
+               ])
+
+      assert Digraph.sorted_edges(waiting_graph) ==
+               Enum.sort([
+                 {{MyModule, :action, 3}, {Task, :await, 1}},
+                 {{MyModule, :action, 3}, {MyModule, :helper, 1}},
+                 {{MyModule, :helper, 1}, {OtherModule, :fun, 2}}
+               ])
+    end
+
+    test "leaves out the waiting functions the graph doesn't hold" do
+      async_sets = %{
+        copy_mfas: MapSet.new([{MyModule, :helper, 1}]),
+        mfas: MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
+      }
+
+      waiting_graph =
+        start()
+        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
+        |> build_waiting_graph(async_sets)
+
+      assert Digraph.sorted_vertices(waiting_graph) ==
+               Enum.sort([{MyModule, :action, 3}, {Task, :await, 1}])
+    end
+  end
+
   test "clone/1", %{full_call_graph: call_graph} do
     call_graph = %{call_graph | module_info_plt: PLT.start()}
 

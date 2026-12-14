@@ -10,6 +10,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.Context
+  alias Hologram.Compiler.Digraph
   alias Hologram.Compiler.Encoder
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.IR
@@ -5455,7 +5456,7 @@ defmodule Hologram.CompilerTest do
           subsystems: [:data_layer]
         )
 
-      assert {:ok, into_js} = PLT.get(encode_plt, {Enum, :into, 2})
+      assert {:ok, {into_js, nil}} = PLT.get(encode_plt, {Enum, :into, 2})
 
       assert String.starts_with?(
                into_js,
@@ -7426,6 +7427,58 @@ defmodule Hologram.CompilerTest do
       end)
     end
 
+    test "gives each page the waiting copies its own waiting code reaches", %{
+      ir_plt: ir_plt,
+      mfas_by_page: mfas_by_page,
+      opts: opts
+    } do
+      tmp_dir = Path.join([@tmp_dir, "tests", "compiler", "create_page_entry_files_6_copies"])
+      clean_dir(tmp_dir)
+
+      page_mfas =
+        Enum.filter(mfas_by_page, fn {page_module, _mfas} -> page_module == Module24 end)
+
+      action = {Module24, :action, 3}
+      template = {Module24, :template, 0}
+      opts = Keyword.put(opts, :tmp_dir, tmp_dir)
+
+      # One encode PLT for all three, so a cached encoding serves both kinds of page.
+      encode_plt = PLT.start()
+
+      page_js = fn async_sets, page_opts ->
+        [{Module24, entry_file_path}] =
+          create_page_entry_files(
+            page_mfas,
+            ir_plt,
+            encode_plt,
+            async_sets,
+            MapSet.new(),
+            Keyword.merge(opts, page_opts)
+          )
+
+        File.read!(entry_file_path)
+      end
+
+      copy_js =
+        ~s/Interpreter.defineElixirFunctionCopy("Hologram.Test.Fixtures.Compiler.Module24", "template", 0/
+
+      waiting_sets = %{copy_mfas: MapSet.new([template]), mfas: MapSet.new([action])}
+      waiting_graph = Digraph.add_edge(Digraph.new(), action, template)
+
+      assert page_js.(waiting_sets, waiting_graph: waiting_graph) =~ copy_js
+
+      not_waiting_sets = %{waiting_sets | mfas: MapSet.new()}
+      not_waiting_js = page_js.(not_waiting_sets, waiting_graph: Digraph.new())
+
+      refute not_waiting_js =~ "defineElixirFunctionCopy"
+
+      assert not_waiting_js =~
+               ~s/Interpreter.defineElixirFunction("Hologram.Test.Fixtures.Compiler.Module24", "template", 0/
+
+      # Without a waiting graph a page holds every copy of its functions.
+      assert page_js.(not_waiting_sets, []) =~ copy_js
+    end
+
     test "reads each module's IR once for all pages", %{
       ir_plt: ir_plt,
       mfas_by_page: mfas_by_page,
@@ -7774,17 +7827,17 @@ defmodule Hologram.CompilerTest do
 
       encode_reachable_functions(mfas, ir_plt, encode_plt, @async_sets, module_info_plt)
 
-      assert {:ok, into_js} = PLT.get(encode_plt, {Enum, :into, 2})
+      assert {:ok, {into_js, nil}} = PLT.get(encode_plt, {Enum, :into, 2})
 
       assert String.starts_with?(
                into_js,
                ~s/Interpreter.defineElixirFunction("Enum", "into", 2, "public"/
              )
 
-      assert {:ok, template_js} = PLT.get(encode_plt, {Module24, :template, 0})
+      assert {:ok, {template_js, nil}} = PLT.get(encode_plt, {Module24, :template, 0})
       assert String.starts_with?(template_js, "Interpreter.defineElixirFunction(")
 
-      assert {:ok, action_js} = PLT.get(encode_plt, {Module24, :action, 3})
+      assert {:ok, {action_js, nil}} = PLT.get(encode_plt, {Module24, :action, 3})
       assert String.starts_with?(action_js, "Interpreter.defineElixirFunction(")
 
       assert PLT.size(encode_plt) == 3
@@ -10120,6 +10173,65 @@ defmodule Hologram.CompilerTest do
 
     test "reads no graph for no page" do
       assert list_reach_by_page([], nil) == []
+    end
+  end
+
+  describe "list_page_copy_mfas/3" do
+    setup do
+      waiting_graph =
+        Digraph.add_edges(Digraph.new(), [
+          {{Module1, :action, 3}, {Module2, :helper, 1}},
+          {{Module2, :helper, 1}, {Module3, :mapper, 2}},
+          {{Module4, :action, 3}, {Module5, :helper, 1}}
+        ])
+
+      async_sets = %{
+        copy_mfas:
+          MapSet.new([{Module2, :helper, 1}, {Module3, :mapper, 2}, {Module5, :helper, 1}]),
+        mfas: MapSet.new([{Module1, :action, 3}, {Module4, :action, 3}])
+      }
+
+      [async_sets: async_sets, waiting_graph: waiting_graph]
+    end
+
+    test "a page with no waiting function holds no copy", %{
+      async_sets: async_sets,
+      waiting_graph: waiting_graph
+    } do
+      mfas = [{Module2, :helper, 1}, {Module3, :mapper, 2}, {Module5, :helper, 1}]
+
+      assert list_page_copy_mfas(mfas, async_sets, waiting_graph) == MapSet.new()
+    end
+
+    test "a page holds the copies its own waiting code reaches", %{
+      async_sets: async_sets,
+      waiting_graph: waiting_graph
+    } do
+      mfas = [{Module1, :action, 3}, {Module2, :helper, 1}, {Module3, :mapper, 2}]
+
+      assert list_page_copy_mfas(mfas, async_sets, waiting_graph) ==
+               MapSet.new([{Module2, :helper, 1}, {Module3, :mapper, 2}])
+    end
+
+    test "a page holds no copy of a function it reaches that its waiting code doesn't", %{
+      async_sets: async_sets,
+      waiting_graph: waiting_graph
+    } do
+      mfas = [{Module1, :action, 3}, {Module2, :helper, 1}, {Module5, :helper, 1}]
+
+      assert list_page_copy_mfas(mfas, async_sets, waiting_graph) ==
+               MapSet.new([{Module2, :helper, 1}])
+    end
+
+    test "its waiting code reaches copies through functions outside the page, like the runtime's",
+         %{
+           async_sets: async_sets,
+           waiting_graph: waiting_graph
+         } do
+      mfas = [{Module1, :action, 3}, {Module3, :mapper, 2}]
+
+      assert list_page_copy_mfas(mfas, async_sets, waiting_graph) ==
+               MapSet.new([{Module3, :mapper, 2}])
     end
   end
 

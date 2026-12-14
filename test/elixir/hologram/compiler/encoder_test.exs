@@ -2583,6 +2583,73 @@ defmodule Hologram.Compiler.EncoderTest do
     end
   end
 
+  describe "encode_elixir_function_versions/6" do
+    setup do
+      # (x) when :erlang.orelse(:erlang.=:=(x, :a), :erlang.=:=(x, :b)), do: x
+      clauses = [
+        %IR.FunctionClause{
+          params: [%IR.Variable{name: :x}],
+          guards: [
+            %IR.RemoteFunctionCall{
+              module: %IR.AtomType{value: :erlang},
+              function: :orelse,
+              args: [
+                %IR.RemoteFunctionCall{
+                  module: %IR.AtomType{value: :erlang},
+                  function: :"=:=",
+                  args: [%IR.Variable{name: :x}, %IR.AtomType{value: :a}]
+                },
+                %IR.RemoteFunctionCall{
+                  module: %IR.AtomType{value: :erlang},
+                  function: :"=:=",
+                  args: [%IR.Variable{name: :x}, %IR.AtomType{value: :b}]
+                }
+              ]
+            }
+          ],
+          body: %IR.Block{expressions: [%IR.Variable{name: :x}]}
+        }
+      ]
+
+      [clauses: clauses]
+    end
+
+    test "a function in the copy set gets the function alone and the function with its copy", %{
+      clauses: clauses
+    } do
+      copy_context = %Context{
+        module: Aaa.Bbb,
+        async_copy_mfas: MapSet.new([{Aaa.Bbb, :fun_1, 1}])
+      }
+
+      {plain_js, with_copy_js} =
+        encode_elixir_function_versions("Aaa.Bbb", :fun_1, 1, :public, clauses, copy_context)
+
+      assert plain_js ==
+               encode_elixir_function(
+                 "Aaa.Bbb",
+                 :fun_1,
+                 1,
+                 :public,
+                 clauses,
+                 %Context{module: Aaa.Bbb}
+               )
+
+      assert with_copy_js ==
+               encode_elixir_function("Aaa.Bbb", :fun_1, 1, :public, clauses, copy_context)
+
+      refute plain_js =~ "defineElixirFunctionCopy"
+      assert with_copy_js =~ "defineElixirFunctionCopy"
+    end
+
+    test "a function outside the copy set has no version with a copy", %{clauses: clauses} do
+      context = %Context{module: Aaa.Bbb}
+
+      assert encode_elixir_function_versions("Aaa.Bbb", :fun_1, 1, :public, clauses, context) ==
+               {encode_elixir_function("Aaa.Bbb", :fun_1, 1, :public, clauses, context), nil}
+    end
+  end
+
   describe "encode_elixir_function_clause_heads/6" do
     test "declares the literal sets of its guards in front of the registration" do
       # (x) when :erlang.orelse(:erlang.=:=(x, :a), :erlang.=:=(x, :b)) do

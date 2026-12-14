@@ -1063,7 +1063,8 @@ defmodule Mix.Tasks.Compile.Hologram do
         runtime_mfas: runtime_mfas,
         runtime_types: runtime_analysis.types,
         subsystems: subsystems,
-        supervisor: sup
+        supervisor: sup,
+        waiting_graph: build_waiting_graph(pages_to_rebuild, call_graph, async_sets)
       }
 
       # The chunk registry names the chunks the kept state names until the first batch replaces
@@ -1258,6 +1259,16 @@ defmodule Mix.Tasks.Compile.Hologram do
     end
   end
 
+  # What each page's copies are listed on (see Hologram.Compiler.list_page_copy_mfas/3). None when no
+  # page is rebuilt: nothing reads it then. A page's copies change only with an edit its waiting code
+  # reaches, which the pages' keep check sees, or with the copies of its own modules (see
+  # copy_changed_modules/2), so a kept page's bundle holds the copies it would be built with now.
+  defp build_waiting_graph([], _call_graph, _async_sets), do: nil
+
+  defp build_waiting_graph(_pages_to_rebuild, call_graph, async_sets) do
+    CallGraph.build_waiting_graph(call_graph, async_sets)
+  end
+
   # The graph the pages are listed on: the runtime's copy without the runtime's MFAs, since every page
   # leaves out what the runtime bundle carries. None while there is no runtime copy (see
   # build_runtime_graph/3 and ensure_pages_graph/5).
@@ -1398,7 +1409,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         context.encode_plt,
         context.async_sets,
         context.runtime_js_binding_modules,
-        context.entry_file_opts
+        Keyword.put(context.entry_file_opts, :waiting_graph, context.waiting_graph)
       )
       |> Enum.map(fn {page_module, entry_file_path} -> {page_module, entry_file_path, "page"} end)
 

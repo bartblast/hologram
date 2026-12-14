@@ -67,8 +67,23 @@ const TEXT_ESCAPE_REGEX =
   /#\{|[\x07-\x0D\x1B"\\\x7F\u00A0\u034F\u061C\u2000-\u200F\u2028-\u202E\u205F-\u2064\u2066-\u2069\uFEFF\uFFF9-\uFFFC]/g;
 
 export default class Interpreter {
+  // The digest of the script whose functions are being defined, null outside one (see
+  // ScriptRegistry.defineLoaded()). A waiting copy remembers the script it came from.
+  static definingScriptDigest = null;
+
   // Clause heads of manually ported functions, keyed by "Module.function/arity".
   static #functionClauseHeads = {};
+
+  // For each module proxy, the digests of the scripts that defined a waiting copy of each of its
+  // functions, by the copy's key, with null for a copy defined outside a script, like the
+  // runtime's. A page script holds only the copies its own waiting code reaches, so another page's
+  // plain definition of a function must not take the copy a page loaded earlier still calls, and
+  // every script that defined a copy still holds a page that may call it (see #setWaitingVersion()).
+  static #copyScripts = new WeakMap();
+
+  // The digests of the scripts whose copies a plain definition replaces again: a live reload
+  // rebuilt their pages, so their copies can be stale (see releaseScriptCopies()).
+  static #releasedScripts = new Set();
 
   // The reflection functions, which a missing one gets a hint for in raiseUndefinedFunctionError().
   // Keep in sync with Hologram.Compiler.DynamicCallSites.reflection_functions/0.
@@ -642,7 +657,7 @@ export default class Interpreter {
     // Waiting code calls every Elixir function but the manually ported ones through
     // "<fun>@async/<arity>", so the function is registered there too. A function in the copy set
     // has its waiting copy defined right after it, which replaces this alias.
-    moduleProxy[`${functionName}@async/${arity}`] = fun;
+    Interpreter.#setWaitingVersion(moduleProxy, functionName, arity, fun);
 
     if (visibility === "public") {
       moduleProxy.__exports__.add(`${functionName}/${arity}`);
@@ -674,7 +689,30 @@ export default class Interpreter {
       ERTS.moduleMetadata[moduleExName]?.file ?? null,
     );
 
-    globalThis[moduleJsName][`${functionName}@async/${arity}`] = copy;
+    const moduleProxy = globalThis[moduleJsName];
+    const key = `${functionName}@async/${arity}`;
+
+    moduleProxy[key] = copy;
+
+    if (!Interpreter.#copyScripts.has(moduleProxy)) {
+      Interpreter.#copyScripts.set(moduleProxy, new Map());
+    }
+
+    const scriptsByKey = Interpreter.#copyScripts.get(moduleProxy);
+
+    if (!scriptsByKey.has(key)) {
+      scriptsByKey.set(key, new Set());
+    }
+
+    scriptsByKey.get(key).add(Interpreter.definingScriptDigest);
+  }
+
+  // Lets plain definitions replace again the waiting copies the script with the given digest
+  // defined. Called for a page a live reload rebuilt while this tab stays on another page: its
+  // copies can be stale, as the function may have changed or left the copy set, and a page that
+  // still calls one was rebuilt with it, so it is loaded afresh when visited again.
+  static releaseScriptCopies(scriptDigest) {
+    Interpreter.#releasedScripts.add(scriptDigest);
   }
 
   static defineErlangFunction(moduleExName, functionName, arity, jsFunction) {
@@ -740,7 +778,12 @@ export default class Interpreter {
     // Waiting code calls a manually ported function by its plain key, but a function defined here
     // that the compiler also encodes, like an entity type's __struct__/1, is called by its waiting
     // one.
-    globalThis[moduleJsName][`${functionName}@async/${arity}`] = wrapper;
+    Interpreter.#setWaitingVersion(
+      globalThis[moduleJsName],
+      functionName,
+      arity,
+      wrapper,
+    );
 
     if (visibility === "public") {
       globalThis[moduleJsName].__exports__.add(functionArityStr);
@@ -3031,6 +3074,30 @@ export default class Interpreter {
 
       throw error;
     }
+  }
+
+  // Registers the given function as the one waiting code calls for it, keyed
+  // "<fun>@async/<arity>", unless a script whose page may still call it defined a waiting copy for
+  // that key: a page holds only the copies its own waiting code reaches, so a page that holds the
+  // function without its copy loaded later must not take the copy away from a page loaded before,
+  // whose script is never defined again. Once a live reload released every script that defined a
+  // copy, the plain function replaces it, and a copy right after it from the same script replaces
+  // the plain function as before.
+  static #setWaitingVersion(moduleProxy, functionName, arity, fun) {
+    const key = `${functionName}@async/${arity}`;
+    const scripts = Interpreter.#copyScripts.get(moduleProxy)?.get(key);
+
+    if (scripts) {
+      for (const script of scripts) {
+        if (!Interpreter.#releasedScripts.has(script)) {
+          return;
+        }
+      }
+
+      scripts.clear();
+    }
+
+    moduleProxy[key] = fun;
   }
 
   // What the message of an UndefinedFunctionError adds for the given function,

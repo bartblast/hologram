@@ -124,7 +124,8 @@ defmodule Hologram.Compiler.Encoder do
   end
 
   @doc """
-  Encodes an Elixir function into a JavaScript statement.
+  Encodes an Elixir function into a JavaScript statement, with its waiting copy when it is in the
+  copy set (see `encode_elixir_function_versions/6`).
   """
   @spec encode_elixir_function(
           String.t(),
@@ -135,31 +136,61 @@ defmodule Hologram.Compiler.Encoder do
           Context.t()
         ) :: String.t()
   def encode_elixir_function(module_name, function, arity, visibility, clauses, context) do
+    {plain_js, with_copy_js} =
+      encode_elixir_function_versions(module_name, function, arity, visibility, clauses, context)
+
+    with_copy_js || plain_js
+  end
+
+  @doc """
+  Encodes an Elixir function into the two JavaScript statements a bundle picks from: the function
+  alone, and the function followed by its waiting copy, nil when the function isn't in the copy set
+  (see `CallGraph.list_async_copy_mfas/2`). A bundle whose waiting code can't reach the function
+  leaves the copy out. Each statement declares the literal sets it uses, so the copy's sets aren't
+  declared in the plain one.
+  """
+  @spec encode_elixir_function_versions(
+          String.t(),
+          atom,
+          non_neg_integer,
+          :public | :private,
+          list(IR.FunctionClause.t()),
+          Context.t()
+        ) :: {String.t(), String.t() | nil}
+  def encode_elixir_function_versions(module_name, function, arity, visibility, clauses, context) do
     mfa = {context.module, function, arity}
     async? = MapSet.member?(context.async_mfas, mfa)
 
     # A waiting function is waiting code, like a copy, so its closures get a waiting body too.
     clause_context = %{context | arity: arity, async?: async?, copy?: async?, function: function}
+    sets_context = %{clause_context | literal_sets?: true}
 
-    # A function in the copy set gets a second, waiting copy of its clauses (see
-    # CallGraph.list_async_copy_mfas/2), the one waiting code calls. Both definitions share the
-    # block that declares their literal sets.
-    with_literal_sets(clause_context, fn sets_context ->
+    try do
       clauses_js = encode_as_array(clauses, sets_context)
 
       function_js =
         ~s/Interpreter.defineElixirFunction("#{module_name}", "#{function}", #{arity}, "#{visibility}", #{clauses_js});/
 
-      if MapSet.member?(context.async_copy_mfas, mfa) do
-        copy_clauses_js = encode_as_array(clauses, %{sets_context | async?: true, copy?: true})
+      plain_js = declare_literal_sets(function_js, clause_context)
 
-        function_js <>
-          "\n" <>
-          ~s/Interpreter.defineElixirFunctionCopy("#{module_name}", "#{function}", #{arity}, "#{visibility}", #{copy_clauses_js});/
-      else
-        function_js
-      end
-    end)
+      # The copy's sets are numbered after the function's, so the function's keep their names in
+      # both statements.
+      with_copy_js =
+        if MapSet.member?(context.async_copy_mfas, mfa) do
+          copy_clauses_js = encode_as_array(clauses, %{sets_context | async?: true, copy?: true})
+
+          declare_literal_sets(
+            function_js <>
+              "\n" <>
+              ~s/Interpreter.defineElixirFunctionCopy("#{module_name}", "#{function}", #{arity}, "#{visibility}", #{copy_clauses_js});/,
+            clause_context
+          )
+        end
+
+      {plain_js, with_copy_js}
+    after
+      Process.delete(@literal_sets_key)
+    end
   end
 
   @doc """
@@ -1726,8 +1757,17 @@ defmodule Hologram.Compiler.Encoder do
   # the context that says so. The sets collected in the process dictionary on the way are taken
   # out again whatever happens, so none outlives the statement it belongs to.
   defp with_literal_sets(context, encoder) do
-    statement_js = encoder.(%{context | literal_sets?: true})
+    context
+    |> Map.put(:literal_sets?, true)
+    |> encoder.()
+    |> declare_literal_sets(context)
+  after
+    Process.delete(@literal_sets_key)
+  end
 
+  # Puts the declarations of the literal sets collected so far in front of the given statement, in
+  # a block of its own.
+  defp declare_literal_sets(statement_js, context) do
     declarations_js =
       @literal_sets_key
       |> Process.get(%{})
@@ -1738,7 +1778,5 @@ defmodule Hologram.Compiler.Encoder do
     else
       "{\n#{declarations_js}#{statement_js}\n}"
     end
-  after
-    Process.delete(@literal_sets_key)
   end
 end

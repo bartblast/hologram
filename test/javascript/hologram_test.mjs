@@ -4471,6 +4471,8 @@ describe("Hologram", () => {
         } finally {
           globalThis.Hologram.config.liveReload = false;
           LiveReload.pageBundleDigests = new Map();
+          LiveReload.requestedPageDigests = new Map();
+          LiveReload.releasedPages = new Set();
         }
       });
 
@@ -4781,6 +4783,8 @@ describe("Hologram", () => {
       afterEach(() => {
         globalThis.Hologram.config.liveReload = false;
         LiveReload.pageBundleDigests = new Map();
+        LiveReload.requestedPageDigests = new Map();
+        LiveReload.releasedPages = new Set();
         delete window.requestAnimationFrame;
       });
 
@@ -4883,6 +4887,8 @@ describe("Hologram", () => {
         globalThis.Hologram.config.liveReload = false;
         AssetPathRegistry.entries = assetPathEntries;
         LiveReload.pageBundleDigests = new Map();
+        LiveReload.requestedPageDigests = new Map();
+        LiveReload.releasedPages = new Set();
         Hologram.dataLayer = null;
         Hologram.isPageShown = false;
         Hologram.virtualDocument = null;
@@ -5058,6 +5064,8 @@ describe("Hologram", () => {
         Hologram.virtualDocument = null;
         ComponentRegistry.clear();
         LiveReload.pageBundleDigests = new Map();
+        LiveReload.requestedPageDigests = new Map();
+        LiveReload.releasedPages = new Set();
         removeBundleScripts();
       });
 
@@ -5781,6 +5789,35 @@ describe("Hologram", () => {
         assert.equal(ScriptRegistry.statuses.get("bbb"), "requested");
       });
 
+      // A navigation superseded before the mount still runs the bundle once it arrives, so a live
+      // reload must know of it (see LiveReload.handleReload()).
+      it("records the page's bundle digest when it asks for the bundle, before the mount", async () => {
+        try {
+          LiveReload.requestedPageDigests = new Map();
+
+          await Hologram.loadNewPage("/target", payloadFor("requested-digest"));
+
+          assert.isNotNull(MountGate.pendingMount);
+
+          assert.deepStrictEqual(
+            LiveReload.requestedPageDigests,
+            new Map([
+              [
+                "Elixir.Hologram.Test.Fixtures.Module7",
+                new Set(["requested-digest"]),
+              ],
+            ]),
+          );
+
+          assert.equal(
+            Hologram.loadingPageModule().value,
+            "Elixir.Hologram.Test.Fixtures.Module7",
+          );
+        } finally {
+          LiveReload.requestedPageDigests = new Map();
+        }
+      });
+
       // The mount is what registers the page's code and converges the two epochs, and it cannot
       // run before the code it mounts is defined.
       it("holds the mount until the page's bundle has announced itself", async () => {
@@ -5897,6 +5934,8 @@ describe("Hologram", () => {
 
         globalThis.Hologram.config.liveReload = false;
         LiveReload.pageBundleDigests = new Map();
+        LiveReload.requestedPageDigests = new Map();
+        LiveReload.releasedPages = new Set();
 
         delete window.requestAnimationFrame;
         Hologram.virtualDocument = null;
@@ -7434,6 +7473,48 @@ describe("Hologram", () => {
         removeBundleScripts();
         sessionStorage.clear();
         ComponentRegistry.clear();
+      });
+
+      // A live reload of the page reloads the tab while the page loads, and not once it is on
+      // screen (see LiveReload.handleReload()).
+      it("leaves no page loading once the page mounts", async () => {
+        const payload = errorPagePayload();
+
+        await showPage(payload);
+
+        assert.isNotNull(Hologram.loadingPageModule());
+
+        announceBundle(payload);
+
+        assert.isNull(Hologram.loadingPageModule());
+      });
+
+      it("names the page loading when the tab holds its code", async () => {
+        const payload = errorPagePayload();
+
+        await mountPage(payload);
+
+        const requestSpy = sinon.spy(LiveReload, "recordPageBundleRequest");
+
+        try {
+          // The chunk it waits for keeps the mount from running at once.
+          await Hologram.loadNewPage(
+            "/target",
+            errorPagePayload({chunks: ["held-chunk"]}),
+          );
+
+          runFrame();
+
+          // The page's bundle isn't asked for again.
+          sinon.assert.notCalled(requestSpy);
+        } finally {
+          requestSpy.restore();
+        }
+
+        assert.deepStrictEqual(
+          Hologram.loadingPageModule(),
+          Deserializer.deserialize(payload.pageModule),
+        );
       });
 
       it("is shown over the error page once its first render is done", async () => {
@@ -16547,6 +16628,23 @@ describe("Hologram", () => {
 
       assert.isNull(MountGate.pendingMount);
       assert.deepStrictEqual(Array.from(Hologram.deadEpochs), [pageEpoch()]);
+    });
+
+    // The document's own page bundle runs whether or not its first mount does, so a live reload
+    // must know of it from the start.
+    it("records the document's own page bundle for live reload before the first mount", () => {
+      LiveReload.requestedPageDigests = new Map();
+
+      try {
+        Hologram.trackInitialScripts();
+
+        assert.deepStrictEqual(
+          LiveReload.requestedPageDigests,
+          new Map([["Elixir.MyPage", new Set(["my_page_digest"])]]),
+        );
+      } finally {
+        LiveReload.requestedPageDigests = new Map();
+      }
     });
 
     // Another tool can add a script with the same file under a query string of its own.

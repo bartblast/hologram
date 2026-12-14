@@ -4590,32 +4590,117 @@ describe("Interpreter", () => {
       );
     });
 
-    it("replaces a waiting copy defined before it", () => {
-      Interpreter.defineElixirFunctionCopy("Aaa.Bbb", "my_fun_h", 0, "public", [
-        {
-          params: (_context) => [],
-          guards: [],
-          body: async (_context) => Type.atom("copy"),
-        },
-      ]);
+    describe("a waiting copy defined before it", () => {
+      const defineCopy = () =>
+        Interpreter.defineElixirFunctionCopy(
+          "Aaa.Bbb",
+          "my_fun_h",
+          0,
+          "public",
+          [
+            {
+              params: (_context) => [],
+              guards: [],
+              body: async (_context) => Type.atom("copy"),
+            },
+          ],
+        );
 
-      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_h", 0, "public", [
-        {
-          params: (_context) => [],
-          guards: [],
-          body: (_context) => Type.atom("plain"),
-        },
-      ]);
+      const definePlain = () =>
+        Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_h", 0, "public", [
+          {
+            params: (_context) => [],
+            guards: [],
+            body: (_context) => Type.atom("plain"),
+          },
+        ]);
 
-      assert.deepStrictEqual(
-        globalThis.Elixir_Aaa_Bbb["my_fun_h/0"](),
-        Type.atom("plain"),
-      );
+      afterEach(() => {
+        Interpreter.definingScriptDigest = null;
+      });
 
-      assert.strictEqual(
-        globalThis.Elixir_Aaa_Bbb["my_fun_h@async/0"],
-        globalThis.Elixir_Aaa_Bbb["my_fun_h/0"],
-      );
+      it("is kept, so a page loaded later doesn't take it from the page that defined it", async () => {
+        Interpreter.definingScriptDigest = "page_b_digest";
+        definePlain();
+        defineCopy();
+
+        Interpreter.definingScriptDigest = "page_a_digest";
+        definePlain();
+
+        assert.deepStrictEqual(
+          globalThis.Elixir_Aaa_Bbb["my_fun_h/0"](),
+          Type.atom("plain"),
+        );
+
+        assert.deepStrictEqual(
+          await globalThis.Elixir_Aaa_Bbb["my_fun_h@async/0"](),
+          Type.atom("copy"),
+        );
+      });
+
+      it("is kept when defined outside a script", async () => {
+        defineCopy();
+        definePlain();
+
+        assert.deepStrictEqual(
+          await globalThis.Elixir_Aaa_Bbb["my_fun_h@async/0"](),
+          Type.atom("copy"),
+        );
+      });
+
+      it("is replaced once a live reload released its script", () => {
+        Interpreter.definingScriptDigest = "page_c_digest";
+        defineCopy();
+
+        Interpreter.releaseScriptCopies("page_c_digest");
+
+        Interpreter.definingScriptDigest = "page_d_digest";
+        definePlain();
+
+        assert.strictEqual(
+          globalThis.Elixir_Aaa_Bbb["my_fun_h@async/0"],
+          globalThis.Elixir_Aaa_Bbb["my_fun_h/0"],
+        );
+      });
+
+      it("is kept when a live reload released another script", async () => {
+        Interpreter.definingScriptDigest = "page_e_digest";
+        defineCopy();
+
+        Interpreter.releaseScriptCopies("page_f_digest");
+        definePlain();
+
+        assert.deepStrictEqual(
+          await globalThis.Elixir_Aaa_Bbb["my_fun_h@async/0"](),
+          Type.atom("copy"),
+        );
+      });
+
+      it("is kept while another script that defined it isn't released", async () => {
+        Interpreter.definingScriptDigest = "page_g_digest";
+        defineCopy();
+
+        Interpreter.definingScriptDigest = "page_h_digest";
+        defineCopy();
+
+        Interpreter.releaseScriptCopies("page_h_digest");
+
+        Interpreter.definingScriptDigest = "page_i_digest";
+        definePlain();
+
+        assert.deepStrictEqual(
+          await globalThis.Elixir_Aaa_Bbb["my_fun_h@async/0"](),
+          Type.atom("copy"),
+        );
+
+        Interpreter.releaseScriptCopies("page_g_digest");
+        definePlain();
+
+        assert.strictEqual(
+          globalThis.Elixir_Aaa_Bbb["my_fun_h@async/0"],
+          globalThis.Elixir_Aaa_Bbb["my_fun_h/0"],
+        );
+      });
     });
 
     it("replaces the alias of a function defined again", () => {
@@ -4965,7 +5050,7 @@ describe("Interpreter", () => {
       );
     });
 
-    it("replaces a copy defined before", () => {
+    it("keeps a copy defined before", async () => {
       Interpreter.defineElixirFunctionCopy(
         "MyModuleExName",
         "my_defined_fun",
@@ -4991,9 +5076,13 @@ describe("Interpreter", () => {
         () => "my_defined_fun/3 result",
       );
 
-      assert.strictEqual(
-        globalThis.Elixir_MyModuleExName["my_defined_fun@async/3"],
-        globalThis.Elixir_MyModuleExName["my_defined_fun/3"],
+      assert.deepStrictEqual(
+        await globalThis.Elixir_MyModuleExName["my_defined_fun@async/3"](
+          Type.integer(1),
+          Type.integer(2),
+          Type.integer(3),
+        ),
+        Type.atom("copy"),
       );
     });
 
