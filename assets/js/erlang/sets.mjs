@@ -128,7 +128,7 @@ const Erlang_Sets = {
 
     const entries = [];
 
-    for (const entry of Object.values(set.data)) {
+    for (const entry of Type.mapEntries(set)) {
       const result = await Interpreter.asyncCallAnonymousFunction(fun, [
         entry[0],
       ]);
@@ -178,7 +178,7 @@ const Erlang_Sets = {
     const elements = Erlang_Maps["keys/1"](set);
     let acc = initialAcc;
 
-    for (const elem of elements.data) {
+    for (const elem of Type.listItems(elements)) {
       acc = await Interpreter.asyncCallAnonymousFunction(fun, [elem, acc]);
     }
 
