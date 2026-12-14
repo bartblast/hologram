@@ -105,6 +105,12 @@ defmodule Hologram.Test.Fixtures.Controller.Module6 do
     delete_subscription(server, :room_a)
   end
 
+  def command(:my_command_deleting_subscription_and_broadcasting, _params, server) do
+    server
+    |> delete_subscription(:room_a)
+    |> put_broadcast(:room_a, :test_action)
+  end
+
   def command(:my_command_deleting_subscription_then_raising, _params, server) do
     server = delete_subscription(server, :room_a)
     raise "boom"

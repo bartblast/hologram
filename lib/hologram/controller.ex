@@ -474,7 +474,8 @@ defmodule Hologram.Controller do
       # failure (GenServer.call timeout) leaves no half-done state.
       # flush_broadcasts is effectively infallible, so once apply succeeds both
       # side effects land.
-      {sub_receipt_adds, sub_receipt_drops} = apply_subscription_deltas(processed_server_struct)
+      {sub_receipt_adds, sub_receipt_drops, applied_subscription_ops} =
+        apply_subscription_deltas(processed_server_struct)
 
       announced_conn = announce_identity_change(conn, server_struct, processed_server_struct)
 
@@ -483,11 +484,13 @@ defmodule Hologram.Controller do
       # broadcast channel, so they are materialized against the instance-wide
       # subscription set rather than the cid-scoped server.subscriptions. The channels go along,
       # aligned by index, so that the client delivers an echo only where the tab holds the
-      # subscription when the reply lands (it may have moved to another page meanwhile).
+      # subscription when the reply lands (it may have moved to another page meanwhile). The
+      # set takes in only the changes the registry applied: a drop it refused leaves the binding on
+      # the tab's page, and the echo is its only copy, since the broadcast skips this instance.
       {self_echo_channels, self_echoes} =
         processed_server_struct
         |> Realtime.get_self_echoes_with_channels(
-          instance_subscriptions(bindings, processed_server_struct.__meta__.subscription_ops)
+          instance_subscriptions(bindings, applied_subscription_ops)
         )
         |> Enum.unzip()
 
@@ -1163,7 +1166,7 @@ defmodule Hologram.Controller do
   end
 
   defp apply_subscription_deltas(%Server{__meta__: %{subscription_ops: ops}}) when ops == %{},
-    do: {[], []}
+    do: {[], [], ops}
 
   defp apply_subscription_deltas(%Server{__meta__: %{subscription_ops: ops} = meta} = server) do
     adds = for {key, :put} <- ops, do: key
@@ -1182,7 +1185,7 @@ defmodule Hologram.Controller do
       # lists the drops, as when no connection attached in time: a page that is still current
       # keeps a consistent receipt registry, and a page that was left skips the merge.
       :stale ->
-        {build_receipts(adds, server), drops}
+        {build_receipts(adds, server), drops, %{}}
 
       {actually_added, actually_dropped} ->
         now = System.system_time(:millisecond)
@@ -1192,7 +1195,7 @@ defmodule Hologram.Controller do
           Tombstone.insert(key, now)
         end)
 
-        {build_receipts(actually_added, server), actually_dropped}
+        {build_receipts(actually_added, server), actually_dropped, ops}
     end
   end
 
