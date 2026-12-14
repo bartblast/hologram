@@ -988,7 +988,7 @@ describe("Erlang_Maps", () => {
     const intersectWith = Erlang_Maps["intersect_with@async/3"];
 
     const body = (context) =>
-      Erlang["+/2"](context.vars.value1, context.vars.value2);
+      Erlang["-/2"](context.vars.value1, context.vars.value2);
 
     const params = ["key", "value1", "value2"];
 
@@ -1005,8 +1005,8 @@ describe("Erlang_Maps", () => {
     ]);
 
     const expected = Type.map([
-      [Type.integer(1), Type.integer(110)],
-      [Type.integer(3), Type.integer(330)],
+      [Type.integer(1), Type.integer(-90)],
+      [Type.integer(3), Type.integer(-270)],
     ]);
 
     it("intersects maps with a callback that returns a value", async () => {
@@ -1741,7 +1741,7 @@ describe("Erlang_Maps", () => {
     const mergeWith = Erlang_Maps["merge_with@async/3"];
 
     const body = (context) =>
-      Erlang["+/2"](context.vars.value1, context.vars.value2);
+      Erlang["-/2"](context.vars.value1, context.vars.value2);
 
     const params = ["key", "value1", "value2"];
 
@@ -1758,9 +1758,9 @@ describe("Erlang_Maps", () => {
     ]);
 
     const expected = Type.map([
-      [Type.integer(1), Type.integer(110)],
+      [Type.integer(1), Type.integer(-90)],
       [Type.integer(2), Type.integer(20)],
-      [Type.integer(3), Type.integer(330)],
+      [Type.integer(3), Type.integer(-270)],
       [Type.integer(4), Type.integer(400)],
     ]);
 
