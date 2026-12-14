@@ -58,23 +58,20 @@ const Erlang_Lists = {
       Interpreter.raiseCaseClauseError(list);
     }
 
-    const properLength = list.isProper
-      ? list.data.length
-      : list.data.length - 1;
+    const isProper = Type.isProperList(list);
+    let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
 
-    for (let i = 0; i < properLength; i++) {
-      const res = Interpreter.callAnonymousFunction(fun, [list.data[i]]);
+    for (const item of Type.listItems(list)) {
+      // The server walks the proper prefix before failing on the tail.
+      if (headsLeft-- === 0) {
+        Interpreter.raiseFunctionClauseError("lists", "all_1", 2, [fun, item]);
+      }
+
+      const res = Interpreter.callAnonymousFunction(fun, [item]);
 
       if (!Type.isTrue(res)) {
         return Type.boolean(false);
       }
-    }
-
-    if (!list.isProper) {
-      Interpreter.raiseFunctionClauseError("lists", "all_1", 2, [
-        fun,
-        list.data.at(-1),
-      ]);
     }
 
     return Type.boolean(true);
@@ -92,23 +89,20 @@ const Erlang_Lists = {
       Interpreter.raiseCaseClauseError(list);
     }
 
-    const properLength = list.isProper
-      ? list.data.length
-      : list.data.length - 1;
+    const isProper = Type.isProperList(list);
+    let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
 
-    for (let i = 0; i < properLength; i++) {
-      const res = Interpreter.callAnonymousFunction(fun, [list.data[i]]);
+    for (const item of Type.listItems(list)) {
+      // The server walks the proper prefix before failing on the tail.
+      if (headsLeft-- === 0) {
+        Interpreter.raiseFunctionClauseError("lists", "any_1", 2, [fun, item]);
+      }
+
+      const res = Interpreter.callAnonymousFunction(fun, [item]);
 
       if (Type.isTrue(res)) {
         return Type.boolean(true);
       }
-    }
-
-    if (!list.isProper) {
-      Interpreter.raiseFunctionClauseError("lists", "any_1", 2, [
-        fun,
-        list.data.at(-1),
-      ]);
     }
 
     return Type.boolean(false);
@@ -146,21 +140,25 @@ const Erlang_Lists = {
 
     if (!Type.isProperList(list)) {
       Erlang["error/1"](
-        Type.tuple([Type.atom("bad_generator"), list.data.at(-1)]),
+        Type.tuple([Type.atom("bad_generator"), Type.listToArray(list).at(-1)]),
       );
     }
 
-    return Type.list(
-      list.data.filter((elem) => {
-        const result = Interpreter.callAnonymousFunction(fun, [elem]);
+    const kept = [];
 
-        if (!Type.isBoolean(result)) {
-          Erlang["error/1"](Type.tuple([Type.atom("bad_filter"), result]));
-        }
+    for (const elem of Type.listItems(list)) {
+      const result = Interpreter.callAnonymousFunction(fun, [elem]);
 
-        return Type.isTrue(result);
-      }),
-    );
+      if (!Type.isBoolean(result)) {
+        Erlang["error/1"](Type.tuple([Type.atom("bad_filter"), result]));
+      }
+
+      if (Type.isTrue(result)) {
+        kept.push(elem);
+      }
+    }
+
+    return Type.list(kept);
   },
   // End filter/2
   // Deps: [:erlang.error/1]
@@ -181,11 +179,11 @@ const Erlang_Lists = {
     if (!Type.isProperList(list)) {
       Interpreter.raiseFunctionClauseError("lists", "flatmap_1", 2, [
         fun,
-        list.data.at(-1),
+        Type.listToArray(list).at(-1),
       ]);
     }
 
-    const mappedResults = list.data.map((elem) =>
+    const mappedResults = Array.from(Type.listItems(list), (elem) =>
       Interpreter.callAnonymousFunction(fun, [elem]),
     );
 
@@ -204,7 +202,7 @@ const Erlang_Lists = {
         ]);
       }
 
-      acc = mapped.data.concat(acc);
+      acc = Type.listToArray(mapped).concat(acc);
     }
 
     return Type.list(acc);
@@ -248,24 +246,23 @@ const Erlang_Lists = {
       Interpreter.raiseCaseClauseError(list);
     }
 
-    const properLength = list.isProper
-      ? list.data.length
-      : list.data.length - 1;
+    const isProper = Type.isProperList(list);
+    let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
 
     let acc = initialAcc;
 
-    for (let i = 0; i < properLength; i++) {
-      acc = Interpreter.callAnonymousFunction(fun, [list.data[i], acc]);
-    }
+    for (const item of Type.listItems(list)) {
+      // The server folds the proper prefix before failing on the tail, so the
+      // frame carries the accumulator built so far.
+      if (headsLeft-- === 0) {
+        Interpreter.raiseFunctionClauseError("lists", "foldl_1", 3, [
+          fun,
+          acc,
+          item,
+        ]);
+      }
 
-    // The server folds the proper prefix before failing on the tail, so the
-    // frame carries the accumulator built so far.
-    if (!list.isProper) {
-      Interpreter.raiseFunctionClauseError("lists", "foldl_1", 3, [
-        fun,
-        acc,
-        list.data.at(-1),
-      ]);
+      acc = Interpreter.callAnonymousFunction(fun, [item, acc]);
     }
 
     return acc;
@@ -298,11 +295,11 @@ const Erlang_Lists = {
       Interpreter.raiseFunctionClauseError("lists", "foldr_1", 3, [
         fun,
         initialAcc,
-        list.data.at(-1),
+        Type.listToArray(list).at(-1),
       ]);
     }
 
-    return list.data.reduceRight(
+    return Type.listToArray(list).reduceRight(
       (acc, elem) => Interpreter.callAnonymousFunction(fun, [elem, acc]),
       initialAcc,
     );
@@ -323,21 +320,20 @@ const Erlang_Lists = {
       ]);
     }
 
-    const properLength = list.isProper
-      ? list.data.length
-      : list.data.length - 1;
+    const isProper = Type.isProperList(list);
+    let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
 
-    for (let i = 0; i < properLength; i++) {
-      Interpreter.callAnonymousFunction(fun, [list.data[i]]);
-    }
+    for (const item of Type.listItems(list)) {
+      // The server applies the fun through the proper prefix before failing
+      // on the tail.
+      if (headsLeft-- === 0) {
+        Interpreter.raiseFunctionClauseError("lists", "foreach_1", 2, [
+          fun,
+          item,
+        ]);
+      }
 
-    // The server applies the fun through the proper prefix before failing
-    // on the tail.
-    if (!list.isProper) {
-      Interpreter.raiseFunctionClauseError("lists", "foreach_1", 2, [
-        fun,
-        list.data.at(-1),
-      ]);
+      Interpreter.callAnonymousFunction(fun, [item]);
     }
 
     return Type.atom("ok");
@@ -655,22 +651,18 @@ const Erlang_Lists = {
       Interpreter.raiseCaseClauseError(list);
     }
 
-    const properLength = list.isProper
-      ? list.data.length
-      : list.data.length - 1;
+    const isProper = Type.isProperList(list);
+    let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
 
     const mapped = [];
 
-    for (let i = 0; i < properLength; i++) {
-      mapped.push(Interpreter.callAnonymousFunction(fun, [list.data[i]]));
-    }
+    for (const item of Type.listItems(list)) {
+      // The server maps the proper prefix before failing on the tail.
+      if (headsLeft-- === 0) {
+        Interpreter.raiseFunctionClauseError("lists", "map_1", 2, [fun, item]);
+      }
 
-    // The server maps the proper prefix before failing on the tail.
-    if (!list.isProper) {
-      Interpreter.raiseFunctionClauseError("lists", "map_1", 2, [
-        fun,
-        list.data.at(-1),
-      ]);
+      mapped.push(Interpreter.callAnonymousFunction(fun, [item]));
     }
 
     return Type.list(mapped);
@@ -892,24 +884,24 @@ const Erlang_Lists = {
     // with the reversal state accumulated so far.
     if (
       !Type.isList(list) ||
-      (!Type.isProperList(list) && list.data.length === 2)
+      (!Type.isProperList(list) && Type.listLength(list) === 2)
     ) {
       Interpreter.raiseFunctionClauseError("lists", "reverse", 1, [list]);
     }
 
     if (!Type.isProperList(list)) {
+      const items = Type.listToArray(list);
+
       const rest =
-        list.data.length === 3
-          ? list.data.at(-1)
-          : Type.improperList(list.data.slice(2));
+        items.length === 3 ? items.at(-1) : Type.improperList(items.slice(2));
 
       Interpreter.raiseBifError("badarg", "lists", "reverse", [
         rest,
-        Type.list([list.data[1], list.data[0]]),
+        Type.list([items[1], items[0]]),
       ]);
     }
 
-    return Type.list(list.data.toReversed());
+    return Type.list(Type.listToArray(list).toReversed());
   },
   // End reverse/1
   // Deps: []
