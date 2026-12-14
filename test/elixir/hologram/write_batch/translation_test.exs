@@ -178,6 +178,15 @@ defmodule Hologram.WriteBatch.TranslationTest do
     assert {:ok, %{"copy" => "c1.abc"}, _info} = translate(raw, steps([@rename_stage]))
   end
 
+  test "keeps the batches whose answers the writer had" do
+    raw =
+      [update(%{"stage" => "x"})]
+      |> batch()
+      |> Map.put("answered_through", 3)
+
+    assert {:ok, %{"answered_through" => 3}, _info} = translate(raw, steps([@rename_stage]))
+  end
+
   test "follows a chain of renames to the name the write spelled" do
     ops = [@rename_stage, %{op: :rename_attribute, entity_type: Task, from: :phase, to: :step}]
 
