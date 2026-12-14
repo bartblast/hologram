@@ -8221,6 +8221,30 @@ describe("Hologram", () => {
         assert.isNull(Hologram.prefetchedPages.get(mapKey).payload);
       });
 
+      // Going back or forward, or another click, after the click on the link, while the page was
+      // still being fetched.
+      it("let go of the claim when a navigation was begun after the click", () => {
+        Hologram.prefetchedPages = new Map([
+          [
+            mapKey,
+            {
+              ...entry(null),
+              isNavigateConfirmed: true,
+              navigation: Hologram.navigationCount - 1,
+            },
+          ],
+        ]);
+
+        const claim = App.subscriptionReceiptRegistry.claim();
+
+        Hologram.handlePrefetchPageSuccess(mapKey, {
+          claimedSubReceipts: claim,
+          type: "page",
+        });
+
+        assert.isFalse(App.subscriptionReceiptRegistry.claims.has(claim));
+      });
+
       it("let go of the claim of the page the entry held before", () => {
         const earlierClaim = App.subscriptionReceiptRegistry.claim();
 

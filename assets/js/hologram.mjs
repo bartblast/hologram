@@ -775,6 +775,11 @@ export default class Hologram {
 
       if ($.navigationCount === mapValue.navigation) {
         Hologram.loadNewPage(mapValue.pagePath, payload);
+      } else if (payload.claimedSubReceipts) {
+        // Dropped for the later navigation, so no mount will take its claim.
+        App.subscriptionReceiptRegistry.releaseClaim(
+          payload.claimedSubReceipts,
+        );
       }
     } else {
       mapValue.payload = payload;
