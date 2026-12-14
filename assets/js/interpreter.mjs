@@ -988,7 +988,7 @@ export default class Interpreter {
       context.vars.__matched__ = {};
     }
 
-    if (left.type === "match_pattern") {
+    if (Type.isMatchPattern(left)) {
       // The term has to hold against both sides, so a side that doesn't hold
       // fails the whole match, even where failing is answered rather than raised.
       const result = Interpreter.matchOperator(
@@ -1041,7 +1041,7 @@ export default class Interpreter {
       );
     }
 
-    if (left.type !== right.type) {
+    if (Type.typeOf(left) !== Type.typeOf(right)) {
       return $.#handleMatchFail(right, raiseMatchError);
     }
 
@@ -2660,7 +2660,7 @@ export default class Interpreter {
   // }
 
   static #matchBitstringPattern(right, left, context, raiseMatchError) {
-    if (right.type !== "bitstring") {
+    if (!Type.isBitstring(right)) {
       return $.#handleMatchFail(right, raiseMatchError);
     }
 
@@ -2670,6 +2670,7 @@ export default class Interpreter {
     for (let i = 0; i < left.segments.length; i++) {
       const segment = left.segments[i];
       const segmentType = segment.type;
+      const segmentValue = segment.value;
       const isLastSegment = i === left.segments.length - 1;
 
       if (segmentType === "utf16" || segmentType === "utf32") {
@@ -2707,7 +2708,7 @@ export default class Interpreter {
       }
 
       if (
-        segment.type === "float" &&
+        segmentType === "float" &&
         chunkBitCount !== 16 &&
         chunkBitCount !== 32 &&
         chunkBitCount !== 64
@@ -2721,15 +2722,15 @@ export default class Interpreter {
 
       const chunk = Bitstring.takeChunk(right, chunkOffset, chunkBitCount);
 
-      if (segment.value.type === "variable_pattern") {
+      if (Type.isVariablePattern(segmentValue)) {
         const decodedChunk = Bitstring.decodeSegmentChunk(segment, chunk);
         Interpreter.matchOperator(
           decodedChunk,
-          segment.value,
+          segmentValue,
           context,
           raiseMatchError,
         );
-      } else if (segment.value.type === "match_placeholder") {
+      } else if (Type.isMatchPlaceholder(segmentValue)) {
         // Match placeholder in bitstring patterns just consumes the chunk without binding
         // This is equivalent to _ in Elixir bitstring patterns
       } else {
@@ -2771,7 +2772,7 @@ export default class Interpreter {
 
   // Deps: [:erlang.hd/1, :erlang.tl/1]
   static #matchConsPattern(right, left, context, raiseMatchError) {
-    if (!Type.isList(right) || right.data.length === 0) {
+    if (!Type.isList(right) || Type.isEmptyList(right)) {
       return $.#handleMatchFail(right, raiseMatchError);
     }
 
@@ -2795,19 +2796,51 @@ export default class Interpreter {
     return right;
   }
 
+  // Left and right are both lists or both tuples (matchOperator compared their types).
   static #matchListOrTuple(right, left, context, raiseMatchError) {
-    const count = left.data.length;
+    if (Type.isTuple(left)) {
+      const size = Type.tupleSize(left);
 
-    if (left.data.length !== right.data.length) {
+      if (size !== Type.tupleSize(right)) {
+        return $.#handleMatchFail(right, raiseMatchError);
+      }
+
+      for (let i = 0; i < size; ++i) {
+        if (
+          !Interpreter.isMatched(
+            Type.tupleGet(left, i),
+            Type.tupleGet(right, i),
+            context,
+          )
+        ) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
+      }
+
+      return right;
+    }
+
+    // The shape is checked before any item matches, so a failed shape binds nothing.
+    const count = Type.listLength(left);
+
+    if (
+      count !== Type.listLength(right) ||
+      Type.isProperList(left) !== Type.isProperList(right)
+    ) {
       return $.#handleMatchFail(right, raiseMatchError);
     }
 
-    if (Type.isList(left) && left.isProper !== right.isProper) {
-      return $.#handleMatchFail(right, raiseMatchError);
-    }
+    const leftItems = Type.listItems(left);
+    const rightItems = Type.listItems(right);
 
     for (let i = 0; i < count; ++i) {
-      if (!Interpreter.isMatched(left.data[i], right.data[i], context)) {
+      if (
+        !Interpreter.isMatched(
+          Interpreter.#nextListItem(leftItems),
+          Interpreter.#nextListItem(rightItems),
+          context,
+        )
+      ) {
         return $.#handleMatchFail(right, raiseMatchError);
       }
     }
@@ -2816,10 +2849,12 @@ export default class Interpreter {
   }
 
   static #matchMap(right, left, context, raiseMatchError) {
-    for (const [key, value] of Object.entries(left.data)) {
+    for (const [key, valuePattern] of Type.mapEntries(left)) {
+      const rightValue = Type.mapGet(right, key);
+
       if (
-        typeof right.data[key] === "undefined" ||
-        !Interpreter.isMatched(value[1], right.data[key][1], context)
+        rightValue === undefined ||
+        !Interpreter.isMatched(valuePattern, rightValue, context)
       ) {
         return $.#handleMatchFail(right, raiseMatchError);
       }
@@ -2834,7 +2869,7 @@ export default class Interpreter {
     // reason's normalized exception form - a bare reason like :badarg has
     // become an ArgumentError/ErlangError/... via Exception.normalize/3 - so
     // its __struct__ alone decides matching.
-    if (error.kind.value !== "error") {
+    if (Type.atomToString(error.kind) !== "error") {
       return false;
     }
 
@@ -3028,9 +3063,9 @@ export default class Interpreter {
     // A match in the source stays pending on a throwaway copy: later qualifiers can't see it.
     const list = Elixir_Enum["to_list/1"](
       qualifier.body(Interpreter.cloneContext(context)),
-    ).data;
+    );
 
-    for (const item of list) {
+    for (const item of Type.listItems(list)) {
       const contextClone = Interpreter.cloneContext(context);
 
       if (!Interpreter.isMatched(qualifier.match, item, contextClone)) {
@@ -3126,9 +3161,9 @@ export default class Interpreter {
     // A match in the source stays pending on a throwaway copy: later qualifiers can't see it.
     const list = Elixir_Enum["to_list/1"](
       await qualifier.body(Interpreter.cloneContext(context)),
-    ).data;
+    );
 
-    for (const item of list) {
+    for (const item of Type.listItems(list)) {
       const contextClone = Interpreter.cloneContext(context);
 
       if (!Interpreter.isMatched(qualifier.match, item, contextClone)) {
