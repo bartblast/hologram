@@ -4499,6 +4499,38 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(result, Type.atom("expr_a"));
     });
 
+    it("returns the registered wrapper", () => {
+      const result = Interpreter.defineErlangFunction(
+        "aaa_bbb",
+        "my_fun_c",
+        0,
+        () => Type.atom("expr_c"),
+      );
+
+      assert.strictEqual(result, globalThis.Erlang_Aaa_Bbb["my_fun_c/0"]);
+    });
+
+    it("adds the function to the exports by default", () => {
+      assert.isTrue(globalThis.Erlang_Aaa_Bbb.__exports__.has("my_fun_a/2"));
+    });
+
+    it("registers a local function outside the exports", () => {
+      Interpreter.defineErlangFunction(
+        "aaa_bbb",
+        "my_fun_c",
+        0,
+        () => Type.atom("expr_c"),
+        false,
+      );
+
+      assert.deepStrictEqual(
+        globalThis.Erlang_Aaa_Bbb["my_fun_c/0"](),
+        Type.atom("expr_c"),
+      );
+
+      assert.isFalse(globalThis.Erlang_Aaa_Bbb.__exports__.has("my_fun_c/0"));
+    });
+
     describe("frame tracking", () => {
       beforeEach(() => {
         CallStack.reset();
@@ -12114,6 +12146,40 @@ describe("Interpreter", () => {
 
     it("records nothing when no frame is being tracked", () => {
       Interpreter.setFrameLine(22);
+
+      assert.deepStrictEqual(CallStack.snapshot(), []);
+    });
+  });
+
+  describe("setFrameLocation()", () => {
+    beforeEach(() => {
+      CallStack.reset();
+    });
+
+    afterEach(() => {
+      CallStack.reset();
+    });
+
+    it("records the file and line on the frame the call is being made from", () => {
+      CallStack.push({
+        module: "my_module",
+        function: "my_fun",
+        arityOrArgs: 1,
+        file: null,
+        line: null,
+        errorInfo: null,
+      });
+
+      Interpreter.setFrameLocation("my_header.hrl", 22);
+
+      const frame = CallStack.peek();
+
+      assert.equal(frame.file, "my_header.hrl");
+      assert.equal(frame.line, 22);
+    });
+
+    it("records nothing when no frame is being tracked", () => {
+      Interpreter.setFrameLocation("my_header.hrl", 22);
 
       assert.deepStrictEqual(CallStack.snapshot(), []);
     });

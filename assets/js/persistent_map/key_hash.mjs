@@ -2,6 +2,7 @@
 
 import AtomOrder from "./atom_order.mjs";
 import Bitstring from "../bitstring.mjs";
+import Type from "../type.mjs";
 
 // The 32-bit hash a persistent map's trie places its keys by. Keys that
 // KeyOrder says are equal hash equal. Each term feeds 32-bit words into a
@@ -36,10 +37,8 @@ export default class KeyHash {
   }
 
   static #feedBitstring(state, bitstring) {
-    Bitstring.maybeSetBytesFromText(bitstring);
-
-    const bytes = bitstring.bytes;
-    const leftoverBitCount = bitstring.leftoverBitCount;
+    const bytes = Bitstring.toBytes(bitstring);
+    const leftoverBitCount = Bitstring.leftoverBitCount(bitstring);
 
     // Bits past the end of a bitstring that doesn't fill its last byte may be
     // set, and KeyOrder ignores them, so they're masked out here as well.
@@ -107,22 +106,25 @@ export default class KeyHash {
     return KeyHash.#mix(state, chunkCount);
   }
 
-  // An improper list stores its tail as its last item, so the items and the
-  // flag together tell [1, 2] and [1 | 2] apart.
+  // An improper list gives its heads, then its tail as the last item, so the
+  // items and the flag together tell [1, 2] and [1 | 2] apart.
   static #feedList(state, list) {
-    for (let i = 0; i < list.data.length; ++i) {
-      state = KeyHash.#feedTerm(state, list.data[i]);
+    let itemCount = 0;
+
+    for (const item of Type.listItems(list)) {
+      state = KeyHash.#feedTerm(state, item);
+      ++itemCount;
     }
 
-    state = KeyHash.#mix(state, list.data.length);
+    state = KeyHash.#mix(state, itemCount);
 
-    return KeyHash.#mix(state, list.isProper ? 1 : 0);
+    return KeyHash.#mix(state, Type.isProperList(list) ? 1 : 0);
   }
 
   // Entries hash on their own and are summed, so the order the entries sit in
   // doesn't change the hash.
   static #feedMap(state, map) {
-    const entries = Object.values(map.data);
+    const entries = Type.mapEntries(map);
     let entriesHash = 0;
 
     for (let i = 0; i < entries.length; ++i) {
@@ -160,23 +162,25 @@ export default class KeyHash {
   }
 
   static #feedTerm(state, term) {
-    state = KeyHash.#mix(state, KeyHash.#TYPE_TAGS[term.type]);
+    const type = Type.typeOf(term);
 
-    switch (term.type) {
+    state = KeyHash.#mix(state, KeyHash.#TYPE_TAGS[type]);
+
+    switch (type) {
       case "anonymous_function":
         return KeyHash.#feedFun(state, term);
 
       case "atom":
-        return KeyHash.#mix(state, AtomOrder.number(term.value));
+        return KeyHash.#mix(state, AtomOrder.number(Type.atomToString(term)));
 
       case "bitstring":
         return KeyHash.#feedBitstring(state, term);
 
       case "float":
-        return KeyHash.#feedFloat(state, term.value);
+        return KeyHash.#feedFloat(state, Type.floatToNumber(term));
 
       case "integer":
-        return KeyHash.#feedInteger(state, term.value);
+        return KeyHash.#feedInteger(state, Type.integerToBigInt(term));
 
       case "list":
         return KeyHash.#feedList(state, term);
@@ -197,10 +201,12 @@ export default class KeyHash {
   }
 
   static #feedTuple(state, tuple) {
-    state = KeyHash.#mix(state, tuple.data.length);
+    const items = Type.tupleToArray(tuple);
 
-    for (let i = 0; i < tuple.data.length; ++i) {
-      state = KeyHash.#feedTerm(state, tuple.data[i]);
+    state = KeyHash.#mix(state, items.length);
+
+    for (let i = 0; i < items.length; ++i) {
+      state = KeyHash.#feedTerm(state, items[i]);
     }
 
     return state;

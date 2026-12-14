@@ -37,9 +37,10 @@ export class CollisionNode {
 
 // A persistent map in the BEAM's hash trie layout, for maps of more than 32
 // keys. Each level takes the next 4 bits of the key's hash, from the low bits
-// up, so 8 levels use all 32 bits. A put copies only the nodes on the key's
-// path and shares every other node with the old map. The same key set gives
-// the same trie whatever the insertion order.
+// up, so 8 levels use all 32 bits. A put or a delete copies only the nodes on
+// the key's path and shares every other node with the old map. The same key
+// set gives the same trie whatever the order of puts and deletes that built
+// it: a delete leaves the trie a fresh build of the remaining keys would give.
 export default class HashMap {
   static #BITS_PER_LEVEL = 4;
 
@@ -50,6 +51,22 @@ export default class HashMap {
   constructor(root, size) {
     this.root = root;
     this.size = size;
+  }
+
+  // Deleting a missing key returns the same map. The hash parameter works as in
+  // get.
+  static delete(map, key, hash = KeyHash.hash(key)) {
+    const root = HashMap.#deleteFromNode(map.root, 0, hash, key);
+
+    if (root === map.root) {
+      return map;
+    }
+
+    if (map.size === 1) {
+      return HashMap.EMPTY;
+    }
+
+    return new HashMap(root, map.size - 1);
   }
 
   // Builds a trie from the parallel key and value arrays of a full flat map.
@@ -100,15 +117,39 @@ export default class HashMap {
   }
 
   // Replacing the value of a stored key keeps the size, a new key adds one.
+  // Giving a stored key the value object it already holds returns the same map.
   static put(map, key, value, hash = KeyHash.hash(key)) {
     const result = {added: false};
     const root = HashMap.#putInNode(map.root, 0, hash, key, value, result);
+
+    if (root === map.root) {
+      return map;
+    }
 
     return new HashMap(root, result.added ? map.size + 1 : map.size);
   }
 
   static size(map) {
     return map.size;
+  }
+
+  // Moves the entries of a trie of at most 32 keys to a flat map, with the keys
+  // sorted by KeyOrder.
+  static toFlatMap(map) {
+    const entries = [];
+    HashMap.#collectEntries(map.root, entries);
+
+    entries.sort((entryA, entryB) => KeyOrder.compare(entryA[0], entryB[0]));
+
+    const keys = new Array(entries.length);
+    const values = new Array(entries.length);
+
+    for (let i = 0; i < entries.length; ++i) {
+      keys[i] = entries[i][0];
+      values[i] = entries[i][1];
+    }
+
+    return new FlatMap(keys, values);
   }
 
   static #bit(hash, shift) {
@@ -124,6 +165,110 @@ export default class HashMap {
     }
 
     return count;
+  }
+
+  static #collectEntries(node, entries) {
+    for (const slot of node.slots) {
+      if (slot instanceof TrieNode) {
+        HashMap.#collectEntries(slot, entries);
+      } else if (slot instanceof Leaf) {
+        entries.push([slot.key, slot.value]);
+      } else {
+        for (let i = 0; i < slot.keys.length; ++i) {
+          entries.push([slot.keys[i], slot.values[i]]);
+        }
+      }
+    }
+  }
+
+  // Returns the node itself when it doesn't have the key, and a leaf when the
+  // node is left with one key.
+  static #deleteFromCollisionNode(node, key) {
+    const index = FlatMap.indexOf(node, key);
+
+    if (index < 0) {
+      return node;
+    }
+
+    if (node.keys.length === 2) {
+      const otherIndex = 1 - index;
+
+      return new Leaf(
+        node.hash,
+        node.keys[otherIndex],
+        node.values[otherIndex],
+      );
+    }
+
+    return new CollisionNode(
+      node.hash,
+      HashMap.#removeAt(node.keys, index),
+      HashMap.#removeAt(node.values, index),
+    );
+  }
+
+  // Returns the node itself when the key isn't under it, otherwise the node's
+  // replacement: a TrieNode, or a Leaf when only one key is left under a node
+  // below the root. A removed leaf's slot is dropped. A node below the root
+  // holds at least 2 keys, as in a fresh build, so it never ends up empty or
+  // with a lone leaf, and the root always stays a TrieNode (an empty one after
+  // the last key goes, which delete swaps for EMPTY).
+  static #deleteFromNode(node, shift, hash, key) {
+    const bit = HashMap.#bit(hash, shift);
+
+    if ((node.bitmap & bit) === 0) {
+      return node;
+    }
+
+    const index = HashMap.#slotIndex(node.bitmap, bit);
+    const slot = node.slots[index];
+    let newSlot;
+
+    if (slot instanceof TrieNode) {
+      newSlot = HashMap.#deleteFromNode(
+        slot,
+        shift + HashMap.#BITS_PER_LEVEL,
+        hash,
+        key,
+      );
+    } else if (slot instanceof Leaf) {
+      newSlot =
+        slot.hash === hash && KeyOrder.compare(slot.key, key) === 0
+          ? null
+          : slot;
+    } else {
+      newSlot = HashMap.#deleteFromCollisionNode(slot, key);
+    }
+
+    if (newSlot === slot) {
+      return node;
+    }
+
+    if (shift > 0) {
+      if (
+        newSlot === null &&
+        node.slots.length === 2 &&
+        node.slots[1 - index] instanceof Leaf
+      ) {
+        return node.slots[1 - index];
+      }
+
+      if (newSlot instanceof Leaf && node.slots.length === 1) {
+        return newSlot;
+      }
+    }
+
+    if (newSlot === null) {
+      return new TrieNode(
+        node.bitmap & ~bit,
+        HashMap.#removeAt(node.slots, index),
+      );
+    }
+
+    const slots = node.slots.slice();
+    slots[index] = newSlot;
+
+    return new TrieNode(node.bitmap, slots);
   }
 
   static #insertAt(array, index, item) {
@@ -177,6 +322,10 @@ export default class HashMap {
     const index = FlatMap.indexOf(node, key);
 
     if (index >= 0) {
+      if (node.values[index] === value) {
+        return node;
+      }
+
       const values = node.values.slice();
       values[index] = value;
 
@@ -193,6 +342,7 @@ export default class HashMap {
     );
   }
 
+  // Returns the node itself when the put changes nothing under it.
   static #putInNode(node, shift, hash, key, value, result) {
     const bit = HashMap.#bit(hash, shift);
     const index = HashMap.#slotIndex(node.bitmap, bit);
@@ -220,7 +370,7 @@ export default class HashMap {
       );
     } else if (slot instanceof Leaf) {
       if (slot.hash === hash && KeyOrder.compare(slot.key, key) === 0) {
-        newSlot = new Leaf(hash, slot.key, value);
+        newSlot = slot.value === value ? slot : new Leaf(hash, slot.key, value);
       } else {
         result.added = true;
 
@@ -234,10 +384,29 @@ export default class HashMap {
       newSlot = HashMap.#putInCollisionNode(slot, key, value, result);
     }
 
+    // Nothing changed below this node, so the node itself stays.
+    if (newSlot === slot) {
+      return node;
+    }
+
     const slots = node.slots.slice();
     slots[index] = newSlot;
 
     return new TrieNode(node.bitmap, slots);
+  }
+
+  static #removeAt(array, index) {
+    const result = new Array(array.length - 1);
+
+    for (let i = 0; i < index; ++i) {
+      result[i] = array[i];
+    }
+
+    for (let i = index + 1; i < array.length; ++i) {
+      result[i - 1] = array[i];
+    }
+
+    return result;
   }
 
   // The index in a node's dense slots of the slot for the given bit.
