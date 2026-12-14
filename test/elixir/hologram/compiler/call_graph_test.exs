@@ -2739,6 +2739,75 @@ defmodule Hologram.Compiler.CallGraphTest do
                ])
     end
 
+    test "doesn't list the functions of an exception module or anything reaching a callback call only through them" do
+      module_info_plt = PLT.start()
+      PLT.put(module_info_plt, MyError, %{exception?: true, struct?: true})
+
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        [module_info_plt: module_info_plt]
+        |> start()
+        |> add_edge({MyModule, :action, 3}, {MyModule, :raise_error, 1})
+        |> add_edge({MyModule, :raise_error, 1}, {MyError, :exception, 1})
+        |> add_edge({MyError, :exception, 1}, {MyError, :message, 1})
+        |> add_edge({MyError, :message, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new()
+    end
+
+    test "doesn't list Exception functions or anything reaching a callback call only through them" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {MyModule, :format, 1})
+        |> add_edge({MyModule, :format, 1}, {Exception, :format_banner, 3})
+        |> add_edge({Exception, :format_banner, 3}, {Exception, :format_exit, 1})
+        |> add_edge({Exception, :format_exit, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new()
+    end
+
+    test "doesn't list struct building functions or anything reaching a callback call only through them" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {MyModule, :new, 1})
+        |> add_edge({MyModule, :new, 1}, {MyStruct, :__struct__, 1})
+        |> add_edge({MyStruct, :__struct__, 1}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :new_checked, 1})
+        |> add_edge({MyModule, :new_checked, 1}, {Kernel, :struct!, 2})
+        |> add_edge({Kernel, :struct!, 2}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :new_plain, 1})
+        |> add_edge({MyModule, :new_plain, 1}, {Kernel, :struct, 2})
+        |> add_edge({Kernel, :struct, 2}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :default, 0})
+        |> add_edge({MyModule, :default, 0}, {MyStruct, :__struct__, 0})
+        |> add_edge({MyStruct, :__struct__, 0}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new()
+    end
+
+    test "lists a function that reaches a callback call through error building code and another path" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, {Kernel, :struct!, 2})
+        |> add_edge({Kernel, :struct!, 2}, callback_call_vertex())
+        |> add_edge({MyModule, :helper, 1}, {MyModule, :mapper, 2})
+        |> add_edge({MyModule, :mapper, 2}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new([{MyModule, :helper, 1}, {MyModule, :mapper, 2}])
+    end
+
     test "does not copy the graph out of the agent" do
       call_graph =
         start()

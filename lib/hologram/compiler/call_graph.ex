@@ -1146,12 +1146,21 @@ defmodule Hologram.Compiler.CallGraph do
   protocol's implementations are listed too. Module vertices aren't followed, as in
   `list_async_mfas/1`.
 
+  Code that builds errors and structs gets no copy and doesn't pass a callback call on to its
+  callers: the functions of exception modules (by the module info PLT's `exception?` flag) and of
+  `Exception`, every `__struct__/0,1`, and `Kernel.struct/1,2` and `Kernel.struct!/1,2`. They call
+  only callbacks of their own, never one that came from the app, so a callback call they seem to
+  reach comes from a call the graph can't see through.
+
   Must be called on the original call graph before `remove_manually_ported_mfas/1`, like
   `list_async_mfas/1`. The walk runs inside the call graph's agent, so the graph is not copied out.
   """
   @spec list_async_copy_mfas(t, MapSet.t(mfa)) :: MapSet.t(mfa)
   def list_async_copy_mfas(call_graph, async_mfas) do
-    read_graph(call_graph.pid, &list_async_copy_mfas_in_graph(&1, async_mfas))
+    read_graph(
+      call_graph.pid,
+      &list_async_copy_mfas_in_graph(&1, async_mfas, call_graph.module_info_plt)
+    )
   end
 
   @doc """
@@ -2810,22 +2819,27 @@ defmodule Hologram.Compiler.CallGraph do
   defp literal_ir?(%IR.StringType{}), do: true
   defp literal_ir?(_ir), do: false
 
-  # Only the name of a module is read, so the walk can't raise inside the agent: an Erlang module
-  # has no Elixir function to copy.
-  defp list_async_copy_mfas_in_graph(graph, async_mfas) do
+  # Only the name of a module and the module info PLT are read, so the walk can't raise inside the
+  # agent: an Erlang module has no Elixir function to copy.
+  defp list_async_copy_mfas_in_graph(graph, async_mfas, module_info_plt) do
     manually_ported_mfas = MapSet.new(@manually_ported_elixir_mfas)
 
     async_ported_erlang_mfas = MapSet.new(@async_ported_erlang_mfas)
 
     # An Erlang function without an async version is called the plain way even from waiting code,
     # so a callback it calls can't be waited for, like :binary.replace/3, which calls
-    # :binary.replace/4: its callers need no copy for it.
+    # :binary.replace/4: its callers need no copy for it. Error and struct building code calls no
+    # callback from the app (see no_copy_mfa?/2), so its callers need no copy for it either.
     opaque_vertex? = fn
       @callback_call_vertex ->
         false
 
       {module, _function, _arity} = mfa ->
-        not Reflection.alias?(module) and not MapSet.member?(async_ported_erlang_mfas, mfa)
+        if Reflection.alias?(module) do
+          no_copy_mfa?(mfa, module_info_plt)
+        else
+          not MapSet.member?(async_ported_erlang_mfas, mfa)
+        end
 
       vertex ->
         is_atom(vertex)
@@ -2841,12 +2855,30 @@ defmodule Hologram.Compiler.CallGraph do
     |> Enum.filter(fn
       {module, _function, _arity} = mfa ->
         Reflection.alias?(module) and MapSet.member?(callback_callers, mfa) and
-          not MapSet.member?(async_mfas, mfa) and not MapSet.member?(manually_ported_mfas, mfa)
+          not MapSet.member?(async_mfas, mfa) and not MapSet.member?(manually_ported_mfas, mfa) and
+          not no_copy_mfa?(mfa, module_info_plt)
 
       _vertex ->
         false
     end)
     |> MapSet.new()
+  end
+
+  # Whether the Elixir function builds errors or structs, so it gets no waiting copy (see
+  # list_async_copy_mfas/2). A rule rather than a list of names, so it doesn't go stale. Building
+  # a struct calls Kernel.struct!/1,2 or __struct__/1, which reduce over the fields with a callback
+  # of their own, and the exception functions build structs and format with Enum.
+  defp no_copy_mfa?({_module, :__struct__, arity}, _module_info_plt) when arity in [0, 1],
+    do: true
+
+  defp no_copy_mfa?({Kernel, function, _arity}, _module_info_plt)
+       when function in [:struct, :struct!],
+       do: true
+
+  defp no_copy_mfa?({Exception, _function, _arity}, _module_info_plt), do: true
+
+  defp no_copy_mfa?({module, _function, _arity}, module_info_plt) do
+    flag?(module_info_plt, module, :exception?)
   end
 
   defp list_async_mfas_in_graph(graph) do
