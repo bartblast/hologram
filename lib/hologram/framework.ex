@@ -730,8 +730,10 @@ defmodule Hologram.Framework do
     end
   end
 
+  # An async version of a port (see CallGraph.async_ported_erlang_mfas/0) isn't a ported function
+  # of its own.
   defp extract_function_signatures(content) do
-    ~r/\/\/ Start (.+?)\/(\d+)/
+    ~r/\/\/ Start (?!async )(.+?)\/(\d+)/
     |> Regex.scan(content)
     |> Enum.map(fn [_full, fun, arity] ->
       {String.to_existing_atom(fun), String.to_integer(arity)}

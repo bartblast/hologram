@@ -302,13 +302,6 @@ export default class DataLayer {
     return SyncStream.buildGreeting(pageModule);
   }
 
-  // Awaiting is where an action stops running and another may run in full before this one comes
-  // back, so the batch it is writing to has to make the round trip with it - otherwise it would
-  // resume into whichever action started meanwhile, and write, close or discard that one's batch.
-  static carryAcrossSuspension(promise) {
-    return Batches.carryAcrossSuspension(promise);
-  }
-
   // Opens a new stream when a command's or a save's reply, or a tag another tab posted (see
   // IdentityBroadcast), names an identity this tab doesn't follow, and its handshake follows it
   // (see takeHandshake). The server tells every stream of the session of a change, but a stream
@@ -343,8 +336,8 @@ export default class DataLayer {
   // Sealed BEFORE the render that follows an action, so the one frame that follows shows the
   // action's state change and its data change together - which is the whole point of the batch
   // boundary being the action.
-  static closeBatch() {
-    Batches.close();
+  static closeBatch(batch) {
+    Batches.close(batch);
   }
 
   // What a command tells the server of this tab: the tag of the identity it follows, and the digest
@@ -770,8 +763,8 @@ export default class DataLayer {
 
   // Nothing half-done: an action that raises leaves no rows behind, and dropping the batch is the
   // whole of putting them back.
-  static discardBatch() {
-    Batches.discard();
+  static discardBatch(batch) {
+    Batches.discard(batch);
   }
 
   // After the render rather than before it: what the user sees does not wait on the network.
@@ -1354,9 +1347,9 @@ export default class DataLayer {
   // An action's writes are one batch: opened when it starts, sealed when it returns, discarded
   // when it raises. That is what makes "the writes of one action" need no bookkeeping from the app
   // - a DB verb writes to whichever batch is open, and there is one open only while an action
-  // runs.
+  // runs. Answers the batch, which the action names when it ends (see closeBatch).
   static openBatch(target) {
-    Batches.open(target);
+    return Batches.open(target);
   }
 
   // The last ready answers of the page on screen, for its snapshot to keep (see restoreAnswers).
@@ -1588,6 +1581,12 @@ export default class DataLayer {
     OldDatabases.drain();
   }
 
+  // Puts back the batch of an action that resumes after it stopped at Task.await/1 (see
+  // ActionLock).
+  static resumeBatch(batch) {
+    Batches.resume(batch);
+  }
+
   // A page is about to be mounted from its snapshot, with the last ready answers the snapshot saved,
   // which the mount puts in place (see mountRestoredPage) and a save before then keeps.
   static restoreAnswers(entries) {
@@ -1699,6 +1698,12 @@ export default class DataLayer {
     // Whatever the own queue holds, as it says nothing about the old databases. A run of theirs
     // never starts beside another, so a beat can't send a batch of theirs twice either.
     OldDatabases.beat();
+  }
+
+  // Takes the batch of an action that stops at Task.await/1 out of the slot, since another action
+  // may run in full before this one resumes (see ActionLock).
+  static suspendBatch() {
+    Batches.suspend();
   }
 
   // Takes up the identity a stream handshake brought, if this tab asked for one, and wakes the

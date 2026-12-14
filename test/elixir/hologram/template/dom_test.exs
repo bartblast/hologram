@@ -5727,6 +5727,43 @@ defmodule Hologram.Template.DOMTest do
              )
     end
 
+    test "refuses a noscript element inside a noscript element" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "<noscript> can't be inside <noscript>, since the browser's HTML parser ends the outer <noscript> at the inner one's end tag: " <>
+                     "<noscript> on line 1 and <noscript> on line 2 of lib/a.ex",
+                   fn ->
+                     build_markup(
+                       "<body><noscript><div>\n<noscript>b</noscript></div></noscript></body>"
+                     )
+                   end
+    end
+
+    test "refuses a noscript element inside a noscript element past a component" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "<noscript> can't be inside <noscript>, since the browser's HTML parser ends the outer <noscript> at the inner one's end tag: " <>
+                     "<noscript> on line 1 and <noscript> on line 1 of lib/a.ex",
+                   fn ->
+                     build_markup(
+                       "<body><noscript><MyComponent><noscript>b</noscript></MyComponent></noscript></body>"
+                     )
+                   end
+    end
+
+    test "refuses a noscript element in SVG inside a noscript element" do
+      assert_error Hologram.TemplateSyntaxError,
+                   "<noscript> can't be inside <noscript>, since the browser's HTML parser ends the outer <noscript> at the inner one's end tag: " <>
+                     "<noscript> on line 1 and <noscript> on line 1 of lib/a.ex",
+                   fn ->
+                     build_markup(
+                       "<body><noscript><svg><noscript></noscript></svg></noscript></body>"
+                     )
+                   end
+    end
+
+    test "allows noscript elements next to each other" do
+      assert build_markup("<body><noscript>a</noscript><noscript>b</noscript></body>")
+    end
+
     test "refuses an HTML element in SVG" do
       assert_error Hologram.TemplateSyntaxError,
                    "<div> can't be inside <svg>, since the browser's HTML parser ends the <svg> before it: " <>

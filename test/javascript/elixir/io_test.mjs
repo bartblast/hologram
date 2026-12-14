@@ -1,7 +1,9 @@
 import {
   assert,
   assertBoxedError,
+  assertCallbackCantWaitError,
   buildFunctionClauseErrorMsg,
+  contextFixture,
   defineRuntimeGlobals,
   sinon,
 } from "../support/helpers.mjs";
@@ -266,6 +268,26 @@ describe("Elixir_IO", () => {
 
       assert.deepStrictEqual(result, Type.atom("ok"));
       sinon.assert.calledOnceWithExactly(consoleWarnStub, "my warning");
+    });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("raises when the message function waits", () => {
+      const messageFun = Type.anonymousFunction(
+        0,
+        [
+          {
+            params: () => [],
+            guards: [],
+            body: async () => Type.bitstring("my warning"),
+          },
+        ],
+        contextFixture(),
+      );
+
+      assertCallbackCantWaitError(
+        () => warn_once(Type.atom("my_key"), messageFun, Type.integer(0)),
+        "IO.warn_once/3",
+      );
     });
   });
 });

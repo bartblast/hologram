@@ -2558,7 +2558,9 @@ defmodule Hologram.Template.Renderer do
           write_json_script_children(children)
 
         tag_name in @raw_text_elems ->
-          write_code_children(children, tag_name)
+          written_children = write_code_children(children, tag_name)
+          validate_code_nesting(written_children, tag_name, children_ancestors, env)
+          written_children
 
         true ->
           children
@@ -3308,6 +3310,33 @@ defmodule Hologram.Template.Renderer do
             "in #{namespace_label(namespace)}"
     end
   end
+
+  # Refuses the code of a script or a style that ends a <noscript> around it. The code is checked as
+  # written, after the values in it are escaped, since a value can complete a "</noscript" the
+  # literal text starts. Only in HTML: in SVG or MathML the "<" is printed as an entity.
+  #
+  # WARNING: must match the client renderer's #validateCodeNesting (renderer.mjs).
+  defp validate_code_nesting(nodes, tag_name, [%{namespace: :html} | _ancestors], env) do
+    code = Enum.map_join(nodes, fn {:text, text} -> text end)
+
+    case Nesting.check_code(code, env.ancestors) do
+      :ok ->
+        :ok
+
+      {:error, index, explanation} ->
+        raise Hologram.MisuseError,
+          message:
+            nesting_message(
+              ~s("</noscript" in a <#{tag_name}>),
+              env.parent_module,
+              env.ancestors,
+              index,
+              explanation
+            )
+    end
+  end
+
+  defp validate_code_nesting(_nodes, _tag_name, _children_ancestors, _env), do: :ok
 
   # Refuses an HTML comment the browser's HTML parser would read as text.
   #

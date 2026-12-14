@@ -2,6 +2,7 @@ defmodule Hologram.Compiler do
   @moduledoc false
 
   alias Hologram.Auth.RoleGrant
+  alias Hologram.Commons.CryptographicUtils
   alias Hologram.Commons.FileUtils
   alias Hologram.Commons.PathUtils
   alias Hologram.Commons.PLT
@@ -141,6 +142,13 @@ defmodule Hologram.Compiler do
       ]
     }
   ]
+
+  @typedoc """
+  The sets of functions the encoder compiles as code that waits: `mfas`, the functions whose calls
+  lead to `Task.await/1` (see `CallGraph.list_async_mfas/1`), and `copy_mfas`, the functions that get
+  a waiting copy (see `CallGraph.list_async_copy_mfas/2`).
+  """
+  @type async_sets :: %{copy_mfas: MapSet.t(mfa), mfas: MapSet.t(mfa)}
 
   @typedoc """
   The definition of every derived field of a build, keyed by entity type and field name, and the
@@ -638,10 +646,10 @@ defmodule Hologram.Compiler do
 
   Takes the options `build_page_js/5` takes.
   """
-  @spec build_chunk_js([mfa], PLT.t(), PLT.t(), MapSet.t(mfa), T.opts()) :: String.t()
-  def build_chunk_js(mfas, ir_plt, encode_plt, async_mfas, opts) do
+  @spec build_chunk_js([mfa], PLT.t(), PLT.t(), async_sets, T.opts()) :: String.t()
+  def build_chunk_js(mfas, ir_plt, encode_plt, async_sets, opts) do
     %{defs: defs, import_statements: import_statements} =
-      render_script_parts(mfas, ir_plt, encode_plt, async_mfas, opts)
+      render_script_parts(mfas, ir_plt, encode_plt, async_sets, opts)
 
     """
     "use strict";#{import_statements}
@@ -680,6 +688,11 @@ defmodule Hologram.Compiler do
 
     * `{:page, page}` - the digests of the chunks a page preloads, sorted: the ones its own types
       need and the ones the given shared types need. A page that preloads none has an empty list.
+
+    * `:chunks_digest` - a digest of the build's chunks: the first 16 bytes of the SHA-256 of
+      their digests, sorted and joined with commas, as lowercase hex. It changes when any chunk's
+      code does, and a build with no chunks has one too. The document sends it to the client,
+      which stamps page snapshots with it.
 
   A chunk's digest names its file (see `Hologram.Router.Helpers.chunk_bundle_path/1`).
 
@@ -722,7 +735,18 @@ defmodule Hologram.Compiler do
         {{:page, page}, digests}
       end)
 
-    chunk_registry_plt = PLT.start(items: type_items ++ page_items, supervisor: opts[:supervisor])
+    chunks_digest =
+      bundle_infos_by_signature
+      |> Map.values()
+      |> Enum.map(& &1.digest)
+      |> Enum.uniq()
+      |> Enum.sort()
+      |> Enum.join(",")
+      |> CryptographicUtils.short_digest(16)
+
+    items = [{:chunks_digest, chunks_digest} | type_items ++ page_items]
+
+    chunk_registry_plt = PLT.start(items: items, supervisor: opts[:supervisor])
 
     chunk_registry_plt_dump_path =
       Path.join([opts[:build_dir], Reflection.chunk_registry_plt_dump_file_name()])
@@ -816,8 +840,9 @@ defmodule Hologram.Compiler do
   module info PLT's keys.
   Pass `plt:` to fill an existing PLT instead of starting one; the compile task passes the PLT it keeps between
   compiles.
-  A module with a consolidated beam on the code path is read from it, whatever beam the VM loaded the
-  module from.
+  A module with a consolidated beam (see `Hologram.Reflection.list_consolidated_beams/0`) is read from it,
+  whatever beam the VM loaded the module from, and whether or not the consolidated directory is on the code
+  path yet.
   Neither an entity type's struct, its derived `Inspect` implementation, nor a struct literal of it in
   any module holds a default of a server-only attribute in the IR, and nor does a pattern of the whole
   struct, see `hide_server_only_defaults/2`.
@@ -1073,7 +1098,7 @@ defmodule Hologram.Compiler do
   """
   @spec build_missing_ir!(PLT.t(), [module]) :: PLT.t()
   def build_missing_ir!(ir_plt, modules) do
-    # Asked before building: build_ir_plt/1 scans the code path for consolidated beams first, which
+    # Asked before building: build_ir_plt/1 lists the consolidated beams first, which
     # costs more than reading a module's IR from the PLT.
     case Enum.reject(modules, &PLT.member?(ir_plt, &1)) do
       [] -> ir_plt
@@ -1088,8 +1113,9 @@ defmodule Hologram.Compiler do
   Each module's BEAM is read once. A module whose entry in `old_plt` has the same mtime and size as its BEAM
   now, and whose BEAM was last written at least a second before `dumped_at` (the mtime of the dump `old_plt`
   was loaded from, in posix seconds), reuses that entry without reading the BEAM. Pass nil as `dumped_at` to
-  read every BEAM. A module with a consolidated beam on the code path is read from it, whatever beam the VM
-  loaded the module from.
+  read every BEAM. A module with a consolidated beam (see `Hologram.Reflection.list_consolidated_beams/0`) is
+  read from it, whatever beam the VM loaded the module from, and whether or not the consolidated directory is
+  on the code path yet.
   """
   @spec build_module_info_plt!(PLT.t(), non_neg_integer | nil, T.opts()) :: PLT.t()
   def build_module_info_plt!(old_plt, dumped_at, opts \\ []) do
@@ -1198,6 +1224,8 @@ defmodule Hologram.Compiler do
       each module is asked, which reads the BEAM of a module that is not loaded (default: none).
     * `:module_metadata` - the stack trace metadata of modules, as `build_module_metadata/1` returns
       it; the modules it does not hold are read from the loaded modules (default: none).
+    * `:copy_mfas` - the functions whose waiting copy the script holds, as
+      `list_page_copy_mfas/3` returns them (default: every function in the copy set).
     * `:ref_names` - the page module and the literal refs it renders with its layout, as names with
       their numbers of parts, as `check_template_refs/2` returns them, which the script puts in
       the runtime's element ref registry (default: none).
@@ -1207,12 +1235,12 @@ defmodule Hologram.Compiler do
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_page_js_5/README.md
   """
-  @spec build_page_js([mfa], PLT.t(), PLT.t(), MapSet.t(mfa), T.opts()) :: String.t()
-  def build_page_js(mfas, ir_plt, encode_plt, async_mfas, opts) do
+  @spec build_page_js([mfa], PLT.t(), PLT.t(), async_sets, T.opts()) :: String.t()
+  def build_page_js(mfas, ir_plt, encode_plt, async_sets, opts) do
     js_dir = Keyword.fetch!(opts, :js_dir)
 
     %{defs: defs, import_statements: import_statements} =
-      render_script_parts(mfas, ir_plt, encode_plt, async_mfas, opts)
+      render_script_parts(mfas, ir_plt, encode_plt, async_sets, opts)
 
     """
     "use strict";
@@ -1265,11 +1293,11 @@ defmodule Hologram.Compiler do
           list(mfa),
           PLT.t(),
           PLT.t(),
-          MapSet.t(mfa),
+          async_sets,
           keyword(String.t()),
           T.opts()
         ) :: String.t()
-  def build_runtime_js(runtime_mfas, ir_plt, encode_plt, async_mfas, app_versions, opts) do
+  def build_runtime_js(runtime_mfas, ir_plt, encode_plt, async_sets, app_versions, opts) do
     js_dir = Keyword.fetch!(opts, :js_dir)
     subsystem_keys = Keyword.fetch!(opts, :subsystems)
     subsystems = Enum.map(subsystem_keys, &fetch_optional_runtime_subsystem!/1)
@@ -1311,7 +1339,13 @@ defmodule Hologram.Compiler do
 
     elixir_function_defs =
       runtime_mfas
-      |> render_elixir_function_defs(ir_plt, encode_plt, async_mfas, opts[:module_info_plt])
+      |> render_elixir_function_defs(
+        ir_plt,
+        encode_plt,
+        async_sets,
+        async_sets.copy_mfas,
+        opts[:module_info_plt]
+      )
       |> render_block()
 
     module_metadata_registration =
@@ -1627,15 +1661,15 @@ defmodule Hologram.Compiler do
           %{MapSet.t(module) => [mfa]},
           PLT.t(),
           PLT.t(),
-          MapSet.t(mfa),
+          async_sets,
           T.opts()
         ) :: list({MapSet.t(module), String.t(), T.file_path()})
-  def create_chunk_entry_files(mfas_by_signature, ir_plt, encode_plt, async_mfas, opts) do
+  def create_chunk_entry_files(mfas_by_signature, ir_plt, encode_plt, async_sets, opts) do
     script_opts = chunk_script_opts(opts)
 
     mfas_by_signature
     |> Enum.flat_map(fn {_signature, mfas} -> mfas end)
-    |> encode_reachable_functions(ir_plt, encode_plt, async_mfas, opts[:module_info_plt])
+    |> encode_reachable_functions(ir_plt, encode_plt, async_sets, opts[:module_info_plt])
 
     mfas_by_signature
     |> Enum.map(fn {signature, mfas} -> {signature, chunk_signature_digest(signature), mfas} end)
@@ -1643,7 +1677,7 @@ defmodule Hologram.Compiler do
     |> TaskUtils.map_concurrently(fn {signature, signature_digest, mfas} ->
       entry_file_path =
         mfas
-        |> build_chunk_js(ir_plt, encode_plt, async_mfas, script_opts)
+        |> build_chunk_js(ir_plt, encode_plt, async_sets, script_opts)
         |> create_entry_file("chunk-" <> signature_digest, opts[:tmp_dir])
 
       {signature, signature_digest, entry_file_path}
@@ -1657,7 +1691,9 @@ defmodule Hologram.Compiler do
   module's IR is read once for all the pages of one call. The compile task calls it once per batch;
   a function already in the encode PLT, encoded for an earlier batch or an earlier compile, is not
   encoded again. The module info PLT is taken from the `module_info_plt:` opt, and each page's
-  literal refs from the `ref_names_by_page:` opt, as `check_template_refs/2` returns them.
+  literal refs from the `ref_names_by_page:` opt, as `check_template_refs/2` returns them. Each page
+  holds the waiting copies its own waiting code reaches in the `waiting_graph:` opt (see
+  `list_page_copy_mfas/3`), or every copy of its functions without one.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/create_page_entry_files_6/README.md
   """
@@ -1665,7 +1701,7 @@ defmodule Hologram.Compiler do
           list({module, list(mfa)}),
           PLT.t(),
           PLT.t(),
-          MapSet.t(mfa),
+          async_sets,
           MapSet.t(module),
           T.opts()
         ) :: list({module, T.file_path()})
@@ -1673,7 +1709,7 @@ defmodule Hologram.Compiler do
         mfas_by_page,
         ir_plt,
         encode_plt,
-        async_mfas,
+        async_sets,
         runtime_js_binding_modules,
         opts
       ) do
@@ -1682,14 +1718,15 @@ defmodule Hologram.Compiler do
 
     mfas_by_page
     |> Enum.flat_map(fn {_page_module, mfas} -> mfas end)
-    |> encode_reachable_functions(ir_plt, encode_plt, async_mfas, module_info_plt)
+    |> encode_reachable_functions(ir_plt, encode_plt, async_sets, module_info_plt)
 
     TaskUtils.map_concurrently(mfas_by_page, fn {page_module, mfas} ->
       entry_name = Reflection.module_name(page_module)
 
       entry_file_path =
         mfas
-        |> build_page_js(ir_plt, encode_plt, async_mfas,
+        |> build_page_js(ir_plt, encode_plt, async_sets,
+          copy_mfas: page_copy_mfas(mfas, async_sets, opts[:waiting_graph]),
           js_dir: opts[:js_dir],
           module_info_plt: module_info_plt,
           module_metadata: opts[:module_metadata],
@@ -1712,13 +1749,13 @@ defmodule Hologram.Compiler do
           list(mfa),
           PLT.t(),
           PLT.t(),
-          MapSet.t(mfa),
+          async_sets,
           keyword(String.t()),
           T.opts()
         ) :: T.file_path()
-  def create_runtime_entry_file(runtime_mfas, ir_plt, encode_plt, async_mfas, app_versions, opts) do
+  def create_runtime_entry_file(runtime_mfas, ir_plt, encode_plt, async_sets, app_versions, opts) do
     runtime_mfas
-    |> build_runtime_js(ir_plt, encode_plt, async_mfas, app_versions,
+    |> build_runtime_js(ir_plt, encode_plt, async_sets, app_versions,
       js_dir: opts[:js_dir],
       module_info_plt: opts[:module_info_plt],
       module_metadata: opts[:module_metadata],
@@ -1851,8 +1888,8 @@ defmodule Hologram.Compiler do
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/encode_reachable_functions_5/README.md
   """
-  @spec encode_reachable_functions([mfa], PLT.t(), PLT.t(), MapSet.t(mfa), PLT.t() | nil) :: :ok
-  def encode_reachable_functions(mfas, ir_plt, encode_plt, async_mfas, module_info_plt) do
+  @spec encode_reachable_functions([mfa], PLT.t(), PLT.t(), async_sets, PLT.t() | nil) :: :ok
+  def encode_reachable_functions(mfas, ir_plt, encode_plt, async_sets, module_info_plt) do
     mfas
     |> Enum.uniq()
     |> group_mfas_by_module()
@@ -1868,7 +1905,13 @@ defmodule Hologram.Compiler do
         |> Enum.reject(&function_encoded?(encode_plt, module, &1))
 
       if missing != [] do
-        context = %Context{async_mfas: async_mfas, ir_plt: ir_plt, module: module}
+        context = %Context{
+          async_copy_mfas: async_sets.copy_mfas,
+          async_mfas: async_sets.mfas,
+          ir_plt: ir_plt,
+          module: module
+        }
+
         encode_missing_module_functions(missing, module, ir_plt, encode_plt, context)
       end
     end)
@@ -1912,9 +1955,9 @@ defmodule Hologram.Compiler do
   once. Takes the options `create_chunk_entry_files/5` takes, plus `:sizes` and `:held_types`, which
   `fold_small_chunks/3` takes.
   """
-  @spec fold_chunks(%{MapSet.t(module) => [mfa]}, PLT.t(), PLT.t(), MapSet.t(mfa), T.opts()) ::
+  @spec fold_chunks(%{MapSet.t(module) => [mfa]}, PLT.t(), PLT.t(), async_sets, T.opts()) ::
           %{chunks: %{MapSet.t(module) => [mfa]}, sizes: %{[mfa] => non_neg_integer}}
-  def fold_chunks(mfas_by_signature, ir_plt, encode_plt, async_mfas, opts) do
+  def fold_chunks(mfas_by_signature, ir_plt, encode_plt, async_sets, opts) do
     module_info_plt = opts[:module_info_plt]
     script_opts = chunk_script_opts(opts)
     known_sizes = opts[:sizes] || %{}
@@ -1928,12 +1971,12 @@ defmodule Hologram.Compiler do
     |> list_ir_modules(module_info_plt)
     |> then(&build_missing_ir!(ir_plt, &1))
 
-    encode_reachable_functions(mfas_to_size, ir_plt, encode_plt, async_mfas, module_info_plt)
+    encode_reachable_functions(mfas_to_size, ir_plt, encode_plt, async_sets, module_info_plt)
 
     sizes =
       chunks_to_size
       |> TaskUtils.map_concurrently(fn {_signature, mfas} ->
-        %{defs: defs} = render_script_parts(mfas, ir_plt, encode_plt, async_mfas, script_opts)
+        %{defs: defs} = render_script_parts(mfas, ir_plt, encode_plt, async_sets, script_opts)
         {mfas, byte_size(defs)}
       end)
       |> Map.new()
@@ -2015,18 +2058,31 @@ defmodule Hologram.Compiler do
   """
   @spec get_erlang_function_js(module, atom, non_neg_integer, T.file_path()) :: String.t() | nil
   def get_erlang_function_js(module, function, arity, erlang_js_dir) do
-    file_path =
-      if module == :erlang do
-        "#{erlang_js_dir}/erlang.mjs"
-      else
-        "#{erlang_js_dir}/#{module}.mjs"
-      end
+    key = "#{function}/#{arity}"
+    extract_erlang_function_js(module, erlang_js_dir, key, key)
+  end
 
-    if File.exists?(file_path) do
-      extract_erlang_function_js(file_path, function, arity)
-    else
-      nil
-    end
+  @doc """
+  Extracts JavaScript source code for the async version of the given ported Erlang function: the
+  one that awaits its callbacks, between the `// Start async <fun>/<arity>` and
+  `// End async <fun>/<arity>` markers, keyed `"<fun>@async/<arity>"`.
+
+  Returns nil if the file or the async version doesn't exist.
+
+  ## Examples
+
+      iex> get_async_erlang_function_js(:lists, :map, 2, "/path/to/erlang")
+      "async (fun, list) => { ... }"
+  """
+  @spec get_async_erlang_function_js(module, atom, non_neg_integer, T.file_path()) ::
+          String.t() | nil
+  def get_async_erlang_function_js(module, function, arity, erlang_js_dir) do
+    extract_erlang_function_js(
+      module,
+      erlang_js_dir,
+      "async #{function}/#{arity}",
+      "#{function}@async/#{arity}"
+    )
   end
 
   @doc """
@@ -2388,6 +2444,32 @@ defmodule Hologram.Compiler do
       mfas = CallGraph.list_page_mfas(read_graph.(), page_module, analyses, module_info_plt, opts)
       {page_module, mfas}
     end)
+  end
+
+  @doc """
+  Returns the functions whose waiting copy the bundle of a page with the given MFAs holds: the ones
+  of its MFAs its own waiting code, the async MFAs among them, reaches in the given waiting graph
+  (see `CallGraph.build_waiting_graph/2`), which leads through the runtime's and the chunks'
+  functions too. A page with no waiting code holds no copy, and one waiting action leaves out the
+  copies only another page's waiting code needs. The runtime and the chunks hold every copy of
+  their functions.
+  """
+  @spec list_page_copy_mfas([mfa], async_sets, Digraph.t()) :: MapSet.t(mfa)
+  def list_page_copy_mfas(mfas, async_sets, waiting_graph) do
+    case Enum.filter(mfas, &MapSet.member?(async_sets.mfas, &1)) do
+      [] ->
+        MapSet.new()
+
+      waiting_mfas ->
+        page_mfas = MapSet.new(mfas)
+
+        waiting_graph
+        |> Digraph.reachable(waiting_mfas)
+        |> Enum.filter(
+          &(MapSet.member?(async_sets.copy_mfas, &1) and MapSet.member?(page_mfas, &1))
+        )
+        |> MapSet.new()
+    end
   end
 
   @doc """
@@ -2942,7 +3024,8 @@ defmodule Hologram.Compiler do
   module of `editable_modules` that is not among `editable_beams` now is looked up as
   `build_module_info_plt!/3` looks up every module, and loses its entry only when the VM has no beam
   for it: a deleted module is purged, while a consolidated protocol whose directory is off the code
-  path for a moment (Phoenix's reloader takes it off while it recompiles) keeps its entry. Leaving
+  path for a moment (Phoenix's reloader takes it off while it recompiles) and is not read from Mix's
+  consolidation directory instead, as in an umbrella, keeps its entry. Leaving
   the entries a scan into a new PLT would copy is what makes a compile that changed nothing cheap: a
   stat per beam, no read.
   """
@@ -3258,7 +3341,8 @@ defmodule Hologram.Compiler do
 
   @doc """
   Raises a compilation error if any page module lacks a specified route or layout, has a route that is
-  not a string, or names a status another error page names. An error page has no route to check. The
+  not a string or has an empty segment (a leading slash and one trailing slash are fine), or names a
+  status another error page names. An error page has no route to check. The
   route, the layout and the statuses come from the pages' entries in the given module info PLT. A page
   is asked only for what its entry does not hold (a route built at runtime, say).
 
@@ -4033,8 +4117,8 @@ defmodule Hologram.Compiler do
       Enum.each(fun_arities, fn {function, arity} = key ->
         case funs do
           %{^key => {visibility, clauses}} ->
-            js =
-              Encoder.encode_elixir_function(
+            versions =
+              Encoder.encode_elixir_function_versions(
                 module_name,
                 function,
                 arity,
@@ -4043,7 +4127,7 @@ defmodule Hologram.Compiler do
                 context
               )
 
-            PLT.put(encode_plt, {module, function, arity}, js)
+            PLT.put(encode_plt, {module, function, arity}, versions)
 
           # Remembered as defining nothing, so later entry files that reach it do not read the
           # module again.
@@ -4063,7 +4147,9 @@ defmodule Hologram.Compiler do
     end
   end
 
-  defp encode_module_function_defs(fun_arities, module, ir_plt, encode_plt, context) do
+  # The encodings are made with the app-wide copy set, the given context's, and the bundle's copy
+  # set, the given one, picks the version with the copy for the functions it holds.
+  defp encode_module_function_defs(fun_arities, module, ir_plt, encode_plt, context, copy_mfas) do
     missing = Enum.reject(fun_arities, &function_encoded?(encode_plt, module, &1))
 
     if missing != [] do
@@ -4077,8 +4163,8 @@ defmodule Hologram.Compiler do
         {:ok, nil} ->
           []
 
-        {:ok, js} ->
-          [js]
+        {:ok, versions} ->
+          [pick_function_version(versions, {module, function, arity}, copy_mfas)]
 
         # Unreachable once the missing functions are encoded; kept so an entry without a value
         # renders nothing.
@@ -4086,6 +4172,14 @@ defmodule Hologram.Compiler do
           []
       end
     end)
+  end
+
+  # The version of an encoded function a bundle holds: the one with the waiting copy when the bundle
+  # holds the copy (see encode_module_function_defs/6).
+  defp pick_function_version({plain_js, nil}, _mfa, _copy_mfas), do: plain_js
+
+  defp pick_function_version({plain_js, with_copy_js}, mfa, copy_mfas) do
+    if MapSet.member?(copy_mfas, mfa), do: with_copy_js, else: plain_js
   end
 
   # Whether a struct literal of the given module has to give the given field.
@@ -4219,20 +4313,20 @@ defmodule Hologram.Compiler do
     {Enum.map(occurrences, &put_ref_loop(&1, {:for, module})), body_memo}
   end
 
-  defp extract_erlang_function_js(file_path, function, arity) do
-    key = "#{function}/#{arity}"
-    start_marker = "// Start #{key}"
-    end_marker = "// End #{key}"
+  defp extract_erlang_function_js(module, erlang_js_dir, marker_key, key) do
+    file_path = "#{erlang_js_dir}/#{module}.mjs"
+    start_marker = "// Start #{marker_key}"
+    end_marker = "// End #{marker_key}"
 
     # Matches: start_marker, optional // comment lines, "key": <captured body>, end_marker
     regex =
       ~r/#{Regex.escape(start_marker)}\s+(?:\/\/[^\n]*\s+)*"#{Regex.escape(key)}":\s+(.+),\s+#{Regex.escape(end_marker)}/s
 
-    file_contents = File.read!(file_path)
-
-    case Regex.run(regex, file_contents) do
-      [_full_capture, js] -> js
-      nil -> nil
+    with {:ok, file_contents} <- File.read(file_path),
+         [_full_capture, js] <- Regex.run(regex, file_contents) do
+      js
+    else
+      _not_found -> nil
     end
   end
 
@@ -5319,6 +5413,11 @@ defmodule Hologram.Compiler do
       |> Enum.sort()
 
     %IR.MapType{data: sorted_data}
+  end
+
+  # IR.for_term!/1 builds an improper list as nested cons operators.
+  defp sort_map_pairs(%IR.ConsOperator{head: head, tail: tail} = ir) do
+    %{ir | head: sort_map_pairs(head), tail: sort_map_pairs(tail)}
   end
 
   defp sort_map_pairs(%{data: data} = ir) when is_list(data) do
@@ -6670,6 +6769,13 @@ defmodule Hologram.Compiler do
     end)
   end
 
+  # Without a waiting graph a page holds every copy of its functions.
+  defp page_copy_mfas(_mfas, async_sets, nil), do: async_sets.copy_mfas
+
+  defp page_copy_mfas(mfas, async_sets, waiting_graph) do
+    list_page_copy_mfas(mfas, async_sets, waiting_graph)
+  end
+
   # A page module defines no props, so it never reads anything from the context through one. What
   # this decides also puts the user type among the synced types (see `build_sync_constants/3`).
   defp reads_session_user?(module) do
@@ -6682,7 +6788,17 @@ defmodule Hologram.Compiler do
   # Functions are listed by module, then function name, then arity. The module order is the
   # sort below; the order within a module comes from IR.aggregate_module_funs/1 on the protocol
   # path and from the sort in render_module_function_defs/7 on the cached one.
-  defp render_elixir_function_defs(mfas, ir_plt, encode_plt, async_mfas, module_info_plt) do
+  #
+  # The given copy MFAs are the bundle's: the functions whose waiting copy it holds (see
+  # list_page_copy_mfas/3).
+  defp render_elixir_function_defs(
+         mfas,
+         ir_plt,
+         encode_plt,
+         async_sets,
+         copy_mfas,
+         module_info_plt
+       ) do
     mfas_by_module =
       mfas
       |> filter_elixir_mfas(ir_plt)
@@ -6699,7 +6815,8 @@ defmodule Hologram.Compiler do
         reachable_modules,
         ir_plt,
         encode_plt,
-        async_mfas,
+        async_sets,
+        copy_mfas,
         module_info_plt
       )
     end)
@@ -6772,21 +6889,27 @@ defmodule Hologram.Compiler do
          reachable_modules,
          ir_plt,
          encode_plt,
-         async_mfas,
+         async_sets,
+         copy_mfas,
          module_info_plt
        ) do
-    context = %Context{async_mfas: async_mfas, ir_plt: ir_plt, module: module}
+    context = %Context{
+      async_copy_mfas: async_sets.copy_mfas,
+      async_mfas: async_sets.mfas,
+      ir_plt: ir_plt,
+      module: module
+    }
 
     if Reflection.protocol?(module, module_info_plt) do
       ir_plt
       |> PLT.get!(module)
       |> prune_module_def(module_mfas, reachable_modules, module_info_plt)
-      |> Encoder.encode_ir(context)
+      |> Encoder.encode_ir(%{context | async_copy_mfas: copy_mfas})
     else
       module_mfas
       |> Enum.map(fn {_module, function, arity} -> {function, arity} end)
       |> Enum.sort()
-      |> encode_module_function_defs(module, ir_plt, encode_plt, context)
+      |> encode_module_function_defs(module, ir_plt, encode_plt, context, copy_mfas)
       |> Enum.join("\n\n")
     end
   end
@@ -6833,7 +6956,7 @@ defmodule Hologram.Compiler do
   # the JavaScript its modules bind (none for the modules whose bindings the runtime script
   # registers, the `runtime_js_binding_modules:` opt), and the definitions, each a block of its
   # own: the modules' stack trace metadata, the JS bindings, the Erlang and the Elixir functions.
-  defp render_script_parts(mfas, ir_plt, encode_plt, async_mfas, opts) do
+  defp render_script_parts(mfas, ir_plt, encode_plt, async_sets, opts) do
     js_dir = Keyword.fetch!(opts, :js_dir)
     runtime_js_binding_modules = Keyword.get(opts, :runtime_js_binding_modules, MapSet.new())
 
@@ -6855,9 +6978,17 @@ defmodule Hologram.Compiler do
       |> render_erlang_function_defs(ir_plt, Path.join(js_dir, "erlang"))
       |> render_block()
 
+    copy_mfas = Keyword.get(opts, :copy_mfas, async_sets.copy_mfas)
+
     elixir_function_defs =
       mfas
-      |> render_elixir_function_defs(ir_plt, encode_plt, async_mfas, opts[:module_info_plt])
+      |> render_elixir_function_defs(
+        ir_plt,
+        encode_plt,
+        async_sets,
+        copy_mfas,
+        opts[:module_info_plt]
+      )
       |> render_block()
 
     module_metadata_registration =
@@ -6882,11 +7013,24 @@ defmodule Hologram.Compiler do
     |> Jason.encode!()
   end
 
+  # A port that calls callbacks has an async version too, which waiting code calls, so it's
+  # rendered right after the port wherever the port is.
   defp render_erlang_function_defs(mfas, ir_plt, erlang_js_dir) do
+    async_ported_mfas = MapSet.new(CallGraph.async_ported_erlang_mfas())
+
     mfas
     |> filter_erlang_mfas(ir_plt)
-    |> TaskUtils.map_concurrently(fn {module, function, arity} ->
-      Encoder.encode_erlang_function(module, function, arity, erlang_js_dir)
+    |> TaskUtils.map_concurrently(fn {module, function, arity} = mfa ->
+      function_def = Encoder.encode_erlang_function(module, function, arity, erlang_js_dir)
+
+      if MapSet.member?(async_ported_mfas, mfa) do
+        async_function_def =
+          Encoder.encode_async_erlang_function(module, function, arity, erlang_js_dir)
+
+        function_def <> "\n\n" <> async_function_def
+      else
+        function_def
+      end
     end)
     |> Enum.join("\n\n")
   end
@@ -6917,7 +7061,8 @@ defmodule Hologram.Compiler do
     end)
   end
 
-  # A module with a consolidated beam on the code path is read from it, whatever the VM has loaded.
+  # A module with a consolidated beam is read from it, whatever the VM has loaded, see
+  # Hologram.Reflection.list_consolidated_beams/0 for which beams those are.
   # The compile Phoenix's reloader runs takes the consolidated directory off the code path and
   # purges its modules, a protocol the compiler calls in that window is loaded from its own beam
   # again and stays so, and :code.which/1 then names that beam: another digest, mtime and size
@@ -7253,7 +7398,17 @@ defmodule Hologram.Compiler do
 
   defp validate_page_route(page_module, route), do: validate_page_route_type(page_module, route)
 
-  defp validate_page_route_type(_page_module, route) when is_binary(route), do: :ok
+  defp validate_page_route_type(page_module, route) when is_binary(route) do
+    if route_has_empty_segment?(route) do
+      module_name = Reflection.module_name(page_module)
+
+      raise Hologram.CompileError,
+        message:
+          "page '#{module_name}' has a route with an empty segment: #{inspect(route)} (remove the extra slash to fix it)"
+    end
+
+    :ok
+  end
 
   defp validate_page_route_type(page_module, route) do
     module_name = Reflection.module_name(page_module)
@@ -7261,6 +7416,24 @@ defmodule Hologram.Compiler do
     raise Hologram.CompileError,
       message:
         "page '#{module_name}' has a route that is not a string: #{inspect(route)} (pass a string to the route/1 macro to fix it)"
+  end
+
+  # The leading slash and one trailing slash are allowed, the same way the router matches request
+  # paths.
+  defp route_has_empty_segment?(route) do
+    after_leading_slash =
+      case String.split(route, "/") do
+        ["" | rest] -> rest
+        segments -> segments
+      end
+
+    segments =
+      case List.last(after_leading_slash) do
+        "" -> List.delete_at(after_leading_slash, -1)
+        _last -> after_leading_slash
+      end
+
+    "" in segments
   end
 
   defp validate_prop_usage({component_module, prop_entries, has_spread?}, module) do

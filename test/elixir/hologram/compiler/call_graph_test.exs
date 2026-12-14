@@ -108,6 +108,20 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
+  # A definition of the public function my_fun/1 whose body is the given expression.
+  defp fun_def_ir(expr) do
+    %IR.FunctionDefinition{
+      name: :my_fun,
+      arity: 1,
+      visibility: :public,
+      clause: %IR.FunctionClause{
+        params: [%IR.Variable{name: :x, version: 0}],
+        guards: [],
+        body: %IR.Block{expressions: [expr]}
+      }
+    }
+  end
+
   # The given MFAs that belong to the database driver.
   defp driver_mfas(mfas) do
     Enum.filter(mfas, fn {module, _function, _arity} ->
@@ -501,6 +515,18 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert has_edge?(call_graph, {Date, :new, 4}, {Calendar.ISO, :valid_date?, 3})
     end
+
+    test "adds an edge from each async ported Erlang function to the callback call vertex", %{
+      empty_call_graph: call_graph
+    } do
+      add_non_discoverable_edges(call_graph)
+
+      for mfa <- async_ported_erlang_mfas() do
+        assert has_edge?(call_graph, mfa, callback_call_vertex())
+      end
+
+      refute has_edge?(call_graph, {:lists, :reverse, 1}, callback_call_vertex())
+    end
   end
 
   test "add_vertex/2", %{empty_call_graph: call_graph} do
@@ -873,6 +899,216 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert sorted_vertices(call_graph) == [{Module1, :my_fun, 1}, site]
       assert sorted_edges(call_graph) == [{{Module1, :my_fun, 1}, site}]
+    end
+
+    test "function definition IR, with an anonymous function call", %{
+      empty_call_graph: call_graph
+    } do
+      ir =
+        fun_def_ir(%IR.AnonymousFunctionCall{
+          function: %IR.Variable{name: :x, version: 0},
+          args: [%IR.IntegerType{value: 1}]
+        })
+
+      build(call_graph, ir, Module1)
+
+      assert sorted_edges(call_graph) == [{{Module1, :my_fun, 1}, callback_call_vertex()}]
+    end
+
+    test "function definition IR, with an anonymous function call in a closure", %{
+      empty_call_graph: call_graph
+    } do
+      ir =
+        fun_def_ir(%IR.AnonymousFunctionType{
+          arity: 1,
+          captured_function: nil,
+          captured_module: nil,
+          clauses: [
+            %IR.FunctionClause{
+              params: [%IR.Variable{name: :y, version: 1}],
+              guards: [],
+              body: %IR.Block{
+                expressions: [
+                  %IR.AnonymousFunctionCall{
+                    function: %IR.Variable{name: :x, version: 0},
+                    args: [%IR.Variable{name: :y, version: 1}]
+                  }
+                ]
+              }
+            }
+          ]
+        })
+
+      build(call_graph, ir, Module1)
+
+      assert sorted_edges(call_graph) == [{{Module1, :my_fun, 1}, callback_call_vertex()}]
+    end
+
+    test "function definition IR, with a remote call with args on a runtime module", %{
+      empty_call_graph: call_graph
+    } do
+      ir =
+        fun_def_ir(%IR.RemoteFunctionCall{
+          module: %IR.Variable{name: :x, version: 0},
+          function: :run,
+          args: [%IR.Variable{name: :x, version: 0}]
+        })
+
+      build(call_graph, ir, Module1)
+
+      assert sorted_edges(call_graph) == [{{Module1, :my_fun, 1}, callback_call_vertex()}]
+    end
+
+    test "function definition IR, with a remote call with only literal args on a runtime module",
+         %{empty_call_graph: call_graph} do
+      ir =
+        fun_def_ir(%IR.RemoteFunctionCall{
+          module: %IR.Variable{name: :x, version: 0},
+          function: :__schema__,
+          args: [
+            %IR.AtomType{value: :type},
+            %IR.IntegerType{value: 1},
+            %IR.FloatType{value: 1.0},
+            %IR.StringType{value: "abc"}
+          ]
+        })
+
+      build(call_graph, ir, Module1)
+
+      refute has_edge?(call_graph, {Module1, :my_fun, 1}, callback_call_vertex())
+    end
+
+    test "function definition IR, with a remote call without args on a runtime module", %{
+      empty_call_graph: call_graph
+    } do
+      ir =
+        fun_def_ir(%IR.RemoteFunctionCall{
+          module: %IR.Variable{name: :x, version: 0},
+          function: :run,
+          args: []
+        })
+
+      build(call_graph, ir, Module1)
+
+      assert sorted_edges(call_graph) == []
+    end
+
+    test "function definition IR, with a remote call on a named module", %{
+      empty_call_graph: call_graph
+    } do
+      ir =
+        fun_def_ir(%IR.RemoteFunctionCall{
+          module: %IR.AtomType{value: Module5},
+          function: :run,
+          args: [%IR.Variable{name: :x, version: 0}]
+        })
+
+      build(call_graph, ir, Module1)
+
+      assert sorted_edges(call_graph) == [{{Module1, :my_fun, 1}, {Module5, :run, 1}}]
+    end
+
+    test "function definition IR, with an apply/3 of a runtime module", %{
+      empty_call_graph: call_graph
+    } do
+      ir =
+        fun_def_ir(%IR.RemoteFunctionCall{
+          module: %IR.AtomType{value: :erlang},
+          function: :apply,
+          args: [
+            %IR.Variable{name: :x, version: 0},
+            %IR.AtomType{value: :run},
+            %IR.ListType{data: [%IR.Variable{name: :x, version: 0}]}
+          ]
+        })
+
+      build(call_graph, ir, Module1)
+
+      assert has_edge?(call_graph, {Module1, :my_fun, 1}, callback_call_vertex())
+    end
+
+    test "function definition IR, with an apply/3 of a runtime module and literal args", %{
+      empty_call_graph: call_graph
+    } do
+      ir =
+        fun_def_ir(%IR.RemoteFunctionCall{
+          module: %IR.AtomType{value: :erlang},
+          function: :apply,
+          args: [
+            %IR.Variable{name: :x, version: 0},
+            %IR.AtomType{value: :run},
+            %IR.ListType{data: [%IR.IntegerType{value: 1}]}
+          ]
+        })
+
+      build(call_graph, ir, Module1)
+
+      refute has_edge?(call_graph, {Module1, :my_fun, 1}, callback_call_vertex())
+    end
+
+    test "function definition IR, with an apply/3 of runtime args", %{
+      empty_call_graph: call_graph
+    } do
+      ir =
+        fun_def_ir(%IR.RemoteFunctionCall{
+          module: %IR.AtomType{value: :erlang},
+          function: :apply,
+          args: [
+            %IR.AtomType{value: Module5},
+            %IR.AtomType{value: :run},
+            %IR.Variable{name: :x, version: 0}
+          ]
+        })
+
+      build(call_graph, ir, Module1)
+
+      assert has_edge?(call_graph, {Module1, :my_fun, 1}, callback_call_vertex())
+    end
+
+    test "function definition IR, with an apply/3 of an empty arg list", %{
+      empty_call_graph: call_graph
+    } do
+      ir =
+        fun_def_ir(%IR.RemoteFunctionCall{
+          module: %IR.AtomType{value: :erlang},
+          function: :apply,
+          args: [
+            %IR.Variable{name: :x, version: 0},
+            %IR.AtomType{value: :run},
+            %IR.ListType{data: []}
+          ]
+        })
+
+      build(call_graph, ir, Module1)
+
+      refute has_edge?(call_graph, {Module1, :my_fun, 1}, callback_call_vertex())
+    end
+
+    test "function definition IR, with an apply/3 that names the module, function and args", %{
+      empty_call_graph: call_graph
+    } do
+      ir =
+        fun_def_ir(%IR.RemoteFunctionCall{
+          module: %IR.AtomType{value: :erlang},
+          function: :apply,
+          args: [
+            %IR.AtomType{value: Module5},
+            %IR.AtomType{value: :run},
+            %IR.ListType{data: [%IR.Variable{name: :x, version: 0}]}
+          ]
+        })
+
+      build(call_graph, ir, Module1)
+
+      assert sorted_edges(call_graph) == [{{Module1, :my_fun, 1}, {Module5, :run, 1}}]
+    end
+
+    test "function definition IR, protocol dispatch adds no callback call edge", %{
+      empty_call_graph: call_graph
+    } do
+      build(call_graph, IR.for_module(String.Chars))
+
+      refute has_edge?(call_graph, {String.Chars, :to_string, 1}, callback_call_vertex())
     end
 
     test "list", %{empty_call_graph: call_graph} do
@@ -2161,6 +2397,54 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
+  describe "build_waiting_graph/2" do
+    test "holds the waiting and copy functions and the calls between them" do
+      async_sets = %{
+        copy_mfas: MapSet.new([{MyModule, :helper, 1}, {OtherModule, :fun, 2}]),
+        mfas: MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
+      }
+
+      waiting_graph =
+        start()
+        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
+        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, {OtherModule, :fun, 2})
+        |> add_edge({MyModule, :action, 3}, {MyModule, :plain, 0})
+        |> add_edge({MyModule, :plain, 0}, {OtherModule, :fun, 2})
+        |> build_waiting_graph(async_sets)
+
+      assert Digraph.sorted_vertices(waiting_graph) ==
+               Enum.sort([
+                 {MyModule, :action, 3},
+                 {MyModule, :helper, 1},
+                 {OtherModule, :fun, 2},
+                 {Task, :await, 1}
+               ])
+
+      assert Digraph.sorted_edges(waiting_graph) ==
+               Enum.sort([
+                 {{MyModule, :action, 3}, {Task, :await, 1}},
+                 {{MyModule, :action, 3}, {MyModule, :helper, 1}},
+                 {{MyModule, :helper, 1}, {OtherModule, :fun, 2}}
+               ])
+    end
+
+    test "leaves out the waiting functions the graph doesn't hold" do
+      async_sets = %{
+        copy_mfas: MapSet.new([{MyModule, :helper, 1}]),
+        mfas: MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
+      }
+
+      waiting_graph =
+        start()
+        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
+        |> build_waiting_graph(async_sets)
+
+      assert Digraph.sorted_vertices(waiting_graph) ==
+               Enum.sort([{MyModule, :action, 3}, {Task, :await, 1}])
+    end
+  end
+
   test "clone/1", %{full_call_graph: call_graph} do
     call_graph = %{call_graph | module_info_plt: PLT.start()}
 
@@ -2207,7 +2491,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> File.read!()
         |> SerializationUtils.deserialize()
 
-      assert {3, %{graph: ^graph, modules: modules, reach: reach}} = deserialized_state
+      assert {4, %{graph: ^graph, modules: modules, reach: reach}} = deserialized_state
       assert modules == MapSet.new()
       assert reach == reach_state(call_graph)
     end
@@ -2220,7 +2504,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> build(IR.for_module(Module9))
       |> dump(dump_path)
 
-      {3, %{modules: modules}} =
+      {4, %{modules: modules}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -2240,7 +2524,7 @@ defmodule Hologram.Compiler.CallGraphTest do
              |> Path.dirname()
              |> File.ls!() == [Path.basename(dump_path)]
 
-      assert {3, _state} =
+      assert {4, _state} =
                dump_path
                |> File.read!()
                |> SerializationUtils.deserialize()
@@ -2316,6 +2600,302 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     test "doesn't have the given vertex", %{empty_call_graph: call_graph} do
       refute has_vertex?(call_graph, :vertex)
+    end
+  end
+
+  describe "list_async_copy_mfas/2" do
+    test "lists the Elixir functions a waiting function reaches" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
+        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, {OtherModule, :fun, 2})
+        |> add_edge({OtherModule, :fun, 2}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new([{MyModule, :helper, 1}, {OtherModule, :fun, 2}])
+    end
+
+    test "doesn't list functions that call no callback, directly or through what they call" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
+        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, {OtherModule, :fun, 2})
+        |> add_edge({MyModule, :action, 3}, {MyModule, :mapper, 2})
+        |> add_edge({MyModule, :mapper, 2}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new([{MyModule, :mapper, 2}])
+    end
+
+    test "lists functions that call an async ported Erlang function" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      call_graph =
+        start()
+        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, {:lists, :map, 2})
+        |> add_non_discoverable_edges()
+
+      assert list_async_copy_mfas(call_graph, async_mfas) == MapSet.new([{MyModule, :helper, 1}])
+    end
+
+    test "doesn't list functions that reach an async port only through an Erlang function without an async version" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      call_graph =
+        start()
+        |> add_edge({MyModule, :action, 3}, {MyModule, :plain_port_caller, 1})
+        |> add_edge({MyModule, :plain_port_caller, 1}, {:my_erlang_module, :fun, 1})
+        |> add_edge({:my_erlang_module, :fun, 1}, {:lists, :map, 2})
+        |> add_edge({MyModule, :action, 3}, {MyModule, :map_caller, 1})
+        |> add_edge({MyModule, :map_caller, 1}, {:lists, :map, 2})
+        |> add_non_discoverable_edges()
+
+      assert list_async_copy_mfas(call_graph, async_mfas) ==
+               MapSet.new([{MyModule, :map_caller, 1}])
+    end
+
+    test "lists functions that reach the callback only through :binary.replace/3" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      call_graph =
+        start()
+        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, {:binary, :replace, 3})
+        |> add_non_discoverable_edges()
+
+      assert list_async_copy_mfas(call_graph, async_mfas) == MapSet.new([{MyModule, :helper, 1}])
+    end
+
+    test "lists functions built with an anonymous function call" do
+      async_mfas = MapSet.new([{Module1, :action, 3}])
+      call_graph = start()
+
+      build(
+        call_graph,
+        fun_def_ir(%IR.AnonymousFunctionCall{
+          function: %IR.Variable{name: :x, version: 0},
+          args: []
+        }),
+        Module1
+      )
+
+      add_edge(call_graph, {Module1, :action, 3}, {Module1, :my_fun, 1})
+
+      assert list_async_copy_mfas(call_graph, async_mfas) == MapSet.new([{Module1, :my_fun, 1}])
+    end
+
+    test "doesn't list functions only plain code reaches" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
+        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
+        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
+        |> add_edge({MyModule, :plain, 1}, {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new([{MyModule, :neighbour, 1}])
+    end
+
+    test "doesn't list the waiting functions" do
+      async_mfas =
+        MapSet.new([{MyModule, :action, 3}, {MyModule, :fetch, 1}, {Task, :await, 1}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {MyModule, :fetch, 1})
+        |> add_edge({MyModule, :fetch, 1}, {Task, :await, 1})
+        |> add_edge({MyModule, :fetch, 1}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
+        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new([{MyModule, :neighbour, 1}])
+    end
+
+    test "doesn't list Erlang functions" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {:lists, :map, 2})
+        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
+        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
+        |> add_non_discoverable_edges()
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new([{MyModule, :neighbour, 1}])
+    end
+
+    test "doesn't list manually ported functions" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {URI, :encode, 2})
+        |> add_edge({URI, :encode, 2}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
+        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert {URI, :encode, 2} in manually_ported_elixir_mfas()
+      assert result == MapSet.new([{MyModule, :neighbour, 1}])
+    end
+
+    test "doesn't list dynamic call vertices" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+      dynamic_call = {:dynamic_call, {MyModule, :action, 3}, :fun, 1, :open}
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, dynamic_call)
+        |> add_edge(dynamic_call, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
+        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new([{MyModule, :neighbour, 1}])
+    end
+
+    test "doesn't list module vertices or follow their edges" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, OtherModule)
+        |> add_edge(OtherModule, {OtherModule, :fun, 1})
+        |> add_edge({OtherModule, :fun, 1}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
+        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new([{MyModule, :neighbour, 1}])
+    end
+
+    test "lists the implementations of a reached protocol" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {MyProtocol, :fun, 1})
+        |> add_edge({MyProtocol, :fun, 1}, {MyProtocol.Atom, :__impl__, 1})
+        |> add_edge({MyProtocol, :fun, 1}, {MyProtocol.Atom, :fun, 1})
+        |> add_edge({MyProtocol.Atom, :fun, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new([{MyProtocol, :fun, 1}, {MyProtocol.Atom, :fun, 1}])
+    end
+
+    test "lists the callers of a protocol whose implementation calls a callback" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, {MyProtocol, :fun, 1})
+        |> add_edge({MyProtocol, :fun, 1}, {MyProtocol.Atom, :fun, 1})
+        |> add_edge({MyProtocol, :fun, 1}, {MyProtocol.Integer, :fun, 1})
+        |> add_edge({MyProtocol.Atom, :fun, 1}, {:lists, :foldl, 3})
+        |> add_non_discoverable_edges()
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result ==
+               MapSet.new([
+                 {MyModule, :helper, 1},
+                 {MyProtocol, :fun, 1},
+                 {MyProtocol.Atom, :fun, 1}
+               ])
+    end
+
+    test "doesn't list the functions of an exception module or anything reaching a callback call only through them" do
+      module_info_plt = PLT.start()
+      PLT.put(module_info_plt, MyError, %{exception?: true, struct?: true})
+
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        [module_info_plt: module_info_plt]
+        |> start()
+        |> add_edge({MyModule, :action, 3}, {MyModule, :raise_error, 1})
+        |> add_edge({MyModule, :raise_error, 1}, {MyError, :exception, 1})
+        |> add_edge({MyError, :exception, 1}, {MyError, :message, 1})
+        |> add_edge({MyError, :message, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new()
+    end
+
+    test "doesn't list Exception functions or anything reaching a callback call only through them" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {MyModule, :format, 1})
+        |> add_edge({MyModule, :format, 1}, {Exception, :format_banner, 3})
+        |> add_edge({Exception, :format_banner, 3}, {Exception, :format_exit, 1})
+        |> add_edge({Exception, :format_exit, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new()
+    end
+
+    test "doesn't list struct building functions or anything reaching a callback call only through them" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {MyModule, :new, 1})
+        |> add_edge({MyModule, :new, 1}, {MyStruct, :__struct__, 1})
+        |> add_edge({MyStruct, :__struct__, 1}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :new_checked, 1})
+        |> add_edge({MyModule, :new_checked, 1}, {Kernel, :struct!, 2})
+        |> add_edge({Kernel, :struct!, 2}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :new_plain, 1})
+        |> add_edge({MyModule, :new_plain, 1}, {Kernel, :struct, 2})
+        |> add_edge({Kernel, :struct, 2}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :default, 0})
+        |> add_edge({MyModule, :default, 0}, {MyStruct, :__struct__, 0})
+        |> add_edge({MyStruct, :__struct__, 0}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new()
+    end
+
+    test "lists a function that reaches a callback call through error building code and another path" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, {Kernel, :struct!, 2})
+        |> add_edge({Kernel, :struct!, 2}, callback_call_vertex())
+        |> add_edge({MyModule, :helper, 1}, {MyModule, :mapper, 2})
+        |> add_edge({MyModule, :mapper, 2}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new([{MyModule, :helper, 1}, {MyModule, :mapper, 2}])
+    end
+
+    test "does not copy the graph out of the agent" do
+      call_graph =
+        start()
+        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, callback_call_vertex())
+
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result = call_without_copying_graph(fn -> list_async_copy_mfas(call_graph, async_mfas) end)
+
+      assert result == MapSet.new([{MyModule, :helper, 1}])
     end
   end
 
@@ -4437,6 +5017,14 @@ defmodule Hologram.Compiler.CallGraphTest do
     assert defined_module_names == ported_module_names
   end
 
+  test "async_ported_erlang_mfas/0" do
+    result = async_ported_erlang_mfas()
+
+    assert {:binary, :replace, 3} in result
+    assert {:lists, :foldl, 3} in result
+    assert {:lists, :map, 2} in result
+  end
+
   test "manually_ported_elixir_mfas/0" do
     result = manually_ported_elixir_mfas()
 
@@ -4718,6 +5306,34 @@ defmodule Hologram.Compiler.CallGraphTest do
       patch(call_graph_1, ir_plt, diff)
 
       assert get_graph(call_graph_1) == get_graph(call_graph_2)
+    end
+
+    test "rebuilds the callback call edge of an edited module", %{empty_call_graph: call_graph} do
+      callback_call =
+        fun_def_ir(%IR.AnonymousFunctionCall{
+          function: %IR.Variable{name: :x, version: 0},
+          args: []
+        })
+
+      plain = fun_def_ir(%IR.AtomType{value: :ok})
+
+      module_ir = fn fun_def ->
+        %IR.ModuleDefinition{
+          module: %IR.AtomType{value: Module1},
+          body: %IR.Block{expressions: [fun_def]}
+        }
+      end
+
+      diff = %{added_modules: [], removed_modules: [], edited_modules: [Module1]}
+
+      build(call_graph, module_ir.(callback_call))
+      assert has_edge?(call_graph, {Module1, :my_fun, 1}, callback_call_vertex())
+
+      patch(call_graph, PLT.put(PLT.start(), Module1, module_ir.(plain)), diff)
+      refute has_edge?(call_graph, {Module1, :my_fun, 1}, callback_call_vertex())
+
+      patch(call_graph, PLT.put(PLT.start(), Module1, module_ir.(callback_call)), diff)
+      assert has_edge?(call_graph, {Module1, :my_fun, 1}, callback_call_vertex())
     end
 
     test "removes modules", %{empty_call_graph: call_graph} do
@@ -5179,6 +5795,18 @@ defmodule Hologram.Compiler.CallGraphTest do
   end
 
   describe "reachable_mfas/5" do
+    test "drops the callback call vertex" do
+      graph = Digraph.add_edge(Digraph.new(), {Module5, :my_fun, 0}, callback_call_vertex())
+
+      assert reachable_mfas(
+               graph,
+               [{Module5, :my_fun, 0}],
+               MapSet.new(),
+               module_info_plt_fixture()
+             ) ==
+               [{Module5, :my_fun, 0}]
+    end
+
     test "drops MFAs of Elixir-named modules the module info PLT does not know and keeps Erlang ones" do
       graph =
         Digraph.new()
@@ -6007,6 +6635,12 @@ defmodule Hologram.Compiler.CallGraphTest do
                {Module5, :f5, 5},
                {Module7, :f7, 7}
              ]
+    end
+
+    test "drops the callback call vertex" do
+      graph = Digraph.add_edge(Digraph.new(), {Module5, :f5, 5}, callback_call_vertex())
+
+      assert unbounded_reachable_mfas(graph, [{Module5, :f5, 5}]) == [{Module5, :f5, 5}]
     end
   end
 
