@@ -601,6 +601,7 @@ defmodule Hologram.Template.DOM do
         if unknown_children_context?(entry, attributes), do: :unchecked, else: entry
 
       :skip ->
+        validate_nested_noscript(entry, attributes, stack, source)
         :unchecked
     end
   end
@@ -690,7 +691,8 @@ defmodule Hologram.Template.DOM do
   # its content is slot content another template places, or sits in an element only the render
   # knows. Nothing inside a public comment is checked, since the browser reads its content as text,
   # and nothing inside an element whose children sit in a context only the render knows. Nor is
-  # anything below a <noscript>, also past a component, see Nesting.check_element/3.
+  # anything below a <noscript>, also past a component, see Nesting.check_element/3, but another
+  # <noscript>, see validate_nested_noscript/4.
   defp known_nesting_ancestors(stack) do
     if Enum.any?(stack, &(&1 == :unchecked or match?(%{scopes: %{noscript?: true}}, &1))) do
       :skip
@@ -698,6 +700,23 @@ defmodule Hologram.Template.DOM do
       {:ok, Enum.take_while(stack, &is_map/1)}
     end
   end
+
+  # A <noscript> below another one is refused even where nothing else is checked, also past a
+  # component, whose slot content renders inside the outer one too: the browser ends the outer one at
+  # its end tag, see Nesting.check_element/3. The ancestors are the ones the outer one was checked
+  # against, with it in front.
+  defp validate_nested_noscript(%{tag: "noscript"} = entry, attributes, stack, source) do
+    case Enum.drop_while(stack, &(not match?(%{scopes: %{noscript?: true}}, &1))) do
+      [] ->
+        :ok
+
+      [noscript | rest] ->
+        ancestors = [noscript | Enum.take_while(rest, &is_map/1)]
+        validate_element_nesting(entry, attributes, ancestors, source)
+    end
+  end
+
+  defp validate_nested_noscript(_entry, _attributes, _stack, _source), do: :ok
 
   # Whether the context the element's children sit in depends on an attribute value only the render
   # knows: an annotation-xml's children are HTML only with an HTML encoding.

@@ -2,6 +2,7 @@ defmodule Hologram.Compiler do
   @moduledoc false
 
   alias Hologram.Auth.RoleGrant
+  alias Hologram.Commons.CryptographicUtils
   alias Hologram.Commons.FileUtils
   alias Hologram.Commons.PathUtils
   alias Hologram.Commons.PLT
@@ -681,6 +682,11 @@ defmodule Hologram.Compiler do
     * `{:page, page}` - the digests of the chunks a page preloads, sorted: the ones its own types
       need and the ones the given shared types need. A page that preloads none has an empty list.
 
+    * `:chunks_digest` - a digest of the build's chunks: the first 16 bytes of the SHA-256 of
+      their digests, sorted and joined with commas, as lowercase hex. It changes when any chunk's
+      code does, and a build with no chunks has one too. The document sends it to the client,
+      which stamps page snapshots with it.
+
   A chunk's digest names its file (see `Hologram.Router.Helpers.chunk_bundle_path/1`).
 
   Takes the chunks' bundle infos by signature (see `bundle/4`), each page's types (see
@@ -722,7 +728,18 @@ defmodule Hologram.Compiler do
         {{:page, page}, digests}
       end)
 
-    chunk_registry_plt = PLT.start(items: type_items ++ page_items, supervisor: opts[:supervisor])
+    chunks_digest =
+      bundle_infos_by_signature
+      |> Map.values()
+      |> Enum.map(& &1.digest)
+      |> Enum.uniq()
+      |> Enum.sort()
+      |> Enum.join(",")
+      |> CryptographicUtils.short_digest(16)
+
+    items = [{:chunks_digest, chunks_digest} | type_items ++ page_items]
+
+    chunk_registry_plt = PLT.start(items: items, supervisor: opts[:supervisor])
 
     chunk_registry_plt_dump_path =
       Path.join([opts[:build_dir], Reflection.chunk_registry_plt_dump_file_name()])
@@ -816,8 +833,9 @@ defmodule Hologram.Compiler do
   module info PLT's keys.
   Pass `plt:` to fill an existing PLT instead of starting one; the compile task passes the PLT it keeps between
   compiles.
-  A module with a consolidated beam on the code path is read from it, whatever beam the VM loaded the
-  module from.
+  A module with a consolidated beam (see `Hologram.Reflection.list_consolidated_beams/0`) is read from it,
+  whatever beam the VM loaded the module from, and whether or not the consolidated directory is on the code
+  path yet.
   Neither an entity type's struct, its derived `Inspect` implementation, nor a struct literal of it in
   any module holds a default of a server-only attribute in the IR, and nor does a pattern of the whole
   struct, see `hide_server_only_defaults/2`.
@@ -1073,7 +1091,7 @@ defmodule Hologram.Compiler do
   """
   @spec build_missing_ir!(PLT.t(), [module]) :: PLT.t()
   def build_missing_ir!(ir_plt, modules) do
-    # Asked before building: build_ir_plt/1 scans the code path for consolidated beams first, which
+    # Asked before building: build_ir_plt/1 lists the consolidated beams first, which
     # costs more than reading a module's IR from the PLT.
     case Enum.reject(modules, &PLT.member?(ir_plt, &1)) do
       [] -> ir_plt
@@ -1088,8 +1106,9 @@ defmodule Hologram.Compiler do
   Each module's BEAM is read once. A module whose entry in `old_plt` has the same mtime and size as its BEAM
   now, and whose BEAM was last written at least a second before `dumped_at` (the mtime of the dump `old_plt`
   was loaded from, in posix seconds), reuses that entry without reading the BEAM. Pass nil as `dumped_at` to
-  read every BEAM. A module with a consolidated beam on the code path is read from it, whatever beam the VM
-  loaded the module from.
+  read every BEAM. A module with a consolidated beam (see `Hologram.Reflection.list_consolidated_beams/0`) is
+  read from it, whatever beam the VM loaded the module from, and whether or not the consolidated directory is
+  on the code path yet.
   """
   @spec build_module_info_plt!(PLT.t(), non_neg_integer | nil, T.opts()) :: PLT.t()
   def build_module_info_plt!(old_plt, dumped_at, opts \\ []) do
@@ -2942,7 +2961,8 @@ defmodule Hologram.Compiler do
   module of `editable_modules` that is not among `editable_beams` now is looked up as
   `build_module_info_plt!/3` looks up every module, and loses its entry only when the VM has no beam
   for it: a deleted module is purged, while a consolidated protocol whose directory is off the code
-  path for a moment (Phoenix's reloader takes it off while it recompiles) keeps its entry. Leaving
+  path for a moment (Phoenix's reloader takes it off while it recompiles) and is not read from Mix's
+  consolidation directory instead, as in an umbrella, keeps its entry. Leaving
   the entries a scan into a new PLT would copy is what makes a compile that changed nothing cheap: a
   stat per beam, no read.
   """
@@ -3258,7 +3278,8 @@ defmodule Hologram.Compiler do
 
   @doc """
   Raises a compilation error if any page module lacks a specified route or layout, has a route that is
-  not a string, or names a status another error page names. An error page has no route to check. The
+  not a string or has an empty segment (a leading slash and one trailing slash are fine), or names a
+  status another error page names. An error page has no route to check. The
   route, the layout and the statuses come from the pages' entries in the given module info PLT. A page
   is asked only for what its entry does not hold (a route built at runtime, say).
 
@@ -6922,7 +6943,8 @@ defmodule Hologram.Compiler do
     end)
   end
 
-  # A module with a consolidated beam on the code path is read from it, whatever the VM has loaded.
+  # A module with a consolidated beam is read from it, whatever the VM has loaded, see
+  # Hologram.Reflection.list_consolidated_beams/0 for which beams those are.
   # The compile Phoenix's reloader runs takes the consolidated directory off the code path and
   # purges its modules, a protocol the compiler calls in that window is loaded from its own beam
   # again and stays so, and :code.which/1 then names that beam: another digest, mtime and size
@@ -7258,7 +7280,17 @@ defmodule Hologram.Compiler do
 
   defp validate_page_route(page_module, route), do: validate_page_route_type(page_module, route)
 
-  defp validate_page_route_type(_page_module, route) when is_binary(route), do: :ok
+  defp validate_page_route_type(page_module, route) when is_binary(route) do
+    if route_has_empty_segment?(route) do
+      module_name = Reflection.module_name(page_module)
+
+      raise Hologram.CompileError,
+        message:
+          "page '#{module_name}' has a route with an empty segment: #{inspect(route)} (remove the extra slash to fix it)"
+    end
+
+    :ok
+  end
 
   defp validate_page_route_type(page_module, route) do
     module_name = Reflection.module_name(page_module)
@@ -7266,6 +7298,24 @@ defmodule Hologram.Compiler do
     raise Hologram.CompileError,
       message:
         "page '#{module_name}' has a route that is not a string: #{inspect(route)} (pass a string to the route/1 macro to fix it)"
+  end
+
+  # The leading slash and one trailing slash are allowed, the same way the router matches request
+  # paths.
+  defp route_has_empty_segment?(route) do
+    after_leading_slash =
+      case String.split(route, "/") do
+        ["" | rest] -> rest
+        segments -> segments
+      end
+
+    segments =
+      case List.last(after_leading_slash) do
+        "" -> List.delete_at(after_leading_slash, -1)
+        _last -> after_leading_slash
+      end
+
+    "" in segments
   end
 
   defp validate_prop_usage({component_module, prop_entries, has_spread?}, module) do

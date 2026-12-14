@@ -205,6 +205,20 @@ defmodule Hologram.Template.NestingTest do
       assert check_element("tr", [], ancestors(~w(body noscript div))) == :ok
       assert check_element("plaintext", [], ancestors(~w(body noscript))) == :ok
     end
+
+    test "noscript below noscript" do
+      assert check_element("noscript", [], ancestors(~w(body noscript div))) ==
+               {:error, 1, "ends the outer <noscript> at the inner one's end tag"}
+    end
+
+    test "noscript in SVG below noscript" do
+      assert check_element("noscript", [], ancestors(~w(body noscript svg))) ==
+               {:error, 1, "ends the outer <noscript> at the inner one's end tag"}
+    end
+
+    test "noscript below a noscript in SVG" do
+      assert check_element("noscript", [], ancestors(~w(body svg noscript))) == :ok
+    end
   end
 
   describe "check_element/3, select" do
@@ -785,6 +799,28 @@ defmodule Hologram.Template.NestingTest do
 
     test "inside noscript" do
       assert check_comment(ancestors(~w(body noscript textarea))) == :ok
+    end
+  end
+
+  describe "check_code/2" do
+    test "an end tag of noscript below noscript" do
+      for code <- ["a = '</noscript>'", "</NoScript ", "</noscript/", "</noscript\n"] do
+        assert check_code(code, ancestors(~w(body noscript div))) ==
+                 {:error, 1, "ends the <noscript> there"}
+      end
+    end
+
+    test "noscript not followed by a character that ends a tag name" do
+      assert check_code("</noscripts>", ancestors(~w(body noscript))) == :ok
+      assert check_code("a = '</noscript", ancestors(~w(body noscript))) == :ok
+    end
+
+    test "an end tag of noscript outside noscript" do
+      assert check_code("</noscript>", ancestors(~w(body div))) == :ok
+    end
+
+    test "unknown parent" do
+      assert check_code("</noscript>", []) == :ok
     end
   end
 

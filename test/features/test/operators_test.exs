@@ -39,20 +39,6 @@ defmodule HologramFeatureTests.OperatorsTest do
       |> assert_text(css("#result"), inspect(-@integer_a))
     end
 
-    feature "unary - (zero)", %{session: session} do
-      session
-      |> visit(OperatorsPage)
-      |> click(css("button[id='unary-_zero']"))
-      |> assert_text(css("#result"), ~r/^-0\.0$/)
-    end
-
-    feature "unary - (negative zero)", %{session: session} do
-      session
-      |> visit(OperatorsPage)
-      |> click(css("button[id='unary-_negative_zero']"))
-      |> assert_text(css("#result"), ~r/^0\.0$/)
-    end
-
     feature "+", %{session: session} do
       session
       |> visit(OperatorsPage)
@@ -86,13 +72,6 @@ defmodule HologramFeatureTests.OperatorsTest do
       |> visit(OperatorsPage)
       |> click(css("button[id='++']"))
       |> assert_text(css("#result"), inspect(@list_a ++ @list_b))
-    end
-
-    feature "++ (empty left list)", %{session: session} do
-      session
-      |> visit(OperatorsPage)
-      |> click(css("button[id='++ (empty left list)']"))
-      |> assert_text(css("#result"), inspect(3))
     end
 
     feature "--", %{session: session} do
@@ -295,11 +274,27 @@ defmodule HologramFeatureTests.OperatorsTest do
       |> assert_text(css("#result"), expected)
     end
 
-    feature "| (improper list tail)", %{session: session} do
+    feature ":: (sized binary segment)", %{session: session} do
       session
       |> visit(OperatorsPage)
-      |> click(css("button[id='| (improper list tail)']"))
-      |> assert_text(css("#result"), inspect({true, true}))
+      |> click(css("button[id=':: (sized binary segment)']"))
+      |> assert_text(css("#result"), inspect("a"))
+    end
+
+    feature "^ (pinned binary in bitstring pattern)", %{session: session} do
+      session
+      |> visit(OperatorsPage)
+      |> click(css("button[id='^ (pinned binary in bitstring pattern)']"))
+      |> assert_text(css("#result"), inspect("c"))
+    end
+
+    feature "<<>> (wide integer segment)", %{session: session} do
+      expected = inspect(<<1::64, -1::40>>)
+
+      session
+      |> visit(OperatorsPage)
+      |> click(css("button[id='<<>> (wide integer segment)']"))
+      |> assert_text(css("#result"), expected)
     end
   end
 

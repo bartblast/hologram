@@ -1659,10 +1659,8 @@ const Erlang = {
       ]);
     }
 
-    // TODO: support integers outside Number range
-    return Type.integer(
-      Math.trunc(Number(integer1.value) / Number(integer2.value)),
-    );
+    // JavaScript's / operator on BigInt truncates toward zero, like Erlang's div
+    return Type.integer(integer1.value / integer2.value);
   },
   // End div/2
   // Deps: []

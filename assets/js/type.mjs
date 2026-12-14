@@ -219,6 +219,10 @@ export default class Type {
       case "map":
         return Type.#encodeMapTypeMapKey(term);
 
+      case "pid":
+      case "port":
+        return Type.#encodeIdentifierTypeMapKey(term);
+
       case "reference":
         return Type.#encodeReferenceTypeMapKey(term);
     }
@@ -577,6 +581,11 @@ export default class Type {
     const label = term.isProper === false ? "improper_list" : term.type;
 
     return label + "(" + itemsStr + ")";
+  }
+
+  // The node goes last, so whatever characters it holds can't shift the origin or the segments.
+  static #encodeIdentifierTypeMapKey(term) {
+    return `${term.type}(${term.origin},${term.segments.join(".")},${term.node})`;
   }
 
   static #encodeMapTypeMapKey(map) {
