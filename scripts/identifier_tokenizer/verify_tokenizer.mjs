@@ -36,29 +36,35 @@ const tokenize = (codepoints) =>
     Type.list(codepoints.map((codepoint) => Type.integer(codepoint))),
   );
 
-const listValues = (term) => term.data.map((item) => Number(item.value));
+const listValues = (term) =>
+  Type.listToArray(term).map((item) => Type.integerToNumber(item));
 
 const serializeResult = (result) => {
-  const [tag] = result.data;
+  const items = Type.tupleToArray(result);
+  const [tag] = items;
 
-  if (tag.value !== "error") {
-    const [kind, acc, rest, length, ascii, special] = result.data;
+  if (Type.atomToString(tag) !== "error") {
+    const [kind, acc, rest, length, ascii, special] = items;
+
+    const specialNames = Type.listToArray(special).map((s) =>
+      Type.atomToString(s),
+    );
 
     return (
-      `ok:${kind.value}:${listValues(acc).join(",")}:${listValues(rest).join(",")}` +
-      `:${length.value}:${ascii.value}:${special.data.map((s) => s.value).join(",")}`
+      `ok:${Type.atomToString(kind)}:${listValues(acc).join(",")}:${listValues(rest).join(",")}` +
+      `:${Type.integerToNumber(length)}:${Type.atomToString(ascii)}:${specialNames.join(",")}`
     );
   }
 
-  const reason = result.data[1];
+  const reason = items[1];
 
-  if (reason.type === "atom") {
-    return `error:${reason.value}`;
+  if (Type.isAtom(reason)) {
+    return `error:${Type.atomToString(reason)}`;
   }
 
-  const [reasonTag, acc] = reason.data;
+  const [reasonTag, acc] = Type.tupleToArray(reason);
 
-  return `error:${reasonTag.value}:${listValues(acc).join(",")}`;
+  return `error:${Type.atomToString(reasonTag)}:${listValues(acc).join(",")}`;
 };
 
 let failureCount = 0;
@@ -134,10 +140,12 @@ for (const line of readLines(__dirname + "/scriptsets_elixir.txt")) {
 
   for (let index = 0; index < anchors.length; index++) {
     const result = tokenize([anchors[index], codepoint]);
-    const [tag, , rest] = result.data;
+    const [tag, , rest] = Type.tupleToArray(result);
 
     const combines =
-      tag.value !== "error" && rest !== undefined && rest.data.length === 0;
+      Type.atomToString(tag) !== "error" &&
+      rest !== undefined &&
+      Type.isEmptyList(rest);
 
     const expected = signature[index] === "1";
 

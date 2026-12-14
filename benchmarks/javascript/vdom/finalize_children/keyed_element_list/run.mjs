@@ -24,6 +24,7 @@ const originalKeys = children.map((child) => child.key);
 const restoreKeys = () => {
   for (let index = 0; index < children.length; index += 1) {
     children[index].key = originalKeys[index];
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     children[index].data.key = originalKeys[index];
   }
 };
