@@ -6342,6 +6342,11 @@ defmodule Hologram.Compiler.EncoderTest do
       assert encode_term!(123) == "Type.integer(123n)"
     end
 
+    test "improper list" do
+      assert encode_term!([1, 2 | 3]) ==
+               "Interpreter.consOperator(Type.integer(1n), Interpreter.consOperator(Type.integer(2n), Type.integer(3n)))"
+    end
+
     test "list" do
       assert encode_term!([:abc, 123]) == ~s/Type.list([Type.atom("abc"), Type.integer(123n)])/
     end

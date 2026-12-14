@@ -444,5 +444,79 @@ defmodule Hologram.Router.SearchTreeTest do
     test "no root route" do
       assert match_route(%SearchTree.Node{}, "/") == false
     end
+
+    test "/aaa/", %{search_tree: search_tree} do
+      assert match_route(search_tree, "/aaa/") == :page_aaa
+    end
+
+    test "/aaa/bbb/", %{search_tree: search_tree} do
+      assert match_route(search_tree, "/aaa/bbb/") == :page_aaa_bbb
+    end
+
+    test "/aaa//bbb", %{search_tree: search_tree} do
+      assert match_route(search_tree, "/aaa//bbb") == false
+    end
+
+    test "//aaa", %{search_tree: search_tree} do
+      assert match_route(search_tree, "//aaa") == false
+    end
+
+    test "/aaa//", %{search_tree: search_tree} do
+      assert match_route(search_tree, "/aaa//") == false
+    end
+
+    test "falls back to the param branch when the static node has no route" do
+      search_tree =
+        %SearchTree.Node{}
+        |> add_route("/aaa/:param", :page_aaa_param)
+        |> add_route("/aaa/bbb/ccc", :page_aaa_bbb_ccc)
+
+      assert match_route(search_tree, "/aaa/bbb") == :page_aaa_param
+    end
+
+    test "falls back to the param branch when the static branch dead-ends deeper" do
+      search_tree =
+        %SearchTree.Node{}
+        |> add_route("/aaa/:param/ddd", :page_aaa_param_ddd)
+        |> add_route("/aaa/bbb/ccc", :page_aaa_bbb_ccc)
+
+      assert match_route(search_tree, "/aaa/bbb/ddd") == :page_aaa_param_ddd
+    end
+
+    test "falls back more than one level up" do
+      search_tree =
+        %SearchTree.Node{}
+        |> add_route("/:param/bbb/ccc", :page_param_bbb_ccc)
+        |> add_route("/aaa/bbb", :page_aaa_bbb)
+
+      assert match_route(search_tree, "/aaa/bbb/ccc") == :page_param_bbb_ccc
+    end
+
+    test "static branch still wins when both match" do
+      search_tree =
+        %SearchTree.Node{}
+        |> add_route("/aaa/:param", :page_aaa_param)
+        |> add_route("/:param/bbb", :page_param_bbb)
+
+      assert match_route(search_tree, "/aaa/bbb") == :page_aaa_param
+    end
+
+    test "no match when neither branch matches" do
+      search_tree =
+        %SearchTree.Node{}
+        |> add_route("/aaa/:param", :page_aaa_param)
+        |> add_route("/aaa/bbb/ccc", :page_aaa_bbb_ccc)
+
+      assert match_route(search_tree, "/aaa/bbb/eee") == false
+    end
+
+    test "literal * segment that matches nothing" do
+      search_tree =
+        %SearchTree.Node{}
+        |> add_route("/aaa/:param/bbb", :page_aaa_param_bbb)
+        |> add_route("/aaa/ccc", :page_aaa_ccc)
+
+      assert match_route(search_tree, "/aaa/*/ddd") == false
+    end
   end
 end

@@ -9,6 +9,7 @@ import {
   assertBoxedTrue,
   assertCallbackCantWaitError,
   asyncFunFixture,
+  waitingFunFixture,
   buildArgumentErrorMsg,
   buildCaseClauseErrorMsg,
   buildErlangErrorMsg,
@@ -402,7 +403,7 @@ describe("Erlang_Lists", () => {
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the fun waits", () => {
-      const fun = asyncFunFixture(["elem"], (_context) => Type.boolean(true));
+      const fun = waitingFunFixture(["elem"], (_context) => Type.boolean(true));
 
       assertCallbackCantWaitError(() =>
         Erlang_Lists["all/2"](fun, Type.list([Type.integer(1)])),
@@ -767,7 +768,7 @@ describe("Erlang_Lists", () => {
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the fun waits", () => {
-      const fun = asyncFunFixture(["elem"], (_context) => Type.boolean(true));
+      const fun = waitingFunFixture(["elem"], (_context) => Type.boolean(true));
 
       assertCallbackCantWaitError(() =>
         Erlang_Lists["any/2"](fun, Type.list([Type.integer(1)])),
@@ -1051,7 +1052,7 @@ describe("Erlang_Lists", () => {
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the fun waits", () => {
-      const fun = asyncFunFixture(["elem"], (_context) => Type.boolean(true));
+      const fun = waitingFunFixture(["elem"], (_context) => Type.boolean(true));
 
       assertCallbackCantWaitError(() =>
         Erlang_Lists["filter/2"](fun, Type.list([Type.integer(1)])),
@@ -1404,7 +1405,7 @@ describe("Erlang_Lists", () => {
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the fun waits", () => {
-      const fun = asyncFunFixture(["elem"], (_context) => Type.list());
+      const fun = waitingFunFixture(["elem"], (_context) => Type.list());
 
       assertCallbackCantWaitError(() =>
         Erlang_Lists["flatmap/2"](fun, Type.list([Type.integer(1)])),
@@ -2023,7 +2024,7 @@ describe("Erlang_Lists", () => {
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the fun waits", () => {
-      const fun = asyncFunFixture(["elem", "acc"], (_context) =>
+      const fun = waitingFunFixture(["elem", "acc"], (_context) =>
         Type.integer(0),
       );
 
@@ -2346,7 +2347,7 @@ describe("Erlang_Lists", () => {
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the fun waits", () => {
-      const fun = asyncFunFixture(["elem", "acc"], (_context) =>
+      const fun = waitingFunFixture(["elem", "acc"], (_context) =>
         Type.integer(0),
       );
 
@@ -2598,7 +2599,7 @@ describe("Erlang_Lists", () => {
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the fun waits", () => {
-      const fun = asyncFunFixture(["elem"], (_context) => Type.atom("ok"));
+      const fun = waitingFunFixture(["elem"], (_context) => Type.atom("ok"));
 
       assertCallbackCantWaitError(() =>
         Erlang_Lists["foreach/2"](fun, Type.list([Type.integer(1)])),
@@ -4183,7 +4184,7 @@ describe("Erlang_Lists", () => {
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the fun waits", () => {
-      const fun = asyncFunFixture(["elem"], (_context) => Type.integer(0));
+      const fun = waitingFunFixture(["elem"], (_context) => Type.integer(0));
 
       assertCallbackCantWaitError(() =>
         Erlang_Lists["map/2"](fun, Type.list([Type.integer(1)])),
@@ -4559,7 +4560,7 @@ describe("Erlang_Lists", () => {
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the fun waits", () => {
-      const fun = asyncFunFixture(["elem", "acc"], (_context) =>
+      const fun = waitingFunFixture(["elem", "acc"], (_context) =>
         Type.tuple([Type.integer(0), Type.integer(0)]),
       );
 
@@ -6143,7 +6144,7 @@ describe("Erlang_Lists", () => {
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the fun waits", () => {
-      const fun = asyncFunFixture(["left", "right"], (_context) =>
+      const fun = waitingFunFixture(["left", "right"], (_context) =>
         Type.boolean(true),
       );
 

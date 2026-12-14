@@ -55,7 +55,7 @@ defmodule HologramClusterTests.OldTabTest do
 
     peer = start_migration_peer(1)
 
-    %{old_digest: recorded_digest(@old_version), peer: peer}
+    %{old_digest: recorded_client_digest(@old_version), peer: peer}
   end
 
   defp create_item(peer, attrs) do
@@ -127,13 +127,16 @@ defmodule HologramClusterTests.OldTabTest do
 
   # A tab of the model before the file that reshapes Trip.
   defp connect_trip_tab(peer) do
-    connect(peer, data_model_digest: recorded_digest(@trip_version), synced_types: [Item, Trip])
+    connect(peer,
+      data_model_digest: recorded_client_digest(@trip_version),
+      synced_types: [Item, Trip]
+    )
   end
 
   # A tab of the model before the file that reorders Book's `status`.
   defp connect_book_tab(peer) do
     connect(peer,
-      data_model_digest: recorded_digest(@book_version),
+      data_model_digest: recorded_client_digest(@book_version),
       lazy_types: [Book, Shelf],
       synced_types: [Book, Item, Shelf]
     )
@@ -194,7 +197,7 @@ defmodule HologramClusterTests.OldTabTest do
   defp connect_ticket_tab(peer, version) do
     peer
     |> connect(
-      data_model_digest: recorded_digest(version),
+      data_model_digest: recorded_client_digest(version),
       lazy_types: [Ticket],
       synced_types: [Item, Ticket]
     )
@@ -303,10 +306,14 @@ defmodule HologramClusterTests.OldTabTest do
   # so only a digest the table alone holds shows the table placing the tab.
   test "an old tab is placed by the digest the migration table records", %{peer: peer} do
     container_id = create_contained_item(peer)
-    record_digest(@old_version, "fedcba9876543210fedcba9876543210")
+    recorded_digest = "fedcba9876543210fedcba9876543210"
+    record_digest(@old_version, recorded_digest)
 
     client =
-      connect(peer, data_model_digest: "fedcba9876543210fedcba9876543210", synced_types: [Item])
+      connect(peer,
+        data_model_digest: versions_client_digest(recorded_digest, @old_version),
+        synced_types: [Item]
+      )
 
     {rows, _client} = put_items(client)
 
@@ -339,7 +346,10 @@ defmodule HologramClusterTests.OldTabTest do
     peer: peer
   } do
     client =
-      connect(peer, data_model_digest: recorded_digest(@note_version), synced_types: [Item, Trip])
+      connect(peer,
+        data_model_digest: recorded_client_digest(@note_version),
+        synced_types: [Item, Trip]
+      )
 
     {frame, _client} = SyncClient.await_frame(client, "sync_reload")
 

@@ -264,6 +264,16 @@ defmodule Hologram.Runtime.Deserializer do
     IntegerUtils.parse!(value)
   end
 
+  # The last item is the list's last tail, so it takes at least 2. Only version 4 writes one.
+  defp deserialize_term(4, %{"t" => "il", "d" => [_item, _tail | _rest] = data}, source) do
+    {items, [tail]} =
+      data
+      |> Enum.map(&deserialize_term(4, &1, source))
+      |> Enum.split(-1)
+
+    items ++ tail
+  end
+
   defp deserialize_term(version, %{"t" => "l", "d" => data}, source) when version in [4, 3, 2] do
     Enum.map(data, &deserialize_term(version, &1, source))
   end

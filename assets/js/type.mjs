@@ -228,6 +228,10 @@ export default class Type {
       case "map":
         return Type.#encodeMapTypeMapKey(term);
 
+      case "pid":
+      case "port":
+        return Type.#encodeIdentifierTypeMapKey(term);
+
       case "reference":
         return Type.#encodeReferenceTypeMapKey(term);
     }
@@ -581,10 +585,18 @@ export default class Type {
     return "anonymous_function(" + anonymousFunction.uniq + ")";
   }
 
+  // An improper list holds its tail as the last item of its data, so it is labelled apart from the
+  // proper list holding the same items: [1, 2 | 3] and [1, 2, 3] are two keys.
   static #encodeEnumTypeMapKey(term) {
     const itemsStr = term.data.map((item) => Type.encodeMapKey(item)).join(",");
+    const label = term.isProper === false ? "improper_list" : term.type;
 
-    return term.type + "(" + itemsStr + ")";
+    return label + "(" + itemsStr + ")";
+  }
+
+  // The node goes last, so whatever characters it holds can't shift the origin or the segments.
+  static #encodeIdentifierTypeMapKey(term) {
+    return `${term.type}(${term.origin},${term.segments.join(".")},${term.node})`;
   }
 
   static #encodeMapTypeMapKey(map) {

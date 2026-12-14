@@ -375,6 +375,80 @@ defmodule Hologram.Compiler.IRTest do
              }
     end
 
+    test "improper list with a single element" do
+      term = [1 | 2]
+
+      assert for_term!(term) == %IR.ConsOperator{
+               head: %IR.IntegerType{value: 1},
+               tail: %IR.IntegerType{value: 2}
+             }
+    end
+
+    test "improper list with multiple elements" do
+      term = [1, 2 | 3]
+
+      assert for_term!(term) == %IR.ConsOperator{
+               head: %IR.IntegerType{value: 1},
+               tail: %IR.ConsOperator{
+                 head: %IR.IntegerType{value: 2},
+                 tail: %IR.IntegerType{value: 3}
+               }
+             }
+    end
+
+    test "improper list with a non-scalar tail" do
+      term = [1 | {2, 3}]
+
+      assert for_term!(term) == %IR.ConsOperator{
+               head: %IR.IntegerType{value: 1},
+               tail: %IR.TupleType{
+                 data: [%IR.IntegerType{value: 2}, %IR.IntegerType{value: 3}]
+               }
+             }
+    end
+
+    test "improper list nested in a map" do
+      term = %{a: [1 | 2]}
+
+      assert for_term!(term) == %IR.MapType{
+               data: [
+                 {%IR.AtomType{value: :a},
+                  %IR.ConsOperator{
+                    head: %IR.IntegerType{value: 1},
+                    tail: %IR.IntegerType{value: 2}
+                  }}
+               ]
+             }
+    end
+
+    test "improper list nested in a tuple" do
+      term = {:a, [1 | 2]}
+
+      assert for_term!(term) == %IR.TupleType{
+               data: [
+                 %IR.AtomType{value: :a},
+                 %IR.ConsOperator{
+                   head: %IR.IntegerType{value: 1},
+                   tail: %IR.IntegerType{value: 2}
+                 }
+               ]
+             }
+    end
+
+    test "improper list nested in a proper list" do
+      term = [:a, [1 | 2]]
+
+      assert for_term!(term) == %IR.ListType{
+               data: [
+                 %IR.AtomType{value: :a},
+                 %IR.ConsOperator{
+                   head: %IR.IntegerType{value: 1},
+                   tail: %IR.IntegerType{value: 2}
+                 }
+               ]
+             }
+    end
+
     test "map" do
       term = %{123 => :abc, "xyz" => 9.87}
 

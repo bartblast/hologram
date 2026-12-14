@@ -8,6 +8,7 @@ import {
   assertBoxedTrue,
   assertCallbackCantWaitError,
   asyncFunFixture,
+  waitingFunFixture,
   buildArgumentErrorMsg,
   buildCaseClauseErrorMsg,
   buildErlangErrorMsg,
@@ -372,7 +373,7 @@ describe("Erlang_Sets", () => {
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the fun waits", () => {
-      const fun = asyncFunFixture(["elem"], (_context) => Type.boolean(true));
+      const fun = waitingFunFixture(["elem"], (_context) => Type.boolean(true));
 
       assertCallbackCantWaitError(() => Erlang_Sets["filter/2"](fun, set123));
     });
@@ -632,7 +633,7 @@ describe("Erlang_Sets", () => {
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the fun waits", () => {
-      const fun = asyncFunFixture(["elem", "acc"], (_context) =>
+      const fun = waitingFunFixture(["elem", "acc"], (_context) =>
         Type.integer(0),
       );
 

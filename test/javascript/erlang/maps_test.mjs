@@ -8,6 +8,7 @@ import {
   assertBoxedTrue,
   assertCallbackCantWaitError,
   asyncFunFixture,
+  waitingFunFixture,
   buildArgumentErrorMsg,
   buildBadMapErrorMsg,
   buildKeyErrorMsg,
@@ -223,7 +224,7 @@ describe("Erlang_Maps", () => {
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the fun waits", () => {
-      const fun = asyncFunFixture(["key", "value", "acc"], (_context) =>
+      const fun = waitingFunFixture(["key", "value", "acc"], (_context) =>
         Type.integer(0),
       );
 
@@ -968,7 +969,7 @@ describe("Erlang_Maps", () => {
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the fun waits", () => {
-      const fun = asyncFunFixture(["key", "value1", "value2"], (_context) =>
+      const fun = waitingFunFixture(["key", "value1", "value2"], (_context) =>
         Type.integer(0),
       );
 
@@ -1346,7 +1347,7 @@ describe("Erlang_Maps", () => {
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the fun waits", () => {
-      const fun = asyncFunFixture(["key", "value"], (_context) =>
+      const fun = waitingFunFixture(["key", "value"], (_context) =>
         Type.integer(0),
       );
 
@@ -1721,7 +1722,7 @@ describe("Erlang_Maps", () => {
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the fun waits", () => {
-      const fun = asyncFunFixture(["key", "value1", "value2"], (_context) =>
+      const fun = waitingFunFixture(["key", "value1", "value2"], (_context) =>
         Type.integer(0),
       );
 

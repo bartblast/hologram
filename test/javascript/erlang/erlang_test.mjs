@@ -9,6 +9,7 @@ import {
   assertBoxedTrue,
   assertCallbackCantWaitError,
   asyncFunFixture,
+  waitingFunFixture,
   buildArgumentErrorMsg,
   buildBadArityErrorMsg,
   buildBadFunctionErrorMsg,
@@ -330,6 +331,25 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("first list is empty and the second argument is an improper list", () => {
+      const left = Type.list();
+      const right = Type.improperList([Type.integer(2), Type.integer(3)]);
+
+      const result = testedFun(left, right);
+      const expected = Type.improperList([Type.integer(2), Type.integer(3)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("first list is empty and the second argument is not a list", () => {
+      const left = Type.list();
+      const right = Type.integer(3);
+
+      const result = testedFun(left, right);
+
+      assert.deepStrictEqual(result, Type.integer(3));
+    });
+
     it("second list is empty", () => {
       const left = Type.list([Type.integer(1), Type.integer(2)]);
       const right = Type.list();
@@ -395,7 +415,11 @@ describe("Erlang", () => {
     });
 
     it("0.0 (float)", () => {
-      assert.deepStrictEqual(testedFun(Type.float(0.0)), Type.float(0.0));
+      assert.deepStrictEqual(testedFun(Type.float(0.0)), Type.float(-0.0));
+    });
+
+    it("-0.0 (float)", () => {
+      assert.deepStrictEqual(testedFun(Type.float(-0.0)), Type.float(0.0));
     });
 
     it("0 (integer)", () => {
@@ -1974,7 +1998,7 @@ describe("Erlang", () => {
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the fun waits", () => {
-      const fun = asyncFunFixture(["elem"], (_context) => Type.integer(0));
+      const fun = waitingFunFixture(["elem"], (_context) => Type.integer(0));
 
       assertCallbackCantWaitError(() =>
         Erlang["apply/2"](fun, Type.list([Type.integer(1)])),
@@ -6085,6 +6109,58 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.integer(0));
     });
 
+    it("divides an integer above JS Number.MAX_SAFE_INTEGER", () => {
+      // Number.MAX_SAFE_INTEGER == 9_007_199_254_740_991
+      const result = testedFun(
+        Type.integer(9_007_199_254_740_993n),
+        Type.integer(3),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(3_002_399_751_580_331n));
+    });
+
+    it("truncates toward zero for a negative integer above JS Number.MAX_SAFE_INTEGER", () => {
+      // Number.MAX_SAFE_INTEGER == 9_007_199_254_740_991
+      const result = testedFun(
+        Type.integer(-1_208_925_819_614_629_174_706_176n),
+        Type.integer(3),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.integer(-402_975_273_204_876_391_568_725n),
+      );
+    });
+
+    it("divides by a divisor above JS Number.MAX_SAFE_INTEGER", () => {
+      // Number.MAX_SAFE_INTEGER == 9_007_199_254_740_991
+      const result = testedFun(
+        Type.integer(1_208_925_819_614_629_174_706_176n),
+        Type.integer(1_152_921_504_606_846_977n),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(1_048_575));
+    });
+
+    it("returns 0 when an integer above JS Number.MAX_SAFE_INTEGER is divided by a larger one", () => {
+      // Number.MAX_SAFE_INTEGER == 9_007_199_254_740_991
+      const result = testedFun(
+        Type.integer(9_007_199_254_740_995n),
+        Type.integer(9_007_199_254_740_996n),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("divides integers above the float range", () => {
+      const result = testedFun(
+        Type.integer(2n ** 2000n),
+        Type.integer(2n ** 1990n),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(1024));
+    });
+
     it("raises ArithmeticError when dividing by zero", () => {
       assertBoxedError(
         () => testedFun(Type.integer(5), Type.integer(0)),
@@ -9274,6 +9350,16 @@ describe("Erlang", () => {
       );
 
       assert.deepStrictEqual(result, Bitstring.fromBytes([1, 2, 3, 4]));
+    });
+
+    it("binary that isn't valid UTF-8, text already read, and text binary", () => {
+      const bin = Bitstring.fromBytes([255, 254]);
+      Bitstring.maybeSetTextFromBytes(bin);
+      assert.isFalse(bin.text);
+
+      const result = list_to_binary(Type.list([bin, Type.bitstring("a")]));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([255, 254, 97]));
     });
 
     it("nested list", () => {

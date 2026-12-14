@@ -234,6 +234,26 @@ export function assertRegexParseError(source, message, position, opts = {}) {
   assert.equal(error.position, position);
 }
 
+// An anonymous function whose body waits without setting a timer, for tests
+// that check code which can't wait raises and so never waits for the fun.
+export function waitingFunFixture(paramNames, body) {
+  return Type.anonymousFunction(
+    paramNames.length,
+    [
+      {
+        params: (_context) =>
+          paramNames.map((name) => Type.variablePattern(name)),
+        guards: [],
+        body: async (context) => {
+          await Promise.resolve();
+          return body(context);
+        },
+      },
+    ],
+    contextFixture(),
+  );
+}
+
 // Builds an anonymous function whose body returns a promise. The earlier an
 // integer 1-3 first argument is in a list, the later the promise resolves, so a
 // port that doesn't wait for each callback before the next one gets the order

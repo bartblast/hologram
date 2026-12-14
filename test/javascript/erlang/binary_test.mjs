@@ -7,6 +7,7 @@ import {
   assertBoxedStrictEqual,
   assertCallbackCantWaitError,
   asyncFunFixture,
+  waitingFunFixture,
   buildArgumentErrorMsg,
   buildCantWaitErrorMsg,
   callsInOrder,
@@ -400,6 +401,19 @@ describe("Erlang_Binary", () => {
           const expected = Bitstring.fromBytes([
             65, 66, 67, 65, 66, 67, 65, 66, 67,
           ]);
+
+          assertBoxedStrictEqual(result, expected);
+        });
+      });
+
+      describe("binary that isn't valid UTF-8, text already read", () => {
+        it("multiple times", () => {
+          const subject = Bitstring.fromBytes([255, 254]);
+          Bitstring.maybeSetTextFromBytes(subject);
+          assert.isFalse(subject.text);
+
+          const result = testedFun(subject, Type.integer(2));
+          const expected = Bitstring.fromBytes([255, 254, 255, 254]);
 
           assertBoxedStrictEqual(result, expected);
         });
@@ -1752,7 +1766,7 @@ describe("Erlang_Binary", () => {
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the fun waits", () => {
-      const fun = asyncFunFixture(["matched"], (_context) =>
+      const fun = waitingFunFixture(["matched"], (_context) =>
         Bitstring.fromText("x"),
       );
 
@@ -2838,7 +2852,7 @@ describe("Erlang_Binary", () => {
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the fun waits", () => {
-      const fun = asyncFunFixture(["matched"], (_context) =>
+      const fun = waitingFunFixture(["matched"], (_context) =>
         Bitstring.fromText("x"),
       );
 
@@ -2854,7 +2868,7 @@ describe("Erlang_Binary", () => {
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("passes on the can't-wait error a callback inside the fun raises", () => {
-      const inner = asyncFunFixture(["matched"], (_context) =>
+      const inner = waitingFunFixture(["matched"], (_context) =>
         Bitstring.fromText("x"),
       );
 

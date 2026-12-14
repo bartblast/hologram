@@ -22,12 +22,40 @@ defmodule Hologram.Router.SearchTree do
 
   @doc """
   Matches the given URL path against the search tree.
+
+  A leading slash and a single trailing slash are ignored. A path with any other empty segment,
+  like "/users//alice", matches no route.
+
+  Static segments are tried before param segments. When the static branch has no route for the path,
+  the param branch is tried instead.
   """
   @spec match_route(SearchTree.Node.t(), String.t()) :: atom | false
   def match_route(search_tree, url_path) do
-    url_path_segments = url_path_segments(url_path)
+    url_path_segments =
+      url_path
+      |> String.split("/")
+      |> drop_leading_empty_segment()
+      |> drop_trailing_empty_segment()
 
-    find_node(search_tree, url_path_segments) || false
+    if "" in url_path_segments do
+      false
+    else
+      find_node(search_tree, url_path_segments) || false
+    end
+  end
+
+  defp drop_leading_empty_segment(["" | tail]), do: tail
+
+  defp drop_leading_empty_segment(segments), do: segments
+
+  defp drop_trailing_empty_segment([]), do: []
+
+  defp drop_trailing_empty_segment(segments) do
+    if List.last(segments) == "" do
+      List.delete_at(segments, -1)
+    else
+      segments
+    end
   end
 
   defp find_node(current_node, tree_path)
@@ -36,13 +64,17 @@ defmodule Hologram.Router.SearchTree do
 
   defp find_node(%{value: value}, []), do: value
 
-  defp find_node(%{children: children}, [head | tail]) do
-    cond do
-      children[head] -> find_node(children[head], tail)
-      children["*"] -> find_node(children["*"], tail)
-      true -> nil
-    end
+  defp find_node(%{children: children}, ["*" | tail]) do
+    find_in_child(children["*"], tail)
   end
+
+  defp find_node(%{children: children}, [head | tail]) do
+    find_in_child(children[head], tail) || find_in_child(children["*"], tail)
+  end
+
+  defp find_in_child(nil, _tree_path), do: nil
+
+  defp find_in_child(child, tree_path), do: find_node(child, tree_path)
 
   defp insert_node(current_node, tree_path, value)
 

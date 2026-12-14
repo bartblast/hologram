@@ -704,6 +704,7 @@ describe("Client", () => {
       onSuccessStub = sinon.stub();
 
       App.subscriptionReceiptRegistry.entries.clear();
+      App.subscriptionReceiptRegistry.releaseClaims();
 
       originalInstanceId = App.instanceId;
       App.instanceId = "test-instance-id";
@@ -719,6 +720,7 @@ describe("Client", () => {
     afterEach(() => {
       sinon.restore();
       App.subscriptionReceiptRegistry.entries.clear();
+      App.subscriptionReceiptRegistry.releaseClaims();
       App.instanceId = originalInstanceId;
       globalThis.Hologram.sync = originalSync;
 
@@ -833,6 +835,70 @@ describe("Client", () => {
 
       assert.equal(payload.identityPeriod, IdentityTracker.period);
       assert.notEqual(payload.identityPeriod, periodBefore);
+    });
+
+    // The page's adds and drops were worked out from them, whatever goes into the registry while
+    // the page is on its way.
+    it("hands over the receipts the request claimed with the payload", async () => {
+      const receipt = Type.tuple([
+        Type.atom("room_a"),
+        Type.bitstring("layout"),
+        Type.bitstring("token-a"),
+      ]);
+
+      App.subscriptionReceiptRegistry.merge(Type.list([receipt]), Type.list());
+
+      sinon.stub(globalThis, "fetch").callsFake(async () => {
+        App.subscriptionReceiptRegistry.entries.clear();
+
+        return pageDataResponse({type: "page"});
+      });
+
+      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+
+      const [payload] = onSuccessStub.firstCall.args;
+
+      assert.deepStrictEqual(Array.from(payload.claimedSubReceipts), [
+        [encodedSubscriptionReceiptKey(Type.atom("room_a"), "layout"), receipt],
+      ]);
+    });
+
+    // So that what the live connection sends before the page mounts goes into them too.
+    it("keeps the claimed receipts among the registry's claims", async () => {
+      sinon
+        .stub(globalThis, "fetch")
+        .resolves(pageDataResponse({type: "page"}));
+
+      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+
+      const [payload] = onSuccessStub.firstCall.args;
+
+      assert.isTrue(
+        App.subscriptionReceiptRegistry.claims.has(payload.claimedSubReceipts),
+      );
+    });
+
+    it("lets go of the claimed receipts when the answer isn't a page", async () => {
+      sinon.stub(globalThis, "fetch").resolves({
+        headers: new Headers({}),
+        ok: true,
+      });
+
+      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+
+      assert.equal(App.subscriptionReceiptRegistry.claims.size, 0);
+    });
+
+    it("lets go of the claimed receipts when the request fails", async () => {
+      sinon.stub(globalThis, "fetch").rejects(new TypeError("Failed to fetch"));
+
+      try {
+        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+      } catch {
+        // Thrown on as a page fetch failure.
+      }
+
+      assert.equal(App.subscriptionReceiptRegistry.claims.size, 0);
     });
 
     // Its tag is older than the change the stream reported while it was on its way.
@@ -1796,6 +1862,9 @@ describe("Client", () => {
         IdentityTracker.tag = "2.tag-2";
         globalThis.Hologram.pageUserSeal = "seal-2";
 
+        // The reply's older identity would otherwise start a real settlement that outlives the test.
+        sinon.stub(Client, "settleIdentity").resolves();
+
         sinon.stub(globalThis, "fetch").resolves(
           reply({
             "hologram-identity-tag": "1.tag-1",
@@ -2718,10 +2787,10 @@ describe("Client", () => {
             ":my_command",
           );
 
-          assert.equal(App.subscriptionReceiptRegistry.entries.size, 1);
+          assert.equal(App.subscriptionReceiptRegistry.entries.size, 0);
         };
 
-        it("drops what a superseded reply pushes, keeping its receipts", async () => {
+        it("drops what a superseded reply pushes and the receipts it adds", async () => {
           IdentityTracker.observe("3.tag-3");
 
           stubReply({identity});
@@ -2735,7 +2804,7 @@ describe("Client", () => {
         });
 
         // The header named the latest identity, and another one came before the body did.
-        it("drops what a reply overtaken before its body pushes, keeping its receipts", async () => {
+        it("drops what a reply overtaken before its body pushes and the receipts it adds", async () => {
           const response = await stubReply({identity})();
           const reply = await response.json();
 
@@ -2841,7 +2910,7 @@ describe("Client", () => {
             });
           };
 
-          it("drops what it pushes, keeping its receipts", async () => {
+          it("drops what it pushes and the receipts it adds", async () => {
             stubUnnamedReply({moved: true});
 
             await Client.sendCommand(command);
@@ -3007,6 +3076,169 @@ describe("Client", () => {
       sinon.assert.calledOnceWithExactly(
         schedulePushedActionStub,
         Type.actionStruct({name: Type.atom("self_echo_b"), target: target}),
+        [],
+      );
+    });
+
+    // The server picked the echoes' targets from the subscriptions the command was sent with. When
+    // the reply names each echo's channel and the page the command was sent from has been left, an
+    // echo goes only where the tab holds the receipt for its {channel, target}: the registry answers
+    // for the page mounted since, which can hold the target cid without that subscription. While
+    // the page is still the one mounted, the targets are its own subscriptions.
+    describe("with selfEchoChannels", () => {
+      const roomA = Type.atom("room_a");
+      const roomB = Type.atom("room_b");
+
+      const echo = (name, cid = "my_target") =>
+        Type.actionStruct({
+          name: Type.atom(name),
+          target: Type.bitstring(cid),
+        });
+
+      const receipt = (channel, cid = "my_target") =>
+        Type.tuple([channel, Type.bitstring(cid), Type.bitstring("token")]);
+
+      const stubEchoReply = ({adds = Type.list(), channels, echoes}) => {
+        fetchStub = sinon.stub(globalThis, "fetch").resolves({
+          headers: new Headers(),
+          ok: true,
+          json: sinon.stub().resolves({
+            action: serialized(Type.nil()),
+            selfEchoChannels: serialized(Type.list(channels)),
+            selfEchoes: serialized(Type.list(echoes)),
+            status: 1,
+            subReceiptAdds: serialized(adds),
+            subReceiptDrops: serialized(Type.list()),
+          }),
+        });
+      };
+
+      it("schedules an echo whose {channel, target} the registry holds, once the page has been left", async () => {
+        App.subscriptionReceiptRegistry.merge(
+          Type.list([receipt(roomA)]),
+          Type.list(),
+        );
+
+        stubEchoReply({channels: [roomA], echoes: [echo("self_echo")]});
+
+        await Client.sendCommand(command, 2);
+        await waitForEventLoop();
+
+        sinon.assert.calledOnceWithExactly(
+          schedulePushedActionStub,
+          echo("self_echo"),
+          [],
+        );
+      });
+
+      it("skips an echo whose {channel, target} the registry lacks, once the page has been left", async () => {
+        App.subscriptionReceiptRegistry.merge(
+          Type.list([receipt(roomB)]),
+          Type.list(),
+        );
+
+        stubEchoReply({
+          channels: [roomA, roomB],
+          echoes: [echo("self_echo_a"), echo("self_echo_b")],
+        });
+
+        await Client.sendCommand(command, 2);
+        await waitForEventLoop();
+
+        sinon.assert.calledOnceWithExactly(
+          schedulePushedActionStub,
+          echo("self_echo_b"),
+          [],
+        );
+      });
+
+      it("schedules an echo for a subscription the same reply adds", async () => {
+        stubEchoReply({
+          adds: Type.list([receipt(roomA)]),
+          channels: [roomA],
+          echoes: [echo("self_echo")],
+        });
+
+        await Client.sendCommand(command);
+        await waitForEventLoop();
+
+        sinon.assert.calledOnceWithExactly(
+          schedulePushedActionStub,
+          echo("self_echo"),
+          [],
+        );
+      });
+
+      it("skips an echo whose target holds the receipt but is not on the page", async () => {
+        App.subscriptionReceiptRegistry.merge(
+          Type.list([receipt(roomA, "left_page_component")]),
+          Type.list(),
+        );
+
+        stubEchoReply({
+          channels: [roomA],
+          echoes: [echo("self_echo", "left_page_component")],
+        });
+
+        await Client.sendCommand(command);
+        await waitForEventLoop();
+
+        sinon.assert.notCalled(schedulePushedActionStub);
+      });
+
+      it("skips an echo whose target is registered but holds no receipt, once the page has been left", async () => {
+        stubEchoReply({channels: [roomA], echoes: [echo("self_echo")]});
+
+        await Client.sendCommand(command, 2);
+        await waitForEventLoop();
+
+        sinon.assert.notCalled(schedulePushedActionStub);
+      });
+
+      // Another command on the page put the same subscription first, and its reply, with the
+      // receipt, is still on its way.
+      it("schedules an echo whose target holds no receipt while the page is still the one mounted", async () => {
+        stubEchoReply({channels: [roomA], echoes: [echo("self_echo")]});
+
+        await Client.sendCommand(command, 3);
+        await waitForEventLoop();
+
+        sinon.assert.calledOnceWithExactly(
+          schedulePushedActionStub,
+          echo("self_echo"),
+          [],
+        );
+      });
+    });
+
+    // A server of an earlier release sends no selfEchoChannels, and its echoes get the target
+    // check alone.
+    it("schedules an echo for a registered target with no receipt when the reply names no channels", async () => {
+      fetchStub = sinon.stub(globalThis, "fetch").resolves({
+        headers: new Headers(),
+        ok: true,
+        json: sinon.stub().resolves({
+          action: serialized(Type.nil()),
+          selfEchoes: serialized(
+            Type.list([
+              Type.actionStruct({
+                name: Type.atom("self_echo"),
+                target: Type.bitstring("my_target"),
+              }),
+            ]),
+          ),
+          status: 1,
+          subReceiptAdds: serialized(Type.list()),
+          subReceiptDrops: serialized(Type.list()),
+        }),
+      });
+
+      await Client.sendCommand(command);
+      await waitForEventLoop();
+
+      sinon.assert.calledOnceWithExactly(
+        schedulePushedActionStub,
+        Type.actionStruct({name: Type.atom("self_echo"), target: target}),
         [],
       );
     });
@@ -3234,6 +3466,120 @@ describe("Client", () => {
       );
 
       assert.equal(stored.data[2].text, "token-b");
+    });
+
+    describe("the receipts of a reply whose page has been left", () => {
+      const keptReceipt = Type.tuple([
+        Type.atom("room_a"),
+        Type.bitstring("layout"),
+        Type.bitstring("token-a"),
+      ]);
+
+      beforeEach(() => {
+        App.subscriptionReceiptRegistry.merge(
+          Type.list([keptReceipt]),
+          Type.list(),
+        );
+
+        fetchStub = sinon.stub(globalThis, "fetch").resolves({
+          headers: new Headers(),
+          ok: true,
+          json: sinon.stub().resolves({
+            action: serialized(Type.nil()),
+            selfEchoes: serialized(Type.list()),
+            status: 1,
+            subReceiptAdds: serialized(
+              Type.list([
+                Type.tuple([
+                  Type.atom("room_b"),
+                  Type.bitstring("layout"),
+                  Type.bitstring("token-b"),
+                ]),
+              ]),
+            ),
+            subReceiptDrops: serialized(
+              Type.list([
+                Type.tuple([Type.atom("room_a"), Type.bitstring("layout")]),
+              ]),
+            ),
+          }),
+        });
+      });
+
+      it("are left out of the registry, which answers for the page mounted since", async () => {
+        await Client.sendCommand(command, 2);
+
+        assert.deepStrictEqual(
+          Array.from(App.subscriptionReceiptRegistry.entries.values()),
+          [keptReceipt],
+        );
+      });
+
+      it("are merged while the page is still the one mounted", async () => {
+        await Client.sendCommand(command, 3);
+
+        assert.deepStrictEqual(
+          Array.from(App.subscriptionReceiptRegistry.entries.keys()),
+          [encodedSubscriptionReceiptKey(Type.atom("room_b"), "layout")],
+        );
+      });
+
+      // A page fetched in advance, mounted later, would present the token the command revoked.
+      it("leave out of the claim of a page on its way the receipt they drop, while the page is still the one mounted", async () => {
+        const claim = App.subscriptionReceiptRegistry.claim();
+
+        try {
+          await Client.sendCommand(command, 3);
+
+          assert.equal(claim.size, 0);
+        } finally {
+          App.subscriptionReceiptRegistry.releaseClaims();
+        }
+      });
+
+      // The server kept the binding, which the page on its way may hold.
+      it("leave in the claim of a page on its way the receipt they drop when the server refused the drops", async () => {
+        fetchStub.restore();
+
+        fetchStub = sinon.stub(globalThis, "fetch").resolves({
+          headers: new Headers(),
+          ok: true,
+          json: sinon.stub().resolves({
+            action: serialized(Type.nil()),
+            selfEchoes: serialized(Type.list()),
+            status: 1,
+            subReceiptAdds: serialized(Type.list()),
+            subReceiptDrops: serialized(
+              Type.list([
+                Type.tuple([Type.atom("room_a"), Type.bitstring("layout")]),
+              ]),
+            ),
+            subReceiptDropsRefused: true,
+          }),
+        });
+
+        const claim = App.subscriptionReceiptRegistry.claim();
+
+        try {
+          await Client.sendCommand(command, 3);
+
+          assert.deepStrictEqual(Array.from(claim.values()), [keptReceipt]);
+        } finally {
+          App.subscriptionReceiptRegistry.releaseClaims();
+        }
+      });
+
+      it("leave the claim of a page on its way alone once the page has been left", async () => {
+        const claim = App.subscriptionReceiptRegistry.claim();
+
+        try {
+          await Client.sendCommand(command, 2);
+
+          assert.deepStrictEqual(Array.from(claim.values()), [keptReceipt]);
+        } finally {
+          App.subscriptionReceiptRegistry.releaseClaims();
+        }
+      });
     });
   });
 

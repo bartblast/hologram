@@ -334,159 +334,69 @@ describe("LiveReload", () => {
     });
   });
 
-  describe("snapshotFits()", () => {
-    const snapshot = {pageDigest: "page-1", runtimeDigest: "runtime-1"};
+  describe("snapshotMatches()", () => {
+    const snapshot = {
+      chunksDigest: "chunks-1",
+      dataModelBundleDigest: "model-1",
+      pageDigest: "page-1",
+      runtimeDigest: "runtime-1",
+    };
+
+    const digests = ["page-1", "runtime-1", "model-1", "chunks-1"];
 
     beforeEach(() => {
       globalThis.Hologram.config.liveReload = true;
     });
 
     it("the code it was taken with", () => {
-      assert.isTrue(LiveReload.snapshotFits(snapshot, "page-1", "runtime-1"));
+      assert.isTrue(LiveReload.snapshotMatches(snapshot, ...digests));
     });
 
-    it("another page bundle", () => {
-      assert.isFalse(LiveReload.snapshotFits(snapshot, "page-2", "runtime-1"));
-    });
-
-    it("another runtime bundle", () => {
-      assert.isFalse(LiveReload.snapshotFits(snapshot, "page-1", "runtime-2"));
-    });
-
-    it("another data model bundle", () => {
-      const stamped = {...snapshot, dataModelBundleDigest: "model-1"};
-
-      assert.isTrue(
-        LiveReload.snapshotFits(stamped, "page-1", "runtime-1", "model-1"),
-      );
-
-      assert.isFalse(
-        LiveReload.snapshotFits(stamped, "page-1", "runtime-1", "model-2"),
-      );
-    });
-
-    it("a data model bundle the snapshot was taken without", () => {
-      const stamped = {...snapshot, dataModelBundleDigest: null};
-
-      assert.isFalse(
-        LiveReload.snapshotFits(stamped, "page-1", "runtime-1", "model-1"),
-      );
-    });
-
-    it("a snapshot from before snapshots recorded the data model, in a build with one", () => {
-      assert.isFalse(
-        LiveReload.snapshotFits(snapshot, "page-1", "runtime-1", "model-1"),
-      );
-    });
-
-    it("a snapshot from before snapshots recorded the data model, in a build without one", () => {
-      assert.isTrue(
-        LiveReload.snapshotFits(snapshot, "page-1", "runtime-1", null),
-      );
-    });
-
-    it("a snapshot with no stamp", () => {
-      assert.isTrue(LiveReload.snapshotFits({}, "page-2", "runtime-2"));
-    });
-
-    it("a snapshot with no stamp, in a build with a data model", () => {
-      assert.isFalse(
-        LiveReload.snapshotFits({}, "page-2", "runtime-2", "model-1"),
-      );
-    });
-
-    it("a snapshot stamped with no page bundle and another data model", () => {
-      assert.isFalse(
-        LiveReload.snapshotFits(
-          {
-            dataModelBundleDigest: "model-1",
-            pageDigest: null,
-            runtimeDigest: "runtime-1",
-          },
-          "page-2",
-          "runtime-2",
-          "model-2",
-        ),
-      );
-    });
-
-    it("a snapshot stamped with no page bundle and the same data model", () => {
-      assert.isTrue(
-        LiveReload.snapshotFits(
-          {
-            dataModelBundleDigest: "model-1",
-            pageDigest: null,
-            runtimeDigest: "runtime-1",
-          },
-          "page-2",
-          "runtime-2",
-          "model-1",
-        ),
-      );
-    });
-
-    it("a snapshot stamped with no page bundle", () => {
-      assert.isTrue(
-        LiveReload.snapshotFits(
-          {pageDigest: null, runtimeDigest: "runtime-1"},
-          "page-2",
-          "runtime-2",
-        ),
-      );
-    });
-
-    it("other code, where live reload does not run", () => {
+    it("the code it was taken with, where live reload does not run", () => {
       globalThis.Hologram.config.liveReload = false;
 
-      assert.isTrue(LiveReload.snapshotFits(snapshot, "page-2", "runtime-2"));
-    });
-  });
-
-  // Unlike snapshotFits(), whether live reload is on or not.
-  describe("snapshotMatches()", () => {
-    const snapshot = {
-      dataModelBundleDigest: "model-1",
-      pageDigest: "page-1",
-      runtimeDigest: "runtime-1",
-    };
-
-    it("the code it was taken with", () => {
-      assert.isTrue(
-        LiveReload.snapshotMatches(snapshot, "page-1", "runtime-1", "model-1"),
-      );
+      assert.isTrue(LiveReload.snapshotMatches(snapshot, ...digests));
     });
 
-    it("another data model, taken with no code stamped", () => {
-      assert.isFalse(
-        LiveReload.snapshotMatches(
-          {dataModelBundleDigest: "model-1"},
-          "page-1",
-          "runtime-1",
-          "model-2",
-        ),
-      );
-    });
-
-    it("the data model it was taken with, taken with no code stamped", () => {
-      assert.isTrue(
-        LiveReload.snapshotMatches(
-          {dataModelBundleDigest: "model-1"},
-          "page-1",
-          "runtime-1",
-          "model-1",
-        ),
-      );
-    });
-
-    for (const [name, digests] of [
-      ["page bundle", ["page-2", "runtime-1", "model-1"]],
-      ["runtime", ["page-1", "runtime-2", "model-1"]],
-      ["data model", ["page-1", "runtime-1", "model-2"]],
+    for (const [name, otherDigests] of [
+      ["page bundle", ["page-2", "runtime-1", "model-1", "chunks-1"]],
+      ["runtime", ["page-1", "runtime-2", "model-1", "chunks-1"]],
+      ["data model", ["page-1", "runtime-1", "model-2", "chunks-1"]],
+      ["chunks digest", ["page-1", "runtime-1", "model-1", "chunks-2"]],
     ]) {
       it(`another ${name}`, () => {
-        assert.isFalse(LiveReload.snapshotMatches(snapshot, ...digests));
+        assert.isFalse(LiveReload.snapshotMatches(snapshot, ...otherDigests));
+      });
+
+      it(`another ${name}, where live reload does not run`, () => {
+        globalThis.Hologram.config.liveReload = false;
+
+        assert.isFalse(LiveReload.snapshotMatches(snapshot, ...otherDigests));
       });
     }
+
+    for (const stamp of [
+      "pageDigest",
+      "runtimeDigest",
+      "dataModelBundleDigest",
+      "chunksDigest",
+    ]) {
+      it(`a snapshot without the ${stamp} stamp`, () => {
+        const {[stamp]: _removed, ...unstamped} = snapshot;
+
+        assert.isFalse(LiveReload.snapshotMatches(unstamped, ...digests));
+      });
+
+      it(`a snapshot stamped with no ${stamp}`, () => {
+        assert.isFalse(
+          LiveReload.snapshotMatches({...snapshot, [stamp]: null}, ...digests),
+        );
+      });
+    }
+
+    it("a snapshot with no stamp, against code with no digests", () => {
+      assert.isTrue(LiveReload.snapshotMatches({}, null, null, null, null));
+    });
   });
 
   it("showErrorOverlay()", () => {

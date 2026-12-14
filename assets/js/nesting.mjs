@@ -402,9 +402,17 @@ export default class Nesting {
       return tagName === "plaintext" ? Nesting.#plaintextError() : null;
     }
 
-    // Nothing below a <noscript> is checked: with scripting on the browser reads its content as text.
+    // With scripting on the browser reads a <noscript>'s content as text up to the first
+    // </noscript, so a noscript inside one, in any namespace, ends the outer one early and what
+    // follows it is parsed as elements. Nothing else below a <noscript> is checked: the browser
+    // reads its content as text.
     if (ancestors[0].scopes.noscript) {
-      return null;
+      return tagName === "noscript"
+        ? Nesting.#error(
+            Nesting.#outermostNoscriptIndex(ancestors),
+            "ends the outer <noscript> at the inner one's end tag",
+          )
+        : null;
     }
 
     return Nesting.#checkInContext(
@@ -424,6 +432,22 @@ export default class Nesting {
 
     return Nesting.#isTextOnlyHtmlParent(ancestors[0], ancestors)
       ? Nesting.#error(0, "reads it as text")
+      : null;
+  }
+
+  // Checks the code of an HTML script or style element, given the elements the element sits in. The
+  // code is printed raw, and with scripting on the browser reads a <noscript>'s content as text up to
+  // the first </noscript, so code holding one ends a noscript around it early.
+  static checkCode(code, ancestors) {
+    if (ancestors.length === 0 || !ancestors[0].scopes.noscript) {
+      return null;
+    }
+
+    return /<\/noscript[\t\n\f\r />]/i.test(code)
+      ? Nesting.#error(
+          Nesting.#outermostNoscriptIndex(ancestors),
+          "ends the <noscript> there",
+        )
       : null;
   }
 
@@ -1150,6 +1174,14 @@ export default class Nesting {
         Nesting.#isHtml(ancestor, "body") ||
         ancestor.namespace !== "html",
     );
+  }
+
+  // The index of the outermost HTML noscript, the one the browser reads as text: the last of the
+  // ancestors with the noscript scope, which holds from that noscript inwards.
+  static #outermostNoscriptIndex(ancestors) {
+    const index = ancestors.findIndex((ancestor) => !ancestor.scopes.noscript);
+
+    return (index === -1 ? ancestors.length : index) - 1;
   }
 
   static #plaintextError() {

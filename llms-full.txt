@@ -2898,6 +2898,8 @@ Hologram restores a page only under the URL it was left at, query string include
 
 After a login or a logout, Back and forward don't restore a page left before it. The page renders the way a fresh visit would, so its middleware runs, and a page whose middleware requires a login redirects.
 
+Back and forward restore a page only into the code it was left on. A tab keeps the code it loaded until it reloads, so its pages keep restoring after a deploy. Once it has loaded the new code, a page left before the deploy renders fresh when the deploy changed that page's code. A change to the runtime, the data model or any struct makes every such page render fresh. A page the deploy removed or renamed loads its URL from the server, like a full page load.
+
 ##### Benefits
 
 This navigation approach combines the best of both worlds:
@@ -4455,7 +4457,7 @@ end
 
 ##### Subscription Lifecycle
 
-A subscription is sticky for the page's lifetime and is cleaned up automatically - you don't unsubscribe on navigation or tab close. When the visitor navigates to another page, Hologram drops the subscriptions the old page declared. If the next page re-declares the same subscription (for example, a layout-level subscription that spans a same-layout navigation), it's preserved without any churn.
+A subscription is sticky for the page's lifetime and is cleaned up automatically - you don't unsubscribe on navigation or tab close. When the visitor navigates to another page, Hologram drops the subscriptions the old page declared. If the next page re-declares the same subscription (for example, a layout-level subscription that spans a same-layout navigation), it's preserved without any churn. If a command finishes after the visitor has moved to another page, Hologram ignores its `put_subscription` and `delete_subscription` calls, so the page they moved to keeps its own subscriptions. A few rare timings, like the connection dropping and coming back while the command runs, can still let them through.
 
 Because cleanup is automatic, `delete_subscription` is only needed when you want to remove a subscription mid-page.
 
@@ -7320,7 +7322,7 @@ Sometimes the server sends everything again instead. That's a full refill, and i
 
 - more than 5,000 entities changed since the browser stopped, past which a refill costs about the same as a catch-up
 - a deploy changed the access rules, so what the user may read could have changed too
-- a deploy changed the data model, like an added attribute or a new entity type, or changed which entity types reach the browser or an entity type's `sync_mode`
+- a deploy changed the data model, like an added attribute or a new entity type, ran a new migration, or changed which entity types reach the browser or an entity type's `sync_mode`
 - the database lost track of where the browser stopped, like after a restore from a backup
 - the app turned on `rebuild_local_databases`, described under Rebuilding Local Databases below
 
@@ -8725,6 +8727,8 @@ In session mode, also check these settings:
 - **Idle transaction timeout** - turn it off. A migration can keep a transaction open without sending anything while it works out values, and a pooler that closes the connection then fails the boot.
 - **TCP keepalives** toward PostgreSQL - keep them on and short. When a server disappears without closing its connections, the locks of its jobs stay until PostgreSQL notices, and the jobs can't run again before that. On a direct connection Hologram sets this up itself, and it takes about a minute.
 
+The pooler also has to close the app's connection when it loses its own connection to PostgreSQL, as PgBouncer does, rather than move it to another server. Hologram checks for a restart or a failover when a connection opens.
+
 #### Several Servers
 
 Any number of servers can share one database. They all serve pages, sync browsers and run jobs, and there's no main server to choose. When one of them writes, the others hear about it from the database and send the change to their own browsers.
@@ -8778,7 +8782,7 @@ REFRESH MATERIALIZED VIEW hologram_system.sync_token_renewed_on_dump_restore;
 
 You can run it with the app stopped or running. Every browser then downloads its data again.
 
-Every browser also downloads its entities again after PostgreSQL crashes, or when a standby takes over from the main database. With PostgreSQL's default settings a crash loses no confirmed write, but Hologram can't tell, so it refills to be safe. A standby that replicates asynchronously, the default on most hosts, can be a few moments behind, and writes the server confirmed in that window are lost as after a restore. With synchronous replication, set with PostgreSQL's `synchronous_standby_names`, a failover to that standby loses none, at the cost of slower writes. Either way it needs nothing from you, but expect the load of every browser downloading its entities again. A normal restart of PostgreSQL loses nothing, so browsers just catch up.
+Every browser also downloads its entities again after PostgreSQL crashes, or when a standby takes over from the main database. With PostgreSQL's default settings a crash loses no confirmed write, but Hologram can't tell, so it refills to be safe. A standby that replicates asynchronously, the default on most hosts, can be a few moments behind, and writes the server confirmed in that window are lost as after a restore. With synchronous replication, set with PostgreSQL's `synchronous_standby_names`, a failover to that standby loses none, at the cost of slower writes. Either way it needs nothing from you, but expect the load of every browser downloading its entities again. A normal restart of PostgreSQL loses nothing, so browsers just catch up. Right after PostgreSQL restarts, crashes, fails over or is restored, `server_created_seq` and `server_updated_seq` read as `nil` for a moment, until the server has checked that no write was lost.
 
 The app has to connect to the main database, not to a read replica, and it can't send its reads to a replica yet.
 

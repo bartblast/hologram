@@ -11,6 +11,7 @@ defmodule Hologram.Realtime.SSE do
   alias Hologram.DB.QueryCache
   alias Hologram.Entity.Model
   alias Hologram.LiveReload
+  alias Hologram.Migration.History
   alias Hologram.Policy
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
@@ -420,12 +421,32 @@ defmodule Hologram.Realtime.SSE do
       # (a registry restart empties the table while streams live on) - and applying
       # against a missing entry would park this pump for the whole attach window.
       # Staying silent leaves the ask to the requester's republish cadence instead.
-      {:apply_deltas_remote, instance_id, adds, drops, authorizing_user_id, reply_to, waiter_ref} ->
+      #
+      # The ask keeps the shape of earlier releases so their holders still apply it during a
+      # rolling deploy, which is why the last slot carries two things: the asker's waiter ref
+      # and the time the command started, as a pair. The pair gates the deltas, so a command
+      # that began before this tab's page moved on is refused here, as it would be on the
+      # asker's node. A bare ref is an ask from a node on an earlier release, which carries
+      # no start time and so applies ungated. The slot goes back unchanged either way, since
+      # that's what the asker finds its waiter by.
+      {:apply_deltas_remote, instance_id, adds, drops, authorizing_user_id, reply_to, slot} ->
         if SubscriptionRegistry.bindings_of(instance_id) do
-          result =
-            SubscriptionRegistry.apply_deltas(instance_id, adds, drops, authorizing_user_id)
+          started_at =
+            case slot do
+              {_waiter_ref, started_at} -> started_at
+              _waiter_ref -> nil
+            end
 
-          send(reply_to, {:apply_deltas_remote_reply, instance_id, waiter_ref, result})
+          result =
+            SubscriptionRegistry.apply_deltas(
+              instance_id,
+              adds,
+              drops,
+              authorizing_user_id,
+              started_at
+            )
+
+          send(reply_to, {:apply_deltas_remote_reply, instance_id, slot, result})
         end
 
         {:cont, conn}
@@ -687,8 +708,11 @@ defmodule Hologram.Realtime.SSE do
     # holds no rows of a type added since. Which of them sync lazily: a client filled while one
     # synced whole holds rows no query of its asks for. Whether its browser checks permissions: a
     # client filled without the checks holds rows carrying no verdicts. And the model the rows were
-    # read under, which a migration can change at rest. Read once, so the place and the check of an
-    # old client's lens below are of one model.
+    # read under, which a migration can change at rest - named by the build's client digest, as a
+    # migration that ends at the same model can change what its rows mean. The model digest is read
+    # once for the checks of an old client's lens below. The client digest reads the model on its
+    # own, so a model swapped in between, which only a dev reload does, has the place name the
+    # newer one.
     data_model_digest = Model.digest()
 
     lazy_types = Enum.filter(synced_types, &QueryCache.lazy?/1)
@@ -698,7 +722,7 @@ defmodule Hologram.Realtime.SSE do
         synced_types,
         lazy_types,
         QueryCache.permission_checking?(),
-        data_model_digest
+        History.client_digest()
       )
 
     resumes = resume? and cursor != nil
@@ -1631,7 +1655,7 @@ defmodule Hologram.Realtime.SSE do
   # A client that greets with no model reads no rows.
   defp of_current_model?(conn) do
     case greeting(conn) do
-      %{data_model_digest: data_model_digest} -> data_model_digest == Model.digest()
+      %{data_model_digest: data_model_digest} -> data_model_digest == History.client_digest()
       _no_greeting -> true
     end
   end

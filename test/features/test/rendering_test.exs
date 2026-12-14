@@ -6,6 +6,8 @@ defmodule HologramFeatureTests.RenderingTest do
   alias HologramFeatureTests.Components.Rendering.UndefinedVarComponent
   alias HologramFeatureTests.Rendering.DefaultInitPage
   alias HologramFeatureTests.Rendering.NestingPage
+  alias HologramFeatureTests.Rendering.NoscriptLinkPage
+  alias HologramFeatureTests.Rendering.NoscriptPage
   alias HologramFeatureTests.Rendering.Page1
   alias HologramFeatureTests.Rendering.Page2
   alias HologramFeatureTests.Rendering.Page3
@@ -14,6 +16,45 @@ defmodule HologramFeatureTests.RenderingTest do
   alias HologramFeatureTests.Rendering.PropValidationPage
   alias HologramFeatureTests.Rendering.StateDefaultsPage
   alias HologramFeatureTests.Rendering.UndefinedVarPage
+
+  # With JavaScript on, the browser parses a noscript's content as one text node, so nothing in it
+  # loads. Returns what the page holds: the noscript's child node types and text, how many img
+  # elements sit inside any noscript, and whether the pixel was requested.
+  @noscript_script """
+  const noscript = document.querySelector("noscript");
+
+  return {
+    childTypes: Array.from(noscript.childNodes, (node) => node.nodeName),
+    text: noscript.textContent,
+    imgCount: document.querySelectorAll("noscript img").length,
+    pixelRequested: performance
+      .getEntriesByType("resource")
+      .some((entry) => entry.name.includes("/hologram-test-noscript-pixel.gif"))
+  };
+  """
+
+  @noscript_state %{
+    "childTypes" => ["#text"],
+    "text" => ~s(<img src="/hologram-test-noscript-pixel.gif" />),
+    "imgCount" => 0,
+    "pixelRequested" => false
+  }
+
+  describe "noscript content" do
+    feature "stays text on a full page load", %{session: session} do
+      session
+      |> visit(NoscriptPage)
+      |> execute_script(@noscript_script, [], fn state -> assert state == @noscript_state end)
+    end
+
+    feature "stays text after a navigation", %{session: session} do
+      session
+      |> visit(NoscriptLinkPage)
+      |> click(link("Noscript page link"))
+      |> assert_page(NoscriptPage)
+      |> execute_script(@noscript_script, [], fn state -> assert state == @noscript_state end)
+    end
+  end
 
   feature "root element without attributes", %{session: session} do
     session
