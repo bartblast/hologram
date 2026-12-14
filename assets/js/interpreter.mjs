@@ -385,17 +385,20 @@ export default class Interpreter {
       return term1TypeOrder < term2TypeOrder ? -1 : 1;
     }
 
-    switch (term1.type) {
+    switch (Type.typeOf(term1)) {
       case "atom":
-        return StringOrder.compare(term1.value, term2.value);
+        return StringOrder.compare(
+          Type.atomToString(term1),
+          Type.atomToString(term2),
+        );
 
       case "float":
-      case "integer":
-        return term1.value == term2.value
-          ? 0
-          : term1.value < term2.value
-            ? -1
-            : 1;
+      case "integer": {
+        const value1 = Type.numberValue(term1);
+        const value2 = Type.numberValue(term2);
+
+        return value1 == value2 ? 0 : value1 < value2 ? -1 : 1;
+      }
 
       case "bitstring":
         return Bitstring.compare(term1, term2);
@@ -732,7 +735,7 @@ export default class Interpreter {
 
   // See type ordering spec: https://hexdocs.pm/elixir/main/Kernel.html#module-term-ordering
   static getStructuralComparisonTypeOrder(term) {
-    switch (term.type) {
+    switch (Type.typeOf(term)) {
       case "anonymous_function":
         return 4;
 
@@ -848,12 +851,17 @@ export default class Interpreter {
 
   static isEqual(left, right) {
     if (Type.isNumber(left)) {
-      return Type.isNumber(right) && left.value == right.value;
+      return (
+        Type.isNumber(right) &&
+        Type.numberValue(left) == Type.numberValue(right)
+      );
     }
 
-    if (left.type !== right.type) return false;
+    const leftType = Type.typeOf(left);
 
-    switch (left.type) {
+    if (leftType !== Type.typeOf(right)) return false;
+
+    switch (leftType) {
       case "list":
         return $.#areListsEqual(left, right);
 
@@ -861,7 +869,10 @@ export default class Interpreter {
         return $.#areMapsEqual(left, right);
 
       case "tuple":
-        return $.#areCollectionsItemsEqual(left.data, right.data);
+        return $.#areCollectionsItemsEqual(
+          Type.tupleToArray(left),
+          Type.tupleToArray(right),
+        );
 
       default:
         return $.isStrictlyEqual(left, right);
@@ -873,14 +884,14 @@ export default class Interpreter {
   }
 
   static isStrictlyEqual(left, right) {
-    const leftType = left.type;
+    const leftType = Type.typeOf(left);
 
-    if (leftType !== right.type) return false;
+    if (leftType !== Type.typeOf(right)) return false;
 
     // Cases ordered by expected frequency (most common first)
     switch (leftType) {
       case "atom":
-        return left.value === right.value;
+        return Type.atomToString(left) === Type.atomToString(right);
 
       case "map":
         return $.#areMapsStrictlyEqual(left, right);
@@ -892,16 +903,19 @@ export default class Interpreter {
         return $.#areListsStrictlyEqual(left, right);
 
       case "integer":
-        return left.value === right.value;
+        return Type.integerToBigInt(left) === Type.integerToBigInt(right);
 
       case "tuple":
-        return $.#areCollectionsItemsStrictlyEqual(left.data, right.data);
+        return $.#areCollectionsItemsStrictlyEqual(
+          Type.tupleToArray(left),
+          Type.tupleToArray(right),
+        );
 
       case "anonymous_function":
         return $.#areFunctionsEqual(left, right);
 
       case "float":
-        return left.value === right.value;
+        return Type.floatToNumber(left) === Type.floatToNumber(right);
 
       case "pid":
         return $.#areIdentifiersEqual(left, right);
@@ -1729,25 +1743,24 @@ export default class Interpreter {
   }
 
   static #areBitstringsEqual(bitstring1, bitstring2) {
-    // Text is false once the bytes failed to decode, so only a string says
-    // they are text. Two binaries that both failed to decode are compared by
-    // their bytes.
-    if (
-      typeof bitstring1.text === "string" &&
-      bitstring1.text === bitstring2.text
-    ) {
+    // Cached text is null when the bytes weren't decoded or failed to
+    // decode. Two binaries that both failed to decode are compared by their
+    // bytes.
+    const text1 = Bitstring.cachedText(bitstring1);
+
+    if (text1 !== null && text1 === Bitstring.cachedText(bitstring2)) {
       return true;
     }
 
-    if (bitstring1.leftoverBitCount !== bitstring2.leftoverBitCount) {
+    if (
+      Bitstring.leftoverBitCount(bitstring1) !==
+      Bitstring.leftoverBitCount(bitstring2)
+    ) {
       return false;
     }
 
-    Bitstring.maybeSetBytesFromText(bitstring1);
-    const bytes1 = bitstring1.bytes;
-
-    Bitstring.maybeSetBytesFromText(bitstring2);
-    const bytes2 = bitstring2.bytes;
+    const bytes1 = Bitstring.toBytes(bitstring1);
+    const bytes2 = Bitstring.toBytes(bitstring2);
 
     if (bytes1.length !== bytes2.length) {
       return false;
@@ -1811,31 +1824,54 @@ export default class Interpreter {
   }
 
   static #areListsEqual(list1, list2) {
-    return (
-      $.#areCollectionsItemsEqual(list1.data, list2.data) &&
-      list1.isProper === list2.isProper
-    );
+    if (Type.isProperList(list1) !== Type.isProperList(list2)) return false;
+
+    const length = Type.listLength(list1);
+
+    if (length !== Type.listLength(list2)) return false;
+
+    const items1 = Type.listItems(list1);
+    const items2 = Type.listItems(list2);
+
+    for (let i = 0; i < length; ++i) {
+      if (!$.isEqual($.#nextListItem(items1), $.#nextListItem(items2))) {
+        return false;
+      }
+    }
+
+    return true;
   }
 
   static #areListsStrictlyEqual(list1, list2) {
-    return (
-      $.#areCollectionsItemsStrictlyEqual(list1.data, list2.data) &&
-      list1.isProper === list2.isProper
-    );
+    if (Type.isProperList(list1) !== Type.isProperList(list2)) return false;
+
+    const length = Type.listLength(list1);
+
+    if (length !== Type.listLength(list2)) return false;
+
+    const items1 = Type.listItems(list1);
+    const items2 = Type.listItems(list2);
+
+    for (let i = 0; i < length; ++i) {
+      if (
+        !$.isStrictlyEqual($.#nextListItem(items1), $.#nextListItem(items2))
+      ) {
+        return false;
+      }
+    }
+
+    return true;
   }
 
+  // Keys match by their encoded form inside the accessors, so 1 and 1.0
+  // stay different keys.
   static #areMapsEqual(map1, map2) {
-    const data1 = map1.data;
-    const data2 = map2.data;
+    if (Type.mapSize(map1) !== Type.mapSize(map2)) return false;
 
-    const keys = Object.keys(data1);
+    for (const [key, value1] of Type.mapEntries(map1)) {
+      const value2 = Type.mapGet(map2, key);
 
-    if (keys.length !== Object.keys(data2).length) return false;
-
-    for (let i = 0; i < keys.length; ++i) {
-      const key = keys[i];
-
-      if (!(key in data2) || !$.isEqual(data1[key][1], data2[key][1])) {
+      if (value2 === undefined || !$.isEqual(value1, value2)) {
         return false;
       }
     }
@@ -1844,17 +1880,12 @@ export default class Interpreter {
   }
 
   static #areMapsStrictlyEqual(map1, map2) {
-    const data1 = map1.data;
-    const data2 = map2.data;
+    if (Type.mapSize(map1) !== Type.mapSize(map2)) return false;
 
-    const keys = Object.keys(data1);
+    for (const [key, value1] of Type.mapEntries(map1)) {
+      const value2 = Type.mapGet(map2, key);
 
-    if (keys.length !== Object.keys(data2).length) return false;
-
-    for (let i = 0; i < keys.length; ++i) {
-      const key = keys[i];
-
-      if (!(key in data2) || !$.isStrictlyEqual(data1[key][1], data2[key][1])) {
+      if (value2 === undefined || !$.isStrictlyEqual(value1, value2)) {
         return false;
       }
     }
@@ -2103,18 +2134,22 @@ export default class Interpreter {
   // list's tail is its last stored item, and elements remaining in the
   // longer list form a nonempty list tail.
   static #compareLists(list1, list2) {
-    const elementCount1 = list1.isProper
-      ? list1.data.length
-      : list1.data.length - 1;
+    const isProper1 = Type.isProperList(list1);
+    const isProper2 = Type.isProperList(list2);
 
-    const elementCount2 = list2.isProper
-      ? list2.data.length
-      : list2.data.length - 1;
+    const elementCount1 = Type.listLength(list1) - (isProper1 ? 0 : 1);
+    const elementCount2 = Type.listLength(list2) - (isProper2 ? 0 : 1);
 
     const sharedCount = Math.min(elementCount1, elementCount2);
 
+    const items1 = Type.listItems(list1);
+    const items2 = Type.listItems(list2);
+
     for (let i = 0; i < sharedCount; ++i) {
-      const itemOrder = Interpreter.compareTerms(list1.data[i], list2.data[i]);
+      const itemOrder = Interpreter.compareTerms(
+        Interpreter.#nextListItem(items1),
+        Interpreter.#nextListItem(items2),
+      );
 
       if (itemOrder !== 0) {
         return itemOrder;
@@ -2124,31 +2159,32 @@ export default class Interpreter {
     const exhausted1 = elementCount1 === sharedCount;
     const exhausted2 = elementCount2 === sharedCount;
 
+    // Past its elements, an improper list's iterator yields its tail next
     if (exhausted1 && exhausted2) {
-      if (list1.isProper && list2.isProper) return 0;
+      if (isProper1 && isProper2) return 0;
 
       // Neither tail is a nonempty list here, so this never recurses
-      const tail1 = list1.isProper ? Type.list() : list1.data.at(-1);
-      const tail2 = list2.isProper ? Type.list() : list2.data.at(-1);
+      const tail1 = isProper1 ? Type.list() : Interpreter.#nextListItem(items1);
+      const tail2 = isProper2 ? Type.list() : Interpreter.#nextListItem(items2);
 
       return Interpreter.compareTerms(tail1, tail2);
     }
 
     if (exhausted1) {
       // The empty tail precedes any nonempty list remainder
-      if (list1.isProper) return -1;
+      if (isProper1) return -1;
 
       return Interpreter.compareTerms(
-        list1.data.at(-1),
-        Interpreter.#listRemainder(list2, sharedCount),
+        Interpreter.#nextListItem(items1),
+        Type.listDrop(list2, sharedCount),
       );
     }
 
-    if (list2.isProper) return 1;
+    if (isProper2) return 1;
 
     return Interpreter.compareTerms(
-      Interpreter.#listRemainder(list1, sharedCount),
-      list2.data.at(-1),
+      Type.listDrop(list1, sharedCount),
+      Interpreter.#nextListItem(items2),
     );
   }
 
@@ -2165,14 +2201,17 @@ export default class Interpreter {
   }
 
   static #compareTuples(tuple1, tuple2) {
-    if (tuple1.data.length !== tuple2.data.length) {
-      return tuple1.data.length < tuple2.data.length ? -1 : 1;
+    const size1 = Type.tupleSize(tuple1);
+    const size2 = Type.tupleSize(tuple2);
+
+    if (size1 !== size2) {
+      return size1 < size2 ? -1 : 1;
     }
 
-    for (let i = 0; i < tuple1.data.length; ++i) {
+    for (let i = 0; i < size1; ++i) {
       const itemOrder = Interpreter.compareTerms(
-        tuple1.data[i],
-        tuple2.data[i],
+        Type.tupleGet(tuple1, i),
+        Type.tupleGet(tuple2, i),
       );
 
       if (itemOrder !== 0) {
@@ -2600,14 +2639,6 @@ export default class Interpreter {
     );
   }
 
-  // Returns the nonempty list formed by the list's items from the given
-  // index on, preserving an improper tail.
-  static #listRemainder(list, fromIndex) {
-    const data = list.data.slice(fromIndex);
-
-    return list.isProper ? Type.list(data) : Type.improperList(data);
-  }
-
   // TODO: reenable when debug mode is implemented
   // static #logFunctionCall(mfa, args) {
   //   Console.startGroup(mfa);
@@ -2856,6 +2887,12 @@ export default class Interpreter {
     }
 
     return right;
+  }
+
+  // Lockstep list walks call it in counted loops, never for...of with break,
+  // which would finish the iterator.
+  static #nextListItem(items) {
+    return items.next().value;
   }
 
   static #raiseCondClauseError() {

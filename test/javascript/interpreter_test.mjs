@@ -1699,6 +1699,28 @@ describe("Interpreter", () => {
 
         assert.equal(result, 1);
       });
+
+      it("list remainder follows integer tail", () => {
+        const result = Interpreter.compareTerms(
+          Type.list([Type.integer(1), Type.integer(2)]),
+          Type.improperList([Type.integer(1), Type.integer(2)]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("atom tail precedes improper list remainder", () => {
+        const result = Interpreter.compareTerms(
+          Type.improperList([Type.integer(1), Type.atom("x")]),
+          Type.improperList([
+            Type.integer(1),
+            Type.integer(2),
+            Type.integer(3),
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
     });
 
     describe("number types (float or integer)", () => {
@@ -5666,6 +5688,14 @@ describe("Interpreter", () => {
       assert.isFalse(Interpreter.isEqual(left, right));
     });
 
+    // [1] == [1.0, 2]
+    it("returns false for boxed lists of different lengths", () => {
+      const left = Type.list([Type.integer(1)]);
+      const right = Type.list([Type.float(1.0), Type.integer(2)]);
+
+      assert.isFalse(Interpreter.isEqual(left, right));
+    });
+
     // {1} == {1.0}
     it("returns true for a boxed tuple holding an integer equal to a tuple holding a float", () => {
       const left = Type.tuple([Type.integer(1)]);
@@ -6034,6 +6064,27 @@ describe("Interpreter", () => {
         const list2 = Type.list([Type.integer(1), Type.float(3.45)]);
 
         assert.isFalse(isStrictlyEqual(list1, list2));
+      });
+
+      it("different lengths", () => {
+        const list1 = Type.list([Type.integer(1)]);
+        const list2 = Type.list([Type.integer(1), Type.integer(2)]);
+
+        assert.isFalse(isStrictlyEqual(list1, list2));
+      });
+
+      it("proper and improper with the same items", () => {
+        const list1 = Type.list([Type.integer(1), Type.integer(2)]);
+        const list2 = Type.improperList([Type.integer(1), Type.integer(2)]);
+
+        assert.isFalse(isStrictlyEqual(list1, list2));
+      });
+
+      it("equal improper", () => {
+        const list1 = Type.improperList([Type.integer(1), Type.integer(2)]);
+        const list2 = Type.improperList([Type.integer(1), Type.integer(2)]);
+
+        assert.isTrue(isStrictlyEqual(list1, list2));
       });
     });
 
