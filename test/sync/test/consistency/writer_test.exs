@@ -6,10 +6,12 @@ defmodule HologramSyncTests.Consistency.WriterTest do
 
   alias Hologram.DB
   alias Hologram.DB.Connection
+  alias Hologram.Entity
   alias HologramSyncTests.Consistency.Checks
   alias HologramSyncTests.Consistency.Client
   alias HologramSyncTests.Consistency.History
   alias HologramSyncTests.Consistency.Writer
+  alias HologramSyncTests.Entities.Board
   alias HologramSyncTests.Entities.Card
   alias HologramSyncTests.Entities.Tag
   alias HologramSyncTests.Entities.User
@@ -134,6 +136,59 @@ defmodule HologramSyncTests.Consistency.WriterTest do
     assert [_leak] = Checks.leaks([stale], History.entries(history), member.id)
   end
 
+  # The batch commits between two writers, so its entry sits between theirs in lock order, with the
+  # state it leaves and the serials its log entries hold.
+  test "adds a write batch the server lands to the history, read under the commit lock", %{
+    history: history
+  } do
+    assert {:committed, seed} = Writer.commit(history, :seed, [{"fixture", &write_fixture/0, 0}])
+    install_batch_hook(history)
+
+    [member] = read_where(User, :name, "member")
+    [board] = read_where(Board, :name, "open")
+    session = SyncClient.load_page(base_url(), "/consistency/#{member.id}")
+    replica_id = session.boot_data["replicaId"]
+
+    assert {:ok, 200, %{"status" => "confirmed"}} =
+             post_rename(session, board, "renamed by batch")
+
+    assert {:committed, after_batch} = Writer.commit(history, :after, [create_tag("after", 0)])
+
+    assert [^seed, batch_entry, ^after_batch] = History.entries(history)
+
+    assert %{
+             batch: {^replica_id, 1},
+             committed_at: :infinity,
+             ops: [op],
+             writer: writer
+           } = batch_entry
+
+    assert writer == "batch #{replica_id}/1"
+
+    assert op == "client_update #{inspect(Board)} #{board.id} name renamed by batch"
+    assert seed.max_seq < batch_entry.min_seq
+    assert batch_entry.max_seq < after_batch.min_seq
+    assert seed.lock_order < batch_entry.lock_order
+    assert batch_entry.lock_order < after_batch.lock_order
+    assert get_in(batch_entry.state, [:rows, Board, board.id, "name"]) == "renamed by batch"
+    assert get_in(seed.state, [:rows, Board, board.id, "name"]) == "open"
+  end
+
+  # A type-wide viewer reads every board but may write none.
+  test "adds nothing for a write batch the server refuses", %{history: history} do
+    assert {:committed, seed} = Writer.commit(history, :seed, [{"fixture", &write_fixture/0, 0}])
+    install_batch_hook(history)
+
+    [wide_viewer] = read_where(User, :name, "wide_viewer")
+    [board] = read_where(Board, :name, "open")
+    session = SyncClient.load_page(base_url(), "/consistency/#{wide_viewer.id}")
+
+    assert {:ok, 200, %{"status" => "rejected"}} = post_rename(session, board, "refused")
+
+    assert History.entries(history) == [seed]
+    assert [%{name: "open"}] = read_where(Board, :name, "open")
+  end
+
   defp await_lock_waiter(attempts \\ 250) do
     {:ok, %{rows: [[waiting]]}} =
       Connection.query(
@@ -156,6 +211,28 @@ defmodule HologramSyncTests.Consistency.WriterTest do
         Process.sleep(20)
         await_lock_waiter(attempts - 1)
     end
+  end
+
+  defp install_batch_hook(history) do
+    Application.put_env(:hologram, :__write_batch_before_commit__, Writer.batch_hook(history))
+    on_exit(fn -> Application.delete_env(:hologram, :__write_batch_before_commit__) end)
+  end
+
+  defp post_rename(session, board, name) do
+    revision = board.__meta__.revisions.name
+
+    write = %{
+      "op" => "update",
+      "entity_type" => inspect(Board),
+      "entity_id" => board.id,
+      "new_data" => %{"name" => name},
+      "base_revisions" => %{"name" => revision},
+      "stamp" => max(System.os_time(:microsecond), revision + 1)
+    }
+
+    batch = %{batch_id: Entity.generate_id(), seq: 1, writes: [write]}
+
+    SyncClient.post_write_batch(base_url(), session, batch, 10_000)
   end
 
   defp create_tag(name, hold_ms) do

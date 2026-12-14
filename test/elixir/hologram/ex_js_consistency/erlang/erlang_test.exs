@@ -165,6 +165,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.++([], [1, 2]) == [1, 2]
     end
 
+    test "first list is empty and the second argument is an improper list" do
+      assert :erlang.++([], [2 | 3]) == [2 | 3]
+    end
+
+    test "first list is empty and the second argument is not a list" do
+      assert :erlang.++([], 3) == 3
+    end
+
     test "second list is empty" do
       assert :erlang.++([1, 2], []) == [1, 2]
     end
@@ -209,7 +217,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
 
     test "0.0 (float)" do
-      assert :erlang.-(0.0) == 0.0
+      number = wrap_term(0.0)
+      assert :erlang.-(number) === -0.0
+    end
+
+    test "-0.0 (float)" do
+      number = wrap_term(-0.0)
+      assert :erlang.-(number) === 0.0
     end
 
     test "0 (integer)" do
@@ -4142,6 +4156,35 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.div(0, 5) === 0
     end
 
+    test "divides an integer above JS Number.MAX_SAFE_INTEGER" do
+      # Number.MAX_SAFE_INTEGER == 9_007_199_254_740_991
+      assert :erlang.div(9_007_199_254_740_993, 3) === 3_002_399_751_580_331
+    end
+
+    test "truncates toward zero for a negative integer above JS Number.MAX_SAFE_INTEGER" do
+      # Number.MAX_SAFE_INTEGER == 9_007_199_254_740_991
+      assert :erlang.div(-1_208_925_819_614_629_174_706_176, 3) ===
+               -402_975_273_204_876_391_568_725
+    end
+
+    test "divides by a divisor above JS Number.MAX_SAFE_INTEGER" do
+      # Number.MAX_SAFE_INTEGER == 9_007_199_254_740_991
+      assert :erlang.div(1_208_925_819_614_629_174_706_176, 1_152_921_504_606_846_977) ===
+               1_048_575
+    end
+
+    test "returns 0 when an integer above JS Number.MAX_SAFE_INTEGER is divided by a larger one" do
+      # Number.MAX_SAFE_INTEGER == 9_007_199_254_740_991
+      assert :erlang.div(9_007_199_254_740_995, 9_007_199_254_740_996) === 0
+    end
+
+    test "divides integers above the float range" do
+      dividend = Integer.pow(2, 2000)
+      divisor = Integer.pow(2, 1990)
+
+      assert :erlang.div(dividend, divisor) === 1024
+    end
+
     test "raises ArithmeticError when dividing by zero" do
       assert_error ArithmeticError, "bad argument in arithmetic expression: div(5, 0)", fn ->
         assert :erlang.div(5, 0)
@@ -6021,6 +6064,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "list of binaries" do
       assert :erlang.list_to_binary([<<1, 2>>, <<3, 4>>]) == <<1, 2, 3, 4>>
+    end
+
+    test "binary that isn't valid UTF-8, text already read, and text binary" do
+      assert :erlang.list_to_binary([<<255, 254>>, "a"]) == <<255, 254, 97>>
     end
 
     test "nested list" do

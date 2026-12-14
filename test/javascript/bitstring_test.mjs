@@ -3,6 +3,7 @@
 import {
   assert,
   assertBoxedError,
+  assertBoxedStrictEqual,
   defineRuntimeGlobals,
 } from "./support/helpers.mjs";
 
@@ -486,6 +487,26 @@ describe("Bitstring", () => {
         text: null,
         bytes: new Uint8Array([97, 98, 99, 224]),
         leftoverBitCount: 3,
+        hex: null,
+      };
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("concatenates binary that isn't valid UTF-8, text already read, with text bitstring", () => {
+      const bs1 = Bitstring.fromBytes([255, 254]);
+      Bitstring.maybeSetTextFromBytes(bs1);
+      assert.isFalse(bs1.text);
+
+      const bs2 = Bitstring.fromText("a");
+
+      const result = Bitstring.concat([bs1, bs2]);
+
+      const expected = {
+        type: "bitstring",
+        text: null,
+        bytes: new Uint8Array([255, 254, 97]),
+        leftoverBitCount: 0,
         hex: null,
       };
 
@@ -1657,6 +1678,21 @@ describe("Bitstring", () => {
 
       assert.deepStrictEqual(result, expected);
     });
+
+    it("creates a bitstring from a segment with binary that isn't valid UTF-8, text already read, and a string-valued segment", () => {
+      const value = Bitstring.fromBytes([255, 254]);
+      Bitstring.maybeSetTextFromBytes(value);
+      assert.isFalse(value.text);
+
+      const segments = [
+        Type.bitstringSegment(value, {type: "binary"}),
+        Type.bitstringSegment(Type.string("a"), {type: "binary"}),
+      ];
+
+      const result = Bitstring.fromSegments(segments);
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([255, 254, 97]));
+    });
   });
 
   describe("fromSegmentWithBitstringValue()", () => {
@@ -1668,7 +1704,7 @@ describe("Bitstring", () => {
       assert.equal(result, value);
     });
 
-    it("when size is specified", () => {
+    it("bitstring segment with size", () => {
       const value = Bitstring.fromBytes([0xaa, 0xbb, 0xcc]); // 10101010, 10111011, 11001100
 
       const segment = Type.bitstringSegment(value, {
@@ -1682,6 +1718,46 @@ describe("Bitstring", () => {
       expected.leftoverBitCount = 4;
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("binary segment with size, value with bytes", () => {
+      const value = Bitstring.fromBytes([0xaa, 0xbb, 0xcc]);
+
+      const segment = Type.bitstringSegment(value, {
+        type: "binary",
+        size: Type.integer(2),
+      });
+
+      const result = Bitstring.fromSegmentWithBitstringValue(segment);
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([0xaa, 0xbb]));
+    });
+
+    it("binary segment with size and explicit unit", () => {
+      const value = Bitstring.fromBytes([0xaa, 0xbb, 0xcc, 0xdd]);
+
+      const segment = Type.bitstringSegment(value, {
+        type: "binary",
+        size: Type.integer(1),
+        unit: 16n,
+      });
+
+      const result = Bitstring.fromSegmentWithBitstringValue(segment);
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([0xaa, 0xbb]));
+    });
+
+    it("binary segment with size, value with text only", () => {
+      const value = Type.bitstring("abc");
+
+      const segment = Type.bitstringSegment(value, {
+        type: "binary",
+        size: Type.integer(1),
+      });
+
+      const result = Bitstring.fromSegmentWithBitstringValue(segment);
+
+      assertBoxedStrictEqual(result, Type.bitstring("a"));
     });
   });
 
@@ -3419,7 +3495,7 @@ describe("Bitstring", () => {
                   assert.deepStrictEqual(result, expected);
                 });
 
-                it("big-endian", () => {
+                it("little-endian", () => {
                   // 44 bits
                   const segment = Type.bitstringSegment(
                     Type.integer(-266720240028243),
@@ -3437,6 +3513,261 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([173, 181, 214, 90, 107]),
+                    leftoverBitCount: 0,
+                    hex: null,
+                  };
+
+                  assert.deepStrictEqual(result, expected);
+                });
+              });
+            });
+
+            describe("value under 2^32", () => {
+              describe("positive", () => {
+                it("big-endian", () => {
+                  const segment = Type.bitstringSegment(
+                    Type.integer(305419896),
+                    {
+                      type: "integer",
+                      size: Type.integer(20),
+                      unit: 2n,
+                      endianness: "big",
+                    },
+                  );
+
+                  const result = Bitstring.fromSegmentWithIntegerValue(segment);
+
+                  const expected = {
+                    type: "bitstring",
+                    text: null,
+                    bytes: new Uint8Array([0, 18, 52, 86, 120]),
+                    leftoverBitCount: 0,
+                    hex: null,
+                  };
+
+                  assert.deepStrictEqual(result, expected);
+                });
+
+                it("little-endian", () => {
+                  const segment = Type.bitstringSegment(
+                    Type.integer(305419896),
+                    {
+                      type: "integer",
+                      size: Type.integer(20),
+                      unit: 2n,
+                      endianness: "little",
+                    },
+                  );
+
+                  const result = Bitstring.fromSegmentWithIntegerValue(segment);
+
+                  const expected = {
+                    type: "bitstring",
+                    text: null,
+                    bytes: new Uint8Array([120, 86, 52, 18, 0]),
+                    leftoverBitCount: 0,
+                    hex: null,
+                  };
+
+                  assert.deepStrictEqual(result, expected);
+                });
+              });
+
+              describe("negative", () => {
+                it("big-endian", () => {
+                  const segment = Type.bitstringSegment(
+                    Type.integer(-305419896),
+                    {
+                      type: "integer",
+                      size: Type.integer(20),
+                      unit: 2n,
+                      endianness: "big",
+                    },
+                  );
+
+                  const result = Bitstring.fromSegmentWithIntegerValue(segment);
+
+                  const expected = {
+                    type: "bitstring",
+                    text: null,
+                    bytes: new Uint8Array([255, 237, 203, 169, 136]),
+                    leftoverBitCount: 0,
+                    hex: null,
+                  };
+
+                  assert.deepStrictEqual(result, expected);
+                });
+
+                it("little-endian", () => {
+                  const segment = Type.bitstringSegment(
+                    Type.integer(-305419896),
+                    {
+                      type: "integer",
+                      size: Type.integer(20),
+                      unit: 2n,
+                      endianness: "little",
+                    },
+                  );
+
+                  const result = Bitstring.fromSegmentWithIntegerValue(segment);
+
+                  const expected = {
+                    type: "bitstring",
+                    text: null,
+                    bytes: new Uint8Array([136, 169, 203, 237, 255]),
+                    leftoverBitCount: 0,
+                    hex: null,
+                  };
+
+                  assert.deepStrictEqual(result, expected);
+                });
+              });
+            });
+          });
+
+          describe("stored in 64 bits", () => {
+            describe("value under 2^32", () => {
+              describe("positive", () => {
+                it("big-endian", () => {
+                  const segment = Type.bitstringSegment(Type.integer(1), {
+                    type: "integer",
+                    size: Type.integer(32),
+                    unit: 2n,
+                    endianness: "big",
+                  });
+
+                  const result = Bitstring.fromSegmentWithIntegerValue(segment);
+
+                  const expected = {
+                    type: "bitstring",
+                    text: null,
+                    bytes: new Uint8Array([0, 0, 0, 0, 0, 0, 0, 1]),
+                    leftoverBitCount: 0,
+                    hex: null,
+                  };
+
+                  assert.deepStrictEqual(result, expected);
+                });
+
+                it("little-endian", () => {
+                  const segment = Type.bitstringSegment(Type.integer(1), {
+                    type: "integer",
+                    size: Type.integer(32),
+                    unit: 2n,
+                    endianness: "little",
+                  });
+
+                  const result = Bitstring.fromSegmentWithIntegerValue(segment);
+
+                  const expected = {
+                    type: "bitstring",
+                    text: null,
+                    bytes: new Uint8Array([1, 0, 0, 0, 0, 0, 0, 0]),
+                    leftoverBitCount: 0,
+                    hex: null,
+                  };
+
+                  assert.deepStrictEqual(result, expected);
+                });
+              });
+
+              describe("negative", () => {
+                it("big-endian", () => {
+                  const segment = Type.bitstringSegment(Type.integer(-1), {
+                    type: "integer",
+                    size: Type.integer(32),
+                    unit: 2n,
+                    endianness: "big",
+                  });
+
+                  const result = Bitstring.fromSegmentWithIntegerValue(segment);
+
+                  const expected = {
+                    type: "bitstring",
+                    text: null,
+                    bytes: new Uint8Array([
+                      255, 255, 255, 255, 255, 255, 255, 255,
+                    ]),
+                    leftoverBitCount: 0,
+                    hex: null,
+                  };
+
+                  assert.deepStrictEqual(result, expected);
+                });
+
+                it("little-endian", () => {
+                  const segment = Type.bitstringSegment(Type.integer(-1), {
+                    type: "integer",
+                    size: Type.integer(32),
+                    unit: 2n,
+                    endianness: "little",
+                  });
+
+                  const result = Bitstring.fromSegmentWithIntegerValue(segment);
+
+                  const expected = {
+                    type: "bitstring",
+                    text: null,
+                    bytes: new Uint8Array([
+                      255, 255, 255, 255, 255, 255, 255, 255,
+                    ]),
+                    leftoverBitCount: 0,
+                    hex: null,
+                  };
+
+                  assert.deepStrictEqual(result, expected);
+                });
+              });
+            });
+          });
+
+          describe("stored in 1032 bits (divisor past 2^1023)", () => {
+            describe("negative", () => {
+              describe("big-endian", () => {
+                it("-1", () => {
+                  const segment = Type.bitstringSegment(Type.integer(-1), {
+                    type: "integer",
+                    size: Type.integer(516),
+                    unit: 2n,
+                    endianness: "big",
+                  });
+
+                  const result = Bitstring.fromSegmentWithIntegerValue(segment);
+
+                  const expected = {
+                    type: "bitstring",
+                    text: null,
+                    bytes: new Uint8Array(129).fill(255),
+                    leftoverBitCount: 0,
+                    hex: null,
+                  };
+
+                  assert.deepStrictEqual(result, expected);
+                });
+
+                it("-2^32", () => {
+                  const segment = Type.bitstringSegment(
+                    Type.integer(-4294967296),
+                    {
+                      type: "integer",
+                      size: Type.integer(516),
+                      unit: 2n,
+                      endianness: "big",
+                    },
+                  );
+
+                  const result = Bitstring.fromSegmentWithIntegerValue(segment);
+
+                  const expected = {
+                    type: "bitstring",
+                    text: null,
+                    bytes: new Uint8Array([
+                      ...new Array(125).fill(255),
+                      0,
+                      0,
+                      0,
+                      0,
+                    ]),
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4247,6 +4578,108 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([173, 181, 214, 90, 107, 208]),
+                    leftoverBitCount: 4,
+                    hex: null,
+                  };
+
+                  assert.deepStrictEqual(result, expected);
+                });
+              });
+            });
+
+            describe("value under 2^32", () => {
+              describe("positive", () => {
+                it("big-endian", () => {
+                  const segment = Type.bitstringSegment(
+                    Type.integer(305419896),
+                    {
+                      type: "integer",
+                      size: Type.integer(22),
+                      unit: 2n,
+                      endianness: "big",
+                    },
+                  );
+
+                  const result = Bitstring.fromSegmentWithIntegerValue(segment);
+
+                  const expected = {
+                    type: "bitstring",
+                    text: null,
+                    bytes: new Uint8Array([0, 1, 35, 69, 103, 128]),
+                    leftoverBitCount: 4,
+                    hex: null,
+                  };
+
+                  assert.deepStrictEqual(result, expected);
+                });
+
+                it("little-endian", () => {
+                  const segment = Type.bitstringSegment(
+                    Type.integer(305419896),
+                    {
+                      type: "integer",
+                      size: Type.integer(22),
+                      unit: 2n,
+                      endianness: "little",
+                    },
+                  );
+
+                  const result = Bitstring.fromSegmentWithIntegerValue(segment);
+
+                  const expected = {
+                    type: "bitstring",
+                    text: null,
+                    bytes: new Uint8Array([120, 86, 52, 18, 0, 0]),
+                    leftoverBitCount: 4,
+                    hex: null,
+                  };
+
+                  assert.deepStrictEqual(result, expected);
+                });
+              });
+
+              describe("negative", () => {
+                it("big-endian", () => {
+                  const segment = Type.bitstringSegment(
+                    Type.integer(-305419896),
+                    {
+                      type: "integer",
+                      size: Type.integer(22),
+                      unit: 2n,
+                      endianness: "big",
+                    },
+                  );
+
+                  const result = Bitstring.fromSegmentWithIntegerValue(segment);
+
+                  const expected = {
+                    type: "bitstring",
+                    text: null,
+                    bytes: new Uint8Array([255, 254, 220, 186, 152, 128]),
+                    leftoverBitCount: 4,
+                    hex: null,
+                  };
+
+                  assert.deepStrictEqual(result, expected);
+                });
+
+                it("little-endian", () => {
+                  const segment = Type.bitstringSegment(
+                    Type.integer(-305419896),
+                    {
+                      type: "integer",
+                      size: Type.integer(22),
+                      unit: 2n,
+                      endianness: "little",
+                    },
+                  );
+
+                  const result = Bitstring.fromSegmentWithIntegerValue(segment);
+
+                  const expected = {
+                    type: "bitstring",
+                    text: null,
+                    bytes: new Uint8Array([136, 169, 203, 237, 255, 240]),
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5651,6 +6084,16 @@ describe("Bitstring", () => {
       });
 
       assert.equal(Bitstring.resolveSegmentSize(segment), 3);
+    });
+
+    it("calculates size for binary segment with bitstring value that isn't valid UTF-8, text already read", () => {
+      const value = Bitstring.fromBytes([255, 254]);
+      Bitstring.maybeSetTextFromBytes(value);
+      assert.isFalse(value.text);
+
+      const segment = Type.bitstringSegment(value, {type: "binary"});
+
+      assert.equal(Bitstring.resolveSegmentSize(segment), 2);
     });
 
     it("returns 64 for float segments by default", () => {

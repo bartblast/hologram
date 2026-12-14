@@ -21,11 +21,13 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Entity.Metadata
   alias Hologram.Entity.Model
   alias Hologram.Entity.NotIncluded
+  alias Hologram.Migration.History
   alias Hologram.Migration.Loader
   alias Hologram.Policy
   alias Hologram.Policy.Edges
   alias Hologram.Query
   alias Hologram.Reflection
+  alias Hologram.Sync.Lens
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity12, as: ImplEntity12
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity3, as: ImplEntity3
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity4, as: ImplEntity4
@@ -64,8 +66,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module8
   alias Hologram.Test.Fixtures.Page.Module18, as: PageModule18
 
-  # The module is most of the lib suite's serial phase, so CI runs it in a job of its own (see the
-  # lib_tests matrix in .github/workflows/ci.yml).
+  # The module is most of the lib suite's serial phase, so CI runs it in a job of its own, split
+  # across two jobs on the slow tiers (see lib_compile_task_tests in .github/workflows/ci.yml).
   @moduletag :compile_task
 
   @lib_js_dir Path.join([Reflection.root_dir(), "assets", "js"])
@@ -1105,6 +1107,44 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
   end
 
+  defp unload(module) do
+    :code.delete(module)
+    :code.purge(module)
+  end
+
+  # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+  defp random_migration_module, do: Module.concat(random_module(), V20260813091522000)
+
+  # Writes the beam of a migration with the given body where the scan finds it: every directory on
+  # the code path named consolidated is scanned. Returns the beam's path.
+  defp write_migration_beam(module, body) do
+    beam_dir = Path.join([@tmp_dir, "migration_beams", "consolidated"])
+    beam_dir_charlist = String.to_charlist(beam_dir)
+
+    if beam_dir_charlist not in :code.get_path() do
+      clean_dir(beam_dir)
+      true = :code.add_patha(beam_dir_charlist)
+
+      on_exit(fn ->
+        :code.del_path(beam_dir_charlist)
+        File.rm_rf!(beam_dir)
+      end)
+    end
+
+    # An edit compiles the module again, without a redefinition warning: with the old beam on the
+    # code path, the compiler would load it again.
+    beam_path = Path.join(beam_dir, "#{module}.beam")
+    File.rm_rf!(beam_path)
+    unload(module)
+
+    code = "defmodule #{inspect(module)} do use Hologram.Migration\n#{body}\nend"
+    [{^module, bytecode}] = Code.compile_string(code, "app/migrations/20260813091522000.ex")
+
+    File.write!(beam_path, bytecode)
+
+    beam_path
+  end
+
   # What the compiler tracer records when the module is compiled: the bytes its beam holds.
   defp report_compiled(module) do
     Tracer.trace({:on_module, File.read!(:code.which(module)), :none}, %Macro.Env{module: module})
@@ -2125,6 +2165,89 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
     end
 
+    # A finalized migration moves the client digest the data model bundle carries though the data
+    # model stays (see Hologram.Compiler.build_sync_constants/3).
+    test "an added migration module derives the data layer again", %{opts: opts} do
+      run(opts)
+
+      module = random_migration_module()
+      write_migration_beam(module, "")
+
+      # Listed as the running build lists the release's migrations: from the applications that
+      # reach Hologram.
+      app = :hologram_compile_task_migration_fixture_app
+
+      :ok =
+        :application.load(
+          {:application, app,
+           applications: [:hologram],
+           description: ~c"fixture",
+           modules: [module],
+           registered: [],
+           vsn: ~c"0.0.0"}
+        )
+
+      on_exit(fn -> :application.unload(app) end)
+
+      assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
+
+      client_digest = History.client_digest(Model.digest(), ["20260813091522000"])
+
+      assert cache_state().data_layer.sync_constants_js =~ ~s/dataModelDigest: "#{client_digest}"/
+    end
+
+    # The bundle's client digest has to name the point the running build places it at, which lists
+    # the release's migrations from the applications that reach Hologram, not from the module info
+    # PLT.
+    test "leaves a migration no application reaching Hologram lists out of the client digest", %{
+      opts: opts
+    } do
+      run(opts)
+
+      module = random_migration_module()
+      write_migration_beam(module, "")
+
+      assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
+
+      assert cache_state().data_layer.sync_constants_js =~
+               ~s/dataModelDigest: "#{Model.digest()}"/
+    end
+
+    test "an edited migration module derives the data layer again", %{opts: opts} do
+      module = random_migration_module()
+      write_migration_beam(module, "")
+      run(opts)
+
+      write_migration_beam(module, "def edited?, do: true")
+
+      assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
+    end
+
+    # The edited module is no longer a migration, so only what it was before tells the compile that
+    # the bundle's migration versions moved.
+    test "a migration module edited into an ordinary one derives the data layer again", %{
+      opts: opts
+    } do
+      run(opts)
+
+      module = random_migration_module()
+      beam_path = write_migration_beam(module, "")
+      run(opts)
+
+      File.rm_rf!(beam_path)
+      unload(module)
+
+      [{^module, bytecode}] =
+        Code.compile_string(
+          "defmodule #{inspect(module)} do def edited?, do: true end",
+          "app/migrations/20260813091522000.ex"
+        )
+
+      File.write!(beam_path, bytecode)
+
+      assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
+    end
+
     # Another Hologram build can derive and render differently, so the bundle inputs moving is
     # reason enough, with no module edited.
     test "a run whose bundle inputs changed derives the data layer again", %{opts: opts} do
@@ -3020,6 +3143,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert :persistent_term.get({Edges, :index}, nil) == nil
     end
 
+    # A migration file added in dev can leave the model digest the lens is kept under unchanged.
+    test "a compile drops the kept lenses", %{opts: opts} do
+      on_exit(&Lens.reset_cache/0)
+
+      key = {Lens, :lens, Model.digest(), "20260813091522000"}
+      :persistent_term.put(key, :cached)
+
+      assert run(opts) == :ok
+
+      assert :persistent_term.get(key, nil) == nil
+    end
+
     # Read from the store, since a read through the model would fill an empty cache itself.
     test "a compile fills the model cache from its module info PLT", %{opts: opts} do
       Model.reset_caches()
@@ -3529,6 +3664,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
   end
 
   describe "kept compile state" do
+    # On the slow tiers CI runs these tests in a job apart from the module's other tests (see
+    # lib_compile_task_tests in .github/workflows/ci.yml).
+    @describetag :kept_compile_state
+
     setup do
       # Reset on the way out too: a test here can leave faked entries in the cache that nothing
       # rereads, such as a library module's, which no compile checks against its beam.
