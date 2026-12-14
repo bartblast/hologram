@@ -1,3 +1,4 @@
+/* eslint-disable hologram/no-term-field-access -- plain objects naming the fields a query reads, not terms */
 "use strict";
 
 import LocalDatabase from "./local_database.mjs";

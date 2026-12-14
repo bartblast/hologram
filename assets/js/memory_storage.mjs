@@ -1,3 +1,4 @@
+/* eslint-disable hologram/no-term-field-access -- a plain object store, not terms */
 "use strict";
 
 export default class MemoryStorage {

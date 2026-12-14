@@ -1,3 +1,4 @@
+/* eslint-disable hologram/no-term-field-access -- data layer records and model entries, not terms */
 "use strict";
 
 // The client's entity database: one plain table per entity type plus to-many relationship

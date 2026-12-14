@@ -93,23 +93,11 @@ export default [
 
       // Skip list
       // #2254 runtime
-      "assets/js/batches.mjs",
-      "assets/js/data_layer.mjs",
-      "assets/js/database_notice.mjs",
       "assets/js/deserializer.mjs",
-      "assets/js/durability.mjs",
       "assets/js/error_overlay.mjs",
       "assets/js/erts.mjs",
       "assets/js/identifier.mjs",
-      "assets/js/lazy_queries.mjs",
       "assets/js/literal_set.mjs",
-      "assets/js/local_database.mjs",
-      "assets/js/memory_storage.mjs",
-      "assets/js/model.mjs",
-      "assets/js/overlay.mjs",
-      "assets/js/query_check.mjs",
-      "assets/js/query_kernel.mjs",
-      "assets/js/reload_notice.mjs",
       "assets/js/sequence.mjs",
       "assets/js/serializer.mjs",
       "assets/js/stacktrace.mjs",
