@@ -4590,6 +4590,10 @@ describe("Erlang_Lists", () => {
     const fun = syncFunFixture(["elem", "acc"], doubleAndSum);
     const asyncFun = asyncFunFixture(["elem", "acc"], doubleAndSum, calls);
 
+    // An atom tail, so it can't be mistaken for the folded accumulator.
+    const tail = Type.atom("tail");
+    const atomTailList = Type.improperList([integer1, integer2, tail]);
+
     beforeEach(() => {
       calls.length = 0;
     });
@@ -4661,12 +4665,12 @@ describe("Erlang_Lists", () => {
 
     it("raises FunctionClauseError with the folded accumulator if the third argument is an improper list", async () => {
       await assertBoxedErrorAsync(
-        () => mapfoldl(asyncFun, acc, improperList),
+        () => mapfoldl(asyncFun, acc, atomTailList),
         "FunctionClauseError",
         buildFunctionClauseErrorMsg(":lists.mapfoldl_1/3", [
           asyncFun,
           integer3,
-          integer3,
+          tail,
         ]),
       );
 
@@ -4699,14 +4703,14 @@ describe("Erlang_Lists", () => {
 
     it("error frame carries the folded accumulator and the improper tail in args", async () => {
       const caught = await catchAsync(() =>
-        mapfoldl(asyncFun, acc, improperList),
+        mapfoldl(asyncFun, acc, atomTailList),
       );
 
       assert.deepStrictEqual(caught.stacktrace, [
         errorFrame(
           "lists",
           "mapfoldl_1",
-          Type.list([asyncFun, integer3, integer3]),
+          Type.list([asyncFun, integer3, tail]),
         ),
       ]);
     });
