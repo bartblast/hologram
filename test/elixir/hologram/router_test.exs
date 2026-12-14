@@ -245,7 +245,8 @@ defmodule Hologram.RouterTest do
                "selfEchoes" => [4, %{"t" => "l", "d" => []}],
                "status" => 1,
                "subReceiptAdds" => [4, %{"t" => "l", "d" => []}],
-               "subReceiptDrops" => [4, %{"t" => "l", "d" => []}]
+               "subReceiptDrops" => [4, %{"t" => "l", "d" => []}],
+               "subReceiptDropsRefused" => false
              }
     end
   end
