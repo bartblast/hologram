@@ -49,6 +49,10 @@ defmodule Hologram.Compiler.Encoder do
   # it, and the place that needs one is deep inside that code.
   @literal_sets_key {__MODULE__, :literal_sets}
 
+  # Looked up at every call site in waiting code, so they're maps built once at compile time.
+  @async_ported_erlang_mfas Map.new(CallGraph.async_ported_erlang_mfas(), &{&1, true})
+  @manually_ported_elixir_mfas Map.new(CallGraph.manually_ported_elixir_mfas(), &{&1, true})
+
   @doc """
   Encodes Elixir or Erlang alias as JavaScript class name.
 
@@ -1746,9 +1750,9 @@ defmodule Hologram.Compiler.Encoder do
   # async version. The rest are called the plain way.
   defp waiting_version?({module, _function, _arity} = mfa) do
     if Reflection.alias?(module) do
-      mfa not in CallGraph.manually_ported_elixir_mfas()
+      not is_map_key(@manually_ported_elixir_mfas, mfa)
     else
-      mfa in CallGraph.async_ported_erlang_mfas()
+      is_map_key(@async_ported_erlang_mfas, mfa)
     end
   end
 
