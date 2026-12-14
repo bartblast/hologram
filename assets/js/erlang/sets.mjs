@@ -30,7 +30,8 @@ const Erlang_Sets = {
     // handed the tail in place of a list. Options carrying the version are
     // answered before the tail is ever reached.
     const improper = Type.isImproperList(opts);
-    const pairs = improper ? Type.list(opts.data.slice(0, -1)) : opts;
+    const optsItems = Type.listToArray(opts);
+    const pairs = improper ? Type.list(optsItems.slice(0, -1)) : opts;
 
     const versionOptTuple = Erlang_Lists["keyfind/3"](
       Type.atom("version"),
@@ -42,7 +43,7 @@ const Erlang_Sets = {
       // The failed call's second arg is the tail the recursion reached.
       Interpreter.raiseFunctionClauseError("proplists", "get_value", 3, [
         Type.atom("version"),
-        opts.data.at(-1),
+        optsItems.at(-1),
         Type.integer(2),
       ]);
     }
@@ -53,12 +54,12 @@ const Erlang_Sets = {
       );
     }
 
-    const version = versionOptTuple.data[1];
+    const version = Type.tupleGet(versionOptTuple, 1);
 
     if (Type.isInteger(version)) {
-      if (version.value === 2n) return;
+      if (Type.integerToNumber(version) === 2) return;
 
-      if (version.value === 1n) {
+      if (Type.integerToNumber(version) === 1) {
         throw new HologramInterpreterError(
           "Hologram doesn't support :sets version 1",
         );
@@ -114,7 +115,7 @@ const Erlang_Sets = {
       return Type.isTrue(result);
     };
 
-    return Type.map(Object.values(set.data).filter(predicate));
+    return Type.map(Type.mapEntries(set).filter(predicate));
   },
   // End filter/2
   // Deps: [:erlang.error/1]
@@ -131,7 +132,7 @@ const Erlang_Sets = {
 
     const elements = Erlang_Maps["keys/1"](set);
 
-    return elements.data.reduce((acc, elem) => {
+    return Type.listToArray(elements).reduce((acc, elem) => {
       return Interpreter.callAnonymousFunction(fun, [elem, acc]);
     }, initialAcc);
   },
@@ -156,16 +157,17 @@ const Erlang_Sets = {
       ]);
     }
 
-    const encodedKeys1 = new Set(Object.keys(set1.data));
-    const encodedKeys2 = new Set(Object.keys(set2.data));
-    const intersectedKeys = encodedKeys1.intersection(encodedKeys2);
-
-    const data = {};
-    for (const encodedKey of intersectedKeys) {
-      data[encodedKey] = set1.data[encodedKey];
+    if (Type.mapSize(set1) <= Type.mapSize(set2)) {
+      return Type.map(
+        Type.mapEntries(set1).filter(([key]) => Type.mapHas(set2, key)),
+      );
     }
 
-    return {type: "map", data};
+    return Type.map(
+      Type.mapKeys(set2)
+        .filter((key) => Type.mapHas(set1, key))
+        .map((key) => [key, Type.mapGet(set1, key)]),
+    );
   },
   // End intersection/2
   // Deps: []
@@ -180,10 +182,16 @@ const Erlang_Sets = {
       ]);
     }
 
-    const encodedKeys1 = new Set(Object.keys(set1.data));
-    const encodedKeys2 = new Set(Object.keys(set2.data));
+    const [smaller, larger] =
+      Type.mapSize(set1) <= Type.mapSize(set2) ? [set1, set2] : [set2, set1];
 
-    return Type.boolean(encodedKeys1.isDisjointFrom(encodedKeys2));
+    for (const key of Type.mapKeys(smaller)) {
+      if (Type.mapHas(larger, key)) {
+        return Type.boolean(false);
+      }
+    }
+
+    return Type.boolean(true);
   },
   // End is_disjoint/2
   // Deps: []
@@ -211,11 +219,11 @@ const Erlang_Sets = {
       Interpreter.raiseFunctionClauseError("sets", "fold", 3);
     }
 
-    if (Object.keys(set1.data).length === 0) {
+    if (Type.mapSize(set1) === 0) {
       return Type.boolean(true);
     }
 
-    const set1Items = Erlang_Sets["to_list/1"](set1).data;
+    const set1Items = Type.listToArray(Erlang_Sets["to_list/1"](set1));
 
     if (!Type.isMap(set2)) {
       // The server checks membership element by element, so its clause
@@ -263,12 +271,12 @@ const Erlang_Sets = {
       Interpreter.raiseFunctionClauseError("sets", "filter", 2);
     }
 
-    if (Object.keys(set1.data).length === 0) {
+    if (Type.mapSize(set1) === 0) {
       return Type.map();
     }
 
     if (!Type.isMap(set2)) {
-      const firstElement = Object.values(set1.data)[0][0];
+      const firstElement = Type.mapKeys(set1)[0];
 
       // The server checks membership element by element, so its clause
       // mismatch reports sets:is_element/2 with the first element.
@@ -278,16 +286,9 @@ const Erlang_Sets = {
       ]);
     }
 
-    const encodedKeys1 = new Set(Object.keys(set1.data));
-    const encodedKeys2 = new Set(Object.keys(set2.data));
-    const subtractedKeys = encodedKeys1.difference(encodedKeys2);
-
-    const data = {};
-    for (const encodedKey of subtractedKeys) {
-      data[encodedKey] = set1.data[encodedKey];
-    }
-
-    return {type: "map", data};
+    return Type.map(
+      Type.mapEntries(set1).filter(([key]) => !Type.mapHas(set2, key)),
+    );
   },
   // End subtract/2
   // Deps: []
@@ -313,17 +314,10 @@ const Erlang_Sets = {
       ]);
     }
 
-    const encodedKeys1 = new Set(Object.keys(set1.data));
-    const encodedKeys2 = new Set(Object.keys(set2.data));
-    const unionedKeys = encodedKeys1.union(encodedKeys2);
-
-    const data = {};
-    for (const encodedKey of unionedKeys) {
-      data[encodedKey] =
-        encodedKey in set1.data ? set1.data[encodedKey] : set2.data[encodedKey];
-    }
-
-    return {type: "map", data};
+    return Type.map([
+      ...Type.mapEntries(set1),
+      ...Type.mapEntries(set2).filter(([key]) => !Type.mapHas(set1, key)),
+    ]);
   },
   // End union/2
   // Deps: []

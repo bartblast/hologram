@@ -15,13 +15,12 @@ const Erlang_Elixir_Locals = {
       Interpreter.raiseBadMapError(locals);
     }
 
-    const encodedKey = Type.encodeMapKey(key);
+    const value = Type.mapGet(locals, key);
 
-    if (!(encodedKey in locals.data)) {
+    if (value === undefined) {
       return Type.atom("error");
     }
 
-    const value = locals.data[encodedKey][1];
     const newLocals = Erlang_Maps["remove/2"](key, locals);
 
     return Type.tuple([value, newLocals]);

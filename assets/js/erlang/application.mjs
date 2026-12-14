@@ -40,20 +40,26 @@ const Erlang_Application = {
   // an application it doesn't know at all.
   // Start get_key/2
   "get_key/2": (app, key) => {
-    if (!Type.isAtom(app) || !Type.isAtom(key) || key.value !== "vsn") {
+    if (
+      !Type.isAtom(app) ||
+      !Type.isAtom(key) ||
+      Type.atomToString(key) !== "vsn"
+    ) {
       return Type.atom("undefined");
     }
 
     // The table is keyed by application names taken from atoms, so a lookup goes
     // through Object.hasOwn - an application named like an Object.prototype
     // member would otherwise resolve to the inherited value instead of nothing.
-    if (!Object.hasOwn(ERTS.appVersions, app.value)) {
+    const appName = Type.atomToString(app);
+
+    if (!Object.hasOwn(ERTS.appVersions, appName)) {
       return Type.atom("undefined");
     }
 
     return Type.tuple([
       Type.atom("ok"),
-      Type.charlist(ERTS.appVersions[app.value]),
+      Type.charlist(ERTS.appVersions[appName]),
     ]);
   },
   // End get_key/2
