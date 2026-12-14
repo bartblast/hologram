@@ -4412,6 +4412,29 @@ describe("Hologram", () => {
       }
     });
 
+    // Going back or forward, or another click, while the redirect's target was being fetched.
+    it("lets go of the claim of a redirect target a later navigation took over from", async () => {
+      let success;
+
+      fetchPageStub.callsFake((_toParam, onSuccess, _onNotPage) => {
+        success = onSuccess;
+      });
+
+      await Hologram.loadNewPage("/clicked", redirectTo("/target"));
+
+      Hologram.navigationCount += 1;
+
+      const claim = App.subscriptionReceiptRegistry.claim();
+
+      try {
+        await success({claimedSubReceipts: claim, type: "page"});
+
+        assert.isFalse(App.subscriptionReceiptRegistry.claims.has(claim));
+      } finally {
+        App.subscriptionReceiptRegistry.releaseClaims();
+      }
+    });
+
     // A response a page's middleware wrote itself, or a target outside the app.
     describe("an answer only the browser can show", () => {
       const sectionUrl = () =>

@@ -775,11 +775,9 @@ export default class Hologram {
 
       if ($.navigationCount === mapValue.navigation) {
         Hologram.loadNewPage(mapValue.pagePath, payload);
-      } else if (payload.claimedSubReceipts) {
+      } else {
         // Dropped for the later navigation, so no mount will take its claim.
-        App.subscriptionReceiptRegistry.releaseClaim(
-          payload.claimedSubReceipts,
-        );
+        $.#releaseClaimOf(payload);
       }
     } else {
       mapValue.payload = payload;
@@ -3534,12 +3532,18 @@ export default class Hologram {
     return $.#registeredPageModules.has(pageModule.value);
   }
 
-  static #releasePrefetchClaim(mapValue) {
-    const claim = mapValue?.payload?.claimedSubReceipts;
+  // A fetched page that won't be mounted lets go of the receipts its request claimed, which the
+  // registry would otherwise keep updating until the next mount.
+  static #releaseClaimOf(payload) {
+    const claim = payload?.claimedSubReceipts;
 
     if (claim) {
       App.subscriptionReceiptRegistry.releaseClaim(claim);
     }
+  }
+
+  static #releasePrefetchClaim(mapValue) {
+    $.#releaseClaimOf(mapValue?.payload);
   }
 
   static #isPrefetchPageTimedOut(mapKey) {
@@ -3724,7 +3728,7 @@ export default class Hologram {
         (payload) =>
           // The page on its way is a later navigation's by now.
           isSuperseded()
-            ? null
+            ? $.#releaseClaimOf(payload)
             : Hologram.loadNewPage(pagePath, payload, 0, historyEntryId),
         // Reloaded rather than replaced with the path: the address bar shows the entry's URL
         // already, and a replace to it is a jump within the document when it has a fragment.
@@ -3974,7 +3978,9 @@ export default class Hologram {
     return Client.fetchPage(
       toParam,
       (payload) =>
-        isTakenOver() ? null : Hologram.loadNewPage(pagePath, payload),
+        isTakenOver()
+          ? $.#releaseClaimOf(payload)
+          : Hologram.loadNewPage(pagePath, payload),
       () => {
         if (isTakenOver()) {
           return;
@@ -4256,7 +4262,7 @@ export default class Hologram {
       toParam,
       (nextPayload) =>
         isTakenOver()
-          ? null
+          ? $.#releaseClaimOf(nextPayload)
           : Hologram.loadNewPage(
               pagePath,
               nextPayload,
