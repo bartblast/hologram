@@ -51,7 +51,7 @@ defmodule HologramSyncTests.Consistency.PlanTest do
 
   test "keeps a tab per user and an anonymous one connected and cuts the others" do
     plan = Plan.generate(4, 60)
-    {steady, cut} = Enum.split_with(plan.clients, &(&1.schedule == []))
+    {cut, steady} = Enum.split_with(plan.clients, &cuts?(&1.schedule))
 
     assert length(plan.clients) == 7
     assert Enum.count(steady, &is_nil(&1.user_id)) == 1
@@ -59,7 +59,7 @@ defmodule HologramSyncTests.Consistency.PlanTest do
     assert steady_users(steady) == planned_users(plan)
 
     assert length(cut) == 3
-    assert Enum.all?(cut, &(:cut in &1.schedule))
+    assert Enum.all?(cut, &cuts?(&1.schedule))
     assert Enum.any?(cut, &(:await_writers in &1.schedule))
   end
 
@@ -113,6 +113,72 @@ defmodule HologramSyncTests.Consistency.PlanTest do
 
       assert written_values(state) ==
                planned_values(plan.seed_ops ++ Enum.flat_map(transactions, & &1.ops))
+    end
+  end
+
+  test "every tab with a user writes now and then, some writes cut off, and anonymous ones never" do
+    plans = Enum.map(1..5, &Plan.generate(&1, 60))
+
+    for plan <- plans, client <- plan.clients do
+      writes = Enum.filter(client.schedule, &write?/1)
+
+      if client.user_id, do: assert(writes != []), else: assert(writes == [])
+    end
+
+    steps = for plan <- plans, client <- plan.clients, step <- client.schedule, do: step
+
+    assert Enum.any?(steps, &match?({:write_cut, _specs}, &1))
+
+    # A write while away: between a cut and the reconnect after it.
+    assert Enum.any?(plans, fn plan ->
+             Enum.any?(plan.clients, &written_while_away?(&1.schedule))
+           end)
+  end
+
+  test "a write names one to three rows the plan creates, each once, with a value no write sets" do
+    plan = Plan.generate(5, 60)
+    created = created_rows(plan)
+
+    specs =
+      for client <- plan.clients, {_kind, specs} <- write_steps(client.schedule) do
+        assert length(specs) in 1..3
+
+        rows = Enum.map(specs, &Tuple.delete_at(&1, 2))
+        assert rows == Enum.uniq(rows)
+
+        assert Enum.all?(specs, fn {type, id, _value} -> {type, id} in created end)
+
+        specs
+      end
+      |> List.flatten()
+
+    assert Enum.any?(specs, &match?({Board, _id, _value}, &1))
+    assert Enum.any?(specs, &match?({Card, _id, _value}, &1))
+
+    # Now and then a board takes the name another board is created with.
+    {taken, fresh} =
+      specs
+      |> Enum.map(&elem(&1, 2))
+      |> Enum.split_with(&String.starts_with?(&1, "board "))
+
+    assert taken != []
+    assert Enum.uniq(fresh) == fresh
+  end
+
+  test "the first user's two tabs write the same row at once, each its own value" do
+    plan = Plan.generate(6, 60)
+    [first_user | _users] = for {:create_user, id, _name} <- plan.seed_ops, do: id
+
+    assert plan.pairs.clients == ["tab of #{first_user}", "second tab of #{first_user}"]
+    assert [:await_synced | _steps] = plan.pairs.schedule
+
+    pairs = for {:write_pair, _type, _id, _a, _b} = pair <- plan.pairs.schedule, do: pair
+
+    assert pairs != []
+
+    for {:write_pair, type, id, value_a, value_b} <- pairs do
+      assert {type, id} in created_rows(plan)
+      assert value_a != value_b
     end
   end
 
@@ -183,6 +249,32 @@ defmodule HologramSyncTests.Consistency.PlanTest do
         {id, row} <- state.rows[type],
         into: %{},
         do: {{type, id}, row[field]}
+  end
+
+  defp cuts?(schedule), do: Enum.any?(schedule, &(&1 == :cut or match?({:write_cut, _}, &1)))
+
+  defp write?(step), do: match?({:write, _specs}, step) or match?({:write_cut, _specs}, step)
+
+  defp write_steps(schedule), do: Enum.filter(schedule, &write?/1)
+
+  defp written_while_away?(schedule) do
+    schedule
+    |> Enum.chunk_by(&(&1 == :cut or match?({:write_cut, _specs}, &1)))
+    |> Enum.drop(1)
+    |> Enum.any?(fn away ->
+      away
+      |> Enum.take_while(&(&1 not in [:connect, :connect_cut_mid_fill, :reload]))
+      |> Enum.any?(&match?({:write, _specs}, &1))
+    end)
+  end
+
+  # Every board and card the plan creates, deleted or not.
+  defp created_rows(plan) do
+    ops =
+      plan.seed_ops ++ for writer <- plan.writers, t <- writer.transactions, op <- t.ops, do: op
+
+    for(op <- ops, elem(op, 0) == :create_board, do: {Board, elem(op, 1)}) ++
+      for op <- ops, elem(op, 0) == :create_card, do: {Card, elem(op, 1)}
   end
 
   defp planned_users(plan) do

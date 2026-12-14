@@ -1796,6 +1796,9 @@ describe("Client", () => {
         IdentityTracker.tag = "2.tag-2";
         globalThis.Hologram.pageUserSeal = "seal-2";
 
+        // The reply's older identity would otherwise start a real settlement that outlives the test.
+        sinon.stub(Client, "settleIdentity").resolves();
+
         sinon.stub(globalThis, "fetch").resolves(
           reply({
             "hologram-identity-tag": "1.tag-1",
