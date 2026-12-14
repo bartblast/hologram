@@ -65,7 +65,7 @@ defmodule Hologram.Runtime.SerializerTest do
     end
 
     test "an improper list" do
-      assert serialize([1 | 2]) == {:error, "term contains an improper list"}
+      assert serialize([1 | 2]) == {:ok, ~s'[4,{"t":"il","d":["i1","i2"]}]'}
     end
   end
 
@@ -162,6 +162,27 @@ defmodule Hologram.Runtime.SerializerTest do
 
     test "list, nested" do
       assert serialize!([1, [2]]) == ~s'[4,{"t":"l","d":["i1",{"t":"l","d":["i2"]}]}]'
+    end
+
+    test "list, improper" do
+      assert serialize!([1 | 2]) == ~s'[4,{"t":"il","d":["i1","i2"]}]'
+    end
+
+    test "list, improper, with more items" do
+      assert serialize!([1, 2 | 3]) == ~s'[4,{"t":"il","d":["i1","i2","i3"]}]'
+    end
+
+    test "list, improper, with a tuple as its tail" do
+      assert serialize!([1 | {2, 3}]) == ~s'[4,{"t":"il","d":["i1",{"t":"t","d":["i2","i3"]}]}]'
+    end
+
+    test "list, improper, in a proper list" do
+      assert serialize!([[1 | 2], 3]) == ~s'[4,{"t":"l","d":[{"t":"il","d":["i1","i2"]},"i3"]}]'
+    end
+
+    test "list, improper, in a map" do
+      assert serialize!(%{a: [1 | 2]}) ==
+               ~s'[4,{"t":"m","d":[["aa",{"t":"il","d":["i1","i2"]}]]}]'
     end
 
     test "map" do
@@ -300,12 +321,6 @@ defmodule Hologram.Runtime.SerializerTest do
                    "term contains a function that is not a named function capture",
                    fn -> serialize!(fn x -> x end) end
     end
-
-    test "improper list" do
-      assert_error ArgumentError, "term contains an improper list", fn ->
-        serialize!([1, 2 | 3])
-      end
-    end
   end
 
   describe "serialize_for_storage!/1" do
@@ -375,10 +390,14 @@ defmodule Hologram.Runtime.SerializerTest do
     end
 
     test "improper list" do
-      for term <- [[1, 2 | 3], %{a: [1 | 2]}] do
-        assert_error ArgumentError, "can't encode an improper list", fn ->
-          serialize_for_storage!(term)
-        end
+      assert serialize_for_storage!([1, 2 | 3]) == ~s'[4,{"t":"il","d":["i1","i2","i3"]}]'
+    end
+
+    test "improper list with a tail that can't be stored" do
+      term = self()
+
+      assert_error ArgumentError, "can't encode #{inspect(term)}", fn ->
+        serialize_for_storage!([1 | term])
       end
     end
   end

@@ -137,10 +137,20 @@ defmodule Hologram.MigrationTest do
                "an op holds a value that can't be stored in the database - can't encode #Function"
     end
 
-    test "refuses an op holding an improper list" do
+    test "takes an op holding an improper list" do
       body = """
       update_entity_type MyApp.Task do
         add_attribute :title, :string, default: ["a" | "b"]
+      end
+      """
+
+      assert [%{opts: [default: ["a" | "b"]]}] = ops(body)
+    end
+
+    test "refuses an op holding an improper list whose tail is a bitstring that isn't a binary" do
+      body = """
+      update_entity_type MyApp.Task do
+        add_attribute :title, :string, default: ["a" | <<1::1>>]
       end
       """
 
@@ -149,7 +159,7 @@ defmodule Hologram.MigrationTest do
       assert %Hologram.CompileError{file: "app/migrations/20260813091522000.ex", line: 5} = error
 
       assert error.message =~
-               "an op holds a value that can't be stored in the database - can't encode an improper list"
+               "an op holds a value that can't be stored in the database - can't encode <<1::size(1)>>"
     end
 
     test "refuses an op holding a bitstring that isn't a binary" do

@@ -284,6 +284,33 @@ describe("Serializer", () => {
 
           assert.equal(serialize(term), expected);
         });
+
+        describe("improper", () => {
+          const term = Type.improperList([
+            Type.integer(1),
+            Type.integer(2),
+            Type.integer(3),
+          ]);
+
+          it("top-level, to the server", () => {
+            const expected = '[4,{"t":"il","d":["i1","i2","i3"]}]';
+
+            assert.equal(serialize(term, "server"), expected);
+          });
+
+          it("top-level, to the client", () => {
+            const expected = '[4,{"t":"il","d":["i1","i2","i3"]}]';
+
+            assert.equal(serialize(term, "client"), expected);
+          });
+
+          it("in a proper list", () => {
+            const expected =
+              '[4,{"t":"l","d":[{"t":"il","d":["i1","i2","i3"]}]}]';
+
+            assert.equal(serialize(Type.list([term])), expected);
+          });
+        });
       });
 
       describe("map", () => {
