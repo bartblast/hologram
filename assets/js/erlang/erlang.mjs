@@ -131,7 +131,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarith", "erlang", "-", [number]);
     }
 
-    return number.value == 0 ? number : Type[number.type](-number.value);
+    return Type[number.type](-number.value);
   },
   // End -/1
   // Deps: []

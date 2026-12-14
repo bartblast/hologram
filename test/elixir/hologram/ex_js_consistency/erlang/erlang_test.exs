@@ -217,7 +217,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
 
     test "0.0 (float)" do
-      assert :erlang.-(0.0) == 0.0
+      number = wrap_term(0.0)
+      assert :erlang.-(number) === -0.0
+    end
+
+    test "-0.0 (float)" do
+      number = wrap_term(-0.0)
+      assert :erlang.-(number) === 0.0
     end
 
     test "0 (integer)" do

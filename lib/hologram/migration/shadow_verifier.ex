@@ -144,7 +144,8 @@ defmodule Hologram.Migration.ShadowVerifier do
       |> Mapper.derive_from_model!()
       |> Schema.from_mapping()
 
-    diff_ops = Schema.diff(Introspection.schema(), expected)
+    # No aside: a replaced enum type moved aside would be described under a name nobody chose.
+    diff_ops = Schema.diff(Introspection.schema(), expected, aside: false)
 
     if diff_ops != [] do
       lines = Enum.map_join(diff_ops, "\n", &"  * #{Migrator.describe_difference(&1)}")

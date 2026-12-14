@@ -42,6 +42,9 @@ defmodule Hologram.Sync.HandshakeTest do
   end
 
   @old_version "20260101000000000"
+
+  # What a bundle built at the old point sends (see `Hologram.Migration.History.client_digest/2`).
+  @old_client_digest History.client_digest("0ld", [@old_version])
   @current_version "20260201000000000"
 
   # A history as the migration table and the release's migrations give it, stood in the history's
@@ -78,7 +81,12 @@ defmodule Hologram.Sync.HandshakeTest do
   end
 
   defp old_greeting(overrides \\ %{}) do
-    greeting(Map.merge(%{data_model_digest: "0ld", synced_types: ["MyApp.OldTask"]}, overrides))
+    greeting(
+      Map.merge(
+        %{data_model_digest: @old_client_digest, synced_types: ["MyApp.OldTask"]},
+        overrides
+      )
+    )
   end
 
   defp greeting(overrides \\ %{}) do
@@ -220,6 +228,16 @@ defmodule Hologram.Sync.HandshakeTest do
       assert Lens.old_attribute(lens, Module2, :c) == :title
     end
 
+    # A bundle of a Hologram from before client digests sends the bare digest of its model.
+    test "serves a client built before client digests through a lens" do
+      stand_history()
+
+      assert {:sync, MyApp.BoardPage, nil, @policy_digest, false, %{lens: lens, types: [Module2]}} =
+               check(old_greeting(%{data_model_digest: "0ld"}))
+
+      assert Lens.old_attribute(lens, Module2, :c) == :title
+    end
+
     # The current rules name what the current model calls things, and would be judged over rows in
     # the client's shape.
     test "never says an old client's rules are behind" do
@@ -286,6 +304,77 @@ defmodule Hologram.Sync.HandshakeTest do
 
       assert {:sync, _page, _cursor, _policy_digest, false, %{types: [Module2]}} =
                check(old_greeting(%{lazy_types: []}))
+    end
+
+    # A tab built before a migration whose file swaps its title and subtitle through a temporary
+    # name, ending at a model of the same digest: the history places the tab's client digest, of the
+    # same model digest with fewer files, at the point before the swap, and the running build's
+    # client digest is another, as its files are more.
+    defp stand_swap do
+      swap =
+        for {from, to} <- [title: :middle, subtitle: :title, middle: :subtitle],
+            do: %{op: :rename_attribute, entity_type: Module2, from: from, to: to}
+
+      subtitle = %{
+        op: :add_attribute,
+        entity_type: MyApp.OldTask,
+        name: :subtitle,
+        type: :string,
+        opts: []
+      }
+
+      stand_history([%{op: :rename_entity_type, from: MyApp.OldTask, to: Module2} | swap], [
+        subtitle
+      ])
+
+      {:ok, history} = :persistent_term.get({History, :history, Model.digest()})
+      positions = %{History.client_digest(Model.digest(), [@old_version]) => [@old_version]}
+
+      :persistent_term.put(
+        {History, :history, Model.digest()},
+        {:ok, %{history | positions: positions}}
+      )
+
+      :persistent_term.put(
+        {History, :client_digest, Model.digest()},
+        History.client_digest(Model.digest(), [@old_version, @current_version])
+      )
+    end
+
+    test "serves a client built before a swap that keeps the model digest through a lens" do
+      stand_swap()
+      old_client_digest = History.client_digest(Model.digest(), [@old_version])
+
+      assert {:sync, MyApp.BoardPage, nil, @policy_digest, false,
+              %{lens: %Lens{} = lens, types: [Module2]}} =
+               check(old_greeting(%{data_model_digest: old_client_digest}))
+
+      assert Lens.old_attribute(lens, Module2, :title) == :subtitle
+      assert Lens.old_attribute(lens, Module2, :subtitle) == :title
+    end
+
+    # The table records the running model's digest for both points, and a bundle of either one
+    # from before client digests sends it bare.
+    test "reloads a client built before client digests across a swap that keeps the model digest" do
+      stand_swap()
+
+      {:ok, %{migrations: migrations}} = :persistent_term.get({History, :history, Model.digest()})
+      recorded = %{@old_version => Model.digest(), @current_version => Model.digest()}
+      history = %{Lens.history(recorded, migrations) | data_model_digest: Model.digest()}
+
+      :persistent_term.put({History, :history, Model.digest()}, {:ok, history})
+
+      assert check(old_greeting(%{data_model_digest: Model.digest()})) ==
+               {:reload, :data_model_digest}
+    end
+
+    test "serves a client sending the running build's client digest as current" do
+      stand_swap()
+
+      client_digest = History.client_digest(Model.digest(), [@old_version, @current_version])
+
+      assert check(greeting(%{data_model_digest: client_digest})) ==
+               {:sync, MyApp.BoardPage, nil, @policy_digest, false, %{lens: nil, types: nil}}
     end
 
     test "reloads an old client across a change renaming can't give back" do
