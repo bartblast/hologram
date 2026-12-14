@@ -314,6 +314,75 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                    "the bytecode compiler can't compile the bif raise instruction yet, in :m.f/1",
                    fn -> compile(body) end
     end
+
+    test "fmove from an fr register to an x register boxes the number" do
+      body = [{:fmove, {:fr, 0}, {:x, 0}}, :return]
+      assert compile(body) =~ ~s/(x0) => {\nlet fr0;\nx0 = Type.float(fr0);\nreturn x0;\n/
+    end
+
+    test "fmove from an fr register to a y register" do
+      assert compile([{:fmove, {:fr, 1}, {:y, 0}}, :return]) =~
+               ~s/\nlet y0, fr1;\ny0 = Type.float(fr1);\n/
+    end
+
+    test "fmove from an fr register to an fr register" do
+      assert compile([{:fmove, {:fr, 0}, {:fr, 1}}, :return]) =~
+               ~s/\nlet fr0, fr1;\nfr1 = fr0;\n/
+    end
+
+    test "fmove of a float literal" do
+      assert compile([{:fmove, {:float, 1.5}, {:fr, 0}}, :return]) =~ ~s/\nfr0 = 1.5;\n/
+    end
+
+    test "fmove of a -0.0 literal keeps the sign" do
+      assert compile([{:fmove, {:float, -0.0}, {:fr, 0}}, :return]) =~ ~s/\nfr0 = -0.0;\n/
+    end
+
+    test "fmove from a register to an fr register unboxes the float" do
+      assert compile([{:fmove, {:x, 0}, {:fr, 0}}, :return]) =~
+               ~s/\nfr0 = Type.floatToNumber(x0);\n/
+    end
+
+    test "fconv converts a float or an integer and raises badarith otherwise" do
+      body = [{:fconv, {:x, 0}, {:fr, 0}}, :return]
+
+      assert compile(body, {~c"m.erl", 9}) =~
+               ~s/const c0 = Type.atom("badarith");\n/ <>
+                 ~s/const f0 = Interpreter.defineErlangFunction("m", "f", 1, (x0) => {\n/ <>
+                 ~s/let fr0;\n/ <>
+                 ~s/fr0 = Type.isFloat(x0) ? Type.floatToNumber(x0) : / <>
+                 ~s/Type.isInteger(x0) ? Interpreter.integerToDouble(Type.integerToBigInt(x0)) / <>
+                 ~s/: NaN;\n/ <>
+                 ~s/if (!Number.isFinite(fr0)) {\n/ <>
+                 ~s/Interpreter.setFrameLocation("m.erl", 9);\n/ <>
+                 ~s/Erlang["error\/1"](c0);\n}\nreturn x0;\n/
+    end
+
+    test "fconv of a constant" do
+      assert compile([{:fconv, {:integer, 3}, {:fr, 0}}, :return]) =~
+               ~s/\nfr0 = Type.isFloat(c0) ? Type.floatToNumber(c0) : / <>
+                 ~s/Type.isInteger(c0) ? Interpreter.integerToDouble(Type.integerToBigInt(c0)) / <>
+                 ~s/: NaN;\nif (!Number.isFinite(fr0)) {\nErlang["error\/1"](c1);\n}\n/
+    end
+
+    test "fadd, fsub, fmul and fdiv raise badarith on a non-finite result" do
+      for {name, op} <- [fadd: "+", fsub: "-", fmul: "*", fdiv: "/"] do
+        body = [{:bif, name, {:f, 0}, [{:fr, 0}, {:fr, 1}], {:fr, 2}}, :return]
+
+        assert compile(body, {~c"m.erl", 10}) =~
+                 ~s/\nlet fr0, fr1, fr2;\nfr2 = fr0 #{op} fr1;\n/ <>
+                   ~s/if (!Number.isFinite(fr2)) {\n/ <>
+                   ~s/Interpreter.setFrameLocation("m.erl", 10);\n/ <>
+                   ~s/Erlang["error\/1"](c0);\n}\nreturn x0;\n/
+      end
+    end
+
+    test "fnegate needs no badarith check" do
+      body = [{:bif, :fnegate, {:f, 0}, [{:fr, 0}], {:fr, 1}}, :return]
+
+      assert compile(body, {~c"m.erl", 11}) =~
+               ~s/(x0) => {\nlet fr0, fr1;\nfr1 = -fr0;\nreturn x0;\n/
+    end
   end
 
   describe "running" do
@@ -640,6 +709,105 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert_raise RuntimeError, ~r/is not yet ported/, fn ->
         run_js(compile_erlang(source), [{:h, ["a"]}], tmp_dir, setup_js: setup_js)
       end
+    end
+
+    test "fconv and fdiv", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_fdiv).
+      -export([d/2]).
+      d(X, Y) -> X / Y.
+      """
+
+      assert_keys(compile_erlang(source), [:fconv, {:bif, :fdiv}])
+
+      calls = [
+        {:d, [7, 2]},
+        {:d, [7.5, 2.5]},
+        {:d, [7, 2.0]},
+        {:d, [7.0, 2]},
+        {:d, [-1, 3]},
+        {:d, [Integer.pow(2, 1000), 3]},
+        {:d, [Integer.pow(2, 120) + Integer.pow(2, 67) + 1, 1]},
+        {:d, [Integer.pow(2, 200) + Integer.pow(2, 147) + 1, 1]},
+        {:d, [-(Integer.pow(2, 120) + Integer.pow(2, 67) + 1), 1]}
+      ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "float ops that raise badarith", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_float_error).
+      -export([d/2, h/1]).
+      d(X, Y) -> X / Y.
+      h(X) -> 1.5 * X + 2.0.
+      """
+
+      binary = compile_erlang(source)
+
+      calls = [
+        {:d, [:a, 1]},
+        {:d, [1, :a]},
+        {:d, [1, 0]},
+        {:d, [1.0, 0.0]},
+        {:d, [Integer.pow(2, 1100), 1]},
+        {:d, [1.0e300, 1.0e-300]},
+        {:h, [1.5e308]}
+      ]
+
+      assert run_beam(binary, calls) == List.duplicate({:error, :error, :badarith}, 7)
+      assert run_js(binary, calls, tmp_dir) == run_beam(binary, calls)
+    end
+
+    test "fmove between registers and fr registers", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_fmove).
+      -export([dfl/2, fl3/1]).
+      dfl(X, Y) when is_float(X), is_float(Y) -> X / Y.
+      fl3(X) when is_float(X) -> Y = X * 2.0, b(Y), Y - 1.0.
+      b(Y) -> Y.
+      """
+
+      binary = compile_erlang(source)
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+
+      assert {:fmove, {:x, 0}, {:fr, 0}} in bodies.dfl
+      assert {:fmove, {:fr, 0}, {:y, 0}} in bodies.fl3
+      assert {:fmove, {:y, 0}, {:fr, 0}} in bodies.fl3
+
+      calls = [{:dfl, [7.0, 2.0]}, {:dfl, [1, 2.0]}, {:fl3, [1.5]}, {:fl3, [2]}]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "float literals, fmul and fadd", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_fmul).
+      -export([h/1]).
+      h(X) -> 1.5 * X + 2.0.
+      """
+
+      binary = compile_erlang(source)
+      assert_keys(binary, [{:bif, :fmul}, {:bif, :fadd}])
+
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+      assert {:fmove, {:float, 1.5}, {:fr, 1}} in bodies.h
+
+      assert_runs_like_beam(source, [{:h, [2]}, {:h, [-0.5]}, {:h, [1.0e300]}], tmp_dir)
+    end
+
+    test "fsub and fnegate keep the sign of zero", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_fsub).
+      -export([n/2]).
+      n(X, Y) -> -(X - Y * 1.0).
+      """
+
+      assert_keys(compile_erlang(source), [{:bif, :fsub}, {:bif, :fnegate}])
+
+      calls = [{:n, [5, 3]}, {:n, [0.0, 0.0]}, {:n, [-0.0, 0.0]}, {:n, [1, 1.0]}]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
     end
   end
 end

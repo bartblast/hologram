@@ -1,7 +1,7 @@
 defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   @moduledoc false
 
-  # Calls, returns and BIFs (#2279).
+  # Calls, returns, BIFs and float registers (#2279).
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
@@ -19,8 +19,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     :test_heap
   ]
 
-  # BIF instructions that aren't erlang functions: raise (#2282) and the float register ops.
-  @not_erlang_bifs [:fadd, :fdiv, :fmul, :fnegate, :fsub, :raise]
+  # The float register ops, which aren't erlang functions, and their JS operators.
+  @float_ops %{fadd: "+", fdiv: "/", fmul: "*", fsub: "-"}
 
   @doc """
   Returns the instruction keys this family encodes.
@@ -39,6 +39,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
       :apply_last,
       :bif,
       :gc_bif,
+      {:bif, :fadd},
+      {:bif, :fdiv},
+      {:bif, :fmul},
+      {:bif, :fnegate},
+      {:bif, :fsub},
+      :fconv,
+      :fmove,
       :trim | @no_ops
     ]
   end
@@ -111,10 +118,27 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     {[location_js(context), "return ", target, ";"], new_context}
   end
 
-  def encode({:bif, name, _fail, _args, _dst}, context) when name in @not_erlang_bifs do
+  def encode({:bif, name, _fail, [left, right], dst}, context)
+      when is_map_key(@float_ops, name) do
+    {left, left_context} = Context.operand(context, left)
+    {right, right_context} = Context.operand(left_context, right)
+    {dst, dst_context} = Context.operand(right_context, dst)
+    {check, new_context} = badarith_check(dst_context, dst)
+    {["#{dst} = #{left} #{@float_ops[name]} #{right};\n", check], new_context}
+  end
+
+  # Negating a finite number can't overflow, so no badarith check is needed.
+  def encode({:bif, :fnegate, _fail, [src], dst}, context) do
+    {src, src_context} = Context.operand(context, src)
+    {dst, new_context} = Context.operand(src_context, dst)
+    {"#{dst} = -#{src};", new_context}
+  end
+
+  # The raise instruction isn't an erlang function (#2282).
+  def encode({:bif, :raise, _fail, _args, _dst}, context) do
     raise Hologram.CompileError,
       message:
-        "the bytecode compiler can't compile the bif #{name} instruction yet, " <>
+        "the bytecode compiler can't compile the bif raise instruction yet, " <>
           "in #{Exception.format_mfa(context.module, context.function, context.arity)}"
   end
 
@@ -130,6 +154,46 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
 
   def encode({:gc_bif, name, fail, _live, args, dst}, context),
     do: encode_bif(name, fail, args, dst, context)
+
+  # An fr register holds a raw JS number, unboxed as on the BEAM. A non-number becomes NaN, so the
+  # badarith check raises for it as for an integer too big for a double.
+  def encode({:fconv, src, {:fr, _n} = dst}, context) do
+    {src, src_context} = Context.operand(context, src)
+    {dst, dst_context} = Context.register(src_context, dst)
+    {check, new_context} = badarith_check(dst_context, dst)
+
+    {[
+       "#{dst} = Type.isFloat(#{src}) ? Type.floatToNumber(#{src}) : ",
+       "Type.isInteger(#{src}) ? Interpreter.integerToDouble(Type.integerToBigInt(#{src})) : NaN;\n",
+       check
+     ], new_context}
+  end
+
+  # Never in OTP's own code.
+  def encode({:fmove, {:fr, _a} = src, {:fr, _b} = dst}, context) do
+    {src, src_context} = Context.register(context, src)
+    {dst, new_context} = Context.register(src_context, dst)
+    {"#{dst} = #{src};", new_context}
+  end
+
+  def encode({:fmove, {:fr, _n} = src, dst}, context) do
+    {src, src_context} = Context.register(context, src)
+    {dst, new_context} = Context.operand(src_context, dst)
+    {"#{dst} = Type.float(#{src});", new_context}
+  end
+
+  # The literal is written as Constant.encode/1 writes floats, which keeps -0.0.
+  def encode({:fmove, {:float, value}, {:fr, _n} = dst}, context) do
+    {dst, new_context} = Context.register(context, dst)
+    {"#{dst} = #{:erlang.float_to_binary(value, [:short])};", new_context}
+  end
+
+  # The validator guarantees the source holds a float.
+  def encode({:fmove, src, {:fr, _n} = dst}, context) do
+    {src, src_context} = Context.operand(context, src)
+    {dst, new_context} = Context.register(src_context, dst)
+    {"#{dst} = Type.floatToNumber(#{src});", new_context}
+  end
 
   # Every source index is above its target, so copying in ascending order is safe.
   def encode({:trim, n, remaining}, context) do
@@ -162,6 +226,18 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
 
     {"try { #{dst} = #{bif_target(name, args)}; } catch (error) { " <>
        "if (!(error instanceof HologramBoxedError)) throw error; #{jump} }", new_context}
+  end
+
+  # error/1 always throws, so nothing follows the raise. It's called from the function itself, so
+  # the error is attributed to it, as on the BEAM.
+  defp badarith_check(context, fr) do
+    {reason, new_context} = Context.constant(context, :badarith)
+
+    {[
+       "if (!Number.isFinite(#{fr})) {\n",
+       location_js(context),
+       ~s/Erlang["error\/1"](#{reason});\n}/
+     ], new_context}
   end
 
   defp bif_target(name, args) do

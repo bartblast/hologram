@@ -5558,6 +5558,72 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("integerToDouble()", () => {
+    it("small positive integer", () => {
+      assert.strictEqual(Interpreter.integerToDouble(123n), 123);
+    });
+
+    it("small negative integer", () => {
+      assert.strictEqual(Interpreter.integerToDouble(-123n), -123);
+    });
+
+    it("zero", () => {
+      assert.ok(Object.is(Interpreter.integerToDouble(0n), 0));
+    });
+
+    it("largest integer below 2^64 rounds once", () => {
+      assert.strictEqual(Interpreter.integerToDouble(2n ** 64n - 1n), 2 ** 64);
+    });
+
+    it("2^64", () => {
+      assert.strictEqual(Interpreter.integerToDouble(2n ** 64n), 2 ** 64);
+    });
+
+    it("-(2^64)", () => {
+      assert.strictEqual(Interpreter.integerToDouble(-(2n ** 64n)), -(2 ** 64));
+    });
+
+    // Number() gives 1.3292279957849162e36
+    it("two digits round at each step, like the BEAM", () => {
+      const integer = (1n << 120n) + (1n << 67n) + 1n;
+
+      assert.strictEqual(
+        Interpreter.integerToDouble(integer),
+        1.329227995784916e36,
+      );
+    });
+
+    // Number() gives 1.6069380442589906e60
+    it("four digits round at each step, like the BEAM", () => {
+      const integer = (1n << 200n) + (1n << 147n) + 1n;
+
+      assert.strictEqual(
+        Interpreter.integerToDouble(integer),
+        1.6069380442589903e60,
+      );
+    });
+
+    it("negative integer with several digits", () => {
+      const integer = -((1n << 120n) + (1n << 67n) + 1n);
+
+      assert.strictEqual(
+        Interpreter.integerToDouble(integer),
+        -1.329227995784916e36,
+      );
+    });
+
+    it("positive integer too big for a double", () => {
+      assert.strictEqual(Interpreter.integerToDouble(1n << 1100n), Infinity);
+    });
+
+    it("negative integer too big for a double", () => {
+      assert.strictEqual(
+        Interpreter.integerToDouble(-(1n << 1100n)),
+        -Infinity,
+      );
+    });
+  });
+
   describe("isEqual()", () => {
     // non-number == non-number
     it("returns true for a boxed non-number equal to another boxed non-number", () => {
