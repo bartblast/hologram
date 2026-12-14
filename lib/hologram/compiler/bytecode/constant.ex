@@ -51,6 +51,7 @@ defmodule Hologram.Compiler.Bytecode.Constant do
   def encode(term) when is_map(term) do
     pairs_js =
       term
+      |> Map.to_list()
       |> Enum.sort()
       |> Enum.map_join(", ", fn {key, value} -> "[#{encode(key)}, #{encode(value)}]" end)
 

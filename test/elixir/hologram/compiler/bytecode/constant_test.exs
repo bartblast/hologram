@@ -64,6 +64,11 @@ defmodule Hologram.Compiler.Bytecode.ConstantTest do
       assert encode(map) == expected
     end
 
+    test "struct" do
+      assert encode(%{__struct__: URI, port: 80}) ==
+               ~s/Type.map([[Type.atom("__struct__"), Type.atom("Elixir.URI")], [Type.atom("port"), Type.integer(80n)]])/
+    end
+
     test "nested terms" do
       assert encode({:ok, [%{a: {}}, "x"]}) ==
                ~s/Type.tuple([Type.atom("ok"), Type.list([Type.map([[Type.atom("a"), Type.tuple([])]]), Type.bitstring("x")])])/
