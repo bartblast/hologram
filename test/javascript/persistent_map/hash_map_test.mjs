@@ -87,6 +87,181 @@ describe("HashMap", () => {
     AtomOrder.reset();
   });
 
+  describe("delete()", () => {
+    it("removes each of a few hundred mixed keys one by one", () => {
+      const keys = mixedKeys();
+      let map = HashMap.EMPTY;
+
+      for (let i = 0; i < keys.length; ++i) {
+        map = HashMap.put(map, keys[i], integer(i));
+      }
+
+      for (let i = 0; i < keys.length; ++i) {
+        map = HashMap.delete(map, keys[i]);
+
+        assert.equal(HashMap.size(map), keys.length - i - 1);
+        assert.isFalse(HashMap.has(map, keys[i]));
+        assert.isUndefined(HashMap.get(map, keys[i]));
+
+        if (i + 1 < keys.length) {
+          assert.deepStrictEqual(HashMap.get(map, keys[i + 1]), integer(i + 1));
+
+          assert.deepStrictEqual(
+            HashMap.get(map, keys[keys.length - 1]),
+            integer(keys.length - 1),
+          );
+        }
+      }
+
+      assert.strictEqual(map, HashMap.EMPTY);
+    });
+
+    it("leaves the old trie unchanged", () => {
+      const oldMap = fromIntegers(100);
+
+      const newMap = HashMap.delete(oldMap, integer(1));
+
+      assert.equal(HashMap.size(oldMap), 100);
+      assert.equal(HashMap.size(newMap), 99);
+      assert.deepStrictEqual(HashMap.get(oldMap, integer(1)), integer(10));
+      assert.deepStrictEqual(oldMap, fromIntegers(100));
+    });
+
+    it("returns the same map when the key is missing", () => {
+      const map = fromIntegers(100);
+
+      assert.strictEqual(HashMap.delete(map, integer(100)), map);
+      assert.strictEqual(HashMap.delete(map, float(1.0)), map);
+      assert.strictEqual(
+        HashMap.delete(HashMap.EMPTY, integer(1)),
+        HashMap.EMPTY,
+      );
+    });
+
+    it("returns the same map when the key is missing but has the hash of a stored key", () => {
+      const map = HashMap.put(fromIntegers(10), integer(100), integer(1), 7);
+
+      assert.strictEqual(HashMap.delete(map, integer(101), 7), map);
+    });
+
+    it("returns the same map when the key is missing but has the hash of a collision node", () => {
+      const hash = 0xabcdef01;
+      let map = fromIntegers(10);
+      map = HashMap.put(map, integer(100), integer(1), hash);
+      map = HashMap.put(map, integer(101), integer(2), hash);
+
+      assert.instanceOf(slotAt(map, hash).slot, CollisionNode);
+      assert.strictEqual(HashMap.delete(map, integer(102), hash), map);
+    });
+
+    it("shares the slots off the key's path with the old trie", () => {
+      let oldMap = HashMap.EMPTY;
+      oldMap = HashMap.put(oldMap, integer(1), integer(10), 0x01);
+      oldMap = HashMap.put(oldMap, integer(2), integer(20), 0x02);
+      oldMap = HashMap.put(oldMap, integer(3), integer(30), 0x11);
+      oldMap = HashMap.put(oldMap, integer(4), integer(40), 0x21);
+
+      const newMap = HashMap.delete(oldMap, integer(3), 0x11);
+
+      assert.notStrictEqual(newMap.root, oldMap.root);
+      assert.strictEqual(newMap.root.slots[1], oldMap.root.slots[1]);
+      assert.notStrictEqual(newMap.root.slots[0], oldMap.root.slots[0]);
+      assert.strictEqual(
+        newMap.root.slots[0].slots[0],
+        oldMap.root.slots[0].slots[0],
+      );
+      assert.strictEqual(
+        newMap.root.slots[0].slots[1],
+        oldMap.root.slots[0].slots[2],
+      );
+    });
+
+    it("gives the same trie as putting only the remaining keys", () => {
+      const map = fromIntegers(200);
+
+      for (const deleted of [[0], [5, 17, 99], [...Array(150).keys()]]) {
+        let newMap = map;
+
+        for (const i of deleted) {
+          newMap = HashMap.delete(newMap, integer(i));
+        }
+
+        let expected = HashMap.EMPTY;
+
+        for (let i = 0; i < 200; ++i) {
+          if (!deleted.includes(i)) {
+            expected = HashMap.put(expected, integer(i), integer(i * 10));
+          }
+        }
+
+        assert.deepStrictEqual(newMap, expected);
+      }
+    });
+
+    it("gives the same trie with collisions as putting only the remaining keys", () => {
+      const entries = [
+        [integer(1), 0xabcdef01],
+        [integer(2), 0xabcdef01],
+        [integer(3), 0xabcdef01],
+        [integer(4), 0x0bcdef01],
+        [integer(5), 0x00000001],
+        [integer(6), 0x00000002],
+      ];
+
+      const build = (selected) => {
+        let map = HashMap.EMPTY;
+
+        for (const [key, hash] of selected) {
+          map = HashMap.put(map, key, integer(0), hash);
+        }
+
+        return map;
+      };
+
+      const deleteAll = (map, selected) => {
+        for (const [key, hash] of selected) {
+          map = HashMap.delete(map, key, hash);
+        }
+
+        return map;
+      };
+
+      const map = build(entries);
+
+      // From a 3-key collision node, leaving a 2-key one.
+      const twoKeyMap = deleteAll(map, [entries[0]]);
+
+      assert.deepStrictEqual(twoKeyMap, build(entries.slice(1)));
+      assert.instanceOf(slotAt(twoKeyMap, 0xabcdef01).slot, CollisionNode);
+
+      // From a 2-key collision node, collapsing it to a leaf.
+      const leafMap = deleteAll(map, entries.slice(0, 2));
+      const {depth, slot} = slotAt(leafMap, 0xabcdef01);
+
+      assert.deepStrictEqual(leafMap, build(entries.slice(2)));
+      assert.instanceOf(slot, Leaf);
+      assert.equal(depth, 8);
+
+      // Leaving one collision key next to key 6, so its leaf moves up to level 1.
+      const loneMap = deleteAll(map, [
+        entries[0],
+        entries[1],
+        entries[3],
+        entries[4],
+      ]);
+
+      assert.deepStrictEqual(loneMap, build([entries[2], entries[5]]));
+
+      assert.equal(slotAt(loneMap, 0xabcdef01).depth, 1);
+    });
+
+    it("returns EMPTY when deleting the only key", () => {
+      const map = HashMap.put(HashMap.EMPTY, integer(1), integer(10));
+
+      assert.strictEqual(HashMap.delete(map, integer(1)), HashMap.EMPTY);
+    });
+  });
+
   describe("EMPTY", () => {
     it("has no keys", () => {
       assert.equal(HashMap.size(HashMap.EMPTY), 0);

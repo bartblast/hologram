@@ -36,6 +36,59 @@ describe("FlatMap", () => {
     AtomOrder.reset();
   });
 
+  describe("delete()", () => {
+    it("removes a key from the start, middle and end, keeping sorted order", () => {
+      const map = fromIntegers(5);
+
+      for (const i of [0, 2, 4]) {
+        const newMap = FlatMap.delete(map, integer(i));
+        const expected = [0, 1, 2, 3, 4].filter((j) => j !== i);
+
+        assert.equal(FlatMap.size(newMap), 4);
+        assert.isFalse(FlatMap.has(newMap, integer(i)));
+        assertSorted(newMap);
+        assert.deepStrictEqual(
+          newMap.keys,
+          expected.map((j) => integer(j)),
+        );
+
+        assert.deepStrictEqual(
+          newMap.values,
+          expected.map((j) => integer(j * 10)),
+        );
+      }
+    });
+
+    it("leaves the old map unchanged", () => {
+      const oldMap = fromIntegers(3);
+      const oldKeys = oldMap.keys.slice();
+      const oldValues = oldMap.values.slice();
+
+      FlatMap.delete(oldMap, integer(1));
+
+      assert.equal(FlatMap.size(oldMap), 3);
+      assert.deepStrictEqual(oldMap.keys, oldKeys);
+      assert.deepStrictEqual(oldMap.values, oldValues);
+    });
+
+    it("returns the same map when the key is missing", () => {
+      const map = fromIntegers(3);
+
+      assert.strictEqual(FlatMap.delete(map, integer(3)), map);
+      assert.strictEqual(FlatMap.delete(map, float(1.0)), map);
+      assert.strictEqual(
+        FlatMap.delete(FlatMap.EMPTY, integer(1)),
+        FlatMap.EMPTY,
+      );
+    });
+
+    it("returns EMPTY when deleting the last key", () => {
+      const map = fromIntegers(1);
+
+      assert.strictEqual(FlatMap.delete(map, integer(0)), FlatMap.EMPTY);
+    });
+  });
+
   describe("EMPTY", () => {
     it("has no keys", () => {
       assert.equal(FlatMap.size(FlatMap.EMPTY), 0);
