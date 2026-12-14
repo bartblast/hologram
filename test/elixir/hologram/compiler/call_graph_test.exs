@@ -2697,10 +2697,13 @@ defmodule Hologram.Compiler.CallGraphTest do
       result =
         start()
         |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
+        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
+        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
         |> add_edge({MyModule, :plain, 1}, {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, callback_call_vertex())
         |> list_async_copy_mfas(async_mfas)
 
-      assert result == MapSet.new()
+      assert result == MapSet.new([{MyModule, :neighbour, 1}])
     end
 
     test "doesn't list the waiting functions" do
@@ -2711,9 +2714,12 @@ defmodule Hologram.Compiler.CallGraphTest do
         start()
         |> add_edge({MyModule, :action, 3}, {MyModule, :fetch, 1})
         |> add_edge({MyModule, :fetch, 1}, {Task, :await, 1})
+        |> add_edge({MyModule, :fetch, 1}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
+        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
         |> list_async_copy_mfas(async_mfas)
 
-      assert result == MapSet.new()
+      assert result == MapSet.new([{MyModule, :neighbour, 1}])
     end
 
     test "doesn't list Erlang functions" do
@@ -2722,9 +2728,12 @@ defmodule Hologram.Compiler.CallGraphTest do
       result =
         start()
         |> add_edge({MyModule, :action, 3}, {:lists, :map, 2})
+        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
+        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
+        |> add_non_discoverable_edges()
         |> list_async_copy_mfas(async_mfas)
 
-      assert result == MapSet.new()
+      assert result == MapSet.new([{MyModule, :neighbour, 1}])
     end
 
     test "doesn't list manually ported functions" do
@@ -2733,10 +2742,13 @@ defmodule Hologram.Compiler.CallGraphTest do
       result =
         start()
         |> add_edge({MyModule, :action, 3}, {URI, :encode, 2})
+        |> add_edge({URI, :encode, 2}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
+        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
         |> list_async_copy_mfas(async_mfas)
 
       assert {URI, :encode, 2} in manually_ported_elixir_mfas()
-      assert result == MapSet.new()
+      assert result == MapSet.new([{MyModule, :neighbour, 1}])
     end
 
     test "doesn't list dynamic call vertices" do
@@ -2746,9 +2758,12 @@ defmodule Hologram.Compiler.CallGraphTest do
       result =
         start()
         |> add_edge({MyModule, :action, 3}, dynamic_call)
+        |> add_edge(dynamic_call, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
+        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
         |> list_async_copy_mfas(async_mfas)
 
-      assert result == MapSet.new()
+      assert result == MapSet.new([{MyModule, :neighbour, 1}])
     end
 
     test "doesn't list module vertices or follow their edges" do
@@ -2758,9 +2773,12 @@ defmodule Hologram.Compiler.CallGraphTest do
         start()
         |> add_edge({MyModule, :action, 3}, OtherModule)
         |> add_edge(OtherModule, {OtherModule, :fun, 1})
+        |> add_edge({OtherModule, :fun, 1}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
+        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
         |> list_async_copy_mfas(async_mfas)
 
-      assert result == MapSet.new()
+      assert result == MapSet.new([{MyModule, :neighbour, 1}])
     end
 
     test "lists the implementations of a reached protocol" do
