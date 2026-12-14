@@ -5,11 +5,26 @@ defmodule HologramSyncTests.Consistency.Client do
   # browser keeps its local database, so the consistency checks can compare what it holds with
   # what its user may read. It mirrors `assets/js/deltas.mjs`, the frame handling of
   # `assets/js/sync_stream.mjs` and the refill, the sweep and the numbers held back of
-  # `assets/js/local_database.mjs`, and nothing else of the browser: it renders nothing, writes
-  # nothing and holds no tab group. A reload starts the page again from what the browser writes
-  # down after a frame: the rows, and the place with the final limit as it stood after the last
-  # frame naming a place. A store with no place is cleared and the page fills from nothing -
-  # `Durability.persistFrame` and `Durability.restore`.
+  # `assets/js/local_database.mjs`, the sending of write batches of `assets/js/batches.mjs`, and
+  # nothing else of the browser: it renders nothing and holds no tab group. A reload starts the page
+  # again from what the browser writes down after a frame: the rows, and the place with the final
+  # limit as it stood after the last frame naming a place. A store with no place is cleared and the
+  # page fills from nothing - `Durability.persistFrame` and `Durability.restore`.
+  #
+  # A client with a user loads its page once, at its first connect, and keeps what the load gave -
+  # the session cookie, the CSRF token, the actor key and the replica pair - for every connect and
+  # reload after, the way a browser keeps its cookie and `Replica` its pair. Its greetings carry the
+  # pair. An anonymous client loads the page at every connect, and never writes.
+  #
+  # A write seals a batch at once and queues it. The queue goes out one batch at a time, in seq
+  # order, and only while the stream is open, each send posted from a process of its own so the
+  # stream's frames keep arriving meanwhile. A send that gets no answer is sent again. An answer is
+  # kept beside its batch and not applied: the store stays what the frames built, which is what the
+  # checks compare with the server. A cut or a reload loses the send in flight: its answer, when it
+  # comes, gives the history its time and nothing else, and the next open sends the same batch
+  # again - while the lost send can still be running on the server. A deltas frame saying how far the
+  # client's batches are applied records what the client then holds in each field such a batch wrote
+  # on a row the frame wrote, for the checks to judge.
   #
   # The stream is `Hologram.Test.SyncClient`'s, started from this process so its messages arrive
   # here, and read as they come rather than waited on - a frame changes the store the moment it
@@ -18,15 +33,27 @@ defmodule HologramSyncTests.Consistency.Client do
   # Temporary: a client that crashed is a failure to see, not one to restart empty.
   use GenServer, restart: :temporary
 
+  alias Hologram.Entity
+  alias Hologram.Runtime.Serializer
   alias Hologram.Sync.Cursor
   alias Hologram.Sync.Frame
   alias Hologram.Test.SyncClient
+  alias HologramSyncTests.Consistency.History
   alias HologramSyncTests.Consistency.Model
+  alias HologramSyncTests.Entities.Board
+  alias HologramSyncTests.Entities.Card
 
   @page "HologramSyncTests.ConsistencyPage"
 
   # What the browser waits before reconnecting a stream that ended (`assets/js/sse.mjs`).
   @reconnect_delay_ms 250
+
+  # How long a send of a write batch waits for its answer - well above any wait behind the commit
+  # lock the writers and the batches take.
+  @post_timeout_ms 30_000
+
+  # What the client waits before sending again a batch whose send got no answer.
+  @resend_delay_ms 250
 
   # The numbers a save gives a row, which the browser holds back until they're final.
   @numbers ["server_created_seq", "server_updated_seq"]
@@ -70,14 +97,62 @@ defmodule HologramSyncTests.Consistency.Client do
           rows: %{module => %{String.t() => {integer | nil, integer | nil}}}
         }
 
+  @typedoc """
+  A field of a row a deltas frame wrote, which the frame names as holding the client's own batches
+  that wrote it: the time the chunk completing the frame arrived, the row, the field, every batch the
+  client sent at or below the frame's `applied_seq` that wrote the field on the row, `{replica_id,
+  seq}`, highest first, and the value the client held in the field once the frame was in.
+
+  A row the frame wrote is one `Deltas.apply` counts as written - a put, a patch of a held row, or
+  the row a pair is added under or taken from - and the client still holds once the frame is in.
+  """
+  @type landing :: %{
+          batches: list({String.t(), pos_integer}),
+          field: String.t(),
+          held: term,
+          id: String.t(),
+          received_at: integer,
+          type: module
+        }
+
+  @typedoc """
+  A write batch the client sealed: its seq, batch id, the instance id it names, the writes, the
+  monotonic times each of its sends started, oldest first, and its answer, nil until one came - the
+  status, the body, the number of sends it took and the monotonic time it arrived. A send lost to a
+  cut or a reload counts among the sends.
+  """
+  @type batch :: %{
+          answer:
+            %{
+              answered_at: integer,
+              attempts: pos_integer,
+              body: map,
+              status: :confirmed | :rejected
+            }
+            | nil,
+          batch_id: String.t(),
+          instance_id: String.t() | nil,
+          sent_at: list(integer),
+          seq: pos_integer,
+          writes: list(map)
+        }
+
   @doc """
   Starts a client of the given `:user_id` (nil for an anonymous session) against `:base_url`,
-  holding nothing and not connected.
+  holding nothing and not connected. Each answer a write batch gets that the server gave from its
+  record of the batch is put in the `:history` given, if any (see `History.put_answered/3`).
   """
   @spec start_link(keyword) :: GenServer.on_start()
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts)
   end
+
+  @doc """
+  Returns the client's replica id, nil before its page loaded, and every write batch it sealed,
+  oldest first.
+  """
+  @spec batches(pid) :: %{batches: list(batch), replica_id: String.t() | nil}
+  def batches(client), do: GenServer.call(client, :batches)
 
   @doc """
   Returns whether the client's stream has told it, since it last connected, that it holds
@@ -115,7 +190,8 @@ defmodule HologramSyncTests.Consistency.Client do
 
   @doc """
   Closes the client's stream, the way a tab losing its connection does, and keeps it closed until
-  `connect/1`. The store and the cursor stay.
+  `connect/1`. The store, the cursor and the queue of write batches stay, and the answer to a send
+  in flight is lost: the next open sends the batch again.
   """
   @spec cut(pid) :: :ok
   def cut(client), do: GenServer.call(client, :cut)
@@ -147,6 +223,13 @@ defmodule HologramSyncTests.Consistency.Client do
   end
 
   @doc """
+  Returns every landing of the client's own batches its frames named, oldest first (see
+  `t:landing/0`).
+  """
+  @spec landings(pid) :: list(landing)
+  def landings(client), do: GenServer.call(client, :landings)
+
+  @doc """
   Returns every put and patch of the model's rows, and every pair added under one, the client
   received, oldest first.
   """
@@ -157,10 +240,17 @@ defmodule HologramSyncTests.Consistency.Client do
   Reloads the client, the way a browser reloading the tab does: the stream closes, the page starts
   again from what the store wrote down - every row, the place and the final limit written with
   it - with no completeness marker yet, and connects from that place. A store with no place is
-  cleared, so the page fills from nothing.
+  cleared, so the page fills from nothing. The queue of write batches stays and a send in flight is
+  lost, as with `cut/1`.
   """
   @spec reload(pid) :: :ok
   def reload(client), do: GenServer.call(client, :reload, 30_000)
+
+  @doc """
+  Returns whether every write batch the client sealed has its answer.
+  """
+  @spec settled?(pid) :: boolean
+  def settled?(client), do: GenServer.call(client, :settled?)
 
   @doc """
   Stops the client, closing its stream, waiting at most the given milliseconds.
@@ -189,6 +279,21 @@ defmodule HologramSyncTests.Consistency.Client do
   def views(client), do: GenServer.call(client, :views)
 
   @doc """
+  Writes the given values, the way a browser tab's write does, and returns the seq of the batch it
+  sealed. Each spec names a row, `{Board, id, name}` or `{Card, id, title}`, and one the client
+  doesn't hold is left out, since a browser writes only rows it holds. Nothing is sealed, and nil
+  returned, when no spec is left, or for an anonymous client.
+
+  The batch is sent once those before it are answered and the stream is open.
+
+  `cut: true` cuts the stream right after the write, as `cut/1` does, whether it sealed a batch or
+  not: the send it started, if any, is lost, so the batch is cut off between its send and its
+  answer.
+  """
+  @spec write(pid, list({module, String.t(), String.t()}), keyword) :: pos_integer | nil
+  def write(client, specs, opts \\ []), do: GenServer.call(client, {:write, specs, opts})
+
+  @doc """
   Returns the client's views with the final limit it holds, read together so that no frame lands
   between them.
   """
@@ -205,17 +310,24 @@ defmodule HologramSyncTests.Consistency.Client do
      %{
        awaiting: MapSet.new(),
        base_url: Keyword.fetch!(opts, :base_url),
+       batches: %{},
        buffer: "",
+       clock: 0,
        complete?: false,
        cursor: nil,
        cut_when: nil,
        events: [],
        facts: %{},
        final_seq: nil,
+       history: Keyword.get(opts, :history),
+       landings: [],
        opened_at: nil,
        proven: %{},
        reconnect: nil,
        records: [],
+       sending: nil,
+       seq: 0,
+       session: nil,
        stored_final: nil,
        stream: nil,
        synced_all: false,
@@ -229,6 +341,18 @@ defmodule HologramSyncTests.Consistency.Client do
   end
 
   @impl GenServer
+  def handle_call(:batches, _from, state) do
+    replica_id = if state.session, do: state.session.boot_data["replicaId"]
+
+    batches =
+      state.batches
+      |> Map.values()
+      |> Enum.sort_by(& &1.seq)
+      |> Enum.map(fn batch -> Map.update!(batch, :sent_at, &Enum.reverse/1) end)
+
+    {:reply, %{batches: batches, replica_id: replica_id}, state}
+  end
+
   def handle_call(:complete?, _from, state), do: {:reply, state.complete?, state}
 
   def handle_call({:connect, opts}, _from, %{stream: nil} = state) do
@@ -243,18 +367,14 @@ defmodule HologramSyncTests.Consistency.Client do
 
   def handle_call(:final_seq, _from, state), do: {:reply, state.final_seq, state}
 
-  # A cut while the client waits to reconnect takes that reconnect back, so it's recorded too: the
-  # run reads a client's return as the first connect after its cut.
-  def handle_call(:cut, _from, %{stream: nil} = state),
-    do: {:reply, :ok, event(cancel_reconnect(state), :closed, %{cause: :cut})}
-
-  def handle_call(:cut, _from, state),
-    do: {:reply, :ok, cancel_reconnect(close(state, :cut))}
+  def handle_call(:cut, _from, state), do: {:reply, :ok, cut_stream(state)}
 
   def handle_call({:put_cursor, cursor}, _from, state),
     do: {:reply, :ok, %{state | cursor: cursor}}
 
   def handle_call(:events, _from, state), do: {:reply, Enum.reverse(state.events), state}
+
+  def handle_call(:landings, _from, state), do: {:reply, Enum.reverse(state.landings), state}
 
   def handle_call(:records, _from, state), do: {:reply, Enum.reverse(state.records), state}
 
@@ -264,12 +384,15 @@ defmodule HologramSyncTests.Consistency.Client do
     reloaded =
       state
       |> close(:reload)
+      |> lose_send(:reload)
       |> cancel_reconnect()
       |> restore()
       |> Map.merge(%{awaiting: MapSet.new(), synced_all: false, synced_types: MapSet.new()})
 
     {:reply, :ok, open(%{reloaded | cut_when: nil})}
   end
+
+  def handle_call(:settled?, _from, state), do: {:reply, queue(state) == [], state}
 
   def handle_call(:store, _from, state), do: {:reply, comparable_store(state), state}
 
@@ -282,6 +405,13 @@ defmodule HologramSyncTests.Consistency.Client do
   def handle_call(:final_views, _from, state),
     do: {:reply, {Enum.reverse(state.views), state.final_seq}, state}
 
+  def handle_call({:write, specs, opts}, _from, state) do
+    {seq, sealed} = seal(state, specs)
+    sent = send_batch(sealed)
+
+    {:reply, seq, if(Keyword.get(opts, :cut, false), do: cut_stream(sent), else: sent)}
+  end
+
   @impl GenServer
   # Only the reconnect the client still waits for: a cut or a connect since then took it back, even
   # when its message was already on the way.
@@ -290,6 +420,29 @@ defmodule HologramSyncTests.Consistency.Client do
   end
 
   def handle_info({:reconnect, _ref}, state), do: {:noreply, state}
+
+  def handle_info(
+        {:batch_answer, seq, attempt, result, answered_at},
+        %{sending: {seq, attempt}} = state
+      ) do
+    {:noreply, handle_answer(%{state | sending: nil}, seq, attempt, result, answered_at)}
+  end
+
+  # A send lost to a cut or a reload: the client never reads its answer, but the history keeps the
+  # time it came, as the batch committed before it.
+  def handle_info({:batch_answer, seq, _attempt, result, answered_at}, state) do
+    case result do
+      {:ok, 200, %{"status" => status} = body} when status in ["confirmed", "rejected"] ->
+        if claimed?(body), do: put_answered(state, seq, answered_at)
+
+      _no_answer ->
+        :ok
+    end
+
+    {:noreply, state}
+  end
+
+  def handle_info(:send_batch, state), do: {:noreply, send_batch(state)}
 
   def handle_info({:EXIT, _pid, reason}, state), do: {:stop, reason, state}
 
@@ -360,16 +513,23 @@ defmodule HologramSyncTests.Consistency.Client do
 
   defp cancel_reconnect(state), do: %{state | reconnect: nil}
 
+  # A cut while the client waits to reconnect takes that reconnect back, so it's recorded too: the
+  # run reads a client's return as the first connect after its cut.
+  defp cut_stream(%{stream: nil} = state),
+    do: event(lose_send(cancel_reconnect(state), :cut), :closed, %{cause: :cut})
+
+  defp cut_stream(state), do: cancel_reconnect(close(state, :cut))
+
   defp open(%{stream: nil} = state) do
     opened_at = System.monotonic_time()
     resuming? = state.cursor != nil
     refilling = if resuming?, do: state, else: begin_refill(state)
+    session = page_session(state)
 
     stream =
-      SyncClient.connect(state.base_url,
-        cookie_path: cookie_path(state.user_id),
-        cursor: state.cursor,
-        page: @page
+      SyncClient.connect(
+        state.base_url,
+        [cursor: state.cursor, page: @page] ++ session_opts(state.user_id, session)
       )
 
     refilling
@@ -378,9 +538,11 @@ defmodule HologramSyncTests.Consistency.Client do
       complete?: false,
       opened_at: opened_at,
       reconnect: nil,
+      session: session,
       stream: stream
     })
     |> event(:connect, %{cursor: state.cursor, request_id: stream.request_id})
+    |> send_batch()
   end
 
   defp open(state), do: state
@@ -392,12 +554,204 @@ defmodule HologramSyncTests.Consistency.Client do
 
     closed = %{state | buffer: "", complete?: false, cut_when: nil, stream: nil}
 
-    event(closed, :closed, %{cause: reason})
+    event(lose_send(closed, reason), :closed, %{cause: reason})
+  end
+
+  # A cut or a reload loses the send in flight, which the next open makes again, whether or not the
+  # stream had already ended. A stream ending on its own leaves it, as a browser's post outlives its
+  # stream. A stalled queue stays stalled.
+  defp lose_send(%{sending: {_seq, _attempt}} = state, reason) when reason in [:cut, :reload],
+    do: %{state | sending: nil}
+
+  defp lose_send(state, _reason), do: state
+
+  # Loaded at the first connect of a client with a user and kept from then on. An anonymous client
+  # keeps none, loading its page at every connect.
+  defp page_session(%{user_id: nil}), do: nil
+
+  defp page_session(%{session: nil} = state) do
+    SyncClient.load_page(state.base_url, cookie_path(state.user_id))
+  end
+
+  defp page_session(state), do: state.session
+
+  defp session_opts(user_id, nil), do: [cookie_path: cookie_path(user_id)]
+
+  # `SyncClient.connect/2` given a session doesn't read the pair from it, so it's passed on here.
+  defp session_opts(_user_id, session) do
+    [
+      replica_id: session.boot_data["replicaId"],
+      replica_token: session.boot_data["replicaToken"],
+      session: session
+    ]
   end
 
   defp cookie_path(nil), do: "/plain"
 
   defp cookie_path(user_id), do: "/consistency/#{user_id}"
+
+  # A batch takes the writes of the specs naming rows the client holds, each based on the revision
+  # its row holds for the field it sets, and stamped above every revision the client holds and every
+  # stamp it gave before - the browser's clock. It names the stream open as it's sealed, or the
+  # page's instance when none is.
+  defp seal(%{user_id: nil} = state, _specs), do: {nil, state}
+
+  defp seal(state, specs) do
+    {writes, clock} =
+      Enum.flat_map_reduce(specs, max(state.clock, held_revision(state)), fn {type, id, value},
+                                                                             clock ->
+        case get_in(state.tables, [wire_type(type), id]) do
+          nil -> {[], clock}
+          row -> stamped_write(type, row, value, clock)
+        end
+      end)
+
+    if writes == [] do
+      {nil, state}
+    else
+      seq = state.seq + 1
+
+      batch = %{
+        answer: nil,
+        batch_id: Entity.generate_id(),
+        instance_id: if(state.stream, do: state.stream.instance_id),
+        sent_at: [],
+        seq: seq,
+        writes: writes
+      }
+
+      {seq, %{state | batches: Map.put(state.batches, seq, batch), clock: clock, seq: seq}}
+    end
+  end
+
+  defp stamped_write(type, row, value, clock) do
+    field = written_field(type)
+    stamp = max(System.os_time(:microsecond), clock + 1)
+
+    base_revisions =
+      case get_in(row, ["$revisions", field]) do
+        nil -> %{}
+        revision -> %{field => revision}
+      end
+
+    write = %{
+      "base_revisions" => base_revisions,
+      "entity_id" => row["id"],
+      "entity_type" => wire_type(type),
+      "new_data" => %{field => value},
+      "op" => "update",
+      "stamp" => stamp
+    }
+
+    {[write], stamp}
+  end
+
+  defp written_field(Board), do: "name"
+
+  defp written_field(Card), do: "title"
+
+  defp held_revision(state) do
+    revisions =
+      for {_type, rows} <- state.tables,
+          {_id, row} <- rows,
+          {_name, revision} <- row["$revisions"] || %{},
+          is_integer(revision),
+          do: revision
+
+    Enum.max(revisions, fn -> 0 end)
+  end
+
+  # The batches waiting for an answer, in seq order.
+  defp queue(state) do
+    state.batches
+    |> Map.values()
+    |> Enum.filter(&(&1.answer == nil))
+    |> Enum.sort_by(& &1.seq)
+  end
+
+  # The head of the queue goes out when nothing is in flight and the stream is open. The send runs
+  # in a process of its own, not linked, so the client - which stops on any exit it traps - goes on
+  # reading its stream meanwhile and gets the answer as a message.
+  defp send_batch(%{sending: nil, stream: stream} = state) when stream != nil do
+    case queue(state) do
+      [] -> state
+      [batch | _queue] -> send_head(state, batch)
+    end
+  end
+
+  defp send_batch(state), do: state
+
+  defp send_head(state, batch) do
+    seq = batch.seq
+    attempt = length(batch.sent_at) + 1
+    client = self()
+    base_url = state.base_url
+    session = state.session
+    sent = Map.take(batch, [:batch_id, :instance_id, :seq, :writes])
+
+    spawn(fn ->
+      result = SyncClient.post_write_batch(base_url, session, sent, @post_timeout_ms)
+      send(client, {:batch_answer, seq, attempt, result, System.monotonic_time()})
+    end)
+
+    sent_batch = %{batch | sent_at: [System.monotonic_time() | batch.sent_at]}
+
+    %{state | batches: Map.put(state.batches, seq, sent_batch), sending: {seq, attempt}}
+  end
+
+  # A confirmation or a refusal settles the batch and the next one goes. A send that got no answer
+  # is sent again, a moment later, as the browser keeps a batch whose send failed. Any other answer
+  # is one no browser of this build should get, and the batch stays where it is, unsent.
+  defp handle_answer(state, seq, attempt, {:ok, 200, %{"status" => status} = body}, answered_at)
+       when status in ["confirmed", "rejected"] do
+    answer = %{
+      answered_at: answered_at,
+      attempts: attempt,
+      body: body,
+      status: answer_status(status)
+    }
+
+    if claimed?(body), do: put_answered(state, seq, answered_at)
+
+    send_batch(%{state | batches: Map.update!(state.batches, seq, &%{&1 | answer: answer})})
+  end
+
+  defp handle_answer(state, _seq, _attempt, {:error, _reason}, _answered_at) do
+    Process.send_after(self(), :send_batch, @resend_delay_ms)
+
+    state
+  end
+
+  defp handle_answer(state, seq, attempt, result, _answered_at) do
+    event(%{state | sending: :stalled}, :failure, %{
+      attempt: attempt,
+      failure: "write batch answer",
+      result: result,
+      seq: seq
+    })
+  end
+
+  # Spelled out, as no loaded module may have the answer's atom yet.
+  defp answer_status("confirmed"), do: :confirmed
+  defp answer_status("rejected"), do: :rejected
+
+  # A refusal for the clock or the build comes before the batch is claimed, so it can come before
+  # another send of the batch commits, while every other answer comes after the batch's commit or
+  # has none: it's read from the batch's record, or decided in the transaction holding the claim.
+  defp claimed?(%{"status" => "confirmed"}), do: true
+
+  defp claimed?(%{"rejection_reason" => reason}) do
+    reason not in [
+      Serializer.serialize!(:invalid_stamp),
+      Serializer.serialize!(:unknown_data_model)
+    ]
+  end
+
+  defp put_answered(%{history: nil}, _seq, _answered_at), do: :ok
+
+  defp put_answered(state, seq, answered_at) do
+    History.put_answered(state.history, {state.session.boot_data["replicaId"], seq}, answered_at)
+  end
 
   defp handle_frame(%{"event" => "sync_deltas", "data" => data}, state, received_at) do
     frame = Jason.decode!(data, objects: :ordered_objects)
@@ -418,9 +772,11 @@ defmodule HologramSyncTests.Consistency.Client do
 
     final_seq = field(frame, "final_seq")
 
+    landed = land(applied, frame, received_at)
+
     # The frame's rows are in first, so a number the frame itself makes final waits for it a moment
     # - as `SyncStream.receiveFrame` raises the limit after `Deltas.apply`.
-    applied
+    landed
     |> raise_final(final_seq)
     |> keep_cursor(cursor)
     |> event(:frame, %{
@@ -487,6 +843,74 @@ defmodule HologramSyncTests.Consistency.Client do
 
   defp handle_frame(_frame, state, _received_at), do: state
 
+  # The frame's `applied_seq` says the rows it carries hold every batch of this client's up to that
+  # seq, so each field such a batch wrote on a row the frame wrote is recorded with the value the
+  # client holds there now - `Batches.land`. Counted from the frame rather than while applying it: a
+  # row the client still holds once the frame is in was written by a put, a patch or a pair, while a
+  # patch of a row it didn't hold left it unheld, and a drop leaves the row unheld too.
+  defp land(state, frame, received_at) do
+    applied_seq = field(frame, "applied_seq")
+
+    if is_integer(applied_seq) and state.session != nil do
+      covered =
+        state.batches
+        |> Map.values()
+        |> Enum.filter(&(&1.sent_at != [] and &1.seq <= applied_seq))
+        |> Enum.sort_by(& &1.seq, :desc)
+
+      landings =
+        for {type, id} <- written_rows(frame),
+            row = get_in(state.tables, [type, id]),
+            {field, batches} <- landed_fields(covered, type, id),
+            do: landing(state, type, id, field, batches, row, received_at)
+
+      %{state | landings: Enum.reverse(landings, state.landings)}
+    else
+      state
+    end
+  end
+
+  defp written_rows(frame) do
+    frame
+    |> field("deltas")
+    |> pairs()
+    |> Enum.flat_map(fn {op, by_type} ->
+      for {type, items} <- pairs(by_type),
+          item <- plain(items),
+          op in ["patch_entity", "put_entity", "put_relationship", "unsync_relationship"],
+          do: {type, item["id"]}
+    end)
+    |> Enum.uniq()
+  end
+
+  # Each field the given batches wrote on the row, with the seqs of the batches that wrote it, in
+  # the batches' order.
+  defp landed_fields(batches, type, id) do
+    written =
+      for batch <- batches,
+          %{"entity_id" => ^id, "entity_type" => ^type, "new_data" => data} <- batch.writes,
+          field <- Map.keys(data),
+          do: {field, batch.seq}
+
+    written
+    |> Enum.uniq()
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Enum.sort()
+  end
+
+  defp landing(state, type, id, field, seqs, row, received_at) do
+    replica_id = state.session.boot_data["replicaId"]
+
+    %{
+      batches: Enum.map(seqs, &{replica_id, &1}),
+      field: field,
+      held: row[field],
+      id: id,
+      received_at: received_at,
+      type: model_type(type)
+    }
+  end
+
   # An op the browser doesn't know throws there, so it's a failure here.
   defp apply_group(state, op, type, _items, _origin)
        when op not in ~w(keep_hashed patch_entity put_entity put_relationship unsync_entity
@@ -542,6 +966,9 @@ defmodule HologramSyncTests.Consistency.Client do
   # A patch merges into the row the client holds, and is passed over for one it doesn't: it
   # names a row the client was told about, so an unheld one is a row it was already told to let go.
   # Recorded either way, since the server sent the row's values.
+  #
+  # A patch carries the revisions of the columns it names and nothing else, so they're written over
+  # the held ones rather than taking their place - `Deltas.#patchRow`.
   defp apply_one(state, "patch_entity", type, changes, origin) do
     case get_in(state.tables, [type, changes["id"]]) do
       nil ->
@@ -550,8 +977,15 @@ defmodule HologramSyncTests.Consistency.Client do
       held ->
         {filed, held_back} = hold_numbers(state, type, changes)
 
+        revisions = Map.merge(held["$revisions"] || %{}, changes["$revisions"] || %{})
+
+        merged =
+          held
+          |> Map.merge(filed)
+          |> Map.put("$revisions", revisions)
+
         held_back
-        |> file_row(type, Map.merge(held, filed))
+        |> file_row(type, merged)
         |> record(type, changes, origin, true)
     end
   end

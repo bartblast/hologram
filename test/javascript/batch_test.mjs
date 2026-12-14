@@ -176,6 +176,7 @@ describe("Batch", () => {
   describe("fromRecord()", () => {
     const record = {
       actorKey: "u1",
+      answeredThrough: 3,
       copy: "cursor-1",
       id: "4fXPgrMlrHtYA9xPEmAuCe",
       seq: 4,
@@ -187,6 +188,7 @@ describe("Batch", () => {
       const batch = Batch.fromRecord(record);
 
       assert.equal(batch.actorKey, "u1");
+      assert.equal(batch.answeredThrough, 3);
       assert.equal(batch.copy, "cursor-1");
       assert.equal(batch.id, "4fXPgrMlrHtYA9xPEmAuCe");
       assert.equal(batch.seq, 4);
@@ -205,6 +207,13 @@ describe("Batch", () => {
       const {copy: _copy, ...older} = record;
 
       assert.isNull(Batch.fromRecord(older).copy);
+    });
+
+    // A record an older bundle kept.
+    it("reads a record with no answered-through number as one that doesn't say", () => {
+      const {answeredThrough: _answeredThrough, ...older} = record;
+
+      assert.isNull(Batch.fromRecord(older).answeredThrough);
     });
 
     // The page that opened it is gone, and so is the component its cid named.
@@ -320,6 +329,7 @@ describe("Batch", () => {
 
       assert.deepStrictEqual(Object.keys(batch.record()), [
         "actorKey",
+        "answeredThrough",
         "copy",
         "id",
         "seq",
@@ -335,6 +345,15 @@ describe("Batch", () => {
       batch.seal(4);
 
       assert.equal(batch.record().copy, "cursor-1");
+    });
+
+    it("keeps the answered-through number", () => {
+      const batch = new Batch("notes");
+
+      batch.answeredThrough = 3;
+      batch.seal(4);
+
+      assert.equal(batch.record().answeredThrough, 3);
     });
 
     it("keeps the id", () => {

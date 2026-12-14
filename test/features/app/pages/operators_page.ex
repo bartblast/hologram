@@ -87,6 +87,7 @@ defmodule HologramFeatureTests.OperatorsPage do
       <button id="& (local function)" $click="& (local function)"> &amp; (local function) </button>
       <button id="& (anonymous function)" $click="& (anonymous function)"> &amp; (anonymous function) </button>
       <button id="::" $click="::"> :: </button>
+      <button id="<<>> (wide integer segment)" $click="<<>> (wide integer segment)"> &lt;&lt;&gt;&gt; (wide integer segment) </button>
     </div>
     <div>
       <h2><code>Comparison Operators</code></h2>
@@ -283,6 +284,13 @@ defmodule HologramFeatureTests.OperatorsPage do
   def action(:"::", _params, component) do
     x = @float_a
     result = <<x::float>>
+
+    put_state(component, :result, result)
+  end
+
+  def action(:"<<>> (wide integer segment)", _params, component) do
+    x = wrap_term(1)
+    result = <<x::64, -x::40>>
 
     put_state(component, :result, result)
   end
