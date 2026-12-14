@@ -23,7 +23,20 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   Returns the instruction keys this family encodes.
   """
   @spec instructions() :: [atom | {atom, atom}]
-  def instructions, do: [:return, :call, :call_last, :call_only, :trim | @no_ops]
+  def instructions do
+    [
+      :return,
+      :call,
+      :call_last,
+      :call_only,
+      :call_ext,
+      :call_ext_last,
+      :call_ext_only,
+      :apply,
+      :apply_last,
+      :trim | @no_ops
+    ]
+  end
 
   @doc """
   Returns the JS of the given instruction.
@@ -63,6 +76,36 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     {[location_js(context), "return ", target, ";"], new_context}
   end
 
+  def encode({:call_ext, _arity, {:extfunc, module, name, arity}}, context) do
+    {args, args_context} = args(context, arity)
+    {x0, new_context} = Context.register(args_context, {:x, 0})
+
+    {[location_js(context), x0, " = ", external_target(module, name, arity, args), ";"],
+     new_context}
+  end
+
+  def encode({:call_ext_last, arity, mfa, _dealloc}, context),
+    do: encode({:call_ext_only, arity, mfa}, context)
+
+  def encode({:call_ext_only, _arity, {:extfunc, module, name, arity}}, context) do
+    {args, new_context} = args(context, arity)
+
+    {[location_js(context), "return ", external_target(module, name, arity, args), ";"],
+     new_context}
+  end
+
+  # The hand-written apply/3 gives the BEAM's badarg and undef errors and checks exports.
+  def encode({:apply, arity}, context) do
+    {target, target_context} = apply_target(context, arity)
+    {x0, new_context} = Context.register(target_context, {:x, 0})
+    {[location_js(context), x0, " = ", target, ";"], new_context}
+  end
+
+  def encode({:apply_last, arity, _dealloc}, context) do
+    {target, new_context} = apply_target(context, arity)
+    {[location_js(context), "return ", target, ";"], new_context}
+  end
+
   # Every source index is above its target, so copying in ascending order is safe.
   def encode({:trim, n, remaining}, context) do
     {statements, new_context} =
@@ -89,6 +132,15 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     else
       {external_target(module, name, arity, args), new_context}
     end
+  end
+
+  # The args are in x0..x(n-1), the module in x(n) and the function in x(n+1).
+  defp apply_target(context, arity) do
+    {args, args_context} = args(context, arity)
+    {module, module_context} = Context.register(args_context, {:x, arity})
+    {name, new_context} = Context.register(module_context, {:x, arity + 1})
+
+    {~s/Erlang["apply\/3"](#{module}, #{name}, Type.list([#{args}]))/, new_context}
   end
 
   defp external_target(module, name, arity, args) do

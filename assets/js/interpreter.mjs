@@ -574,8 +574,10 @@ export default class Interpreter {
     }
   }
 
-  // Returns the registered wrapper. Local functions (isExported false) are
-  // callable through the module proxy but stay out of __exports__.
+  // Returns the frame-tracking wrapper. Only exported functions go on the module
+  // proxy: a local function (isExported false) is called through the returned
+  // wrapper, so a remote call to it raises UndefinedFunctionError, as the BEAM
+  // raises undef.
   static defineErlangFunction(
     moduleExName,
     functionName,
@@ -596,9 +598,8 @@ export default class Interpreter {
       jsFunction,
     );
 
-    globalThis[moduleJsName][functionArityStr] = wrapper;
-
     if (isExported) {
+      globalThis[moduleJsName][functionArityStr] = wrapper;
       globalThis[moduleJsName].__exports__.add(functionArityStr);
     }
 

@@ -68,8 +68,10 @@ defmodule Hologram.Test.BytecodeRunner do
 
   An arg is any term `Hologram.Compiler.Bytecode.Constant.encode/1` takes, or `{:js, expression}`
   for pids, ports, refs and funs, which come back as `{:js_term, type, inspect_text}`. Any other
-  JS exception or a failed run raises with node's output. Options: `:families`, the instruction
-  families to compile with (default: the real ones).
+  JS exception or a failed run raises with node's output. Options:
+
+    * `:families` - the instruction families to compile with (default: the real ones)
+    * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
   """
   @spec run_js(binary | BeamFile.t(), [call], Path.t(), keyword) :: [result]
   def run_js(binary_or_beam_file, calls, tmp_dir, opts \\ []) do
@@ -77,7 +79,11 @@ defmodule Hologram.Test.BytecodeRunner do
     module_js = Bytecode.compile(beam_file, Keyword.get(opts, :families, @families))
 
     script_path = Path.join(tmp_dir, "run.mjs")
-    File.write!(script_path, script_js(beam_file.module, module_js, calls))
+
+    File.write!(
+      script_path,
+      script_js(beam_file.module, module_js, Keyword.get(opts, :setup_js, ""), calls)
+    )
 
     {output, status} =
       System.cmd(
@@ -200,7 +206,7 @@ defmodule Hologram.Test.BytecodeRunner do
     System.find_executable("node") || raise "node is not on the PATH"
   end
 
-  defp script_js(module, module_js, calls) do
+  defp script_js(module, module_js, setup_js, calls) do
     calls_js =
       Enum.map_join(calls, ",\n", fn {name, args} ->
         args_js = Enum.map_join(args, ", ", &arg_js/1)
@@ -217,6 +223,7 @@ defmodule Hologram.Test.BytecodeRunner do
     defineRuntimeGlobals();
 
     #{module_js}
+    #{setup_js}
     runCalls(#{Jason.encode!(Atom.to_string(module))}, [
     #{calls_js}
     ]);

@@ -100,6 +100,15 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     end
   end
 
+  test "setup JS runs after the module's JS and before the calls", %{tmp_dir: tmp_dir} do
+    setup_js = """
+    Interpreter.defineErlangFunction("bytecode_runner_test_identity", "id", 1, (x0) => Type.atom("replaced"));
+    """
+
+    assert run_js(compile_erlang(@identity_source), [{:id, [:a]}], tmp_dir, setup_js: setup_js) ==
+             [{:ok, :replaced}]
+  end
+
   test "run_beam/2 gives values and caught errors" do
     binary = compile_erlang(@identity_source)
 

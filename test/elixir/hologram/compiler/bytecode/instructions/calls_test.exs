@@ -147,6 +147,72 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                  "x0 = f1(x0);\nreturn x0;\n});\n"
     end
 
+    test "call_ext" do
+      assert compile([{:call_ext, 1, {:extfunc, :lists, :reverse, 1}}, :return]) =~
+               ~s/(x0) => {\nx0 = Erlang_Lists["reverse\/1"](x0);\nreturn x0;\n});\n/
+    end
+
+    test "call_ext_last and call_ext_only" do
+      for instruction <- [
+            {:call_ext_last, 1, {:extfunc, :lists, :reverse, 1}, 2},
+            {:call_ext_only, 1, {:extfunc, :lists, :reverse, 1}}
+          ] do
+        assert compile([instruction]) =~
+                 ~s/(x0) => {\nreturn Erlang_Lists["reverse\/1"](x0);\n});\n/
+      end
+    end
+
+    test "an external call to an Elixir module" do
+      assert compile([{:call_ext_only, 1, {:extfunc, :"Elixir.Enum", :reverse, 1}}]) =~
+               ~s/\nreturn Elixir_Enum["reverse\/1"](x0);\n/
+    end
+
+    test "an external call to a function whose name needs escaping, with several args" do
+      assert compile([{:call_ext, 2, {:extfunc, :erlang, :"=:=", 2}}, :return]) =~
+               ~s/(x0) => {\nlet x1;\nx0 = Erlang["=:=\/2"](x0, x1);\n/
+    end
+
+    test "an external call of arity 0 passes no args and records x0" do
+      js =
+        :m
+        |> beam_file([
+          function(:f, 0, 2, [{:call_ext, 0, {:extfunc, :erlang, :self, 0}}, :return])
+        ])
+        |> Bytecode.compile(@families)
+
+      assert js =~ ~s/"f", 0, () => {\nlet x0;\nx0 = Erlang["self\/0"]();\nreturn x0;\n});\n/
+    end
+
+    test "an external call writes the location first when it is set" do
+      body = [
+        {:call_ext, 1, {:extfunc, :lists, :reverse, 1}},
+        {:call_ext_only, 1, {:extfunc, :lists, :reverse, 1}}
+      ]
+
+      assert compile(body, {~c"m.erl", 9}) =~
+               ~s/(x0) => {\nInterpreter.setFrameLocation("m.erl", 9);\n/ <>
+                 ~s/x0 = Erlang_Lists["reverse\/1"](x0);\n/ <>
+                 ~s/Interpreter.setFrameLocation("m.erl", 9);\n/ <>
+                 ~s/return Erlang_Lists["reverse\/1"](x0);\n});\n/
+    end
+
+    test "apply" do
+      assert compile([{:apply, 1}, :return], {~c"m.erl", 4}) =~
+               ~s/(x0) => {\nlet x1, x2;\nInterpreter.setFrameLocation("m.erl", 4);\n/ <>
+                 ~s/x0 = Erlang["apply\/3"](x1, x2, Type.list([x0]));\nreturn x0;\n});\n/
+    end
+
+    test "apply_last" do
+      assert compile([{:apply_last, 1, 2}]) =~
+               ~s/(x0) => {\nlet x1, x2;\n/ <>
+                 ~s/return Erlang["apply\/3"](x1, x2, Type.list([x0]));\n});\n/
+    end
+
+    test "apply with no args" do
+      assert compile([{:apply, 0}, :return]) =~
+               ~s/\nx0 = Erlang["apply\/3"](x0, x1, Type.list([]));\n/
+    end
+
     test "frame instructions leave no output and no blank line" do
       body = [
         {:allocate, 1, 1},
@@ -222,6 +288,144 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert_keys(compile_erlang(source), [:select_val, :call_only])
 
       assert_runs_like_beam(source, [{:s, [:a]}, {:s, [:b]}, {:s, [:c]}, {:s, [:d]}], tmp_dir)
+    end
+
+    test "external calls to hand-written functions", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_ext).
+      -export([r/1, m/2, a/1, x/2, own/1, id/1]).
+      r(L) -> lists:reverse(L).
+      m(X, L) -> R = lists:member(X, L), s(R), R.
+      a(X) -> atom_to_list(X).
+      x(X, L) -> s(X), lists:reverse(L).
+      own(X) -> calls_test_ext:id(X).
+      id(X) -> X.
+      s(X) -> X.
+      """
+
+      assert_keys(compile_erlang(source), [:call_ext, :call_ext_last, :call_ext_only])
+
+      calls = [
+        {:r, [[1, 2, 3]]},
+        {:m, [2, [1, 2]]},
+        {:m, [3, [1, 2]]},
+        {:a, [:abc]},
+        {:x, [:p, [:a, :b]]},
+        {:own, [:q]}
+      ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "apply", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_apply).
+      -export([ap3/3, ap1/3, ap2/2, id/1, b/1]).
+      ap3(M, F, A) -> apply(M, F, A).
+      ap1(M, F, X) -> M:F(X).
+      ap2(F, X) -> b(calls_test_apply:F(X)).
+      id(X) -> X.
+      b(X) -> X.
+      """
+
+      binary = compile_erlang(source)
+      assert_keys(binary, [:apply, :apply_last, :swap, :call_ext_only])
+
+      calls = [
+        {:ap3, [:calls_test_apply, :id, [:a]]},
+        {:ap3, [:lists, :reverse, [[1, 2]]]},
+        {:ap1, [:calls_test_apply, :id, 5]},
+        {:ap1, [:erlang, :atom_to_list, :abc]},
+        {:ap2, [:id, :c]}
+      ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "apply with a module or function that isn't an atom", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_apply_badarg).
+      -export([ap1/3, id/1]).
+      ap1(M, F, X) -> M:F(X).
+      id(X) -> X.
+      """
+
+      binary = compile_erlang(source)
+      calls = [{:ap1, [1, :id, :a]}, {:ap1, [:calls_test_apply_badarg, "id", :a]}]
+
+      assert run_js(binary, calls, tmp_dir) == run_beam(binary, calls)
+    end
+
+    test "apply of a local or missing function", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_apply_undef).
+      -export([ap1/3, b/0]).
+      ap1(M, F, X) -> M:F(X).
+      b() -> l(a).
+      l(X) -> X.
+      """
+
+      binary = compile_erlang(source)
+
+      calls = [
+        {:ap1, [:calls_test_apply_undef, :l, :a]},
+        {:ap1, [:calls_test_apply_undef, :m, :a]}
+      ]
+
+      assert run_beam(binary, calls) == [{:error, :error, :undef}, {:error, :error, :undef}]
+
+      assert [
+               {:error, :error,
+                %UndefinedFunctionError{module: :calls_test_apply_undef, function: :l, arity: 1}},
+               {:error, :error,
+                %UndefinedFunctionError{module: :calls_test_apply_undef, function: :m, arity: 1}}
+             ] = run_js(binary, calls, tmp_dir)
+    end
+
+    test "a remote call to an unexported function", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_hidden).
+      -export([own/1, other/1, b/0]).
+      own(X) -> calls_test_hidden:h(X).
+      other(X) -> calls_test_other:h(X).
+      b() -> h(a).
+      h(X) -> X.
+      """
+
+      # The runner loads one module, so the other module's local function is defined here.
+      setup_js =
+        ~s/Interpreter.defineErlangFunction("calls_test_other", "h", 1, (x0) => x0, false);/
+
+      binary = compile_erlang(source)
+      calls = [{:own, [:a]}, {:other, [:a]}, {:b, []}]
+
+      assert run_beam(binary, calls) == [
+               {:error, :error, :undef},
+               {:error, :error, :undef},
+               {:ok, :a}
+             ]
+
+      assert [
+               {:error, :error,
+                %UndefinedFunctionError{module: :calls_test_hidden, function: :h, arity: 1}},
+               {:error, :error,
+                %UndefinedFunctionError{module: :calls_test_other, function: :h, arity: 1}},
+               {:ok, :a}
+             ] = run_js(binary, calls, tmp_dir, setup_js: setup_js)
+    end
+
+    test "a call to a function that isn't ported yet fails the run", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_not_ported).
+      -export([h/1]).
+      h(X) -> erlang:md5(X).
+      """
+
+      setup_js = ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "md5", 1);/
+
+      assert_raise RuntimeError, ~r/is not yet ported/, fn ->
+        run_js(compile_erlang(source), [{:h, ["a"]}], tmp_dir, setup_js: setup_js)
+      end
     end
   end
 end

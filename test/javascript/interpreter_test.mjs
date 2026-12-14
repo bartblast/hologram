@@ -4514,8 +4514,8 @@ describe("Interpreter", () => {
       assert.isTrue(globalThis.Erlang_Aaa_Bbb.__exports__.has("my_fun_a/2"));
     });
 
-    it("registers a local function outside the exports", () => {
-      Interpreter.defineErlangFunction(
+    it("returns a local function's wrapper without putting it on the module proxy", () => {
+      const wrapper = Interpreter.defineErlangFunction(
         "aaa_bbb",
         "my_fun_c",
         0,
@@ -4523,12 +4523,23 @@ describe("Interpreter", () => {
         false,
       );
 
-      assert.deepStrictEqual(
-        globalThis.Erlang_Aaa_Bbb["my_fun_c/0"](),
-        Type.atom("expr_c"),
-      );
-
+      assert.deepStrictEqual(wrapper(), Type.atom("expr_c"));
       assert.isFalse(globalThis.Erlang_Aaa_Bbb.__exports__.has("my_fun_c/0"));
+
+      assertBoxedError(
+        () => globalThis.Erlang_Aaa_Bbb["my_fun_c/0"],
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(Type.atom("aaa_bbb"), "my_fun_c", 0),
+      );
+    });
+
+    it("initiates the module global var for a local function", () => {
+      Interpreter.defineErlangFunction("fff", "my_fun_f", 0, () => null, false);
+
+      assert.isDefined(globalThis.Erlang_Fff);
+
+      // cleanup
+      delete globalThis.Erlang_Fff;
     });
 
     describe("frame tracking", () => {
@@ -4559,6 +4570,36 @@ describe("Interpreter", () => {
             module: "aaa_bbb",
             function: "my_fun_b",
             arityOrArgs: 2,
+            file: null,
+            line: null,
+            errorInfo: null,
+          },
+        ]);
+
+        assert.deepStrictEqual(CallStack.snapshot(), []);
+      });
+
+      it("tracks the frame of a local function's wrapper", () => {
+        let framesDuringCall;
+
+        const wrapper = Interpreter.defineErlangFunction(
+          "aaa_bbb",
+          "my_fun_h",
+          0,
+          () => {
+            framesDuringCall = CallStack.snapshot();
+            return Type.atom("ok");
+          },
+          false,
+        );
+
+        wrapper();
+
+        assert.deepStrictEqual(framesDuringCall, [
+          {
+            module: "aaa_bbb",
+            function: "my_fun_h",
+            arityOrArgs: 0,
             file: null,
             line: null,
             errorInfo: null,

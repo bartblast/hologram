@@ -507,7 +507,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
       assert_runs_like_beam(source, calls, tmp_dir)
     end
 
-    # The compiler emits swap only before calls (#2279).
+    # The compiler emits swap only before calls, so the apply test in calls_test.exs runs real ones.
     test "swap", %{tmp_dir: tmp_dir} do
       first = %{function([{:swap, {:x, 0}, {:x, 1}}], 2) | name: :first}
       moved = [{:swap, {:x, 0}, {:x, 1}}, {:move, {:x, 1}, {:x, 0}}]
