@@ -36,6 +36,10 @@ ruleTester.run("no-term-field-access", rule, {
     "x[`data`]",
 
     "Type.listToArray(list)",
+
+    // Calls to the accessor modules
+    "Bitstring.leftoverBitCount(b)",
+    "Type.typeOf(x)",
     '"data" in x',
 
     // Object literals that aren't terms
@@ -72,6 +76,8 @@ ruleTester.run("no-term-field-access", rule, {
     {code: 'const {"data": d} = x', errors: [fieldError("data")]},
     {code: 'const {["data"]: d} = x', errors: [fieldError("data")]},
     {code: "tuple.data[1]", errors: [fieldError("data")]},
+    {code: "b.leftoverBitCount", errors: [fieldError("leftoverBitCount")]},
+    {code: "Type.list().data", errors: [fieldError("data")]},
 
     {code: '({type: "map", data})', errors: [literalError]},
     {code: '({"type": "map", data})', errors: [literalError]},

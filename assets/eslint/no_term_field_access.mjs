@@ -135,6 +135,15 @@ export default {
           return;
         }
 
+        // Type and Bitstring are the accessor modules, not terms, so a call like
+        // Bitstring.leftoverBitCount(b) is the accessor, not a field read.
+        if (
+          node.object.type === "Identifier" &&
+          (node.object.name === "Type" || node.object.name === "Bitstring")
+        ) {
+          return;
+        }
+
         const name = memberName(node);
 
         if (BANNED_FIELDS.has(name)) {
