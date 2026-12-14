@@ -378,8 +378,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
       assert_runs_like_beam(source, [{:int, [1, 2]}, {:int, [1, :a]}, {:int, [:a, 2]}], tmp_dir)
     end
 
-    # A boolean result folds into a bif (#2279), so the comparisons return yes or no. Maps, funs,
-    # ports and refs are left out: the runtime can't order them yet (#1821).
+    # A boolean result folds into a bif, which calls_test.exs covers, so the comparisons return yes
+    # or no. Maps, funs, ports and refs are left out: the runtime can't order them yet (#1821).
     test "comparisons", %{tmp_dir: tmp_dir} do
       source = """
       -module(moves_test_compare).

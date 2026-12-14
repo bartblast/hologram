@@ -237,6 +237,83 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     test "trim with nothing remaining leaves no output" do
       assert compile([{:trim, 1, 0}, :return]) =~ "(x0) => {\nreturn x0;\n});\n"
     end
+
+    test "bif0 writes no location" do
+      assert compile([{:bif, :node, :nofail, [], {:x, 0}}, :return], {~c"m.erl", 5}) =~
+               ~s/(x0) => {\nx0 = Erlang["node\/0"]();\nreturn x0;\n});\n/
+    end
+
+    test "bif in a body writes the location first" do
+      body = [{:bif, :element, {:f, 0}, [{:integer, 1}, {:x, 0}], {:x, 1}}, :return]
+
+      assert compile(body, {~c"m.erl", 6}) =~
+               ~s/(x0) => {\nlet x1;\nInterpreter.setFrameLocation("m.erl", 6);\n/ <>
+                 ~s/x1 = Erlang["element\/2"](c0, x0);\nreturn x0;\n});\n/
+    end
+
+    test "bif in a body without a location" do
+      assert compile([{:bif, :length, {:f, 0}, [{:x, 0}], {:x, 0}}, :return]) =~
+               ~s/(x0) => {\nx0 = Erlang["length\/1"](x0);\nreturn x0;\n});\n/
+    end
+
+    test "bif with a fail label jumps there on a boxed error only" do
+      body = [
+        {:bif, :length, {:f, 3}, [{:x, 0}], {:x, 1}},
+        :return,
+        {:label, 3},
+        {:move, {:atom, :short}, {:x, 0}},
+        :return
+      ]
+
+      assert compile(body, {~c"m.erl", 7}) =~
+               ~s/case 2:\ntry { x1 = Erlang["length\/1"](x0); } catch (error) { / <>
+                 "if (!(error instanceof HologramBoxedError)) throw error; " <>
+                 "{label = 3; continue body;} }\nreturn x0;\ncase 3:\n"
+    end
+
+    test "gc_bif in a body writes the location first" do
+      body = [{:gc_bif, :+, {:f, 0}, 2, [{:x, 0}, {:integer, 1}], {:x, 0}}, :return]
+
+      assert compile(body, {~c"m.erl", 8}) =~
+               ~s/(x0) => {\nInterpreter.setFrameLocation("m.erl", 8);\n/ <>
+                 ~s/x0 = Erlang["+\/2"](x0, c0);\nreturn x0;\n});\n/
+    end
+
+    test "gc_bif with a fail label" do
+      body = [
+        {:gc_bif, :length, {:f, 3}, 1, [{:x, 0}], {:x, 0}},
+        :return,
+        {:label, 3},
+        :return
+      ]
+
+      assert compile(body) =~
+               ~s/case 2:\ntry { x0 = Erlang["length\/1"](x0); } catch (error) { / <>
+                 "if (!(error instanceof HologramBoxedError)) throw error; " <>
+                 "{label = 3; continue body;} }\n"
+    end
+
+    test "bif with a fail label at the func_info label raises FunctionClauseError" do
+      body = [{:bif, :length, {:f, 1}, [{:x, 0}], {:x, 0}}, :return]
+
+      assert compile(body) =~
+               ~s/try { x0 = Erlang["length\/1"](x0); } catch (error) { / <>
+                 "if (!(error instanceof HologramBoxedError)) throw error; " <>
+                 ~s/return Interpreter.raiseFunctionClauseError("m", "f", 1, [x0]); }\n/
+    end
+
+    test "bif whose name needs escaping" do
+      body = [{:bif, :"=:=", {:f, 0}, [{:x, 0}, {:atom, :a}], {:x, 0}}, :return]
+      assert compile(body) =~ ~s/\nx0 = Erlang["=:=\/2"](x0, c0);\n/
+    end
+
+    test "bif raise isn't compiled yet" do
+      body = [{:bif, :raise, {:f, 0}, [{:x, 1}, {:x, 0}], {:x, 0}}]
+
+      assert_raise Hologram.CompileError,
+                   "the bytecode compiler can't compile the bif raise instruction yet, in :m.f/1",
+                   fn -> compile(body) end
+    end
   end
 
   describe "running" do
@@ -412,6 +489,143 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                 %UndefinedFunctionError{module: :calls_test_other, function: :h, arity: 1}},
                {:ok, :a}
              ] = run_js(binary, calls, tmp_dir, setup_js: setup_js)
+    end
+
+    test "arithmetic and comparisons in bodies", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_bif).
+      -export([add/2, dec/1, neg/1, mul/2, dv/2, rm/2, eqx/2, el/1, ts/1, len/1]).
+      add(X, Y) -> X + Y.
+      dec(X) -> X - 1.
+      neg(X) -> -X.
+      mul(X, Y) -> X * Y.
+      dv(X, Y) -> X div Y.
+      rm(X, Y) -> X rem Y.
+      eqx(X, Y) -> X =:= Y.
+      el(T) -> element(1, T).
+      ts(T) -> tuple_size(T).
+      len(L) -> length(L).
+      """
+
+      assert_keys(compile_erlang(source), [
+        {:gc_bif, :+},
+        {:gc_bif, :-},
+        {:gc_bif, :*},
+        {:gc_bif, :div},
+        {:gc_bif, :rem},
+        {:bif, :"=:="},
+        {:bif, :element},
+        {:bif, :tuple_size},
+        {:gc_bif, :length}
+      ])
+
+      calls = [
+        {:add, [1, 2]},
+        {:add, [1, 2.5]},
+        {:add, [Integer.pow(2, 70), 1]},
+        {:dec, [0]},
+        {:neg, [3]},
+        {:mul, [6, 7]},
+        {:dv, [7, 2]},
+        {:dv, [-7, 2]},
+        {:rm, [-7, 2]},
+        {:eqx, [1, 1]},
+        {:eqx, [1, 1.0]},
+        {:el, [{:a, :b}]},
+        {:ts, [{:a, :b, :c}]},
+        {:len, [[1, 2, 3]]}
+      ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    # The BEAM gives nonode@nohost here.
+    test "bif0", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_bif0).
+      -export([n/0]).
+      n() -> node().
+      """
+
+      binary = compile_erlang(source)
+      assert_keys(binary, [{:bif, :node}])
+
+      assert run_js(binary, [{:n, []}], tmp_dir) == [{:ok, :hologram_client}]
+    end
+
+    test "guard bifs with fail labels", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_guard_bif).
+      -export([g/1, e/1]).
+      g(X) when length(X) > 2 -> long; g(_) -> short.
+      e(X) when element(1, X) =:= a -> yes; e(_) -> no.
+      """
+
+      binary = compile_erlang(source)
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+
+      assert Enum.any?(
+               bodies.g,
+               &match?({:gc_bif, :length, {:f, label}, _, _, _} when label > 0, &1)
+             )
+
+      assert Enum.any?(bodies.e, &match?({:bif, :element, {:f, label}, _, _} when label > 0, &1))
+
+      calls = [
+        {:g, [[1, 2, 3]]},
+        {:g, [[1]]},
+        {:g, [[1, 2, 3 | :t]]},
+        {:g, [:a]},
+        {:e, [{:a, 1}]},
+        {:e, [{:b, 1}]},
+        {:e, [{}]},
+        {:e, [:a]}
+      ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "a long self tail loop keeps the JS stack flat", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_count).
+      -export([count/1]).
+      count(0) -> done; count(N) -> count(N - 1).
+      """
+
+      assert_runs_like_beam(source, [{:count, [1_000_000]}], tmp_dir)
+    end
+
+    test "a bif in a body that raises", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_bif_error).
+      -export([add/2, len/1]).
+      add(X, Y) -> X + Y.
+      len(L) -> length(L).
+      """
+
+      binary = compile_erlang(source)
+      calls = [{:add, [1, :a]}, {:len, [:a]}]
+
+      assert run_beam(binary, calls) == [{:error, :error, :badarith}, {:error, :error, :badarg}]
+      assert run_js(binary, calls, tmp_dir) == run_beam(binary, calls)
+    end
+
+    test "an error that isn't boxed escapes a guard bif", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_guard_escape).
+      -export([p/1]).
+      p(X) when node(X) =:= a -> yes; p(_) -> no.
+      """
+
+      binary = compile_erlang(source)
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+      assert Enum.any?(bodies.p, &match?({:bif, :node, {:f, label}, [_], _} when label > 0, &1))
+
+      setup_js = ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "node", 1);/
+
+      assert_raise RuntimeError, ~r/is not yet ported/, fn ->
+        run_js(binary, [{:p, [:a]}], tmp_dir, setup_js: setup_js)
+      end
     end
 
     test "a call to a function that isn't ported yet fails the run", %{tmp_dir: tmp_dir} do

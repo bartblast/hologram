@@ -215,6 +215,7 @@ defmodule Hologram.Test.BytecodeRunner do
 
     """
     import Bitstring from "#{import_url("assets/js/bitstring.mjs")}";
+    import HologramBoxedError from "#{import_url("assets/js/errors/boxed_error.mjs")}";
     import Interpreter from "#{import_url("assets/js/interpreter.mjs")}";
     import Type from "#{import_url("assets/js/type.mjs")}";
     import {defineRuntimeGlobals} from "#{import_url("test/javascript/support/helpers.mjs")}";

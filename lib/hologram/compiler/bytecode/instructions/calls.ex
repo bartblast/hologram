@@ -19,6 +19,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     :test_heap
   ]
 
+  # BIF instructions that aren't erlang functions: raise (#2282) and the float register ops.
+  @not_erlang_bifs [:fadd, :fdiv, :fmul, :fnegate, :fsub, :raise]
+
   @doc """
   Returns the instruction keys this family encodes.
   """
@@ -34,6 +37,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
       :call_ext_only,
       :apply,
       :apply_last,
+      :bif,
+      :gc_bif,
       :trim | @no_ops
     ]
   end
@@ -106,6 +111,26 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     {[location_js(context), "return ", target, ";"], new_context}
   end
 
+  def encode({:bif, name, _fail, _args, _dst}, context) when name in @not_erlang_bifs do
+    raise Hologram.CompileError,
+      message:
+        "the bytecode compiler can't compile the bif #{name} instruction yet, " <>
+          "in #{Exception.format_mfa(context.module, context.function, context.arity)}"
+  end
+
+  # A bif0 can't fail, so it needs no location.
+  def encode({:bif, name, :nofail, args, dst}, context) do
+    {args, args_context} = operands(context, args)
+    {dst, new_context} = Context.operand(args_context, dst)
+    {"#{dst} = #{bif_target(name, args)};", new_context}
+  end
+
+  def encode({:bif, name, fail, args, dst}, context),
+    do: encode_bif(name, fail, args, dst, context)
+
+  def encode({:gc_bif, name, fail, _live, args, dst}, context),
+    do: encode_bif(name, fail, args, dst, context)
+
   # Every source index is above its target, so copying in ascending order is safe.
   def encode({:trim, n, remaining}, context) do
     {statements, new_context} =
@@ -121,6 +146,31 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   def encode(instruction, context)
       when is_tuple(instruction) and elem(instruction, 0) in @no_ops,
       do: {[], context}
+
+  defp encode_bif(name, {:f, 0}, args, dst, context) do
+    {args, args_context} = operands(context, args)
+    {dst, new_context} = Context.operand(args_context, dst)
+    {[location_js(context), dst, " = ", bif_target(name, args), ";"], new_context}
+  end
+
+  # A boxed error means the guard failed. Any other JS error is a bug or a function that isn't
+  # ported yet and keeps propagating. Nothing escapes, so no location is written.
+  defp encode_bif(name, {:f, label}, args, dst, context) do
+    {args, args_context} = operands(context, args)
+    {dst, dst_context} = Context.operand(args_context, dst)
+    {jump, new_context} = Context.jump(dst_context, label)
+
+    {"try { #{dst} = #{bif_target(name, args)}; } catch (error) { " <>
+       "if (!(error instanceof HologramBoxedError)) throw error; #{jump} }", new_context}
+  end
+
+  defp bif_target(name, args) do
+    key = Encoder.encode_as_string("#{name}/#{length(args)}")
+    "Erlang[#{key}](#{Enum.join(args, ", ")})"
+  end
+
+  defp operands(context, operands),
+    do: Enum.map_reduce(operands, context, &Context.operand(&2, &1))
 
   # A local function the BEAM implements in C has no JS name, so it's called through the module
   # proxy, like an external function.
