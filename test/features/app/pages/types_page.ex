@@ -38,6 +38,8 @@ defmodule HologramFeatureTests.TypesPage do
       <button id="bitstring (non-binary)" $click="bitstring (non-binary)"> bitstring (non-binary) </button>
       <button id="bitstring (non-binary, not valid UTF-8)" $click="bitstring (non-binary, not valid UTF-8)"> bitstring (non-binary, not valid UTF-8) </button>
       <button id="float" $click="float"> float </button>
+      <button id="improper list (client origin)" $click="improper list (client origin)"> improper list (client origin) </button>
+      <button id="improper list (server origin)" $click={command: :"improper list (server origin)"}> improper list (server origin) </button>
       <button id="integer" $click="integer"> integer </button>
       <button id="list" $click="list"> list </button>
       <button id="map" $click="map"> map </button>
@@ -121,6 +123,23 @@ defmodule HologramFeatureTests.TypesPage do
   def action(:float, _params, component) do
     term = 1.23
     put_command(component, :echo, term: term)
+  end
+
+  def action(:"improper list (client origin)", _params, component) do
+    term = improper_list()
+    result = "client = #{inspect(term)}"
+
+    component
+    |> put_state(:result, result)
+    |> put_command(:"improper list (client origin) echo", term: term)
+  end
+
+  def action(:"improper list (client origin) result", params, component) do
+    result =
+      component.state.result <>
+        ", server = #{params.server_result}, echo = #{inspect(params.term)}"
+
+    put_state(component, :result, result)
   end
 
   def action(:integer, _params, component) do
@@ -225,6 +244,18 @@ defmodule HologramFeatureTests.TypesPage do
     put_action(server, :"Erlang function capture (server origin) result", term: term)
   end
 
+  def command(:"improper list (client origin) echo", params, server) do
+    put_action(server, :"improper list (client origin) result",
+      server_result: inspect(params.term),
+      term: params.term
+    )
+  end
+
+  def command(:"improper list (server origin)", _params, server) do
+    term = improper_list()
+    put_action(server, :result, term: term)
+  end
+
   def command(:"local function capture (client origin) echo", params, server) do
     put_action(server, :"local function capture (client origin) result",
       server_result: params.term.(2, 3),
@@ -260,4 +291,8 @@ defmodule HologramFeatureTests.TypesPage do
   end
 
   def my_fun(x, y), do: x * y + x
+
+  # The improper list is what the improper list features check.
+  @dialyzer {:no_improper_lists, improper_list: 0}
+  defp improper_list, do: [1, 2 | 3]
 end
