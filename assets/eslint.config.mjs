@@ -160,7 +160,6 @@ export default [
       "assets/js/erlang/filelib.mjs",
       "assets/js/erlang/filename.mjs",
       "assets/js/erlang/init.mjs",
-      "assets/js/erlang/lists.mjs",
       "assets/js/erlang/rand.mjs",
       "assets/js/erlang/sets.mjs",
       "assets/js/erlang/string.mjs",
