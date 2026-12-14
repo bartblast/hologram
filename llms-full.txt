@@ -2898,6 +2898,8 @@ Hologram restores a page only under the URL it was left at, query string include
 
 After a login or a logout, Back and forward don't restore a page left before it. The page renders the way a fresh visit would, so its middleware runs, and a page whose middleware requires a login redirects.
 
+Back and forward restore a page only into the code it was left on. A tab keeps the code it loaded until it reloads, so its pages keep restoring after a deploy. Once it has loaded the new code, a page left before the deploy renders fresh when the deploy changed that page's code. A change to the runtime, the data model or any struct makes every such page render fresh. A page the deploy removed or renamed loads its URL from the server, like a full page load.
+
 ##### Benefits
 
 This navigation approach combines the best of both worlds:
@@ -4455,7 +4457,7 @@ end
 
 ##### Subscription Lifecycle
 
-A subscription is sticky for the page's lifetime and is cleaned up automatically - you don't unsubscribe on navigation or tab close. When the visitor navigates to another page, Hologram drops the subscriptions the old page declared. If the next page re-declares the same subscription (for example, a layout-level subscription that spans a same-layout navigation), it's preserved without any churn.
+A subscription is sticky for the page's lifetime and is cleaned up automatically - you don't unsubscribe on navigation or tab close. When the visitor navigates to another page, Hologram drops the subscriptions the old page declared. If the next page re-declares the same subscription (for example, a layout-level subscription that spans a same-layout navigation), it's preserved without any churn. If a command finishes after the visitor has moved to another page, Hologram ignores its `put_subscription` and `delete_subscription` calls, so the page they moved to keeps its own subscriptions. A few rare timings, like the connection dropping and coming back while the command runs, can still let them through.
 
 Because cleanup is automatic, `delete_subscription` is only needed when you want to remove a subscription mid-page.
 
@@ -9289,6 +9291,54 @@ obj =
   |> Task.await()
 
 result = JS.get(obj, :value)  # 51
+```
+
+##### Awaiting Inside Callbacks
+
+`Task.await/1` works inside callbacks, whether you pass them to `Enum` and `Map` functions or to your own, as long as they run in an action, or in any function the action calls, at any depth:
+
+```elixir
+def action(:load_users, %{ids: ids}, component) do
+  users =
+    Enum.map(ids, fn id ->
+      :api
+      |> JS.call(:fetchUser, [id])
+      |> Task.await()
+    end)
+
+  put_state(component, :users, users)
+end
+```
+
+Each callback waits for its task before the next one starts, so the tasks run one after another. To run them at the same time, start them all first and await them after:
+
+```elixir
+users =
+  ids
+  |> Enum.map(&JS.call(:api, :fetchUser, [&1]))
+  |> Enum.map(&Task.await/1)
+```
+
+Some code can't wait for a task. A function that awaits one raises an error there, and the error names the function. The code that can't wait is:
+
+- Templates, `init/2` and derived fields. Await the task in an action, or a function it calls, and put the result in state. A template that calls a function that awaits raises on every render in the browser, even when the call sits in a branch that never runs, because the whole template becomes code that waits.
+- Callbacks inside an Elixir function that JavaScript calls, like one you pass to `JS.call/3`.
+- Functions Hologram implements in JavaScript that take a callback and have no waiting version, like `URI.encode/2` and `DB.transaction`.
+- Calls the compiler can't follow, like `apply/3` or a call through a module held in a variable. `mod.run(items, fn item -> ... end)` raises when the callback awaits, while the same call written as `MyApp.Impl.run(items, fn item -> ... end)` waits.
+
+Where a callback can't wait, a `for` comprehension in the action can, since it runs as part of the action.
+
+The compiler can't see what a function stored in state or props does, so an action that calls one doesn't know it may have to wait. If the stored function awaits a task itself, the call can raise. Have the stored function return the task, and await it in the action or in a function it calls by name:
+
+```elixir
+# The stored function returns the task
+fn -> JS.call(:api, :fetchUser, [id]) end
+
+# The action awaits it
+def action(:load_user, _params, component) do
+  user = Task.await(component.props.load_user.())
+  put_state(component, :user, user)
+end
 ```
 
 #### Dispatching Actions from JavaScript

@@ -146,6 +146,22 @@ export function assertBoxedTrue(boxed) {
   assert.isTrue(Type.isTrue(boxed));
 }
 
+// Asserts that the call raises the error code that can't wait gives when it gets the promise a
+// fun built by asyncFunFixture() returns, called from the given caller, or from code that names
+// none.
+export function assertCallbackCantWaitError(callable, caller = null) {
+  const reason =
+    caller === null
+      ? "it was called from code that can't wait for it"
+      : `it was called from ${caller}, which can't wait for it`;
+
+  assertBoxedError(
+    callable,
+    "Hologram.MisuseError",
+    buildCantWaitErrorMsg("the anonymous function in MyModule", reason),
+  );
+}
+
 function assertCapturedBoxedError(
   error,
   expectedErrorType,
@@ -218,6 +234,55 @@ export function assertRegexParseError(source, message, position, opts = {}) {
   assert.equal(error.position, position);
 }
 
+// An anonymous function whose body waits without setting a timer, for tests
+// that check code which can't wait raises and so never waits for the fun.
+export function waitingFunFixture(paramNames, body) {
+  return Type.anonymousFunction(
+    paramNames.length,
+    [
+      {
+        params: (_context) =>
+          paramNames.map((name) => Type.variablePattern(name)),
+        guards: [],
+        body: async (context) => {
+          await Promise.resolve();
+          return body(context);
+        },
+      },
+    ],
+    contextFixture(),
+  );
+}
+
+// Builds an anonymous function whose body returns a promise. The earlier an
+// integer 1-3 first argument is in a list, the later the promise resolves, so a
+// port that doesn't wait for each callback before the next one gets the order
+// wrong. Each call logs its start and end to calls.
+export function asyncFunFixture(paramNames, body, calls = []) {
+  return Type.anonymousFunction(
+    paramNames.length,
+    [
+      {
+        params: (_context) =>
+          paramNames.map((name) => Type.variablePattern(name)),
+        guards: [],
+        body: async (context) => {
+          const first = context.vars[paramNames[0]];
+          calls.push(["start", first]);
+
+          const delay = Type.isInteger(first) ? 4 - Number(first.value) : 0;
+          await new Promise((resolve) => setTimeout(resolve, delay));
+
+          calls.push(["end", first]);
+
+          return body(context);
+        },
+      },
+    ],
+    contextFixture(),
+  );
+}
+
 export function buildArgumentErrorMsg(argumentIndex, message) {
   return buildMultiArgumentErrorMsg([[argumentIndex, message]]);
 }
@@ -246,6 +311,17 @@ export function buildBadFunctionErrorMsg(term) {
 // Keep this message in sync with build_bad_map_error_msg in Hologram.Commons.TestUtils.
 export function buildBadMapErrorMsg(arg) {
   return "expected a map, got:\n\n    " + Interpreter.inspect(arg) + "\n";
+}
+
+// Keep this message in sync with Interpreter.raiseCantWaitError().
+export function buildCantWaitErrorMsg(waiter, reason) {
+  return (
+    `${waiter} awaits a task with Task.await/1, but ${reason}. ` +
+    "Code can't wait in a template, init/2, a derived field, a callback JavaScript calls " +
+    "or a function called in a way the compiler can't follow, like apply/3 or a function " +
+    "capture passed around. Await the task in an action instead, or use a for comprehension " +
+    "in place of the callback."
+  );
 }
 
 // Keep this message in sync with build_case_clause_error_msg in Hologram.Commons.TestUtils.
@@ -336,6 +412,23 @@ export function buildUndefinedFunctionErrorMsg(
 // Keep this message in sync with build_with_clause_error_msg in Hologram.Commons.TestUtils.
 export function buildWithClauseErrorMsg(arg) {
   return "no with clause matching:\n\n    " + Interpreter.inspect(arg) + "\n";
+}
+
+export function callsInOrder(elems) {
+  return elems.flatMap((elem) => [
+    ["start", elem],
+    ["end", elem],
+  ]);
+}
+
+export async function catchAsync(callable) {
+  try {
+    await callable();
+  } catch (e) {
+    return e;
+  }
+
+  return null;
 }
 
 // The real ScriptEvaluator.compile, which defineRuntimeGlobals replaces with compileInTestRealm.
@@ -1410,6 +1503,21 @@ export function registerWebApis() {
 // Hands the data layer to the runtime, as the runtime entry file of an app with a data model does.
 export function setDataLayer() {
   Hologram.dataLayer = DataLayer;
+}
+
+export function syncFunFixture(paramNames, body) {
+  return Type.anonymousFunction(
+    paramNames.length,
+    [
+      {
+        params: (_context) =>
+          paramNames.map((name) => Type.variablePattern(name)),
+        guards: [],
+        body,
+      },
+    ],
+    contextFixture(),
+  );
 }
 
 // Waits for asynchronous operations scheduled with setTimeout(..., 0) to complete.

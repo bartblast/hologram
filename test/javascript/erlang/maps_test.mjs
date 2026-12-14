@@ -3,14 +3,21 @@
 import {
   assert,
   assertBoxedError,
+  assertBoxedErrorAsync,
   assertBoxedFalse,
   assertBoxedTrue,
+  assertCallbackCantWaitError,
+  asyncFunFixture,
+  waitingFunFixture,
   buildArgumentErrorMsg,
   buildBadMapErrorMsg,
   buildKeyErrorMsg,
+  callsInOrder,
+  catchAsync,
   contextFixture,
   defineRuntimeGlobals,
   freeze,
+  syncFunFixture,
 } from "../support/helpers.mjs";
 
 import Erlang_Maps from "../../../assets/js/erlang/maps.mjs";
@@ -213,6 +220,103 @@ describe("Erlang_Maps", () => {
         "ArgumentError",
         "errors were found at the given arguments:\n\n  * 1st argument: not a fun that takes three arguments\n  * 3rd argument: not a map or an iterator\n",
       );
+    });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("raises when the fun waits", () => {
+      const fun = waitingFunFixture(["key", "value", "acc"], (_context) =>
+        Type.integer(0),
+      );
+
+      assertCallbackCantWaitError(() =>
+        Erlang_Maps["fold/3"](
+          fun,
+          Type.integer(0),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        ),
+      );
+    });
+  });
+
+  // The server has no async version, so these have no Elixir consistency
+  // tests: the sync version's tests cover the behavior the two share.
+  describe("fold@async/3", () => {
+    const fold = Erlang_Maps["fold@async/3"];
+
+    const body = (context) =>
+      Erlang["+/2"](
+        context.vars.acc,
+        Erlang["*/2"](context.vars.key, context.vars.value),
+      );
+
+    const map = Type.map([
+      [Type.integer(1), Type.integer(1)],
+      [Type.integer(10), Type.integer(2)],
+      [Type.integer(100), Type.integer(3)],
+    ]);
+
+    it("reduces empty map", async () => {
+      const fun = asyncFunFixture(["key", "value", "acc"], body);
+      const result = await fold(fun, Type.integer(10), Type.map());
+
+      assert.deepStrictEqual(result, Type.integer(10));
+    });
+
+    it("reduces non-empty map with a callback that returns a value", async () => {
+      const fun = syncFunFixture(["key", "value", "acc"], body);
+      const result = await fold(fun, Type.integer(10), map);
+
+      assert.deepStrictEqual(result, Type.integer(331));
+    });
+
+    it("waits for each callback that returns a promise", async () => {
+      const calls = [];
+      const fun = asyncFunFixture(["key", "value", "acc"], body, calls);
+      const result = await fold(fun, Type.integer(10), map);
+
+      assert.deepStrictEqual(result, Type.integer(331));
+
+      assert.deepStrictEqual(
+        calls,
+        callsInOrder([Type.integer(1), Type.integer(10), Type.integer(100)]),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is not an anonymous function", async () => {
+      await assertBoxedErrorAsync(
+        () => fold(atomAbc, Type.integer(10), Type.map()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a fun that takes three arguments"),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is an anonymous function with arity different than 3", async () => {
+      const fun = asyncFunFixture(["key", "value"], (_context) => atomAbc);
+
+      await assertBoxedErrorAsync(
+        () => fold(fun, Type.integer(10), Type.map()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a fun that takes three arguments"),
+      );
+    });
+
+    it("raises BadMapError if the third argument is not a map", async () => {
+      const fun = asyncFunFixture(["key", "value", "acc"], body);
+
+      await assertBoxedErrorAsync(
+        () => fold(fun, Type.integer(10), atomAbc),
+        "BadMapError",
+        buildBadMapErrorMsg(atomAbc),
+      );
+    });
+
+    it("error frame carries args and error_info", async () => {
+      const fun = asyncFunFixture(["key", "value", "acc"], body);
+      const caught = await catchAsync(() => fold(fun, Type.integer(0), atomB));
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        mapsErrorFrame("fold", Type.list([fun, Type.integer(0), atomB])),
+      ]);
     });
   });
 
@@ -862,6 +966,106 @@ describe("Erlang_Maps", () => {
         "errors were found at the given arguments:\n\n  * 1st argument: not a fun that takes three arguments\n  * 2nd argument: not a map\n  * 3rd argument: not a map\n",
       );
     });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("raises when the fun waits", () => {
+      const fun = waitingFunFixture(["key", "value1", "value2"], (_context) =>
+        Type.integer(0),
+      );
+
+      assertCallbackCantWaitError(() =>
+        Erlang_Maps["intersect_with/3"](
+          fun,
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+          Type.map([[Type.atom("a"), Type.integer(2)]]),
+        ),
+      );
+    });
+  });
+
+  // The server has no async version, so these have no Elixir consistency
+  // tests: the sync version's tests cover the behavior the two share.
+  describe("intersect_with@async/3", () => {
+    const intersectWith = Erlang_Maps["intersect_with@async/3"];
+
+    const body = (context) =>
+      Erlang["-/2"](context.vars.value1, context.vars.value2);
+
+    const params = ["key", "value1", "value2"];
+
+    const map1 = Type.map([
+      [Type.integer(1), Type.integer(10)],
+      [Type.integer(2), Type.integer(20)],
+      [Type.integer(3), Type.integer(30)],
+    ]);
+
+    const map2 = Type.map([
+      [Type.integer(3), Type.integer(300)],
+      [Type.integer(1), Type.integer(100)],
+      [Type.integer(4), Type.integer(400)],
+    ]);
+
+    const expected = Type.map([
+      [Type.integer(1), Type.integer(-90)],
+      [Type.integer(3), Type.integer(-270)],
+    ]);
+
+    it("intersects maps with a callback that returns a value", async () => {
+      const fun = syncFunFixture(params, body);
+
+      assert.deepStrictEqual(await intersectWith(fun, map1, map2), expected);
+    });
+
+    it("waits for each callback that returns a promise, called for the shared keys only", async () => {
+      const calls = [];
+      const fun = asyncFunFixture(params, body, calls);
+
+      assert.deepStrictEqual(await intersectWith(fun, map1, map2), expected);
+
+      assert.deepStrictEqual(
+        calls,
+        callsInOrder([Type.integer(1), Type.integer(3)]),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is not an anonymous function with arity 3", async () => {
+      const fun = asyncFunFixture(["key", "value"], body);
+
+      await assertBoxedErrorAsync(
+        () => intersectWith(fun, map1, map2),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a fun that takes three arguments"),
+      );
+    });
+
+    it("raises BadMapError if the second argument is not a map", async () => {
+      const fun = asyncFunFixture(params, body);
+
+      await assertBoxedErrorAsync(
+        () => intersectWith(fun, atomAbc, map2),
+        "BadMapError",
+        buildBadMapErrorMsg(atomAbc),
+      );
+    });
+
+    it("raises BadMapError if the third argument is not a map", async () => {
+      const fun = asyncFunFixture(params, body);
+
+      await assertBoxedErrorAsync(
+        () => intersectWith(fun, map1, atomAbc),
+        "BadMapError",
+        buildBadMapErrorMsg(atomAbc),
+      );
+    });
+
+    it("error frame carries args and error_info", async () => {
+      const fun = asyncFunFixture(params, body);
+      const caught = await catchAsync(() => intersectWith(fun, map1, atomB));
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        mapsErrorFrame("intersect_with", Type.list([fun, map1, atomB])),
+      ]);
+    });
   });
 
   describe("is_iterator_valid/1", () => {
@@ -1139,6 +1343,94 @@ describe("Erlang_Maps", () => {
         "ArgumentError",
         "errors were found at the given arguments:\n\n  * 1st argument: not a fun that takes two arguments\n  * 2nd argument: not a map or an iterator\n",
       );
+    });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("raises when the fun waits", () => {
+      const fun = waitingFunFixture(["key", "value"], (_context) =>
+        Type.integer(0),
+      );
+
+      assertCallbackCantWaitError(() =>
+        Erlang_Maps["map/2"](
+          fun,
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        ),
+      );
+    });
+  });
+
+  // The server has no async version, so these have no Elixir consistency
+  // tests: the sync version's tests cover the behavior the two share.
+  describe("map@async/2", () => {
+    const map = Erlang_Maps["map@async/2"];
+
+    const body = (context) =>
+      Erlang["*/2"](context.vars.value, Type.integer(10));
+
+    const input = Type.map([
+      [Type.integer(1), Type.integer(10)],
+      [Type.integer(2), Type.integer(20)],
+      [Type.integer(3), Type.integer(30)],
+    ]);
+
+    const expected = Type.map([
+      [Type.integer(1), Type.integer(100)],
+      [Type.integer(2), Type.integer(200)],
+      [Type.integer(3), Type.integer(300)],
+    ]);
+
+    it("maps empty map", async () => {
+      const fun = asyncFunFixture(["key", "value"], body);
+
+      assert.deepStrictEqual(await map(fun, Type.map()), Type.map());
+    });
+
+    it("maps non-empty map with a callback that returns a value", async () => {
+      const fun = syncFunFixture(["key", "value"], body);
+
+      assert.deepStrictEqual(await map(fun, input), expected);
+    });
+
+    it("waits for each callback that returns a promise", async () => {
+      const calls = [];
+      const fun = asyncFunFixture(["key", "value"], body, calls);
+
+      assert.deepStrictEqual(await map(fun, input), expected);
+
+      assert.deepStrictEqual(
+        calls,
+        callsInOrder([Type.integer(1), Type.integer(2), Type.integer(3)]),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is not an anonymous function with arity 2", async () => {
+      const fun = asyncFunFixture(["value"], body);
+
+      await assertBoxedErrorAsync(
+        () => map(fun, input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a fun that takes two arguments"),
+      );
+    });
+
+    it("raises BadMapError if the second argument is not a map", async () => {
+      const fun = asyncFunFixture(["key", "value"], body);
+
+      await assertBoxedErrorAsync(
+        () => map(fun, atomAbc),
+        "BadMapError",
+        buildBadMapErrorMsg(atomAbc),
+      );
+    });
+
+    it("error frame carries args and error_info", async () => {
+      const fun = asyncFunFixture(["key", "value"], body);
+      const caught = await catchAsync(() => map(fun, atomB));
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        mapsErrorFrame("map", Type.list([fun, atomB])),
+      ]);
     });
   });
 
@@ -1426,6 +1718,125 @@ describe("Erlang_Maps", () => {
         "ArgumentError",
         "errors were found at the given arguments:\n\n  * 1st argument: not a fun that takes three arguments\n  * 2nd argument: not a map\n  * 3rd argument: not a map\n",
       );
+    });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("raises when the fun waits", () => {
+      const fun = waitingFunFixture(["key", "value1", "value2"], (_context) =>
+        Type.integer(0),
+      );
+
+      assertCallbackCantWaitError(() =>
+        Erlang_Maps["merge_with/3"](
+          fun,
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+          Type.map([[Type.atom("a"), Type.integer(2)]]),
+        ),
+      );
+    });
+  });
+
+  // The server has no async version, so these have no Elixir consistency
+  // tests: the sync version's tests cover the behavior the two share.
+  describe("merge_with@async/3", () => {
+    const mergeWith = Erlang_Maps["merge_with@async/3"];
+
+    const body = (context) =>
+      Erlang["-/2"](context.vars.value1, context.vars.value2);
+
+    const params = ["key", "value1", "value2"];
+
+    const map1 = Type.map([
+      [Type.integer(1), Type.integer(10)],
+      [Type.integer(2), Type.integer(20)],
+      [Type.integer(3), Type.integer(30)],
+    ]);
+
+    const map2 = Type.map([
+      [Type.integer(3), Type.integer(300)],
+      [Type.integer(1), Type.integer(100)],
+      [Type.integer(4), Type.integer(400)],
+    ]);
+
+    const expected = Type.map([
+      [Type.integer(1), Type.integer(-90)],
+      [Type.integer(2), Type.integer(20)],
+      [Type.integer(3), Type.integer(-270)],
+      [Type.integer(4), Type.integer(400)],
+    ]);
+
+    it("merges maps with a callback that returns a value", async () => {
+      const fun = syncFunFixture(params, body);
+
+      assert.deepStrictEqual(await mergeWith(fun, map1, map2), expected);
+    });
+
+    it("waits for each callback that returns a promise, called for the shared keys only", async () => {
+      const calls = [];
+      const fun = asyncFunFixture(params, body, calls);
+
+      assert.deepStrictEqual(await mergeWith(fun, map1, map2), expected);
+
+      assert.deepStrictEqual(
+        calls,
+        callsInOrder([Type.integer(3), Type.integer(1)]),
+      );
+    });
+
+    it("doesn't change the first map", async () => {
+      const fun = asyncFunFixture(params, body);
+
+      const buildMap1 = () =>
+        Type.map([
+          [Type.integer(1), Type.integer(10)],
+          [Type.integer(2), Type.integer(20)],
+          [Type.integer(3), Type.integer(30)],
+        ]);
+
+      const map = buildMap1();
+
+      await mergeWith(fun, map, map2);
+
+      assert.deepStrictEqual(map, buildMap1());
+    });
+
+    it("raises ArgumentError if the first argument is not an anonymous function with arity 3", async () => {
+      const fun = asyncFunFixture(["key", "value"], body);
+
+      await assertBoxedErrorAsync(
+        () => mergeWith(fun, map1, map2),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a fun that takes three arguments"),
+      );
+    });
+
+    it("raises BadMapError if the second argument is not a map", async () => {
+      const fun = asyncFunFixture(params, body);
+
+      await assertBoxedErrorAsync(
+        () => mergeWith(fun, atomAbc, map2),
+        "BadMapError",
+        buildBadMapErrorMsg(atomAbc),
+      );
+    });
+
+    it("raises BadMapError if the third argument is not a map", async () => {
+      const fun = asyncFunFixture(params, body);
+
+      await assertBoxedErrorAsync(
+        () => mergeWith(fun, map1, atomAbc),
+        "BadMapError",
+        buildBadMapErrorMsg(atomAbc),
+      );
+    });
+
+    it("error frame carries args and error_info", async () => {
+      const fun = asyncFunFixture(params, body);
+      const caught = await catchAsync(() => mergeWith(fun, map1, atomB));
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        mapsErrorFrame("merge_with", Type.list([fun, map1, atomB])),
+      ]);
     });
   });
 

@@ -2,9 +2,11 @@ import {
   assert,
   assertBoxedError,
   assertBoxedStrictEqual,
+  assertCallbackCantWaitError,
   buildFunctionClauseErrorMsg,
   contextFixture,
   defineRuntimeGlobals,
+  waitingFunFixture,
 } from "../support/helpers.mjs";
 
 import Elixir_URI from "../../../assets/js/elixir/uri.mjs";
@@ -19,6 +21,18 @@ defineRuntimeGlobals();
 describe("Elixir_URI", () => {
   describe("encode/2", () => {
     const encode = Elixir_URI["encode/2"];
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("raises when the predicate waits", () => {
+      const predicate = waitingFunFixture(["byte"], (_context) =>
+        Type.boolean(true),
+      );
+
+      assertCallbackCantWaitError(
+        () => encode(Type.bitstring("a"), predicate),
+        "URI.encode/2",
+      );
+    });
 
     describe("with &URI.char_unreserved?/1 predicate", () => {
       let predicate;

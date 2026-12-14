@@ -20,8 +20,8 @@ const Erlang_Math = {
     }
 
     return Type.isInteger(number)
-      ? Type.float(Number(number.value))
-      : Type.float(Math.ceil(number.value));
+      ? Type.float(Type.integerToNumber(number))
+      : Type.float(Math.ceil(Type.floatToNumber(number)));
   },
   // End ceil/1
   // Deps: []
@@ -32,7 +32,9 @@ const Erlang_Math = {
       Interpreter.raiseBifError("badarg", "math", "exp", [number]);
     }
 
-    const value = Type.isInteger(number) ? Number(number.value) : number.value;
+    const value = Type.isInteger(number)
+      ? Type.integerToNumber(number)
+      : Type.floatToNumber(number);
     const result = Math.exp(value);
 
     if (!Number.isFinite(result)) {
@@ -50,8 +52,8 @@ const Erlang_Math = {
       Interpreter.raiseBifError("badarg", "math", "floor", [number]);
     }
     return Type.isInteger(number)
-      ? Type.float(Number(number.value))
-      : Type.float(Math.floor(number.value));
+      ? Type.float(Type.integerToNumber(number))
+      : Type.float(Math.floor(Type.floatToNumber(number)));
   },
   // End floor/1
   // Deps: []
@@ -62,7 +64,9 @@ const Erlang_Math = {
       Interpreter.raiseBifError("badarg", "math", "log", [number]);
     }
 
-    const value = Type.isInteger(number) ? Number(number.value) : number.value;
+    const value = Type.isInteger(number)
+      ? Type.integerToNumber(number)
+      : Type.floatToNumber(number);
 
     if (value <= 0) {
       Interpreter.raiseBifError("badarith", "math", "log", [number]);
@@ -79,7 +83,15 @@ const Erlang_Math = {
       Interpreter.raiseBifError("badarg", "math", "pow", [base, exponent]);
     }
 
-    const result = Math.pow(Number(base.value), Number(exponent.value));
+    const baseValue = Type.isInteger(base)
+      ? Type.integerToNumber(base)
+      : Type.floatToNumber(base);
+
+    const exponentValue = Type.isInteger(exponent)
+      ? Type.integerToNumber(exponent)
+      : Type.floatToNumber(exponent);
+
+    const result = Math.pow(baseValue, exponentValue);
 
     if (!Number.isFinite(result)) {
       Interpreter.raiseBifError("badarith", "math", "pow", [base, exponent]);

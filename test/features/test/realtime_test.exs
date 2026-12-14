@@ -21,6 +21,8 @@ defmodule HologramFeatureTests.RealtimeTest do
   alias HologramFeatureTests.Realtime.Page23
   alias HologramFeatureTests.Realtime.Page24
   alias HologramFeatureTests.Realtime.Page25
+  alias HologramFeatureTests.Realtime.Page26
+  alias HologramFeatureTests.Realtime.Page27
   alias HologramFeatureTests.Realtime.Page3
   alias HologramFeatureTests.Realtime.Page4
   alias HologramFeatureTests.Realtime.Page5
@@ -33,6 +35,9 @@ defmodule HologramFeatureTests.RealtimeTest do
   @channel_2 {:room, 2}
   @channel_23 {:room, 23}
   @channel_24 {:room, 24}
+  @channel_26 {:room, 26}
+  @channel_27 {:room, 27}
+  @channel_28 {:room, 28}
   @channel_9 {:room, 9}
 
   describe "broadcasting" do
@@ -599,6 +604,66 @@ defmodule HologramFeatureTests.RealtimeTest do
       Realtime.broadcast_action(@channel_1, :show, message: "delivered after back navigation")
 
       assert_text(session, css("#received"), "delivered after back navigation")
+    end
+  end
+
+  # Page 26 sends a slow command, the tab moves to Page 27 while it runs, and its reply lands
+  # there. Both pages share a layout whose #landed shows that the late reply has landed.
+  describe "late command replies" do
+    feature "a late subscription doesn't bind the page the tab moved to", %{session: session} do
+      session
+      |> visit(Page26)
+      |> wait_for_own_subscription(@channel_26)
+      |> click(button("Subscribe slowly"))
+      |> click(link("Go to Page 27"))
+      |> assert_page(Page27)
+      |> assert_text(css("#landed"), "landed")
+
+      Realtime.broadcast_action(@channel_27, :show_put, message: "delivered")
+
+      refute_text(session, css("#received-put"), "delivered", wait_time: 1_000)
+    end
+
+    feature "a late unsubscribe doesn't drop a subscription the page the tab moved to declares",
+            %{session: session} do
+      session
+      |> visit(Page26)
+      |> wait_for_own_subscription(@channel_26)
+      |> wait_for_own_subscription(@channel_28)
+      |> click(button("Unsubscribe slowly"))
+      |> click(link("Go to Page 27"))
+      |> assert_page(Page27)
+      |> assert_text(css("#landed"), "landed")
+
+      Realtime.broadcast_action(@channel_28, :show_delete, message: "delivered")
+
+      assert_text(session, css("#received-delete"), "delivered")
+    end
+
+    feature "a late self echo doesn't reach a component of the page the tab moved to that isn't subscribed",
+            %{session: session} do
+      session
+      |> visit(Page26)
+      |> wait_for_own_subscription(@channel_26)
+      |> click(button("Broadcast slowly"))
+      |> click(link("Go to Page 27"))
+      |> assert_page(Page27)
+      |> assert_text(css("#landed"), "landed")
+      |> refute_text(css("#page-echo"), "echoed", wait_time: 1_000)
+    end
+
+    feature "a late subscription doesn't let the page the tab moved to echo its own broadcast",
+            %{session: session} do
+      session
+      |> visit(Page26)
+      |> wait_for_own_subscription(@channel_26)
+      |> click(button("Subscribe slowly"))
+      |> click(link("Go to Page 27"))
+      |> assert_page(Page27)
+      |> assert_text(css("#landed"), "landed")
+      |> click(button("Broadcast"))
+      |> assert_text(css("#landed"), "sent")
+      |> refute_text(css("#received-put"), "echoed", wait_time: 1_000)
     end
   end
 

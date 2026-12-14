@@ -1,5 +1,6 @@
 "use strict";
 
+import ActionLock from "./action_lock.mjs";
 import Bitstring from "./bitstring.mjs";
 import CallStack from "./erts/call_stack.mjs";
 import ERTS from "./erts.mjs";
@@ -67,8 +68,23 @@ const TEXT_ESCAPE_REGEX =
   /#\{|[\x07-\x0D\x1B"\\\x7F\u00A0\u034F\u061C\u2000-\u200F\u2028-\u202E\u205F-\u2064\u2066-\u2069\uFEFF\uFFF9-\uFFFC]/g;
 
 export default class Interpreter {
+  // The digest of the script whose functions are being defined, null outside one (see
+  // ScriptRegistry.defineLoaded()). A waiting copy remembers the script it came from.
+  static definingScriptDigest = null;
+
   // Clause heads of manually ported functions, keyed by "Module.function/arity".
   static #functionClauseHeads = {};
+
+  // For each module proxy, the digests of the scripts that defined a waiting copy of each of its
+  // functions, by the copy's key, with null for a copy defined outside a script, like the
+  // runtime's. A page script holds only the copies its own waiting code reaches, so another page's
+  // plain definition of a function must not take the copy a page loaded earlier still calls, and
+  // every script that defined a copy still holds a page that may call it (see #setWaitingVersion()).
+  static #copyScripts = new WeakMap();
+
+  // The digests of the scripts whose copies a plain definition replaces again: a live reload
+  // rebuilt their pages, so their copies can be stale (see releaseScriptCopies()).
+  static #releasedScripts = new Set();
 
   // The reflection functions, which a missing one gets a hint for in raiseUndefinedFunctionError().
   // Keep in sync with Hologram.Compiler.DynamicCallSites.reflection_functions/0.
@@ -90,7 +106,9 @@ export default class Interpreter {
       keywordList,
     );
 
-    return Type.isTuple(keyfindRes) ? keyfindRes.data[1] : defaultValue;
+    return Type.isTuple(keyfindRes)
+      ? Type.tupleGet(keyfindRes, 1)
+      : defaultValue;
   }
 
   // TODO: Remove when structural comparison is fully implemented.
@@ -128,7 +146,7 @@ export default class Interpreter {
       stacktrace,
     );
 
-    return result.data[0];
+    return Type.tupleGet(result, 0);
   }
 
   // Boxes the stacktrace carried on an error. A trace given to :erlang.raise/3
@@ -188,13 +206,15 @@ export default class Interpreter {
       },
     ];
 
-    const capturedModule = module.value.startsWith("Elixir.")
+    const moduleStr = Type.atomToString(module);
+
+    const capturedModule = moduleStr.startsWith("Elixir.")
       ? Interpreter.moduleExName(module)
-      : `:${module.value}`;
+      : `:${moduleStr}`;
 
     return Type.functionCapture(
       capturedModule,
-      functionName.value,
+      Type.atomToString(functionName),
       arity,
       clauses,
       Interpreter.buildContext(),
@@ -222,6 +242,70 @@ export default class Interpreter {
       Interpreter.raiseBadArityError(fun, argsArray);
     }
 
+    return Interpreter.#callAnonymousFunctionClauses(
+      fun,
+      fun.clauses,
+      argsArray,
+    );
+  }
+
+  // The callAnonymousFunction() waiting code makes. A closure built in waiting code runs its
+  // waiting body (asyncClauses), one built elsewhere its only body. A capture of a named function
+  // calls that function's waiting version, so it needs no waiting body of its own. The caller
+  // awaits the result.
+  static asyncCallAnonymousFunction(fun, argsArray) {
+    if (argsArray.length !== fun.arity) {
+      Interpreter.raiseBadArityError(fun, argsArray);
+    }
+
+    // A capture of a function the client doesn't have, like a server-only one, runs its own body,
+    // which raises what the capture raises outside waiting code.
+    if (fun.capturedModule !== null) {
+      const module = fun.capturedModule.startsWith(":")
+        ? Type.atom(fun.capturedModule.slice(1))
+        : Type.alias(fun.capturedModule);
+
+      const moduleProxy = Interpreter.moduleProxy(module);
+
+      if (
+        typeof moduleProxy !== "undefined" &&
+        `${fun.capturedFunction}/${fun.arity}` in moduleProxy
+      ) {
+        return Interpreter.asyncCallNamedFunction(
+          module,
+          Type.atom(fun.capturedFunction),
+          Type.list(argsArray),
+          fun.context,
+        );
+      }
+    }
+
+    return Interpreter.#callAnonymousFunctionClauses(
+      fun,
+      fun.asyncClauses ?? fun.clauses,
+      argsArray,
+    );
+  }
+
+  // The callAnonymousFunction() code that can't wait makes: compiled code outside waiting code,
+  // the sync versions of the ports and the manually ported functions that call a callback. A
+  // callback that awaits a task returns a promise, which such code would carry on as a value, so
+  // it raises an error that says so instead. The caller, when given, is the text that names the
+  // function making the call.
+  static callAnonymousFunctionSync(fun, argsArray, caller = null) {
+    const mark = ActionLock.mark();
+    const result = Interpreter.callAnonymousFunction(fun, argsArray);
+
+    if (result instanceof Promise) {
+      Interpreter.raiseCallbackCantWaitError(result, fun, caller, mark);
+    }
+
+    return result;
+  }
+
+  // Runs the first of the given clauses of the anonymous function that matches the args, which
+  // callAnonymousFunction() and asyncCallAnonymousFunction() have checked the arity of.
+  static #callAnonymousFunctionClauses(fun, clauses, argsArray) {
     // A capture of a named function pushes no frame of its own - the call
     // delegates to the named function, whose own dispatch wrapper pushes the
     // frame, matching the BEAM where such a capture IS the named function.
@@ -250,7 +334,7 @@ export default class Interpreter {
     try {
       const args = Type.list(argsArray);
 
-      for (const clause of fun.clauses) {
+      for (const clause of clauses) {
         const contextClone = Interpreter.cloneContext(fun.context);
         const pattern = Type.list(clause.params(contextClone));
 
@@ -283,7 +367,7 @@ export default class Interpreter {
       // No clause matched, so the loop above never recorded a line. The BEAM
       // reports the first clause, which is where the function starts.
       if (frame) {
-        frame.line = fun.clauses[0]?.line ?? null;
+        frame.line = clauses[0]?.line ?? null;
       }
 
       Interpreter.raiseFunctionClauseError(
@@ -309,34 +393,45 @@ export default class Interpreter {
   // Unit test maintenance in interpreter_test.mjs would be problematic because tests would need to be updated
   // each time Hologram.Compiler.Encoder's implementation changes.
   static callNamedFunction(module, functionName, args, context) {
-    const moduleProxy = Interpreter.moduleProxy(module);
-    const arity = args.data.length;
-    const functionArityStr = `${functionName.value}/${arity}`;
+    const functionNameStr = Type.atomToString(functionName);
+    const argsArray = Type.listToArray(args);
+    const arity = argsArray.length;
+    const functionArityStr = `${functionNameStr}/${arity}`;
 
-    if (typeof moduleProxy === "undefined") {
-      Interpreter.raiseUndefinedFunctionError(
-        module,
-        functionName.value,
-        arity,
-        false,
-      );
-    }
+    const moduleProxy = Interpreter.#namedFunctionModuleProxy(
+      module,
+      functionNameStr,
+      arity,
+      functionArityStr,
+      context,
+    );
 
-    // A context with no module, like a function capture's, is no module's own code, so no private
-    // function is local to it.
-    if (
-      moduleProxy.__exports__ &&
-      !moduleProxy.__exports__.has(functionArityStr) &&
-      (context.module === null || !Interpreter.isEqual(module, context.module))
-    ) {
-      Interpreter.raiseUndefinedFunctionError(
-        module,
-        functionName.value,
-        arity,
-      );
-    }
+    return moduleProxy[functionArityStr](...argsArray);
+  }
 
-    return moduleProxy[functionArityStr](...args.data);
+  // The callNamedFunction() waiting code makes: the same checks, then the function's waiting
+  // version is called - its waiting copy, an alias of the function itself, or an Erlang function's
+  // async version - and the function itself when it has none, like a manually ported function or
+  // an Erlang function that calls no callbacks. The caller awaits the result.
+  static asyncCallNamedFunction(module, functionName, args, context) {
+    const functionNameStr = Type.atomToString(functionName);
+    const argsArray = Type.listToArray(args);
+    const arity = argsArray.length;
+    const functionArityStr = `${functionNameStr}/${arity}`;
+
+    const moduleProxy = Interpreter.#namedFunctionModuleProxy(
+      module,
+      functionNameStr,
+      arity,
+      functionArityStr,
+      context,
+    );
+
+    const asyncFunctionArityStr = `${functionNameStr}@async/${arity}`;
+
+    return asyncFunctionArityStr in moduleProxy
+      ? moduleProxy[asyncFunctionArityStr](...argsArray)
+      : moduleProxy[functionArityStr](...argsArray);
   }
 
   // SYNC/ASYNC PAIR: When modifying this function, also update asyncCase().
@@ -385,17 +480,20 @@ export default class Interpreter {
       return term1TypeOrder < term2TypeOrder ? -1 : 1;
     }
 
-    switch (term1.type) {
+    switch (Type.typeOf(term1)) {
       case "atom":
-        return StringOrder.compare(term1.value, term2.value);
+        return StringOrder.compare(
+          Type.atomToString(term1),
+          Type.atomToString(term2),
+        );
 
       case "float":
-      case "integer":
-        return term1.value == term2.value
-          ? 0
-          : term1.value < term2.value
-            ? -1
-            : 1;
+      case "integer": {
+        const value1 = Type.numberValue(term1);
+        const value2 = Type.numberValue(term2);
+
+        return value1 == value2 ? 0 : value1 < value2 ? -1 : 1;
+      }
 
       case "bitstring":
         return Bitstring.compare(term1, term2);
@@ -536,16 +634,32 @@ export default class Interpreter {
   }
 
   static consOperator(head, tail) {
-    if (Type.isProperList(tail)) {
-      return Type.list([head].concat(tail.data));
-    }
+    return Type.cons(head, tail);
+  }
 
-    // The tail's data already ends with its own improper tail.
-    if (Type.isImproperList(tail)) {
-      return Type.improperList([head].concat(tail.data));
-    }
+  // Registers the async version of a ported Erlang function that calls
+  // callbacks, which waiting code calls so that a callback awaiting a task is
+  // waited for. It's keyed "<fun>@async/<arity>" next to the port, frames name
+  // the port itself, and it isn't exported, so apply/3 and
+  // function_exported?/3 see only the port, as on the server.
+  static defineAsyncErlangFunction(
+    moduleExName,
+    functionName,
+    arity,
+    jsFunction,
+  ) {
+    const moduleJsName = Interpreter.moduleJsName(moduleExName);
 
-    return Type.improperList([head, tail]);
+    Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName, "erlang");
+
+    globalThis[moduleJsName][`${functionName}@async/${arity}`] =
+      Interpreter.#buildFrameTrackingWrapper(
+        moduleExName,
+        functionName,
+        arity,
+        null,
+        jsFunction,
+      );
   }
 
   static defineElixirFunction(
@@ -559,19 +673,78 @@ export default class Interpreter {
 
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName);
 
-    globalThis[moduleJsName][`${functionName}/${arity}`] =
-      Interpreter.#buildElixirFunction(
-        moduleExName,
-        functionName,
-        arity,
-        visibility,
-        clauses,
-        ERTS.moduleMetadata[moduleExName]?.file ?? null,
-      );
+    const moduleProxy = globalThis[moduleJsName];
+
+    const fun = Interpreter.#buildElixirFunction(
+      moduleExName,
+      functionName,
+      arity,
+      visibility,
+      clauses,
+      ERTS.moduleMetadata[moduleExName]?.file ?? null,
+    );
+
+    moduleProxy[`${functionName}/${arity}`] = fun;
+
+    // Waiting code calls every Elixir function but the manually ported ones through
+    // "<fun>@async/<arity>", so the function is registered there too. A function in the copy set
+    // has its waiting copy defined right after it, which replaces this alias.
+    Interpreter.#setWaitingVersion(moduleProxy, functionName, arity, fun);
 
     if (visibility === "public") {
-      globalThis[moduleJsName].__exports__.add(`${functionName}/${arity}`);
+      moduleProxy.__exports__.add(`${functionName}/${arity}`);
     }
+  }
+
+  // Registers the waiting copy of an Elixir function, the one waiting code calls, whose calls
+  // wait for what they call (see Hologram.Compiler.CallGraph.list_async_copy_mfas/2). It's keyed
+  // "<fun>@async/<arity>" next to the function, frames and errors name the function itself, and
+  // it isn't exported, so apply/3 and function_exported?/3 see only the function, as on the
+  // server.
+  static defineElixirFunctionCopy(
+    moduleExName,
+    functionName,
+    arity,
+    visibility,
+    clauses,
+  ) {
+    const moduleJsName = Interpreter.moduleJsName("Elixir." + moduleExName);
+
+    Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName);
+
+    const copy = Interpreter.#buildElixirFunction(
+      moduleExName,
+      functionName,
+      arity,
+      visibility,
+      clauses,
+      ERTS.moduleMetadata[moduleExName]?.file ?? null,
+    );
+
+    const moduleProxy = globalThis[moduleJsName];
+    const key = `${functionName}@async/${arity}`;
+
+    moduleProxy[key] = copy;
+
+    if (!Interpreter.#copyScripts.has(moduleProxy)) {
+      Interpreter.#copyScripts.set(moduleProxy, new Map());
+    }
+
+    const scriptsByKey = Interpreter.#copyScripts.get(moduleProxy);
+
+    if (!scriptsByKey.has(key)) {
+      scriptsByKey.set(key, new Set());
+    }
+
+    scriptsByKey.get(key).add(Interpreter.definingScriptDigest);
+  }
+
+  // Lets plain definitions replace again the waiting copies the script with the given digest
+  // defined. Called for a page a live reload rebuilt while this tab stays on another page: its
+  // copies can be stale, as the function may have changed or left the copy set, and a page that
+  // still calls one was rebuilt with it, so it is loaded afresh when visited again.
+  static releaseScriptCopies(scriptDigest) {
+    Interpreter.#releasedScripts.add(scriptDigest);
   }
 
   // Returns the frame-tracking wrapper. Only exported functions go on the module
@@ -638,14 +811,25 @@ export default class Interpreter {
 
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName);
 
-    globalThis[moduleJsName][functionArityStr] =
-      Interpreter.#buildFrameTrackingWrapper(
-        moduleExName,
-        functionName,
-        arity,
-        null,
-        fun,
-      );
+    const wrapper = Interpreter.#buildFrameTrackingWrapper(
+      moduleExName,
+      functionName,
+      arity,
+      null,
+      fun,
+    );
+
+    globalThis[moduleJsName][functionArityStr] = wrapper;
+
+    // Waiting code calls a manually ported function by its plain key, but a function defined here
+    // that the compiler also encodes, like an entity type's __struct__/1, is called by its waiting
+    // one.
+    Interpreter.#setWaitingVersion(
+      globalThis[moduleJsName],
+      functionName,
+      arity,
+      wrapper,
+    );
 
     if (visibility === "public") {
       globalThis[moduleJsName].__exports__.add(functionArityStr);
@@ -671,11 +855,28 @@ export default class Interpreter {
   static dotOperator(left, right) {
     // if left argument is a boxed atom, treat the operator as a remote function call
     if (Type.isAtom(left)) {
-      const functionArityStr = `${right.value}/0`;
+      const functionArityStr = `${Type.atomToString(right)}/0`;
       return Interpreter.moduleProxy(left)[functionArityStr]();
     }
 
     // otherwise treat the operator as map key access
+    return Erlang_Maps["get/2"](right, left);
+  }
+
+  // The dotOperator() waiting code makes: a module's function is called through its waiting
+  // version when it has one. The caller awaits the result.
+  // Deps: [:maps.get/2]
+  static asyncDotOperator(left, right) {
+    if (Type.isAtom(left)) {
+      const moduleProxy = Interpreter.moduleProxy(left);
+      const functionNameStr = Type.atomToString(right);
+      const asyncFunctionArityStr = `${functionNameStr}@async/0`;
+
+      return asyncFunctionArityStr in moduleProxy
+        ? moduleProxy[asyncFunctionArityStr]()
+        : moduleProxy[`${functionNameStr}/0`]();
+    }
+
     return Erlang_Maps["get/2"](right, left);
   }
 
@@ -701,10 +902,14 @@ export default class Interpreter {
   // the section off for an empty stacktrace.
   // Deps: [Exception.format_stacktrace/1]
   static formatBoxedError(error) {
-    const banner = `** (${error.type}) ${error.text}`;
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    const errorType = error.type;
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    const errorText = error.text;
+    const banner = `** (${errorType}) ${errorText}`;
     const boxedStacktrace = $.boxStacktrace(error);
 
-    if (boxedStacktrace.data.length === 0) {
+    if (Type.isEmptyList(boxedStacktrace)) {
       return banner;
     }
 
@@ -726,14 +931,14 @@ export default class Interpreter {
   // Renders the exception struct's module the way the server renders it in
   // an error banner: inspect(exception.__struct__).
   static getErrorType(jsError) {
-    const structModule = jsError.struct.data["atom(__struct__)"][1];
+    const structModule = Type.mapGet(jsError.struct, Type.atom("__struct__"));
 
     return Interpreter.inspect(structModule);
   }
 
   // See type ordering spec: https://hexdocs.pm/elixir/main/Kernel.html#module-term-ordering
   static getStructuralComparisonTypeOrder(term) {
-    switch (term.type) {
+    switch (Type.typeOf(term)) {
       case "anonymous_function":
         return 4;
 
@@ -771,7 +976,7 @@ export default class Interpreter {
   // TODO: implement opts param
   static inspect(term, opts = Type.keywordList()) {
     // Cases ordered by expected frequency (most common first)
-    switch (term?.type) {
+    switch (Type.typeOf(term)) {
       case "atom":
         return Interpreter.#inspectAtom(term, opts);
 
@@ -785,7 +990,7 @@ export default class Interpreter {
         return Interpreter.#inspectList(term, opts);
 
       case "integer":
-        return term.value.toString();
+        return Type.integerToBigInt(term).toString();
 
       case "tuple":
         return Interpreter.#inspectTuple(term, opts);
@@ -875,12 +1080,17 @@ export default class Interpreter {
 
   static isEqual(left, right) {
     if (Type.isNumber(left)) {
-      return Type.isNumber(right) && left.value == right.value;
+      return (
+        Type.isNumber(right) &&
+        Type.numberValue(left) == Type.numberValue(right)
+      );
     }
 
-    if (left.type !== right.type) return false;
+    const leftType = Type.typeOf(left);
 
-    switch (left.type) {
+    if (leftType !== Type.typeOf(right)) return false;
+
+    switch (leftType) {
       case "list":
         return $.#areListsEqual(left, right);
 
@@ -888,7 +1098,10 @@ export default class Interpreter {
         return $.#areMapsEqual(left, right);
 
       case "tuple":
-        return $.#areCollectionsItemsEqual(left.data, right.data);
+        return $.#areCollectionsItemsEqual(
+          Type.tupleToArray(left),
+          Type.tupleToArray(right),
+        );
 
       default:
         return $.isStrictlyEqual(left, right);
@@ -900,14 +1113,14 @@ export default class Interpreter {
   }
 
   static isStrictlyEqual(left, right) {
-    const leftType = left.type;
+    const leftType = Type.typeOf(left);
 
-    if (leftType !== right.type) return false;
+    if (leftType !== Type.typeOf(right)) return false;
 
     // Cases ordered by expected frequency (most common first)
     switch (leftType) {
       case "atom":
-        return left.value === right.value;
+        return Type.atomToString(left) === Type.atomToString(right);
 
       case "map":
         return $.#areMapsStrictlyEqual(left, right);
@@ -919,16 +1132,19 @@ export default class Interpreter {
         return $.#areListsStrictlyEqual(left, right);
 
       case "integer":
-        return left.value === right.value;
+        return Type.integerToBigInt(left) === Type.integerToBigInt(right);
 
       case "tuple":
-        return $.#areCollectionsItemsStrictlyEqual(left.data, right.data);
+        return $.#areCollectionsItemsStrictlyEqual(
+          Type.tupleToArray(left),
+          Type.tupleToArray(right),
+        );
 
       case "anonymous_function":
         return $.#areFunctionsEqual(left, right);
 
       case "float":
-        return left.value === right.value;
+        return Type.floatToNumber(left) === Type.floatToNumber(right);
 
       case "pid":
         return $.#areIdentifiersEqual(left, right);
@@ -965,14 +1181,8 @@ export default class Interpreter {
       });
     }
 
-    const encodedPairs = pairs.map(([key, value]) => [
-      Type.encodeMapKey(key),
-      key,
-      value,
-    ]);
-
-    for (const [encodedKey, key] of encodedPairs) {
-      if (!(encodedKey in map.data)) {
+    for (const [key, _value] of pairs) {
+      if (!Type.mapHas(map, key)) {
         Interpreter.#raiseOnLine(line, () => {
           throw new HologramBoxedError(
             Interpreter.#boxErrorReason(["badkey", key]),
@@ -981,13 +1191,7 @@ export default class Interpreter {
       }
     }
 
-    const newMap = Type.cloneMap(map);
-
-    for (const [encodedKey, key, value] of encodedPairs) {
-      newMap.data[encodedKey] = [key, value];
-    }
-
-    return newMap;
+    return Type.mapMerge(map, Type.map(pairs));
   }
 
   // context.vars.__matched__ keeps track of already pattern matched variables,
@@ -1001,7 +1205,7 @@ export default class Interpreter {
       context.vars.__matched__ = {};
     }
 
-    if (left.type === "match_pattern") {
+    if (Type.isMatchPattern(left)) {
       // The term has to hold against both sides, so a side that doesn't hold
       // fails the whole match, even where failing is answered rather than raised.
       const result = Interpreter.matchOperator(
@@ -1054,7 +1258,7 @@ export default class Interpreter {
       );
     }
 
-    if (left.type !== right.type) {
+    if (Type.typeOf(left) !== Type.typeOf(right)) {
       return $.#handleMatchFail(right, raiseMatchError);
     }
 
@@ -1092,9 +1296,10 @@ export default class Interpreter {
 
           const [functionName, arity] = functionArityStr.split("/");
 
+          // A waiting call names the function the way the plain call does.
           Interpreter.raiseUndefinedFunctionError(
             target.__exModule__,
-            functionName,
+            functionName.replace(/@async$/, ""),
             Number(arity),
           );
         },
@@ -1116,12 +1321,12 @@ export default class Interpreter {
   }
 
   static moduleExName(alias) {
-    return alias.value.slice(7);
+    return Type.atomToString(alias).slice(7);
   }
 
   // Based on: Hologram.Compiler.Encoder.encode_as_class_name/1
   static moduleJsName(alias) {
-    const aliasStr = Type.isAtom(alias) ? alias.value : alias;
+    const aliasStr = Type.isAtom(alias) ? Type.atomToString(alias) : alias;
 
     if (aliasStr === "erlang") {
       return "Erlang";
@@ -1272,6 +1477,43 @@ export default class Interpreter {
     error.rederive(Type.list(error.stacktrace.map(CallStack.boxFrame)));
 
     throw error;
+  }
+
+  // The raiseCantWaitError() for the promise a callback returned to code that can't wait, see
+  // callAnonymousFunctionSync().
+  static raiseCallbackCantWaitError(promise, fun, caller, mark) {
+    const reason =
+      caller === null
+        ? "it was called from code that can't wait for it"
+        : `it was called from ${caller}, which can't wait for it`;
+
+    Interpreter.raiseCantWaitError(
+      promise,
+      Interpreter.#describeCallback(fun),
+      reason,
+      mark,
+    );
+  }
+
+  // Raises in place of carrying on a promise, which is what code that can't wait gets from a
+  // function that awaits a task. The waiter names that function, as the sentence's subject, and
+  // the reason says why the code at hand can't wait. The mark is the ActionLock.mark() taken right
+  // before the function was called.
+  static raiseCantWaitError(promise, waiter, reason, mark) {
+    // Nothing awaits the promise from here on, so its rejection would be reported as unhandled.
+    promise.catch(() => {});
+
+    // The function given up on may have stopped at Task.await/1 on the way here. The action that
+    // called it keeps the lock and its batch, and the function never resumes (see ActionLock).
+    ActionLock.abandonSuspensions(mark);
+
+    Interpreter.raiseMisuseError(
+      `${waiter} awaits a task with Task.await/1, but ${reason}. ` +
+        "Code can't wait in a template, init/2, a derived field, a callback JavaScript calls " +
+        "or a function called in a way the compiler can't follow, like apply/3 or a function " +
+        "capture passed around. Await the task in an action instead, or use a for comprehension " +
+        "in place of the callback.",
+    );
   }
 
   static raiseCaseClauseError(term) {
@@ -1513,9 +1755,11 @@ export default class Interpreter {
   // frame of their own. The line is the operator's, which is the line the BEAM
   // reports the error on.
   static toBoolean(term, line) {
-    if (term.type === "atom") {
-      if (term.value === "true") return true;
-      if (term.value === "false") return false;
+    if (Type.isAtom(term)) {
+      const atomStr = Type.atomToString(term);
+
+      if (atomStr === "true") return true;
+      if (atomStr === "false") return false;
     }
 
     Interpreter.#raiseOnLine(line, () => {
@@ -1755,26 +1999,45 @@ export default class Interpreter {
     return await body(context);
   }
 
+  // The ".name/arity" of the function definition an anonymous function was defined in, or "" for
+  // one defined outside of any function definition, which carries no name. The name is rendered
+  // the way a remote call's is, so one that isn't a valid identifier - a fun defined in a test,
+  // say - comes out quoted.
+  static #anonymousFunctionDefinition(fun) {
+    if (fun.name === null) {
+      return "";
+    }
+
+    const source = fun.name.replace(/^-/, "").replace(/-fun-\d+-$/, "");
+
+    // The arity follows the last slash - what precedes it is the name, which
+    // may hold slashes of its own when it needed quoting to be defined.
+    const slashIndex = source.lastIndexOf("/");
+    const parentName = source.slice(0, slashIndex);
+    const parentArity = source.slice(slashIndex + 1);
+
+    return `.${Interpreter.inspectAtomAs("remote_call", parentName)}/${parentArity}`;
+  }
+
   static #areBitstringsEqual(bitstring1, bitstring2) {
-    // Text is false once the bytes failed to decode, so only a string says
-    // they are text. Two binaries that both failed to decode are compared by
-    // their bytes.
-    if (
-      typeof bitstring1.text === "string" &&
-      bitstring1.text === bitstring2.text
-    ) {
+    // Cached text is null when the bytes weren't decoded or failed to
+    // decode. Two binaries that both failed to decode are compared by their
+    // bytes.
+    const text1 = Bitstring.cachedText(bitstring1);
+
+    if (text1 !== null && text1 === Bitstring.cachedText(bitstring2)) {
       return true;
     }
 
-    if (bitstring1.leftoverBitCount !== bitstring2.leftoverBitCount) {
+    if (
+      Bitstring.leftoverBitCount(bitstring1) !==
+      Bitstring.leftoverBitCount(bitstring2)
+    ) {
       return false;
     }
 
-    Bitstring.maybeSetBytesFromText(bitstring1);
-    const bytes1 = bitstring1.bytes;
-
-    Bitstring.maybeSetBytesFromText(bitstring2);
-    const bytes2 = bitstring2.bytes;
+    const bytes1 = Bitstring.toBytes(bitstring1);
+    const bytes2 = Bitstring.toBytes(bitstring2);
 
     if (bytes1.length !== bytes2.length) {
       return false;
@@ -1838,31 +2101,54 @@ export default class Interpreter {
   }
 
   static #areListsEqual(list1, list2) {
-    return (
-      $.#areCollectionsItemsEqual(list1.data, list2.data) &&
-      list1.isProper === list2.isProper
-    );
+    if (Type.isProperList(list1) !== Type.isProperList(list2)) return false;
+
+    const length = Type.listLength(list1);
+
+    if (length !== Type.listLength(list2)) return false;
+
+    const items1 = Type.listItems(list1);
+    const items2 = Type.listItems(list2);
+
+    for (let i = 0; i < length; ++i) {
+      if (!$.isEqual($.#nextListItem(items1), $.#nextListItem(items2))) {
+        return false;
+      }
+    }
+
+    return true;
   }
 
   static #areListsStrictlyEqual(list1, list2) {
-    return (
-      $.#areCollectionsItemsStrictlyEqual(list1.data, list2.data) &&
-      list1.isProper === list2.isProper
-    );
+    if (Type.isProperList(list1) !== Type.isProperList(list2)) return false;
+
+    const length = Type.listLength(list1);
+
+    if (length !== Type.listLength(list2)) return false;
+
+    const items1 = Type.listItems(list1);
+    const items2 = Type.listItems(list2);
+
+    for (let i = 0; i < length; ++i) {
+      if (
+        !$.isStrictlyEqual($.#nextListItem(items1), $.#nextListItem(items2))
+      ) {
+        return false;
+      }
+    }
+
+    return true;
   }
 
+  // Keys match by their encoded form inside the accessors, so 1 and 1.0
+  // stay different keys.
   static #areMapsEqual(map1, map2) {
-    const data1 = map1.data;
-    const data2 = map2.data;
+    if (Type.mapSize(map1) !== Type.mapSize(map2)) return false;
 
-    const keys = Object.keys(data1);
+    for (const [key, value1] of Type.mapEntries(map1)) {
+      const value2 = Type.mapGet(map2, key);
 
-    if (keys.length !== Object.keys(data2).length) return false;
-
-    for (let i = 0; i < keys.length; ++i) {
-      const key = keys[i];
-
-      if (!(key in data2) || !$.isEqual(data1[key][1], data2[key][1])) {
+      if (value2 === undefined || !$.isEqual(value1, value2)) {
         return false;
       }
     }
@@ -1871,17 +2157,12 @@ export default class Interpreter {
   }
 
   static #areMapsStrictlyEqual(map1, map2) {
-    const data1 = map1.data;
-    const data2 = map2.data;
+    if (Type.mapSize(map1) !== Type.mapSize(map2)) return false;
 
-    const keys = Object.keys(data1);
+    for (const [key, value1] of Type.mapEntries(map1)) {
+      const value2 = Type.mapGet(map2, key);
 
-    if (keys.length !== Object.keys(data2).length) return false;
-
-    for (let i = 0; i < keys.length; ++i) {
-      const key = keys[i];
-
-      if (!(key in data2) || !$.isStrictlyEqual(data1[key][1], data2[key][1])) {
+      if (value2 === undefined || !$.isStrictlyEqual(value1, value2)) {
         return false;
       }
     }
@@ -2127,21 +2408,25 @@ export default class Interpreter {
 
   // Lists compare element by element. When the shared elements are equal,
   // the tails decide: a proper list's tail is the empty list, an improper
-  // list's tail is its last stored item, and elements remaining in the
-  // longer list form a nonempty list tail.
+  // list's tail is the last item Type.listItems gives for it, and elements
+  // remaining in the longer list form a nonempty list tail.
   static #compareLists(list1, list2) {
-    const elementCount1 = list1.isProper
-      ? list1.data.length
-      : list1.data.length - 1;
+    const isProper1 = Type.isProperList(list1);
+    const isProper2 = Type.isProperList(list2);
 
-    const elementCount2 = list2.isProper
-      ? list2.data.length
-      : list2.data.length - 1;
+    const elementCount1 = Type.listLength(list1) - (isProper1 ? 0 : 1);
+    const elementCount2 = Type.listLength(list2) - (isProper2 ? 0 : 1);
 
     const sharedCount = Math.min(elementCount1, elementCount2);
 
+    const items1 = Type.listItems(list1);
+    const items2 = Type.listItems(list2);
+
     for (let i = 0; i < sharedCount; ++i) {
-      const itemOrder = Interpreter.compareTerms(list1.data[i], list2.data[i]);
+      const itemOrder = Interpreter.compareTerms(
+        Interpreter.#nextListItem(items1),
+        Interpreter.#nextListItem(items2),
+      );
 
       if (itemOrder !== 0) {
         return itemOrder;
@@ -2151,31 +2436,32 @@ export default class Interpreter {
     const exhausted1 = elementCount1 === sharedCount;
     const exhausted2 = elementCount2 === sharedCount;
 
+    // Past its elements, an improper list's iterator yields its tail next
     if (exhausted1 && exhausted2) {
-      if (list1.isProper && list2.isProper) return 0;
+      if (isProper1 && isProper2) return 0;
 
       // Neither tail is a nonempty list here, so this never recurses
-      const tail1 = list1.isProper ? Type.list() : list1.data.at(-1);
-      const tail2 = list2.isProper ? Type.list() : list2.data.at(-1);
+      const tail1 = isProper1 ? Type.list() : Interpreter.#nextListItem(items1);
+      const tail2 = isProper2 ? Type.list() : Interpreter.#nextListItem(items2);
 
       return Interpreter.compareTerms(tail1, tail2);
     }
 
     if (exhausted1) {
       // The empty tail precedes any nonempty list remainder
-      if (list1.isProper) return -1;
+      if (isProper1) return -1;
 
       return Interpreter.compareTerms(
-        list1.data.at(-1),
-        Interpreter.#listRemainder(list2, sharedCount),
+        Interpreter.#nextListItem(items1),
+        Type.listDrop(list2, sharedCount),
       );
     }
 
-    if (list2.isProper) return 1;
+    if (isProper2) return 1;
 
     return Interpreter.compareTerms(
-      Interpreter.#listRemainder(list1, sharedCount),
-      list2.data.at(-1),
+      Type.listDrop(list1, sharedCount),
+      Interpreter.#nextListItem(items2),
     );
   }
 
@@ -2192,14 +2478,17 @@ export default class Interpreter {
   }
 
   static #compareTuples(tuple1, tuple2) {
-    if (tuple1.data.length !== tuple2.data.length) {
-      return tuple1.data.length < tuple2.data.length ? -1 : 1;
+    const size1 = Type.tupleSize(tuple1);
+    const size2 = Type.tupleSize(tuple2);
+
+    if (size1 !== size2) {
+      return size1 < size2 ? -1 : 1;
     }
 
-    for (let i = 0; i < tuple1.data.length; ++i) {
+    for (let i = 0; i < size1; ++i) {
       const itemOrder = Interpreter.compareTerms(
-        tuple1.data[i],
-        tuple2.data[i],
+        Type.tupleGet(tuple1, i),
+        Type.tupleGet(tuple2, i),
       );
 
       if (itemOrder !== 0) {
@@ -2236,6 +2525,22 @@ export default class Interpreter {
         `\\u${codePoint.toString(16).toUpperCase().padStart(4, "0")}`
       );
     });
+  }
+
+  // Names a callback, as the subject of a sentence.
+  static #describeCallback(fun) {
+    if (fun.capturedModule !== null) {
+      return `the function &${fun.capturedModule}.${fun.capturedFunction}/${fun.arity}`;
+    }
+
+    if (!fun.context.module) {
+      return "an anonymous function";
+    }
+
+    const moduleName = Interpreter.moduleExName(fun.context.module);
+    const definition = Interpreter.#anonymousFunctionDefinition(fun);
+
+    return `the anonymous function in ${moduleName}${definition}`;
   }
 
   static #evaluateCatchClauses(clauses, error, context) {
@@ -2376,54 +2681,39 @@ export default class Interpreter {
     // defined in, taken from the same source :erlang.fun_info/1 reports them.
     const id = `${term.uniq}.${term.uniq}`;
 
-    // A fun defined outside of any function definition carries no name, and is
-    // then shown by its defining module alone. The name of the definition it
-    // does come from is rendered the way a remote call's is, so one that isn't
-    // a valid identifier - a fun defined in a test, say - comes out quoted.
-    let definition = "";
-
-    if (term.name !== null) {
-      const source = term.name.replace(/^-/, "").replace(/-fun-\d+-$/, "");
-
-      // The arity follows the last slash - what precedes it is the name, which
-      // may hold slashes of its own when it needed quoting to be defined.
-      const slashIndex = source.lastIndexOf("/");
-      const parentName = source.slice(0, slashIndex);
-      const parentArity = source.slice(slashIndex + 1);
-
-      definition = `.${Interpreter.inspectAtomAs("remote_call", parentName)}/${parentArity}`;
-    }
+    const definition = Interpreter.#anonymousFunctionDefinition(term);
 
     return `#Function<${id}/${term.arity} in ${moduleName}${definition}>`;
   }
 
   static #inspectAtom(term, _opts) {
+    const atomStr = Type.atomToString(term);
+
     if (Type.isBoolean(term) || Type.isNil(term)) {
-      return term.value;
+      return atomStr;
     }
 
     // An alias drops its "Elixir." prefix, unless what follows is Elixir
     // itself - the prefix is then what tells :"Elixir.Elixir" from :Elixir.
-    if (ALIAS_REGEX.test(term.value)) {
+    if (ALIAS_REGEX.test(atomStr)) {
       const isElixirItself =
-        term.value === "Elixir" ||
-        term.value === "Elixir.Elixir" ||
-        term.value.startsWith("Elixir.Elixir.");
+        atomStr === "Elixir" ||
+        atomStr === "Elixir.Elixir" ||
+        atomStr.startsWith("Elixir.Elixir.");
 
-      return isElixirItself ? term.value : $.moduleExName(term);
+      return isElixirItself ? atomStr : $.moduleExName(term);
     }
 
-    return Interpreter.inspectAtomAs("literal", term.value);
+    return Interpreter.inspectAtomAs("literal", atomStr);
   }
 
   static #inspectBitstring(term, _opts) {
     if (Bitstring.isPrintableText(term)) {
-      return `"${Interpreter.#escapeText(term.text)}"`;
+      return `"${Interpreter.#escapeText(Bitstring.cachedText(term))}"`;
     }
 
-    Bitstring.maybeSetBytesFromText(term);
-
-    const {bytes, leftoverBitCount} = term;
+    const bytes = Bitstring.toBytes(term);
+    const leftoverBitCount = Bitstring.leftoverBitCount(term);
 
     if (leftoverBitCount === 0) {
       return `<<${bytes.join(", ")}>>`;
@@ -2446,7 +2736,7 @@ export default class Interpreter {
   // writes them.
   // Deps: [:erlang.float_to_binary/2]
   static #inspectFloat(term, _opts) {
-    const value = term.value;
+    const value = Type.floatToNumber(term);
 
     if (!Number.isFinite(value)) {
       return String(value);
@@ -2466,47 +2756,50 @@ export default class Interpreter {
   static #inspectKeywordList(term, opts) {
     return (
       "[" +
-      term.data
-        .map(
-          (item) =>
-            Interpreter.inspect(item.data[0], opts).substring(1) +
-            ": " +
-            Interpreter.inspect(item.data[1], opts),
-        )
-        .join(", ") +
+      Array.from(
+        Type.listItems(term),
+        (item) =>
+          Interpreter.inspect(Type.tupleGet(item, 0), opts).substring(1) +
+          ": " +
+          Interpreter.inspect(Type.tupleGet(item, 1), opts),
+      ).join(", ") +
       "]"
     );
   }
 
   static #inspectList(term, opts) {
     if (Interpreter.#isPrintableCharlist(term)) {
-      const text = term.data
-        .map(({value}) => String.fromCodePoint(Number(value)))
-        .join("");
+      const text = Array.from(Type.listItems(term), (item) =>
+        String.fromCodePoint(Type.integerToNumber(item)),
+      ).join("");
 
       return `~c"${Interpreter.#escapeText(text)}"`;
     }
 
-    if (term.data.length !== 0 && Type.isKeywordList(term)) {
+    if (!Type.isEmptyList(term) && Type.isKeywordList(term)) {
       return Interpreter.#inspectKeywordList(term, opts);
     }
 
-    if (term.isProper) {
+    if (Type.isProperList(term)) {
       return (
         "[" +
-        term.data.map((elem) => Interpreter.inspect(elem, opts)).join(", ") +
+        Array.from(Type.listItems(term), (elem) =>
+          Interpreter.inspect(elem, opts),
+        ).join(", ") +
         "]"
       );
     }
 
+    const items = Type.listToArray(term);
+
     return (
       "[" +
-      term.data
+      items
         .slice(0, -1)
         .map((elem) => Interpreter.inspect(elem, opts))
         .join(", ") +
       " | " +
-      Interpreter.inspect(term.data.slice(-1)[0], opts) +
+      Interpreter.inspect(items.at(-1), opts) +
       "]"
     );
   }
@@ -2528,31 +2821,30 @@ export default class Interpreter {
         Type.atom("sort_maps"),
       ) || Type.boolean(false);
 
-    if (Type.isTrue(optSortMaps)) {
-      term = Type.map(
-        Erlang_Lists["sort/1"](Erlang_Maps["to_list/1"](term)).data.map(
-          (tuple) => tuple.data,
-        ),
-      );
-    }
+    // The sorted pairs stay an array: a map rebuilt from them wouldn't keep
+    // their order.
+    const pairs = Type.isTrue(optSortMaps)
+      ? Array.from(
+          Type.listItems(
+            Erlang_Lists["sort/1"](Erlang_Maps["to_list/1"](term)),
+          ),
+          (tuple) => Type.tupleToArray(tuple),
+        )
+      : Type.mapEntries(term);
 
-    // Mirrors Inspect.List.keyword?/1: an alias key keeps the whole map in the
-    // "key => value" form, since Foo: would read as the atom :Foo, not Foo.
-    const isAtomKeyMap = Object.values(term.data).every(
-      ([key, _value]) => Type.isAtom(key) && !Type.isAlias(key),
-    );
+    const isAtomKeyMap = Interpreter.#isAtomKeyMapPairs(pairs);
 
     let itemsStr = "";
 
     if (isAtomKeyMap) {
-      itemsStr = Object.values(term.data)
+      itemsStr = pairs
         .map(
           ([key, value]) =>
-            `${Interpreter.inspectAtomAs("key", key.value)} ${Interpreter.inspect(value, opts)}`,
+            `${Interpreter.inspectAtomAs("key", Type.atomToString(key))} ${Interpreter.inspect(value, opts)}`,
         )
         .join(", ");
     } else {
-      itemsStr = Object.values(term.data)
+      itemsStr = pairs
         .map(
           ([key, value]) =>
             `${Interpreter.inspect(key, opts)} => ${Interpreter.inspect(
@@ -2573,7 +2865,9 @@ export default class Interpreter {
     const step = Erlang_Maps["get/2"](Type.atom("step"), term);
 
     const stepStr =
-      step.value > 1 ? `//${Interpreter.inspect(step, opts)}` : "";
+      Type.integerToNumber(step) > 1
+        ? `//${Interpreter.inspect(step, opts)}`
+        : "";
 
     return `${Interpreter.inspect(first, opts)}..${Interpreter.inspect(last, opts)}${stepStr}`;
   }
@@ -2590,7 +2884,9 @@ export default class Interpreter {
   static #inspectTuple(term, opts) {
     return (
       "{" +
-      term.data.map((elem) => Interpreter.inspect(elem, opts)).join(", ") +
+      Type.tupleToArray(term)
+        .map((elem) => Interpreter.inspect(elem, opts))
+        .join(", ") +
       "}"
     );
   }
@@ -2610,29 +2906,43 @@ export default class Interpreter {
     }
   }
 
+  // Mirrors Inspect.List.keyword?/1: an alias key keeps the whole map in the
+  // "key => value" form, since Foo: would read as the atom :Foo, not Foo.
+  static #isAtomKeyMapPairs(pairs) {
+    for (const [key, _value] of pairs) {
+      if (!Type.isAtom(key) || Type.isAlias(key)) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
   // Mirrors List.ascii_printable?/1 on a proper, nonempty list: 7..13 are the
   // characters "\a\b\t\n\v\f\r", 27 is "\e", and 32..126 are the printable
   // ASCII ones. Such a list is what Elixir shows as a charlist.
   static #isPrintableCharlist(term) {
-    if (!term.isProper || term.data.length === 0) {
+    if (!Type.isProperList(term) || Type.isEmptyList(term)) {
       return false;
     }
 
-    return term.data.every(
-      (item) =>
-        item.type === "integer" &&
-        ((item.value >= 7n && item.value <= 13n) ||
-          item.value === 27n ||
-          (item.value >= 32n && item.value <= 126n)),
-    );
-  }
+    for (const item of Type.listItems(term)) {
+      if (!Type.isInteger(item)) {
+        return false;
+      }
 
-  // Returns the nonempty list formed by the list's items from the given
-  // index on, preserving an improper tail.
-  static #listRemainder(list, fromIndex) {
-    const data = list.data.slice(fromIndex);
+      const value = Type.integerToBigInt(item);
 
-    return list.isProper ? Type.list(data) : Type.improperList(data);
+      if (!(
+        (value >= 7n && value <= 13n) ||
+        value === 27n ||
+        (value >= 32n && value <= 126n)
+      )) {
+        return false;
+      }
+    }
+
+    return true;
   }
 
   // TODO: reenable when debug mode is implemented
@@ -2656,7 +2966,7 @@ export default class Interpreter {
   // }
 
   static #matchBitstringPattern(right, left, context, raiseMatchError) {
-    if (right.type !== "bitstring") {
+    if (!Type.isBitstring(right)) {
       return $.#handleMatchFail(right, raiseMatchError);
     }
 
@@ -2665,7 +2975,10 @@ export default class Interpreter {
 
     for (let i = 0; i < left.segments.length; i++) {
       const segment = left.segments[i];
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       const segmentType = segment.type;
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      const segmentValue = segment.value;
       const isLastSegment = i === left.segments.length - 1;
 
       if (segmentType === "utf16" || segmentType === "utf32") {
@@ -2703,7 +3016,7 @@ export default class Interpreter {
       }
 
       if (
-        segment.type === "float" &&
+        segmentType === "float" &&
         chunkBitCount !== 16 &&
         chunkBitCount !== 32 &&
         chunkBitCount !== 64
@@ -2717,15 +3030,15 @@ export default class Interpreter {
 
       const chunk = Bitstring.takeChunk(right, chunkOffset, chunkBitCount);
 
-      if (segment.value.type === "variable_pattern") {
+      if (Type.isVariablePattern(segmentValue)) {
         const decodedChunk = Bitstring.decodeSegmentChunk(segment, chunk);
         Interpreter.matchOperator(
           decodedChunk,
-          segment.value,
+          segmentValue,
           context,
           raiseMatchError,
         );
-      } else if (segment.value.type === "match_placeholder") {
+      } else if (Type.isMatchPlaceholder(segmentValue)) {
         // Match placeholder in bitstring patterns just consumes the chunk without binding
         // This is equivalent to _ in Elixir bitstring patterns
       } else {
@@ -2752,6 +3065,7 @@ export default class Interpreter {
     // shared, then evaluate the guards against the committed bindings.
     if (
       Interpreter.isMatched(clause.kind, error.kind, context) &&
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       Interpreter.isMatched(clause.value, error.value, context)
     ) {
       Interpreter.updateVarsToMatchedValues(context);
@@ -2767,7 +3081,7 @@ export default class Interpreter {
 
   // Deps: [:erlang.hd/1, :erlang.tl/1]
   static #matchConsPattern(right, left, context, raiseMatchError) {
-    if (!Type.isList(right) || right.data.length === 0) {
+    if (!Type.isList(right) || Type.isEmptyList(right)) {
       return $.#handleMatchFail(right, raiseMatchError);
     }
 
@@ -2791,19 +3105,51 @@ export default class Interpreter {
     return right;
   }
 
+  // Left and right are both lists or both tuples (matchOperator compared their types).
   static #matchListOrTuple(right, left, context, raiseMatchError) {
-    const count = left.data.length;
+    if (Type.isTuple(left)) {
+      const size = Type.tupleSize(left);
 
-    if (left.data.length !== right.data.length) {
+      if (size !== Type.tupleSize(right)) {
+        return $.#handleMatchFail(right, raiseMatchError);
+      }
+
+      for (let i = 0; i < size; ++i) {
+        if (
+          !Interpreter.isMatched(
+            Type.tupleGet(left, i),
+            Type.tupleGet(right, i),
+            context,
+          )
+        ) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
+      }
+
+      return right;
+    }
+
+    // The shape is checked before any item matches, so a failed shape binds nothing.
+    const count = Type.listLength(left);
+
+    if (
+      count !== Type.listLength(right) ||
+      Type.isProperList(left) !== Type.isProperList(right)
+    ) {
       return $.#handleMatchFail(right, raiseMatchError);
     }
 
-    if (Type.isList(left) && left.isProper !== right.isProper) {
-      return $.#handleMatchFail(right, raiseMatchError);
-    }
+    const leftItems = Type.listItems(left);
+    const rightItems = Type.listItems(right);
 
     for (let i = 0; i < count; ++i) {
-      if (!Interpreter.isMatched(left.data[i], right.data[i], context)) {
+      if (
+        !Interpreter.isMatched(
+          Interpreter.#nextListItem(leftItems),
+          Interpreter.#nextListItem(rightItems),
+          context,
+        )
+      ) {
         return $.#handleMatchFail(right, raiseMatchError);
       }
     }
@@ -2812,10 +3158,12 @@ export default class Interpreter {
   }
 
   static #matchMap(right, left, context, raiseMatchError) {
-    for (const [key, value] of Object.entries(left.data)) {
+    for (const [key, valuePattern] of Type.mapEntries(left)) {
+      const rightValue = Type.mapGet(right, key);
+
       if (
-        typeof right.data[key] === "undefined" ||
-        !Interpreter.isMatched(value[1], right.data[key][1], context)
+        rightValue === undefined ||
+        !Interpreter.isMatched(valuePattern, rightValue, context)
       ) {
         return $.#handleMatchFail(right, raiseMatchError);
       }
@@ -2830,7 +3178,7 @@ export default class Interpreter {
     // reason's normalized exception form - a bare reason like :badarg has
     // become an ArgumentError/ErlangError/... via Exception.normalize/3 - so
     // its __struct__ alone decides matching.
-    if (error.kind.value !== "error") {
+    if (Type.atomToString(error.kind) !== "error") {
       return false;
     }
 
@@ -2885,6 +3233,45 @@ export default class Interpreter {
     return right;
   }
 
+  // The proxy of the module a named call is made on, once the call is known to be allowed.
+  static #namedFunctionModuleProxy(
+    module,
+    functionNameStr,
+    arity,
+    functionArityStr,
+    context,
+  ) {
+    const moduleProxy = Interpreter.moduleProxy(module);
+
+    if (typeof moduleProxy === "undefined") {
+      Interpreter.raiseUndefinedFunctionError(
+        module,
+        functionNameStr,
+        arity,
+        false,
+      );
+    }
+
+    // A context with no module, like a function capture's, is no module's own code, so no private
+    // function is local to it.
+    if (
+      moduleProxy.__exports__ &&
+      !moduleProxy.__exports__.has(functionArityStr) &&
+      (context.module === null || !Interpreter.isEqual(module, context.module))
+    ) {
+      Interpreter.raiseUndefinedFunctionError(module, functionNameStr, arity);
+    }
+
+    return moduleProxy;
+  }
+
+  // Lockstep list walks call it in counted loops, never for...of with break,
+  // which would finish the iterator.
+  static #nextListItem(items) {
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    return items.next().value;
+  }
+
   static #raiseCondClauseError() {
     Interpreter.#raiseFieldBearingError("CondClauseError", []);
   }
@@ -2933,6 +3320,30 @@ export default class Interpreter {
     }
   }
 
+  // Registers the given function as the one waiting code calls for it, keyed
+  // "<fun>@async/<arity>", unless a script whose page may still call it defined a waiting copy for
+  // that key: a page holds only the copies its own waiting code reaches, so a page that holds the
+  // function without its copy loaded later must not take the copy away from a page loaded before,
+  // whose script is never defined again. Once a live reload released every script that defined a
+  // copy, the plain function replaces it, and a copy right after it from the same script replaces
+  // the plain function as before.
+  static #setWaitingVersion(moduleProxy, functionName, arity, fun) {
+    const key = `${functionName}@async/${arity}`;
+    const scripts = Interpreter.#copyScripts.get(moduleProxy)?.get(key);
+
+    if (scripts) {
+      for (const script of scripts) {
+        if (!Interpreter.#releasedScripts.has(script)) {
+          return;
+        }
+      }
+
+      scripts.clear();
+    }
+
+    moduleProxy[key] = fun;
+  }
+
   // What the message of an UndefinedFunctionError adds for the given function,
   // or null for a function that gets no hint.
   static #undefinedFunctionHint(functionName, arity) {
@@ -2958,8 +3369,10 @@ export default class Interpreter {
     }
 
     const qualifier = qualifiers[index];
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    const qualifierType = qualifier.type;
 
-    if (qualifier.type === "filter") {
+    if (qualifierType === "filter") {
       if (Type.isTruthy(qualifier.filter(context))) {
         // Commits in place: the context is the per-item clone the generator made.
         Interpreter.updateVarsToMatchedValues(context);
@@ -2970,7 +3383,7 @@ export default class Interpreter {
       return;
     }
 
-    if (qualifier.type === "bitstring_generator") {
+    if (qualifierType === "bitstring_generator") {
       // A match in the source stays pending on a throwaway copy: later qualifiers can't see it.
       const source = qualifier.body(Interpreter.cloneContext(context));
 
@@ -3018,9 +3431,9 @@ export default class Interpreter {
     // A match in the source stays pending on a throwaway copy: later qualifiers can't see it.
     const list = Elixir_Enum["to_list/1"](
       qualifier.body(Interpreter.cloneContext(context)),
-    ).data;
+    );
 
-    for (const item of list) {
+    for (const item of Type.listItems(list)) {
       const contextClone = Interpreter.cloneContext(context);
 
       if (!Interpreter.isMatched(qualifier.match, item, contextClone)) {
@@ -3051,8 +3464,10 @@ export default class Interpreter {
     }
 
     const qualifier = qualifiers[index];
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    const qualifierType = qualifier.type;
 
-    if (qualifier.type === "filter") {
+    if (qualifierType === "filter") {
       if (Type.isTruthy(await qualifier.filter(context))) {
         // Commits in place: the context is the per-item clone the generator made.
         Interpreter.updateVarsToMatchedValues(context);
@@ -3068,7 +3483,7 @@ export default class Interpreter {
       return;
     }
 
-    if (qualifier.type === "bitstring_generator") {
+    if (qualifierType === "bitstring_generator") {
       // A match in the source stays pending on a throwaway copy: later qualifiers can't see it.
       const source = await qualifier.body(Interpreter.cloneContext(context));
 
@@ -3116,9 +3531,9 @@ export default class Interpreter {
     // A match in the source stays pending on a throwaway copy: later qualifiers can't see it.
     const list = Elixir_Enum["to_list/1"](
       await qualifier.body(Interpreter.cloneContext(context)),
-    ).data;
+    );
 
-    for (const item of list) {
+    for (const item of Type.listItems(list)) {
       const contextClone = Interpreter.cloneContext(context);
 
       if (!Interpreter.isMatched(qualifier.match, item, contextClone)) {

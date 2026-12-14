@@ -14,13 +14,13 @@ import Type from "../type.mjs";
 const Erlang_Binary = {
   // Start _aho_corasick_search/3
   "_aho_corasick_search/3": (subject, rootNode, startIndex) => {
-    Bitstring.maybeSetBytesFromText(subject);
+    const bytes = Bitstring.toBytes(subject);
 
     let candidateNode = rootNode;
     let bestMatch = null;
 
-    for (let index = startIndex; index < subject.bytes.length; index++) {
-      const byte = subject.bytes[index];
+    for (let index = startIndex; index < bytes.length; index++) {
+      const byte = bytes[index];
 
       // Follow failure links until we find a matching transition
       while (candidateNode !== null && !candidateNode.children.has(byte)) {
@@ -70,11 +70,11 @@ const Erlang_Binary = {
 
   // Start _boyer_moore_search/4
   "_boyer_moore_search/4": (subject, patternBytes, badShift, startIndex) => {
-    Bitstring.maybeSetBytesFromText(subject);
+    const subjectBytes = Bitstring.toBytes(subject);
 
     const patternLength = patternBytes.length;
     const patternMaxIndex = patternLength - 1;
-    const searchLimit = subject.bytes.length - patternLength;
+    const searchLimit = subjectBytes.length - patternLength;
 
     for (let index = startIndex; index <= searchLimit; index++) {
       // Compare pattern from right to left
@@ -82,7 +82,7 @@ const Erlang_Binary = {
 
       while (
         patternIndex >= 0 &&
-        patternBytes[patternIndex] === subject.bytes[index + patternIndex]
+        patternBytes[patternIndex] === subjectBytes[index + patternIndex]
       ) {
         // Full match found
         if (patternIndex === 0) {
@@ -93,7 +93,7 @@ const Erlang_Binary = {
       }
 
       // No match - use bad character shift to skip ahead
-      const currentByte = subject.bytes[index + patternMaxIndex];
+      const currentByte = subjectBytes[index + patternMaxIndex];
       const shiftValue = badShift[currentByte];
       const shift = shiftValue >= 0 ? shiftValue : patternLength;
 
@@ -115,9 +115,13 @@ const Erlang_Binary = {
   // Start _is_valid_pattern/1
   "_is_valid_pattern/1": (pattern) => {
     if (Type.isCompiledPattern(pattern)) {
-      const patternType = pattern.data[0].value;
-      const compiledData = ERTS.binaryPatternRegistry.get(pattern.data[1]);
+      const patternType = Type.atomToString(Type.tupleGet(pattern, 0));
 
+      const compiledData = ERTS.binaryPatternRegistry.get(
+        Type.tupleGet(pattern, 1),
+      );
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       if (!compiledData || compiledData.type !== patternType) {
         return false;
       }
@@ -130,20 +134,24 @@ const Erlang_Binary = {
         return false;
       }
 
-      Bitstring.maybeSetBytesFromText(term);
-
-      return term.bytes.length > 0;
+      return Bitstring.toBytes(term).length > 0;
     };
 
     if (Type.isBinary(pattern)) {
       return isNonEmptyBinary(pattern);
     }
 
-    return (
-      Type.isProperList(pattern) &&
-      pattern.data.length > 0 &&
-      pattern.data.every(isNonEmptyBinary)
-    );
+    if (!Type.isProperList(pattern) || Type.isEmptyList(pattern)) {
+      return false;
+    }
+
+    for (const item of Type.listItems(pattern)) {
+      if (!isNonEmptyBinary(item)) {
+        return false;
+      }
+    }
+
+    return true;
   },
   // End _is_valid_pattern/1
   // Deps: []
@@ -163,19 +171,21 @@ const Erlang_Binary = {
     let scopeStart = 0;
     let scopeLength = null; // null means "until end"
 
-    for (const option of opts.data) {
+    for (const option of Type.listItems(opts)) {
       if (Type.isAtom(option)) {
-        if (option.value === "global") {
+        const optionName = Type.atomToString(option);
+
+        if (optionName === "global") {
           global = true;
           continue;
         }
 
-        if (option.value === "trim") {
+        if (optionName === "trim") {
           trim = true;
           continue;
         }
 
-        if (option.value === "trim_all") {
+        if (optionName === "trim_all") {
           trimAll = true;
           continue;
         }
@@ -185,31 +195,28 @@ const Erlang_Binary = {
 
       const isScopeTuple =
         Type.isTuple(option) &&
-        option.data.length === 2 &&
-        Type.isAtom(option.data[0]) &&
-        option.data[0].value === "scope";
+        Type.tupleSize(option) === 2 &&
+        Type.isAtom(Type.tupleGet(option, 0)) &&
+        Type.atomToString(Type.tupleGet(option, 0)) === "scope";
 
       if (!isScopeTuple) {
         return null;
       }
 
-      const scopeData = option.data[1];
+      const scopeData = Type.tupleGet(option, 1);
 
       const isValidScope =
         Type.isTuple(scopeData) &&
-        scopeData.data.length === 2 &&
-        Type.isInteger(scopeData.data[0]) &&
-        Type.isInteger(scopeData.data[1]);
+        Type.tupleSize(scopeData) === 2 &&
+        Type.isInteger(Type.tupleGet(scopeData, 0)) &&
+        Type.isInteger(Type.tupleGet(scopeData, 1));
 
       if (!isValidScope) {
         return null;
       }
 
-      const startValue = scopeData.data[0].value;
-      const lengthValue = scopeData.data[1].value;
-
-      scopeStart = Number(startValue);
-      scopeLength = Number(lengthValue);
+      scopeStart = Type.integerToNumber(Type.tupleGet(scopeData, 0));
+      scopeLength = Type.integerToNumber(Type.tupleGet(scopeData, 1));
     }
 
     return {global, trim, trimAll, scopeStart, scopeLength};
@@ -219,17 +226,22 @@ const Erlang_Binary = {
 
   // Start at/2
   "at/2": (subject, pos) => {
-    if (!Type.isBinary(subject) || !Type.isInteger(pos) || pos.value < 0n) {
+    if (
+      !Type.isBinary(subject) ||
+      !Type.isInteger(pos) ||
+      Type.integerToBigInt(pos) < 0n
+    ) {
       Interpreter.raiseBifError("badarg", "binary", "at", [subject, pos]);
     }
 
-    Bitstring.maybeSetBytesFromText(subject);
+    const bytes = Bitstring.toBytes(subject);
+    const index = Type.integerToNumber(pos);
 
-    if (pos.value >= subject.bytes.length) {
+    if (index >= bytes.length) {
       Interpreter.raiseBifError("badarg", "binary", "at", [subject, pos]);
     }
 
-    return Type.integer(subject.bytes[pos.value]);
+    return Type.integer(bytes[index]);
   },
   // End at/2
   // Deps: []
@@ -243,15 +255,14 @@ const Erlang_Binary = {
     };
 
     const compileBoyerMoorePattern = (singlePattern) => {
-      Bitstring.maybeSetBytesFromText(singlePattern);
+      const patternBytes = Bitstring.toBytes(singlePattern);
 
-      if (singlePattern.bytes.length == 0) {
+      if (patternBytes.length == 0) {
         raiseInvalidPattern();
       }
 
       const badShift = {};
-      const length = singlePattern.bytes.length - 1;
-      const patternBytes = singlePattern.bytes;
+      const length = patternBytes.length - 1;
 
       // Seed the badShift object with an initial value of -1 for each byte
       for (let i = 0; i < 256; i++) {
@@ -259,7 +270,7 @@ const Erlang_Binary = {
       }
 
       // Overwrite with the actual value for each byte in the pattern
-      singlePattern.bytes.forEach((byte, index) => {
+      patternBytes.forEach((byte, index) => {
         badShift[byte] = length - index;
       });
 
@@ -278,16 +289,16 @@ const Erlang_Binary = {
       };
 
       // Build tries for each pattern
-      patterns.data.forEach((p) => {
-        Bitstring.maybeSetBytesFromText(p);
+      for (const p of Type.listItems(patterns)) {
+        const bytes = Bitstring.toBytes(p);
 
-        if (p.bytes.length === 0) {
+        if (bytes.length === 0) {
           raiseInvalidPattern();
         }
 
         let node = rootNode;
 
-        p.bytes.forEach((byte) => {
+        bytes.forEach((byte) => {
           if (!node.children.has(byte)) {
             node.children.set(byte, {
               children: new Map(),
@@ -299,8 +310,8 @@ const Erlang_Binary = {
           node = node.children.get(byte);
         });
 
-        node.output.push(p.bytes);
-      });
+        node.output.push(bytes);
+      }
 
       // Build failure links (where to fall back when a match fails)
       const queue = [];
@@ -338,13 +349,15 @@ const Erlang_Binary = {
 
     if (Type.isBinary(pattern)) {
       return compileBoyerMoorePattern(pattern);
-    } else if (
-      Type.isProperList(pattern) &&
-      pattern.data.length > 0 &&
-      pattern.data.every((i) => Type.isBinary(i))
-    ) {
-      return pattern.data.length == 1
-        ? compileBoyerMoorePattern(pattern.data[0])
+    } else if (Type.isProperList(pattern) && !Type.isEmptyList(pattern)) {
+      for (const item of Type.listItems(pattern)) {
+        if (!Type.isBinary(item)) {
+          raiseInvalidPattern();
+        }
+      }
+
+      return Type.listLength(pattern) === 1
+        ? compileBoyerMoorePattern(Type.listHead(pattern))
         : compileAhoCorasickPattern(pattern);
     }
 
@@ -355,29 +368,37 @@ const Erlang_Binary = {
 
   // Start copy/2
   "copy/2": (subject, count) => {
-    if (!Type.isBinary(subject) || !Type.isInteger(count) || count.value < 0n) {
+    if (
+      !Type.isBinary(subject) ||
+      !Type.isInteger(count) ||
+      Type.integerToBigInt(count) < 0n
+    ) {
       Interpreter.raiseBifError("badarg", "binary", "copy", [subject, count]);
     }
 
-    if (count.value === 0n) {
+    const countValue = Type.integerToBigInt(count);
+
+    if (countValue === 0n) {
       return Bitstring.fromText("");
     }
 
-    if (count.value === 1n) {
+    if (countValue === 1n) {
       return subject;
     }
 
-    const countNumber = Number(count.value);
+    const countNumber = Number(countValue);
+    const text = Bitstring.cachedText(subject);
 
-    if (typeof subject.text === "string") {
-      return Bitstring.fromText(subject.text.repeat(countNumber));
+    if (text !== null) {
+      return Bitstring.fromText(text.repeat(countNumber));
     }
 
-    if (subject.bytes.length === 0) {
+    const sourceBytes = Bitstring.toBytes(subject);
+
+    if (sourceBytes.length === 0) {
       return Bitstring.fromText("");
     }
 
-    const sourceBytes = subject.bytes;
     const sourceLength = sourceBytes.length;
     const totalLength = sourceLength * countNumber;
     const resultBytes = new Uint8Array(totalLength);
@@ -397,9 +418,7 @@ const Erlang_Binary = {
       Interpreter.raiseBifError("badarg", "binary", "first", [subject]);
     }
 
-    Bitstring.maybeSetBytesFromText(subject);
-
-    return Type.integer(subject.bytes[0]);
+    return Type.integer(Bitstring.toBytes(subject)[0]);
   },
   // End first/1
   // Deps: []
@@ -410,9 +429,9 @@ const Erlang_Binary = {
       Interpreter.raiseBifError("badarg", "binary", "last", [subject]);
     }
 
-    Bitstring.maybeSetBytesFromText(subject);
+    const bytes = Bitstring.toBytes(subject);
 
-    return Type.integer(subject.bytes[subject.bytes.length - 1]);
+    return Type.integer(bytes[bytes.length - 1]);
   },
   // End last/1
   // Deps: []
@@ -451,8 +470,7 @@ const Erlang_Binary = {
       raiseBadarg();
     }
 
-    // Ensure subject bytes are available after validation
-    Bitstring.maybeSetBytesFromText(subject);
+    const subjectBytes = Bitstring.toBytes(subject);
 
     const parsedOpts = Erlang_Binary["_parse_search_opts/1"](options);
 
@@ -468,7 +486,7 @@ const Erlang_Binary = {
     }
 
     // Validate scope start is within subject bounds
-    if (scopeStart < 0 || scopeStart > subject.bytes.length) {
+    if (scopeStart < 0 || scopeStart > subjectBytes.length) {
       raiseBadarg();
     }
 
@@ -478,10 +496,10 @@ const Erlang_Binary = {
     }
 
     const effectiveLength =
-      scopeLength === null ? subject.bytes.length - scopeStart : scopeLength;
+      scopeLength === null ? subjectBytes.length - scopeStart : scopeLength;
 
     // Validate scope doesn't extend beyond subject
-    if (scopeStart + effectiveLength > subject.bytes.length) {
+    if (scopeStart + effectiveLength > subjectBytes.length) {
       raiseBadarg();
     }
 
@@ -509,10 +527,11 @@ const Erlang_Binary = {
       throw error;
     }
 
-    const patternType = compiledPattern.data[0].value;
-    const patternRef = compiledPattern.data[1];
+    const patternType = Type.atomToString(Type.tupleGet(compiledPattern, 0));
+    const patternRef = Type.tupleGet(compiledPattern, 1);
     const compiledData = ERTS.binaryPatternRegistry.get(patternRef);
 
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     if (!compiledData || compiledData.type !== patternType) {
       raiseBadarg();
     }
@@ -522,7 +541,7 @@ const Erlang_Binary = {
       return Type.atom("nomatch");
     }
 
-    const scopedBytes = subject.bytes.slice(actualStart, actualEnd);
+    const scopedBytes = subjectBytes.slice(actualStart, actualEnd);
     const scopedSubject = Bitstring.fromBytes(scopedBytes);
 
     // Find first pattern match based on algorithm type
@@ -595,7 +614,7 @@ const Erlang_Binary = {
       raiseBadarg();
     }
 
-    Bitstring.maybeSetBytesFromText(subject);
+    const subjectLength = Bitstring.toBytes(subject).length;
 
     const parsedOpts = Erlang_Binary["_parse_search_opts/1"](options);
 
@@ -609,7 +628,7 @@ const Erlang_Binary = {
       raiseBadarg();
     }
 
-    if (scopeStart < 0 || scopeStart > subject.bytes.length) {
+    if (scopeStart < 0 || scopeStart > subjectLength) {
       raiseBadarg();
     }
 
@@ -634,18 +653,19 @@ const Erlang_Binary = {
       throw error;
     }
 
-    const patternType = compiledPattern.data[0].value;
-    const patternRef = compiledPattern.data[1];
+    const patternType = Type.atomToString(Type.tupleGet(compiledPattern, 0));
+    const patternRef = Type.tupleGet(compiledPattern, 1);
     const compiledData = ERTS.binaryPatternRegistry.get(patternRef);
 
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     if (!compiledData || compiledData.type !== patternType) {
       raiseBadarg();
     }
 
     const effectiveLength =
-      scopeLength === null ? subject.bytes.length - scopeStart : scopeLength;
+      scopeLength === null ? subjectLength - scopeStart : scopeLength;
 
-    if (scopeStart + effectiveLength > subject.bytes.length) {
+    if (scopeStart + effectiveLength > subjectLength) {
       raiseBadarg();
     }
 
@@ -653,7 +673,7 @@ const Erlang_Binary = {
     const searchStart = Math.min(scopeStart, scopeEnd);
     const searchEnd = Math.max(scopeStart, scopeEnd);
 
-    if (scopeLength === 0 || searchStart >= subject.bytes.length) {
+    if (scopeLength === 0 || searchStart >= subjectLength) {
       return Type.list();
     }
 
@@ -679,14 +699,17 @@ const Erlang_Binary = {
         matchOptions,
       );
 
-      if (Type.isAtom(matchResult) && matchResult.value === "nomatch") {
+      if (
+        Type.isAtom(matchResult) &&
+        Type.atomToString(matchResult) === "nomatch"
+      ) {
         break;
       }
 
       results.push(matchResult);
 
-      const matchPos = Number(matchResult.data[0].value);
-      const matchLength = Number(matchResult.data[1].value);
+      const matchPos = Type.integerToNumber(Type.tupleGet(matchResult, 0));
+      const matchLength = Type.integerToNumber(Type.tupleGet(matchResult, 1));
 
       currentStart = matchPos + matchLength;
     }
@@ -706,9 +729,12 @@ const Erlang_Binary = {
         Type.list(),
       );
     } catch (error) {
-      // Re-raise with this arity's own identity - the BEAM reports the
-      // called function's frame, not the delegate's.
-      if (error.struct) {
+      // Re-raise a badarg with this arity's own identity - the BEAM reports
+      // the called function's frame, not the delegate's. Every error OTP's
+      // replace/4 raises is a badarg, so any other one is Hologram's own, like
+      // the error for a callback that can't be waited for, and is carried out
+      // unchanged.
+      if (error.struct && Type.isStruct(error.struct, "ArgumentError")) {
         Interpreter.raiseBifError("badarg", "binary", "replace", [
           subject,
           pattern,
@@ -721,6 +747,30 @@ const Erlang_Binary = {
   },
   // End replace/3
   // Deps: [:binary.replace/4]
+
+  // Start async replace/3
+  "replace@async/3": async (subject, pattern, replacement) => {
+    try {
+      return await Erlang_Binary["replace@async/4"](
+        subject,
+        pattern,
+        replacement,
+        Type.list(),
+      );
+    } catch (error) {
+      // As in the sync version, only a badarg gets this arity's identity.
+      if (error.struct && Type.isStruct(error.struct, "ArgumentError")) {
+        Interpreter.raiseBifError("badarg", "binary", "replace", [
+          subject,
+          pattern,
+          replacement,
+        ]);
+      }
+
+      throw error;
+    }
+  },
+  // End async replace/3
 
   // Start replace/4
   "replace/4": (subject, pattern, replacement, options) => {
@@ -751,7 +801,9 @@ const Erlang_Binary = {
     };
 
     const computeScopeBounds = (subjectBin, start, length) => {
-      if (start > subjectBin.bytes.length) {
+      const subjectLength = Bitstring.toBytes(subjectBin).length;
+
+      if (start > subjectLength) {
         raiseBadarg();
       }
 
@@ -759,10 +811,9 @@ const Erlang_Binary = {
         raiseBadarg();
       }
 
-      const effectiveLength =
-        length === null ? subjectBin.bytes.length - start : length;
+      const effectiveLength = length === null ? subjectLength - start : length;
 
-      if (start + effectiveLength > subjectBin.bytes.length) {
+      if (start + effectiveLength > subjectLength) {
         raiseBadarg();
       }
 
@@ -776,10 +827,11 @@ const Erlang_Binary = {
     };
 
     const getCompiledData = (compiledPat) => {
-      const type = compiledPat.data[0].value;
-      const ref = compiledPat.data[1];
+      const type = Type.atomToString(Type.tupleGet(compiledPat, 0));
+      const ref = Type.tupleGet(compiledPat, 1);
       const data = ERTS.binaryPatternRegistry.get(ref);
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       if (!data || data.type !== type) {
         raiseBadarg();
       }
@@ -793,13 +845,13 @@ const Erlang_Binary = {
       insertPositions,
     ) => {
       const positions = Type.isList(insertPositions)
-        ? insertPositions.data.map((p) => Number(p.value))
-        : [Number(insertPositions.value)];
+        ? Array.from(Type.listItems(insertPositions), (p) =>
+            Type.integerToNumber(p),
+          )
+        : [Type.integerToNumber(insertPositions)];
 
-      Bitstring.maybeSetBytesFromText(replacementBin);
-      Bitstring.maybeSetBytesFromText(matchedBin);
-
-      const repBytes = replacementBin.bytes;
+      const repBytes = Bitstring.toBytes(replacementBin);
+      const matchedBytes = Bitstring.toBytes(matchedBin);
       const replacementLength = repBytes.length;
 
       for (const pos of positions) {
@@ -813,7 +865,7 @@ const Erlang_Binary = {
       let resultBytes = [...repBytes];
 
       for (const pos of positions) {
-        resultBytes.splice(pos, 0, ...matchedBin.bytes);
+        resultBytes.splice(pos, 0, ...matchedBytes);
       }
 
       try {
@@ -828,11 +880,10 @@ const Erlang_Binary = {
       Bitstring.maybeSetBytesFromText(replacementBin);
 
       const items = [];
-      const len = partsList.data.length;
 
-      for (let i = 0; i < len; i++) {
-        items.push(partsList.data[i]);
-        if (i < len - 1) items.push(replacementBin);
+      for (const part of Type.listItems(partsList)) {
+        if (items.length > 0) items.push(replacementBin);
+        items.push(part);
       }
 
       return Erlang["iolist_to_binary/1"](Type.list(items));
@@ -853,11 +904,11 @@ const Erlang_Binary = {
       let scopeLength = null; // null means "until end"
       let insertReplaced = null;
 
-      opts.data.forEach((option) => {
+      for (const option of Type.listItems(opts)) {
         if (Type.isAtom(option)) {
-          if (option.value === "global") {
+          if (Type.atomToString(option) === "global") {
             global = true;
-            return;
+            continue;
           }
 
           raiseBadopt();
@@ -865,70 +916,64 @@ const Erlang_Binary = {
 
         const isScopeTuple =
           Type.isTuple(option) &&
-          option.data.length === 2 &&
-          Type.isAtom(option.data[0]) &&
-          option.data[0].value === "scope";
+          Type.tupleSize(option) === 2 &&
+          Type.isAtom(Type.tupleGet(option, 0)) &&
+          Type.atomToString(Type.tupleGet(option, 0)) === "scope";
 
         if (isScopeTuple) {
-          const scopeData = option.data[1];
+          const scopeData = Type.tupleGet(option, 1);
 
-          if (!Type.isTuple(scopeData) || scopeData.data.length !== 2) {
+          if (!Type.isTuple(scopeData) || Type.tupleSize(scopeData) !== 2) {
             raiseBadopt();
           }
 
-          if (
-            !Type.isInteger(scopeData.data[0]) ||
-            !Type.isInteger(scopeData.data[1])
-          ) {
+          const startTerm = Type.tupleGet(scopeData, 0);
+          const lengthTerm = Type.tupleGet(scopeData, 1);
+
+          if (!Type.isInteger(startTerm) || !Type.isInteger(lengthTerm)) {
             raiseBadarg();
           }
 
-          const startValue = scopeData.data[0].value;
-          const lengthValue = scopeData.data[1].value;
+          if (Type.integerToBigInt(startTerm) < 0n) raiseBadarg();
 
-          if (startValue < 0n) raiseBadarg();
+          scopeStart = Type.integerToNumber(startTerm);
+          scopeLength = Type.integerToNumber(lengthTerm);
 
-          scopeStart = Number(startValue);
-          scopeLength = Number(lengthValue);
-
-          return;
+          continue;
         }
 
         const isInsertTuple =
           Type.isTuple(option) &&
-          option.data.length === 2 &&
-          Type.isAtom(option.data[0]) &&
-          option.data[0].value === "insert_replaced";
+          Type.tupleSize(option) === 2 &&
+          Type.isAtom(Type.tupleGet(option, 0)) &&
+          Type.atomToString(Type.tupleGet(option, 0)) === "insert_replaced";
 
         if (isInsertTuple) {
-          const insertData = option.data[1];
+          const insertData = Type.tupleGet(option, 1);
 
           if (Type.isInteger(insertData)) {
-            if (insertData.value < 0n) raiseBadarg();
+            if (Type.integerToBigInt(insertData) < 0n) raiseBadarg();
             insertReplaced = insertData;
           } else if (Type.isList(insertData)) {
             // Reject improper lists to match top-level options validation
             if (Type.isImproperList(insertData)) raiseBadarg();
 
-            const allIntegers = insertData.data.every((item) =>
-              Type.isInteger(item),
-            );
-
-            if (!allIntegers) raiseBadarg();
-
-            const hasNegative = insertData.data.some((item) => item.value < 0n);
-            if (hasNegative) raiseBadarg();
+            for (const item of Type.listItems(insertData)) {
+              if (!Type.isInteger(item) || Type.integerToBigInt(item) < 0n) {
+                raiseBadarg();
+              }
+            }
 
             insertReplaced = insertData;
           } else {
             raiseBadarg();
           }
 
-          return;
+          continue;
         }
 
         raiseBadopt();
-      });
+      }
 
       return {global, scopeStart, scopeLength, insertReplaced};
     };
@@ -959,15 +1004,25 @@ const Erlang_Binary = {
         let replacementResult;
 
         try {
-          replacementResult = Interpreter.callAnonymousFunction(replacement, [
-            matchedBitstring,
-          ]);
+          replacementResult = Interpreter.callAnonymousFunctionSync(
+            replacement,
+            [matchedBitstring],
+          );
         } catch (error) {
           // OTP's replace/4 ends its body with a catch-all over every kind, so
           // whatever the replacement fun raises, throws or exits with leaves
           // this function as badarg instead. A fault in the runtime itself is
-          // not one of those and is carried out unchanged.
-          if (error instanceof HologramBoxedError) {
+          // not one of those and is carried out unchanged, and neither is
+          // Hologram's own misuse error, like the one for a fun that awaits a
+          // task or for a callback inside the fun that can't be waited for,
+          // which nothing raises on the BEAM.
+          if (
+            error instanceof HologramBoxedError &&
+            !(
+              error.struct &&
+              Type.isStruct(error.struct, "Hologram.MisuseError")
+            )
+          ) {
             raiseBadarg();
           }
 
@@ -978,9 +1033,7 @@ const Erlang_Binary = {
           raiseBadarg();
         }
 
-        Bitstring.maybeSetBytesFromText(replacementResult);
-
-        return replacementResult.bytes;
+        return Bitstring.toBytes(replacementResult);
       }
 
       if (insertPositionsOpt !== null) {
@@ -990,14 +1043,10 @@ const Erlang_Binary = {
           insertPositionsOpt,
         );
 
-        Bitstring.maybeSetBytesFromText(withInserted);
-
-        return withInserted.bytes;
+        return Bitstring.toBytes(withInserted);
       }
 
-      Bitstring.maybeSetBytesFromText(replacement);
-
-      return replacement.bytes;
+      return Bitstring.toBytes(replacement);
     };
 
     // Validate subject is a binary
@@ -1005,8 +1054,7 @@ const Erlang_Binary = {
       raiseBadarg();
     }
 
-    // Ensure subject bytes are available
-    Bitstring.maybeSetBytesFromText(subject);
+    const subjectBytes = Bitstring.toBytes(subject);
 
     // Validate replacement is either binary or function
     const isReplacementBinary = Type.isBinary(replacement);
@@ -1038,6 +1086,7 @@ const Erlang_Binary = {
     // Validate pattern before checking scope length - pattern errors take priority
     const compiledPattern = compilePatternOrRaise(pattern);
 
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     const {type: patternType, data: compiledData} =
       getCompiledData(compiledPattern);
 
@@ -1052,7 +1101,7 @@ const Erlang_Binary = {
 
       if (global) splitOpts.push(Type.atom("global"));
 
-      if (effectiveLength !== subject.bytes.length || scopeStart !== 0) {
+      if (effectiveLength !== subjectBytes.length || scopeStart !== 0) {
         splitOpts.push(
           Type.tuple([
             Type.atom("scope"),
@@ -1078,12 +1127,12 @@ const Erlang_Binary = {
 
     // Add the part before the scope (if any)
     if (actualStart > 0) {
-      resultSegments.push(subject.bytes.subarray(0, actualStart));
+      resultSegments.push(subjectBytes.subarray(0, actualStart));
     }
 
     // Build replacement segments within the scope
     const scopedSegments = [];
-    const scopedBytes = subject.bytes.subarray(actualStart, actualEnd);
+    const scopedBytes = subjectBytes.subarray(actualStart, actualEnd);
     const scopedSubject = Bitstring.fromBytes(scopedBytes);
 
     let cursor = 0; // position within scoped bytes
@@ -1119,11 +1168,11 @@ const Erlang_Binary = {
 
       if (matchStartScoped > cursor) {
         scopedSegments.push(
-          subject.bytes.subarray(actualStart + cursor, absMatchStart),
+          subjectBytes.subarray(actualStart + cursor, absMatchStart),
         );
       }
 
-      const matchedBytes = subject.bytes.subarray(
+      const matchedBytes = subjectBytes.subarray(
         absMatchStart,
         absMatchStart + matchLength,
       );
@@ -1143,7 +1192,7 @@ const Erlang_Binary = {
       if (!global) {
         if (cursor < scopedBytes.length) {
           scopedSegments.push(
-            subject.bytes.subarray(actualStart + cursor, actualEnd),
+            subjectBytes.subarray(actualStart + cursor, actualEnd),
           );
         }
 
@@ -1153,10 +1202,10 @@ const Erlang_Binary = {
 
     if (foundAny && global && cursor < scopedBytes.length) {
       scopedSegments.push(
-        subject.bytes.subarray(actualStart + cursor, actualEnd),
+        subjectBytes.subarray(actualStart + cursor, actualEnd),
       );
     } else if (!foundAny) {
-      scopedSegments.push(subject.bytes.subarray(actualStart, actualEnd));
+      scopedSegments.push(subjectBytes.subarray(actualStart, actualEnd));
     }
 
     // Add the scoped segments to result
@@ -1165,8 +1214,8 @@ const Erlang_Binary = {
     }
 
     // Add the part after the scope (if any)
-    if (actualEnd < subject.bytes.length) {
-      resultSegments.push(subject.bytes.subarray(actualEnd));
+    if (actualEnd < subjectBytes.length) {
+      resultSegments.push(subjectBytes.subarray(actualEnd));
     }
 
     // Build final result from all segments
@@ -1187,6 +1236,99 @@ const Erlang_Binary = {
   },
   // End replace/4
   // Deps: [:erlang.iolist_to_binary/1, :binary.compile_pattern/1, :binary.match/3, :binary.split/3]
+
+  // Start async replace/4
+  "replace@async/4": async (subject, pattern, replacement, options) => {
+    if (!Type.isAnonymousFunction(replacement) || replacement.arity !== 1) {
+      return Erlang_Binary["replace/4"](subject, pattern, replacement, options);
+    }
+
+    // A first run of the sync version, with a stand-in for the replacement
+    // fun that records each match, lists the matches in the order the sync
+    // version calls the fun. The stand-in is a copy of the fun with other
+    // clauses. Whatever the first run raises comes from checking the args,
+    // before any call of the fun, so a run with the fun itself raises it too,
+    // with the fun in the error frame. A second run puts the awaited results
+    // in.
+    const standIn = (body) => ({
+      ...replacement,
+      clauses: [
+        {
+          params: (_context) => [Type.variablePattern("matched")],
+          guards: [],
+          body: (context) => body(context.vars.matched),
+        },
+      ],
+    });
+
+    const matches = [];
+
+    try {
+      Erlang_Binary["replace/4"](
+        subject,
+        pattern,
+        standIn((matched) => {
+          matches.push(matched);
+          return matched;
+        }),
+        options,
+      );
+    } catch (error) {
+      if (error instanceof HologramBoxedError) {
+        Erlang_Binary["replace/4"](subject, pattern, replacement, options);
+      }
+
+      throw error;
+    }
+
+    const raiseBadarg = () => {
+      Interpreter.raiseBifError("badarg", "binary", "replace", [
+        subject,
+        pattern,
+        replacement,
+        options,
+      ]);
+    };
+
+    const results = [];
+
+    for (const matched of matches) {
+      let result;
+
+      try {
+        result = await Interpreter.asyncCallAnonymousFunction(replacement, [
+          matched,
+        ]);
+      } catch (error) {
+        // Whatever the fun raises, throws or exits with leaves as badarg, but
+        // Hologram's own misuse error, as in the sync version.
+        if (
+          error instanceof HologramBoxedError &&
+          !(error.struct && Type.isStruct(error.struct, "Hologram.MisuseError"))
+        ) {
+          raiseBadarg();
+        }
+
+        throw error;
+      }
+
+      if (!Type.isBinary(result)) {
+        raiseBadarg();
+      }
+
+      results.push(result);
+    }
+
+    let index = 0;
+
+    return Erlang_Binary["replace/4"](
+      subject,
+      pattern,
+      standIn((_matched) => results[index++]),
+      options,
+    );
+  },
+  // End async replace/4
 
   // Start split/2
   "split/2": (subject, pattern) => {
@@ -1255,8 +1397,7 @@ const Erlang_Binary = {
       raiseBadarg();
     }
 
-    // Ensure subject bytes are available after validation
-    Bitstring.maybeSetBytesFromText(subject);
+    const subjectBytes = Bitstring.toBytes(subject);
 
     const parsedOpts = Erlang_Binary["_parse_search_opts/1"](options);
 
@@ -1267,7 +1408,7 @@ const Erlang_Binary = {
     const {global, trim, trimAll, scopeStart, scopeLength} = parsedOpts;
 
     // Validate scope start is within subject bounds
-    if (scopeStart < 0 || scopeStart > subject.bytes.length) {
+    if (scopeStart < 0 || scopeStart > subjectBytes.length) {
       raiseBadarg();
     }
 
@@ -1286,10 +1427,10 @@ const Erlang_Binary = {
       : Erlang_Binary["compile_pattern/1"](pattern);
 
     const effectiveLength =
-      scopeLength === null ? subject.bytes.length - scopeStart : scopeLength;
+      scopeLength === null ? subjectBytes.length - scopeStart : scopeLength;
 
     // Validate scope doesn't extend beyond subject
-    if (scopeStart + effectiveLength > subject.bytes.length) {
+    if (scopeStart + effectiveLength > subjectBytes.length) {
       raiseBadarg();
     }
 
@@ -1300,8 +1441,8 @@ const Erlang_Binary = {
     const actualEnd = Math.max(scopeStart, scopeEnd);
 
     // No search range available - return unsplit subject
-    if (actualStart >= subject.bytes.length) {
-      const parts = [bytesToBitstring(subject.bytes)];
+    if (actualStart >= subjectBytes.length) {
+      const parts = [bytesToBitstring(subjectBytes)];
       return Type.list(applyTrim(parts));
     }
 
@@ -1330,10 +1471,13 @@ const Erlang_Binary = {
       );
 
       // No more matches found
-      if (Type.isAtom(matchResult) && matchResult.value === "nomatch") {
+      if (
+        Type.isAtom(matchResult) &&
+        Type.atomToString(matchResult) === "nomatch"
+      ) {
         const remaining =
-          cursor < subject.bytes.length
-            ? bytesToBitstring(subject.bytes.slice(cursor))
+          cursor < subjectBytes.length
+            ? bytesToBitstring(subjectBytes.slice(cursor))
             : Bitstring.fromText("");
 
         results.push(remaining);
@@ -1343,15 +1487,13 @@ const Erlang_Binary = {
       }
 
       // Extract match position and length
-      const matchPos = matchResult.data[0].value;
-      const matchLen = matchResult.data[1].value;
-      const matchStart = Number(matchPos);
-      const matchLength = Number(matchLen);
+      const matchStart = Type.integerToNumber(Type.tupleGet(matchResult, 0));
+      const matchLength = Type.integerToNumber(Type.tupleGet(matchResult, 1));
 
       // Add part before match (if any)
       if (matchStart > cursor) {
         const beforeMatch = bytesToBitstring(
-          subject.bytes.slice(cursor, matchStart),
+          subjectBytes.slice(cursor, matchStart),
         );
 
         results.push(beforeMatch);
@@ -1367,8 +1509,8 @@ const Erlang_Binary = {
       if (!global) {
         // For non-global split, append remaining and stop
         const remaining =
-          cursor < subject.bytes.length
-            ? bytesToBitstring(subject.bytes.slice(cursor))
+          cursor < subjectBytes.length
+            ? bytesToBitstring(subjectBytes.slice(cursor))
             : Bitstring.fromText("");
 
         results.push(remaining);
@@ -1379,18 +1521,18 @@ const Erlang_Binary = {
     }
 
     // Collect any remaining bytes after the last match (for global splits that exited naturally)
-    if (global && foundMatch && cursor < subject.bytes.length) {
-      const remaining = bytesToBitstring(subject.bytes.slice(cursor));
+    if (global && foundMatch && cursor < subjectBytes.length) {
+      const remaining = bytesToBitstring(subjectBytes.slice(cursor));
       results.push(remaining);
     }
 
     // Add trailing empty when global split ends at subject boundary
-    if (global && cursor === subject.bytes.length && results.length > 0) {
+    if (global && cursor === subjectBytes.length && results.length > 0) {
       results.push(Bitstring.fromText(""));
     }
 
     if (results.length === 0) {
-      results.push(bytesToBitstring(subject.bytes));
+      results.push(bytesToBitstring(subjectBytes));
     }
 
     const trimmedResults = applyTrim(results);

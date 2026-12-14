@@ -2030,27 +2030,14 @@ describe("DataLayer", () => {
     });
   });
 
-  describe("carryAcrossSuspension()", () => {
-    it("hands the batch over to the promise the action awaits", () => {
-      const promise = Promise.resolve();
-      const carried = Promise.resolve();
-
-      const carrying = sinon
-        .stub(Batches, "carryAcrossSuspension")
-        .returns(carried);
-
-      assert.strictEqual(DataLayer.carryAcrossSuspension(promise), carried);
-      sinon.assert.calledOnceWithExactly(carrying, promise);
-    });
-  });
-
   describe("closeBatch()", () => {
     it("seals the action's batch", () => {
       const closing = sinon.stub(Batches, "close");
+      const batch = {};
 
-      DataLayer.closeBatch();
+      DataLayer.closeBatch(batch);
 
-      sinon.assert.calledOnceWithExactly(closing);
+      sinon.assert.calledOnceWithExactly(closing, batch);
     });
   });
 
@@ -2267,10 +2254,11 @@ describe("DataLayer", () => {
   describe("discardBatch()", () => {
     it("drops the action's batch", () => {
       const discarding = sinon.stub(Batches, "discard");
+      const batch = {};
 
-      DataLayer.discardBatch();
+      DataLayer.discardBatch(batch);
 
-      sinon.assert.calledOnceWithExactly(discarding);
+      sinon.assert.calledOnceWithExactly(discarding, batch);
     });
   });
 
@@ -5536,10 +5524,10 @@ describe("DataLayer", () => {
 
   describe("openBatch()", () => {
     it("opens the action's batch for its target", () => {
-      const opening = sinon.stub(Batches, "open");
+      const batch = {};
+      const opening = sinon.stub(Batches, "open").returns(batch);
 
-      DataLayer.openBatch("my_component");
-
+      assert.strictEqual(DataLayer.openBatch("my_component"), batch);
       sinon.assert.calledOnceWithExactly(opening, "my_component");
     });
   });
@@ -5739,6 +5727,17 @@ describe("DataLayer", () => {
       DataLayer.rendered();
 
       sinon.assert.calledOnceWithExactly(updating, false);
+    });
+  });
+
+  describe("resumeBatch()", () => {
+    it("puts the action's batch back in the slot", () => {
+      const resuming = sinon.stub(Batches, "resume");
+      const batch = {};
+
+      DataLayer.resumeBatch(batch);
+
+      sinon.assert.calledOnceWithExactly(resuming, batch);
     });
   });
 
@@ -6151,6 +6150,16 @@ describe("DataLayer", () => {
       } finally {
         globalThis.Hologram.sync = sync;
       }
+    });
+  });
+
+  describe("suspendBatch()", () => {
+    it("takes the action's batch out of the slot", () => {
+      const suspending = sinon.stub(Batches, "suspend");
+
+      DataLayer.suspendBatch();
+
+      sinon.assert.calledOnceWithExactly(suspending);
     });
   });
 

@@ -56,10 +56,19 @@ export default class Type {
   // name is the identity the BEAM gives a function defined inside another one,
   // e.g. "-my_fun/1-fun-0-". The compiler emits it, so a function built by the
   // client runtime rather than by transpiled code carries none.
-  static anonymousFunction(arity, clauses, context, name = null) {
+  // asyncClauses is the waiting body a closure built in waiting code carries, which
+  // Interpreter.asyncCallAnonymousFunction() runs, while JavaScript and the ports run clauses.
+  static anonymousFunction(
+    arity,
+    clauses,
+    context,
+    name = null,
+    asyncClauses = null,
+  ) {
     return {
       type: "anonymous_function",
       arity: arity,
+      asyncClauses: asyncClauses,
       capturedFunction: null,
       capturedModule: null,
       clauses: clauses,
@@ -293,6 +302,8 @@ export default class Type {
     return {
       type: "anonymous_function",
       arity: arity,
+      // A capture's waiting version is the named function's, so it has no waiting body.
+      asyncClauses: null,
       capturedFunction: capturedFunction,
       capturedModule: capturedModule,
       clauses: clauses,
@@ -687,9 +698,9 @@ export default class Type {
     return Type.atom("nil");
   }
 
-  // Returns an integer or float term's value as a JS number or BigInt, only for <, >, <= and >=
-  // between number terms (JS orders numbers and BigInts exactly across both).
-  // Never use it for === or arithmetic, where the two kinds don't mix.
+  // Returns an integer or float term's value as a JS number or BigInt, only for <, >, <=, >=
+  // and loose == between number terms (JS orders and loosely compares numbers and BigInts
+  // exactly across both). Never use it for === or arithmetic, where the two kinds don't mix.
   static numberValue(term) {
     return term.value;
   }
@@ -775,10 +786,13 @@ export default class Type {
     return "anonymous_function(" + anonymousFunction.uniq + ")";
   }
 
+  // An improper list holds its tail as the last item of its data, so it is labelled apart from the
+  // proper list holding the same items: [1, 2 | 3] and [1, 2, 3] are two keys.
   static #encodeEnumTypeMapKey(term) {
     const itemsStr = term.data.map((item) => Type.encodeMapKey(item)).join(",");
+    const label = term.isProper === false ? "improper_list" : term.type;
 
-    return term.type + "(" + itemsStr + ")";
+    return label + "(" + itemsStr + ")";
   }
 
   // The node goes last, so whatever characters it holds can't shift the origin or the segments.

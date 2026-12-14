@@ -54,8 +54,8 @@ const Erlang = {
     ];
 
     return (
-      (Type.isAtom(unit) && validAtomUnits.includes(unit.value)) ||
-      (Type.isInteger(unit) && unit.value > 0n)
+      (Type.isAtom(unit) && validAtomUnits.includes(Type.atomToString(unit))) ||
+      (Type.isInteger(unit) && Type.integerToBigInt(unit) > 0n)
     );
   },
   // End _is_valid_time_unit/1
@@ -72,9 +72,15 @@ const Erlang = {
       right,
     );
 
-    const result = leftValue.value * rightValue.value;
+    if (type === "float") {
+      return Type.float(
+        Type.floatToNumber(leftValue) * Type.floatToNumber(rightValue),
+      );
+    }
 
-    return type === "float" ? Type.float(result) : Type.integer(result);
+    return Type.integer(
+      Type.integerToBigInt(leftValue) * Type.integerToBigInt(rightValue),
+    );
   },
   // End */2
   // Deps: []
@@ -90,9 +96,15 @@ const Erlang = {
       right,
     );
 
-    const result = leftValue.value + rightValue.value;
+    if (type === "float") {
+      return Type.float(
+        Type.floatToNumber(leftValue) + Type.floatToNumber(rightValue),
+      );
+    }
 
-    return type === "float" ? Type.float(result) : Type.integer(result);
+    return Type.integer(
+      Type.integerToBigInt(leftValue) + Type.integerToBigInt(rightValue),
+    );
   },
   // End +/2
   // Deps: []
@@ -114,11 +126,13 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "++", [left, right]);
     }
 
-    if (left.data.length === 0) {
+    if (Type.isEmptyList(left)) {
       return right;
     }
 
-    const data = left.data.concat(Type.isList(right) ? right.data : [right]);
+    const data = Type.listToArray(left).concat(
+      Type.isList(right) ? Type.listToArray(right) : [right],
+    );
 
     return Type.isProperList(right) ? Type.list(data) : Type.improperList(data);
   },
@@ -131,7 +145,9 @@ const Erlang = {
       Interpreter.raiseBifError("badarith", "erlang", "-", [number]);
     }
 
-    return Type[number.type](-number.value);
+    return Type.isFloat(number)
+      ? Type.float(-Type.floatToNumber(number))
+      : Type.integer(-Type.integerToBigInt(number));
   },
   // End -/1
   // Deps: []
@@ -147,9 +163,15 @@ const Erlang = {
       right,
     );
 
-    const result = leftValue.value - rightValue.value;
+    if (type === "float") {
+      return Type.float(
+        Type.floatToNumber(leftValue) - Type.floatToNumber(rightValue),
+      );
+    }
 
-    return type === "float" ? Type.float(result) : Type.integer(result);
+    return Type.integer(
+      Type.integerToBigInt(leftValue) - Type.integerToBigInt(rightValue),
+    );
   },
   // End -/2
   // Deps: []
@@ -163,9 +185,9 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "--", [left, right]);
     }
 
-    const result = Utils.shallowCloneArray(left.data);
+    const result = Utils.shallowCloneArray(Type.listToArray(left));
 
-    for (const rightElem of right.data) {
+    for (const rightElem of Type.listItems(right)) {
       for (let i = 0; i < result.length; ++i) {
         if (Interpreter.isStrictlyEqual(rightElem, result[i])) {
           result.splice(i, 1);
@@ -181,11 +203,25 @@ const Erlang = {
 
   // Start //2
   "//2": (left, right) => {
-    if (!Type.isNumber(left) || !Type.isNumber(right) || right.value == 0) {
+    if (
+      !Type.isNumber(left) ||
+      !Type.isNumber(right) ||
+      (Type.isFloat(right)
+        ? Type.floatToNumber(right) === 0
+        : Type.integerToBigInt(right) === 0n)
+    ) {
       Interpreter.raiseBifError("badarith", "erlang", "/", [left, right]);
     }
 
-    return Type.float(Number(left.value) / Number(right.value));
+    const leftNum = Type.isFloat(left)
+      ? Type.floatToNumber(left)
+      : Type.integerToNumber(left);
+
+    const rightNum = Type.isFloat(right)
+      ? Type.floatToNumber(right)
+      : Type.integerToNumber(right);
+
+    return Type.float(leftNum / rightNum);
   },
   // End //2
   // Deps: []
@@ -263,9 +299,9 @@ const Erlang = {
   // Start abs/1
   "abs/1": (number) => {
     if (Type.isFloat(number)) {
-      return Type.float(Math.abs(number.value));
+      return Type.float(Math.abs(Type.floatToNumber(number)));
     } else if (Type.isInteger(number)) {
-      const value = number.value;
+      const value = Type.integerToBigInt(number);
       return Type.integer(value < 0n ? -value : value);
     }
 
@@ -283,7 +319,7 @@ const Erlang = {
       ]);
     }
 
-    return Type.tuple([...tuple.data, term]);
+    return Type.tuple([...Type.tupleToArray(tuple), term]);
   },
   // End append_element/2
   // Deps: []
@@ -298,10 +334,27 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "apply", [fun, args]);
     }
 
-    return Interpreter.callAnonymousFunction(fun, args.data);
+    return Interpreter.callAnonymousFunctionSync(fun, Type.listToArray(args));
   },
   // End apply/2
   // Deps: []
+
+  // Start async apply/2
+  "apply@async/2": async (fun, args) => {
+    if (!Type.isAnonymousFunction(fun)) {
+      Interpreter.raiseBadFunctionError(fun);
+    }
+
+    if (!Type.isProperList(args)) {
+      Interpreter.raiseBifError("badarg", "erlang", "apply", [fun, args]);
+    }
+
+    return await Interpreter.asyncCallAnonymousFunction(
+      fun,
+      Type.listToArray(args),
+    );
+  },
+  // End async apply/2
 
   // :erlang.apply/3 calls are encoded as Interpreter.callNamedFuntion() calls.
   // See: https://github.com/bartblast/hologram/blob/4e832c722af7b0c1a0cca1c8c08287b999ecae78/lib/hologram/compiler/encoder.ex#L559
@@ -357,7 +410,7 @@ const Erlang = {
       );
     }
 
-    return Type.bitstring(atom.value);
+    return Type.bitstring(Type.atomToString(atom));
   },
   // End atom_to_binary/2
   // Deps: []
@@ -368,7 +421,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "atom_to_list", [atom]);
     }
 
-    return Bitstring.toCodepoints(Type.bitstring(atom.value));
+    return Bitstring.toCodepoints(Type.bitstring(Type.atomToString(atom)));
   },
   // End atom_to_list/1
   // Deps: []
@@ -382,7 +435,9 @@ const Erlang = {
       ]);
     }
 
-    return Type.integer(integer1.value & integer2.value);
+    return Type.integer(
+      Type.integerToBigInt(integer1) & Type.integerToBigInt(integer2),
+    );
   },
   // End band/2
   // Deps: []
@@ -410,24 +465,26 @@ const Erlang = {
     }
 
     const totalBytes = Bitstring.calculateBitCount(subject) / 8;
+    const startValue = Type.integerToBigInt(start);
+    const lengthValue = Type.integerToBigInt(length);
 
-    if (start.value < 0n || start.value > totalBytes) {
+    if (startValue < 0n || startValue > totalBytes) {
       raiseBadarg();
     }
 
-    const isReverse = length.value < 0n;
+    const isReverse = lengthValue < 0n;
 
     const outOfRangeForward =
-      !isReverse && start.value + length.value > totalBytes;
+      !isReverse && startValue + lengthValue > totalBytes;
 
-    const outOfRangeReverse = isReverse && start.value + length.value < 0n;
+    const outOfRangeReverse = isReverse && startValue + lengthValue < 0n;
 
     if (outOfRangeForward || outOfRangeReverse) {
       raiseBadarg();
     }
 
-    const actualStart = isReverse ? start.value + length.value : start.value;
-    const actualLength = isReverse ? -length.value : length.value;
+    const actualStart = isReverse ? startValue + lengthValue : startValue;
+    const actualLength = isReverse ? -lengthValue : lengthValue;
 
     return Bitstring.takeChunk(
       subject,
@@ -585,12 +642,16 @@ const Erlang = {
       raiseBadarg();
     }
 
-    if (!Type.isInteger(base) || base.value < 2n || base.value > 36n) {
+    if (
+      !Type.isInteger(base) ||
+      Type.integerToBigInt(base) < 2n ||
+      Type.integerToBigInt(base) > 36n
+    ) {
       raiseBadarg();
     }
 
     const text = Bitstring.toText(binary);
-    const baseNum = Number(base.value);
+    const baseNum = Type.integerToNumber(base);
 
     let validPattern;
 
@@ -623,9 +684,9 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "binary_to_list", [binary]);
     }
 
-    Bitstring.maybeSetBytesFromText(binary);
-
-    return Type.list(Array.from(binary.bytes).map((b) => Type.integer(b)));
+    return Type.list(
+      Array.from(Bitstring.toBytes(binary)).map((b) => Type.integer(b)),
+    );
   },
   // End binary_to_list/1
   // Deps: []
@@ -693,6 +754,7 @@ const Erlang = {
       const chunks = [];
 
       while (true) {
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         const {done, value} = await reader.read();
         if (done) break;
         chunks.push(value);
@@ -1039,7 +1101,7 @@ const Erlang = {
 
       // If tail is a list, merge it to preserve proper list semantics
       if (Type.isList(tailResult.term)) {
-        const merged = elements.concat(tailResult.term.data);
+        const merged = elements.concat(Type.listToArray(tailResult.term));
 
         return Type.isProperList(tailResult.term)
           ? {term: Type.list(merged), newOffset: currentOffset}
@@ -1135,14 +1197,9 @@ const Erlang = {
       // bytes.slice already returns a fresh Uint8Array; no need to copy
       // again via `new Uint8Array(...)`.
       const binaryBytes = bytes.slice(offset + 5, offset + 5 + length);
-      const bitstring = Bitstring.fromBytes(binaryBytes);
-
-      if (bits < 8) {
-        bitstring.leftoverBitCount = bits;
-      }
 
       return {
-        term: bitstring,
+        term: Bitstring.fromBytes(binaryBytes, bits < 8 ? bits : 0),
         newOffset: offset + 5 + length,
       };
     };
@@ -1344,7 +1401,7 @@ const Erlang = {
 
       // Spec: Module and Function must be atoms, Arity must be an integer.
       // OTP raises badarg when any component has the wrong shape; without
-      // this check we'd reach .value on the wrong term and either throw
+      // this check we'd read the accessors on the wrong term and either throw
       // (relabelled by the outer wrapper) or build a malformed function.
       if (
         !Type.isAtom(moduleResult.term) ||
@@ -1356,12 +1413,12 @@ const Erlang = {
 
       const context = Interpreter.buildContext();
 
-      const arity = Number(arityResult.term.value);
+      const arity = Type.integerToNumber(arityResult.term);
 
       return {
         term: Type.functionCapture(
-          moduleResult.term.value,
-          functionResult.term.value,
+          Type.atomToString(moduleResult.term),
+          Type.atomToString(functionResult.term),
           arity,
           [],
           context,
@@ -1371,9 +1428,7 @@ const Erlang = {
     };
 
     try {
-      Bitstring.maybeSetBytesFromText(binary);
-
-      const bytes = binary.bytes;
+      const bytes = Bitstring.toBytes(binary);
 
       const dataView = new DataView(
         bytes.buffer,
@@ -1453,7 +1508,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarith", "erlang", "bnot", [integer]);
     }
 
-    return Type.integer(~integer.value);
+    return Type.integer(~Type.integerToBigInt(integer));
   },
   // End bnot/1
   // Deps: []
@@ -1467,7 +1522,9 @@ const Erlang = {
       ]);
     }
 
-    return Type.integer(integer1.value | integer2.value);
+    return Type.integer(
+      Type.integerToBigInt(integer1) | Type.integerToBigInt(integer2),
+    );
   },
   // End bor/2
   // Deps: []
@@ -1478,8 +1535,8 @@ const Erlang = {
       Interpreter.raiseBifError("badarith", "erlang", "bsl", [integer, shift]);
     }
 
-    const integerValue = integer.value;
-    const shiftValue = shift.value;
+    const integerValue = Type.integerToBigInt(integer);
+    const shiftValue = Type.integerToBigInt(shift);
 
     if (shiftValue < 0n) {
       // Erlang's bsl with negative shift is equivalent to bsr with positive shift
@@ -1497,8 +1554,8 @@ const Erlang = {
       Interpreter.raiseBifError("badarith", "erlang", "bsr", [integer, shift]);
     }
 
-    const integerValue = integer.value;
-    const shiftValue = shift.value;
+    const integerValue = Type.integerToBigInt(integer);
+    const shiftValue = Type.integerToBigInt(shift);
 
     if (shiftValue < 0n) {
       // Erlang's bsr with negative shift is equivalent to bsl with positive shift
@@ -1519,7 +1576,9 @@ const Erlang = {
       ]);
     }
 
-    return Type.integer(integer1.value ^ integer2.value);
+    return Type.integer(
+      Type.integerToBigInt(integer1) ^ Type.integerToBigInt(integer2),
+    );
   },
   // End bxor/2
   // Deps: []
@@ -1530,9 +1589,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "byte_size", [bitstring]);
     }
 
-    Bitstring.maybeSetBytesFromText(bitstring);
-
-    return Type.integer(bitstring.bytes.length);
+    return Type.integer(Bitstring.toBytes(bitstring).length);
   },
   // End byte_size/1
   // Deps: []
@@ -1547,7 +1604,7 @@ const Erlang = {
       return number;
     }
 
-    return Type.integer(Math.ceil(number.value));
+    return Type.integer(Math.ceil(Type.floatToNumber(number)));
   },
   // End ceil/1
   // Deps: []
@@ -1563,7 +1620,11 @@ const Erlang = {
     const PERF_COUNTER_TIME_UNIT = 1_000_000_000n;
 
     const resolveTimeUnit = (unit) => {
-      switch (unit.value) {
+      if (Type.isInteger(unit)) {
+        return Type.integerToBigInt(unit);
+      }
+
+      switch (Type.atomToString(unit)) {
         case "nanosecond":
         case "nano_seconds":
           return 1_000_000_000n;
@@ -1585,10 +1646,6 @@ const Erlang = {
 
         case "perf_counter":
           return PERF_COUNTER_TIME_UNIT;
-
-        // integer
-        default:
-          return unit.value;
       }
     };
 
@@ -1606,10 +1663,11 @@ const Erlang = {
 
     const fromUnitValue = resolveTimeUnit(fromUnit);
     const toUnitValue = resolveTimeUnit(toUnit);
-    const numerator = toUnitValue * time.value;
+    const timeValue = Type.integerToBigInt(time);
+    const numerator = toUnitValue * timeValue;
 
     const adjustedNumerator =
-      time.value < 0n ? numerator - (fromUnitValue - 1n) : numerator;
+      timeValue < 0n ? numerator - (fromUnitValue - 1n) : numerator;
 
     const result = adjustedNumerator / fromUnitValue;
 
@@ -1635,11 +1693,13 @@ const Erlang = {
       raiseBadarg();
     }
 
-    if (index.value > tuple.data.length || index.value < 1) {
+    const indexValue = Type.integerToBigInt(index);
+
+    if (indexValue > Type.tupleSize(tuple) || indexValue < 1) {
       raiseBadarg();
     }
 
-    const data = tuple.data.toSpliced(Number(index.value) - 1, 1);
+    const data = Type.tupleToArray(tuple).toSpliced(Number(indexValue) - 1, 1);
 
     return Type.tuple(data);
   },
@@ -1651,7 +1711,7 @@ const Erlang = {
     if (
       !Type.isInteger(integer1) ||
       !Type.isInteger(integer2) ||
-      integer2.value === 0n
+      Type.integerToBigInt(integer2) === 0n
     ) {
       Interpreter.raiseBifError("badarith", "erlang", "div", [
         integer1,
@@ -1660,7 +1720,9 @@ const Erlang = {
     }
 
     // JavaScript's / operator on BigInt truncates toward zero, like Erlang's div
-    return Type.integer(integer1.value / integer2.value);
+    return Type.integer(
+      Type.integerToBigInt(integer1) / Type.integerToBigInt(integer2),
+    );
   },
   // End div/2
   // Deps: []
@@ -1679,11 +1741,13 @@ const Erlang = {
       raiseBadarg();
     }
 
-    if (index.value > tuple.data.length || index.value < 1) {
+    const indexValue = Type.integerToBigInt(index);
+
+    if (indexValue > Type.tupleSize(tuple) || indexValue < 1) {
       raiseBadarg();
     }
 
-    return tuple.data[Number(index.value) - 1];
+    return Type.tupleGet(tuple, Number(indexValue) - 1);
   },
   // End element/2
   // Deps: []
@@ -1709,14 +1773,14 @@ const Erlang = {
     let errorInfo = null;
 
     if (Type.isList(options)) {
-      for (const option of options.data) {
+      for (const option of Type.listItems(options)) {
         if (
           Type.isTuple(option) &&
-          option.data.length === 2 &&
-          Type.isAtom(option.data[0]) &&
-          option.data[0].value === "error_info"
+          Type.tupleSize(option) === 2 &&
+          Type.isAtom(Type.tupleGet(option, 0)) &&
+          Type.atomToString(Type.tupleGet(option, 0)) === "error_info"
         ) {
-          errorInfo = option.data[1];
+          errorInfo = Type.tupleGet(option, 1);
         }
       }
     }
@@ -1777,7 +1841,7 @@ const Erlang = {
   // Start float/1
   "float/1": (number) => {
     if (Type.isInteger(number)) {
-      return Type.float(Number(number.value));
+      return Type.float(Type.integerToNumber(number));
     } else if (Type.isFloat(number)) {
       return number;
     }
@@ -1841,7 +1905,7 @@ const Erlang = {
     let lastOpt = null;
 
     // Parse options
-    for (const opt of opts.data) {
+    for (const opt of Type.listItems(opts)) {
       if (Interpreter.isStrictlyEqual(opt, Type.atom("short"))) {
         isShort = true;
         lastOpt = "short";
@@ -1853,26 +1917,26 @@ const Erlang = {
         continue;
       }
 
-      if (!Type.isTuple(opt) || opt.data.length !== 2) {
+      if (!Type.isTuple(opt) || Type.tupleSize(opt) !== 2) {
         raiseBadarg();
       }
 
-      const [key, value] = opt.data;
+      const [key, value] = Type.tupleToArray(opt);
 
       if (
         Interpreter.isStrictlyEqual(key, Type.atom("decimals")) &&
         Type.isInteger(value) &&
-        value.value >= 0n &&
-        value.value <= 253n
+        Type.integerToBigInt(value) >= 0n &&
+        Type.integerToBigInt(value) <= 253n
       ) {
-        decimals = Number(value.value);
+        decimals = Type.integerToNumber(value);
         lastOpt = "decimals";
       } else if (
         Interpreter.isStrictlyEqual(key, Type.atom("scientific")) &&
         Type.isInteger(value) &&
-        value.value <= 249n
+        Type.integerToBigInt(value) <= 249n
       ) {
-        scientific = Number(value.value);
+        scientific = Type.integerToNumber(value);
         lastOpt = "scientific";
       } else {
         raiseBadarg();
@@ -1892,12 +1956,13 @@ const Erlang = {
     }
 
     // Check if we have negative zero (JavaScript preserves signed zero)
-    const isNegativeZero = Object.is(float.value, -0);
+    const floatValue = Type.floatToNumber(float);
+    const isNegativeZero = Object.is(floatValue, -0);
 
     let result;
 
     if (isShort) {
-      const absVal = Math.abs(float.value);
+      const absVal = Math.abs(floatValue);
 
       // Spell an exponential string the way Erlang does: no + sign in the
       // exponent and at least one mantissa decimal digit (e.g., "1e+16" → "1.0e16")
@@ -1912,12 +1977,12 @@ const Erlang = {
 
       if (absVal >= SHORT_EXPONENTIAL_THRESHOLD) {
         // For values >= 2^53, always use exponential notation per Erlang spec
-        result = toErlangExponential(float.value.toExponential());
+        result = toErlangExponential(floatValue.toExponential());
       } else {
         // For values < 2^53, compare character counts of decimal vs exponential
         // and choose the shorter representation (decimal wins ties per Erlang spec)
 
-        let decimalResult = float.value.toString();
+        let decimalResult = floatValue.toString();
 
         // Ensure decimal point exists for proper float format
         if (decimalResult === "0") {
@@ -1930,7 +1995,7 @@ const Erlang = {
           decimalResult += ".0";
         }
 
-        const expResult = toErlangExponential(float.value.toExponential());
+        const expResult = toErlangExponential(floatValue.toExponential());
 
         // Choose the representation with fewer characters (decimal wins ties)
         result =
@@ -1940,11 +2005,11 @@ const Erlang = {
       // JavaScript's toFixed() has a limit of 100, but Erlang allows up to 253.
       // For values > 100, we use toFixed(100) and manually pad with zeros.
       if (decimals > JS_PRECISION_LIMIT) {
-        result = float.value.toFixed(JS_PRECISION_LIMIT);
+        result = floatValue.toFixed(JS_PRECISION_LIMIT);
         const additionalZeros = decimals - JS_PRECISION_LIMIT;
         result = result + "0".repeat(additionalZeros);
       } else {
-        result = float.value.toFixed(decimals);
+        result = floatValue.toFixed(decimals);
       }
 
       if (isCompact && decimals > 0) {
@@ -1958,13 +2023,13 @@ const Erlang = {
       // JavaScript's toExponential() has a limit of 100, but Erlang allows up to 249.
       // For values > 100, we use toExponential(100) and manually pad with zeros.
       if (precision > JS_PRECISION_LIMIT) {
-        result = float.value.toExponential(JS_PRECISION_LIMIT);
+        result = floatValue.toExponential(JS_PRECISION_LIMIT);
         const [mantissa, exponent] = result.split("e");
         const currentDigits = mantissa.split(".")[1].length;
         const additionalZeros = precision - currentDigits;
         result = mantissa + "0".repeat(additionalZeros) + "e" + exponent;
       } else {
-        result = float.value.toExponential(precision);
+        result = floatValue.toExponential(precision);
       }
 
       // Erlang format uses zero-padded exponents (e.g., e+00, e-04)
@@ -1997,7 +2062,7 @@ const Erlang = {
       return number;
     }
 
-    return Type.integer(Math.floor(number.value));
+    return Type.integer(Math.floor(Type.floatToNumber(number)));
   },
   // End floor/1
   // Deps: []
@@ -2095,7 +2160,7 @@ const Erlang = {
     // Both raises name the same pair of arguments, and the message blames the
     // first one whenever it isn't a fun - so reading the item first still
     // reports a bad fun the way the BEAM does, without building the info list.
-    if (!Type.isAtom(item) || !validItems.has(item.value)) {
+    if (!Type.isAtom(item) || !validItems.has(Type.atomToString(item))) {
       Interpreter.raiseBifError("badarg", "erlang", "fun_info", [fun, item]);
     }
 
@@ -2113,15 +2178,15 @@ const Erlang = {
       throw error;
     }
 
-    const result = info.data.find(
-      (tuple) => tuple.data[0].value === item.value,
-    );
+    const itemName = Type.atomToString(item);
 
-    if (result === undefined) {
-      return Type.tuple([item, Type.atom("undefined")]);
+    for (const tuple of Type.listItems(info)) {
+      if (Type.atomToString(Type.tupleGet(tuple, 0)) === itemName) {
+        return tuple;
+      }
     }
 
-    return result;
+    return Type.tuple([item, Type.atom("undefined")]);
   },
   // End fun_info/2
   // Deps: [:erlang.fun_info/1]
@@ -2154,7 +2219,7 @@ const Erlang = {
       return Type.boolean(false);
     }
 
-    const functionArityStr = `${functionName.value}/${arity.value}`;
+    const functionArityStr = `${Type.atomToString(functionName)}/${Type.integerToBigInt(arity)}`;
 
     return Type.boolean(moduleProxy.__exports__.has(functionArityStr));
   },
@@ -2163,11 +2228,11 @@ const Erlang = {
 
   // Start hd/1
   "hd/1": (list) => {
-    if (!Type.isList(list) || list.data.length === 0) {
+    if (!Type.isList(list) || Type.isEmptyList(list)) {
       Interpreter.raiseBifError("badarg", "erlang", "hd", [list]);
     }
 
-    return list.data[0];
+    return Type.listHead(list);
   },
   // End hd/1
   // Deps: []
@@ -2190,12 +2255,18 @@ const Erlang = {
       raiseBadarg();
     }
 
-    if (index.value <= 0n || index.value > tuple.data.length + 1) {
+    const indexValue = Type.integerToBigInt(index);
+
+    if (indexValue <= 0n || indexValue > Type.tupleSize(tuple) + 1) {
       raiseBadarg();
     }
 
     // The tuple index is one-based, so we need to compensate
-    const data = tuple.data.toSpliced(Number(index.value) - 1, 0, value);
+    const data = Type.tupleToArray(tuple).toSpliced(
+      Number(indexValue) - 1,
+      0,
+      value,
+    );
     return Type.tuple(data);
   },
   // End insert_element/3
@@ -2225,8 +2296,8 @@ const Erlang = {
     if (
       !Type.isInteger(integer) ||
       !Type.isInteger(base) ||
-      base.value < 2n ||
-      base.value > 36n
+      Type.integerToBigInt(base) < 2n ||
+      Type.integerToBigInt(base) > 36n
     ) {
       Interpreter.raiseBifError("badarg", "erlang", "integer_to_binary", [
         integer,
@@ -2234,7 +2305,9 @@ const Erlang = {
       ]);
     }
 
-    const str = integer.value.toString(Number(base.value)).toUpperCase();
+    const str = Type.integerToBigInt(integer)
+      .toString(Type.integerToNumber(base))
+      .toUpperCase();
 
     return Type.bitstring(str);
   },
@@ -2265,8 +2338,8 @@ const Erlang = {
     if (
       !Type.isInteger(integer) ||
       !Type.isInteger(base) ||
-      base.value < 2n ||
-      base.value > 36n
+      Type.integerToBigInt(base) < 2n ||
+      Type.integerToBigInt(base) > 36n
     ) {
       Interpreter.raiseBifError("badarg", "erlang", "integer_to_list", [
         integer,
@@ -2274,7 +2347,9 @@ const Erlang = {
       ]);
     }
 
-    const text = integer.value.toString(Number(base.value)).toUpperCase();
+    const text = Type.integerToBigInt(integer)
+      .toString(Type.integerToNumber(base))
+      .toUpperCase();
 
     return Bitstring.toCodepoints(Type.bitstring(text));
   },
@@ -2353,7 +2428,8 @@ const Erlang = {
   // Start is_function/2
   "is_function/2": (term, arity) => {
     return Type.boolean(
-      Type.isAnonymousFunction(term) && term.arity === Number(arity.value),
+      Type.isAnonymousFunction(term) &&
+        term.arity === Type.integerToNumber(arity),
     );
   },
   // End is_function/2
@@ -2428,7 +2504,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "length", [list]);
     }
 
-    return Type.integer(list.data.length);
+    return Type.integer(Type.listLength(list));
   },
   // End length/1
   // Deps: []
@@ -2449,18 +2525,20 @@ const Erlang = {
       raiseBadarg();
     }
 
-    const areCodePointsValid = codePoints.data.every(
-      (item) =>
-        Type.isInteger(item) && Bitstring.isUnicodeScalarValue(item.value),
-    );
+    const codePointNumbers = [];
 
-    if (!areCodePointsValid) {
-      raiseBadarg();
+    for (const item of Type.listItems(codePoints)) {
+      if (
+        !Type.isInteger(item) ||
+        !Bitstring.isUnicodeScalarValue(Type.integerToBigInt(item))
+      ) {
+        raiseBadarg();
+      }
+
+      codePointNumbers.push(Type.integerToNumber(item));
     }
 
-    const text = String.fromCodePoint(
-      ...codePoints.data.map((codePoint) => Number(codePoint.value)),
-    );
+    const text = String.fromCodePoint(...codePointNumbers);
 
     return Type.atom(text);
   },
@@ -2480,15 +2558,18 @@ const Erlang = {
     const chunks = [];
 
     const collect = (list) => {
-      const data = list.data;
+      const data = Type.listToArray(list);
       const len = data.length;
-      const elemCount = list.isProper ? len : len - 1;
+      const isProper = Type.isProperList(list);
+      const elemCount = isProper ? len : len - 1;
 
       for (let i = 0; i < elemCount; i++) {
         const item = data[i];
 
         if (Type.isInteger(item)) {
-          if (item.value < 0n || item.value > 255n) {
+          const value = Type.integerToBigInt(item);
+
+          if (value < 0n || value > 255n) {
             raiseBadarg();
           }
 
@@ -2509,7 +2590,7 @@ const Erlang = {
         }
       }
 
-      if (!list.isProper) {
+      if (!isProper) {
         const tail = data[len - 1];
 
         if (Type.isBinary(tail)) {
@@ -2562,12 +2643,12 @@ const Erlang = {
 
     const codes = [];
 
-    for (const code of list.data) {
+    for (const code of Type.listItems(list)) {
       if (!Type.isInteger(code)) {
         raiseBadarg();
       }
 
-      codes.push(Number(code.value));
+      codes.push(Type.integerToNumber(code));
     }
 
     const text = String.fromCharCode(...codes);
@@ -2618,27 +2699,31 @@ const Erlang = {
       raiseBadarg();
     }
 
-    if (!Type.isInteger(base) || base.value < 2n || base.value > 36n) {
+    if (
+      !Type.isInteger(base) ||
+      Type.integerToBigInt(base) < 2n ||
+      Type.integerToBigInt(base) > 36n
+    ) {
       raiseBadarg();
     }
 
-    if (list.data.length === 0) {
+    if (Type.isEmptyList(list)) {
       raiseBadarg();
     }
 
     const codes = [];
 
     // TODO: consider - use isCharlist() helper instead when it's implemented
-    for (const code of list.data) {
+    for (const code of Type.listItems(list)) {
       if (!Type.isInteger(code)) {
         raiseBadarg();
       }
 
-      codes.push(Number(code.value));
+      codes.push(Type.integerToNumber(code));
     }
 
     const str = String.fromCharCode(...codes);
-    const baseNum = Number(base.value);
+    const baseNum = Type.integerToNumber(base);
     const strLower = str.toLowerCase();
     let validPattern;
 
@@ -2695,17 +2780,18 @@ const Erlang = {
       raiseBadarg();
     }
 
-    const areCodePointsValid = codePoints.data.every(
-      (item) => Type.isInteger(item) && Bitstring.validateCodePoint(item.value),
-    );
+    const segments = [];
 
-    if (!areCodePointsValid) {
-      raiseBadarg();
+    for (const item of Type.listItems(codePoints)) {
+      if (
+        !Type.isInteger(item) ||
+        !Bitstring.validateCodePoint(Type.integerToBigInt(item))
+      ) {
+        raiseBadarg();
+      }
+
+      segments.push(Type.bitstringSegment(item, {type: "utf8"}));
     }
-
-    const segments = codePoints.data.map((codePoint) =>
-      Type.bitstringSegment(codePoint, {type: "utf8"}),
-    );
 
     const regex = /^<([0-9]+)\.([0-9]+)\.([0-9]+)>$/;
     const matches = Bitstring.toText(Type.bitstring(segments)).match(regex);
@@ -2735,17 +2821,18 @@ const Erlang = {
       raiseBadarg();
     }
 
-    const areCodePointsValid = codePoints.data.every(
-      (item) => Type.isInteger(item) && Bitstring.validateCodePoint(item.value),
-    );
+    const segments = [];
 
-    if (!areCodePointsValid) {
-      raiseBadarg();
+    for (const item of Type.listItems(codePoints)) {
+      if (
+        !Type.isInteger(item) ||
+        !Bitstring.validateCodePoint(Type.integerToBigInt(item))
+      ) {
+        raiseBadarg();
+      }
+
+      segments.push(Type.bitstringSegment(item, {type: "utf8"}));
     }
-
-    const segments = codePoints.data.map((codePoint) =>
-      Type.bitstringSegment(codePoint, {type: "utf8"}),
-    );
 
     const regex = /^#Ref<([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9]+)>$/;
     const matches = Bitstring.toText(Type.bitstring(segments)).match(regex);
@@ -2779,7 +2866,7 @@ const Erlang = {
     if (!Type.isProperList(list)) {
       Interpreter.raiseBifError("badarg", "erlang", "list_to_tuple", [list]);
     }
-    return Type.tuple(list.data);
+    return Type.tuple(Type.listToArray(list));
   },
   // End list_to_tuple/1
   // Deps: []
@@ -2836,15 +2923,17 @@ const Erlang = {
       raiseBadarg();
     }
 
-    if (arity.value < 0n) {
+    const arityBigInt = Type.integerToBigInt(arity);
+
+    if (arityBigInt < 0n) {
       raiseBadarg();
     }
 
-    if (arity.value > 255n) {
+    if (arityBigInt > 255n) {
       raiseBadarg();
     }
 
-    const arityValue = Number(arity.value);
+    const arityValue = Number(arityBigInt);
 
     return Interpreter.buildFunctionCapture(module, functionName, arityValue);
   },
@@ -2861,14 +2950,14 @@ const Erlang = {
   // Start make_tuple/2
   "make_tuple/2": (arity, value) => {
     // The Erlang implementation says that the index is out of range even when it is not an integer
-    if (!Type.isInteger(arity) || arity.value < 0n) {
+    if (!Type.isInteger(arity) || Type.integerToBigInt(arity) < 0n) {
       Interpreter.raiseBifError("badarg", "erlang", "make_tuple", [
         arity,
         value,
       ]);
     }
 
-    const data = Array(Number(arity.value)).fill(value);
+    const data = Array(Type.integerToNumber(arity)).fill(value);
 
     return Type.tuple(data);
   },
@@ -2888,7 +2977,7 @@ const Erlang = {
       Interpreter.raiseBadMapError(map);
     }
 
-    return Type.integer(Object.keys(map.data).length);
+    return Type.integer(Type.mapSize(map));
   },
   // End map_size/1
   // Deps: []
@@ -2983,7 +3072,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "not", [term]);
     }
 
-    return Type.boolean(term.value == "true" ? false : true);
+    return Type.boolean(Type.atomToString(term) == "true" ? false : true);
   },
   // End not/1
   // Deps: []
@@ -3005,7 +3094,7 @@ const Erlang = {
   "raise/3": (kind, reason, stacktrace) => {
     if (
       !Type.isAtom(kind) ||
-      !["error", "exit", "throw"].includes(kind.value)
+      !["error", "exit", "throw"].includes(Type.atomToString(kind))
     ) {
       return Type.atom("badarg");
     }
@@ -3019,7 +3108,7 @@ const Erlang = {
         return false;
       }
 
-      const elems = entry.data;
+      const elems = Type.tupleToArray(entry);
 
       if (elems.length === 4) {
         return (
@@ -3036,11 +3125,14 @@ const Erlang = {
       return false;
     };
 
-    if (
-      !Type.isProperList(stacktrace) ||
-      !stacktrace.data.every(isValidEntry)
-    ) {
+    if (!Type.isProperList(stacktrace)) {
       return Type.atom("badarg");
+    }
+
+    for (const entry of Type.listItems(stacktrace)) {
+      if (!isValidEntry(entry)) {
+        return Type.atom("badarg");
+      }
     }
 
     const error = new HologramBoxedError(reason, kind);
@@ -3077,7 +3169,7 @@ const Erlang = {
     if (
       !Type.isInteger(integer1) ||
       !Type.isInteger(integer2) ||
-      integer2.value === 0n
+      Type.integerToBigInt(integer2) === 0n
     ) {
       Interpreter.raiseBifError("badarith", "erlang", "rem", [
         integer1,
@@ -3087,7 +3179,9 @@ const Erlang = {
 
     // JavaScript's % operator on BigInt has the same sign behavior as Erlang's rem
     // The result has the same sign as the dividend (integer1)
-    return Type.integer(integer1.value % integer2.value);
+    return Type.integer(
+      Type.integerToBigInt(integer1) % Type.integerToBigInt(integer2),
+    );
   },
   // End rem/2
   // Deps: []
@@ -3106,7 +3200,7 @@ const Erlang = {
     // JavaScript Math.round rounds half toward positive infinity (5.5 -> 6, -5.5 -> -5)
     // Use sign * round(abs) to get correct behavior
     // Adding 0 converts -0 to 0
-    const value = number.value;
+    const value = Type.floatToNumber(number);
     return Type.integer(Math.sign(value) * Math.round(Math.abs(value)) + 0);
   },
   // End round/1
@@ -3130,13 +3224,15 @@ const Erlang = {
       raiseBadarg();
     }
 
-    if (index.value <= 0n || index.value > tuple.data.length) {
+    const indexValue = Type.integerToBigInt(index);
+
+    if (indexValue <= 0n || indexValue > Type.tupleSize(tuple)) {
       raiseBadarg();
     }
 
-    const data = [...tuple.data];
+    const data = [...Type.tupleToArray(tuple)];
     // The tuple index is one-based, so we need to compensate
-    data[Number(index.value) - 1] = value;
+    data[Number(indexValue) - 1] = value;
 
     return Type.tuple(data);
   },
@@ -3160,12 +3256,12 @@ const Erlang = {
       raiseBadarg();
     }
 
-    if (position.value < 0n) {
+    if (Type.integerToBigInt(position) < 0n) {
       raiseBadarg();
     }
 
-    const pos = Number(position.value);
-    const totalBytes = Number(Erlang["byte_size/1"](binary).value);
+    const pos = Type.integerToNumber(position);
+    const totalBytes = Type.integerToNumber(Erlang["byte_size/1"](binary));
 
     if (pos > totalBytes) {
       raiseBadarg();
@@ -3201,7 +3297,7 @@ const Erlang = {
   // TODO: support the remaining system info items.
   "system_info/1": (item) => {
     if (Type.isAtom(item)) {
-      switch (item.value) {
+      switch (Type.atomToString(item)) {
         // Byte order of JS typed arrays on all supported platforms
         case "endian":
           return Type.atom("little");
@@ -3257,7 +3353,9 @@ const Erlang = {
 
     const monotonicTime = Erlang["monotonic_time/0"]();
 
-    return Type.integer(systemTime.value - monotonicTime.value);
+    return Type.integer(
+      Type.integerToBigInt(systemTime) - Type.integerToBigInt(monotonicTime),
+    );
   },
   // End time_offset/0
   // Deps: [:erlang.monotonic_time/0, :os.system_time/0]
@@ -3279,25 +3377,11 @@ const Erlang = {
 
   // Start tl/1
   "tl/1": (list) => {
-    if (!Type.isList(list) || list.data.length === 0) {
+    if (!Type.isList(list) || Type.isEmptyList(list)) {
       Interpreter.raiseBifError("badarg", "erlang", "tl", [list]);
     }
 
-    const length = list.data.length;
-
-    if (length === 1) {
-      return Type.list();
-    }
-
-    const isProper = Type.isProperList(list);
-
-    if (length === 2 && !isProper) {
-      return list.data[1];
-    }
-
-    const data = list.data.slice(1);
-
-    return isProper ? Type.list(data) : Type.improperList(data);
+    return Type.listTail(list);
   },
   // End tl/1
   // Deps: []
@@ -3310,7 +3394,7 @@ const Erlang = {
 
     if (Type.isFloat(number)) {
       // Erlang :erlang.trunc/1 converts -0 to 0 while JavaScript Math.trunc() does not
-      return Type.integer(Math.trunc(number.value) + 0);
+      return Type.integer(Math.trunc(Type.floatToNumber(number)) + 0);
     }
 
     return number;
@@ -3324,7 +3408,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "tuple_size", [tuple]);
     }
 
-    return Type.integer(tuple.data.length);
+    return Type.integer(Type.tupleSize(tuple));
   },
   // End tuple_size/1
   // Deps: []
@@ -3335,7 +3419,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "tuple_to_list", [tuple]);
     }
 
-    return Type.list(tuple.data);
+    return Type.list(Type.tupleToArray(tuple));
   },
   // End tuple_to_list/1
   // Deps: []
@@ -3366,8 +3450,11 @@ const Erlang = {
 
     const validModifiers = ["monotonic", "positive"];
 
-    for (const modifier of modifierList.data) {
-      if (!Type.isAtom(modifier) || !validModifiers.includes(modifier.value)) {
+    for (const modifier of Type.listItems(modifierList)) {
+      if (
+        !Type.isAtom(modifier) ||
+        !validModifiers.includes(Type.atomToString(modifier))
+      ) {
         raiseBadarg();
       }
     }
@@ -3383,7 +3470,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "xor", [left, right]);
     }
 
-    return Type.boolean(left.value != right.value);
+    return Type.boolean(Type.atomToString(left) != Type.atomToString(right));
   },
   // End xor/2
   // Deps: []

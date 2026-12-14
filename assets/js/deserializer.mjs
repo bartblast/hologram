@@ -85,6 +85,9 @@ export default class Deserializer {
   // plain JavaScript object whose properties hold values of their own and is walked in place.
   static #deserializeObject(obj, version) {
     switch (obj.t) {
+      case "il":
+        return Type.improperList($.#deserializeValue(obj.d, version));
+
       case "l":
         return Type.list($.#deserializeValue(obj.d, version));
 

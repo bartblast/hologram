@@ -9,6 +9,7 @@ import {
 
 import AssetPathRegistry from "../../assets/js/asset_path_registry.mjs";
 import ErrorOverlay from "../../assets/js/error_overlay.mjs";
+import Interpreter from "../../assets/js/interpreter.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import Type from "../../assets/js/type.mjs";
 
@@ -25,6 +26,8 @@ describe("LiveReload", () => {
     globalThis.document = originalDocument;
     globalThis.Hologram.config.liveReload = false;
     LiveReload.pageBundleDigests = new Map();
+    LiveReload.requestedPageDigests = new Map();
+    LiveReload.releasedPages = new Set();
     sinon.restore();
   });
 
@@ -62,6 +65,24 @@ describe("LiveReload", () => {
       sinon.assert.calledOnce(reloadStub);
     });
 
+    it("reloads when the page a navigation in flight is loading is among the rebuilt ones", () => {
+      const reloadStub = sinon.stub(LiveReload, "reload");
+      const releaseStub = sinon.stub(Interpreter, "releaseScriptCopies");
+      const page3 = Type.atom("Elixir.MyApp.Page3");
+
+      LiveReload.recordPageBundleRequest(page3, "page3_digest");
+
+      LiveReload.handleReload(
+        ["Elixir.MyApp.Page2", "Elixir.MyApp.Page3"],
+        currentPageModule,
+        null,
+        page3,
+      );
+
+      sinon.assert.calledOnce(reloadStub);
+      sinon.assert.notCalled(releaseStub);
+    });
+
     it("does not reload when the page shown was not rebuilt", () => {
       const reloadStub = sinon.stub(LiveReload, "reload");
 
@@ -71,6 +92,56 @@ describe("LiveReload", () => {
       );
 
       sinon.assert.notCalled(reloadStub);
+    });
+
+    it("lets go of the waiting copies of the rebuilt pages it holds when it stays", () => {
+      sinon.stub(LiveReload, "reload");
+      const releaseStub = sinon.stub(Interpreter, "releaseScriptCopies");
+
+      LiveReload.pageBundleDigests.set("Elixir.MyApp.Page2", "page2_digest");
+      LiveReload.pageBundleDigests.set("Elixir.MyApp.Page4", "page4_digest");
+
+      LiveReload.handleReload(
+        ["Elixir.MyApp.Page2", "Elixir.MyApp.Page3"],
+        currentPageModule,
+      );
+
+      sinon.assert.calledOnceWithExactly(releaseStub, "page2_digest");
+      assert.deepStrictEqual(
+        LiveReload.releasedPages,
+        new Set(["Elixir.MyApp.Page2"]),
+      );
+    });
+
+    it("lets go of the waiting copies of every script it asked for a rebuilt page, mounted or not", () => {
+      sinon.stub(LiveReload, "reload");
+      const releaseStub = sinon.stub(Interpreter, "releaseScriptCopies");
+      const page2 = Type.atom("Elixir.MyApp.Page2");
+
+      LiveReload.recordPageBundleRequest(page2, "page2_digest_a");
+      LiveReload.recordPageBundleRequest(page2, "page2_digest_b");
+      LiveReload.recordPageBundle(page2, "page2_digest_b");
+
+      LiveReload.handleReload(["Elixir.MyApp.Page2"], currentPageModule);
+
+      assert.deepStrictEqual(
+        releaseStub.args.map(([digest]) => digest).sort(),
+        ["page2_digest_a", "page2_digest_b"],
+      );
+    });
+
+    it("lets go of no waiting copies when it reloads", () => {
+      sinon.stub(LiveReload, "reload");
+      const releaseStub = sinon.stub(Interpreter, "releaseScriptCopies");
+
+      LiveReload.pageBundleDigests.set("Elixir.MyApp.Page2", "page2_digest");
+
+      LiveReload.handleReload(
+        ["Elixir.MyApp.Page2", "Elixir.MyApp.Page1"],
+        currentPageModule,
+      );
+
+      sinon.assert.notCalled(releaseStub);
     });
 
     it("does not reload when neither the error page shown nor the page it is shown in place of was rebuilt", () => {
@@ -134,6 +205,30 @@ describe("LiveReload", () => {
       assert.isTrue(LiveReload.holdsOldPageBundle(pageModule, "digest-2"));
     });
 
+    it("a page rebuilt under the digest the tab loaded it under", () => {
+      sinon.stub(Interpreter, "releaseScriptCopies");
+      LiveReload.recordPageBundle(pageModule, "digest-1");
+
+      LiveReload.handleReload(
+        ["Elixir.MyApp.Page1"],
+        Type.atom("Elixir.MyApp.Page2"),
+      );
+
+      assert.isTrue(LiveReload.holdsOldPageBundle(pageModule, "digest-1"));
+    });
+
+    it("a page whose bundle was asked for under another digest by a navigation superseded before its mount", () => {
+      LiveReload.recordPageBundleRequest(pageModule, "digest-1");
+
+      assert.isTrue(LiveReload.holdsOldPageBundle(pageModule, "digest-2"));
+    });
+
+    it("a page whose bundle was asked for under the digest the server serves", () => {
+      LiveReload.recordPageBundleRequest(pageModule, "digest-1");
+
+      assert.isFalse(LiveReload.holdsOldPageBundle(pageModule, "digest-1"));
+    });
+
     it("a page loaded under another digest, where live reload does not run", () => {
       globalThis.Hologram.config.liveReload = false;
       LiveReload.recordPageBundle(pageModule, "digest-1");
@@ -149,6 +244,22 @@ describe("LiveReload", () => {
     assert.deepStrictEqual(
       LiveReload.pageBundleDigests,
       new Map([["Elixir.MyApp.Page1", "digest-2"]]),
+    );
+  });
+
+  it("recordPageBundleRequest()", () => {
+    LiveReload.recordPageBundleRequest(
+      Type.atom("Elixir.MyApp.Page1"),
+      "digest-1",
+    );
+    LiveReload.recordPageBundleRequest(
+      Type.atom("Elixir.MyApp.Page1"),
+      "digest-2",
+    );
+
+    assert.deepStrictEqual(
+      LiveReload.requestedPageDigests,
+      new Map([["Elixir.MyApp.Page1", new Set(["digest-1", "digest-2"])]]),
     );
   });
 
@@ -223,159 +334,69 @@ describe("LiveReload", () => {
     });
   });
 
-  describe("snapshotFits()", () => {
-    const snapshot = {pageDigest: "page-1", runtimeDigest: "runtime-1"};
+  describe("snapshotMatches()", () => {
+    const snapshot = {
+      chunksDigest: "chunks-1",
+      dataModelBundleDigest: "model-1",
+      pageDigest: "page-1",
+      runtimeDigest: "runtime-1",
+    };
+
+    const digests = ["page-1", "runtime-1", "model-1", "chunks-1"];
 
     beforeEach(() => {
       globalThis.Hologram.config.liveReload = true;
     });
 
     it("the code it was taken with", () => {
-      assert.isTrue(LiveReload.snapshotFits(snapshot, "page-1", "runtime-1"));
+      assert.isTrue(LiveReload.snapshotMatches(snapshot, ...digests));
     });
 
-    it("another page bundle", () => {
-      assert.isFalse(LiveReload.snapshotFits(snapshot, "page-2", "runtime-1"));
-    });
-
-    it("another runtime bundle", () => {
-      assert.isFalse(LiveReload.snapshotFits(snapshot, "page-1", "runtime-2"));
-    });
-
-    it("another data model bundle", () => {
-      const stamped = {...snapshot, dataModelBundleDigest: "model-1"};
-
-      assert.isTrue(
-        LiveReload.snapshotFits(stamped, "page-1", "runtime-1", "model-1"),
-      );
-
-      assert.isFalse(
-        LiveReload.snapshotFits(stamped, "page-1", "runtime-1", "model-2"),
-      );
-    });
-
-    it("a data model bundle the snapshot was taken without", () => {
-      const stamped = {...snapshot, dataModelBundleDigest: null};
-
-      assert.isFalse(
-        LiveReload.snapshotFits(stamped, "page-1", "runtime-1", "model-1"),
-      );
-    });
-
-    it("a snapshot from before snapshots recorded the data model, in a build with one", () => {
-      assert.isFalse(
-        LiveReload.snapshotFits(snapshot, "page-1", "runtime-1", "model-1"),
-      );
-    });
-
-    it("a snapshot from before snapshots recorded the data model, in a build without one", () => {
-      assert.isTrue(
-        LiveReload.snapshotFits(snapshot, "page-1", "runtime-1", null),
-      );
-    });
-
-    it("a snapshot with no stamp", () => {
-      assert.isTrue(LiveReload.snapshotFits({}, "page-2", "runtime-2"));
-    });
-
-    it("a snapshot with no stamp, in a build with a data model", () => {
-      assert.isFalse(
-        LiveReload.snapshotFits({}, "page-2", "runtime-2", "model-1"),
-      );
-    });
-
-    it("a snapshot stamped with no page bundle and another data model", () => {
-      assert.isFalse(
-        LiveReload.snapshotFits(
-          {
-            dataModelBundleDigest: "model-1",
-            pageDigest: null,
-            runtimeDigest: "runtime-1",
-          },
-          "page-2",
-          "runtime-2",
-          "model-2",
-        ),
-      );
-    });
-
-    it("a snapshot stamped with no page bundle and the same data model", () => {
-      assert.isTrue(
-        LiveReload.snapshotFits(
-          {
-            dataModelBundleDigest: "model-1",
-            pageDigest: null,
-            runtimeDigest: "runtime-1",
-          },
-          "page-2",
-          "runtime-2",
-          "model-1",
-        ),
-      );
-    });
-
-    it("a snapshot stamped with no page bundle", () => {
-      assert.isTrue(
-        LiveReload.snapshotFits(
-          {pageDigest: null, runtimeDigest: "runtime-1"},
-          "page-2",
-          "runtime-2",
-        ),
-      );
-    });
-
-    it("other code, where live reload does not run", () => {
+    it("the code it was taken with, where live reload does not run", () => {
       globalThis.Hologram.config.liveReload = false;
 
-      assert.isTrue(LiveReload.snapshotFits(snapshot, "page-2", "runtime-2"));
-    });
-  });
-
-  // Unlike snapshotFits(), whether live reload is on or not.
-  describe("snapshotMatches()", () => {
-    const snapshot = {
-      dataModelBundleDigest: "model-1",
-      pageDigest: "page-1",
-      runtimeDigest: "runtime-1",
-    };
-
-    it("the code it was taken with", () => {
-      assert.isTrue(
-        LiveReload.snapshotMatches(snapshot, "page-1", "runtime-1", "model-1"),
-      );
+      assert.isTrue(LiveReload.snapshotMatches(snapshot, ...digests));
     });
 
-    it("another data model, taken with no code stamped", () => {
-      assert.isFalse(
-        LiveReload.snapshotMatches(
-          {dataModelBundleDigest: "model-1"},
-          "page-1",
-          "runtime-1",
-          "model-2",
-        ),
-      );
-    });
-
-    it("the data model it was taken with, taken with no code stamped", () => {
-      assert.isTrue(
-        LiveReload.snapshotMatches(
-          {dataModelBundleDigest: "model-1"},
-          "page-1",
-          "runtime-1",
-          "model-1",
-        ),
-      );
-    });
-
-    for (const [name, digests] of [
-      ["page bundle", ["page-2", "runtime-1", "model-1"]],
-      ["runtime", ["page-1", "runtime-2", "model-1"]],
-      ["data model", ["page-1", "runtime-1", "model-2"]],
+    for (const [name, otherDigests] of [
+      ["page bundle", ["page-2", "runtime-1", "model-1", "chunks-1"]],
+      ["runtime", ["page-1", "runtime-2", "model-1", "chunks-1"]],
+      ["data model", ["page-1", "runtime-1", "model-2", "chunks-1"]],
+      ["chunks digest", ["page-1", "runtime-1", "model-1", "chunks-2"]],
     ]) {
       it(`another ${name}`, () => {
-        assert.isFalse(LiveReload.snapshotMatches(snapshot, ...digests));
+        assert.isFalse(LiveReload.snapshotMatches(snapshot, ...otherDigests));
+      });
+
+      it(`another ${name}, where live reload does not run`, () => {
+        globalThis.Hologram.config.liveReload = false;
+
+        assert.isFalse(LiveReload.snapshotMatches(snapshot, ...otherDigests));
       });
     }
+
+    for (const stamp of [
+      "pageDigest",
+      "runtimeDigest",
+      "dataModelBundleDigest",
+      "chunksDigest",
+    ]) {
+      it(`a snapshot without the ${stamp} stamp`, () => {
+        const {[stamp]: _removed, ...unstamped} = snapshot;
+
+        assert.isFalse(LiveReload.snapshotMatches(unstamped, ...digests));
+      });
+
+      it(`a snapshot stamped with no ${stamp}`, () => {
+        assert.isFalse(
+          LiveReload.snapshotMatches({...snapshot, [stamp]: null}, ...digests),
+        );
+      });
+    }
+
+    it("a snapshot with no stamp, against code with no digests", () => {
+      assert.isTrue(LiveReload.snapshotMatches({}, null, null, null, null));
+    });
   });
 
   it("showErrorOverlay()", () => {

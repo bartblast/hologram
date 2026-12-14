@@ -62,30 +62,67 @@ describe("Type", () => {
     assert.deepStrictEqual(result, expected);
   });
 
-  it("anonymousFunction()", () => {
-    ERTS.funSequence.reset();
+  describe("anonymousFunction()", () => {
+    it("without name and waiting body", () => {
+      ERTS.funSequence.reset();
 
-    const arity = 3;
-    const clauses = ["clause_dummy_1", "clause_dummy_2"];
+      const arity = 3;
+      const clauses = ["clause_dummy_1", "clause_dummy_2"];
 
-    const context = contextFixture({
-      vars: {a: Type.integer(1), b: Type.integer(2)},
+      const context = contextFixture({
+        vars: {a: Type.integer(1), b: Type.integer(2)},
+      });
+
+      const result = Type.anonymousFunction(arity, clauses, context);
+
+      const expected = {
+        type: "anonymous_function",
+        arity: arity,
+        asyncClauses: null,
+        capturedFunction: null,
+        capturedModule: null,
+        clauses: clauses,
+        context: context,
+        name: null,
+        uniq: 1,
+      };
+
+      assert.deepStrictEqual(result, expected);
     });
 
-    const result = Type.anonymousFunction(arity, clauses, context);
+    it("with name and waiting body", () => {
+      ERTS.funSequence.reset();
 
-    const expected = {
-      type: "anonymous_function",
-      arity: arity,
-      capturedFunction: null,
-      capturedModule: null,
-      clauses: clauses,
-      context: context,
-      name: null,
-      uniq: 1,
-    };
+      const arity = 3;
+      const clauses = ["clause_dummy_1", "clause_dummy_2"];
+      const asyncClauses = ["async_clause_dummy_1", "async_clause_dummy_2"];
 
-    assert.deepStrictEqual(result, expected);
+      const context = contextFixture({
+        vars: {a: Type.integer(1), b: Type.integer(2)},
+      });
+
+      const result = Type.anonymousFunction(
+        arity,
+        clauses,
+        context,
+        "-my_fun/2-fun-0-",
+        asyncClauses,
+      );
+
+      const expected = {
+        type: "anonymous_function",
+        arity: arity,
+        asyncClauses: asyncClauses,
+        capturedFunction: null,
+        capturedModule: null,
+        clauses: clauses,
+        context: context,
+        name: "-my_fun/2-fun-0-",
+        uniq: 1,
+      };
+
+      assert.deepStrictEqual(result, expected);
+    });
   });
 
   it("atom()", () => {
@@ -641,6 +678,25 @@ describe("Type", () => {
       assert.equal(Type.encodeMapKey(list2), "list(s3:yes,s2:ir)");
     });
 
+    it("encodes boxed improper list value as map key", () => {
+      const list = Type.improperList([Type.integer(1), Type.integer(2)]);
+      const result = Type.encodeMapKey(list);
+
+      assert.equal(result, "improper_list(integer(1),integer(2))");
+    });
+
+    // An improper list holds its tail as the last item of its data, like the proper list holding
+    // the same items, so a map holding both would keep one entry if they shared a key.
+    it("encodes a proper and an improper list holding the same items as different map keys", () => {
+      const items = [Type.integer(1), Type.integer(2), Type.integer(3)];
+      const map = Type.map([
+        [Type.list(items), Type.atom("proper")],
+        [Type.improperList(items), Type.atom("improper")],
+      ]);
+
+      assert.equal(Object.keys(map.data).length, 2);
+    });
+
     it("encodes empty boxed map value as map key", () => {
       const result = Type.encodeMapKey(Type.map());
 
@@ -827,6 +883,7 @@ describe("Type", () => {
     const expected = {
       type: "anonymous_function",
       arity: arity,
+      asyncClauses: null,
       capturedFunction: capturedFunction,
       capturedModule: capturedModule,
       clauses: clauses,

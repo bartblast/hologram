@@ -92,8 +92,6 @@ export default [
       "test/javascript/type_test.mjs",
 
       // Skip list
-      // #2253 interpreter
-      "assets/js/interpreter.mjs",
       // #2254 runtime
       "assets/js/batches.mjs",
       "assets/js/client.mjs",
@@ -151,13 +149,6 @@ export default [
       "assets/js/elixir/hologram/entity.mjs",
       "assets/js/elixir/hologram/job.mjs",
       "assets/js/elixir/hologram/js.mjs",
-      // #2258 erlang
-      "assets/js/erlang/erlang.mjs",
-      // #2259 erlang modules
-      "assets/js/erlang/binary.mjs",
-      "assets/js/erlang/maps.mjs",
-      "assets/js/erlang/math.mjs",
-      "assets/js/erlang/re.mjs",
       // #2260 erlang modules
       "assets/js/erlang/application.mjs",
       "assets/js/erlang/elixir_aliases.mjs",

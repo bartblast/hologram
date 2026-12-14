@@ -2,6 +2,7 @@
 
 "use strict";
 
+import ActionLock from "./action_lock.mjs";
 import Bitstring from "./bitstring.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Debouncer from "./debouncer.mjs";
@@ -403,6 +404,26 @@ const VALUE_SANITIZATION_ATTRS = [
   "step",
   "value",
 ];
+
+// The elements that have no children and no end tag, printed as "<tag ... />".
+//
+// WARNING: must match @void_elems in Hologram.Template.Renderer.
+const VOID_ELEMENTS = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "param",
+  "source",
+  "track",
+  "wbr",
+]);
 
 export default class Renderer {
   // Capture-phase drag listeners collected during the current render: an element's is a
@@ -1239,6 +1260,19 @@ export default class Renderer {
     return isOpen ? "namespace_dependent" : "none";
   }
 
+  // The lengths of the per-render binding lists that hold a vnode or a target to resolve after the
+  // patch, for #truncateBindings to cut them back to. refBindings isn't among them: the server
+  // claims a ref wherever it sits, so the client keeps the claim, and a ref whose element never
+  // gets a DOM node looks up as null.
+  static #bindingCounts() {
+    return {
+      drag: $.dragBindings.length,
+      listener: $.listenerBindings.length,
+      reach: $.reachBindings.length,
+      resize: $.resizeBindings.length,
+    };
+  }
+
   // Builds one event binding from a "$"-prefixed attribute, shared by element and window bindings.
   // Returns an {eventName, handler} descriptor (the handler runs modifier matching, dispatch, and
   // debounce/throttle), or null when the attribute is not an event binding. slotKey identifies the
@@ -1890,9 +1924,22 @@ export default class Renderer {
         ),
       );
 
+      const mark = ActionLock.mark();
+      const result = Interpreter.callAnonymousFunction(entry.function, args);
+
+      // A field's function that calls one that awaits a task returns a promise.
+      if (result instanceof Promise) {
+        Interpreter.raiseCantWaitError(
+          result,
+          `derived field ${Interpreter.inspect(entry.name)} in ${module}`,
+          "a derived field can't wait for it",
+          mark,
+        );
+      }
+
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       const {ready, value} = Renderer.#derivedValue(
-        Interpreter.callAnonymousFunction(entry.function, args),
+        result,
         entry,
         moduleProxy,
         module,
@@ -2658,12 +2705,20 @@ export default class Renderer {
       vars,
     );
 
+    const mark = ActionLock.mark();
     let dom;
 
     try {
-      dom = Interpreter.callAnonymousFunction(moduleProxy["template/0"](), [
-        markedVars,
-      ]);
+      dom = Interpreter.callAnonymousFunction(
+        Renderer.#notWaitingTemplate(
+          moduleProxy["template/0"](),
+          moduleProxy,
+          mark,
+        ),
+        [markedVars],
+      );
+
+      Renderer.#notWaitingTemplate(dom, moduleProxy, mark);
     } catch (error) {
       if (!Renderer.#isUndefinedVarError(error)) {
         throw error;
@@ -2912,7 +2967,7 @@ export default class Renderer {
       moduleProxy.__derivedEntries__ =
         "__derived__/0" in moduleProxy
           ? Array.from(
-              Type.listItems(moduleProxy["__derived__/0"]()),
+              Type.listItems(Renderer.#notWaitingDerived(moduleProxy)),
               (entry) => ({
                 args: Type.listToArray(
                   Erlang_Maps["get/2"](Type.atom("args"), entry),
@@ -3625,10 +3680,22 @@ export default class Renderer {
         state: stateDefaults,
       });
 
+      const mark = ActionLock.mark();
+
       let componentStruct = moduleProxy["init/2"](
         props,
         initialComponentStruct,
       );
+
+      // An init/2 that calls a function that awaits a task returns a promise.
+      if (componentStruct instanceof Promise) {
+        Interpreter.raiseCantWaitError(
+          componentStruct,
+          `${Interpreter.moduleExName(moduleProxy.__exModule__)}.init/2`,
+          "init/2 can't wait for it",
+          mark,
+        );
+      }
 
       const initState = Erlang_Maps["get/2"](
         Type.atom("state"),
@@ -3954,6 +4021,40 @@ export default class Renderer {
     );
   }
 
+  // Returns the module's __derived__/0 result, unless it's a promise, which it is when a field's
+  // function calls one that awaits a task, since it holds a capture of each field's function.
+  static #notWaitingDerived(moduleProxy) {
+    const mark = ActionLock.mark();
+    const derived = moduleProxy["__derived__/0"]();
+
+    if (derived instanceof Promise) {
+      Interpreter.raiseCantWaitError(
+        derived,
+        `a derived field in ${Interpreter.moduleExName(moduleProxy.__exModule__)}`,
+        "a derived field can't wait for it",
+        mark,
+      );
+    }
+
+    return derived;
+  }
+
+  // Returns the given template/0 result, or the DOM its template returned, unless it's a promise,
+  // which both are for a template that calls a function that awaits a task. The mark is the
+  // ActionLock.mark() taken before template/0 was called.
+  static #notWaitingTemplate(value, moduleProxy, mark) {
+    if (value instanceof Promise) {
+      Interpreter.raiseCantWaitError(
+        value,
+        `the template of ${Interpreter.moduleExName(moduleProxy.__exModule__)}`,
+        "a template can't wait for it",
+        mark,
+      );
+    }
+
+    return value;
+  }
+
   // Returns true when the modifiers map carries a once modifier, which fires the binding a single
   // time then stops re-dispatching.
   // Deps: [:maps.is_key/2]
@@ -4049,6 +4150,123 @@ export default class Renderer {
     return Type.isTrue(
       Erlang_Maps["is_key/2"](Type.atom("prevent_default"), modifiersDom),
     );
+  }
+
+  // Based on print_attribute/1
+  //
+  // A valueless attribute and an empty one both arrive as true and print bare, as the server prints
+  // both. A value that isn't valid UTF-8 arrives as false and prints bare too.
+  static #printNoscriptAttribute(name, value) {
+    return typeof value === "string" && value !== ""
+      ? `${name}="${$.#escapeCommentText(value)}"`
+      : name;
+  }
+
+  // Based on print_attributes/1
+  //
+  // The attributes #renderElement moved out of attrs - a controlled value or checked and a script's
+  // src - print after the others.
+  static #printNoscriptAttributes(data) {
+    const attributes = Object.entries(data.attrs).map(([name, value]) =>
+      $.#printNoscriptAttribute(name, value),
+    );
+
+    if (data.hologramFormInputValue !== undefined) {
+      attributes.push(
+        $.#printNoscriptAttribute("value", data.hologramFormInputValue),
+      );
+    }
+
+    if (data.hologramFormInputChecked === true) {
+      attributes.push("checked");
+    }
+
+    if (typeof data.hologramScript?.src === "string") {
+      attributes.push(
+        $.#printNoscriptAttribute("src", data.hologramScript.src),
+      );
+    }
+
+    return attributes.map((attribute) => ` ${attribute}`).join("");
+  }
+
+  // Based on print_node/3
+  //
+  // Prints a node of a noscript's rendered content as the HTML the server prints it to, which is
+  // the text the browser holds inside the noscript after parsing the server's page with scripting
+  // on. The noscript's direct children are strings and vnodes, the deeper text is text vnodes, and
+  // an entry that is neither, like the false a value that isn't valid UTF-8 renders to, prints
+  // nothing.
+  //
+  // The text can still differ from what the page holds, which only makes the boot patch rewrite
+  // the inert text:
+  // - a controlled value or checked, a script's src and an autofocus from $focused print after the
+  //   other attributes, where the server prints them in template order
+  // - a controlled checked prints bare whatever its value
+  // - the server stamps a CSP nonce on a script, link or style
+  // - of two attributes with one name only the last is here
+  // - a doctype renders to nothing, and a <hologram-fill> prints as an element, not as its fill
+  // - the server escapes the code of a script or a style inside svg or math
+  // - a value that isn't valid UTF-8 prints as nothing, a bare attribute or no src, where the
+  //   server prints its bytes
+  // - the parser turns a carriage return in text into a line feed
+  //
+  // WARNING: must match print_node/3 and print_attributes/1 on the server.
+  static #printNoscriptNode(node) {
+    if (typeof node === "string") {
+      return $.#escapeCommentText(node);
+    }
+
+    if (node === null || typeof node !== "object") {
+      return "";
+    }
+
+    if (node.sel === undefined) {
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      const text = node.text;
+
+      return typeof text === "string" ? $.#escapeCommentText(text) : "";
+    }
+
+    // The comment's text was escaped where #renderPublicComment built it.
+    if (node.sel === "!") {
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      return `<!--${node.text}-->`;
+    }
+
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    const {data, sel} = node;
+    const attributesHtml = $.#printNoscriptAttributes(data);
+
+    if (VOID_ELEMENTS.has(sel)) {
+      return `<${sel}${attributesHtml} />`;
+    }
+
+    let childrenHtml;
+
+    // A script's code was moved out of its children (see #renderElement), and a style's children
+    // are its code already: both print raw, as the server prints a raw text element's text.
+    if (sel === "script") {
+      childrenHtml = data.hologramScript.code ?? "";
+    } else if (sel === "style") {
+      childrenHtml = (node.children ?? [])
+        .map((child) => {
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          const text = child.text;
+
+          return typeof text === "string" ? text : "";
+        })
+        .join("");
+    } else {
+      childrenHtml = $.#printNoscriptNodes(node.children ?? []);
+    }
+
+    return `<${sel}${attributesHtml}>${childrenHtml}</${sel}>`;
+  }
+
+  // Based on print_node/3 (list case)
+  static #printNoscriptNodes(nodes) {
+    return nodes.map((node) => $.#printNoscriptNode(node)).join("");
   }
 
   // Based on put_key_scope_level/2
@@ -4835,6 +5053,14 @@ export default class Renderer {
 
     const childrenDom = Type.tupleGet(dom, 3);
 
+    const isNoscript = currentTagName === "noscript";
+
+    // A noscript's content becomes text below, so its elements never get DOM nodes, and nothing
+    // inside it may leave a binding the render loop resolves against a live node after the patch.
+    // A <window> or <document> tag inside it attaches nothing either: with scripting on the browser
+    // never parsed it. The children still render, so their checks and ref claims match the server's.
+    const bindingCounts = isNoscript ? $.#bindingCounts() : null;
+
     // The element is one node of whatever children list it sits in, so a loop item's key reaches
     // the element and stops there: its children are rendered without a key scope, as
     // render_tree/3's element clause renders them on the server.
@@ -4849,6 +5075,10 @@ export default class Renderer {
       null,
       childrenAncestors,
     );
+
+    if (isNoscript) {
+      $.#truncateBindings(bindingCounts);
+    }
 
     // Checked on the rendered children rather than where the value is interpolated, since the value
     // can get here through a nested element, which doesn't carry this tag name, and the browser
@@ -4872,11 +5102,29 @@ export default class Renderer {
       childrenVdom = $.#writeJsonScriptChildren(childrenVdom);
     } else if (currentTagName === "script" || currentTagName === "style") {
       childrenVdom = $.#writeCodeChildren(childrenVdom, currentTagName);
+
+      $.#validateCodeNesting(
+        childrenVdom,
+        currentTagName,
+        childrenAncestors,
+        parentModule,
+        ancestors,
+      );
     }
 
     // The element's children are complete here, whatever nesting of blocks, loops and components
     // produced them, so this is where a repeated key is settled against the rest of the list.
     childrenVdom = Vdom.finalizeChildren(childrenVdom);
+
+    // With scripting on, the browser's parser reads a noscript's content as raw text, so the live
+    // noscript holds one text node with the markup the server printed, and nothing in it loads. The
+    // noscript renders that text too: the boot patch then finds what the page holds, and a
+    // navigation creates no element inside it, so no image or iframe there is fetched. An empty
+    // noscript holds no text node at all.
+    if (isNoscript) {
+      const html = $.#printNoscriptNodes(childrenVdom);
+      childrenVdom = html === "" ? [] : [html];
+    }
 
     const data = {attrs: attrsVdom, on: eventListenersVdom};
 
@@ -5706,6 +5954,16 @@ export default class Renderer {
     return throttle === null ? null : Type.integerToNumber(throttle);
   }
 
+  // Cuts the per-render binding lists back to the lengths #bindingCounts recorded. A listener
+  // binding's slot key is the list's length when it was pushed, so the bindings after a noscript
+  // get the slot keys an empty noscript gives them, the same on every render.
+  static #truncateBindings(counts) {
+    $.dragBindings.length = counts.drag;
+    $.listenerBindings.length = counts.listener;
+    $.reachBindings.length = counts.reach;
+    $.resizeBindings.length = counts.resize;
+  }
+
   // Deps: [:maps.get/2]
   static #trustedHtmlVnode(trustedHtml, parentModule) {
     const html = Erlang_Maps["get/2"](Type.atom("html"), trustedHtml);
@@ -6172,6 +6430,45 @@ export default class Renderer {
       "Hologram.StateError",
       `${handler} of ${module} stored derived field ${Interpreter.inspect(field)} in state ${Interpreter.inspect(key)} before it was computed - it reads state, so it's computed after init`,
     );
+  }
+
+  // Based on validate_code_nesting/4
+  //
+  // Refuses the code of a script or a style that ends a <noscript> around it. The code is checked as
+  // written, after the values in it are escaped, since a value can complete a "</noscript" the
+  // literal text starts. Only in HTML: in SVG or MathML the server prints the "<" as an entity.
+  //
+  // WARNING: must match validate_code_nesting/4 on the server.
+  static #validateCodeNesting(
+    childrenVdom,
+    tagName,
+    childrenAncestors,
+    parentModule,
+    ancestors,
+  ) {
+    if (
+      childrenAncestors === null ||
+      childrenAncestors[0].namespace !== "html"
+    ) {
+      return;
+    }
+
+    const code = childrenVdom
+      .filter((child) => typeof child === "string")
+      .join("");
+
+    const error = Nesting.checkCode(code, ancestors);
+
+    if (error !== null) {
+      Interpreter.raiseMisuseError(
+        $.#nestingMessage(
+          `"</noscript" in a <${tagName}>`,
+          parentModule,
+          ancestors,
+          error,
+        ),
+      );
+    }
   }
 
   // Based on validate_comment_nesting/1

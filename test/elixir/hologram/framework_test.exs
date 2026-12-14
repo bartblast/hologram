@@ -2011,6 +2011,38 @@ defmodule Hologram.FrameworkTest do
       assert {:erlang, :"=:=", 2} in result
     end
 
+    test "doesn't count async versions as ported functions" do
+      test_dir =
+        Path.join([@tmp_dir, "tests", "framework", "list_ported_erlang_funs_1", "async_versions"])
+
+      clean_dir(test_dir)
+
+      content = """
+      const Erlang_Lists = {
+        // Start map/2
+        "map/2": (fun, list) => {
+          return list.map(fun);
+        },
+        // End map/2
+        // Deps: []
+
+        // Start async map/2
+        "map@async/2": async (fun, list) => {
+          return list.map(fun);
+        },
+        // End async map/2
+      };
+      """
+
+      test_dir
+      |> Path.join("lists.mjs")
+      |> File.write!(content)
+
+      result = list_ported_erlang_funs(test_dir)
+
+      assert result == [{:lists, :map, 2}]
+    end
+
     test "returns empty list for files without ported functions" do
       test_dir =
         Path.join([@tmp_dir, "tests", "framework", "list_ported_erlang_funs_1", "no_functions"])

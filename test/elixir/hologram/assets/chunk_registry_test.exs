@@ -11,6 +11,7 @@ defmodule Hologram.Assets.ChunkRegistryTest do
   use_module_stub :chunk_registry
 
   @items %{
+    :chunks_digest => "fedcba9876543210fedcba9876543210",
     {:page, :module_a} => ["AAAAAAAA", "CCCCCCCC"],
     {:page, :module_b} => [],
     {:type, Date} => ["BBBBBBBB", "CCCCCCCC"],
@@ -30,6 +31,17 @@ defmodule Hologram.Assets.ChunkRegistryTest do
 
     assert ets_table_exists?(ets_table_name)
     assert ETS.get_all(ets_table_name) == @items
+  end
+
+  describe "lookup_chunks_digest/0" do
+    setup do
+      init(nil)
+      :ok
+    end
+
+    test "returns the digest of the build's chunks" do
+      assert lookup_chunks_digest() == "fedcba9876543210fedcba9876543210"
+    end
   end
 
   describe "lookup_page/1" do
