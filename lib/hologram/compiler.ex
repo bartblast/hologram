@@ -5342,6 +5342,11 @@ defmodule Hologram.Compiler do
     %IR.MapType{data: sorted_data}
   end
 
+  # IR.for_term!/1 builds an improper list as nested cons operators.
+  defp sort_map_pairs(%IR.ConsOperator{head: head, tail: tail} = ir) do
+    %{ir | head: sort_map_pairs(head), tail: sort_map_pairs(tail)}
+  end
+
   defp sort_map_pairs(%{data: data} = ir) when is_list(data) do
     %{ir | data: Enum.map(data, &sort_map_pairs/1)}
   end

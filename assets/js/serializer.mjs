@@ -7,9 +7,10 @@ import HologramRuntimeError from "./errors/runtime_error.mjs";
 Serializer Format Changelog
 
 Release 0.7.0: switched to version 3.
-Unreleased: switched to version 4 - a bitstring that is a valid string is written as "s" followed
+Release 0.13.0: switched to version 4 - a bitstring that is a valid string is written as "s" followed
 by the string, and a plain JavaScript string as "j" followed by the string. Version 3 wrote every
 bitstring as hex and marked a plain JavaScript string with "s".
+Unreleased: an improper list is written with the "il" tag, its last tail as the last item.
 */
 
 export default class Serializer {
@@ -41,8 +42,11 @@ export default class Serializer {
         case "integer":
           return `i${value.value}`;
 
+        // An improper list holds its last tail as the last item of its data.
         case "list":
-          return {t: "l", d: value.data};
+          return value.isProper === false
+            ? {t: "il", d: value.data}
+            : {t: "l", d: value.data};
 
         case "map":
           return {t: "m", d: Object.values(value.data)};
@@ -127,7 +131,11 @@ export default class Serializer {
     // Don't add prefix for the type marker in serialized boxed collection types
     if (
       key === "t" &&
-      (value === "l" || value === "m" || value === "r" || value === "t")
+      (value === "il" ||
+        value === "l" ||
+        value === "m" ||
+        value === "r" ||
+        value === "t")
     ) {
       return value;
     }

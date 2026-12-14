@@ -965,32 +965,22 @@ describe("Erlang_Re", () => {
         );
       });
 
+      // No two sources share an import key, so the earlier import is stored
+      // under the key of another source by hand
       it("raises on a source that shares the import key of an earlier import", () => {
-        const buildExportedFromTerm = (source) =>
-          Type.tuple([
-            Type.atom("re_exported_pattern"),
-            header,
-            source,
-            Type.list([Type.atom("export")]),
-            code,
-          ]);
+        const registry = ERTS.regexPatternRegistry;
 
-        const properSource = Type.list([Type.bitstring("a"), Type.integer(98)]);
+        importPattern(buildExported("ab", [Type.atom("export")]));
 
-        const improperSource = Type.improperList([
-          Type.bitstring("a"),
-          Type.integer(98),
-        ]);
-
-        assert.equal(
-          ERTS.regexPatternRegistry.importKey(properSource, Type.list()),
-          ERTS.regexPatternRegistry.importKey(improperSource, Type.list()),
+        registry.putImport(
+          registry.importKey(Type.bitstring("("), Type.list()),
+          registry.getImport(
+            registry.importKey(Type.bitstring("ab"), Type.list()),
+          ),
         );
 
-        importPattern(buildExportedFromTerm(properSource));
-
         assertBoxedError(
-          () => importPattern(buildExportedFromTerm(improperSource)),
+          () => importPattern(buildExported("(", [Type.atom("export")])),
           "ArgumentError",
           buildArgumentErrorMsg(1, "not an exported regular expression"),
         );

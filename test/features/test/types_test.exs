@@ -171,6 +171,20 @@ defmodule HologramFeatureTests.TypesTest do
     end
   end
 
+  feature "improper list (client origin)", %{session: session} do
+    session
+    |> visit(TypesPage)
+    |> click(css("button[id='improper list (client origin)']"))
+    |> assert_text(css("#result"), "client = [1, 2 | 3], server = [1, 2 | 3], echo = [1, 2 | 3]")
+  end
+
+  feature "improper list (server origin)", %{session: session} do
+    session
+    |> visit(TypesPage)
+    |> click(css("button[id='improper list (server origin)']"))
+    |> assert_text(css("#result"), inspect([1, 2 | 3]))
+  end
+
   feature "integer", %{session: session} do
     session
     |> visit(TypesPage)

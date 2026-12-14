@@ -586,6 +586,25 @@ describe("Type", () => {
       assert.equal(Type.encodeMapKey(list2), "list(s3:yes,s2:ir)");
     });
 
+    it("encodes boxed improper list value as map key", () => {
+      const list = Type.improperList([Type.integer(1), Type.integer(2)]);
+      const result = Type.encodeMapKey(list);
+
+      assert.equal(result, "improper_list(integer(1),integer(2))");
+    });
+
+    // An improper list holds its tail as the last item of its data, like the proper list holding
+    // the same items, so a map holding both would keep one entry if they shared a key.
+    it("encodes a proper and an improper list holding the same items as different map keys", () => {
+      const items = [Type.integer(1), Type.integer(2), Type.integer(3)];
+      const map = Type.map([
+        [Type.list(items), Type.atom("proper")],
+        [Type.improperList(items), Type.atom("improper")],
+      ]);
+
+      assert.equal(Object.keys(map.data).length, 2);
+    });
+
     it("encodes empty boxed map value as map key", () => {
       const result = Type.encodeMapKey(Type.map());
 
