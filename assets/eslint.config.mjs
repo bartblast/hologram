@@ -3,6 +3,7 @@ import path from "node:path";
 import {fileURLToPath} from "node:url";
 import js from "@eslint/js";
 import {FlatCompat} from "@eslint/eslintrc";
+import noTermFieldAccess from "./eslint/no_term_field_access.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -54,6 +55,9 @@ export default [
         Erlang_Unicode: "readonly",
       },
       sourceType: "module",
+    },
+    plugins: {
+      hologram: {rules: {"no-term-field-access": noTermFieldAccess}},
     },
     rules: {
       "no-unused-vars": [
