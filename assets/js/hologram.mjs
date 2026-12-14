@@ -3644,12 +3644,12 @@ export default class Hologram {
   // bundle serves the page (see handlePopstateEvent), so it passes here.
   //
   // Where live reload runs, the server is asked which bundle serves the page now instead, since
-  // the page's code changes under a tab that holds it; if no answer comes, the snapshot is restored
-  // as it always was. An error page's snapshot is always outdated there. The page it stands in for
+  // the page's code changes under a tab that holds it; if no answer comes, the snapshot is checked
+  // as in every build. An error page's snapshot is always outdated there. The page it stands in for
   // decided to deny the request, and the snapshot doesn't hold which code of that page decided, so
   // the requested page is asked for again, which also runs its middleware with its current code.
   static async #isSnapshotOutdated(pageSnapshot) {
-    if (!globalThis.Hologram.config.liveReload) {
+    const isOutdatedLocally = () => {
       const pageModule = pageSnapshot.pageModule;
 
       const pageDigest = $.#isPageModuleRegistered(pageModule)
@@ -3663,6 +3663,10 @@ export default class Hologram {
         $.#dataModelBundleDigest(),
         $.#chunksDigest(),
       );
+    };
+
+    if (!globalThis.Hologram.config.liveReload) {
+      return isOutdatedLocally();
     }
 
     if (pageSnapshot.requestedPage) {
@@ -3674,7 +3678,7 @@ export default class Hologram {
     try {
       currentPageDigest = await Client.fetchPageDigest(pageSnapshot.pageModule);
     } catch {
-      return false;
+      return isOutdatedLocally();
     }
 
     return (

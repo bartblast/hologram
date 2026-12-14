@@ -8981,6 +8981,35 @@ describe("Hologram", () => {
         });
       }
 
+      // Where live reload runs, the server is asked which bundle serves the page, and the
+      // snapshot is checked as in every build when no answer comes.
+      it("is passed over, and the entry's page asked for, when taken with another runtime and live reload gets no answer from the server", async () => {
+        const pageModule = pageModuleOf("OtherRuntimeNoAnswer");
+        const originalLiveReload = globalThis.Hologram.config.liveReload;
+
+        fetchPageDigestStub.callsFake(() =>
+          Promise.reject(new Error("Request timeout")),
+        );
+
+        globalThis.Hologram.config.liveReload = true;
+
+        seedSnapshot("history-other-runtime-no-answer", pageModule, {
+          runtimeDigest: "RUNTIME0",
+        });
+
+        try {
+          await Hologram.handlePopstateEvent({
+            state: "history-other-runtime-no-answer",
+          });
+
+          await flushPromises();
+
+          assertEntryPageAskedFor(pageModule);
+        } finally {
+          globalThis.Hologram.config.liveReload = originalLiveReload;
+        }
+      });
+
       it("is passed over, and the entry's page asked for, when the tab holds another bundle of a page it has the code of", async () => {
         const pageModule = pageModuleOf("RegisteredOtherBundle");
 
