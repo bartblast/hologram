@@ -9,7 +9,6 @@ defmodule Hologram.Test.BytecodeRunner do
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Constant
-  alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.Instructions
 
   @root Path.expand("../../..", __DIR__)
@@ -27,27 +26,13 @@ defmodule Hologram.Test.BytecodeRunner do
 
   @type result :: {:ok, term} | {:error, atom, term}
 
-  defmodule Return do
-    @moduledoc false
-
-    # Test-only family until Calls claims return (#2279), which then makes the default families
-    # claim it twice and forces this one out.
-
-    @spec instructions() :: [atom | {atom, atom}]
-    def instructions, do: [:return]
-
-    @spec encode(BeamFile.instruction(), Context.t()) :: {iodata, Context.t()}
-    def encode(:return, context), do: {"return x0;", context}
-  end
-
   @families [
     Instructions.Moves,
     Instructions.Calls,
     Instructions.Collections,
     Instructions.Binaries,
     Instructions.Exceptions,
-    Instructions.Funs,
-    Return
+    Instructions.Funs
   ]
 
   @doc """
@@ -84,7 +69,7 @@ defmodule Hologram.Test.BytecodeRunner do
   An arg is any term `Hologram.Compiler.Bytecode.Constant.encode/1` takes, or `{:js, expression}`
   for pids, ports, refs and funs, which come back as `{:js_term, type, inspect_text}`. Any other
   JS exception or a failed run raises with node's output. Options: `:families`, the instruction
-  families to compile with (default: the real ones plus a test-only `return`).
+  families to compile with (default: the real ones).
   """
   @spec run_js(binary | BeamFile.t(), [call], Path.t(), keyword) :: [result]
   def run_js(binary_or_beam_file, calls, tmp_dir, opts \\ []) do

@@ -128,7 +128,9 @@ defmodule Hologram.Compiler.Bytecode do
 
   defp compile_instruction(instruction, context, table) do
     {js, context} = family!(instruction, context, table).encode(instruction, context)
-    {[js, "\n"], context}
+
+    # An instruction with no JS, like allocate, leaves no blank line.
+    if IO.iodata_length(js) == 0, do: {[], context}, else: {[js, "\n"], context}
   end
 
   defp family!(instruction, context, table) do

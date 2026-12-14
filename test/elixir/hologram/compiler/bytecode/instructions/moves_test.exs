@@ -4,10 +4,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
 
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.Instructions.Calls
   alias Hologram.Compiler.Bytecode.Instructions.Moves
-  alias Hologram.Test.BytecodeRunner
 
-  @families [Moves, BytecodeRunner.Return]
+  @families [Moves, Calls]
 
   # A fun needs a module in its context, or Interpreter.inspect/1 crashes on it.
   @context_js ~s/Interpreter.buildContext({module: Type.alias("MovesTest")})/
