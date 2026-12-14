@@ -1708,6 +1708,9 @@ describe("Hologram", () => {
 
         // Case 2.
         it("sends the writes of an action that returned and none of one that raised, when both pause at a case", async () => {
+          const boom = new Error("boom");
+          let wroteB1 = false;
+
           running({
             a: async () => {
               await pause();
@@ -1719,9 +1722,10 @@ describe("Hologram", () => {
             b: async () => {
               await pause();
               write("b1");
+              wroteB1 = true;
               await pause();
 
-              throw new Error("boom");
+              throw boom;
             },
           });
 
@@ -1738,6 +1742,9 @@ describe("Hologram", () => {
             process.off("unhandledRejection", onRejection);
           }
 
+          assert.isTrue(wroteB1);
+          assert.isNotEmpty(raised);
+          assert.isTrue(raised.every((error) => error === boom));
           assert.deepStrictEqual(pending(), [[cid1, ["a1"]]]);
           assert.isFalse(Overlay.names("MyApp.Task", "b1"));
         });
