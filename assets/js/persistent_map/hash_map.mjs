@@ -41,6 +41,13 @@ export class CollisionNode {
 // the key's path and shares every other node with the old map. The same key
 // set gives the same trie whatever the order of puts and deletes that built
 // it: a delete leaves the trie a fresh build of the remaining keys would give.
+//
+// It iterates in trie walk order: depth first, a node's slots in bitmap order
+// (hash nibbles from the low bits up), and a collision node's keys in their
+// KeyOrder. So the same keys always come out in the same order within one page
+// load, but atoms are numbered by first use in the running client and hashed by
+// those numbers, so for keys holding atoms the order can differ between page
+// loads. Above 32 keys it never matches the BEAM's order.
 export default class HashMap {
   static #BITS_PER_LEVEL = 4;
 
@@ -67,6 +74,11 @@ export default class HashMap {
     }
 
     return new HashMap(root, map.size - 1);
+  }
+
+  // Returns new [key, value] pairs in iteration order.
+  static entries(map) {
+    return HashMap.#walkAll(map, (key, value) => [key, value]);
   }
 
   // Builds a trie from the parallel key and value arrays of a full flat map.
@@ -116,6 +128,10 @@ export default class HashMap {
     return HashMap.get(map, key, hash) !== undefined;
   }
 
+  static keys(map) {
+    return HashMap.#walkAll(map, (key) => key);
+  }
+
   // Replacing the value of a stored key keeps the size, a new key adds one.
   // Giving a stored key the value object it already holds returns the same map.
   static put(map, key, value, hash = KeyHash.hash(key)) {
@@ -136,8 +152,7 @@ export default class HashMap {
   // Moves the entries of a trie of at most 32 keys to a flat map, with the keys
   // sorted by KeyOrder.
   static toFlatMap(map) {
-    const entries = [];
-    HashMap.#collectEntries(map.root, entries);
+    const entries = HashMap.entries(map);
 
     entries.sort((entryA, entryB) => KeyOrder.compare(entryA[0], entryB[0]));
 
@@ -165,20 +180,6 @@ export default class HashMap {
     }
 
     return count;
-  }
-
-  static #collectEntries(node, entries) {
-    for (const slot of node.slots) {
-      if (slot instanceof TrieNode) {
-        HashMap.#collectEntries(slot, entries);
-      } else if (slot instanceof Leaf) {
-        entries.push([slot.key, slot.value]);
-      } else {
-        for (let i = 0; i < slot.keys.length; ++i) {
-          entries.push([slot.keys[i], slot.values[i]]);
-        }
-      }
-    }
   }
 
   // Returns the node itself when it doesn't have the key, and a leaf when the
@@ -409,8 +410,37 @@ export default class HashMap {
     return result;
   }
 
+  static values(map) {
+    return HashMap.#walkAll(map, (_key, value) => value);
+  }
+
   // The index in a node's dense slots of the slot for the given bit.
   static #slotIndex(bitmap, bit) {
     return HashMap.#bitCount(bitmap & (bit - 1));
+  }
+
+  // Stores pick(key, value) for each key under the node at result[index] on,
+  // in iteration order, and returns the index after the last one stored.
+  static #walk(node, result, index, pick) {
+    for (const slot of node.slots) {
+      if (slot instanceof TrieNode) {
+        index = HashMap.#walk(slot, result, index, pick);
+      } else if (slot instanceof Leaf) {
+        result[index++] = pick(slot.key, slot.value);
+      } else {
+        for (let i = 0; i < slot.keys.length; ++i) {
+          result[index++] = pick(slot.keys[i], slot.values[i]);
+        }
+      }
+    }
+
+    return index;
+  }
+
+  static #walkAll(map, pick) {
+    const result = new Array(map.size);
+    HashMap.#walk(map.root, result, 0, pick);
+
+    return result;
   }
 }
