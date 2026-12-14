@@ -6948,6 +6948,41 @@ describe("Hologram", () => {
         assert.isNull(bundleScript("superseded-1"));
       });
 
+      it("lets go of the claim of the page left off screen", async () => {
+        const claim = App.subscriptionReceiptRegistry.claim();
+
+        try {
+          await Hologram.loadNewPage("/clicked", {
+            ...payloadFor("superseded-7"),
+            claimedSubReceipts: claim,
+          });
+
+          await Hologram.handlePopstateEvent({state: "history-elsewhere"});
+          runFrames();
+
+          assert.isFalse(App.subscriptionReceiptRegistry.claims.has(claim));
+        } finally {
+          App.subscriptionReceiptRegistry.releaseClaims();
+        }
+      });
+
+      it("lets go of the claim of a redirect once its target is asked for", async () => {
+        fetchPageStub.callsFake(() => null);
+
+        const claim = App.subscriptionReceiptRegistry.claim();
+
+        try {
+          await Hologram.loadNewPage("/clicked", {
+            ...redirectTo("/target"),
+            claimedSubReceipts: claim,
+          });
+
+          assert.isFalse(App.subscriptionReceiptRegistry.claims.has(claim));
+        } finally {
+          App.subscriptionReceiptRegistry.releaseClaims();
+        }
+      });
+
       // Back to an entry whose snapshot was refused, so that its page is asked for afresh, then
       // Back again before that page's frame. The entry the browser went to last is not the one the
       // page was meant for, and the page on screen keeps its own entry's id.

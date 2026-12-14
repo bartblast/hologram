@@ -1031,6 +1031,8 @@ export default class Hologram {
     // Ahead of the redirect's check, since where a kept redirect leads was the server's answer for
     // the previous identity too.
     if ($.#isOfEndedIdentity(payload)) {
+      $.#releaseClaimOf(payload);
+
       return $.#fetchForCurrentIdentity(
         payload,
         pagePath,
@@ -1040,7 +1042,10 @@ export default class Hologram {
       );
     }
 
+    // The page it leads to is fetched with a claim of its own.
     if (payload.type === "redirect") {
+      $.#releaseClaimOf(payload);
+
       return Hologram.#followRedirect(
         payload,
         hopCount,
@@ -1074,6 +1079,7 @@ export default class Hologram {
       // forward. Showing this page now would undo what the visitor did last, and the entry it was
       // meant for may not be the browser's any more.
       if ($.navigationCount !== navigation) {
+        $.#releaseClaimOf(payload);
         return;
       }
 
@@ -1086,6 +1092,8 @@ export default class Hologram {
 
       // The identity can have changed while the snapshot was saved or the frame was awaited.
       if ($.#isOfEndedIdentity(payload)) {
+        $.#releaseClaimOf(payload);
+
         $.#fetchForCurrentIdentity(
           payload,
           pagePath,
