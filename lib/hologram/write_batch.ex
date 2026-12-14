@@ -1801,8 +1801,7 @@ defmodule Hologram.WriteBatch do
           |> Enum.reject(&MapSet.member?(batch.dropped, &1))
 
         referrers != [] and
-          (rest == [] or
-             Record.dropped_since(rest, replica_id, batch.answered_through || 0) == rest)
+          (rest == [] or Record.dropped_since(rest, replica_id, batch.answered_through) == rest)
     end
   end
 

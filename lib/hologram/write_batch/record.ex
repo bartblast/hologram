@@ -111,13 +111,14 @@ defmodule Hologram.WriteBatch.Record do
 
   @doc """
   Returns those of the given rows, each as its entity type and id, whose delete a batch of the given
-  replica numbered above the given number dropped, in the order given.
+  replica numbered above the given number dropped, in the order given. With no number, every batch
+  of the replica counts, one numbered 0 included.
 
   Read for a delete of the row they point at, which they refuse: a writer whose earlier batch lost
   their delete didn't see them stay. Through the replica's key, so it reads that replica's batches
   only.
   """
-  @spec dropped_since(list({module, String.t()}), String.t(), non_neg_integer) ::
+  @spec dropped_since(list({module, String.t()}), String.t(), non_neg_integer | nil) ::
           list({module, String.t()})
   def dropped_since([], _replica_id, _seq), do: []
 
@@ -137,7 +138,8 @@ defmodule Hologram.WriteBatch.Record do
       Enum.map(rows, fn {entity_type, _id} -> Codec.encode_enum_value(entity_type) end),
       Enum.map(rows, fn {_entity_type, id} -> id end),
       Codec.encode(replica_id, :uuid),
-      seq
+      # Below every number a batch can have.
+      seq || -1
     ]
 
     {:ok, %Postgrex.Result{rows: found}} = Connection.query(statement, params)

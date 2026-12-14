@@ -276,7 +276,7 @@ defmodule Hologram.WriteBatch.RecordTest do
 
   describe "dropped_since/3" do
     test "returns nothing for no rows" do
-      assert dropped_since([], @replica_id, 0) == []
+      assert dropped_since([], @replica_id, nil) == []
     end
 
     test "returns the given rows a batch of the replica dropped the delete of, in the given order" do
@@ -289,6 +289,16 @@ defmodule Hologram.WriteBatch.RecordTest do
       confirmed(@replica_id, 3)
 
       assert dropped_since([project, task_2, task_1], @replica_id, 0) == [project, task_1]
+    end
+
+    test "returns the given rows any batch of the replica dropped the delete of, one numbered 0 included, when given no number" do
+      task_1 = {Module15, Entity.generate_id()}
+      task_2 = {Module15, Entity.generate_id()}
+
+      confirmed_dropping(@replica_id, 0, [task_1])
+      confirmed_dropping(@replica_id, 1, [task_2])
+
+      assert dropped_since([task_1, task_2], @replica_id, nil) == [task_1, task_2]
     end
 
     test "leaves out a row of another type with the same id" do
