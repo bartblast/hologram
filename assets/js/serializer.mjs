@@ -2,6 +2,7 @@
 
 import Bitstring from "./bitstring.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
+import Type from "./type.mjs";
 
 /*
 Serializer Format Changelog
@@ -23,29 +24,27 @@ export default class Serializer {
 
   static serialize(term, destination = "server") {
     const serialized = JSON.stringify(term, (key, value) => {
-      const boxedTermType = value?.type;
-
-      switch (boxedTermType) {
+      switch (Type.typeOf(value)) {
         case "anonymous_function":
           return $.#serializeBoxedFunction(value, destination);
 
         case "atom":
-          return `a${value.value}`;
+          return `a${Type.atomToString(value)}`;
 
         case "bitstring":
           return Bitstring.serialize(value);
 
         case "float":
-          return `f${value.value}`;
+          return `f${Type.floatToNumber(value)}`;
 
         case "integer":
-          return `i${value.value}`;
+          return `i${Type.integerToBigInt(value)}`;
 
         case "list":
-          return {t: "l", d: value.data};
+          return {t: "l", d: Type.listToArray(value)};
 
         case "map":
-          return {t: "m", d: Object.values(value.data)};
+          return {t: "m", d: Type.mapEntries(value)};
 
         case "pid":
           return $.#serializeBoxedIdentifier("PID", "p", value, destination);
@@ -57,7 +56,7 @@ export default class Serializer {
           return {t: "r", n: value.node, c: value.creation, i: value.idWords};
 
         case "tuple":
-          return {t: "t", d: value.data};
+          return {t: "t", d: Type.tupleToArray(value)};
       }
 
       const valueType = typeof value;

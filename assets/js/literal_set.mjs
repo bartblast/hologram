@@ -2,6 +2,7 @@
 
 import Bitstring from "./bitstring.mjs";
 import Interpreter from "./interpreter.mjs";
+import Type from "./type.mjs";
 
 // A fixed set of literal terms that answers membership the way strict equality would, one literal
 // at a time. Atoms, integers and floats are looked up by their value and binaries by their text,
@@ -31,18 +32,18 @@ export default class LiteralSet {
       this.#populate();
     }
 
-    switch (term.type) {
+    switch (Type.typeOf(term)) {
       case "atom":
-        return this.#atoms.has(term.value);
+        return this.#atoms.has(Type.atomToString(term));
 
       case "bitstring":
         return this.#hasBitstring(term);
 
       case "float":
-        return this.#floats.has(term.value);
+        return this.#floats.has(Type.floatToNumber(term));
 
       case "integer":
-        return this.#integers.has(term.value);
+        return this.#integers.has(Type.integerToBigInt(term));
 
       default:
         return this.#others.some((literal) =>
@@ -53,12 +54,15 @@ export default class LiteralSet {
 
   // Whether two bitstrings that both hold bytes are made of the same bits.
   static #haveSameBits(bitstring1, bitstring2) {
-    if (bitstring1.leftoverBitCount !== bitstring2.leftoverBitCount) {
+    if (
+      Bitstring.leftoverBitCount(bitstring1) !==
+      Bitstring.leftoverBitCount(bitstring2)
+    ) {
       return false;
     }
 
-    const bytes1 = bitstring1.bytes;
-    const bytes2 = bitstring2.bytes;
+    const bytes1 = Bitstring.toBytes(bitstring1);
+    const bytes2 = Bitstring.toBytes(bitstring2);
 
     if (bytes1.length !== bytes2.length) {
       return false;
@@ -90,9 +94,9 @@ export default class LiteralSet {
 
   #populate() {
     for (const literal of this.#build()) {
-      switch (literal.type) {
+      switch (Type.typeOf(literal)) {
         case "atom":
-          this.#atoms.add(literal.value);
+          this.#atoms.add(Type.atomToString(literal));
           break;
 
         case "bitstring": {
@@ -108,11 +112,11 @@ export default class LiteralSet {
         }
 
         case "float":
-          this.#floats.add(literal.value);
+          this.#floats.add(Type.floatToNumber(literal));
           break;
 
         case "integer":
-          this.#integers.add(literal.value);
+          this.#integers.add(Type.integerToBigInt(literal));
           break;
 
         default:
@@ -126,13 +130,13 @@ export default class LiteralSet {
   // The text of a binary whose bytes are valid UTF-8, null for any other bitstring. A binary that
   // holds only bytes is decoded once: the text stays on the term.
   static #textOf(bitstring) {
-    if (bitstring.leftoverBitCount !== 0) {
+    if (Bitstring.leftoverBitCount(bitstring) !== 0) {
       return null;
     }
 
     Bitstring.maybeSetTextFromBytes(bitstring);
 
-    return bitstring.text === false ? null : bitstring.text;
+    return Bitstring.cachedText(bitstring);
   }
 }
 

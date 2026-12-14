@@ -28,10 +28,7 @@ export default class Deserializer {
       return Type.bitstring("");
     }
 
-    const bitstring = Bitstring.fromHex(serialized.slice(2));
-    bitstring.leftoverBitCount = parseInt(serialized[1]);
-
-    return bitstring;
+    return Bitstring.fromHex(serialized.slice(2), parseInt(serialized[1]));
   }
 
   // The capture is built the way :erlang.make_fun/3 builds one, so it can be called: its one
@@ -162,7 +159,7 @@ export default class Deserializer {
   static #maybeRegisterRegexPattern(map) {
     if (!Type.isStruct(map, "Regex")) return;
 
-    const ref = $.#regexStructField(map, "re_pattern").data[4];
+    const ref = Type.tupleGet($.#regexStructField(map, "re_pattern"), 4);
 
     if (ERTS.regexPatternRegistry.get(ref) !== null) return;
 
@@ -170,7 +167,7 @@ export default class Deserializer {
     const opts = $.#regexStructField(map, "opts");
 
     const result = Interpreter.moduleProxy("re")["compile/2"](source, opts);
-    const compiledRef = result.data[1].data[4];
+    const compiledRef = Type.tupleGet(Type.tupleGet(result, 1), 4);
 
     ERTS.regexPatternRegistry.put(
       ref,
@@ -179,7 +176,7 @@ export default class Deserializer {
   }
 
   static #regexStructField(map, key) {
-    return map.data[Type.encodeMapKey(Type.atom(key))][1];
+    return Type.mapGet(map, Type.atom(key));
   }
 }
 

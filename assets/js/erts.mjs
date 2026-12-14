@@ -24,18 +24,8 @@ export default class ERTS {
     return $.#initPid;
   }
 
-  // Lazy for the same reason INIT_PID is - see above. These were module-scope constants, which
+  // Lazy for the same reason INIT_PID is - see above. This was a module-scope constant, which
   // made erts unloadable whenever a bundle's import order reached it before type.
-  static #refKeyValue = null;
-
-  static get #REF_KEY() {
-    if (!$.#refKeyValue) {
-      $.#refKeyValue = Type.encodeMapKey(Type.atom("ref"));
-    }
-
-    return $.#refKeyValue;
-  }
-
   static #taskMfaValue = null;
 
   static get #TASK_MFA() {
@@ -108,10 +98,10 @@ export default class ERTS {
   // each define identically: fragments name argument positions in order starting at the given
   // number, an "" fragment leaves its position unnamed, and a {general: fragment} fragment names
   // the call as a whole instead of an argument. Fragments are expanded by the calling module's own
-  // expand_error/1, which is the only part the three OTP copies differ in. The entries accumulate
-  // into the given boxed map.
+  // expand_error/1, which is the only part the three OTP copies differ in. Returns the given boxed
+  // map with the entries put in.
   static formatErrorMap(fragments, argumentNumber, map, expandError) {
-    const result = Type.cloneMap(map);
+    let result = map;
     let currentArgumentNumber = argumentNumber;
 
     for (const fragment of fragments) {
@@ -121,18 +111,20 @@ export default class ERTS {
       }
 
       if (typeof fragment === "object" && "general" in fragment) {
-        const generalKey = Type.atom("general");
-
-        result.data[Type.encodeMapKey(generalKey)] = [
-          generalKey,
+        result = Type.mapPut(
+          result,
+          Type.atom("general"),
           expandError(fragment.general),
-        ];
+        );
 
         continue;
       }
 
-      const key = Type.integer(currentArgumentNumber);
-      result.data[Type.encodeMapKey(key)] = [key, expandError(fragment)];
+      result = Type.mapPut(
+        result,
+        Type.integer(currentArgumentNumber),
+        expandError(fragment),
+      );
 
       ++currentArgumentNumber;
     }
@@ -163,7 +155,7 @@ export default class ERTS {
   }
 
   static takePromise(taskStruct) {
-    const ref = taskStruct.data[$.#REF_KEY][1];
+    const ref = Type.mapGet(taskStruct, Type.atom("ref"));
     const promise = $.promiseRegistry.get(ref);
 
     if (promise !== null) {

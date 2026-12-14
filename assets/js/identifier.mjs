@@ -33,13 +33,13 @@ export default class Identifier {
       return {hint: null};
     }
 
-    if (value.data.length < 2) {
+    if (Type.tupleSize(value) < 2) {
       return {
         hint: "an identifier tuple holds an atom and at least one more value",
       };
     }
 
-    const [tag, ...rest] = value.data;
+    const [tag, ...rest] = Type.tupleToArray(value);
 
     if ($.#isReservedAtom(tag)) {
       return {hint: RESERVED_ATOM_HINT};

@@ -92,16 +92,6 @@ export default [
       "test/javascript/type_test.mjs",
 
       // Skip list
-      // #2254 runtime
-      "assets/js/deserializer.mjs",
-      "assets/js/error_overlay.mjs",
-      "assets/js/erts.mjs",
-      "assets/js/identifier.mjs",
-      "assets/js/literal_set.mjs",
-      "assets/js/sequence.mjs",
-      "assets/js/serializer.mjs",
-      "assets/js/stacktrace.mjs",
-      "assets/js/uncaught_error_overlay.mjs",
       // #2255 erts, events and errors
       "assets/js/errors/boxed_error.mjs",
       "assets/js/erts/application_env.mjs",
