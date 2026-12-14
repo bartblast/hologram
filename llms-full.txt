@@ -4455,7 +4455,7 @@ end
 
 ##### Subscription Lifecycle
 
-A subscription is sticky for the page's lifetime and is cleaned up automatically - you don't unsubscribe on navigation or tab close. When the visitor navigates to another page, Hologram drops the subscriptions the old page declared. If the next page re-declares the same subscription (for example, a layout-level subscription that spans a same-layout navigation), it's preserved without any churn. If a command finishes after the visitor has moved to another page, Hologram ignores its `put_subscription` and `delete_subscription` calls, so the page they moved to keeps its own subscriptions.
+A subscription is sticky for the page's lifetime and is cleaned up automatically - you don't unsubscribe on navigation or tab close. When the visitor navigates to another page, Hologram drops the subscriptions the old page declared. If the next page re-declares the same subscription (for example, a layout-level subscription that spans a same-layout navigation), it's preserved without any churn. If a command finishes after the visitor has moved to another page, Hologram ignores its `put_subscription` and `delete_subscription` calls, so the page they moved to keeps its own subscriptions. A few rare timings, like the connection dropping and coming back while the command runs, can still let them through.
 
 Because cleanup is automatic, `delete_subscription` is only needed when you want to remove a subscription mid-page.
 
