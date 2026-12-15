@@ -67,12 +67,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CollectionsTest do
 
     test "set_tuple_element" do
       assert compile([{:set_tuple_element, {:x, 1}, {:x, 0}, 2}], 2) =~
-               "\n{const t = Type.tupleToArray(x0).slice(); t[2] = x1; x0 = Type.tuple(t);}\n"
+               "\nType.tupleSetInPlace(x0, 2, x1);\n"
     end
 
     test "set_tuple_element with a literal value" do
       assert compile([{:set_tuple_element, {:atom, :a}, {:x, 0}, 0}]) =~
-               "\n{const t = Type.tupleToArray(x0).slice(); t[0] = c0; x0 = Type.tuple(t);}\n"
+               "\nType.tupleSetInPlace(x0, 0, c0);\n"
     end
 
     test "update_record with one update writes a 0-based index" do
@@ -392,39 +392,32 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CollectionsTest do
       assert_runs_like_beam(source, [{:rev, [Enum.to_list(1..1_000)]}], tmp_dir)
     end
 
-    # OTP 29's compiler doesn't emit set_tuple_element, so the code is written by hand.
-    # f is {setelement(1, T, a) with element 2 then set to b, T}. g sets element 2 of T itself
-    # while y0 holds T too, which the BEAM never does, to check the tuple in y0 stays unchanged.
+    # OTP 29's compiler doesn't emit set_tuple_element, so the code is written by hand, in the
+    # shape OTP 28 emits for T1 = setelement(3, setelement(2, T, A), B): the setelement/3 result
+    # is moved to y1 before set_tuple_element changes it through x0. f returns
+    # {x0, y1, the tuple passed in}.
     test "set_tuple_element", %{tmp_dir: tmp_dir} do
-      f_body = [
-        {:allocate, 1, 1},
+      body = [
+        {:allocate, 2, 1},
         {:move, {:x, 0}, {:y, 0}},
         {:move, {:x, 0}, {:x, 1}},
         {:move, {:integer, 1}, {:x, 0}},
         {:move, {:atom, :a}, {:x, 2}},
         {:call_ext, 3, {:extfunc, :erlang, :setelement, 3}},
+        {:move, {:x, 0}, {:y, 1}},
         {:set_tuple_element, {:atom, :b}, {:x, 0}, 1},
-        {:put_tuple2, {:x, 0}, {:list, [{:x, 0}, {:y, 0}]}},
-        {:deallocate, 1},
-        :return
-      ]
-
-      g_body = [
-        {:move, {:x, 0}, {:y, 0}},
-        {:set_tuple_element, {:atom, :b}, {:x, 0}, 1},
-        {:put_tuple2, {:x, 0}, {:list, [{:x, 0}, {:y, 0}]}},
+        {:put_tuple2, {:x, 0}, {:list, [{:x, 0}, {:y, 1}, {:y, 0}]}},
+        {:deallocate, 2},
         :return
       ]
 
       beam_file =
         beam_file(:collections_test_set, [
-          %{name: :f, arity: 1, entry: 2, fail: 1, location: nil, body: f_body},
-          %{name: :g, arity: 1, entry: 4, fail: 3, location: nil, body: g_body}
+          %{name: :f, arity: 1, entry: 2, fail: 1, location: nil, body: body}
         ])
 
-      assert run_js(beam_file, [{:f, [{:x, :y, :z}]}, {:g, [{:x, :y, :z}]}], tmp_dir) == [
-               {:ok, {{:a, :b, :z}, {:x, :y, :z}}},
-               {:ok, {{:x, :b, :z}, {:x, :y, :z}}}
+      assert run_js(beam_file, [{:f, [{:x, :y, :z}]}], tmp_dir) == [
+               {:ok, {{:a, :b, :z}, {:a, :b, :z}, {:x, :y, :z}}}
              ]
     end
 
@@ -569,17 +562,20 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CollectionsTest do
       assert_runs_like_beam(source, [{:i, [%{1 => :x}]}, {:i, [%{1.0 => :x}]}], tmp_dir)
     end
 
-    test "is_record on any native record fails for every term", %{tmp_dir: tmp_dir} do
-      source = """
-      -module(collections_test_native_record).
-      -export([nr/1]).
-      nr(X) when is_record(X) -> yes; nr(_) -> no.
-      """
+    # OTP 28 has no native records and rejects is_record/1 in a guard.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "is_record on any native record fails for every term", %{tmp_dir: tmp_dir} do
+        source = """
+        -module(collections_test_native_record).
+        -export([nr/1]).
+        nr(X) when is_record(X) -> yes; nr(_) -> no.
+        """
 
-      binary = compile_erlang(source)
-      assert Enum.any?(bodies(binary).nr, &match?({:test, :is_record, _fail, _src}, &1))
+        binary = compile_erlang(source)
+        assert Enum.any?(bodies(binary).nr, &match?({:test, :is_record, _fail, _src}, &1))
 
-      assert_runs_like_beam(source, [{:nr, [{:r, 1}]}, {:nr, [%{a: 1}]}, {:nr, [:r]}], tmp_dir)
+        assert_runs_like_beam(source, [{:nr, [{:r, 1}]}, {:nr, [%{a: 1}]}, {:nr, [:r]}], tmp_dir)
+      end
     end
   end
 end

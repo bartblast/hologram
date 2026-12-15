@@ -46,14 +46,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Collections do
     {"#{dst} = Type.tupleGet(#{src}, #{index});", new_context}
   end
 
-  # Follows a setelement/3 call whose fresh result no other register holds, which the BEAM then
-  # changes in place. A new tuple in the register gives the same result without changing a term.
-  # The index is 0-based.
+  # The validator allows it only on the fresh tuple a setelement/3 call just returned, which may
+  # since have been moved to other registers. The BEAM changes that tuple in place, so every
+  # register holding it sees the update, and so does the JS. The index is 0-based.
   def encode({:set_tuple_element, value, tuple, index}, context) do
     {[value, tuple], new_context} = operands(context, [value, tuple])
-
-    {"{const t = Type.tupleToArray(#{tuple}).slice(); t[#{index}] = #{value}; " <>
-       "#{tuple} = Type.tuple(t);}", new_context}
+    {"Type.tupleSetInPlace(#{tuple}, #{index}, #{value});", new_context}
   end
 
   # The hint (copy, reuse or inplace) is ignored, since no term is changed in place. The indexes
