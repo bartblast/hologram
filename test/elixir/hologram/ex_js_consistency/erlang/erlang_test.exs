@@ -709,7 +709,35 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.<(arg_1, arg_2) == false
     end
 
-    # TODO: reference, function, port, map, list, bitstring
+    test "map == map" do
+      left = wrap_term(%{a: 1, b: 2})
+      right = wrap_term(%{a: 1, b: 2})
+
+      assert :erlang.<(left, right) == false
+    end
+
+    test "map < map" do
+      left = wrap_term(%{a: 1})
+      right = wrap_term(%{b: 1})
+
+      assert :erlang.<(left, right) == true
+    end
+
+    test "map > map" do
+      left = wrap_term(%{b: 1})
+      right = wrap_term(%{a: 1})
+
+      assert :erlang.<(left, right) == false
+    end
+
+    test "integer < map (always)" do
+      left = wrap_term(1)
+      right = wrap_term(%{a: 1})
+
+      assert :erlang.<(left, right) == true
+    end
+
+    # TODO: reference, function, port, list, bitstring
   end
 
   describe "=/=/2" do
@@ -1125,7 +1153,42 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang."=<"(left, right) == true
     end
 
-    # TODO: reference, function, port, map, bitstring
+    test "map == map" do
+      left = wrap_term(%{a: 1, b: 2})
+      right = wrap_term(%{a: 1, b: 2})
+
+      assert :erlang."=<"(left, right) == true
+    end
+
+    test "map < map" do
+      left = wrap_term(%{a: 1})
+      right = wrap_term(%{b: 1})
+
+      assert :erlang."=<"(left, right) == true
+    end
+
+    test "map > map" do
+      left = wrap_term(%{b: 1})
+      right = wrap_term(%{a: 1})
+
+      assert :erlang."=<"(left, right) == false
+    end
+
+    test "integer < map (always)" do
+      left = wrap_term(1)
+      right = wrap_term(%{a: 1})
+
+      assert :erlang."=<"(left, right) == true
+    end
+
+    test "map with a -0.0 key =< map with a 0.0 key" do
+      left = wrap_term(%{-0.0 => 1})
+      right = wrap_term(%{0.0 => 1})
+
+      assert :erlang."=<"(left, right) == true
+    end
+
+    # TODO: reference, function, port, bitstring
   end
 
   describe "==/2" do
@@ -1428,7 +1491,35 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.>(arg_1, arg_2) == true
     end
 
-    # TODO: reference, function, port, map, list, bitstring
+    test "map == map" do
+      left = wrap_term(%{a: 1, b: 2})
+      right = wrap_term(%{a: 1, b: 2})
+
+      assert :erlang.>(left, right) == false
+    end
+
+    test "map < map" do
+      left = wrap_term(%{a: 1})
+      right = wrap_term(%{b: 1})
+
+      assert :erlang.>(left, right) == false
+    end
+
+    test "map > map" do
+      left = wrap_term(%{b: 1})
+      right = wrap_term(%{a: 1})
+
+      assert :erlang.>(left, right) == true
+    end
+
+    test "integer < map (always)" do
+      left = wrap_term(1)
+      right = wrap_term(%{a: 1})
+
+      assert :erlang.>(left, right) == false
+    end
+
+    # TODO: reference, function, port, list, bitstring
   end
 
   describe ">=/2" do
@@ -1584,7 +1675,42 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.>=(left, right) == true
     end
 
-    # TODO: reference, function, port, map, bitstring
+    test "map == map" do
+      left = wrap_term(%{a: 1, b: 2})
+      right = wrap_term(%{a: 1, b: 2})
+
+      assert :erlang.>=(left, right) == true
+    end
+
+    test "map < map" do
+      left = wrap_term(%{a: 1})
+      right = wrap_term(%{b: 1})
+
+      assert :erlang.>=(left, right) == false
+    end
+
+    test "map > map" do
+      left = wrap_term(%{b: 1})
+      right = wrap_term(%{a: 1})
+
+      assert :erlang.>=(left, right) == true
+    end
+
+    test "integer < map (always)" do
+      left = wrap_term(1)
+      right = wrap_term(%{a: 1})
+
+      assert :erlang.>=(left, right) == false
+    end
+
+    test "map with a -0.0 key >= map with a 0.0 key" do
+      left = wrap_term(%{-0.0 => 1})
+      right = wrap_term(%{0.0 => 1})
+
+      assert :erlang.>=(left, right) == false
+    end
+
+    # TODO: reference, function, port, bitstring
   end
 
   describe "abs/1" do
@@ -6871,6 +6997,94 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error BadMapError,
                    build_bad_map_error_msg(:abc),
                    {:erlang, :map_size, [:abc]}
+    end
+  end
+
+  describe "max/2" do
+    test "returns the first term when it is larger" do
+      left = wrap_term(2)
+      right = wrap_term(1)
+
+      assert :erlang.max(left, right) === 2
+    end
+
+    test "returns the second term when it is larger" do
+      left = wrap_term(1)
+      right = wrap_term(2)
+
+      assert :erlang.max(left, right) === 2
+    end
+
+    test "returns the first term when the terms are equal" do
+      left = wrap_term(1)
+      right = wrap_term(1.0)
+
+      assert :erlang.max(left, right) === 1
+    end
+
+    test "returns the larger term of different types" do
+      left = wrap_term(:a)
+      right = wrap_term(1)
+
+      assert :erlang.max(left, right) === :a
+    end
+
+    test "returns the larger map" do
+      left = wrap_term(%{a: 1})
+      right = wrap_term(%{b: 1})
+
+      assert :erlang.max(left, right) === %{b: 1}
+    end
+
+    test "returns the first map when the maps are equal" do
+      left = wrap_term(%{a: 1})
+      right = wrap_term(%{a: 1.0})
+
+      assert :erlang.max(left, right) === %{a: 1}
+    end
+  end
+
+  describe "min/2" do
+    test "returns the first term when it is smaller" do
+      left = wrap_term(1)
+      right = wrap_term(2)
+
+      assert :erlang.min(left, right) === 1
+    end
+
+    test "returns the second term when it is smaller" do
+      left = wrap_term(2)
+      right = wrap_term(1)
+
+      assert :erlang.min(left, right) === 1
+    end
+
+    test "returns the first term when the terms are equal" do
+      left = wrap_term(1)
+      right = wrap_term(1.0)
+
+      assert :erlang.min(left, right) === 1
+    end
+
+    test "returns the smaller term of different types" do
+      left = wrap_term(:a)
+      right = wrap_term(1)
+
+      assert :erlang.min(left, right) === 1
+    end
+
+    test "returns the smaller map" do
+      left = wrap_term(%{b: 1})
+      right = wrap_term(%{a: 1})
+
+      assert :erlang.min(left, right) === %{a: 1}
+    end
+
+    test "returns the first map when the maps are equal" do
+      left = wrap_term(%{a: 1})
+      right = wrap_term(%{a: 1.0})
+
+      assert :erlang.min(left, right) === %{a: 1}
     end
   end
 
