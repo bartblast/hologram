@@ -714,6 +714,114 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
     end
   end
 
+  describe "erfc/1" do
+    test "float" do
+      number = wrap_term(0.5)
+      assert :math.erfc(number) == 0.4795001221869535
+    end
+
+    test "integer" do
+      number = wrap_term(4)
+      assert :math.erfc(number) == 1.541725790028002e-8
+    end
+
+    test "float below 2^-56" do
+      number = wrap_term(1.0e-17)
+      assert :math.erfc(number) == 1.0
+    end
+
+    test "positive float below 1/4" do
+      number = wrap_term(0.1)
+      assert :math.erfc(number) == 0.8875370839817152
+    end
+
+    test "negative float above -0.84375" do
+      number = wrap_term(-0.5)
+      assert :math.erfc(number) == 1.5204998778130465
+    end
+
+    test "positive float in [0.84375, 1.25)" do
+      number = wrap_term(0.875)
+      assert :math.erfc(number) == 0.21592493894014034
+    end
+
+    test "negative float in [0.84375, 1.25)" do
+      number = wrap_term(-0.875)
+      assert :math.erfc(number) == 1.7840750610598597
+    end
+
+    test "positive float in [1.25, 1/0.35)" do
+      number = wrap_term(1.5)
+      assert :math.erfc(number) == 0.033894853524689274
+    end
+
+    test "negative float in [1.25, 1/0.35)" do
+      number = wrap_term(-1.5)
+      assert :math.erfc(number) == 1.9661051464753108
+    end
+
+    test "positive float in [1/0.35, 28)" do
+      number = wrap_term(4.0)
+      assert :math.erfc(number) == 1.541725790028002e-8
+    end
+
+    test "negative float in [1/0.35, 6)" do
+      number = wrap_term(-4.0)
+      assert :math.erfc(number) == 1.999999984582742
+    end
+
+    test "negative float below -6" do
+      number = wrap_term(-10.0)
+      assert :math.erfc(number) == 2.0
+    end
+
+    test "positive float at least 28" do
+      number = wrap_term(30.0)
+      assert :math.erfc(number) == 0.0
+    end
+
+    test "negative float at most -28" do
+      number = wrap_term(-30.0)
+      assert :math.erfc(number) == 2.0
+    end
+
+    test "integer too big for a float" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :erfc, [Integer.pow(2, 1100)]}
+    end
+
+    test "non-number argument" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a number"),
+                   {:math, :erfc, [:abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :math.erfc(:abc)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :erfc, [:abc], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+
+    test "error frame carries args and error_info for an integer too big for a float" do
+      number = Integer.pow(2, 1100)
+
+      top_frame =
+        try do
+          :math.erfc(number)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :erfc, [number], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+  end
+
   describe "exp/1" do
     test "positive float" do
       number = 2.0

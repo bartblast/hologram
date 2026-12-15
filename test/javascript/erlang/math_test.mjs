@@ -937,6 +937,138 @@ describe("Erlang_Math", () => {
     });
   });
 
+  describe("erfc/1", () => {
+    const erfc = Erlang_Math["erfc/1"];
+
+    it("float", () => {
+      const result = erfc(Type.float(0.5));
+
+      assert.deepStrictEqual(result, Type.float(0.4795001221869535));
+    });
+
+    it("integer", () => {
+      const result = erfc(Type.integer(4));
+
+      assert.deepStrictEqual(result, Type.float(1.541725790028002e-8));
+    });
+
+    it("float below 2^-56", () => {
+      const result = erfc(Type.float(1.0e-17));
+
+      assert.deepStrictEqual(result, Type.float(1.0));
+    });
+
+    it("positive float below 1/4", () => {
+      const result = erfc(Type.float(0.1));
+
+      assert.deepStrictEqual(result, Type.float(0.8875370839817152));
+    });
+
+    it("negative float above -0.84375", () => {
+      const result = erfc(Type.float(-0.5));
+
+      assert.deepStrictEqual(result, Type.float(1.5204998778130465));
+    });
+
+    it("positive float in [0.84375, 1.25)", () => {
+      const result = erfc(Type.float(0.875));
+
+      assert.deepStrictEqual(result, Type.float(0.21592493894014034));
+    });
+
+    it("negative float in [0.84375, 1.25)", () => {
+      const result = erfc(Type.float(-0.875));
+
+      assert.deepStrictEqual(result, Type.float(1.7840750610598597));
+    });
+
+    it("positive float in [1.25, 1/0.35)", () => {
+      const result = erfc(Type.float(1.5));
+
+      assert.deepStrictEqual(result, Type.float(0.033894853524689274));
+    });
+
+    it("negative float in [1.25, 1/0.35)", () => {
+      const result = erfc(Type.float(-1.5));
+
+      assert.deepStrictEqual(result, Type.float(1.9661051464753108));
+    });
+
+    it("positive float in [1/0.35, 28)", () => {
+      const result = erfc(Type.float(4.0));
+
+      assert.deepStrictEqual(result, Type.float(1.541725790028002e-8));
+    });
+
+    it("negative float in [1/0.35, 6)", () => {
+      const result = erfc(Type.float(-4.0));
+
+      assert.deepStrictEqual(result, Type.float(1.999999984582742));
+    });
+
+    it("negative float below -6", () => {
+      const result = erfc(Type.float(-10.0));
+
+      assert.deepStrictEqual(result, Type.float(2.0));
+    });
+
+    it("positive float at least 28", () => {
+      const result = erfc(Type.float(30.0));
+
+      assert.deepStrictEqual(result, Type.float(0.0));
+    });
+
+    it("negative float at most -28", () => {
+      const result = erfc(Type.float(-30.0));
+
+      assert.deepStrictEqual(result, Type.float(2.0));
+    });
+
+    it("integer too big for a float", () => {
+      assertBoxedError(
+        () => erfc(Type.integer(2n ** 1100n)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
+    });
+
+    it("non-number argument", () => {
+      assertBoxedError(
+        () => erfc(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a number"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        erfc(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        mathErrorFrame("erfc", Type.list([Type.atom("abc")])),
+      ]);
+    });
+
+    it("error frame carries args and error_info for an integer too big for a float", () => {
+      let caught;
+
+      try {
+        erfc(Type.integer(2n ** 1100n));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        mathErrorFrame("erfc", Type.list([Type.integer(2n ** 1100n)])),
+      ]);
+    });
+  });
+
   describe("exp/1", () => {
     const exp = Erlang_Math["exp/1"];
 
