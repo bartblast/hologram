@@ -444,6 +444,30 @@ describe("Bitstring", () => {
         ]);
       });
 
+      it("<<1:N, 1:S>>, N = 2^35 + 1, S = a: the size check of a later segment comes first", () => {
+        assertBuildError(
+          [
+            integer(1, Type.integer(1), Type.integer(2n ** 35n + 1n)),
+            integer(2, Type.integer(1), atomA),
+          ],
+          "badarg",
+          [2, "integer", "size", atomA],
+        );
+      });
+
+      it("<<1:N, 1:S>>, N = 1 bsl 59, S = a: the BEAM's limit comes first", () => {
+        const size = Type.integer(2n ** 59n);
+
+        assertBuildError(
+          [
+            integer(1, Type.integer(1), size),
+            integer(2, Type.integer(1), atomA),
+          ],
+          "system_limit",
+          [1, "integer", "size", size],
+        );
+      });
+
       it("segment of 2^32 + 1 bytes", () => {
         const size = Type.integer(2n ** 32n + 1n);
 

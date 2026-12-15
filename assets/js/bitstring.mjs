@@ -57,6 +57,13 @@ export default class Bitstring {
       }
     }
 
+    // The BEAM allocates the result here, and crashes trying for anything near the BEAM's size
+    // limits. No browser allocates more than 2^32 bytes, so a segment over that raises the BEAM's
+    // system_limit, and the encoders never start on a size they couldn't finish.
+    for (const segment of segments) {
+      $.#checkBuildSegmentAllocation(segment);
+    }
+
     for (const segment of segments) {
       $.#checkBuildSegmentSecondPass(segment);
     }
@@ -1334,18 +1341,35 @@ export default class Bitstring {
     }
   }
 
+  static #checkBuildSegmentAllocation([type, index, unit, , , size]) {
+    if (
+      type !== "append" &&
+      size !== null &&
+      $.#buildSegmentBitCount(unit, size) > 2n ** 35n
+    ) {
+      Interpreter.raiseBitstringConstructionError(
+        index,
+        type,
+        "size",
+        size,
+        "system_limit",
+      );
+    }
+  }
+
   static #checkBuildSegmentFirstPass([type, index, unit, , value, size]) {
     if (size !== null) {
       if (!Type.isInteger(size) || Type.integerToBigInt(size) < 0n) {
         Interpreter.raiseBitstringConstructionError(index, type, "size", size);
       }
 
-      // The BEAM raises system_limit for a size of 2^59 or more, and with a unit above 1 for a size
-      // of 2^52 or more (on ARM) or one whose bit count overflows 64 bits (on x86). It tries to
-      // allocate anything smaller, which crashes it long before then. No browser allocates more than
-      // 2^32 bytes, so any segment over that raises system_limit here, which also covers every size
-      // the BEAM rejects, and the encoders never start on a size they couldn't finish.
-      if ($.#buildSegmentBitCount(unit, size) > 2n ** 35n) {
+      // The BEAM raises system_limit here for a size of 2^59 or more, and with a unit above 1 for a
+      // size of 2^52 or more on ARM, or one whose bit count overflows 64 bits on x86. This follows
+      // x86, which CI runs on. The browser's own limit is checked after this pass, see build().
+      if (
+        Type.integerToBigInt(size) >= 2n ** 59n ||
+        $.#buildSegmentBitCount(unit, size) >= 2n ** 64n
+      ) {
         Interpreter.raiseBitstringConstructionError(
           index,
           type,
