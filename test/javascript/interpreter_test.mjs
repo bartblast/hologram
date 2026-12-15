@@ -6809,6 +6809,23 @@ describe("Interpreter", () => {
         assert.equal(result, "[#nr:point{x = 1,y = 2}, 3]");
       });
 
+      it("inside a list, over 80 chars", () => {
+        const record = nativeRecordFixture([
+          Type.bitstring("a".repeat(40)),
+          Type.bitstring("b".repeat(40)),
+        ]);
+
+        const result = Interpreter.inspect(
+          Type.list([record, Type.integer(1)]),
+        );
+
+        assert.equal(
+          result,
+          '[#nr:point{x = <<"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">>,\n' +
+            '          y = <<"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb">>}, 1]',
+        );
+      });
+
       it("inside a map", () => {
         const term = Type.map([[Type.atom("a"), nativeRecordFixture()]]);
         const result = Interpreter.inspect(term);

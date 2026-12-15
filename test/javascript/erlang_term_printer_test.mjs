@@ -94,10 +94,188 @@ describe("ErlangTermPrinter", () => {
           ]),
         ]);
 
-        // On the BEAM this one goes past 80 columns, so its y field goes on the next line there.
         assert.equal(
           ErlangTermPrinter.print(record),
-          '#nr:point{x = <<"ab">>,y = {a,<<"b">>,1.5e20,-0.0,\'Elixir.Foo\',[1|2],<<1:3>>,#{b => [1]}}}',
+          '#nr:point{x = <<"ab">>,\n' +
+            "          y = {a,<<\"b\">>,1.5e20,-0.0,'Elixir.Foo',[1|2],<<1:3>>,#{b => [1]}}}",
+        );
+      });
+    });
+
+    describe("line breaks", () => {
+      const ints = (from, to) =>
+        Array.from({length: to - from + 1}, (_, index) =>
+          Type.integer(from + index),
+        );
+
+      const text = (char, count) => Type.bitstring(char.repeat(count));
+
+      const print = (values, options) =>
+        ErlangTermPrinter.print(nativeRecordFixture(values, options));
+
+      it("78 chars, on one line", () => {
+        assert.equal(
+          print([text("a", 30), text("b", 16)]),
+          '#nr:point{x = <<"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">>,y = <<"bbbbbbbbbbbbbbbb">>}',
+        );
+      });
+
+      it("79 chars", () => {
+        assert.equal(
+          print([text("a", 30), text("b", 17)]),
+          '#nr:point{x = <<"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">>,\n' +
+            '          y = <<"bbbbbbbbbbbbbbbbb">>}',
+        );
+      });
+
+      it("long binary", () => {
+        const bytes = Array.from({length: 40}, () => [1, 200]).flat();
+
+        assert.equal(
+          print([Bitstring.fromBytes(bytes), Type.integer(1)]),
+          "#nr:point{x = <<1,200,1,200,1,200,1,200,1,200,1,200,1,200,1,200,1,200,1,200,1,\n" +
+            "                200,1,200,1,200,1,200,1,200,1,200,1,200,1,200,1,200,1,200,1,\n" +
+            "                200,1,200,1,200,1,200,1,200,1,200,1,200,1,200,1,200,1,200,1,\n" +
+            "                200,1,200,1,200,1,200,1,200,1,200,1,200,1,200,1,200,1,200>>,\n" +
+            "          y = 1}",
+        );
+      });
+
+      it("long list", () => {
+        assert.equal(
+          print([Type.list(ints(1000, 1030)), Type.integer(2)]),
+          "#nr:point{x = [1000,1001,1002,1003,1004,1005,1006,1007,1008,1009,1010,1011,\n" +
+            "               1012,1013,1014,1015,1016,1017,1018,1019,1020,1021,1022,1023,\n" +
+            "               1024,1025,1026,1027,1028,1029,1030],\n" +
+            "          y = 2}",
+        );
+      });
+
+      it("improper list with a tail that breaks", () => {
+        const list = Type.improperList([
+          ...ints(1, 2),
+          Type.tuple([text("a", 40), text("b", 40)]),
+        ]);
+
+        assert.equal(
+          print([list, Type.integer(0)]),
+          "#nr:point{x = [1,2|\n" +
+            '               {<<"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">>,\n' +
+            '                <<"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb">>}],\n' +
+            "          y = 0}",
+        );
+      });
+
+      it("tuple", () => {
+        const tuple = Type.tuple(
+          ints(1, 14).map((int) =>
+            Type.integer(Type.integerToNumber(int) * 1000),
+          ),
+        );
+
+        assert.equal(
+          print([tuple, Type.integer(0)]),
+          "#nr:point{x = {1000,2000,3000,4000,5000,6000,7000,8000,9000,10000,11000,12000,\n" +
+            "               13000,14000},\n" +
+            "          y = 0}",
+        );
+      });
+
+      it("tuple tagged with an atom", () => {
+        const tuple = Type.tuple([
+          Type.atom("error"),
+          text("a", 40),
+          text("b", 40),
+        ]);
+
+        assert.equal(
+          print([tuple, Type.integer(0)]),
+          '#nr:point{x = {error,<<"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">>,\n' +
+            '                     <<"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb">>},\n' +
+            "          y = 0}",
+        );
+      });
+
+      it("map", () => {
+        const map = Type.map([
+          [Type.integer(1), text("a", 40)],
+          [Type.integer(2), text("b", 40)],
+        ]);
+
+        assert.equal(
+          print([map, Type.integer(0)]),
+          '#nr:point{x = #{1 => <<"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">>,\n' +
+            '                2 => <<"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb">>},\n' +
+            "          y = 0}",
+        );
+      });
+
+      it("map pair whose value goes on the next line", () => {
+        const map = Type.map([
+          [Type.tuple([text("k", 50)]), Type.tuple([text("v", 50)])],
+        ]);
+
+        assert.equal(
+          print([map, Type.integer(0)]),
+          '#nr:point{x = #{{<<"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk">>} =>\n' +
+            '                    {<<"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv">>}},\n' +
+            "          y = 0}",
+        );
+      });
+
+      it("nested records", () => {
+        const record = nativeRecordFixture([text("a", 30), text("b", 30)]);
+
+        assert.equal(
+          print([record, nativeRecordFixture()]),
+          '#nr:point{x = #nr:point{x = <<"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">>,\n' +
+            '                        y = <<"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb">>},\n' +
+            "          y = #nr:point{x = 1,y = 2}}",
+        );
+      });
+
+      // The fields go on their own lines once their indent would pass the tag indent of 4.
+      it("long names", () => {
+        assert.equal(
+          print([Type.list(ints(1, 40))], {
+            module: "Elixir.My.Application.Records",
+            name: "a_rather_long_record_name",
+            fieldNames: ["a_very_long_field_name_that_goes_on"],
+          }),
+          "#'Elixir.My.Application.Records':a_rather_long_record_name{\n" +
+            "    a_very_long_field_name_that_goes_on =\n" +
+            "        [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,\n" +
+            "         27,28,29,30,31,32,33,34,35,36,37,38,39,40]}",
+        );
+      });
+
+      // Six levels in, no tag indent keeps every line in reach, so the indent falls back to 1.
+      it("deep nesting", () => {
+        const options = {name: "a_rather_long_record_name"};
+
+        const record = [1, 2, 3, 4, 5, 6].reduce(
+          (inner, level) =>
+            nativeRecordFixture([inner, text("y", 10 * (level % 3))], options),
+          Type.integer(1),
+        );
+
+        assert.equal(
+          ErlangTermPrinter.print(record),
+          "#nr:a_rather_long_record_name{\n" +
+            " x =\n" +
+            "  #nr:a_rather_long_record_name{\n" +
+            "   x =\n" +
+            "    #nr:a_rather_long_record_name{\n" +
+            "     x =\n" +
+            "      #nr:a_rather_long_record_name{\n" +
+            "       x =\n" +
+            "        #nr:a_rather_long_record_name{\n" +
+            '         x = #nr:a_rather_long_record_name{x = 1,y = <<"yyyyyyyyyy">>},\n' +
+            '         y = <<"yyyyyyyyyyyyyyyyyyyy">>},\n' +
+            "       y = <<>>},\n" +
+            '     y = <<"yyyyyyyyyy">>},\n' +
+            '   y = <<"yyyyyyyyyyyyyyyyyyyy">>},\n' +
+            " y = <<>>}",
         );
       });
     });
