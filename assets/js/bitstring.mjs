@@ -284,7 +284,8 @@ export default class Bitstring {
 
       if (bsBitCount === 0) continue;
 
-      const byteOffset = bitOffset >>> 3; // Integer division by 8
+      // Not >>> 3, which wraps past 2^32 bits (512 MiB)
+      const byteOffset = Math.floor(bitOffset / 8);
 
       if (bitOffset % 8 === 0) {
         // If we're at a byte boundary, we can use a fast path
