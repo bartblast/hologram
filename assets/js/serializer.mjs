@@ -12,6 +12,8 @@ Release 0.13.0: switched to version 4 - a bitstring that is a valid string is wr
 by the string, and a plain JavaScript string as "j" followed by the string. Version 3 wrote every
 bitstring as hex and marked a plain JavaScript string with "s".
 Unreleased: an improper list is written with the "il" tag, its last tail as the last item.
+Unreleased: a native record is written with the "nr" tag, its fields as name-value pairs in
+declaration order.
 */
 
 export default class Serializer {
@@ -49,6 +51,21 @@ export default class Serializer {
 
         case "map":
           return {t: "m", d: Type.mapEntries(value)};
+
+        // Pairs keep the declaration order, which is part of a record's identity. They're new
+        // arrays, so the definition's and the record's own arrays stay untouched.
+        case "native_record": {
+          const fieldNames = Type.nativeRecordFieldNames(value);
+          const values = Type.nativeRecordValues(value);
+
+          return {
+            t: "nr",
+            m: Type.nativeRecordModule(value),
+            n: Type.nativeRecordName(value),
+            e: Type.boolean(Type.nativeRecordIsExported(value)),
+            d: fieldNames.map((fieldName, index) => [fieldName, values[index]]),
+          };
+        }
 
         case "pid":
           return $.#serializeBoxedIdentifier("PID", "p", value, destination);
@@ -133,6 +150,7 @@ export default class Serializer {
       (value === "il" ||
         value === "l" ||
         value === "m" ||
+        value === "nr" ||
         value === "r" ||
         value === "t")
     ) {

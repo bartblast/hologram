@@ -410,6 +410,32 @@ describe("Deserializer", () => {
         });
       });
 
+      describe("native record", () => {
+        const term = nativeRecordFixture(
+          [Type.bitstring("b"), Type.integer(1)],
+          {isExported: false, fieldNames: ["y", "x"]},
+        );
+
+        for (const destination of ["server", "client"]) {
+          it(`top-level, to the ${destination}`, () => {
+            const deserialized = deserialize(serialize(term, destination));
+
+            assert.isTrue(Interpreter.isStrictlyEqual(deserialized, term));
+          });
+
+          it(`in a record, to the ${destination}`, () => {
+            const outer = nativeRecordFixture([term], {
+              name: "line",
+              fieldNames: ["from"],
+            });
+
+            const deserialized = deserialize(serialize(outer, destination));
+
+            assert.isTrue(Interpreter.isStrictlyEqual(deserialized, outer));
+          });
+        }
+      });
+
       describe("pid", () => {
         const term = Type.pid('my_node@my_"host', [0, 11, 222], "server");
 

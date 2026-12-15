@@ -437,6 +437,118 @@ defmodule Hologram.Runtime.DeserializerTest do
     end
   end
 
+  if String.to_integer(System.otp_release()) >= 29 do
+    describe "version 4, native records" do
+      # Field order not alphabetical on purpose: the pairs give the declaration order.
+      defp record_data(name, exported?, pairs) do
+        %{"t" => "nr", "m" => "anr", "n" => "a#{name}", "e" => "a#{exported?}", "d" => pairs}
+      end
+
+      test "exported record, fields in declaration order" do
+        data = record_data(:point, true, [["ay", "sb"], ["ax", "i1"]])
+        expected = :records.create(:nr, :point, [y: "b", x: 1], %{is_exported: true})
+
+        assert deserialize(4, data) === expected
+      end
+
+      test "unexported record" do
+        data = record_data(:point, false, [["ax", "i1"], ["ay", "i2"]])
+        expected = :records.create(:nr, :point, [x: 1, y: 2], %{is_exported: false})
+
+        assert deserialize(4, data) === expected
+      end
+
+      test "empty record" do
+        data = record_data(:empty, true, [])
+        expected = :records.create(:nr, :empty, [], %{is_exported: true})
+
+        assert deserialize(4, data) === expected
+      end
+
+      test "collections as values" do
+        data =
+          record_data(:point, true, [
+            ["ax", %{"t" => "l", "d" => ["i1"]}],
+            ["ay", %{"t" => "m", "d" => [["aa", %{"t" => "t", "d" => ["i2"]}]]}]
+          ])
+
+        expected = :records.create(:nr, :point, [x: [1], y: %{a: {2}}], %{is_exported: true})
+
+        assert deserialize(4, data) === expected
+      end
+
+      test "record in a list" do
+        data = %{"t" => "l", "d" => [record_data(:point, true, [["ax", "i1"]])]}
+        expected = [:records.create(:nr, :point, [x: 1], %{is_exported: true})]
+
+        assert deserialize(4, data) === expected
+      end
+
+      test "record as a map key" do
+        data = %{"t" => "m", "d" => [[record_data(:point, true, [["ax", "i1"]]), "sheld"]]}
+        expected = %{:records.create(:nr, :point, [x: 1], %{is_exported: true}) => "held"}
+
+        assert deserialize(4, data) === expected
+      end
+
+      test "record in a record" do
+        data = record_data(:line, true, [["afrom", record_data(:point, true, [["ax", "i1"]])]])
+        point = :records.create(:nr, :point, [x: 1], %{is_exported: true})
+        expected = :records.create(:nr, :line, [from: point], %{is_exported: true})
+
+        assert deserialize(4, data) === expected
+      end
+
+      test "Hologram.Query struct inside a record" do
+        query = %Hologram.Query{entity: Module1, trust: true}
+        record = :records.create(:nr, :point, [x: query], %{is_exported: true})
+
+        json = Serializer.serialize!(record)
+
+        assert_error Hologram.MisuseError,
+                     "a %Hologram.Query{} can't be sent to the server - send the values it is built from and build the query in the command",
+                     fn -> deserialize(json) end
+      end
+
+      test "refuses a module, name or field that doesn't exist" do
+        missing = "a#{missing_name("deserializer_missing_")}"
+
+        module_data = %{record_data(:point, true, [["ax", "i1"]]) | "m" => missing}
+        name_data = %{record_data(:point, true, [["ax", "i1"]]) | "n" => missing}
+        field_data = record_data(:point, true, [[missing, "i1"]])
+
+        assert_raise ArgumentError, fn -> deserialize(4, module_data) end
+        assert_raise ArgumentError, fn -> deserialize(4, name_data) end
+        assert_raise ArgumentError, fn -> deserialize(4, field_data) end
+      end
+
+      test "refuses a forged duplicate field" do
+        data = record_data(:point, true, [["ax", "i1"], ["ax", "i2"]])
+
+        assert_raise ArgumentError, fn -> deserialize(4, data) end
+      end
+
+      test "stored record" do
+        record = :records.create(:nr, :point, [y: "b", x: 1], %{is_exported: false})
+
+        assert record
+               |> Serializer.serialize_for_storage!()
+               |> deserialize_stored() === record
+      end
+
+      test "stored record whose module doesn't exist yet" do
+        name = missing_name("deserializer_missing_")
+        json = ~s'[4,{"t":"nr","m":"a#{name}","n":"apoint","e":"atrue","d":[["ax","i1"]]}]'
+
+        record = deserialize_stored(json)
+        module = String.to_existing_atom(name)
+        expected = :records.create(module, :point, [x: 1], %{is_exported: true})
+
+        assert record === expected
+      end
+    end
+  end
+
   describe "version 3" do
     test "top-level data, raw JSON" do
       assert deserialize(~s'[3,"axyz"]') == :xyz
