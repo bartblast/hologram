@@ -1068,6 +1068,28 @@ defmodule Hologram.ExJsConsistency.Erlang.StringTest do
       assert :string.titlecase([""]) == []
     end
 
+    # Section: with improper list whose tail is a binary
+
+    test "keeps a tail that isn't valid UTF-8 after a ligature" do
+      assert :string.titlecase([64_256 | <<255, 254>>]) == [~c"Ff", <<255, 254>>]
+    end
+
+    test "keeps a tail that isn't valid UTF-8 after a codepoint" do
+      assert :string.titlecase([97 | <<255>>]) == [65, <<255>>]
+    end
+
+    test "keeps a valid tail after a codepoint" do
+      assert :string.titlecase([97 | <<98>>]) == [65, "b"]
+    end
+
+    test "keeps a valid tail after a ligature" do
+      assert :string.titlecase([64_256 | <<98>>]) == [~c"Ff", "b"]
+    end
+
+    test "drops an empty tail after a ligature" do
+      assert :string.titlecase([64_256 | <<>>]) == ~c"Ff"
+    end
+
     # Section: with nested list
 
     test "processes nested list with single integer, rest is single integer" do

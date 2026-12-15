@@ -2035,6 +2035,103 @@ describe("Erlang_String", () => {
       });
     });
 
+    describe("with improper list whose tail is a binary", () => {
+      it("keeps a tail that isn't valid UTF-8 after a ligature, tail never read as text", () => {
+        const input = Type.improperList([
+          Type.integer(64_256),
+          Bitstring.fromBytes([255, 254]),
+        ]);
+
+        const result = titlecase(input);
+
+        assert.deepStrictEqual(
+          result,
+          Type.list([
+            Type.list([Type.integer(70), Type.integer(102)]),
+            Bitstring.fromBytes([255, 254]),
+          ]),
+        );
+      });
+
+      it("keeps a tail that isn't valid UTF-8 after a ligature, tail already read as text", () => {
+        const tail = Bitstring.fromBytes([255, 254]);
+        Bitstring.toText(tail);
+
+        const input = Type.improperList([Type.integer(64_256), tail]);
+        const result = titlecase(input);
+
+        const expectedTail = Bitstring.fromBytes([255, 254]);
+        Bitstring.toText(expectedTail);
+
+        assert.deepStrictEqual(
+          result,
+          Type.list([
+            Type.list([Type.integer(70), Type.integer(102)]),
+            expectedTail,
+          ]),
+        );
+      });
+
+      it("keeps a tail that isn't valid UTF-8 after a codepoint", () => {
+        const input = Type.improperList([
+          Type.integer(97),
+          Bitstring.fromBytes([255]),
+        ]);
+
+        const result = titlecase(input);
+
+        assert.deepStrictEqual(
+          result,
+          Type.list([Type.integer(65), Bitstring.fromBytes([255])]),
+        );
+      });
+
+      it("keeps a valid tail held as bytes after a codepoint", () => {
+        const input = Type.improperList([
+          Type.integer(97),
+          Bitstring.fromBytes([98]),
+        ]);
+
+        const result = titlecase(input);
+
+        assert.deepStrictEqual(
+          result,
+          Type.list([Type.integer(65), Bitstring.fromBytes([98])]),
+        );
+      });
+
+      it("keeps a valid tail held as bytes after a ligature", () => {
+        const input = Type.improperList([
+          Type.integer(64_256),
+          Bitstring.fromBytes([98]),
+        ]);
+
+        const result = titlecase(input);
+
+        assert.deepStrictEqual(
+          result,
+          Type.list([
+            Type.list([Type.integer(70), Type.integer(102)]),
+            Bitstring.fromBytes([98]),
+          ]),
+        );
+      });
+
+      it("drops an empty tail held as bytes after a ligature", () => {
+        const input = Type.improperList([
+          Type.integer(64_256),
+          Bitstring.fromBytes([]),
+        ]);
+
+        const result = titlecase(input);
+
+        assert.deepStrictEqual(
+          result,
+          Type.list([Type.integer(70), Type.integer(102)]),
+        );
+      });
+    });
+
     describe("with nested list", () => {
       it("processes nested list with single integer, rest is single integer", () => {
         const input = Type.list([

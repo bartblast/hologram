@@ -709,7 +709,7 @@ const Erlang_String = {
         uppercasedCodepoints.length > 1 &&
         firstRest &&
         Type.isBitstring(firstRest) &&
-        firstRest.text.length > 0
+        !Bitstring.isEmpty(firstRest)
       ) {
         return Type.list([Type.list(uppercasedCodepoints), ...rest]);
       }
@@ -718,7 +718,7 @@ const Erlang_String = {
       if (
         rest.length === 1 &&
         Type.isBitstring(firstRest) &&
-        firstRest.text.length === 0
+        Bitstring.isEmpty(firstRest)
       ) {
         return Type.list([...uppercasedCodepoints]);
       }
