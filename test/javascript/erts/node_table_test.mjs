@@ -1,5 +1,7 @@
 "use strict";
 
+/* eslint-disable hologram/no-term-field-access -- ApplicationEnv.data and NodeTable.data are JS Maps, not terms */
+
 import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
 
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
