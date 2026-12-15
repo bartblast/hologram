@@ -100,35 +100,43 @@ export default class CallStack {
   // in the {module, function, arity_or_args, location} shape - the OTP error formatters that
   // consume one accept nothing else.
   static unboxTopFrame(stacktrace) {
-    if (
-      !Type.isList(stacktrace) ||
-      stacktrace.data.length === 0 ||
-      !Type.isTuple(stacktrace.data[0]) ||
-      stacktrace.data[0].data.length !== 4
-    ) {
+    if (!Type.isList(stacktrace) || Type.isEmptyList(stacktrace)) {
+      return null;
+    }
+
+    const head = Type.listHead(stacktrace);
+
+    if (!Type.isTuple(head) || Type.tupleSize(head) !== 4) {
       return null;
     }
 
     const [module, functionName, arityOrArgs, location] =
-      stacktrace.data[0].data;
-
-    const errorInfoEntry = Type.isList(location)
-      ? location.data.find(
-          (entry) =>
-            Type.isTuple(entry) &&
-            entry.data.length === 2 &&
-            Type.isAtom(entry.data[0]) &&
-            entry.data[0].value === "error_info" &&
-            Type.isMap(entry.data[1]),
-        )
-      : undefined;
+      Type.tupleToArray(head);
 
     return {
       arityOrArgs,
-      errorInfo: errorInfoEntry ? errorInfoEntry.data[1] : null,
+      errorInfo: Type.isList(location) ? $.#findErrorInfo(location) : null,
       function: functionName,
       module,
     };
+  }
+
+  // Returns the map of the first {:error_info, map} entry in a location list, or null when there
+  // is none.
+  static #findErrorInfo(location) {
+    for (const entry of Type.listItems(location)) {
+      if (
+        Type.isTuple(entry) &&
+        Type.tupleSize(entry) === 2 &&
+        Type.isAtom(Type.tupleGet(entry, 0)) &&
+        Type.atomToString(Type.tupleGet(entry, 0)) === "error_info" &&
+        Type.isMap(Type.tupleGet(entry, 1))
+      ) {
+        return Type.tupleGet(entry, 1);
+      }
+    }
+
+    return null;
   }
 }
 

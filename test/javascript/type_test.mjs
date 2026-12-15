@@ -2590,6 +2590,20 @@ describe("Type", () => {
     });
   });
 
+  describe("tupleSetInPlace()", () => {
+    it("sets the element in the given tuple", () => {
+      const tuple = Type.tuple([Type.integer(1), Type.atom("a")]);
+      const result = Type.tupleSetInPlace(tuple, 1, Type.atom("b"));
+
+      assert.isUndefined(result);
+
+      assert.deepStrictEqual(
+        tuple,
+        Type.tuple([Type.integer(1), Type.atom("b")]),
+      );
+    });
+  });
+
   describe("tupleSize()", () => {
     it("empty tuple", () => {
       assert.equal(Type.tupleSize(Type.tuple()), 0);

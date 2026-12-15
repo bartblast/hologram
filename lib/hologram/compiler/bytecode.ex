@@ -29,6 +29,8 @@ defmodule Hologram.Compiler.Bytecode do
        registered without a file or line,
     6. never change a term in place: each constant is one JS object shared by every call, so
        neither compiled code nor the runtime functions it calls may mutate a term they get.
+       The one exception is `set_tuple_element`, which changes the fresh tuple
+       `erlang:setelement/3` just returned, as the BEAM does.
   """
 
   alias Hologram.Compiler.Bytecode.BeamFile

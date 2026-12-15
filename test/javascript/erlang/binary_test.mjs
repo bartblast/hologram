@@ -170,7 +170,7 @@ describe("Erlang_Binary", () => {
         const result = compilePattern(patternHello);
 
         assert.isTrue(Type.isCompiledPattern(result));
-        assert.equal(result.data[0].value, "bm");
+        assert.equal(Type.atomToString(Type.tupleGet(result, 0)), "bm");
       });
 
       it("list of binary patterns returns Aho-Corasick compiled pattern tuple", () => {
@@ -178,7 +178,7 @@ describe("Erlang_Binary", () => {
         const result = compilePattern(patternList);
 
         assert.isTrue(Type.isCompiledPattern(result));
-        assert.equal(result.data[0].value, "ac");
+        assert.equal(Type.atomToString(Type.tupleGet(result, 0)), "ac");
       });
 
       it("list with single element returns Boyer-Moore compiled pattern tuple", () => {
@@ -186,7 +186,7 @@ describe("Erlang_Binary", () => {
         const result = compilePattern(oneItemList);
 
         assert.isTrue(Type.isCompiledPattern(result));
-        assert.equal(result.data[0].value, "bm");
+        assert.equal(Type.atomToString(Type.tupleGet(result, 0)), "bm");
       });
     });
 
@@ -275,7 +275,7 @@ describe("Erlang_Binary", () => {
     describe("client-only behaviour", () => {
       it("stores badShift in binaryPatternRegistry for BM pattern", () => {
         const result = compilePattern(patternHello);
-        const ref = result.data[1];
+        const ref = Type.tupleGet(result, 1);
         const saved = ERTS.binaryPatternRegistry.get(ref);
 
         // Spot check: 'G' (71) not in pattern, 'H' (72) is at index 0 of 5-char pattern
@@ -286,7 +286,7 @@ describe("Erlang_Binary", () => {
       it("stores rootNode in binaryPatternRegistry for AC pattern", () => {
         const patternList = Type.list([patternHe, patternLlo]);
         const result = compilePattern(patternList);
-        const ref = result.data[1];
+        const ref = Type.tupleGet(result, 1);
         const saved = ERTS.binaryPatternRegistry.get(ref);
 
         // Root has children for 'H' (72) and 'l' (108)
@@ -410,7 +410,7 @@ describe("Erlang_Binary", () => {
         it("multiple times", () => {
           const subject = Bitstring.fromBytes([255, 254]);
           Bitstring.maybeSetTextFromBytes(subject);
-          assert.isFalse(subject.text);
+          assert.isFalse(Bitstring.toText(subject));
 
           const result = testedFun(subject, Type.integer(2));
           const expected = Bitstring.fromBytes([255, 254, 255, 254]);
@@ -1497,7 +1497,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("abc");
         const pattern = Bitstring.fromText("a");
         const compiled = Erlang_Binary["compile_pattern/1"](pattern);
-        const ref = compiled.data[1];
+        const ref = Type.tupleGet(compiled, 1);
         const key = Type.encodeMapKey(ref);
         ERTS.binaryPatternRegistry.patterns.delete(key);
 
@@ -1840,7 +1840,10 @@ describe("Erlang_Binary", () => {
 
         const result = replace(subject, pattern, replacement, options);
 
-        assert.deepStrictEqual(Array.from(result.bytes), [1, 2, 9, 9, 5]);
+        assert.deepStrictEqual(
+          Array.from(Bitstring.toBytes(result)),
+          [1, 2, 9, 9, 5],
+        );
       });
     });
 
@@ -1975,7 +1978,9 @@ describe("Erlang_Binary", () => {
         const expectedPositions = [0n, 2n, 4n];
 
         const matches = Erlang_Binary["matches/2"](subject, pattern);
-        const positions = matches.data.map((match) => match.data[0].value);
+        const positions = Array.from(Type.listItems(matches), (match) =>
+          Type.integerToBigInt(Type.tupleGet(match, 0)),
+        );
 
         assertBoxedStrictEqual(result, expectedBinary);
         assert.deepStrictEqual(positions, expectedPositions);
@@ -1995,7 +2000,9 @@ describe("Erlang_Binary", () => {
               guards: [],
               body: (context) => {
                 const matched = context.vars.matched;
-                return Bitstring.fromText("[" + matched.text + "]");
+                return Bitstring.fromText(
+                  "[" + Bitstring.toText(matched) + "]",
+                );
               },
             },
           ],
@@ -2898,7 +2905,7 @@ describe("Erlang_Binary", () => {
     const replace = Erlang_Binary["replace@async/3"];
 
     const bracket = (context) =>
-      Bitstring.fromText("[" + context.vars.matched.text + "]");
+      Bitstring.fromText("[" + Bitstring.toText(context.vars.matched) + "]");
 
     const subject = Bitstring.fromText("abcabc");
     const pattern = Bitstring.fromText("b");
@@ -2917,7 +2924,7 @@ describe("Erlang_Binary", () => {
       assertBoxedStrictEqual(result, Bitstring.fromText("a[b]cabc"));
 
       assert.deepStrictEqual(
-        calls.map(([event, matched]) => [event, matched.text]),
+        calls.map(([event, matched]) => [event, Bitstring.toText(matched)]),
         callsInOrder(["b"]),
       );
     });
@@ -2961,7 +2968,7 @@ describe("Erlang_Binary", () => {
     const replace = Erlang_Binary["replace@async/4"];
 
     const bracket = (context) =>
-      Bitstring.fromText("[" + context.vars.matched.text + "]");
+      Bitstring.fromText("[" + Bitstring.toText(context.vars.matched) + "]");
 
     const subject = Bitstring.fromText("abcabc");
     const pattern = Bitstring.fromText("b");
@@ -2970,7 +2977,7 @@ describe("Erlang_Binary", () => {
     // The calls log with each match as text, since how a match keeps its
     // bytes is not part of what it is.
     const callTexts = (calls) =>
-      calls.map(([event, matched]) => [event, matched.text]);
+      calls.map(([event, matched]) => [event, Bitstring.toText(matched)]);
 
     it("replaces with a binary", async () => {
       const result = await replace(
@@ -3004,7 +3011,7 @@ describe("Erlang_Binary", () => {
       const matches = [];
 
       const replacement = asyncFunFixture(["matched"], (context) => {
-        matches.push(context.vars.matched.text);
+        matches.push(Bitstring.toText(context.vars.matched));
         return Bitstring.fromText(String(matches.length));
       });
 
@@ -3274,20 +3281,23 @@ describe("Erlang_Binary", () => {
         const result = split(subject, pattern, options);
 
         // First part: [65] - valid UTF-8 "A"
-        const firstPart = result.data[0];
-        assert.strictEqual(firstPart.type, "bitstring");
-        assert.strictEqual(firstPart.text, "A");
+        const firstPart = Type.listToArray(result)[0];
+        assert.strictEqual(Type.typeOf(firstPart), "bitstring");
+        assert.strictEqual(Bitstring.cachedText(firstPart), "A");
 
         // Second part: [255] - invalid UTF-8, should be bytes-based
-        const secondPart = result.data[1];
-        assert.strictEqual(secondPart.type, "bitstring");
-        assert.strictEqual(secondPart.text, null);
-        assert.deepStrictEqual(Array.from(secondPart.bytes), [255]);
+        const secondPart = Type.listToArray(result)[1];
+        assert.strictEqual(Type.typeOf(secondPart), "bitstring");
+        assert.strictEqual(Bitstring.cachedText(secondPart), null);
+        assert.deepStrictEqual(
+          Array.from(Bitstring.toBytes(secondPart)),
+          [255],
+        );
 
         // Third part: [66] - valid UTF-8 "B"
-        const thirdPart = result.data[2];
-        assert.strictEqual(thirdPart.type, "bitstring");
-        assert.strictEqual(thirdPart.text, "B");
+        const thirdPart = Type.listToArray(result)[2];
+        assert.strictEqual(Type.typeOf(thirdPart), "bitstring");
+        assert.strictEqual(Bitstring.cachedText(thirdPart), "B");
       });
     });
 
@@ -3405,7 +3415,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("ell");
         const compiledPattern = Erlang_Binary["compile_pattern/1"](pattern);
-        const patternRef = compiledPattern.data[1];
+        const patternRef = Type.tupleGet(compiledPattern, 1);
         const patternKey = Type.encodeMapKey(patternRef);
         ERTS.binaryPatternRegistry.patterns.delete(patternKey);
 

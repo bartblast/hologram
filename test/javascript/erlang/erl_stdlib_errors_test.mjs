@@ -1363,8 +1363,10 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     });
 
     it("re inspect: bad item", () => {
-      const compiledPattern = Erlang_Re["compile/1"](Type.bitstring("a"))
-        .data[1];
+      const compiledPattern = Type.tupleGet(
+        Erlang_Re["compile/1"](Type.bitstring("a")),
+        1,
+      );
 
       const stacktrace = reStacktrace(
         "inspect",
@@ -1443,8 +1445,10 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     });
 
     it("re run/2: compiled pattern is valid", () => {
-      const compiledPattern = Erlang_Re["compile/1"](Type.bitstring("a"))
-        .data[1];
+      const compiledPattern = Type.tupleGet(
+        Erlang_Re["compile/1"](Type.bitstring("a")),
+        1,
+      );
 
       const stacktrace = reStacktrace(
         "run",

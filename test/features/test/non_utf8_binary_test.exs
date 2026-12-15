@@ -24,4 +24,46 @@ defmodule HologramFeatureTests.NonUtf8BinaryTest do
     |> click(button("Concat"))
     |> assert_text(css("#result"), "[255, 254, 97]")
   end
+
+  feature "String.downcase/1", %{session: session} do
+    session
+    |> render_on_client()
+    |> click(button("Downcase"))
+    |> assert_text(css("#result"), "[255, 254]")
+  end
+
+  feature "String.upcase/1", %{session: session} do
+    session
+    |> render_on_client()
+    |> click(button("Upcase"))
+    |> assert_text(css("#result"), "[255, 254]")
+  end
+
+  feature "String.trim/1", %{session: session} do
+    session
+    |> render_on_client()
+    |> click(button("Trim"))
+    |> assert_text(css("#result"), "[255, 254]")
+  end
+
+  feature "String.contains?/2", %{session: session} do
+    session
+    |> render_on_client()
+    |> click(button("Contains"))
+    |> assert_text(css("#result"), "false")
+  end
+
+  feature "String.replace/3", %{session: session} do
+    session
+    |> render_on_client()
+    |> click(button("Replace"))
+    |> assert_text(css("#result"), "[255, 254]")
+  end
+
+  feature ":string.titlecase/1", %{session: session} do
+    session
+    |> render_on_client()
+    |> click(button("Titlecase"))
+    |> assert_text(css("#result"), "[~c\"Ff\", <<255, 254>>]")
+  end
 end

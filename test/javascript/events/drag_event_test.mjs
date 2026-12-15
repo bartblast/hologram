@@ -37,6 +37,7 @@ const mouseFields = {
 
 // A DataTransfer holding the given data by type, with an item per type.
 function buildDataTransfer({
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
   data = {},
   dropEffect = "none",
   effectAllowed = "uninitialized",
@@ -65,6 +66,7 @@ function buildEvent(type, dataTransfer) {
 }
 
 function buildExpected({
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
   data = Type.map(),
   dropEffect = "none",
   effectsAllowed = buildEffectsAllowed(true, true, true),

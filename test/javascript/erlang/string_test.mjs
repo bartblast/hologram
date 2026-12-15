@@ -949,6 +949,71 @@ describe("Erlang_String", () => {
         );
       });
 
+      it("raises FunctionClauseError for improper list with negative codepoint before the tail", () => {
+        const list = Type.improperList([
+          Type.integer(97),
+          Type.integer(98),
+          Type.integer(-1),
+          Type.bitstring("x"),
+        ]);
+
+        assertBoxedError(
+          () => length(list),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg(":unicode_util.cpl/2", [
+            Type.integer(-1),
+            Type.bitstring("x"),
+          ]),
+        );
+      });
+
+      it("raises FunctionClauseError for improper list with out-of-range codepoint before the tail", () => {
+        const list = Type.improperList([
+          Type.integer(97),
+          Type.integer(0x110000),
+          Type.bitstring("x"),
+        ]);
+
+        assertBoxedError(
+          () => length(list),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg(":unicode_util.cpl/2", [
+            Type.integer(1114112),
+            Type.bitstring("x"),
+          ]),
+        );
+      });
+
+      it("raises ArgumentError for improper list of 3+ items with invalid binary tail", () => {
+        const list = Type.improperList([
+          Type.integer(97),
+          Type.bitstring("bc"),
+          Type.bitstring("d"),
+          Bitstring.fromBytes([255]),
+        ]);
+
+        assertBoxedError(
+          () => length(list),
+          "ArgumentError",
+          "argument error: <<255>>",
+        );
+      });
+
+      it("raises ArgumentError for improper list of 3+ items with invalid binary item", () => {
+        const list = Type.improperList([
+          Type.integer(97),
+          Bitstring.fromBytes([255]),
+          Type.bitstring("d"),
+          Type.bitstring("e"),
+        ]);
+
+        assertBoxedError(
+          () => length(list),
+          "ArgumentError",
+          'argument error: [<<255>>, "d" | "e"]',
+        );
+      });
+
       it("raises ArgumentError for invalid bytes in binary", () => {
         assertBoxedError(
           () => length(Bitstring.fromBytes([255, 255])),
@@ -2032,6 +2097,149 @@ describe("Erlang_String", () => {
         const result = titlecase(input);
 
         assert.deepStrictEqual(result, Type.list());
+      });
+    });
+
+    describe("with improper list whose tail is a binary", () => {
+      it("keeps a tail that isn't valid UTF-8 after a ligature, tail never read as text", () => {
+        const input = Type.improperList([
+          Type.integer(64_256),
+          Bitstring.fromBytes([255, 254]),
+        ]);
+
+        const result = titlecase(input);
+
+        assert.deepStrictEqual(
+          result,
+          Type.list([
+            Type.list([Type.integer(70), Type.integer(102)]),
+            Bitstring.fromBytes([255, 254]),
+          ]),
+        );
+      });
+
+      it("keeps a tail that isn't valid UTF-8 after a ligature, tail already read as text", () => {
+        const tail = Bitstring.fromBytes([255, 254]);
+        Bitstring.toText(tail);
+
+        const input = Type.improperList([Type.integer(64_256), tail]);
+        const result = titlecase(input);
+
+        const expectedTail = Bitstring.fromBytes([255, 254]);
+        Bitstring.toText(expectedTail);
+
+        assert.deepStrictEqual(
+          result,
+          Type.list([
+            Type.list([Type.integer(70), Type.integer(102)]),
+            expectedTail,
+          ]),
+        );
+      });
+
+      it("keeps a tail that isn't valid UTF-8 after a codepoint", () => {
+        const input = Type.improperList([
+          Type.integer(97),
+          Bitstring.fromBytes([255]),
+        ]);
+
+        const result = titlecase(input);
+
+        assert.deepStrictEqual(
+          result,
+          Type.list([Type.integer(65), Bitstring.fromBytes([255])]),
+        );
+      });
+
+      it("keeps a valid tail held as bytes after a codepoint", () => {
+        const input = Type.improperList([
+          Type.integer(97),
+          Bitstring.fromBytes([98]),
+        ]);
+
+        const result = titlecase(input);
+
+        assert.deepStrictEqual(
+          result,
+          Type.list([Type.integer(65), Bitstring.fromBytes([98])]),
+        );
+      });
+
+      it("keeps a valid tail held as bytes after a ligature", () => {
+        const input = Type.improperList([
+          Type.integer(64_256),
+          Bitstring.fromBytes([98]),
+        ]);
+
+        const result = titlecase(input);
+
+        assert.deepStrictEqual(
+          result,
+          Type.list([
+            Type.list([Type.integer(70), Type.integer(102)]),
+            Bitstring.fromBytes([98]),
+          ]),
+        );
+      });
+
+      it("drops an empty tail held as bytes after a ligature", () => {
+        const input = Type.improperList([
+          Type.integer(64_256),
+          Bitstring.fromBytes([]),
+        ]);
+
+        const result = titlecase(input);
+
+        assert.deepStrictEqual(
+          result,
+          Type.list([Type.integer(70), Type.integer(102)]),
+        );
+      });
+    });
+
+    describe("with proper list whose element after a ligature is a binary", () => {
+      it("doesn't group a ligature before a binary that isn't valid UTF-8, binary never read as text", () => {
+        const input = Type.list([
+          Type.integer(64_256),
+          Bitstring.fromBytes([255]),
+        ]);
+
+        const result = titlecase(input);
+
+        assert.deepStrictEqual(
+          result,
+          Type.list([
+            Type.integer(70),
+            Type.integer(102),
+            Bitstring.fromBytes([255]),
+          ]),
+        );
+      });
+
+      it("doesn't group a ligature before a binary that isn't valid UTF-8, binary already read as text", () => {
+        const element = Bitstring.fromBytes([255]);
+        Bitstring.toText(element);
+
+        const input = Type.list([Type.integer(64_256), element]);
+        const result = titlecase(input);
+
+        const expectedElement = Bitstring.fromBytes([255]);
+        Bitstring.toText(expectedElement);
+
+        assert.deepStrictEqual(
+          result,
+          Type.list([Type.integer(70), Type.integer(102), expectedElement]),
+        );
+      });
+
+      it("doesn't group a ligature before a valid binary", () => {
+        const input = Type.list([Type.integer(64_256), Type.bitstring("b")]);
+        const result = titlecase(input);
+
+        assert.deepStrictEqual(
+          result,
+          Type.list([Type.integer(70), Type.integer(102), Type.bitstring("b")]),
+        );
       });
     });
 

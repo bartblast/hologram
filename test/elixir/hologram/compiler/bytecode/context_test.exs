@@ -181,6 +181,16 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
     assert local_function(context, {:"m\"n", :g, 0}) == "f1"
   end
 
+  describe "location_js/1" do
+    test "with no location", %{context: context} do
+      assert location_js(%{context | location: nil}) == []
+    end
+
+    test "with a location", %{context: context} do
+      assert location_js(context) == ~s/Interpreter.setFrameLocation("m.erl", 3);\n/
+    end
+  end
+
   test "set_catch/2", %{context: context} do
     assert set_catch(context, "throw error;").catch == "throw error;"
   end

@@ -64,7 +64,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   def encode({:call, _arity, mfa}, context) do
     {target, target_context} = local_target(context, mfa)
     {x0, new_context} = Context.register(target_context, {:x, 0})
-    {[location_js(context), x0, " = ", target, ";"], new_context}
+    {[Context.location_js(context), x0, " = ", target, ";"], new_context}
   end
 
   def encode({:call_last, arity, mfa, _dealloc}, context),
@@ -85,14 +85,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
 
   def encode({:call_only, _arity, mfa}, context) do
     {target, new_context} = local_target(context, mfa)
-    {[location_js(context), "return ", target, ";"], new_context}
+    {[Context.location_js(context), "return ", target, ";"], new_context}
   end
 
   def encode({:call_ext, _arity, {:extfunc, module, name, arity}}, context) do
     {args, args_context} = args(context, arity)
     {x0, new_context} = Context.register(args_context, {:x, 0})
 
-    {[location_js(context), x0, " = ", external_target(module, name, arity, args), ";"],
+    {[Context.location_js(context), x0, " = ", external_target(module, name, arity, args), ";"],
      new_context}
   end
 
@@ -102,7 +102,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   def encode({:call_ext_only, _arity, {:extfunc, module, name, arity}}, context) do
     {args, new_context} = args(context, arity)
 
-    {[location_js(context), "return ", external_target(module, name, arity, args), ";"],
+    {[Context.location_js(context), "return ", external_target(module, name, arity, args), ";"],
      new_context}
   end
 
@@ -110,12 +110,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   def encode({:apply, arity}, context) do
     {target, target_context} = apply_target(context, arity)
     {x0, new_context} = Context.register(target_context, {:x, 0})
-    {[location_js(context), x0, " = ", target, ";"], new_context}
+    {[Context.location_js(context), x0, " = ", target, ";"], new_context}
   end
 
   def encode({:apply_last, arity, _dealloc}, context) do
     {target, new_context} = apply_target(context, arity)
-    {[location_js(context), "return ", target, ";"], new_context}
+    {[Context.location_js(context), "return ", target, ";"], new_context}
   end
 
   def encode({:bif, name, _fail, [left, right], dst}, context)
@@ -214,7 +214,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   defp encode_bif(name, {:f, 0}, args, dst, context) do
     {args, args_context} = operands(context, args)
     {dst, new_context} = Context.operand(args_context, dst)
-    {[location_js(context), dst, " = ", bif_target(name, args), ";"], new_context}
+    {[Context.location_js(context), dst, " = ", bif_target(name, args), ";"], new_context}
   end
 
   # A boxed error means the guard failed. Any other JS error is a bug or a function that isn't
@@ -235,7 +235,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
 
     {[
        "if (!Number.isFinite(#{fr})) {\n",
-       location_js(context),
+       Context.location_js(context),
        ~s/Erlang["error\/1"](#{reason});\n}/
      ], new_context}
   end
@@ -278,16 +278,5 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
       Enum.map_reduce(0..(arity - 1)//1, context, &Context.register(&2, {:x, &1}))
 
     {Enum.join(names, ", "), new_context}
-  end
-
-  defp location_js(%Context{location: nil}), do: []
-
-  defp location_js(%Context{location: {file, line}}) do
-    file_js =
-      file
-      |> List.to_string()
-      |> Encoder.encode_as_string()
-
-    "Interpreter.setFrameLocation(#{file_js}, #{line});\n"
   end
 end

@@ -97,8 +97,7 @@ describe("KeyHash", () => {
 
       it("bitstrings that differ only in bits past their end", () => {
         const bitstring1 = Bitstring.fromBits([1, 0, 1]);
-        const bitstring2 = Bitstring.fromBits([1, 0, 1]);
-        bitstring2.bytes[0] |= 0b00011111;
+        const bitstring2 = Bitstring.fromBytes([0b10111111], 3);
 
         assertSame(bitstring1, bitstring2);
       });

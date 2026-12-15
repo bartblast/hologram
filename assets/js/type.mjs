@@ -759,6 +759,12 @@ export default class Type {
     return tuple.data[index];
   }
 
+  // Sets the element at a 0-based index by changing the tuple itself. Only for compiled
+  // set_tuple_element, which the validator allows only on the fresh result of setelement/3.
+  static tupleSetInPlace(tuple, index, value) {
+    tuple.data[index] = value;
+  }
+
   // Returns the number of elements.
   static tupleSize(tuple) {
     return tuple.data.length;
