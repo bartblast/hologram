@@ -26,6 +26,44 @@ export default class Bitstring {
   // overlong encoding.
   static #utf8MinCodePoints = [null, 0, 0x80, 0x800, 0x10000];
 
+  // Builds the bitstring a compiled binary construction gives, raising the error the BEAM raises
+  // when a segment fails. Each segment is an array of [type, index, unit, little, value, size]:
+  //
+  //   type: "integer", "float", "binary", "string", "append", "utf8", "utf16" or "utf32"
+  //   index: the segment's number in the error cause, counted from 1
+  //   unit: the segment's unit, a number
+  //   little: whether the segment is little-endian
+  //   value: the term the segment holds
+  //   size: the size term, or null for a binary or append segment taking the whole value and for
+  //     a utf segment
+  //
+  // A string segment holds a binary constant, taken whole whatever its size. An append segment holds the bitstring the others
+  // are appended to, which the BEAM may grow in place - here it is copied, since terms are never
+  // mutated.
+  //
+  // The BEAM checks the segments in three passes and raises on the first failed check: the sizes,
+  // whole binaries' types and utf8 and utf32 code points first, then the append segment, then the
+  // rest. The causes and their order differ from the old compiler's validateSegment().
+  static build(segments) {
+    for (const segment of segments) {
+      if (segment[0] !== "append") {
+        $.#checkBuildSegmentFirstPass(segment);
+      }
+    }
+
+    for (const segment of segments) {
+      if (segment[0] === "append") {
+        $.#checkBuildAppendSegment(segment);
+      }
+    }
+
+    for (const segment of segments) {
+      $.#checkBuildSegmentSecondPass(segment);
+    }
+
+    return $.concat(segments.map((segment) => $.#buildSegment(segment)));
+  }
+
   // The number of bytes toBytes() returns: the bit count divided by 8, rounded up. Builds no bytes.
   static byteCount(bitstring) {
     if (bitstring.bytes !== null) {
@@ -1198,6 +1236,226 @@ export default class Bitstring {
     }
   }
 
+  static #buildCodeUnits(codeUnits, byteCountPerUnit, isLittleEndian) {
+    const bytes = new Uint8Array(codeUnits.length * byteCountPerUnit);
+    const dataView = new DataView(bytes.buffer);
+
+    codeUnits.forEach((codeUnit, i) => {
+      if (byteCountPerUnit === 2) {
+        dataView.setUint16(2 * i, codeUnit, isLittleEndian);
+      } else {
+        dataView.setUint32(4 * i, codeUnit, isLittleEndian);
+      }
+    });
+
+    return $.fromBytes(bytes);
+  }
+
+  static #buildSegment([type, , unit, little, value, size]) {
+    switch (type) {
+      case "append":
+      case "string":
+        return value;
+
+      case "binary":
+        return size === null
+          ? value
+          : $.takeChunk(value, 0, Number($.#buildSegmentBitCount(unit, size)));
+
+      case "float":
+        return $.fromSegmentWithFloatValue(
+          $.#buildSegmentForEncoder(type, unit, little, value, size),
+        );
+
+      case "integer":
+        return $.fromSegmentWithIntegerValue(
+          $.#buildSegmentForEncoder(type, unit, little, value, size),
+        );
+
+      case "utf8":
+        return $.fromText(
+          String.fromCodePoint(Number(Type.integerToBigInt(value))),
+        );
+
+      case "utf16": {
+        const codePoint = Number(Type.integerToBigInt(value));
+
+        const codeUnits =
+          codePoint < 0x10000
+            ? [codePoint]
+            : [
+                0xd800 + ((codePoint - 0x10000) >> 10),
+                0xdc00 + ((codePoint - 0x10000) & 0x3ff),
+              ];
+
+        return $.#buildCodeUnits(codeUnits, 2, little);
+      }
+
+      case "utf32":
+        return $.#buildCodeUnits(
+          [Number(Type.integerToBigInt(value))],
+          4,
+          little,
+        );
+    }
+  }
+
+  // The segment's size times its unit, as a BigInt.
+  static #buildSegmentBitCount(unit, size) {
+    return Type.integerToBigInt(size) * BigInt(unit);
+  }
+
+  static #buildSegmentForEncoder(type, unit, little, value, size) {
+    return Type.bitstringSegment(value, {
+      type,
+      size,
+      unit,
+      endianness: little ? "little" : "big",
+    });
+  }
+
+  static #checkBuildAppendSegment([, index, unit, , value]) {
+    if (!Type.isBitstring(value)) {
+      Interpreter.raiseBitstringConstructionError(
+        index,
+        "binary",
+        "type",
+        value,
+      );
+    }
+
+    if ($.calculateBitCount(value) % unit !== 0) {
+      Interpreter.raiseBitstringConstructionError(
+        index,
+        "binary",
+        "unit",
+        value,
+      );
+    }
+  }
+
+  static #checkBuildSegmentFirstPass([type, index, unit, , value, size]) {
+    if (size !== null) {
+      if (!Type.isInteger(size) || Type.integerToBigInt(size) < 0n) {
+        Interpreter.raiseBitstringConstructionError(index, type, "size", size);
+      }
+
+      // The BEAM's own limit depends on the unit; no bitstring this large fits in a browser anyway.
+      if ($.#buildSegmentBitCount(unit, size) >= 2n ** 59n) {
+        Interpreter.raiseBitstringConstructionError(
+          index,
+          type,
+          "size",
+          size,
+          "system_limit",
+        );
+      }
+    } else if (type === "binary" && !Type.isBitstring(value)) {
+      Interpreter.raiseBitstringConstructionError(index, type, "type", value);
+    }
+
+    if ((type === "utf8" || type === "utf32") && !$.#isBuildCodePoint(value)) {
+      Interpreter.raiseBitstringConstructionError(index, type, "type", value);
+    }
+  }
+
+  static #checkBuildSegmentSecondPass([type, index, unit, , value, size]) {
+    switch (type) {
+      case "binary":
+        if (size === null) {
+          if ($.calculateBitCount(value) % unit !== 0) {
+            Interpreter.raiseBitstringConstructionError(
+              index,
+              type,
+              "unit",
+              value,
+            );
+          }
+        } else if (!Type.isBitstring(value)) {
+          Interpreter.raiseBitstringConstructionError(
+            index,
+            type,
+            "type",
+            value,
+          );
+        } else if (
+          BigInt($.calculateBitCount(value)) <
+          $.#buildSegmentBitCount(unit, size)
+        ) {
+          Interpreter.raiseBitstringConstructionError(
+            index,
+            type,
+            "short",
+            value,
+          );
+        }
+
+        break;
+
+      case "float": {
+        const bitCount = $.#buildSegmentBitCount(unit, size);
+
+        if (bitCount !== 16n && bitCount !== 32n && bitCount !== 64n) {
+          Interpreter.raiseBitstringConstructionError(
+            index,
+            type,
+            "invalid",
+            Type.integer(bitCount),
+          );
+        }
+
+        if (!Type.isNumber(value)) {
+          Interpreter.raiseBitstringConstructionError(
+            index,
+            type,
+            "type",
+            value,
+          );
+        }
+
+        if (
+          Type.isInteger(value) &&
+          !Number.isFinite(
+            Interpreter.integerToDouble(Type.integerToBigInt(value)),
+          )
+        ) {
+          Interpreter.raiseBitstringConstructionError(
+            index,
+            type,
+            "no_float",
+            value,
+          );
+        }
+
+        break;
+      }
+
+      case "integer":
+        if (!Type.isInteger(value)) {
+          Interpreter.raiseBitstringConstructionError(
+            index,
+            type,
+            "type",
+            value,
+          );
+        }
+
+        break;
+
+      case "utf16":
+        if (!$.#isBuildCodePoint(value)) {
+          Interpreter.raiseBitstringConstructionError(
+            index,
+            type,
+            "type",
+            value,
+          );
+        }
+
+        break;
+    }
+  }
+
   static #concatBitstringsWithoutLeftoverBits(bitstrings) {
     const totalByteCount = bitstrings.reduce((acc, bs) => {
       return acc + bs.bytes.length;
@@ -1520,6 +1778,13 @@ export default class Bitstring {
     }
 
     return 1;
+  }
+
+  // Whether the term is an integer that is a Unicode scalar value, which a utf segment takes.
+  static #isBuildCodePoint(term) {
+    return (
+      Type.isInteger(term) && $.isUnicodeScalarValue(Type.integerToBigInt(term))
+    );
   }
 
   static #isLittleEndian(segment) {
