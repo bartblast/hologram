@@ -99,6 +99,13 @@ const Erlang_Math = {
   // End log/1
   // Deps: []
 
+  // Start pi/0
+  "pi/0": () => {
+    return Type.float(Math.PI);
+  },
+  // End pi/0
+  // Deps: []
+
   // Start pow/2
   "pow/2": (base, exponent) => {
     if (!Type.isNumber(base)) {
@@ -134,6 +141,34 @@ const Erlang_Math = {
     return Type.float(result);
   },
   // End pow/2
+  // Deps: []
+
+  // Start sqrt/1
+  "sqrt/1": (number) => {
+    if (!Type.isNumber(number)) {
+      Interpreter.raiseBifError("badarg", "math", "sqrt", [number]);
+    }
+
+    const value = Type.isInteger(number)
+      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      : Type.floatToNumber(number);
+
+    const result = Number.isFinite(value) ? Math.sqrt(value) : NaN;
+
+    if (!Number.isFinite(result)) {
+      Interpreter.raiseBifError("badarith", "math", "sqrt", [number]);
+    }
+
+    return Type.float(result);
+  },
+  // End sqrt/1
+  // Deps: []
+
+  // Start tau/0
+  "tau/0": () => {
+    return Type.float(2 * Math.PI);
+  },
+  // End tau/0
   // Deps: []
 };
 

@@ -461,6 +461,12 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
     end
   end
 
+  describe "pi/0" do
+    test "returns the ratio of a circle's circumference to its diameter" do
+      assert :math.pi() == 3.141592653589793
+    end
+  end
+
   describe "pow/2" do
     test "returns base integer value raised to exponent integer value" do
       assert :math.pow(7, 3) == 343.0
@@ -598,6 +604,75 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
       """
 
       assert_error ArgumentError, expected_message, {:math, :pow, [:abc, :def]}
+    end
+  end
+
+  describe "sqrt/1" do
+    test "float" do
+      number = wrap_term(2.25)
+      assert :math.sqrt(number) == 1.5
+    end
+
+    test "integer" do
+      number = wrap_term(9)
+      assert :math.sqrt(number) == 3.0
+    end
+
+    test "negative zero float" do
+      number = wrap_term(-0.0)
+      assert :math.sqrt(number) === -0.0
+    end
+
+    test "negative float" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :sqrt, [-2.25]}
+    end
+
+    test "negative integer" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :sqrt, [-9]}
+    end
+
+    test "integer too big for a float" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :sqrt, [Integer.pow(2, 1100)]}
+    end
+
+    test "non-number argument" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a number"),
+                   {:math, :sqrt, [:abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :math.sqrt(:abc)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :sqrt, [:abc], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+
+    test "error frame carries args and error_info for a negative number" do
+      top_frame =
+        try do
+          :math.sqrt(-9)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :sqrt, [-9], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+  end
+
+  describe "tau/0" do
+    test "returns the ratio of a circle's circumference to its radius" do
+      assert :math.tau() == 6.283185307179586
     end
   end
 end

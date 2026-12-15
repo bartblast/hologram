@@ -589,6 +589,14 @@ describe("Erlang_Math", () => {
     });
   });
 
+  describe("pi/0", () => {
+    it("returns the ratio of a circle's circumference to its diameter", () => {
+      const result = Erlang_Math["pi/0"]();
+
+      assert.deepStrictEqual(result, Type.float(3.141592653589793));
+    });
+  });
+
   describe("pow/2", () => {
     const testedFun = Erlang_Math["pow/2"];
 
@@ -777,6 +785,96 @@ describe("Erlang_Math", () => {
         "ArgumentError",
         "errors were found at the given arguments:\n\n  * 1st argument: not a number\n  * 2nd argument: not a number\n",
       );
+    });
+  });
+
+  describe("sqrt/1", () => {
+    const sqrt = Erlang_Math["sqrt/1"];
+
+    it("float", () => {
+      const result = sqrt(Type.float(2.25));
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+    });
+
+    it("integer", () => {
+      const result = sqrt(Type.integer(9));
+
+      assert.deepStrictEqual(result, Type.float(3.0));
+    });
+
+    it("negative zero float", () => {
+      const result = sqrt(Type.float(-0.0));
+
+      assert.deepStrictEqual(result, Type.float(-0.0));
+    });
+
+    it("negative float", () => {
+      assertBoxedError(
+        () => sqrt(Type.float(-2.25)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
+    });
+
+    it("negative integer", () => {
+      assertBoxedError(
+        () => sqrt(Type.integer(-9)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
+    });
+
+    it("integer too big for a float", () => {
+      assertBoxedError(
+        () => sqrt(Type.integer(2n ** 1100n)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
+    });
+
+    it("non-number argument", () => {
+      assertBoxedError(
+        () => sqrt(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a number"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        sqrt(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        mathErrorFrame("sqrt", Type.list([Type.atom("abc")])),
+      ]);
+    });
+
+    it("error frame carries args and error_info for a negative number", () => {
+      let caught;
+
+      try {
+        sqrt(Type.integer(-9));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        mathErrorFrame("sqrt", Type.list([Type.integer(-9)])),
+      ]);
+    });
+  });
+
+  describe("tau/0", () => {
+    it("returns the ratio of a circle's circumference to its radius", () => {
+      const result = Erlang_Math["tau/0"]();
+
+      assert.deepStrictEqual(result, Type.float(6.283185307179586));
     });
   });
 });
