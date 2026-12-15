@@ -15,7 +15,7 @@ defmodule HologramMinimalTests.MixProject do
       {:dialyxir, "~> 1.0", only: [:dev, :test], runtime: false},
       {:hologram,
        git: "https://github.com/bartblast/hologram.git",
-       ref: "66ca9b635668a679de8bc538aef943ef4013788b"},
+       ref: "955abb196921932db70e93002ede807196061167"},
       {:jason, "~> 1.0"},
       {:phoenix, "~> 1.7"}
     ]
