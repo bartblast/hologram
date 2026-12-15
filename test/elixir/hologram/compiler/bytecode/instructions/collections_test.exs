@@ -19,20 +19,20 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CollectionsTest do
   end
 
   # f/arity with entry label 2, fail label 1 and a local label 3 at the end.
-  defp function(body, arity) do
+  defp function(body, arity, location) do
     %{
       name: :f,
       arity: arity,
       entry: 2,
       fail: 1,
-      location: nil,
+      location: location,
       body: body ++ [{:label, 3}, :return]
     }
   end
 
-  defp compile(body, arity \\ 1) do
+  defp compile(body, arity \\ 1, location \\ nil) do
     :m
-    |> beam_file([function(body, arity)])
+    |> beam_file([function(body, arity, location)])
     |> Bytecode.compile(@families)
   end
 
@@ -148,6 +148,118 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CollectionsTest do
 
     test "get_tl" do
       assert compile([{:get_tl, {:x, 0}, {:y, 0}}]) =~ "\ny0 = Type.listTail(x0);\n"
+    end
+
+    test "put_map_assoc with one pair" do
+      assert compile([
+               {:put_map_assoc, {:f, 0}, {:x, 0}, {:x, 1}, 1, {:list, [{:atom, :a}, {:x, 0}]}}
+             ]) =~ "\nx1 = Type.mapPut(x0, c0, x0);\n"
+    end
+
+    test "put_map_assoc with several pairs merges them in one copy" do
+      assert compile(
+               [
+                 {:put_map_assoc, {:f, 0}, {:tr, {:x, 0}, :any}, {:x, 0}, 2,
+                  {:list, [{:atom, :a}, {:integer, 1}, {:atom, :b}, {:x, 1}]}}
+               ],
+               2
+             ) =~ "\nx0 = Type.mapMerge(x0, Type.map([[c0, c1], [c2, x1]]));\n"
+    end
+
+    test "put_map_assoc with a literal empty map source" do
+      js =
+        compile(
+          [
+            {:put_map_assoc, {:f, 0}, {:literal, %{}}, {:x, 0}, 2,
+             {:list, [{:atom, :a}, {:x, 0}, {:atom, :b}, {:x, 1}]}}
+          ],
+          2
+        )
+
+      assert js =~ "\nconst c0 = Type.map([]), c1 = "
+      assert js =~ "\nx0 = Type.mapMerge(c0, Type.map([[c1, x0], [c2, x1]]));\n"
+    end
+
+    test "put_map_exact checks each key in instruction order, then updates" do
+      assert compile([
+               {:put_map_exact, {:f, 0}, {:x, 0}, {:x, 0}, 1,
+                {:list, [{:atom, :a}, {:integer, 1}, {:atom, :b}, {:integer, 2}]}}
+             ]) =~
+               ~s/\nif (!Type.mapHas(x0, c0)) {\nErlang["error\/1"](Type.tuple([c1, c0]));\n}\n/ <>
+                 ~s/if (!Type.mapHas(x0, c2)) {\nErlang["error\/1"](Type.tuple([c1, c2]));\n}\n/ <>
+                 "x0 = Type.mapMerge(x0, Type.map([[c0, c3], [c2, c4]]));\n"
+    end
+
+    test "put_map_exact with one key" do
+      js =
+        compile([
+          {:put_map_exact, {:f, 0}, {:x, 0}, {:x, 1}, 1, {:list, [{:atom, :a}, {:x, 0}]}}
+        ])
+
+      assert js =~ ~s/\nconst c0 = Type.atom("a"), c1 = Type.atom("badkey");\n/
+
+      assert js =~
+               ~s/\nif (!Type.mapHas(x0, c0)) {\nErlang["error\/1"](Type.tuple([c1, c0]));\n}\n/ <>
+                 "x1 = Type.mapPut(x0, c0, x0);\n"
+    end
+
+    test "put_map_exact writes the location before the badkey raise when it is set" do
+      assert compile(
+               [{:put_map_exact, {:f, 0}, {:x, 0}, {:x, 0}, 1, {:list, [{:atom, :a}, {:x, 0}]}}],
+               1,
+               {~c"m.erl", 4}
+             ) =~
+               ~s/\nif (!Type.mapHas(x0, c0)) {\nInterpreter.setFrameLocation("m.erl", 4);\n/ <>
+                 ~s/Erlang["error\/1"](Type.tuple([c1, c0]));\n}\n/
+    end
+
+    test "put_map_exact with a fail label jumps there on a missing key" do
+      assert compile([
+               {:put_map_exact, {:f, 3}, {:x, 0}, {:x, 0}, 1,
+                {:list, [{:atom, :a}, {:integer, 1}, {:atom, :b}, {:integer, 2}]}}
+             ]) =~
+               "\nif (!Type.mapHas(x0, c0)) {label = 3; continue body;}\n" <>
+                 "if (!Type.mapHas(x0, c1)) {label = 3; continue body;}\n" <>
+                 "x0 = Type.mapMerge(x0, Type.map([[c0, c2], [c1, c3]]));\n"
+    end
+
+    test "get_map_elements with one key" do
+      assert compile([
+               {:get_map_elements, {:f, 3}, {:tr, {:x, 0}, :any}, {:list, [{:atom, :a}, {:x, 1}]}}
+             ]) =~
+               "\n{\nconst v0 = Type.mapGet(x0, c0);\n" <>
+                 "if (v0 === undefined) {label = 3; continue body;}\nx1 = v0;\n}\n"
+    end
+
+    # As in OTP's own code for #{a := V, b := W}.
+    test "get_map_elements with several keys reads all values before writing the source register" do
+      assert compile([
+               {:get_map_elements, {:f, 3}, {:x, 0},
+                {:list, [{:atom, :b}, {:x, 0}, {:atom, :a}, {:x, 1}]}}
+             ]) =~
+               "\n{\nconst v0 = Type.mapGet(x0, c0);\n" <>
+                 "if (v0 === undefined) {label = 3; continue body;}\n" <>
+                 "const v1 = Type.mapGet(x0, c1);\n" <>
+                 "if (v1 === undefined) {label = 3; continue body;}\n" <>
+                 "x0 = v0;\nx1 = v1;\n}\n"
+    end
+
+    test "get_map_elements with the fail label at the func_info label raises FunctionClauseError" do
+      assert compile([{:get_map_elements, {:f, 1}, {:x, 0}, {:list, [{:atom, :a}, {:x, 1}]}}]) =~
+               "\nif (v0 === undefined) " <>
+                 ~s/return Interpreter.raiseFunctionClauseError("m", "f", 1, [x0]);\n/
+    end
+
+    test "has_map_fields with one key" do
+      assert compile([{:test, :has_map_fields, {:f, 3}, {:x, 0}, {:list, [{:atom, :a}]}}]) =~
+               "\nif (!Type.mapHas(x0, c0)) {label = 3; continue body;}\n"
+    end
+
+    test "has_map_fields with several keys" do
+      assert compile([
+               {:test, :has_map_fields, {:f, 3}, {:x, 0}, {:list, [{:atom, :a}, {:atom, :b}]}}
+             ]) =~
+               "\nif (!(Type.mapHas(x0, c0) && Type.mapHas(x0, c1))) {label = 3; continue body;}\n"
     end
 
     test "is_record on any native record always jumps" do
@@ -314,6 +426,147 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CollectionsTest do
                {:ok, {{:a, :b, :z}, {:x, :y, :z}}},
                {:ok, {{:x, :b, :z}, {:x, :y, :z}}}
              ]
+    end
+
+    test "map build", %{tmp_dir: tmp_dir} do
+      source = ~S"""
+      -module(collections_test_map_build).
+      -export([b/2]).
+      b(X, Y) -> #{a => X, b => Y}.
+      """
+
+      assert_keys(compile_erlang(source), [:put_map_assoc])
+      assert_runs_like_beam(source, [{:b, [1, 2]}, {:b, [%{}, [1]]}], tmp_dir)
+    end
+
+    test "map updates", %{tmp_dir: tmp_dir} do
+      source = ~S"""
+      -module(collections_test_map_update).
+      -export([a1/1, a2/1, e1/1, e2/1]).
+      a1(M) -> M#{a => 1}.
+      a2(M) -> M#{a => 1, b => 2}.
+      e1(M) -> M#{a := 1}.
+      e2(M) -> M#{a := 1, b := 2}.
+      """
+
+      assert_keys(compile_erlang(source), [:put_map_assoc, :put_map_exact])
+
+      assert_runs_like_beam(
+        source,
+        [
+          {:a1, [%{}]},
+          {:a1, [%{a: 0, c: 3}]},
+          {:a2, [%{b: 0}]},
+          {:a2, [%{a: 0, b: 0, c: 0}]},
+          {:e1, [%{a: 0}]},
+          {:e1, [%{a: 0, b: 0}]},
+          {:e2, [%{a: 0, b: 0}]},
+          {:e2, [%{a: 0, b: 0, c: 0}]}
+        ],
+        tmp_dir
+      )
+    end
+
+    test "map updates of a non-map raise badmap", %{tmp_dir: tmp_dir} do
+      source = ~S"""
+      -module(collections_test_badmap).
+      -export([a/1, e/1]).
+      a(M) -> M#{a => 1}.
+      e(M) -> M#{a := 1}.
+      """
+
+      binary = compile_erlang(source)
+      calls = [{:a, [:x]}, {:e, [[1]]}]
+
+      assert run_beam(binary, calls) == [
+               {:error, :error, {:badmap, :x}},
+               {:error, :error, {:badmap, [1]}}
+             ]
+
+      assert run_js(binary, calls, tmp_dir) == run_beam(binary, calls)
+    end
+
+    # The BEAM reports the first missing key in its internal key order, which the client can
+    # only match for integer keys, or for a single missing key.
+    test "exact map updates with a missing key raise badkey", %{tmp_dir: tmp_dir} do
+      source = ~S"""
+      -module(collections_test_badkey).
+      -export([a/1, i/1]).
+      a(M) -> M#{name := 1, age := 2}.
+      i(M) -> M#{2 := a, 1 := b}.
+      """
+
+      binary = compile_erlang(source)
+      calls = [{:a, [%{age: 0}]}, {:a, [%{name: 0}]}, {:i, [%{}]}, {:i, [%{1 => :x}]}]
+
+      assert run_beam(binary, calls) == [
+               {:error, :error, {:badkey, :name}},
+               {:error, :error, {:badkey, :age}},
+               {:error, :error, {:badkey, 1}},
+               {:error, :error, {:badkey, 2}}
+             ]
+
+      assert run_js(binary, calls, tmp_dir) == run_beam(binary, calls)
+    end
+
+    test "exact map update in a guard", %{tmp_dir: tmp_dir} do
+      source = ~S"""
+      -module(collections_test_guard_update).
+      -export([g/1]).
+      g(M) when (M#{a := 1}) =:= #{a => 1} -> yes; g(_) -> no.
+      """
+
+      binary = compile_erlang(source)
+
+      assert Enum.any?(
+               bodies(binary).g,
+               &match?(
+                 {:put_map_exact, {:f, label}, _src, _dst, _live, _pairs} when label > 0,
+                 &1
+               )
+             )
+
+      assert_runs_like_beam(
+        source,
+        [{:g, [%{a: 0}]}, {:g, [%{b: 1}]}, {:g, [%{a: 0, b: 1}]}, {:g, [:x]}],
+        tmp_dir
+      )
+    end
+
+    test "map match", %{tmp_dir: tmp_dir} do
+      source = ~S"""
+      -module(collections_test_map_match).
+      -export([m/1, k/1]).
+      m(#{a := V, b := W}) -> {V, W}; m(_) -> none.
+      k(#{a := _}) -> yes; k(_) -> no.
+      """
+
+      assert_keys(compile_erlang(source), [:get_map_elements, {:test, :has_map_fields}])
+
+      assert_runs_like_beam(
+        source,
+        [
+          {:m, [%{a: 1, b: 2}]},
+          {:m, [%{a: 1, b: 2, c: 3}]},
+          {:m, [%{a: 1}]},
+          {:m, [:x]},
+          {:k, [%{a: 1}]},
+          {:k, [%{b: 1}]},
+          {:k, [[]]}
+        ],
+        tmp_dir
+      )
+    end
+
+    test "map match keys by exact term", %{tmp_dir: tmp_dir} do
+      source = ~S"""
+      -module(collections_test_map_exact_key).
+      -export([i/1]).
+      i(#{1 := V}) -> V; i(_) -> none.
+      """
+
+      assert_keys(compile_erlang(source), [:get_map_elements])
+      assert_runs_like_beam(source, [{:i, [%{1 => :x}]}, {:i, [%{1.0 => :x}]}], tmp_dir)
     end
 
     test "is_record on any native record fails for every term", %{tmp_dir: tmp_dir} do
