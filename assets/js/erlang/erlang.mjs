@@ -1099,15 +1099,8 @@ const Erlang = {
         return {term: tailResult.term, newOffset: currentOffset};
       }
 
-      // If tail is a list, merge it to preserve proper list semantics
-      if (Type.isList(tailResult.term)) {
-        const merged = elements.concat(Type.listToArray(tailResult.term));
-
-        return Type.isProperList(tailResult.term)
-          ? {term: Type.list(merged), newOffset: currentOffset}
-          : {term: Type.improperList(merged), newOffset: currentOffset};
-      }
-
+      // A list tail gives the BEAM's term by itself: improperList([1, [2]])
+      // is the proper list [1, 2].
       elements.push(tailResult.term);
 
       return {
