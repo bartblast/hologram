@@ -117,13 +117,7 @@ function callResult(moduleProxy, name, args) {
     return {ok: encodeTerm(moduleProxy[`${name}/${args.length}`](...args))};
   } catch (error) {
     if (error instanceof HologramBoxedError) {
-      return {
-        error: {
-          kind: encodeTerm(error.kind),
-          // eslint-disable-next-line hologram/no-term-field-access -- not a term
-          value: encodeTerm(error.value),
-        },
-      };
+      return boxedErrorResult(error);
     }
 
     if (error instanceof MissingFunction) {
@@ -131,6 +125,22 @@ function callResult(moduleProxy, name, args) {
     }
 
     return {crash: crashText(error)};
+  }
+}
+
+// A boxed error's kind and value can hold a value that isn't a term, which encodeTerm throws on,
+// so such an error crashes its call only, leaving the later calls running.
+function boxedErrorResult(error) {
+  try {
+    return {
+      error: {
+        kind: encodeTerm(error.kind),
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        value: encodeTerm(error.value),
+      },
+    };
+  } catch (encodeError) {
+    return {crash: `unencodable boxed error: ${crashText(encodeError)}`};
   }
 }
 

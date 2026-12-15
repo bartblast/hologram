@@ -209,6 +209,22 @@ defmodule Hologram.Test.BytecodeRunnerTest do
            ) == [{:crash, "unformattable thrown value"}, {:ok, :a}]
   end
 
+  test "a boxed error that can't be encoded crashes its call only", %{tmp_dir: tmp_dir} do
+    setup_js = """
+    Interpreter.defineErlangFunction("bytecode_runner_test_identity", "id", 1, (x0) => {
+      if (x0.value === "bad") throw new HologramBoxedError(Type.atom("error"), {});
+      return x0;
+    });
+    """
+
+    assert run_js(compile_erlang(@identity_source), [{:id, [:bad]}, {:id, [:a]}], tmp_dir,
+             setup_js: setup_js
+           ) == [
+             {:crash, "unencodable boxed error: Error: not a term: [object Object]"},
+             {:ok, :a}
+           ]
+  end
+
   test "a call reaching an import the client lacks gives missing", %{tmp_dir: tmp_dir} do
     source = """
     -module(bytecode_runner_test_missing).
