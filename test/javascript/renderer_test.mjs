@@ -18145,7 +18145,8 @@ describe("Renderer", () => {
           itemWithId(Type.float(1.5)),
           "%{id: 1.5} - the map has no :id that can be a key",
         ],
-        // The id comes first, the order the server inspects this struct in.
+        // The server prints id first. The client orders atom keys by when it first compared them, and
+        // the test setup numbers __struct__ early, so here __struct__ comes first.
         [
           Type.map([
             [Type.atom("id"), Type.nil()],
