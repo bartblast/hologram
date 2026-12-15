@@ -92,19 +92,6 @@ export default [
       "test/javascript/type_test.mjs",
 
       // Skip list
-      // #2255 erts, events and errors
-      "assets/js/errors/boxed_error.mjs",
-      "assets/js/erts/application_env.mjs",
-      "assets/js/erts/call_stack.mjs",
-      "assets/js/erts/node_table.mjs",
-      "assets/js/erts/regex/regex_engine.mjs",
-      "assets/js/erts/regex_pattern_registry.mjs",
-      "assets/js/events/change_event.mjs",
-      "assets/js/events/drag_event.mjs",
-      "assets/js/events/input_event.mjs",
-      "assets/js/events/keyboard_event.mjs",
-      "assets/js/events/select_event.mjs",
-      "assets/js/events/submit_event.mjs",
       // #2256 query stage
       "assets/js/elixir/hologram/query/stage.mjs",
       // #2257 data layer

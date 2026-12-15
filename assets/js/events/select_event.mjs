@@ -1,3 +1,5 @@
+/* eslint-disable hologram/no-term-field-access -- DOM events and elements, not terms */
+
 "use strict";
 
 import Type from "../type.mjs";

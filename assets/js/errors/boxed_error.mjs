@@ -60,7 +60,7 @@ export default class HologramBoxedError extends Error {
       configurable: true,
     });
 
-    if (kind.value === "error") {
+    if (Type.atomToString(kind) === "error") {
       // value carries the raw reason; struct carries its normalized exception
       // form. Normalizing here means rescue always matches against a real
       // exception struct, even when the reason is a bare term like :badarg.
@@ -81,7 +81,7 @@ export default class HologramBoxedError extends Error {
 
       this.rederive(Type.list());
     } else {
-      this.type = kind.value;
+      this.type = Type.atomToString(kind);
       this.text = Interpreter.inspect(value);
       this.message = $.#report(this);
     }
@@ -92,7 +92,7 @@ export default class HologramBoxedError extends Error {
   // the raising frame's args and error_info, which :erlang.error/3 attaches
   // only after construction.
   rederive(boxedStacktrace) {
-    if (this.kind.value !== "error") {
+    if (Type.atomToString(this.kind) !== "error") {
       return;
     }
 
@@ -145,6 +145,7 @@ export default class HologramBoxedError extends Error {
       // Rendering runs the ported Exception and inspects each frame's terms,
       // either of which can fault on a term that resists it. Naming what was
       // raised is worth more than saying nothing at all.
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       return `(${error.type}) ${error.text}`;
     }
   }
@@ -160,7 +161,9 @@ export default class HologramBoxedError extends Error {
     this.type =
       this.struct === null
         ? "error"
-        : Interpreter.inspect(this.struct.data["atom(__struct__)"][1]);
+        : Interpreter.inspect(
+            Type.mapGet(this.struct, Type.atom("__struct__")),
+          );
 
     const fault =
       derivationError === null
