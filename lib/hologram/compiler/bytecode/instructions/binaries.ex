@@ -18,6 +18,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
       :bs_get_position,
       :bs_get_tail,
       :bs_init_writable,
+      :bs_match,
       :bs_set_position,
       {:test, :bs_start_match3},
       :bs_start_match4
@@ -88,7 +89,91 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
     {"#{dst} = Bitstring.matchTail(#{match_context});", new_context}
   end
 
-  def encode(instruction, context) do
+  # Every bs_match starts with a check, so it always has a fail label. The commands run in order,
+  # each check measured from the position the commands before it left. Only the last command may
+  # write the match context's register.
+  def encode(
+        {:bs_match, {:f, label}, match_context, {:commands, commands}} = instruction,
+        context
+      )
+      when label != 0 do
+    {match_context, match_context_context} = Context.operand(context, match_context)
+    {jump, jump_context} = Context.jump(match_context_context, label)
+
+    {js, new_context} =
+      Enum.map_reduce(commands, jump_context, fn command, acc ->
+        command(acc, command, match_context, jump, instruction)
+      end)
+
+    {Enum.intersperse(js, "\n"), new_context}
+  end
+
+  def encode(instruction, context), do: unsupported!(instruction, context)
+
+  defp command(context, {:ensure_at_least, bits, 1}, match_context, jump, _instruction)
+       when is_integer(bits) do
+    {"if (#{match_context}.bitCount - #{match_context}.offset < #{bits}) #{jump}", context}
+  end
+
+  defp command(context, {:ensure_at_least, bits, unit}, match_context, jump, _instruction)
+       when is_integer(bits) and is_integer(unit) and unit > 1 do
+    {"{const r = #{match_context}.bitCount - #{match_context}.offset - #{bits}; " <>
+       "if (r < 0 || r % #{unit} !== 0) #{jump}}", context}
+  end
+
+  defp command(context, {:ensure_exactly, bits}, match_context, jump, _instruction)
+       when is_integer(bits) do
+    {"if (#{match_context}.bitCount - #{match_context}.offset !== #{bits}) #{jump}", context}
+  end
+
+  defp command(
+         context,
+         {:integer, _live, {:literal, flags} = literal, size, unit, dst},
+         match_context,
+         _jump,
+         _instruction
+       )
+       when is_integer(size) and is_integer(unit) do
+    {dst, new_context} = Context.operand(context, dst)
+
+    {"#{dst} = Bitstring.matchInteger(#{match_context}, #{size * unit}, " <>
+       "#{:signed in flags}, #{little?(literal)});", new_context}
+  end
+
+  defp command(
+         context,
+         {:binary, _live, {:literal, _flags}, size, unit, dst},
+         match_context,
+         _jump,
+         _instruction
+       )
+       when is_integer(size) and is_integer(unit) do
+    {dst, new_context} = Context.operand(context, dst)
+    {"#{dst} = Bitstring.matchBitstring(#{match_context}, #{size * unit});", new_context}
+  end
+
+  defp command(context, {:skip, bits}, match_context, _jump, _instruction)
+       when is_integer(bits) do
+    {"#{match_context}.offset += #{bits};", context}
+  end
+
+  # An earlier check already covered the tail's unit.
+  defp command(context, {:get_tail, _live, _unit, dst}, match_context, _jump, _instruction) do
+    {dst, new_context} = Context.operand(context, dst)
+    {"#{dst} = Bitstring.matchTail(#{match_context});", new_context}
+  end
+
+  # erlc splits a longer comparison into pieces of at most 31 bits, which fit a JS number read
+  # exactly.
+  defp command(context, {:"=:=", nil, bits, value}, match_context, jump, _instruction)
+       when is_integer(bits) and bits <= 31 and is_integer(value) do
+    {"if (!Bitstring.matchEquals(#{match_context}, #{bits}, #{value})) #{jump}", context}
+  end
+
+  defp command(context, _command, _match_context, _jump, instruction),
+    do: unsupported!(instruction, context)
+
+  defp unsupported!(instruction, context) do
     raise Hologram.CompileError,
       message:
         "the bytecode compiler can't compile #{inspect(instruction)}, " <>
