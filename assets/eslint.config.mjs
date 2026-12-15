@@ -148,7 +148,6 @@ export default [
       "test/javascript/renderer_test.mjs",
       "test/javascript/sequence_test.mjs",
       "test/javascript/subscription_receipt_registry_test.mjs",
-      "test/javascript/support/helpers.mjs",
       "test/javascript/tabs_test.mjs",
       "test/javascript/vdom_test.mjs",
       "test/javascript/writes_test.mjs",
