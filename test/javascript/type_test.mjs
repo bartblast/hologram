@@ -645,6 +645,38 @@ describe("Type", () => {
 
       assert.deepStrictEqual(tail, Type.list([Type.integer(2)]));
     });
+
+    it("onto an empty list gives a proper list of 1 item", () => {
+      const result = Type.cons(head, Type.list());
+
+      assert.isTrue(Type.isProperList(result));
+      assert.strictEqual(Type.listLength(result), 1);
+    });
+
+    it("shares a proper tail", () => {
+      const tail = Type.list([Type.integer(2), Type.integer(3)]);
+      const result = Type.cons(head, tail);
+
+      assert.strictEqual(Type.listTail(result), tail);
+      assert.strictEqual(Type.listDrop(result, 1), tail);
+    });
+
+    it("shares an improper tail", () => {
+      const tail = Type.improperList([Type.integer(2), Type.integer(3)]);
+      const result = Type.cons(head, tail);
+
+      assert.strictEqual(Type.listTail(result), tail);
+    });
+
+    it("onto a long improper list", () => {
+      const items = Array.from({length: 100_000}, (_, i) => Type.integer(i));
+      const tail = Type.improperList(items);
+      const result = Type.cons(head, tail);
+
+      assert.strictEqual(Type.listLength(result), 100_001);
+      assert.isFalse(Type.isProperList(result));
+      assert.isTrue(Type.isImproperList(result));
+    });
   });
 
   it("consPattern()", () => {
@@ -730,8 +762,8 @@ describe("Type", () => {
       assert.equal(result, "improper_list(integer(1),integer(2))");
     });
 
-    // An improper list holds its tail as the last item of its data, like the proper list holding
-    // the same items, so a map holding both would keep one entry if they shared a key.
+    // An improper list's items end with its tail, like the proper list holding the same items, so a
+    // map holding both would keep one entry if they shared a key.
     it("encodes a proper and an improper list holding the same items as different map keys", () => {
       const items = [Type.integer(1), Type.integer(2), Type.integer(3)];
       const map = Type.map([
@@ -740,6 +772,14 @@ describe("Type", () => {
       ]);
 
       assert.equal(Object.keys(map.data).length, 2);
+    });
+
+    it("encodes a long boxed list value as map key", () => {
+      const items = Array.from({length: 100_000}, () => Type.integer(1));
+      const result = Type.encodeMapKey(Type.list(items));
+
+      assert.isTrue(result.startsWith("list(integer(1),integer(1),"));
+      assert.isTrue(result.endsWith(",integer(1))"));
     });
 
     it("encodes empty boxed map value as map key", () => {
@@ -1147,9 +1187,52 @@ describe("Type", () => {
     it("2 items list", () => {
       const data = [Type.integer(1), Type.integer(2)];
       const result = Type.improperList(data);
-      const expected = {type: "list", data: data, isProper: false};
+
+      assert.isTrue(Type.isImproperList(result));
+      assert.strictEqual(Type.listLength(result), 2);
+      assert.strictEqual(Type.listHead(result), data[0]);
+      assert.strictEqual(Type.listTail(result), data[1]);
+    });
+
+    it("3 items list", () => {
+      const data = [Type.integer(1), Type.integer(2), Type.integer(3)];
+      const result = Type.improperList(data);
+
+      assert.isTrue(Type.isImproperList(result));
+      assert.strictEqual(Type.listLength(result), 3);
+      assert.deepStrictEqual(Type.listToArray(result), data);
+    });
+
+    // [1 | [2]] is [1, 2] on the BEAM.
+    it("a proper list as the last item gives a proper list", () => {
+      const result = Type.improperList([
+        Type.integer(1),
+        Type.list([Type.integer(2)]),
+      ]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.list([Type.integer(1), Type.integer(2)]),
+      );
+
+      assert.isTrue(Type.isProperList(result));
+    });
+
+    // [1 | [2 | 3]] is [1, 2 | 3] on the BEAM.
+    it("an improper list as the last item gives a longer improper list", () => {
+      const result = Type.improperList([
+        Type.integer(1),
+        Type.improperList([Type.integer(2), Type.integer(3)]),
+      ]);
+
+      const expected = Type.improperList([
+        Type.integer(1),
+        Type.integer(2),
+        Type.integer(3),
+      ]);
 
       assert.deepStrictEqual(result, expected);
+      assert.strictEqual(Type.listLength(result), 3);
     });
   });
 
@@ -1571,6 +1654,26 @@ describe("Type", () => {
 
       assert.isFalse(Type.isKeywordList(term));
     });
+
+    // [{:a, 1} | {:b, 2}]
+    it("not a keyword list, improper list with a keyword tuple tail", () => {
+      const term = Type.improperList([
+        Type.tuple([Type.atom("a"), Type.integer(1)]),
+        Type.tuple([Type.atom("b"), Type.integer(2)]),
+      ]);
+
+      assert.isFalse(Type.isKeywordList(term));
+    });
+
+    // [{:a, 1} | 5]
+    it("not a keyword list, improper list with a non-tuple tail", () => {
+      const term = Type.improperList([
+        Type.tuple([Type.atom("a"), Type.integer(1)]),
+        Type.integer(5),
+      ]);
+
+      assert.isFalse(Type.isKeywordList(term));
+    });
   });
 
   describe("isList()", () => {
@@ -1951,17 +2054,50 @@ describe("Type", () => {
   describe("list()", () => {
     it("empty", () => {
       const result = Type.list();
-      const expected = {type: "list", data: [], isProper: true};
 
-      assert.deepStrictEqual(result, expected);
+      assert.isTrue(Type.isEmptyList(result));
+      assert.isTrue(Type.isProperList(result));
+      assert.strictEqual(Type.listLength(result), 0);
+    });
+
+    it("empty is the same list with and without an array", () => {
+      assert.strictEqual(Type.list(), Type.list([]));
     });
 
     it("non-empty", () => {
       const data = [Type.integer(1), Type.integer(2)];
       const result = Type.list(data);
-      const expected = {type: "list", data: data, isProper: true};
 
-      assert.deepStrictEqual(result, expected);
+      assert.isTrue(Type.isProperList(result));
+      assert.strictEqual(Type.listLength(result), 2);
+      assert.deepStrictEqual(Type.listToArray(result), data);
+    });
+
+    it("doesn't keep the given array", () => {
+      const data = [Type.integer(1), Type.integer(2)];
+      const result = Type.list(data);
+
+      data.push(Type.integer(3));
+
+      assert.strictEqual(Type.listLength(result), 2);
+    });
+
+    it("long list", () => {
+      const items = Array.from({length: 100_000}, (_, i) => Type.integer(i));
+      const list = Type.list(items);
+
+      assert.strictEqual(Type.listLength(list), 100_000);
+      assert.deepStrictEqual(Type.listToArray(list), items);
+      assert.isTrue(Type.isEmptyList(Type.listDrop(list, 100_000)));
+
+      let count = 0;
+
+      for (const item of Type.listItems(list)) {
+        assert.strictEqual(item, items[count]);
+        ++count;
+      }
+
+      assert.strictEqual(count, 100_000);
     });
   });
 
@@ -2031,6 +2167,20 @@ describe("Type", () => {
 
     it("all heads of an improper list", () => {
       assert.deepStrictEqual(Type.listDrop(improperList, 2), Type.integer(3));
+    });
+
+    it("returns the cell a proper list was built on", () => {
+      const rest = Type.list([Type.integer(2), Type.integer(3)]);
+      const list = Type.cons(Type.integer(1), rest);
+
+      assert.strictEqual(Type.listDrop(list, 1), rest);
+    });
+
+    it("returns the cell an improper list was built on", () => {
+      const rest = Type.improperList([Type.integer(3), Type.integer(4)]);
+      const list = Type.cons(Type.integer(1), Type.cons(Type.integer(2), rest));
+
+      assert.strictEqual(Type.listDrop(list, 2), rest);
     });
 
     it("doesn't mutate the list", () => {
@@ -2104,6 +2254,38 @@ describe("Type", () => {
       assert.isFalse(Array.isArray(result));
       assert.isUndefined(result.length);
     });
+
+    it("can be stepped with next() past its end", () => {
+      const list = Type.improperList([Type.integer(1), Type.integer(2)]);
+      const iterator = Type.listItems(list);
+
+      assert.deepStrictEqual(iterator.next(), {
+        value: Type.integer(1),
+        done: false,
+      });
+
+      assert.deepStrictEqual(iterator.next(), {
+        value: Type.integer(2),
+        done: false,
+      });
+
+      assert.deepStrictEqual(iterator.next(), {value: undefined, done: true});
+      assert.deepStrictEqual(iterator.next(), {value: undefined, done: true});
+    });
+
+    it("can be resumed after a break in for...of", () => {
+      const list = Type.list([Type.integer(1), Type.integer(2)]);
+      const iterator = Type.listItems(list);
+
+      for (const _item of iterator) {
+        break;
+      }
+
+      assert.deepStrictEqual(iterator.next(), {
+        value: Type.integer(2),
+        done: false,
+      });
+    });
   });
 
   describe("listLength()", () => {
@@ -2153,6 +2335,20 @@ describe("Type", () => {
       const expected = Type.improperList([Type.integer(2), Type.integer(3)]);
 
       assert.deepStrictEqual(Type.listTail(list), expected);
+    });
+
+    it("returns the proper list the list was built on", () => {
+      const tail = Type.list([Type.integer(2)]);
+      const list = Type.cons(Type.integer(1), tail);
+
+      assert.strictEqual(Type.listTail(list), tail);
+    });
+
+    it("returns the improper list the list was built on", () => {
+      const tail = Type.improperList([Type.integer(2), Type.integer(3)]);
+      const list = Type.cons(Type.integer(1), tail);
+
+      assert.strictEqual(Type.listTail(list), tail);
     });
   });
 
@@ -2204,6 +2400,11 @@ describe("Type", () => {
       ]);
 
       assert.deepStrictEqual(Type.improperList(Type.listToArray(list)), list);
+    });
+
+    it("returns a new array on each call", () => {
+      const list = Type.list([Type.integer(1), Type.integer(2)]);
+      assert.notStrictEqual(Type.listToArray(list), Type.listToArray(list));
     });
   });
 
