@@ -75,12 +75,21 @@ defmodule Hologram.Test.BytecodeRunner do
   output. Options:
 
     * `:families` - the instruction families to compile with (default: the real ones)
+    * `:other_modules` - BEAM binaries of modules the main module calls, compiled with the same
+      families and put before the main module's JS (default: none)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
   """
   @spec run_js(binary | BeamFile.t(), [call], Path.t(), keyword) :: [result]
   def run_js(binary_or_beam_file, calls, tmp_dir, opts \\ []) do
+    families = Keyword.get(opts, :families, @families)
     beam_file = without_module_info(beam_file(binary_or_beam_file))
-    module_js = Bytecode.compile(beam_file, Keyword.get(opts, :families, @families))
+
+    module_js =
+      opts
+      |> Keyword.get(:other_modules, [])
+      |> Enum.map(&other_module_js(&1, families))
+      |> Enum.concat([Bytecode.compile(beam_file, families)])
+      |> Enum.join("\n")
 
     script_path = Path.join(tmp_dir, "run.mjs")
 
@@ -120,12 +129,18 @@ defmodule Hologram.Test.BytecodeRunner do
 
   @doc """
   Loads the BEAM binary and applies each call, returning one result per call: `{:ok, term}` or
-  `{:error, kind, reason}`.
+  `{:error, kind, reason}`. Options:
+
+    * `:other_modules` - BEAM binaries of modules the main module calls, loaded before it
+      (default: none)
   """
-  @spec run_beam(binary, [{atom, [term]}]) :: [result]
-  def run_beam(binary, calls) do
-    {:ok, {module, _chunks}} = :beam_lib.chunks(binary, [])
-    {:module, ^module} = :code.load_binary(module, ~c"nofile", binary)
+  @spec run_beam(binary, [{atom, [term]}], keyword) :: [result]
+  def run_beam(binary, calls, opts \\ []) do
+    opts
+    |> Keyword.get(:other_modules, [])
+    |> Enum.each(&load_binary!/1)
+
+    module = load_binary!(binary)
 
     Enum.map(calls, fn {name, args} ->
       try do
@@ -139,13 +154,14 @@ defmodule Hologram.Test.BytecodeRunner do
   @doc """
   Compiles the Erlang source once, runs the calls on the BEAM and on the JS runtime, and asserts
   each call gives the same result: equal values (`===`), or a function_clause error matched by a
-  FunctionClauseError for the same function.
+  FunctionClauseError for the same function. Takes the options of `run_js/4`, and passes
+  `:other_modules` to `run_beam/3` too.
   """
   @spec assert_runs_like_beam(String.t(), [{atom, [term]}], Path.t(), keyword) :: :ok
   def assert_runs_like_beam(source, calls, tmp_dir, opts \\ []) do
     binary = compile_erlang(source)
     {:ok, {module, _chunks}} = :beam_lib.chunks(binary, [])
-    beam_results = run_beam(binary, calls)
+    beam_results = run_beam(binary, calls, Keyword.take(opts, [:other_modules]))
     js_results = run_js(binary, calls, tmp_dir, opts)
 
     [calls, beam_results, js_results]
@@ -181,6 +197,20 @@ defmodule Hologram.Test.BytecodeRunner do
       "#{inspect(call)} gave #{inspect(beam_result)} on the BEAM, " <>
         "which is not supported by the runner yet"
     )
+  end
+
+  defp other_module_js(binary, families) do
+    binary
+    |> beam_file()
+    |> without_module_info()
+    |> Bytecode.compile(families)
+  end
+
+  defp load_binary!(binary) do
+    {:ok, {module, _chunks}} = :beam_lib.chunks(binary, [])
+    {:module, ^module} = :code.load_binary(module, ~c"nofile", binary)
+
+    module
   end
 
   defp beam_file(%BeamFile{} = beam_file), do: beam_file
