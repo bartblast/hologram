@@ -611,6 +611,109 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
     end
   end
 
+  describe "erf/1" do
+    test "float" do
+      number = wrap_term(0.5)
+      assert :math.erf(number) == 0.5204998778130465
+    end
+
+    test "integer" do
+      number = wrap_term(2)
+      assert :math.erf(number) == 0.9953222650189527
+    end
+
+    test "negative zero float" do
+      number = wrap_term(-0.0)
+      assert :math.erf(number) === -0.0
+    end
+
+    test "float below 2^-28" do
+      number = wrap_term(3.0e-9)
+      assert :math.erf(number) == 3.3851375012865378e-9
+    end
+
+    test "float in the subnormal range" do
+      number = wrap_term(1.0e-310)
+      assert :math.erf(number) == 1.1283791670955e-310
+    end
+
+    test "positive float in [0.84375, 1.25)" do
+      number = wrap_term(1.1)
+      assert :math.erf(number) == 0.8802050695740817
+    end
+
+    test "negative float in [0.84375, 1.25)" do
+      number = wrap_term(-1.1)
+      assert :math.erf(number) == -0.8802050695740817
+    end
+
+    test "positive float in [1.25, 1/0.35)" do
+      number = wrap_term(1.5)
+      assert :math.erf(number) == 0.9661051464753108
+    end
+
+    test "negative float in [1.25, 1/0.35)" do
+      number = wrap_term(-1.5)
+      assert :math.erf(number) == -0.9661051464753108
+    end
+
+    test "positive float in [1/0.35, 6)" do
+      number = wrap_term(4.0)
+      assert :math.erf(number) == 0.9999999845827421
+    end
+
+    test "negative float in [1/0.35, 6)" do
+      number = wrap_term(-4.0)
+      assert :math.erf(number) == -0.9999999845827421
+    end
+
+    test "positive float at least 6" do
+      number = wrap_term(6.0)
+      assert :math.erf(number) == 1.0
+    end
+
+    test "negative float at least 6" do
+      number = wrap_term(-6.0)
+      assert :math.erf(number) == -1.0
+    end
+
+    test "integer too big for a float" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :erf, [Integer.pow(2, 1100)]}
+    end
+
+    test "non-number argument" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a number"),
+                   {:math, :erf, [:abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :math.erf(:abc)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :erf, [:abc], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+
+    test "error frame carries args and error_info for an integer too big for a float" do
+      number = Integer.pow(2, 1100)
+
+      top_frame =
+        try do
+          :math.erf(number)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :erf, [number], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+  end
+
   describe "exp/1" do
     test "positive float" do
       number = 2.0
