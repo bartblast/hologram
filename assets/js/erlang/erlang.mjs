@@ -3230,6 +3230,7 @@ const Erlang = {
       raiseBadarg();
     }
 
+    // Compiled set_tuple_element changes the result in place, so it must always be a fresh tuple.
     const data = [...Type.tupleToArray(tuple)];
     // The tuple index is one-based, so we need to compensate
     data[Number(indexValue) - 1] = value;
