@@ -7,6 +7,7 @@ import {
   assertBoxedStrictEqual,
   boxedErrorMessage,
   buildBadArityErrorMsg,
+  buildBadFunctionErrorMsg,
   buildCantWaitErrorMsg,
   buildCaseClauseErrorMsg,
   buildFunctionClauseErrorMsg,
@@ -36,6 +37,19 @@ import Type from "../../assets/js/type.mjs";
 defineRuntimeGlobals();
 defineInterpreterModule1Fixture();
 defineMatchOperatorModule1Fixture();
+
+// A compiled fun of arity 1 whose lambda returns its arg and env values in a tuple.
+function compiledFunFixture(env = [Type.atom("a"), Type.atom("b")]) {
+  return Type.compiledFunction(
+    Type.atom("my_module"),
+    "-my_fun/0-fun-0-",
+    1,
+    0,
+    12345,
+    env,
+    (...args) => Type.tuple(args),
+  );
+}
 
 describe("Interpreter", () => {
   describe("accessKeywordListElement()", () => {
@@ -259,6 +273,30 @@ describe("Interpreter", () => {
         asyncClausesReturning("waiting"),
       );
 
+      const args = [Type.integer(1), Type.integer(2)];
+
+      assertBoxedError(
+        () => Interpreter.asyncCallAnonymousFunction(fun, args),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, args),
+      );
+    });
+
+    it("calls a compiled fun's lambda with the args followed by the env", () => {
+      const fun = compiledFunFixture();
+
+      const result = Interpreter.asyncCallAnonymousFunction(fun, [
+        Type.integer(1),
+      ]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.integer(1), Type.atom("a"), Type.atom("b")]),
+      );
+    });
+
+    it("raises BadArityError when a compiled fun gets the wrong number of args", () => {
+      const fun = compiledFunFixture();
       const args = [Type.integer(1), Type.integer(2)];
 
       assertBoxedError(
@@ -1784,6 +1822,38 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("callAnonymousFunction()", () => {
+    it("calls a compiled fun's lambda with the args followed by the env", () => {
+      const fun = compiledFunFixture();
+
+      const result = Interpreter.callAnonymousFunction(fun, [Type.integer(1)]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.integer(1), Type.atom("a"), Type.atom("b")]),
+      );
+    });
+
+    it("calls a compiled fun's lambda without env", () => {
+      const fun = compiledFunFixture([]);
+
+      const result = Interpreter.callAnonymousFunction(fun, [Type.integer(1)]);
+
+      assert.deepStrictEqual(result, Type.tuple([Type.integer(1)]));
+    });
+
+    it("raises BadArityError when a compiled fun gets the wrong number of args", () => {
+      const fun = compiledFunFixture();
+      const args = [Type.integer(1), Type.integer(2)];
+
+      assertBoxedError(
+        () => Interpreter.callAnonymousFunction(fun, args),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, args),
+      );
+    });
+  });
+
   // Only frame tracking is unit-tested here - clause dispatch behavior is
   // covered by feature and consistency tests, because its unit tests would
   // need updating each time Hologram.Compiler.Encoder's implementation
@@ -2127,6 +2197,27 @@ describe("Interpreter", () => {
       );
     });
 
+    it("raises for a compiled fun that waits, naming where it was defined", () => {
+      const fun = Type.compiledFunction(
+        Type.alias("Aaa.Bbb"),
+        "-my_fun/0-fun-0-",
+        1,
+        0,
+        12345,
+        [],
+        async (x) => x,
+      );
+
+      assertBoxedError(
+        () => Interpreter.callAnonymousFunctionSync(fun, [Type.integer(1)]),
+        "Hologram.MisuseError",
+        buildCantWaitErrorMsg(
+          "the anonymous function in Aaa.Bbb.my_fun/0",
+          "it was called from code that can't wait for it",
+        ),
+      );
+    });
+
     it("raises for a capture of a function that waits", () => {
       // &Aaa.Bbb.my_fun/1
       const fun = Type.functionCapture(
@@ -2249,6 +2340,110 @@ describe("Interpreter", () => {
       }
 
       assert.deepStrictEqual(unhandledRejections, []);
+    });
+
+    it("calls a compiled fun's lambda with the args followed by the env", () => {
+      const fun = compiledFunFixture();
+
+      const result = Interpreter.callAnonymousFunctionSync(fun, [
+        Type.integer(1),
+      ]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.integer(1), Type.atom("a"), Type.atom("b")]),
+      );
+    });
+  });
+
+  describe("callFun()", () => {
+    it("calls a compiled fun", () => {
+      const fun = compiledFunFixture();
+
+      const result = Interpreter.callFun(fun, [Type.integer(1)]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.integer(1), Type.atom("a"), Type.atom("b")]),
+      );
+    });
+
+    it("calls an interpreted closure", () => {
+      const fun = Type.anonymousFunction(
+        1,
+        [
+          {
+            params: (_context) => [Type.variablePattern("x")],
+            guards: [],
+            body: (context) => Type.tuple([context.vars.x, context.vars.y]),
+          },
+        ],
+        contextFixture({vars: {y: Type.integer(2)}}),
+      );
+
+      const result = Interpreter.callFun(fun, [Type.integer(1)]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.integer(1), Type.integer(2)]),
+      );
+    });
+
+    it("calls a capture", () => {
+      const fun = Interpreter.buildFunctionCapture(
+        Type.atom("erlang"),
+        Type.atom("+"),
+        2,
+      );
+
+      const result = Interpreter.callFun(fun, [
+        Type.integer(2),
+        Type.integer(3),
+      ]);
+
+      assert.deepStrictEqual(result, Type.integer(5));
+    });
+
+    it("raises BadFunctionError for a term that isn't a fun", () => {
+      const term = Type.atom("foo");
+
+      assertBoxedError(
+        () => Interpreter.callFun(term, [Type.integer(1)]),
+        "BadFunctionError",
+        buildBadFunctionErrorMsg(term),
+      );
+    });
+
+    it("raises BadArityError when a compiled fun gets the wrong number of args", () => {
+      const fun = compiledFunFixture();
+      const args = [Type.integer(1), Type.integer(2)];
+
+      assertBoxedError(
+        () => Interpreter.callFun(fun, args),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, args),
+      );
+    });
+
+    it("raises for a compiled fun whose lambda waits", () => {
+      const fun = Type.compiledFunction(
+        Type.atom("my_module"),
+        "-my_fun/0-fun-0-",
+        1,
+        0,
+        12345,
+        [],
+        async (x) => x,
+      );
+
+      assertBoxedError(
+        () => Interpreter.callFun(fun, [Type.integer(1)]),
+        "Hologram.MisuseError",
+        buildCantWaitErrorMsg(
+          "the anonymous function in :my_module.my_fun/0",
+          "it was called from code that can't wait for it",
+        ),
+      );
     });
   });
 
@@ -6377,6 +6572,76 @@ describe("Interpreter", () => {
         );
       });
 
+      describe("compiled fun", () => {
+        const compiledFun = (module, name) =>
+          Type.compiledFunction(module, name, 1, 3, 111932525, [], (x) => x);
+
+        it("defined in a function definition of an Erlang module", () => {
+          const fun = compiledFun(Type.atom("u"), "-a/1-fun-0-");
+
+          assert.equal(
+            Interpreter.inspect(fun),
+            "#Function<3.111932525/1 in :u.a/1>",
+          );
+        });
+
+        it("defined in a function definition of an Elixir module", () => {
+          const fun = compiledFun(Type.alias("MyModule"), "-my_fun/2-fun-0-");
+
+          assert.equal(
+            Interpreter.inspect(fun),
+            "#Function<3.111932525/1 in MyModule.my_fun/2>",
+          );
+        });
+
+        it("defined in a function definition whose name needs quoting", () => {
+          const fun = compiledFun(Type.atom("u"), "-my fun/1-fun-0-");
+
+          assert.equal(
+            Interpreter.inspect(fun),
+            '#Function<3.111932525/1 in :u."my fun"/1>',
+          );
+        });
+
+        it("defined in a function definition whose name holds a slash", () => {
+          const fun = compiledFun(Type.atom("u"), "-a/b/1-fun-0-");
+
+          assert.equal(
+            Interpreter.inspect(fun),
+            '#Function<3.111932525/1 in :u."a/b"/1>',
+          );
+        });
+
+        it("in a module whose name needs quoting", () => {
+          const fun = compiledFun(Type.atom("my mod"), "-a/1-fun-0-");
+
+          assert.equal(
+            Interpreter.inspect(fun),
+            '#Function<3.111932525/1 in :"my mod".a/1>',
+          );
+        });
+
+        // fun a/1 of a local function
+        it("whose lambda is a function of the module", () => {
+          const fun = compiledFun(Type.atom("u"), "a");
+
+          assert.equal(
+            Interpreter.inspect(fun),
+            "#Function<3.111932525/1 in :u.a>",
+          );
+        });
+
+        // fun Fact(0) -> 1; Fact(N) -> N * Fact(N - 1) end in named/1
+        it("named fun", () => {
+          const fun = compiledFun(Type.atom("u"), "-named/1-Fact/1-0-");
+
+          assert.equal(
+            Interpreter.inspect(fun),
+            '#Function<3.111932525/1 in :u."-named/1-Fact/1-0-">',
+          );
+        });
+      });
+
       // Case not possible on the client - function captures are always encoded as remote function captures.
       // it("local function capture")
 
@@ -7235,6 +7500,32 @@ describe("Interpreter", () => {
 
       assert.isFalse(Interpreter.isEqual(left, right));
     });
+
+    describe("compiled functions", () => {
+      it("equal when made from the same definition with an equal env", () => {
+        assert.isTrue(
+          Interpreter.isEqual(compiledFunFixture(), compiledFunFixture()),
+        );
+      });
+
+      it("equal when env items are equal but not strictly equal", () => {
+        assert.isTrue(
+          Interpreter.isEqual(
+            compiledFunFixture([Type.integer(1)]),
+            compiledFunFixture([Type.float(1.0)]),
+          ),
+        );
+      });
+
+      it("not equal when env items are not equal", () => {
+        assert.isFalse(
+          Interpreter.isEqual(
+            compiledFunFixture([Type.integer(1)]),
+            compiledFunFixture([Type.integer(2)]),
+          ),
+        );
+      });
+    });
   });
 
   describe("isMatched()", () => {
@@ -7521,6 +7812,102 @@ describe("Interpreter", () => {
             assert.isFalse(isStrictlyEqual(function1, function2));
           });
         });
+      });
+
+      describe("compiled functions", () => {
+        const buildFun = ({
+          module = "my_module",
+          index = 0,
+          oldUniq = 12345,
+          env = [Type.atom("a")],
+        } = {}) =>
+          Type.compiledFunction(
+            Type.atom(module),
+            "-my_fun/0-fun-0-",
+            1,
+            index,
+            oldUniq,
+            env,
+            (...args) => Type.tuple(args),
+          );
+
+        it("equal when made from the same definition with the same env", () => {
+          assert.isTrue(isStrictlyEqual(buildFun(), buildFun()));
+        });
+
+        it("equal to itself", () => {
+          const fun = buildFun();
+
+          assert.isTrue(isStrictlyEqual(fun, fun));
+        });
+
+        describe("not equal", () => {
+          it("different env", () => {
+            assert.isFalse(
+              isStrictlyEqual(buildFun(), buildFun({env: [Type.atom("b")]})),
+            );
+          });
+
+          it("env items equal but not strictly equal", () => {
+            assert.isFalse(
+              isStrictlyEqual(
+                buildFun({env: [Type.integer(1)]}),
+                buildFun({env: [Type.float(1.0)]}),
+              ),
+            );
+          });
+
+          it("different env length", () => {
+            assert.isFalse(
+              isStrictlyEqual(
+                buildFun(),
+                buildFun({env: [Type.atom("a"), Type.atom("a")]}),
+              ),
+            );
+          });
+
+          it("different index", () => {
+            assert.isFalse(isStrictlyEqual(buildFun(), buildFun({index: 1})));
+          });
+
+          it("same index with a different oldUniq", () => {
+            assert.isFalse(
+              isStrictlyEqual(buildFun(), buildFun({oldUniq: 54321})),
+            );
+          });
+
+          it("different module", () => {
+            assert.isFalse(
+              isStrictlyEqual(buildFun(), buildFun({module: "other_module"})),
+            );
+          });
+
+          it("compiled function vs capture", () => {
+            const capture = Type.functionCapture(
+              "my_module",
+              "my_fun",
+              1,
+              dummyClauses,
+              context,
+            );
+
+            assert.isFalse(isStrictlyEqual(buildFun(), capture));
+            assert.isFalse(isStrictlyEqual(capture, buildFun()));
+          });
+
+          it("compiled function vs closure", () => {
+            const closure = Type.anonymousFunction(1, dummyClauses, context);
+
+            assert.isFalse(isStrictlyEqual(buildFun(), closure));
+            assert.isFalse(isStrictlyEqual(closure, buildFun()));
+          });
+        });
+      });
+
+      it("a closure is equal to itself", () => {
+        const fun = Type.anonymousFunction(3, dummyClauses, context);
+
+        assert.isTrue(isStrictlyEqual(fun, fun));
       });
 
       it("not captures", () => {
