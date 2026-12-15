@@ -231,7 +231,7 @@ export default class Interpreter {
     );
   }
 
-  // Apart from the frame tracking unit tests, callAnonymousFunction() has no
+  // Apart from the frame tracking and compiled fun unit tests, callAnonymousFunction() has no
   // unit tests in interpreter_test.mjs, only:
   // * feature tests in test/features/test/function_calls/anonymous_function_test.exs,
   // * feature tests in test/features/test/function_calls/function_capture_test.exs,
@@ -242,6 +242,11 @@ export default class Interpreter {
   static callAnonymousFunction(fun, argsArray) {
     if (argsArray.length !== fun.arity) {
       Interpreter.raiseBadArityError(fun, argsArray);
+    }
+
+    // A compiled fun's lambda pushes its own frame.
+    if (fun.lambda !== null) {
+      return fun.lambda(...argsArray, ...fun.env);
     }
 
     return Interpreter.#callAnonymousFunctionClauses(
@@ -258,6 +263,11 @@ export default class Interpreter {
   static asyncCallAnonymousFunction(fun, argsArray) {
     if (argsArray.length !== fun.arity) {
       Interpreter.raiseBadArityError(fun, argsArray);
+    }
+
+    // A compiled fun has no waiting version, so its lambda runs here too.
+    if (fun.lambda !== null) {
+      return fun.lambda(...argsArray, ...fun.env);
     }
 
     // A capture of a function the client doesn't have, like a server-only one, runs its own body,
@@ -385,6 +395,17 @@ export default class Interpreter {
         CallStack.pop();
       }
     }
+  }
+
+  // Calls the fun in bytecode-compiled code's call_fun and call_fun2. Compiled code can't wait,
+  // and even a compiled fun can return a promise when it reaches a waiting function through
+  // apply/3 or an external call, so every fun goes through callAnonymousFunctionSync().
+  static callFun(fun, argsArray) {
+    if (!Type.isAnonymousFunction(fun)) {
+      Interpreter.raiseBadFunctionError(fun);
+    }
+
+    return Interpreter.callAnonymousFunctionSync(fun, argsArray);
   }
 
   // callNamedFunction() has no unit tests in interpreter_test.mjs, only:
@@ -1114,6 +1135,9 @@ export default class Interpreter {
       case "map":
         return $.#areMapsEqual(left, right);
 
+      case "anonymous_function":
+        return $.#areFunctionsEqual(left, right, false);
+
       case "native_record":
         return (
           $.#areNativeRecordDefinitionsEqual(left, right) &&
@@ -1167,7 +1191,7 @@ export default class Interpreter {
         );
 
       case "anonymous_function":
-        return $.#areFunctionsEqual(left, right);
+        return $.#areFunctionsEqual(left, right, true);
 
       case "float":
         return Type.floatToNumber(left) === Type.floatToNumber(right);
@@ -2114,7 +2138,16 @@ export default class Interpreter {
     return true;
   }
 
-  static #areFunctionsEqual(function1, function2) {
+  // A compiled fun is identified the way the BEAM identifies a local fun: by its module, index,
+  // oldUniq and arity, and its env, compared item by item with == or =:=. Any other fun that isn't
+  // a capture equals only itself.
+  static #areFunctionsEqual(function1, function2, isStrict) {
+    if (function1 === function2) return true;
+
+    if (function1.lambda !== null || function2.lambda !== null) {
+      return $.#areCompiledFunctionsEqual(function1, function2, isStrict);
+    }
+
     if (function1.capturedModule === null) return false;
 
     return (
@@ -2122,6 +2155,24 @@ export default class Interpreter {
       function1.capturedFunction === function2.capturedFunction &&
       function1.arity === function2.arity
     );
+  }
+
+  static #areCompiledFunctionsEqual(function1, function2, isStrict) {
+    if (function1.lambda === null || function2.lambda === null) return false;
+
+    if (
+      Type.atomToString(function1.context.module) !==
+        Type.atomToString(function2.context.module) ||
+      function1.index !== function2.index ||
+      function1.oldUniq !== function2.oldUniq ||
+      function1.arity !== function2.arity
+    ) {
+      return false;
+    }
+
+    return isStrict
+      ? $.#areCollectionsItemsStrictlyEqual(function1.env, function2.env)
+      : $.#areCollectionsItemsEqual(function1.env, function2.env);
   }
 
   static #areIdentifiersEqual(identifier1, identifier2) {
@@ -2617,6 +2668,30 @@ export default class Interpreter {
     );
   }
 
+  // Where a compiled fun was defined, as Elixir's Inspect.Function writes it: the module
+  // inspected as an atom (":u" for an Erlang module, "Enum" for an Elixir one), then
+  // ".name/arity" of the function definition when the lambda's name follows the
+  // "-name/arity-fun-N-" form (see Code.Identifier.extract_anonymous_fun_parent/1), or
+  // ".name" of the lambda itself otherwise, like "a" of fun a/1.
+  // Deps: [Macro.inspect_atom/3]
+  static #compiledFunctionPlace(fun) {
+    const moduleName = Interpreter.#inspectAtom(fun.context.module);
+
+    if (fun.name.startsWith("-")) {
+      const segments = fun.name.slice(1).split("/");
+      const trailingParts = segments.at(-1).split("-");
+
+      if (trailingParts.length === 4 && trailingParts[3] === "") {
+        const parentName = segments.slice(0, -1).join("/");
+        const parentArity = trailingParts[0];
+
+        return `${moduleName}.${Interpreter.inspectAtomAs("remote_call", parentName)}/${parentArity}`;
+      }
+    }
+
+    return `${moduleName}.${Interpreter.inspectAtomAs("remote_call", fun.name)}`;
+  }
+
   // Gives a comprehension a copy of the caller's vars without the caller's
   // pending matches, so its per-item copies don't share them, and a match
   // inside the comprehension can't leave anything pending on the caller.
@@ -2649,6 +2724,10 @@ export default class Interpreter {
   static #describeCallback(fun) {
     if (fun.capturedModule !== null) {
       return `the function &${fun.capturedModule}.${fun.capturedFunction}/${fun.arity}`;
+    }
+
+    if (fun.lambda !== null) {
+      return `the anonymous function in ${Interpreter.#compiledFunctionPlace(fun)}`;
     }
 
     if (!fun.context.module) {
@@ -2791,6 +2870,11 @@ export default class Interpreter {
   static #inspectAnonymousFunction(term, _opts) {
     if (term.capturedModule) {
       return `&${term.capturedModule}.${term.capturedFunction}/${term.arity}`;
+    }
+
+    if (term.lambda !== null) {
+      const place = Interpreter.#compiledFunctionPlace(term);
+      return `#Function<${term.index}.${term.oldUniq}/${term.arity} in ${place}>`;
     }
 
     const moduleName = Interpreter.moduleExName(term.context.module);

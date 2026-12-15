@@ -92,6 +92,17 @@ describe("Elixir_IO", () => {
       sinon.assert.calledOnceWithExactly(consoleLogStub, "%{a: 1, b: 2}\n");
     });
 
+    it("outputs inspected term to the :stderr device", () => {
+      const device = Type.atom("stderr");
+      const term = Type.integer(123);
+
+      const result = inspect(device, term, Type.keywordList());
+
+      assert.deepStrictEqual(result, term);
+
+      sinon.assert.calledOnceWithExactly(consoleLogStub, "123\n");
+    });
+
     // The attempted function clauses come from the clause heads the runtime script
     // registers at bundle load, which unit tests don't run, so this twin asserts
     // the message without them.

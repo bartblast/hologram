@@ -1289,6 +1289,10 @@ export default class ErlangTermPrinter {
       ...new TextEncoder().encode(moduleName),
     );
 
+    if (fun.lambda !== null) {
+      return `#Fun<${moduleBytes}.${fun.index}.${fun.oldUniq}>`;
+    }
+
     return `#Fun<${moduleBytes}.${fun.uniq}.${fun.uniq}>`;
   }
 

@@ -67,9 +67,10 @@ defmodule Hologram.Test.BytecodeRunner do
   Compiles the module with the bytecode compiler, runs the calls on the JS runtime under node
   and returns one result per call: `{:ok, term}` or `{:error, kind, value}` for a raised term.
 
-  An arg is any term `Hologram.Compiler.Bytecode.Constant.encode/1` takes, or `{:js, expression}`
-  for pids, ports, refs and funs, which come back as `{:js_term, type, inspect_text}`. Any other
-  JS exception or a failed run raises with node's output. Options:
+  An arg is any term `Hologram.Compiler.Bytecode.Constant.encode/1` takes, external funs
+  included, or `{:js, expression}` for pids, ports, refs and local funs, which come back as
+  `{:js_term, type, inspect_text}`. Any other JS exception or a failed run raises with node's
+  output. Options:
 
     * `:families` - the instruction families to compile with (default: the real ones)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)

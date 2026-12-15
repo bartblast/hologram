@@ -1354,6 +1354,7 @@ describe("Durability", () => {
     });
 
     it("leaves the page in memory mode when it isn't granted in time", async () => {
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       sinon.stub(Durability, "OPEN_LOCK_TIMEOUT_MS").value(10);
 
       const opening = sinon.spy(globalThis.indexedDB, "open");
@@ -1385,6 +1386,7 @@ describe("Durability", () => {
     });
 
     it("stays held after the time to wait for it has passed", async () => {
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       sinon.stub(Durability, "OPEN_LOCK_TIMEOUT_MS").value(10);
 
       await Durability.open();
@@ -1624,6 +1626,7 @@ describe("Durability", () => {
         // Put back here, since the cleanup after each test lists the databases.
         const listing = sinon
           .stub(globalThis.indexedDB, "databases")
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           .value(undefined);
 
         try {
@@ -1799,6 +1802,7 @@ describe("Durability", () => {
       });
 
       it("gives up on a database that doesn't open in time", async () => {
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         sinon.stub(Durability, "CONNECT_TIMEOUT_MS").value(10);
 
         await seedOld(OLD_NAME);
@@ -1813,6 +1817,7 @@ describe("Durability", () => {
       });
 
       it("closes a connection that comes too late", async () => {
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         sinon.stub(Durability, "CONNECT_TIMEOUT_MS").value(10);
 
         const request = {result: {close: sinon.spy()}};
@@ -5041,6 +5046,7 @@ describe("Durability", () => {
         const stored = await readAll("entities");
 
         assert.deepStrictEqual(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           stored.map(({id, type}) => [type, id]),
           [
             ["MyApp.Task", "t1"],
@@ -5071,6 +5077,7 @@ describe("Durability", () => {
         const stored = await readAll("entities");
 
         assert.deepStrictEqual(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           stored.map(({id, type}) => [type, id]),
           [
             ["MyApp.Task", "t1"],
@@ -5226,6 +5233,7 @@ describe("Durability", () => {
         assert.isNotNull(LocalDatabase.baseRow(PRODUCT, "p1"));
 
         assert.deepStrictEqual(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           (await readAll("entities")).map(({id, type}) => [type, id]),
           [
             [PRODUCT, "p1"],

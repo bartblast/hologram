@@ -3,8 +3,11 @@ defmodule Hologram.Runtime.Deserializer do
 
   # TODO: consider moving to Hologram.Transport (transport/adapter layer) when splitting up Hologram.Runtime
 
+  require Hologram.NativeRecord
+
   alias Hologram.Commons.BitstringUtils
   alias Hologram.Commons.IntegerUtils
+  alias Hologram.NativeRecord
   alias Hologram.Runtime.ClientTerm
 
   # This is added only to make String.to_existing_atom/1 recognize atoms related to client DOM events
@@ -272,6 +275,27 @@ defmodule Hologram.Runtime.Deserializer do
       |> Enum.split(-1)
 
     items ++ tail
+  end
+
+  if NativeRecord.supported?() do
+    # Pairs give the declaration order. Only version 4 writes a record. A forged one, like one with
+    # a duplicate field, raises what :records.create/4 raises for it.
+    defp deserialize_term(
+           4,
+           %{"t" => "nr", "m" => module, "n" => name, "e" => exported?, "d" => pairs},
+           source
+         ) do
+      deserialized_pairs =
+        Enum.map(pairs, fn [field, value] ->
+          {deserialize_term(4, field, source), deserialize_term(4, value, source)}
+        end)
+
+      module = deserialize_term(4, module, source)
+      name = deserialize_term(4, name, source)
+      exported? = deserialize_term(4, exported?, source)
+
+      NativeRecord.from_parts(module, name, exported?, deserialized_pairs)
+    end
   end
 
   defp deserialize_term(version, %{"t" => "l", "d" => data}, source) when version in [4, 3, 2] do

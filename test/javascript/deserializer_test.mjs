@@ -4,6 +4,7 @@ import {
   assert,
   contextFixture,
   defineRuntimeGlobals,
+  nativeRecordFixture,
 } from "./support/helpers.mjs";
 
 import Deserializer from "../../assets/js/deserializer.mjs";
@@ -407,6 +408,32 @@ describe("Deserializer", () => {
         it("nested", () => {
           testNestedDeserialization(term);
         });
+      });
+
+      describe("native record", () => {
+        const term = nativeRecordFixture(
+          [Type.bitstring("b"), Type.integer(1)],
+          {isExported: false, fieldNames: ["y", "x"]},
+        );
+
+        for (const destination of ["server", "client"]) {
+          it(`top-level, to the ${destination}`, () => {
+            const deserialized = deserialize(serialize(term, destination));
+
+            assert.isTrue(Interpreter.isStrictlyEqual(deserialized, term));
+          });
+
+          it(`in a record, to the ${destination}`, () => {
+            const outer = nativeRecordFixture([term], {
+              name: "line",
+              fieldNames: ["from"],
+            });
+
+            const deserialized = deserialize(serialize(outer, destination));
+
+            assert.isTrue(Interpreter.isStrictlyEqual(deserialized, outer));
+          });
+        }
       });
 
       describe("pid", () => {
@@ -822,6 +849,116 @@ describe("Deserializer", () => {
         );
       });
 
+      describe("native record", () => {
+        it("exported, fields in declaration order", () => {
+          const serialized =
+            '[4,{"t":"nr","m":"anr","n":"apoint","e":"atrue","d":[["ay","sb"],["ax","i1"]]}]';
+
+          const expected = nativeRecordFixture(
+            [Type.bitstring("b"), Type.integer(1)],
+            {fieldNames: ["y", "x"]},
+          );
+
+          const deserialized = deserialize(serialized);
+
+          assert.isTrue(Type.isNativeRecord(deserialized));
+          assert.isTrue(Interpreter.isStrictlyEqual(deserialized, expected));
+        });
+
+        it("unexported", () => {
+          const serialized =
+            '[4,{"t":"nr","m":"anr","n":"apoint","e":"afalse","d":[["ax","i1"],["ay","i2"]]}]';
+
+          const deserialized = deserialize(serialized);
+
+          assert.isFalse(Type.nativeRecordIsExported(deserialized));
+
+          assert.isTrue(
+            Interpreter.isStrictlyEqual(
+              deserialized,
+              nativeRecordFixture(undefined, {isExported: false}),
+            ),
+          );
+        });
+
+        it("empty", () => {
+          const serialized =
+            '[4,{"t":"nr","m":"anr","n":"aempty","e":"atrue","d":[]}]';
+
+          assert.isTrue(
+            Interpreter.isStrictlyEqual(
+              deserialize(serialized),
+              nativeRecordFixture([], {name: "empty", fieldNames: []}),
+            ),
+          );
+        });
+
+        it("module that is an Elixir alias", () => {
+          const serialized =
+            '[4,{"t":"nr","m":"aElixir.MyModule","n":"apoint","e":"atrue","d":[["ax","i1"],["ay","i2"]]}]';
+
+          assert.isTrue(
+            Interpreter.isStrictlyEqual(
+              deserialize(serialized),
+              nativeRecordFixture(undefined, {module: "Elixir.MyModule"}),
+            ),
+          );
+        });
+
+        it("collections as values", () => {
+          const serialized =
+            '[4,{"t":"nr","m":"anr","n":"apoint","e":"atrue","d":[["ax",{"t":"l","d":["i1"]}],["ay",{"t":"m","d":[["aa",{"t":"t","d":["i2"]}]]}]]}]';
+
+          const expected = nativeRecordFixture([
+            Type.list([Type.integer(1)]),
+            Type.map([[Type.atom("a"), Type.tuple([Type.integer(2)])]]),
+          ]);
+
+          assert.isTrue(
+            Interpreter.isStrictlyEqual(deserialize(serialized), expected),
+          );
+        });
+
+        it("in a list", () => {
+          const serialized =
+            '[4,{"t":"l","d":[{"t":"nr","m":"anr","n":"apoint","e":"atrue","d":[["ax","i1"],["ay","i2"]]}]}]';
+
+          assert.isTrue(
+            Interpreter.isStrictlyEqual(
+              deserialize(serialized),
+              Type.list([nativeRecordFixture()]),
+            ),
+          );
+        });
+
+        it("as a map key", () => {
+          const serialized =
+            '[4,{"t":"m","d":[[{"t":"nr","m":"anr","n":"apoint","e":"atrue","d":[["ax","i1"],["ay","i2"]]},"sheld"]]}]';
+
+          const expected = Type.map([
+            [nativeRecordFixture(), Type.bitstring("held")],
+          ]);
+
+          assert.isTrue(
+            Interpreter.isStrictlyEqual(deserialize(serialized), expected),
+          );
+        });
+
+        it("in a record", () => {
+          const serialized =
+            '[4,{"t":"nr","m":"anr","n":"aline","e":"atrue","d":[["afrom",{"t":"nr","m":"anr","n":"apoint","e":"atrue","d":[["ax","i1"],["ay","i2"]]}]]}]';
+
+          const expected = nativeRecordFixture([nativeRecordFixture()], {
+            name: "line",
+            fieldNames: ["from"],
+          });
+
+          assert.isTrue(
+            Interpreter.isStrictlyEqual(deserialize(serialized), expected),
+          );
+        });
+      });
+
       it("reference", () => {
         const serialized =
           '[4,{"t":"r","n":"jnonode@nohost","c":0,"i":[3,2,1]}]';
@@ -840,8 +977,7 @@ describe("Deserializer", () => {
 
         assert.isTrue(Type.isStruct(regex, "Regex"));
 
-        const rePattern =
-          regex.data[Type.encodeMapKey(Type.atom("re_pattern"))][1];
+        const rePattern = Type.mapGet(regex, Type.atom("re_pattern"));
 
         assert.isNotNull(ERTS.regexPatternRegistry.lookupByTerm(rePattern));
 
