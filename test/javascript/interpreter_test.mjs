@@ -3566,6 +3566,7 @@ describe("Interpreter", () => {
         }
 
         assert.deepStrictEqual(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           caught.value,
           Type.tuple([
             Type.atom("bad_generator"),
@@ -7408,11 +7409,8 @@ describe("Interpreter", () => {
         });
 
         it("leftover bits count is different", () => {
-          const left = Bitstring.fromBytes([97, 98, 99]);
-          left.leftoverBitCount = 2;
-
-          const right = Bitstring.fromBytes([97, 98, 99]);
-          right.leftoverBitCount = 3;
+          const left = Bitstring.fromBytes([97, 98, 99], 2);
+          const right = Bitstring.fromBytes([97, 98, 99], 3);
 
           assert.isFalse(Interpreter.isStrictlyEqual(left, right));
         });
@@ -7525,7 +7523,7 @@ describe("Interpreter", () => {
 
       it("not captures", () => {
         const function1 = Type.anonymousFunction(3, dummyClauses, context);
-        const function2 = structuredClone(function1);
+        const function2 = Type.anonymousFunction(3, dummyClauses, context);
 
         assert.isFalse(isStrictlyEqual(function1, function2));
       });
@@ -8027,6 +8025,7 @@ describe("Interpreter", () => {
       );
 
       assert.deepStrictEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         caught.value,
         Type.tuple([Type.atom("badkey"), Type.atom("x")]),
       );
@@ -8061,6 +8060,7 @@ describe("Interpreter", () => {
       );
 
       assert.deepStrictEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         caught.value,
         Type.tuple([Type.atom("badmap"), Type.integer(1)]),
       );
@@ -8488,7 +8488,7 @@ describe("Interpreter", () => {
       it("binary segment without size before the last segment, value that isn't valid UTF-8, text already read", () => {
         const segmentValue = Bitstring.fromBytes([255, 254]);
         Bitstring.maybeSetTextFromBytes(segmentValue);
-        assert.isFalse(segmentValue.text);
+        assert.isFalse(Bitstring.toText(segmentValue));
 
         const myBitstring = Bitstring.fromBytes([255, 254, 1]);
 
@@ -10672,7 +10672,12 @@ describe("Interpreter", () => {
       // %{x: 1, y: 2} = %{x: 1, y: 2}
       it("left and right maps have the same items", () => {
         const left = map;
-        const right = structuredClone(map);
+
+        const right = Type.map([
+          [Type.atom("x"), Type.integer(1)],
+          [Type.atom("y"), Type.integer(2)],
+        ]);
+
         const result = Interpreter.matchOperator(right, left, context);
 
         assert.deepStrictEqual(result, right);
@@ -12599,6 +12604,7 @@ describe("Interpreter", () => {
     }
 
     assert.deepStrictEqual(
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       caught.value,
       Type.struct("BadFunctionError", [
         [Type.atom("__exception__"), Type.boolean(true)],
@@ -12624,6 +12630,7 @@ describe("Interpreter", () => {
     }
 
     assert.deepStrictEqual(
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       caught.value,
       Type.struct("BadMapError", [
         [Type.atom("__exception__"), Type.boolean(true)],
@@ -12976,6 +12983,7 @@ describe("Interpreter", () => {
         caught = e;
       }
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(caught.value, Type.atom("badarg"));
 
       assert.equal(
@@ -12997,6 +13005,7 @@ describe("Interpreter", () => {
     }
 
     assert.deepStrictEqual(
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       caught.value,
       Type.struct("CaseClauseError", [
         [Type.atom("__exception__"), Type.boolean(true)],
@@ -13137,6 +13146,7 @@ describe("Interpreter", () => {
       ]);
 
       assert.deepStrictEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         caught.value,
         Type.struct("FunctionClauseError", [
           [Type.atom("__exception__"), Type.boolean(true)],
@@ -13176,6 +13186,7 @@ describe("Interpreter", () => {
       ]);
 
       assert.deepStrictEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         caught.value,
         Type.struct("FunctionClauseError", [
           [Type.atom("__exception__"), Type.boolean(true)],
@@ -13253,9 +13264,11 @@ describe("Interpreter", () => {
 
       // The blamed guards of def my_fun(x) with the given guards, called with the given x
       const blamedGuards = (guards, x) => {
-        const clauses = raisedError(guards, x).value.data["atom(clauses)"][1];
+        const error = raisedError(guards, x);
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        const clauses = Type.mapGet(error.value, Type.atom("clauses"));
 
-        return clauses.data[0].data[1];
+        return Type.tupleGet(Type.listHead(clauses), 1);
       };
 
       // The error def my_fun(x) with the given guards raises when called with the given x
@@ -13376,7 +13389,8 @@ describe("Interpreter", () => {
           caught = e;
         }
 
-        const clauses = caught.value.data["atom(clauses)"][1];
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        const clauses = Type.mapGet(caught.value, Type.atom("clauses"));
 
         assert.deepStrictEqual(
           clauses,
@@ -13397,7 +13411,8 @@ describe("Interpreter", () => {
         );
 
         assert.deepStrictEqual(
-          caught.value.data["atom(kind)"][1],
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          Type.mapGet(caught.value, Type.atom("kind")),
           Type.atom("def"),
         );
       });
@@ -13435,8 +13450,9 @@ describe("Interpreter", () => {
           caught = e;
         }
 
-        const clauses = caught.value.data["atom(clauses)"][1];
-        const guard = clauses.data[0].data[1].data[0];
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        const clauses = Type.mapGet(caught.value, Type.atom("clauses"));
+        const guard = Type.listHead(Type.tupleGet(Type.listHead(clauses), 1));
 
         assert.deepStrictEqual(
           guard,
@@ -13488,7 +13504,8 @@ describe("Interpreter", () => {
           }
 
           assert.deepStrictEqual(
-            caught.value.data["atom(clauses)"][1],
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            Type.mapGet(caught.value, Type.atom("clauses")),
             Type.nil(),
           );
         }
@@ -13509,11 +13526,16 @@ describe("Interpreter", () => {
         }
 
         assert.deepStrictEqual(
-          caught.value.data["atom(clauses)"][1],
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          Type.mapGet(caught.value, Type.atom("clauses")),
           Type.nil(),
         );
 
-        assert.deepStrictEqual(caught.value.data["atom(kind)"][1], Type.nil());
+        assert.deepStrictEqual(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          Type.mapGet(caught.value, Type.atom("kind")),
+          Type.nil(),
+        );
       });
     });
   });
@@ -13538,6 +13560,7 @@ describe("Interpreter", () => {
     }
 
     assert.deepStrictEqual(
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       caught.value,
       Type.struct("MatchError", [
         [Type.atom("__exception__"), Type.boolean(true)],
@@ -13577,6 +13600,7 @@ describe("Interpreter", () => {
       "String.Chars.Aaa.Bbb.to_string/1 calls Hologram.DB.sql!/2, which runs only on the server, so the browser can't run it. Call it from a command or a job instead, and send the client what it needs through an action.";
 
     assert.deepStrictEqual(
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       caught.value,
       Type.struct("UndefinedFunctionError", [
         [Type.atom("__exception__"), Type.boolean(true)],
@@ -13606,6 +13630,7 @@ describe("Interpreter", () => {
     }
 
     assert.deepStrictEqual(
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       caught.value,
       Type.struct("TryClauseError", [
         [Type.atom("__exception__"), Type.boolean(true)],
@@ -13661,6 +13686,7 @@ describe("Interpreter", () => {
       }
 
       assert.deepStrictEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         caught.value,
         Type.struct("UndefinedFunctionError", [
           [Type.atom("__exception__"), Type.boolean(true)],
@@ -13739,6 +13765,7 @@ describe("Interpreter", () => {
     }
 
     assert.deepStrictEqual(
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       caught.value,
       Type.struct("WithClauseError", [
         [Type.atom("__exception__"), Type.boolean(true)],
@@ -13827,7 +13854,7 @@ describe("Interpreter", () => {
     it("derives the message through the exception module's message/1 callback", () => {
       globalThis.Elixir_MyDerivedError = {
         "message/1": (struct) => {
-          const reason = struct.data["atom(reason)"][1];
+          const reason = Type.mapGet(struct, Type.atom("reason"));
           return Type.bitstring(`derived: ${Interpreter.inspect(reason)}`);
         },
       };

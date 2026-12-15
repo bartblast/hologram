@@ -96,8 +96,6 @@ export default [
       "assets/js/elixir/hologram/query/stage.mjs",
       // #2262 tests
       "test/javascript/data_layer_test.mjs",
-      "test/javascript/hologram_test.mjs",
-      "test/javascript/interpreter_test.mjs",
       "test/javascript/job_actor_test.mjs",
       "test/javascript/model_test.mjs",
       "test/javascript/renderer_derived_test.mjs",
