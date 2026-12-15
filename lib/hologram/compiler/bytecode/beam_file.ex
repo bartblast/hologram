@@ -122,7 +122,8 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
 
   `atoms` is the atom table as beam_lib's `:atoms` chunk gives it, `{index, atom}` pairs, and
   `literals` the literal table as a tuple, with literal index i at element i. Raises
-  `ArgumentError` on an unsupported chunk version or an unexpected term.
+  `ArgumentError` on an unsupported chunk version, a truncated chunk header, an unexpected term
+  or an atom index missing from the atom table.
   """
   @spec decode_records(binary, [{pos_integer, atom}], tuple) :: [record_def]
   def decode_records(recs_chunk, atoms, literals)
@@ -136,8 +137,13 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
     records
   end
 
-  def decode_records(<<version::32, _rest::binary>>, _atoms, _literals) do
+  def decode_records(<<version::32, _rest::binary>>, _atoms, _literals) when version != 0 do
     raise ArgumentError, "unsupported Recs chunk version #{version}"
+  end
+
+  def decode_records(recs_chunk, _atoms, _literals) do
+    raise ArgumentError,
+          "truncated Recs chunk: #{byte_size(recs_chunk)} bytes, the header needs 12"
   end
 
   defp build_function({:function, name, arity, entry, instructions}, line_table) do
@@ -257,7 +263,7 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
 
   defp decode_record_atom(bin, atom_table) do
     case decode_compact(bin) do
-      {@tag_a, index, rest} when index > 0 -> {Map.fetch!(atom_table, index), rest}
+      {@tag_a, index, rest} when index > 0 -> {fetch_record_atom(atom_table, index), rest}
       {tag, value, _rest} -> raise_unexpected_record_term(tag, value)
     end
   end
@@ -291,7 +297,7 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
         {{:default, []}, rest}
 
       {@tag_a, index, rest} ->
-        {{:default, Map.fetch!(atom_table, index)}, rest}
+        {{:default, fetch_record_atom(atom_table, index)}, rest}
 
       {@tag_z, @z_literal, rest} ->
         {@tag_u, index, rest} = decode_compact(rest)
@@ -322,6 +328,16 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
   defp decode_repeated(bin, count, decode, acc) do
     {item, rest} = decode.(bin)
     decode_repeated(rest, count - 1, decode, [item | acc])
+  end
+
+  defp fetch_record_atom(atom_table, index) do
+    case Map.fetch(atom_table, index) do
+      {:ok, atom} ->
+        atom
+
+      :error ->
+        raise ArgumentError, "atom index #{index} in the Recs chunk is not in the atom table"
+    end
   end
 
   defp location({:line, [{:location, file, line}]}), do: {file, line}

@@ -467,6 +467,32 @@ defmodule Hologram.Compiler.Bytecode.BeamFileTest do
       end
     end
 
+    test "truncated header" do
+      assert_raise ArgumentError, "truncated Recs chunk: 8 bytes, the header needs 12", fn ->
+        decode_records(<<0::32, 1::32>>, @atoms, {})
+      end
+    end
+
+    test "record name atom index missing from the atom table" do
+      chunk = <<0::32, 1::32, 0::32, 5, 178, 130, 23, 0>>
+
+      assert_raise ArgumentError,
+                   "atom index 11 in the Recs chunk is not in the atom table",
+                   fn ->
+                     decode_records(chunk, @atoms, {})
+                   end
+    end
+
+    test "default atom index missing from the atom table" do
+      chunk = <<0::32, 1::32, 1::32, 5, 114, 130, 23, 32, 146, 178>>
+
+      assert_raise ArgumentError,
+                   "atom index 11 in the Recs chunk is not in the atom table",
+                   fn ->
+                     decode_records(chunk, @atoms, {})
+                   end
+    end
+
     test "unexpected default" do
       chunk = <<0::32, 1::32, 1::32, 5, 114, 130, 23, 32, 146, 3>>
 

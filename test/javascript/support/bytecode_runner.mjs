@@ -19,7 +19,8 @@ function bytesToHex(bytes) {
 }
 
 // Turns a term into tagged JSON that keeps what the Serializer loses: improper list
-// tails, -0.0 and leftover bits. Native records carry their definition besides the values. Pids, ports, refs and funs come as their inspect text.
+// tails, -0.0 and leftover bits. Native records carry their definition besides the
+// values. Pids, ports, refs and funs come as their inspect text.
 export function encodeTerm(term) {
   switch (Type.typeOf(term)) {
     case "atom":
