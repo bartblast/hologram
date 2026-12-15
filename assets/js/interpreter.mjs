@@ -2419,12 +2419,15 @@ export default class Interpreter {
   // Inside a small map used as a key, the BEAM walks atom keys in atom table
   // order, while here they come in text order.
   static #compareMaps(map1, map2, exact) {
+    const size1 = Object.keys(map1.data).length;
+    const size2 = Object.keys(map2.data).length;
+
+    if (size1 !== size2) {
+      return size1 < size2 ? -1 : 1;
+    }
+
     const entries1 = Interpreter.#sortedMapEntries(map1);
     const entries2 = Interpreter.#sortedMapEntries(map2);
-
-    if (entries1.length !== entries2.length) {
-      return entries1.length < entries2.length ? -1 : 1;
-    }
 
     for (let i = 0; i < entries1.length; ++i) {
       const keyOrder = Interpreter.#compare(

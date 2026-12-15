@@ -2593,6 +2593,38 @@ describe("Interpreter", () => {
         assert.equal(result, 1);
       });
 
+      it("size decides before keys that can't be ordered", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
+          ]),
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("b"), Type.integer(2)],
+            [Type.atom("c"), Type.integer(3)],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("size decides before keys that can't be ordered, reversed", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("b"), Type.integer(2)],
+            [Type.atom("c"), Type.integer(3)],
+          ]),
+          Type.map([
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
+          ]),
+        );
+
+        assert.equal(result, 1);
+      });
+
       it("keys decide", () => {
         const result = Interpreter.compareTerms(
           Type.map([[Type.atom("a"), Type.integer(1)]]),
