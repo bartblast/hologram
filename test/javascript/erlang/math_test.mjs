@@ -93,6 +93,22 @@ describe("Erlang_Math", () => {
       assert.deepStrictEqual(result, Type.float(0.0));
     });
 
+    it("integer above 2^64 rounds like the BEAM", () => {
+      const result = testedFun(
+        Type.integer((2n ** 53n + 1n) * 2n ** 64n + 2n ** 63n),
+      );
+
+      assert.deepStrictEqual(result, Type.float(1.661534994731145e35));
+    });
+
+    it("raises ArithmeticError if the integer is too big for a float", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(2n ** 1100n)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
+    });
+
     it("raises ArgumentError if the argument is not a number", () => {
       assertBoxedError(
         () => testedFun(Type.atom("abc")),
@@ -112,6 +128,20 @@ describe("Erlang_Math", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         mathErrorFrame("ceil", Type.list([Type.atom("abc")])),
+      ]);
+    });
+
+    it("error frame carries args and error_info for an integer too big for a float", () => {
+      let caught;
+
+      try {
+        testedFun(Type.integer(2n ** 1100n));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        mathErrorFrame("ceil", Type.list([Type.integer(2n ** 1100n)])),
       ]);
     });
   });
@@ -217,6 +247,14 @@ describe("Erlang_Math", () => {
       const expected = Type.float(0.0);
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("integer too big for a float", () => {
+      assertBoxedError(
+        () => exp(Type.integer(-(2n ** 1100n))),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
     });
 
     // The overflow threshold is ln(Number.MAX_VALUE) ≈ 709.782712893384
@@ -338,6 +376,22 @@ describe("Erlang_Math", () => {
       assert.deepStrictEqual(result, Type.float(0.0));
     });
 
+    it("integer above 2^64 rounds like the BEAM", () => {
+      const result = testedFun(
+        Type.integer((2n ** 53n + 1n) * 2n ** 64n + 2n ** 63n),
+      );
+
+      assert.deepStrictEqual(result, Type.float(1.661534994731145e35));
+    });
+
+    it("raises ArithmeticError if the integer is too big for a float", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(2n ** 1100n)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
+    });
+
     it("raises ArgumentError if the argument is not a number", () => {
       assertBoxedError(
         () => testedFun(Type.atom("abc")),
@@ -357,6 +411,20 @@ describe("Erlang_Math", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         mathErrorFrame("floor", Type.list([Type.atom("abc")])),
+      ]);
+    });
+
+    it("error frame carries args and error_info for an integer too big for a float", () => {
+      let caught;
+
+      try {
+        testedFun(Type.integer(2n ** 1100n));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        mathErrorFrame("floor", Type.list([Type.integer(2n ** 1100n)])),
       ]);
     });
   });
@@ -417,6 +485,14 @@ describe("Erlang_Math", () => {
       const expected = Type.float(36.7368005696771);
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("integer too big for a float", () => {
+      assertBoxedError(
+        () => log(Type.integer(2n ** 1100n)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
     });
 
     it("negative float", () => {
@@ -629,6 +705,22 @@ describe("Erlang_Math", () => {
     it("raises ArithmeticError if the result overflows", () => {
       assertBoxedError(
         () => testedFun(Type.float(1.0e300), Type.integer(2)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
+    });
+
+    it("raises ArithmeticError if an integer is too big for a float", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(2n ** 1100n), Type.integer(0)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
+    });
+
+    it("raises ArithmeticError if the first argument is an integer too big for a float and the second is not a number", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(2n ** 1100n), Type.atom("abc")),
         "ArithmeticError",
         "bad argument in arithmetic expression",
       );

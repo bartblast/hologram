@@ -9,8 +9,8 @@ import Type from "../type.mjs";
 
 // NOTE: Math methods and BigInt incompatibility
 // Hologram integers use BigInt internally, but JavaScript's Math methods cannot work with BigInt values.
-// All numeric values must be converted to Number before passing to Math methods.
-// Be aware that this conversion may lose precision for very large integers.
+// Integer arguments are converted to doubles with Interpreter.integerToDouble/1, which rounds the way the BEAM does,
+// and an integer too big for a double raises badarith, as on the BEAM.
 
 const Erlang_Math = {
   // Start ceil/1
@@ -19,9 +19,17 @@ const Erlang_Math = {
       Interpreter.raiseBifError("badarg", "math", "ceil", [number]);
     }
 
-    return Type.isInteger(number)
-      ? Type.float(Type.integerToNumber(number))
-      : Type.float(Math.ceil(Type.floatToNumber(number)));
+    if (Type.isFloat(number)) {
+      return Type.float(Math.ceil(Type.floatToNumber(number)));
+    }
+
+    const value = Interpreter.integerToDouble(Type.integerToBigInt(number));
+
+    if (!Number.isFinite(value)) {
+      Interpreter.raiseBifError("badarith", "math", "ceil", [number]);
+    }
+
+    return Type.float(value);
   },
   // End ceil/1
   // Deps: []
@@ -33,8 +41,13 @@ const Erlang_Math = {
     }
 
     const value = Type.isInteger(number)
-      ? Type.integerToNumber(number)
+      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
       : Type.floatToNumber(number);
+
+    if (!Number.isFinite(value)) {
+      Interpreter.raiseBifError("badarith", "math", "exp", [number]);
+    }
+
     const result = Math.exp(value);
 
     if (!Number.isFinite(result)) {
@@ -51,9 +64,18 @@ const Erlang_Math = {
     if (!Type.isNumber(number)) {
       Interpreter.raiseBifError("badarg", "math", "floor", [number]);
     }
-    return Type.isInteger(number)
-      ? Type.float(Type.integerToNumber(number))
-      : Type.float(Math.floor(Type.floatToNumber(number)));
+
+    if (Type.isFloat(number)) {
+      return Type.float(Math.floor(Type.floatToNumber(number)));
+    }
+
+    const value = Interpreter.integerToDouble(Type.integerToBigInt(number));
+
+    if (!Number.isFinite(value)) {
+      Interpreter.raiseBifError("badarith", "math", "floor", [number]);
+    }
+
+    return Type.float(value);
   },
   // End floor/1
   // Deps: []
@@ -65,10 +87,10 @@ const Erlang_Math = {
     }
 
     const value = Type.isInteger(number)
-      ? Type.integerToNumber(number)
+      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
       : Type.floatToNumber(number);
 
-    if (value <= 0) {
+    if (!Number.isFinite(value) || value <= 0) {
       Interpreter.raiseBifError("badarith", "math", "log", [number]);
     }
 
@@ -79,17 +101,29 @@ const Erlang_Math = {
 
   // Start pow/2
   "pow/2": (base, exponent) => {
-    if (!Type.isNumber(base) || !Type.isNumber(exponent)) {
+    if (!Type.isNumber(base)) {
       Interpreter.raiseBifError("badarg", "math", "pow", [base, exponent]);
     }
 
     const baseValue = Type.isInteger(base)
-      ? Type.integerToNumber(base)
+      ? Interpreter.integerToDouble(Type.integerToBigInt(base))
       : Type.floatToNumber(base);
 
+    if (!Number.isFinite(baseValue)) {
+      Interpreter.raiseBifError("badarith", "math", "pow", [base, exponent]);
+    }
+
+    if (!Type.isNumber(exponent)) {
+      Interpreter.raiseBifError("badarg", "math", "pow", [base, exponent]);
+    }
+
     const exponentValue = Type.isInteger(exponent)
-      ? Type.integerToNumber(exponent)
+      ? Interpreter.integerToDouble(Type.integerToBigInt(exponent))
       : Type.floatToNumber(exponent);
+
+    if (!Number.isFinite(exponentValue)) {
+      Interpreter.raiseBifError("badarith", "math", "pow", [base, exponent]);
+    }
 
     const result = Math.pow(baseValue, exponentValue);
 

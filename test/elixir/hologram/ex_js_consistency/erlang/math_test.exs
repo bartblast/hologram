@@ -50,6 +50,18 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
       assert :math.ceil(0) == 0.0
     end
 
+    test "integer above 2^64 rounds like the BEAM" do
+      number = (Integer.pow(2, 53) + 1) * Integer.pow(2, 64) + Integer.pow(2, 63)
+
+      assert :math.ceil(number) === 1.661_534_994_731_145e35
+    end
+
+    test "raises ArithmeticError if the integer is too big for a float" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :ceil, [Integer.pow(2, 1100)]}
+    end
+
     test "raises ArgumentError if the argument is not a number" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a number"),
@@ -65,6 +77,19 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
         end
 
       assert top_frame == {:math, :ceil, [:abc], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+
+    test "error frame carries args and error_info for an integer too big for a float" do
+      number = Integer.pow(2, 1100)
+
+      top_frame =
+        try do
+          :math.ceil(number)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :ceil, [number], [error_info: %{module: :erl_stdlib_errors}]}
     end
   end
 
@@ -169,6 +194,12 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
       assert result == expected
     end
 
+    test "integer too big for a float" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :exp, [-Integer.pow(2, 1100)]}
+    end
+
     # The overflow threshold is ln(Number.MAX_VALUE) ≈ 709.782712893384
     test "largest float before overflow" do
       result = :math.exp(709.782)
@@ -253,6 +284,18 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
       assert :math.floor(0) == 0.0
     end
 
+    test "integer above 2^64 rounds like the BEAM" do
+      number = (Integer.pow(2, 53) + 1) * Integer.pow(2, 64) + Integer.pow(2, 63)
+
+      assert :math.floor(number) === 1.661_534_994_731_145e35
+    end
+
+    test "raises ArithmeticError if the integer is too big for a float" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :floor, [Integer.pow(2, 1100)]}
+    end
+
     test "raises ArgumentError if the argument is not a number" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a number"),
@@ -268,6 +311,19 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
         end
 
       assert top_frame == {:math, :floor, [:abc], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+
+    test "error frame carries args and error_info for an integer too big for a float" do
+      number = Integer.pow(2, 1100)
+
+      top_frame =
+        try do
+          :math.floor(number)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :floor, [number], [error_info: %{module: :erl_stdlib_errors}]}
     end
   end
 
@@ -325,6 +381,12 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
       expected = 36.7368005696771
 
       assert result == expected
+    end
+
+    test "integer too big for a float" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :log, [Integer.pow(2, 1100)]}
     end
 
     test "negative float" do
@@ -480,6 +542,18 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression",
                    {:math, :pow, [1.0e300, 2]}
+    end
+
+    test "raises ArithmeticError if an integer is too big for a float" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :pow, [Integer.pow(2, 1100), 0]}
+    end
+
+    test "raises ArithmeticError if the first argument is an integer too big for a float and the second is not a number" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :pow, [Integer.pow(2, 1100), :abc]}
     end
 
     test "error frame carries args and error_info" do
