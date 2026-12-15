@@ -523,6 +523,34 @@ defmodule Hologram.ExJsConsistency.Erlang.StringTest do
       end
     end
 
+    test "raises FunctionClauseError for improper list with negative codepoint before the tail" do
+      expected_msg = build_function_clause_error_msg(":unicode_util.cpl/2", [-1, "x"])
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        :string.length([97, 98, -1 | "x"])
+      end
+    end
+
+    test "raises FunctionClauseError for improper list with out-of-range codepoint before the tail" do
+      expected_msg = build_function_clause_error_msg(":unicode_util.cpl/2", [0x110000, "x"])
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        :string.length([97, 0x110000 | "x"])
+      end
+    end
+
+    test "raises ArgumentError for improper list of 3+ items with invalid binary tail" do
+      assert_error ArgumentError, "argument error: <<255>>", fn ->
+        :string.length([97, "bc", "d" | <<255>>])
+      end
+    end
+
+    test "raises ArgumentError for improper list of 3+ items with invalid binary item" do
+      assert_error ArgumentError, ~s'argument error: [<<255>>, "d" | "e"]', fn ->
+        :string.length([97, <<255>>, "d" | "e"])
+      end
+    end
+
     test "raises ArgumentError for invalid bytes in binary" do
       assert_error ArgumentError, "argument error: <<255, 255>>", fn ->
         :string.length(<<255, 255>>)
@@ -1066,6 +1094,38 @@ defmodule Hologram.ExJsConsistency.Erlang.StringTest do
 
     test "returns empty list for empty binary in list" do
       assert :string.titlecase([""]) == []
+    end
+
+    # Section: with improper list whose tail is a binary
+
+    test "keeps a tail that isn't valid UTF-8 after a ligature" do
+      assert :string.titlecase([64_256 | <<255, 254>>]) == [~c"Ff", <<255, 254>>]
+    end
+
+    test "keeps a tail that isn't valid UTF-8 after a codepoint" do
+      assert :string.titlecase([97 | <<255>>]) == [65, <<255>>]
+    end
+
+    test "keeps a valid tail after a codepoint" do
+      assert :string.titlecase([97 | <<98>>]) == [65, "b"]
+    end
+
+    test "keeps a valid tail after a ligature" do
+      assert :string.titlecase([64_256 | <<98>>]) == [~c"Ff", "b"]
+    end
+
+    test "drops an empty tail after a ligature" do
+      assert :string.titlecase([64_256 | <<>>]) == ~c"Ff"
+    end
+
+    # Section: with proper list whose element after a ligature is a binary
+
+    test "doesn't group a ligature before a binary that isn't valid UTF-8" do
+      assert :string.titlecase([64_256, <<255>>]) == [70, 102, <<255>>]
+    end
+
+    test "doesn't group a ligature before a valid binary" do
+      assert :string.titlecase([64_256, "b"]) == [70, 102, "b"]
     end
 
     # Section: with nested list
