@@ -553,7 +553,7 @@ describe("Erlang_Unicode_Util", () => {
         const result = cp(input);
 
         assert.deepStrictEqual(result, input);
-        assert.strictEqual(result.data.length, 100);
+        assert.strictEqual(Type.listLength(result), 100);
       });
 
       it("handles nested then flat integers", () => {

@@ -48,23 +48,28 @@ const assertMatchResult = (result, indexPairs) => {
 // Asserts an {:ok, {:re_pattern, _, _, _, ref}} result and returns the ref.
 const assertOkResult = (result, captureCount, unicodeFlag, useCrlf) => {
   assert.isTrue(Type.isTuple(result));
-  assert.equal(result.data.length, 2);
-  assert.deepEqual(result.data[0], Type.atom("ok"));
+  assert.equal(Type.tupleSize(result), 2);
+  assert.deepEqual(Type.tupleGet(result, 0), Type.atom("ok"));
 
-  return assertRePattern(result.data[1], captureCount, unicodeFlag, useCrlf);
+  return assertRePattern(
+    Type.tupleGet(result, 1),
+    captureCount,
+    unicodeFlag,
+    useCrlf,
+  );
 };
 
 // Asserts a {:re_pattern, _, _, _, ref} tuple and returns the ref.
 const assertRePattern = (rePattern, captureCount, unicodeFlag, useCrlf) => {
   assert.isTrue(Type.isTuple(rePattern));
-  assert.equal(rePattern.data.length, 5);
-  assert.deepEqual(rePattern.data[0], Type.atom("re_pattern"));
-  assert.deepEqual(rePattern.data[1], Type.integer(captureCount));
-  assert.deepEqual(rePattern.data[2], Type.integer(unicodeFlag));
-  assert.deepEqual(rePattern.data[3], Type.integer(useCrlf));
-  assert.isTrue(Type.isReference(rePattern.data[4]));
+  assert.equal(Type.tupleSize(rePattern), 5);
+  assert.deepEqual(Type.tupleGet(rePattern, 0), Type.atom("re_pattern"));
+  assert.deepEqual(Type.tupleGet(rePattern, 1), Type.integer(captureCount));
+  assert.deepEqual(Type.tupleGet(rePattern, 2), Type.integer(unicodeFlag));
+  assert.deepEqual(Type.tupleGet(rePattern, 3), Type.integer(useCrlf));
+  assert.isTrue(Type.isReference(Type.tupleGet(rePattern, 4)));
 
-  return rePattern.data[4];
+  return Type.tupleGet(rePattern, 4);
 };
 
 // Compiles a pattern and returns the {:re_pattern, ...} tuple.
@@ -74,7 +79,7 @@ const compilePattern = (source, opts = []) => {
     Type.list(opts),
   );
 
-  return result.data[1];
+  return Type.tupleGet(result, 1);
 };
 
 const matchTuple = (values) =>
@@ -1010,10 +1015,12 @@ describe("Erlang_Re", () => {
 
     it("raises ArgumentError on wrong tuple tag", () => {
       const exported = buildExported("ab", [Type.atom("export")]);
-      exported.data[0] = Type.atom("bad");
+      const tampered = Type.tuple(
+        Type.tupleToArray(exported).with(0, Type.atom("bad")),
+      );
 
       assertBoxedError(
-        () => importPattern(exported),
+        () => importPattern(tampered),
         "ArgumentError",
         buildArgumentErrorMsg(1, "not an exported regular expression"),
       );
@@ -1021,7 +1028,7 @@ describe("Erlang_Re", () => {
 
     it("raises ArgumentError on wrong tuple size", () => {
       const exported = buildExported("ab", [Type.atom("export")]);
-      const truncated = Type.tuple(exported.data.slice(0, 4));
+      const truncated = Type.tuple(Type.tupleToArray(exported).slice(0, 4));
 
       assertBoxedError(
         () => importPattern(truncated),
@@ -1032,18 +1039,23 @@ describe("Erlang_Re", () => {
 
     it("raises ArgumentError on tampered header magic", () => {
       const exported = buildExported("ab", [Type.atom("export")]);
-      exported.data[1] = Bitstring.fromBytes([
-        ...[..."XX-PCRE2"].map((char) => char.charCodeAt(0)),
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-      ]);
+      const tampered = Type.tuple(
+        Type.tupleToArray(exported).with(
+          1,
+          Bitstring.fromBytes([
+            ...[..."XX-PCRE2"].map((char) => char.charCodeAt(0)),
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+          ]),
+        ),
+      );
 
       assertBoxedError(
-        () => importPattern(exported),
+        () => importPattern(tampered),
         "ArgumentError",
         buildArgumentErrorMsg(1, "not an exported regular expression"),
       );
@@ -1051,10 +1063,12 @@ describe("Erlang_Re", () => {
 
     it("raises ArgumentError on truncated header", () => {
       const exported = buildExported("ab", [Type.atom("export")]);
-      exported.data[1] = Type.bitstring("re-PCRE2");
+      const tampered = Type.tuple(
+        Type.tupleToArray(exported).with(1, Type.bitstring("re-PCRE2")),
+      );
 
       assertBoxedError(
-        () => importPattern(exported),
+        () => importPattern(tampered),
         "ArgumentError",
         buildArgumentErrorMsg(1, "not an exported regular expression"),
       );
@@ -1062,10 +1076,12 @@ describe("Erlang_Re", () => {
 
     it("raises ArgumentError on tampered code blob", () => {
       const exported = buildExported("ab", [Type.atom("export")]);
-      exported.data[4] = Bitstring.fromBytes([1, 2, 3]);
+      const tampered = Type.tuple(
+        Type.tupleToArray(exported).with(4, Bitstring.fromBytes([1, 2, 3])),
+      );
 
       assertBoxedError(
-        () => importPattern(exported),
+        () => importPattern(tampered),
         "ArgumentError",
         buildArgumentErrorMsg(1, "not an exported regular expression"),
       );
@@ -3782,8 +3798,8 @@ describe("Erlang_Re", () => {
     it("returns supported PCRE version", () => {
       const result = version();
 
-      assert.equal(result.type, "bitstring");
-      assert.match(result.text, /^\d+\.\d+ \d{4}-\d{2}-\d{2}$/);
+      assert.equal(Type.typeOf(result), "bitstring");
+      assert.match(Bitstring.toText(result), /^\d+\.\d+ \d{4}-\d{2}-\d{2}$/);
     });
   });
 });
