@@ -225,6 +225,24 @@ defmodule Hologram.Test.BytecodeRunnerTest do
            ) == [{:crash, "unformattable thrown value"}, {:ok, :a}]
   end
 
+  test "a thrown value whose class can't be checked crashes its call only", %{tmp_dir: tmp_dir} do
+    setup_js = """
+    Interpreter.defineErlangFunction("bytecode_runner_test_identity", "id", 1, (x0) => {
+      if (x0.value === "bad") {
+        const {proxy, revoke} = Proxy.revocable({}, {});
+        revoke();
+        throw proxy;
+      }
+
+      return x0;
+    });
+    """
+
+    assert run_js(compile_erlang(@identity_source), [{:id, [:bad]}, {:id, [:a]}], tmp_dir,
+             setup_js: setup_js
+           ) == [{:crash, "unclassifiable thrown value"}, {:ok, :a}]
+  end
+
   test "a boxed error that can't be encoded crashes its call only", %{tmp_dir: tmp_dir} do
     setup_js = """
     Interpreter.defineErlangFunction("bytecode_runner_test_identity", "id", 1, (x0) => {

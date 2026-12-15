@@ -116,6 +116,14 @@ function callResult(moduleProxy, name, args) {
   try {
     return {ok: encodeTerm(moduleProxy[`${name}/${args.length}`](...args))};
   } catch (error) {
+    return thrownResult(error);
+  }
+}
+
+// Checking a thrown value's class can itself throw, like for a revoked proxy, so such a value
+// crashes its call only, leaving the later calls running.
+function thrownResult(error) {
+  try {
     if (error instanceof HologramBoxedError) {
       return boxedErrorResult(error);
     }
@@ -123,9 +131,11 @@ function callResult(moduleProxy, name, args) {
     if (error instanceof MissingFunction) {
       return {missing: error.mfa};
     }
-
-    return {crash: crashText(error)};
+  } catch {
+    return {crash: "unclassifiable thrown value"};
   }
+
+  return {crash: crashText(error)};
 }
 
 // A boxed error's kind and value can hold a value that isn't a term, which encodeTerm throws on,
