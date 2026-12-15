@@ -134,8 +134,9 @@ defmodule Hologram.Test.BytecodeRunner do
 
   @doc """
   Compiles the Erlang source once, runs the calls on the BEAM and on the JS runtime, and asserts
-  each call gives the same result: equal values (`===`), or a function_clause error matched by a
-  FunctionClauseError for the same function.
+  each call gives the same result: equal values (`===`), errors of the same kind with equal
+  reasons (`===`), or a function_clause error matched by a FunctionClauseError for the same
+  function.
   """
   @spec assert_runs_like_beam(String.t(), [{atom, [term]}], Path.t(), keyword) :: :ok
   def assert_runs_like_beam(source, calls, tmp_dir, opts \\ []) do
@@ -172,11 +173,9 @@ defmodule Hologram.Test.BytecodeRunner do
            "#{inspect(call)} gave #{inspect(js_result)} on JS and a function_clause error on the BEAM"
   end
 
-  defp assert_same_result(_module, call, beam_result, _js_result) do
-    flunk(
-      "#{inspect(call)} gave #{inspect(beam_result)} on the BEAM, " <>
-        "which is not supported by the runner yet"
-    )
+  defp assert_same_result(_module, call, {:error, kind, reason} = beam_result, js_result) do
+    assert match?({:error, ^kind, js_value} when js_value === reason, js_result),
+           "#{inspect(call)} gave #{inspect(js_result)} on JS and #{inspect(beam_result)} on the BEAM"
   end
 
   defp beam_file(%BeamFile{} = beam_file), do: beam_file

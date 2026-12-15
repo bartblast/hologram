@@ -139,6 +139,34 @@ defmodule Hologram.Test.BytecodeRunnerTest do
            } = error
   end
 
+  test "assert_runs_like_beam/4 matches errors by kind and reason", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(bytecode_runner_test_raise).
+    -export([e/1, t/1]).
+    e(X) -> erlang:error({wrapped, X}).
+    t(X) -> throw(X).
+    """
+
+    assert_runs_like_beam(source, [{:e, [1]}, {:t, [[2]]}], tmp_dir)
+  end
+
+  test "assert_runs_like_beam/4 fails on errors of another reason", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(bytecode_runner_test_reason).
+    -export([e/1]).
+    e(X) -> erlang:error(X).
+    """
+
+    # Swaps the reason on JS only.
+    setup_js = """
+    Interpreter.defineErlangFunction("bytecode_runner_test_reason", "e", 1, (x0) => Erlang["error/1"](Type.atom("other")));
+    """
+
+    assert_raise ExUnit.AssertionError, ~r/gave \{:error, :error, :other\} on JS/, fn ->
+      assert_runs_like_beam(source, [{:e, [:mine]}], tmp_dir, setup_js: setup_js)
+    end
+  end
+
   test "a JS exception that isn't a raised error fails the run", %{tmp_dir: tmp_dir} do
     assert_raise RuntimeError, ~r/compiled code broke/, fn ->
       run_js(ending_beam_file(:js_throw), [{:f, [7]}], tmp_dir, families: [Ending])
