@@ -255,6 +255,64 @@ defmodule Hologram.Compiler.BytecodeTest do
              "if (!(x0 < x1)) return Interpreter.raiseFunctionClauseError(\"m\", \"g\", 0, []);\n// any test\n"
   end
 
+  describe "native records" do
+    @point %{name: :point, exported?: true, fields: [x: {:default, 0}, y: :none]}
+
+    test "registers each record after the constants and before the functions" do
+      beam_file = %{@beam_file | functions: [@g], records: [@point]}
+
+      assert compile(beam_file, @families) ==
+               normalize_newlines("""
+               (() => {
+               const c0 = Type.atom("caught");
+               Interpreter.defineNativeRecord("m", "point", true, [Type.atom("x"), Type.atom("y")], [Type.integer(0n), undefined]);
+               const f0 = Interpreter.defineErlangFunction("m", "g", 0, () => {
+               let x0;
+               x0 = c0;
+               return x0;
+               }, false);
+               })();
+               """)
+    end
+
+    test "unexported record" do
+      record = %{name: :point, exported?: false, fields: [x: {:default, :none}]}
+      beam_file = %{@beam_file | functions: [], records: [record]}
+
+      assert compile(beam_file, @families) ==
+               normalize_newlines("""
+               (() => {
+               Interpreter.defineNativeRecord("m", "point", false, [Type.atom("x")], [Type.atom("none")]);
+               })();
+               """)
+    end
+
+    test "record without fields" do
+      record = %{name: :empty, exported?: true, fields: []}
+      beam_file = %{@beam_file | functions: [], records: [record]}
+
+      assert compile(beam_file, @families) ==
+               normalize_newlines("""
+               (() => {
+               Interpreter.defineNativeRecord("m", "empty", true, [], []);
+               })();
+               """)
+    end
+
+    test "registers records in order" do
+      record = %{name: :"a b", exported?: true, fields: [{:"the \"f\"", {:default, {1, "s"}}}]}
+      beam_file = %{@beam_file | functions: [], records: [@point, record]}
+
+      assert compile(beam_file, @families) ==
+               normalize_newlines("""
+               (() => {
+               Interpreter.defineNativeRecord("m", "point", true, [Type.atom("x"), Type.atom("y")], [Type.integer(0n), undefined]);
+               Interpreter.defineNativeRecord("m", "a b", true, [Type.atom("the \\"f\\"")], [Type.tuple([Type.integer(1n), Type.bitstring("s")])]);
+               })();
+               """)
+    end
+  end
+
   describe "families" do
     test "two families claiming one key raise" do
       assert_raise ArgumentError, ~r/both claim :move/, fn ->

@@ -2,9 +2,10 @@ defmodule Hologram.Compiler.Bytecode do
   @moduledoc """
   Compiles a module's BEAM bytecode to JavaScript.
 
-  The output is an IIFE that declares the module's constants once, then registers every compiled
-  function with `Interpreter.defineErlangFunction`, local functions with `isExported` false, which
-  leaves them off the module proxy, as compiled code calls them by their JS names. Each
+  The output is an IIFE that declares the module's constants once, registers the module's native
+  record definitions with `Interpreter.defineNativeRecord`, then registers every compiled function
+  with `Interpreter.defineErlangFunction`, local functions with `isExported` false, which leaves
+  them off the module proxy, as compiled code calls them by their JS names. Each
   function takes its arguments as the registers `x0`, `x1`, ... and declares every other register
   and local it uses at its top. A function without labels, jumps or a catch block is straight
   code. Any other function runs a labeled loop around a switch on `label`, one case per label,
@@ -34,6 +35,7 @@ defmodule Hologram.Compiler.Bytecode do
   """
 
   alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.Instructions
   alias Hologram.Compiler.Encoder
@@ -66,7 +68,13 @@ defmodule Hologram.Compiler.Bytecode do
       |> Enum.filter(&Map.has_key?(module_context.functions, {&1.name, &1.arity}))
       |> Enum.map_reduce(module_context, &compile_function(&1, &2, beam_file.exports, table))
 
-    IO.iodata_to_binary(["(() => {\n", constants_js(context), functions_js, "})();\n"])
+    IO.iodata_to_binary([
+      "(() => {\n",
+      constants_js(context),
+      Enum.map(beam_file.records, &record_js(&1, beam_file.module)),
+      functions_js,
+      "})();\n"
+    ])
   end
 
   defp build_table(families) do
@@ -178,6 +186,31 @@ defmodule Hologram.Compiler.Bytecode do
 
     ["const ", constants, ";\n"]
   end
+
+  defp record_js(record, module) do
+    field_names =
+      Enum.map_join(record.fields, ", ", fn {name, _default} -> Constant.encode(name) end)
+
+    defaults = Enum.map_join(record.fields, ", ", fn {_name, default} -> default_js(default) end)
+
+    [
+      "Interpreter.defineNativeRecord(",
+      encode_atom(module),
+      ", ",
+      encode_atom(record.name),
+      ", ",
+      to_string(record.exported?),
+      ", [",
+      field_names,
+      "], [",
+      defaults,
+      "]);\n"
+    ]
+  end
+
+  defp default_js(:none), do: "undefined"
+
+  defp default_js({:default, term}), do: Constant.encode(term)
 
   # Params aren't declared, x0 always is: a call writes it even in a function of arity 0.
   defp declarations_js(context) do
