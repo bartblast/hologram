@@ -2441,6 +2441,10 @@ export default class Interpreter {
     // [key, value1, value2] for each key both maps have.
     const sharedEntries = [];
 
+    // The encoded keys of sharedEntries, so the second loop doesn't compare
+    // their keys again.
+    const sharedEncodedKeys = new Set();
+
     // Keys that encode the same can still differ exactly, like -0.0 and 0.0
     // (#1309), so they count as shared only when they are exactly equal.
     for (const encodedKey of encodedKeys1) {
@@ -2448,6 +2452,7 @@ export default class Interpreter {
       const entry2 = map2.data[encodedKey];
 
       if (entry2 && Interpreter.#compare(key1, entry2[0], true) === 0) {
+        sharedEncodedKeys.add(encodedKey);
         sharedEntries.push([key1, value1, entry2[1]]);
       } else {
         unsharedEntries.push([key1, -1, value1]);
@@ -2455,10 +2460,9 @@ export default class Interpreter {
     }
 
     for (const encodedKey of encodedKeys2) {
-      const [key2, value2] = map2.data[encodedKey];
-      const entry1 = map1.data[encodedKey];
+      if (!sharedEncodedKeys.has(encodedKey)) {
+        const [key2, value2] = map2.data[encodedKey];
 
-      if (!entry1 || Interpreter.#compare(entry1[0], key2, true) !== 0) {
         unsharedEntries.push([key2, 1, value2]);
       }
     }
