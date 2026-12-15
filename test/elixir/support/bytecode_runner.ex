@@ -281,17 +281,23 @@ defmodule Hologram.Test.BytecodeRunner do
     end
   end
 
+  # The deadline is checked before each receive, since a receive takes queued output before its
+  # after clause, so a node that keeps printing would otherwise run past it.
   defp collect_port_output(port, deadline, chunks) do
-    remaining = max(deadline - System.monotonic_time(:millisecond), 0)
+    remaining = deadline - System.monotonic_time(:millisecond)
 
-    receive do
-      {^port, {:data, data}} ->
-        collect_port_output(port, deadline, [chunks | data])
+    if remaining <= 0 do
+      {:timeout, IO.iodata_to_binary(chunks)}
+    else
+      receive do
+        {^port, {:data, data}} ->
+          collect_port_output(port, deadline, [chunks | data])
 
-      {^port, {:exit_status, status}} ->
-        {:exit, IO.iodata_to_binary(chunks), status}
-    after
-      remaining -> {:timeout, IO.iodata_to_binary(chunks)}
+        {^port, {:exit_status, status}} ->
+          {:exit, IO.iodata_to_binary(chunks), status}
+      after
+        remaining -> {:timeout, IO.iodata_to_binary(chunks)}
+      end
     end
   end
 
