@@ -366,7 +366,7 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
 
     test "integer" do
       number = wrap_term(0)
-      assert :math.atanh(number) == 0.0
+      assert :math.atanh(number) === 0.0
     end
 
     test "negative zero float" do
@@ -731,8 +731,8 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
     end
 
     test "positive float below 1/4" do
-      number = wrap_term(0.1)
-      assert :math.erfc(number) == 0.8875370839817152
+      number = wrap_term(0.0625)
+      assert :math.erfc(number) == 0.9295680222776129
     end
 
     test "negative float above -0.84375" do
@@ -777,7 +777,7 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
 
     test "positive float at least 28" do
       number = wrap_term(30.0)
-      assert :math.erfc(number) == 0.0
+      assert :math.erfc(number) === 0.0
     end
 
     test "negative float at most -28" do
@@ -1009,7 +1009,7 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
       assert :math.floor(-1) == -1.0
     end
 
-    test "convets zero integer to float" do
+    test "converts zero integer to float" do
       assert :math.floor(0) == 0.0
     end
 
@@ -1504,6 +1504,12 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression",
                    {:math, :pow, [Integer.pow(2, 1100), 0]}
+    end
+
+    test "raises ArithmeticError if the exponent is an integer too big for a float" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :pow, [0.5, Integer.pow(2, 1100)]}
     end
 
     test "raises ArithmeticError if the first argument is an integer too big for a float and the second is not a number" do

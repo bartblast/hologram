@@ -959,9 +959,9 @@ describe("Erlang_Math", () => {
     });
 
     it("positive float below 1/4", () => {
-      const result = erfc(Type.float(0.1));
+      const result = erfc(Type.float(0.0625));
 
-      assert.deepStrictEqual(result, Type.float(0.8875370839817152));
+      assert.deepStrictEqual(result, Type.float(0.9295680222776129));
     });
 
     it("negative float above -0.84375", () => {
@@ -1928,6 +1928,14 @@ describe("Erlang_Math", () => {
     it("raises ArithmeticError if an integer is too big for a float", () => {
       assertBoxedError(
         () => testedFun(Type.integer(2n ** 1100n), Type.integer(0)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
+    });
+
+    it("raises ArithmeticError if the exponent is an integer too big for a float", () => {
+      assertBoxedError(
+        () => testedFun(Type.float(0.5), Type.integer(2n ** 1100n)),
         "ArithmeticError",
         "bad argument in arithmetic expression",
       );
