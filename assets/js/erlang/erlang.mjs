@@ -63,23 +63,22 @@ const Erlang = {
 
   // Start */2
   "*/2": (left, right) => {
+    if (Type.isInteger(left) && Type.isInteger(right)) {
+      return Type.integerMultiply(left, right);
+    }
+
     if (!Type.isNumber(left) || !Type.isNumber(right)) {
       Interpreter.raiseBifError("badarith", "erlang", "*", [left, right]);
     }
 
-    const [type, leftValue, rightValue] = Type.maybeNormalizeNumberTerms(
+    // At least one of the numbers is a float, so the result is a float
+    const [, leftValue, rightValue] = Type.maybeNormalizeNumberTerms(
       left,
       right,
     );
 
-    if (type === "float") {
-      return Type.float(
-        Type.floatToNumber(leftValue) * Type.floatToNumber(rightValue),
-      );
-    }
-
-    return Type.integer(
-      Type.integerToBigInt(leftValue) * Type.integerToBigInt(rightValue),
+    return Type.float(
+      Type.floatToNumber(leftValue) * Type.floatToNumber(rightValue),
     );
   },
   // End */2
@@ -87,23 +86,22 @@ const Erlang = {
 
   // Start +/2
   "+/2": (left, right) => {
+    if (Type.isInteger(left) && Type.isInteger(right)) {
+      return Type.integerAdd(left, right);
+    }
+
     if (!Type.isNumber(left) || !Type.isNumber(right)) {
       Interpreter.raiseBifError("badarith", "erlang", "+", [left, right]);
     }
 
-    const [type, leftValue, rightValue] = Type.maybeNormalizeNumberTerms(
+    // At least one of the numbers is a float, so the result is a float
+    const [, leftValue, rightValue] = Type.maybeNormalizeNumberTerms(
       left,
       right,
     );
 
-    if (type === "float") {
-      return Type.float(
-        Type.floatToNumber(leftValue) + Type.floatToNumber(rightValue),
-      );
-    }
-
-    return Type.integer(
-      Type.integerToBigInt(leftValue) + Type.integerToBigInt(rightValue),
+    return Type.float(
+      Type.floatToNumber(leftValue) + Type.floatToNumber(rightValue),
     );
   },
   // End +/2
@@ -147,30 +145,29 @@ const Erlang = {
 
     return Type.isFloat(number)
       ? Type.float(-Type.floatToNumber(number))
-      : Type.integer(-Type.integerToBigInt(number));
+      : Type.integerNegate(number);
   },
   // End -/1
   // Deps: []
 
   // Start -/2
   "-/2": (left, right) => {
+    if (Type.isInteger(left) && Type.isInteger(right)) {
+      return Type.integerSubtract(left, right);
+    }
+
     if (!Type.isNumber(left) || !Type.isNumber(right)) {
       Interpreter.raiseBifError("badarith", "erlang", "-", [left, right]);
     }
 
-    const [type, leftValue, rightValue] = Type.maybeNormalizeNumberTerms(
+    // At least one of the numbers is a float, so the result is a float
+    const [, leftValue, rightValue] = Type.maybeNormalizeNumberTerms(
       left,
       right,
     );
 
-    if (type === "float") {
-      return Type.float(
-        Type.floatToNumber(leftValue) - Type.floatToNumber(rightValue),
-      );
-    }
-
-    return Type.integer(
-      Type.integerToBigInt(leftValue) - Type.integerToBigInt(rightValue),
+    return Type.float(
+      Type.floatToNumber(leftValue) - Type.floatToNumber(rightValue),
     );
   },
   // End -/2
@@ -301,8 +298,7 @@ const Erlang = {
     if (Type.isFloat(number)) {
       return Type.float(Math.abs(Type.floatToNumber(number)));
     } else if (Type.isInteger(number)) {
-      const value = Type.integerToBigInt(number);
-      return Type.integer(value < 0n ? -value : value);
+      return Type.integerAbs(number);
     }
 
     Interpreter.raiseBifError("badarg", "erlang", "abs", [number]);
@@ -1711,7 +1707,7 @@ const Erlang = {
     if (
       !Type.isInteger(integer1) ||
       !Type.isInteger(integer2) ||
-      Type.integerToBigInt(integer2) === 0n
+      Type.integerToNumber(integer2) === 0
     ) {
       Interpreter.raiseBifError("badarith", "erlang", "div", [
         integer1,
@@ -1719,10 +1715,8 @@ const Erlang = {
       ]);
     }
 
-    // JavaScript's / operator on BigInt truncates toward zero, like Erlang's div
-    return Type.integer(
-      Type.integerToBigInt(integer1) / Type.integerToBigInt(integer2),
-    );
+    // Truncates toward zero, like Erlang's div
+    return Type.integerDiv(integer1, integer2);
   },
   // End div/2
   // Deps: []
@@ -3198,7 +3192,7 @@ const Erlang = {
     if (
       !Type.isInteger(integer1) ||
       !Type.isInteger(integer2) ||
-      Type.integerToBigInt(integer2) === 0n
+      Type.integerToNumber(integer2) === 0
     ) {
       Interpreter.raiseBifError("badarith", "erlang", "rem", [
         integer1,
@@ -3206,11 +3200,8 @@ const Erlang = {
       ]);
     }
 
-    // JavaScript's % operator on BigInt has the same sign behavior as Erlang's rem
-    // The result has the same sign as the dividend (integer1)
-    return Type.integer(
-      Type.integerToBigInt(integer1) % Type.integerToBigInt(integer2),
-    );
+    // The result has the same sign as the dividend (integer1), like Erlang's rem
+    return Type.integerRem(integer1, integer2);
   },
   // End rem/2
   // Deps: []

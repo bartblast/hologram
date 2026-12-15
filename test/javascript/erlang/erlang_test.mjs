@@ -140,6 +140,13 @@ describe("Erlang", () => {
       assert.deepStrictEqual(testedFun(integer2, integer3), integer6);
     });
 
+    it("integer * integer crossing 2^53", () => {
+      assert.deepStrictEqual(
+        testedFun(Type.integer(94906267), Type.integer(94906267)),
+        Type.integer(94906267n * 94906267n),
+      );
+    });
+
     it("raises ArithmeticError if the first argument is not a number", () => {
       assertBoxedError(
         () => testedFun(atomA, integer1),
@@ -238,6 +245,13 @@ describe("Erlang", () => {
 
     it("integer + integer", () => {
       assert.deepStrictEqual(testedFun(integer1, integer2), integer3);
+    });
+
+    it("integer + integer crossing 2^53", () => {
+      assert.deepStrictEqual(
+        testedFun(Type.integer(2 ** 53 - 1), integer1),
+        Type.integer(2n ** 53n),
+      );
     });
 
     it("raises ArithmeticError if the first argument is not a number", () => {
@@ -414,6 +428,13 @@ describe("Erlang", () => {
       assert.deepStrictEqual(testedFun(Type.integer(-123)), Type.integer(123));
     });
 
+    it("integer at -2^53", () => {
+      assert.deepStrictEqual(
+        testedFun(Type.integer(-(2n ** 53n))),
+        Type.integer(2n ** 53n),
+      );
+    });
+
     it("0.0 (float)", () => {
       assert.deepStrictEqual(testedFun(Type.float(0.0)), Type.float(-0.0));
     });
@@ -466,6 +487,13 @@ describe("Erlang", () => {
 
     it("integer - integer", () => {
       assert.deepStrictEqual(testedFun(integer3, integer2), integer1);
+    });
+
+    it("integer - integer crossing -2^53", () => {
+      assert.deepStrictEqual(
+        testedFun(Type.integer(-(2 ** 53 - 1)), integer1),
+        Type.integer(-(2n ** 53n)),
+      );
     });
 
     it("raises ArithmeticError if the first argument is not a number", () => {
@@ -1797,6 +1825,13 @@ describe("Erlang", () => {
 
     it("zero integer", () => {
       assert.deepStrictEqual(testedFun(Type.integer(0)), Type.integer(0));
+    });
+
+    it("integer at -2^53", () => {
+      assert.deepStrictEqual(
+        testedFun(Type.integer(-(2n ** 53n))),
+        Type.integer(2n ** 53n),
+      );
     });
 
     it("large positive integer", () => {
@@ -6077,6 +6112,18 @@ describe("Erlang", () => {
       const result = testedFun(Type.integer(12), Type.integer(4));
 
       assert.deepStrictEqual(result, Type.integer(3));
+    });
+
+    it("divides a big integer into the safe range", () => {
+      const result = testedFun(Type.integer(2n ** 54n), Type.integer(4));
+
+      assert.deepStrictEqual(result, Type.integer(2n ** 52n));
+    });
+
+    it("divides the max safe integer exactly", () => {
+      const result = testedFun(Type.integer(2 ** 53 - 1), Type.integer(2));
+
+      assert.deepStrictEqual(result, Type.integer(2n ** 52n - 1n));
     });
 
     it("truncates toward zero for positive result", () => {
@@ -11757,6 +11804,12 @@ describe("Erlang", () => {
       const result = testedFun(Type.integer(-10), Type.integer(-3));
 
       assert.deepStrictEqual(result, Type.integer(-1));
+    });
+
+    it("returns remainder of a big integer", () => {
+      const result = testedFun(Type.integer(2n ** 60n + 5n), Type.integer(8));
+
+      assert.deepStrictEqual(result, Type.integer(5));
     });
 
     it("returns 0 when dividend is evenly divisible", () => {

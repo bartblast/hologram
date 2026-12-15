@@ -379,6 +379,83 @@ export default class Type {
     return Type.#integerFromBigInt(value);
   }
 
+  // The integer arithmetic helpers below take integer terms (callers check Type.isInteger first)
+  // and return an integer term. Two numbers stay on number arithmetic while the result is a safe
+  // integer: if the true result is safe, the number operation computes it exactly, and if it isn't,
+  // the rounded result is at least 2^53 in magnitude and fails the check, so BigInt redoes it.
+
+  static integerAbs(integer) {
+    if (typeof integer === "number") {
+      return Math.abs(integer);
+    }
+
+    return Type.#integerFromBigInt(integer < 0n ? -integer : integer);
+  }
+
+  static integerAdd(left, right) {
+    if (typeof left === "number" && typeof right === "number") {
+      const result = left + right;
+
+      if (Number.isSafeInteger(result)) {
+        return result + 0;
+      }
+    }
+
+    return Type.#integerFromBigInt(BigInt(left) + BigInt(right));
+  }
+
+  // Truncates toward zero, like Erlang's div. The divisor must not be zero (callers check).
+  static integerDiv(dividend, divisor) {
+    if (typeof dividend === "number" && typeof divisor === "number") {
+      // % is exact, so dividend - remainder is an exact multiple of divisor and the division is exact
+      return (dividend - (dividend % divisor)) / divisor + 0;
+    }
+
+    return Type.#integerFromBigInt(BigInt(dividend) / BigInt(divisor));
+  }
+
+  static integerMultiply(left, right) {
+    if (typeof left === "number" && typeof right === "number") {
+      const result = left * right;
+
+      if (Number.isSafeInteger(result)) {
+        return result + 0;
+      }
+    }
+
+    return Type.#integerFromBigInt(BigInt(left) * BigInt(right));
+  }
+
+  static integerNegate(integer) {
+    if (typeof integer === "number") {
+      return 0 - integer;
+    }
+
+    return Type.#integerFromBigInt(-integer);
+  }
+
+  // The result has the sign of the dividend, like Erlang's rem. The divisor must not be zero
+  // (callers check).
+  static integerRem(dividend, divisor) {
+    if (typeof dividend === "number" && typeof divisor === "number") {
+      return (dividend % divisor) + 0;
+    }
+
+    return Type.#integerFromBigInt(BigInt(dividend) % BigInt(divisor));
+  }
+
+  static integerSubtract(left, right) {
+    if (typeof left === "number" && typeof right === "number") {
+      const result = left - right;
+
+      if (Number.isSafeInteger(result)) {
+        return result + 0;
+      }
+    }
+
+    return Type.#integerFromBigInt(BigInt(left) - BigInt(right));
+  }
+
   // Returns the integer as a BigInt, for BigInt arithmetic.
   // Also reads a float term's value as it is, for callers that pass one unchecked.
   static integerToBigInt(integer) {

@@ -1217,6 +1217,288 @@ describe("Type", () => {
     });
   });
 
+  describe("integerAbs()", () => {
+    it("positive number", () => {
+      assert.strictEqual(Type.integerAbs(5), 5);
+    });
+
+    it("negative number", () => {
+      assert.strictEqual(Type.integerAbs(-5), 5);
+    });
+
+    it("zero", () => {
+      assert.isTrue(Object.is(Type.integerAbs(0), 0));
+    });
+
+    it("min safe number", () => {
+      assert.strictEqual(Type.integerAbs(-(2 ** 53 - 1)), 2 ** 53 - 1);
+    });
+
+    it("positive BigInt", () => {
+      assert.strictEqual(Type.integerAbs(2n ** 60n), 2n ** 60n);
+    });
+
+    it("negative BigInt", () => {
+      assert.strictEqual(Type.integerAbs(-(2n ** 60n)), 2n ** 60n);
+    });
+
+    it("-2^53", () => {
+      assert.strictEqual(Type.integerAbs(-(2n ** 53n)), 2n ** 53n);
+    });
+  });
+
+  describe("integerAdd()", () => {
+    it("numbers", () => {
+      assert.strictEqual(Type.integerAdd(1, 2), 3);
+    });
+
+    it("negative numbers", () => {
+      assert.strictEqual(Type.integerAdd(-1, -2), -3);
+    });
+
+    it("never returns negative zero", () => {
+      assert.isTrue(Object.is(Type.integerAdd(-5, 5), 0));
+    });
+
+    it("max safe number", () => {
+      assert.strictEqual(Type.integerAdd(2 ** 53 - 2, 1), 2 ** 53 - 1);
+    });
+
+    it("crosses 2^53 up", () => {
+      assert.strictEqual(Type.integerAdd(2 ** 53 - 1, 1), 2n ** 53n);
+    });
+
+    it("crosses -2^53 down", () => {
+      assert.strictEqual(Type.integerAdd(-(2 ** 53 - 1), -1), -(2n ** 53n));
+    });
+
+    it("two max safe numbers", () => {
+      assert.strictEqual(
+        Type.integerAdd(2 ** 53 - 1, 2 ** 53 - 1),
+        2n ** 54n - 2n,
+      );
+    });
+
+    it("number and BigInt", () => {
+      assert.strictEqual(Type.integerAdd(1, 2n ** 60n), 2n ** 60n + 1n);
+    });
+
+    it("BigInt and number", () => {
+      assert.strictEqual(Type.integerAdd(2n ** 60n, 1), 2n ** 60n + 1n);
+    });
+
+    it("BigInts landing in the safe range", () => {
+      assert.strictEqual(Type.integerAdd(2n ** 60n, -(2n ** 60n) + 5n), 5);
+    });
+
+    it("BigInt and number landing in the safe range", () => {
+      assert.strictEqual(Type.integerAdd(2n ** 53n, -1), 2 ** 53 - 1);
+    });
+  });
+
+  describe("integerDiv()", () => {
+    it("positive by positive", () => {
+      assert.strictEqual(Type.integerDiv(7, 2), 3);
+    });
+
+    it("negative by positive", () => {
+      assert.strictEqual(Type.integerDiv(-7, 2), -3);
+    });
+
+    it("positive by negative", () => {
+      assert.strictEqual(Type.integerDiv(7, -2), -3);
+    });
+
+    it("negative by negative", () => {
+      assert.strictEqual(Type.integerDiv(-7, -2), 3);
+    });
+
+    it("never returns negative zero", () => {
+      assert.isTrue(Object.is(Type.integerDiv(0, -2), 0));
+      assert.isTrue(Object.is(Type.integerDiv(-1, 2), 0));
+      assert.isTrue(Object.is(Type.integerDiv(1, -2), 0));
+    });
+
+    it("max safe number by 3 is exact", () => {
+      assert.strictEqual(
+        Type.integerDiv(2 ** 53 - 1, 3),
+        Number((2n ** 53n - 1n) / 3n),
+      );
+    });
+
+    it("max safe number by 2", () => {
+      assert.strictEqual(Type.integerDiv(2 ** 53 - 1, 2), 2 ** 52 - 1);
+    });
+
+    it("min safe number by -1", () => {
+      assert.strictEqual(Type.integerDiv(-(2 ** 53 - 1), -1), 2 ** 53 - 1);
+    });
+
+    it("BigInt by number", () => {
+      assert.strictEqual(Type.integerDiv(2n ** 60n, 2), 2n ** 59n);
+    });
+
+    it("BigInt by number landing in the safe range", () => {
+      assert.strictEqual(Type.integerDiv(2n ** 60n, 2 ** 10), 2 ** 50);
+    });
+
+    it("number by BigInt", () => {
+      assert.isTrue(Object.is(Type.integerDiv(-5, 2n ** 60n), 0));
+    });
+
+    it("negative BigInt by number truncates toward zero", () => {
+      assert.strictEqual(Type.integerDiv(-(2n ** 60n) - 1n, 2), -(2n ** 59n));
+    });
+  });
+
+  describe("integerMultiply()", () => {
+    it("numbers", () => {
+      assert.strictEqual(Type.integerMultiply(2, 3), 6);
+    });
+
+    it("negative numbers", () => {
+      assert.strictEqual(Type.integerMultiply(-2, 3), -6);
+    });
+
+    it("never returns negative zero", () => {
+      assert.isTrue(Object.is(Type.integerMultiply(0, -5), 0));
+      assert.isTrue(Object.is(Type.integerMultiply(-5, 0), 0));
+    });
+
+    it("crosses 2^53 up", () => {
+      assert.strictEqual(Type.integerMultiply(2 ** 52, 2), 2n ** 53n);
+    });
+
+    it("crosses -2^53 down", () => {
+      assert.strictEqual(Type.integerMultiply(2 ** 52, -2), -(2n ** 53n));
+    });
+
+    it("product just above 2^53 is exact", () => {
+      assert.strictEqual(
+        Type.integerMultiply(94906267, 94906267),
+        94906267n * 94906267n,
+      );
+    });
+
+    it("number and BigInt", () => {
+      assert.strictEqual(Type.integerMultiply(3, 2n ** 60n), 3n * 2n ** 60n);
+    });
+
+    it("BigInt and number landing in the safe range", () => {
+      assert.isTrue(Object.is(Type.integerMultiply(2n ** 60n, 0), 0));
+    });
+
+    it("BigInts", () => {
+      assert.strictEqual(
+        Type.integerMultiply(2n ** 60n, -(2n ** 60n)),
+        -(2n ** 120n),
+      );
+    });
+  });
+
+  describe("integerNegate()", () => {
+    it("positive number", () => {
+      assert.strictEqual(Type.integerNegate(5), -5);
+    });
+
+    it("negative number", () => {
+      assert.strictEqual(Type.integerNegate(-5), 5);
+    });
+
+    it("zero", () => {
+      assert.isTrue(Object.is(Type.integerNegate(0), 0));
+    });
+
+    it("max safe number", () => {
+      assert.strictEqual(Type.integerNegate(2 ** 53 - 1), -(2 ** 53 - 1));
+    });
+
+    it("2^53", () => {
+      assert.strictEqual(Type.integerNegate(2n ** 53n), -(2n ** 53n));
+    });
+
+    it("-2^53", () => {
+      assert.strictEqual(Type.integerNegate(-(2n ** 53n)), 2n ** 53n);
+    });
+  });
+
+  describe("integerRem()", () => {
+    it("positive by positive", () => {
+      assert.strictEqual(Type.integerRem(7, 2), 1);
+    });
+
+    it("negative by positive", () => {
+      assert.strictEqual(Type.integerRem(-7, 2), -1);
+    });
+
+    it("positive by negative", () => {
+      assert.strictEqual(Type.integerRem(7, -2), 1);
+    });
+
+    it("negative by negative", () => {
+      assert.strictEqual(Type.integerRem(-7, -2), -1);
+    });
+
+    it("never returns negative zero", () => {
+      assert.isTrue(Object.is(Type.integerRem(-4, 2), 0));
+      assert.isTrue(Object.is(Type.integerRem(-4, -2), 0));
+    });
+
+    it("max safe number", () => {
+      assert.strictEqual(Type.integerRem(2 ** 53 - 1, 3), 1);
+    });
+
+    it("BigInt by number", () => {
+      assert.strictEqual(Type.integerRem(2n ** 60n + 5n, 8), 5);
+    });
+
+    it("negative BigInt by number", () => {
+      assert.strictEqual(Type.integerRem(-(2n ** 60n) - 5n, 8), -5);
+    });
+
+    it("number by BigInt", () => {
+      assert.strictEqual(Type.integerRem(-5, 2n ** 60n), -5);
+    });
+
+    it("BigInt by BigInt", () => {
+      assert.strictEqual(Type.integerRem(2n ** 61n + 3n, 2n ** 60n), 3);
+    });
+  });
+
+  describe("integerSubtract()", () => {
+    it("numbers", () => {
+      assert.strictEqual(Type.integerSubtract(5, 3), 2);
+    });
+
+    it("negative result", () => {
+      assert.strictEqual(Type.integerSubtract(3, 5), -2);
+    });
+
+    it("never returns negative zero", () => {
+      assert.isTrue(Object.is(Type.integerSubtract(5, 5), 0));
+    });
+
+    it("crosses 2^53 up", () => {
+      assert.strictEqual(Type.integerSubtract(2 ** 53 - 1, -1), 2n ** 53n);
+    });
+
+    it("crosses -2^53 down", () => {
+      assert.strictEqual(Type.integerSubtract(-(2 ** 53 - 1), 1), -(2n ** 53n));
+    });
+
+    it("number and BigInt", () => {
+      assert.strictEqual(Type.integerSubtract(1, 2n ** 60n), 1n - 2n ** 60n);
+    });
+
+    it("BigInts landing in the safe range", () => {
+      assert.strictEqual(Type.integerSubtract(2n ** 60n + 7n, 2n ** 60n), 7);
+    });
+
+    it("BigInt and number landing in the safe range", () => {
+      assert.strictEqual(Type.integerSubtract(2n ** 53n, 1), 2 ** 53 - 1);
+    });
+  });
+
   describe("integerToBigInt()", () => {
     it("positive integer", () => {
       assert.equal(Type.integerToBigInt(Type.integer(123)), 123n);
