@@ -45,9 +45,12 @@ const Erlang_Erl_Kernel_Errors = {
   // text.
   // Start _format_os_error/3
   "_format_os_error/3": (fun, argsOrArity, _cause) => {
-    const args = Type.isList(argsOrArity) ? argsOrArity.data : null;
+    const args = Type.isList(argsOrArity)
+      ? Type.listToArray(argsOrArity)
+      : null;
+    const funName = Type.isAtom(fun) ? Type.atomToString(fun) : null;
 
-    if (fun.value === "system_time" && args?.length === 1) {
+    if (funName === "system_time" && args?.length === 1) {
       return ["invalid_time_unit"];
     }
 
@@ -72,14 +75,17 @@ const Erlang_Erl_Kernel_Errors = {
     // Mirrors OTP's cause lookup: the frame's error_info map may carry a
     // cause entry that refines the formatter's diagnosis, defaulting to
     // :none.
-    const causeEntry =
-      frame.errorInfo?.data[Type.encodeMapKey(Type.atom("cause"))];
+    const cause =
+      (frame.errorInfo && Type.mapGet(frame.errorInfo, Type.atom("cause"))) ??
+      Type.atom("none");
 
-    const cause = causeEntry ? causeEntry[1] : Type.atom("none");
+    const moduleName = Type.isAtom(frame.module)
+      ? Type.atomToString(frame.module)
+      : null;
 
     let fragments = [];
 
-    if (frame.module.value === "os") {
+    if (moduleName === "os") {
       fragments = Erlang_Erl_Kernel_Errors["_format_os_error/3"](
         frame.function,
         frame.arityOrArgs,
