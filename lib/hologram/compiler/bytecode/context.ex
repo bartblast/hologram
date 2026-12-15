@@ -216,6 +216,22 @@ defmodule Hologram.Compiler.Bytecode.Context do
   end
 
   @doc """
+  Returns the statement that sets the frame's file and line before a call or a raise, so a
+  stacktrace points at the source line. Returns an empty iodata when no line is known.
+  """
+  @spec location_js(t) :: iodata
+  def location_js(%Context{location: nil}), do: []
+
+  def location_js(%Context{location: {file, line}}) do
+    file_js =
+      file
+      |> List.to_string()
+      |> Encoder.encode_as_string()
+
+    "Interpreter.setFrameLocation(#{file_js}, #{line});\n"
+  end
+
+  @doc """
   Sets the JS of the function's catch block. It must rethrow, or set label (and registers) and
   continue body.
   """
