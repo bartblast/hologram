@@ -4,6 +4,7 @@ import {
   assert,
   contextFixture,
   defineRuntimeGlobals,
+  nativeRecordFixture,
 } from "./support/helpers.mjs";
 
 import ERTS from "../../assets/js/erts.mjs";
@@ -85,6 +86,10 @@ describe("Type", () => {
         context: context,
         name: null,
         uniq: 1,
+        env: null,
+        index: null,
+        lambda: null,
+        oldUniq: null,
       };
 
       assert.deepStrictEqual(result, expected);
@@ -119,6 +124,10 @@ describe("Type", () => {
         context: context,
         name: "-my_fun/2-fun-0-",
         uniq: 1,
+        env: null,
+        index: null,
+        lambda: null,
+        oldUniq: null,
       };
 
       assert.deepStrictEqual(result, expected);
@@ -427,6 +436,42 @@ describe("Type", () => {
         ]),
       );
     });
+  });
+
+  it("compiledFunction()", () => {
+    ERTS.funSequence.reset();
+
+    const module = Type.atom("my_module");
+    const env = [Type.integer(1), Type.atom("a")];
+    const lambda = (x, y, z) => Type.tuple([x, y, z]);
+
+    const result = Type.compiledFunction(
+      module,
+      "-my_fun/1-fun-0-",
+      1,
+      2,
+      12345,
+      env,
+      lambda,
+    );
+
+    const expected = {
+      type: "anonymous_function",
+      arity: 1,
+      asyncClauses: null,
+      capturedFunction: null,
+      capturedModule: null,
+      clauses: null,
+      context: {module: module, stacktrace: null, vars: {}},
+      name: "-my_fun/1-fun-0-",
+      uniq: 1,
+      env: env,
+      index: 2,
+      lambda: lambda,
+      oldUniq: 12345,
+    };
+
+    assert.deepStrictEqual(result, expected);
   });
 
   describe("componentMetadataStruct()", () => {
@@ -821,6 +866,189 @@ describe("Type", () => {
         "tuple(atom(room),s1:a,s1:b,s1:c)",
       );
     });
+
+    describe("native record", () => {
+      it("encodes the definition and the values", () => {
+        assert.equal(
+          Type.encodeMapKey(nativeRecordFixture()),
+          'native_record(["nr","point",true,["x","y"]],integer(1),integer(2))',
+        );
+      });
+
+      it("encodes equal records built from separate definitions the same way", () => {
+        assert.equal(
+          Type.encodeMapKey(nativeRecordFixture()),
+          Type.encodeMapKey(nativeRecordFixture()),
+        );
+      });
+
+      it("encodes records with a different module differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(nativeRecordFixture()),
+          Type.encodeMapKey(nativeRecordFixture(undefined, {module: "other"})),
+        );
+      });
+
+      it("encodes records with a different name differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(nativeRecordFixture()),
+          Type.encodeMapKey(nativeRecordFixture(undefined, {name: "other"})),
+        );
+      });
+
+      it("encodes records with a different export differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(nativeRecordFixture()),
+          Type.encodeMapKey(
+            nativeRecordFixture(undefined, {isExported: false}),
+          ),
+        );
+      });
+
+      it("encodes records with a different field order differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(nativeRecordFixture()),
+          Type.encodeMapKey(
+            nativeRecordFixture(undefined, {fieldNames: ["y", "x"]}),
+          ),
+        );
+      });
+
+      it("encodes records with different values differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(nativeRecordFixture()),
+          Type.encodeMapKey(
+            nativeRecordFixture([Type.integer(1), Type.integer(3)]),
+          ),
+        );
+      });
+
+      it("encodes atoms that would join the same way as different map keys", () => {
+        const record1 = nativeRecordFixture([Type.integer(1)], {
+          module: 'a","b',
+          name: "c",
+          fieldNames: ["x"],
+        });
+
+        const record2 = nativeRecordFixture([Type.integer(1)], {
+          module: "a",
+          name: 'b","c',
+          fieldNames: ["x"],
+        });
+
+        assert.notEqual(Type.encodeMapKey(record1), Type.encodeMapKey(record2));
+      });
+    });
+
+    describe("functions", () => {
+      const buildCompiledFun = ({
+        module = "my_module",
+        index = 0,
+        oldUniq = 12345,
+        arity = 1,
+        env = [Type.integer(1)],
+      } = {}) =>
+        Type.compiledFunction(
+          Type.atom(module),
+          "-my_fun/0-fun-0-",
+          arity,
+          index,
+          oldUniq,
+          env,
+          () => null,
+        );
+
+      const buildCapture = (module, fun) =>
+        Type.functionCapture(module, fun, 2, "dummyClauses", {
+          module: Type.alias("MyModule"),
+        });
+
+      it("encodes a compiled fun by its module, index, oldUniq, arity and env", () => {
+        assert.equal(
+          Type.encodeMapKey(buildCompiledFun()),
+          'compiled_function(["my_module",0,12345,1],integer(1))',
+        );
+      });
+
+      it("encodes compiled funs made separately from the same definition the same way", () => {
+        assert.equal(
+          Type.encodeMapKey(buildCompiledFun()),
+          Type.encodeMapKey(buildCompiledFun()),
+        );
+      });
+
+      it("encodes compiled funs with a different env differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(buildCompiledFun()),
+          Type.encodeMapKey(buildCompiledFun({env: [Type.float(1.0)]})),
+        );
+      });
+
+      it("encodes compiled funs with a different module differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(buildCompiledFun()),
+          Type.encodeMapKey(buildCompiledFun({module: "other_module"})),
+        );
+      });
+
+      it("encodes compiled funs with a different index differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(buildCompiledFun()),
+          Type.encodeMapKey(buildCompiledFun({index: 1})),
+        );
+      });
+
+      it("encodes compiled funs with a different oldUniq differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(buildCompiledFun()),
+          Type.encodeMapKey(buildCompiledFun({oldUniq: 54321})),
+        );
+      });
+
+      it("encodes compiled funs with a different arity differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(buildCompiledFun()),
+          Type.encodeMapKey(buildCompiledFun({arity: 2})),
+        );
+      });
+
+      it("encodes compiled funs whose module and index would join the same way differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(buildCompiledFun({module: "a,1", index: 2})),
+          Type.encodeMapKey(buildCompiledFun({module: "a", index: 1})),
+        );
+      });
+
+      it("encodes a capture by its module, function and arity", () => {
+        assert.equal(
+          Type.encodeMapKey(buildCapture("MyModule", "my_fun")),
+          'function_capture(["MyModule","my_fun",2])',
+        );
+      });
+
+      it("encodes two captures of one function the same way", () => {
+        assert.equal(
+          Type.encodeMapKey(buildCapture("MyModule", "my_fun")),
+          Type.encodeMapKey(buildCapture("MyModule", "my_fun")),
+        );
+      });
+
+      it("encodes captures whose module and function would join the same way differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(buildCapture('a","b', "c")),
+          Type.encodeMapKey(buildCapture("a", 'b","c')),
+        );
+      });
+
+      it("encodes a closure the same way each time", () => {
+        const closure = Type.anonymousFunction(1, "dummyClauses", {
+          module: Type.alias("MyModule"),
+          vars: {},
+        });
+
+        assert.equal(Type.encodeMapKey(closure), Type.encodeMapKey(closure));
+      });
+    });
   });
 
   it("errorStruct()", () => {
@@ -890,6 +1118,10 @@ describe("Type", () => {
       context: contextFixture({module: "Aaa.Bbb", vars: {}}),
       name: null,
       uniq: 1,
+      env: null,
+      index: null,
+      lambda: null,
+      oldUniq: null,
     };
 
     assert.deepStrictEqual(result, expected);
@@ -1393,6 +1625,17 @@ describe("Type", () => {
     it("returns false if the given object is not a boxed match placeholder", () => {
       const result = Type.isMatchPlaceholder(Type.integer(1));
       assert.isFalse(result);
+    });
+  });
+
+  describe("isNativeRecord()", () => {
+    it("returns true if the term is a native record", () => {
+      assert.isTrue(Type.isNativeRecord(nativeRecordFixture()));
+    });
+
+    it("returns false if the term is a tuple", () => {
+      const term = Type.tuple([Type.atom("point"), Type.integer(1)]);
+      assert.isFalse(Type.isNativeRecord(term));
     });
   });
 
@@ -1965,6 +2208,25 @@ describe("Type", () => {
   });
 
   describe("map()", () => {
+    it("native record keys", () => {
+      const map = Type.map([
+        [nativeRecordFixture(), Type.atom("a")],
+        [nativeRecordFixture(undefined, {isExported: false}), Type.atom("b")],
+        [nativeRecordFixture(), Type.atom("c")],
+      ]);
+
+      assert.equal(Type.mapSize(map), 2);
+      assert.deepStrictEqual(
+        Type.mapGet(map, nativeRecordFixture()),
+        Type.atom("c"),
+      );
+
+      assert.deepStrictEqual(
+        Type.mapGet(map, nativeRecordFixture(undefined, {isExported: false})),
+        Type.atom("b"),
+      );
+    });
+
     it("returns empty boxed map value", () => {
       const expected = {type: "map", data: {}};
 
@@ -2359,6 +2621,133 @@ describe("Type", () => {
     });
   });
 
+  describe("nativeRecord()", () => {
+    it("builds a native record from a definition and values", () => {
+      const definition = Type.nativeRecordDefinition(
+        Type.atom("nr"),
+        Type.atom("point"),
+        true,
+        [Type.atom("x"), Type.atom("y")],
+      );
+
+      const values = [Type.integer(1), Type.integer(2)];
+      const result = Type.nativeRecord(definition, values);
+
+      assert.equal(Type.typeOf(result), "native_record");
+      assert.equal(Type.nativeRecordDefinitionOf(result), definition);
+      assert.equal(Type.nativeRecordValues(result), values);
+    });
+
+    it("records built from the same definition share it", () => {
+      const record = nativeRecordFixture();
+      const definition = Type.nativeRecordDefinitionOf(record);
+
+      const result = Type.nativeRecord(definition, [
+        Type.integer(3),
+        Type.integer(4),
+      ]);
+
+      assert.equal(Type.nativeRecordDefinitionOf(result), definition);
+    });
+  });
+
+  describe("nativeRecordDefinition()", () => {
+    it("freezes the definition and its field names", () => {
+      const definition = Type.nativeRecordDefinitionOf(nativeRecordFixture());
+
+      assert.isTrue(Object.isFrozen(definition));
+      assert.isTrue(
+        Object.isFrozen(Type.nativeRecordFieldNames(nativeRecordFixture())),
+      );
+    });
+
+    it("copies the field names", () => {
+      const fieldNames = [Type.atom("x")];
+
+      const record = Type.nativeRecord(
+        Type.nativeRecordDefinition(
+          Type.atom("nr"),
+          Type.atom("point"),
+          true,
+          fieldNames,
+        ),
+        [Type.integer(1)],
+      );
+
+      fieldNames.push(Type.atom("y"));
+
+      assert.deepStrictEqual(Type.nativeRecordFieldNames(record), [
+        Type.atom("x"),
+      ]);
+    });
+
+    it("allows a record with no fields", () => {
+      const record = nativeRecordFixture([], {fieldNames: []});
+
+      assert.deepStrictEqual(Type.nativeRecordFieldNames(record), []);
+      assert.deepStrictEqual(Type.nativeRecordValues(record), []);
+    });
+  });
+
+  it("nativeRecordFieldNames()", () => {
+    assert.deepStrictEqual(Type.nativeRecordFieldNames(nativeRecordFixture()), [
+      Type.atom("x"),
+      Type.atom("y"),
+    ]);
+  });
+
+  describe("nativeRecordGet()", () => {
+    it("returns the value of each field", () => {
+      const record = nativeRecordFixture();
+
+      assert.deepStrictEqual(
+        Type.nativeRecordGet(record, "x"),
+        Type.integer(1),
+      );
+
+      assert.deepStrictEqual(
+        Type.nativeRecordGet(record, "y"),
+        Type.integer(2),
+      );
+    });
+
+    it("returns undefined for a field the record doesn't have", () => {
+      assert.isUndefined(Type.nativeRecordGet(nativeRecordFixture(), "z"));
+    });
+  });
+
+  describe("nativeRecordIsExported()", () => {
+    it("exported", () => {
+      assert.isTrue(Type.nativeRecordIsExported(nativeRecordFixture()));
+    });
+
+    it("not exported", () => {
+      const record = nativeRecordFixture(undefined, {isExported: false});
+      assert.isFalse(Type.nativeRecordIsExported(record));
+    });
+  });
+
+  it("nativeRecordModule()", () => {
+    assert.deepStrictEqual(
+      Type.nativeRecordModule(nativeRecordFixture()),
+      Type.atom("nr"),
+    );
+  });
+
+  it("nativeRecordName()", () => {
+    assert.deepStrictEqual(
+      Type.nativeRecordName(nativeRecordFixture()),
+      Type.atom("point"),
+    );
+  });
+
+  it("nativeRecordValues()", () => {
+    assert.deepStrictEqual(Type.nativeRecordValues(nativeRecordFixture()), [
+      Type.integer(1),
+      Type.integer(2),
+    ]);
+  });
+
   describe("nativeValueStruct()", () => {
     it("object type with reference value", () => {
       const ref = ERTS.uniqueReference();
@@ -2663,6 +3052,10 @@ describe("Type", () => {
 
     it("map", () => {
       assert.equal(Type.typeOf(Type.map()), "map");
+    });
+
+    it("native record", () => {
+      assert.equal(Type.typeOf(nativeRecordFixture()), "native_record");
     });
 
     it("pid", () => {

@@ -236,19 +236,12 @@ describe("PersistentMap", () => {
       }
     });
 
-    it("finds a map key whose tied keys are stored in another order", () => {
+    it("finds a map key by one keyed with a separately built capture of the same function", () => {
       const capture1 = Type.functionCapture("Enum", "reverse", 1, [], context);
       const capture2 = Type.functionCapture("Enum", "reverse", 1, [], context);
 
-      const key1 = Type.map([
-        [capture1, integer(1)],
-        [capture2, integer(2)],
-      ]);
-
-      const key2 = Type.map([
-        [capture2, integer(2)],
-        [capture1, integer(1)],
-      ]);
+      const key1 = Type.map([[capture1, integer(1)]]);
+      const key2 = Type.map([[capture2, integer(1)]]);
 
       for (const count of [3, 40]) {
         const map = PersistentMap.put(fromIntegers(count), key1, atom("x"));

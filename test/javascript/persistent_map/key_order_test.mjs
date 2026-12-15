@@ -4,6 +4,7 @@ import {
   assert,
   contextFixture,
   defineRuntimeGlobals,
+  nativeRecordFixture,
 } from "../support/helpers.mjs";
 
 import AtomOrder from "../../../assets/js/persistent_map/atom_order.mjs";
@@ -19,6 +20,7 @@ const atom = Type.atom;
 const float = Type.float;
 const integer = Type.integer;
 const list = Type.list;
+const record = nativeRecordFixture;
 const tuple = Type.tuple;
 
 function assertBefore(term1, term2) {
@@ -61,6 +63,7 @@ describe("KeyOrder", () => {
         Type.port("nonode@nohost", [0, 11]),
         Type.pid("nonode@nohost", [0, 11, 222]),
         tuple([]),
+        record(),
         Type.map([]),
         list([]),
         Type.bitstring(""),
@@ -209,6 +212,37 @@ describe("KeyOrder", () => {
     });
 
     // Probed on OTP 29
+    it("orders native records by module, then name, then export", () => {
+      // Numbers the atoms against their name order, so ordering by number would fail
+      AtomOrder.number("b");
+      AtomOrder.number("a");
+
+      assertInOrder([
+        record(undefined, {module: "a", name: "z"}),
+        record(undefined, {module: "b", name: "a"}),
+        record(undefined, {module: "b", name: "b", isExported: false}),
+        record(undefined, {module: "b", name: "b", isExported: true}),
+      ]);
+    });
+
+    // Probed on OTP 29
+    it("orders native records by field count, then field names, then values", () => {
+      assertInOrder([
+        record([integer(9)], {fieldNames: ["z"]}),
+        record([integer(9), integer(9)], {fieldNames: ["a", "b"]}),
+        record([integer(1), integer(1)], {fieldNames: ["a", "c"]}),
+        record([integer(1), integer(2)], {fieldNames: ["a", "c"]}),
+      ]);
+    });
+
+    it("compares native record values in exact order", () => {
+      assertBefore(
+        record([integer(1)], {fieldNames: ["x"]}),
+        record([float(1.0)], {fieldNames: ["x"]}),
+      );
+    });
+
+    // Probed on OTP 29
     it("orders maps by size, then keys, then values", () => {
       assertInOrder([
         Type.map([[integer(1), integer(1)]]),
@@ -248,19 +282,13 @@ describe("KeyOrder", () => {
       );
     });
 
-    it("compares maps with tied keys the same whatever their stored order", () => {
+    it("compares maps keyed by separately built captures of one function as equal", () => {
       const capture1 = capture("Enum", "reverse", 1);
       const capture2 = capture("Enum", "reverse", 1);
 
       assertEqual(
-        Type.map([
-          [capture1, integer(1)],
-          [capture2, integer(2)],
-        ]),
-        Type.map([
-          [capture2, integer(2)],
-          [capture1, integer(1)],
-        ]),
+        Type.map([[capture1, integer(1)]]),
+        Type.map([[capture2, integer(1)]]),
       );
     });
 
@@ -430,6 +458,10 @@ describe("KeyOrder", () => {
           Type.reference("nonode@nohost", 0, [3, 2, 1]),
           Type.reference("nonode@nohost", 0, [3, 2, 1]),
         );
+      });
+
+      it("native record", () => {
+        assertEqual(record(), record());
       });
     });
   });

@@ -89,14 +89,18 @@ function cancelJob(type, id) {
 
 // null for no claim, or "trust".
 function parseClaim(opts) {
-  if (Type.isList(opts) && opts.data.length === 0) {
+  if (Type.isEmptyList(opts)) {
     return null;
   }
 
-  if (Type.isList(opts) && Type.isKeywordList(opts) && opts.data.length === 1) {
-    const [key, value] = opts.data[0].data;
+  if (
+    Type.isList(opts) &&
+    Type.isKeywordList(opts) &&
+    Type.listLength(opts) === 1
+  ) {
+    const [key, value] = Type.tupleToArray(Type.listHead(opts));
 
-    if (key.value === "trust" && Type.isTrue(value)) {
+    if (Type.atomToString(key) === "trust" && Type.isTrue(value)) {
       return "trust";
     }
   }
@@ -109,29 +113,25 @@ function parseClaim(opts) {
 // The stamp only shows who the job will run as. The write carries no framework field, so it isn't
 // sent, and the server decides for itself.
 function stampActor(job, type) {
-  const stamped = Type.cloneMap(job);
-
   const {actor_id: actorId, actor_kind: actorKind} = Model.jobActor(
     type,
     LocalDatabase.actorEntityId,
   );
 
-  for (const [name, value] of [
-    ["actor_id", Model.boxValue(actorId, "id")],
-    ["actor_kind", Model.boxValue(actorKind, "enum")],
-  ]) {
-    const key = Type.atom(name);
-    stamped.data[Type.encodeMapKey(key)] = [key, value];
-  }
-
-  return stamped;
+  return Type.mapMerge(
+    job,
+    Type.map([
+      [Type.atom("actor_id"), Model.boxValue(actorId, "id")],
+      [Type.atom("actor_kind"), Model.boxValue(actorKind, "enum")],
+    ]),
+  );
 }
 
 // A job type is one the build baked framework fields for - the ones only the framework sets.
 // Nothing else carries them, which is the client's whole notion of Reflection.job?/1.
 function validateJobType(jobType, verb) {
   const type = Type.isAlias(jobType)
-    ? jobType.value.replace(/^Elixir\./, "")
+    ? Type.atomToString(jobType).replace(/^Elixir\./, "")
     : null;
 
   if (type === null || !Model.isEntityType(type)) {
@@ -178,14 +178,17 @@ const Elixir_Hologram_Job = {
     const job = build(jobType, values, opts);
     const result = createEntity(job, type);
 
-    if (Type.isAtom(result.data[0]) && result.data[0].value === "ok") {
-      return result.data[1];
+    const tag = Type.tupleGet(result, 0);
+    const payload = Type.tupleGet(result, 1);
+
+    if (Type.isAtom(tag) && Type.atomToString(tag) === "ok") {
+      return payload;
     }
 
     raiseWriteError(
       `cannot create ${type}:\n` +
-        writeRefusal(type, result.data[1], structValues(job)),
-      result.data[1],
+        writeRefusal(type, payload, structValues(job)),
+      payload,
     );
   },
 

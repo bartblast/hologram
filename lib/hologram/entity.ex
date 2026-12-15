@@ -1,4 +1,6 @@
 defmodule Hologram.Entity do
+  require Hologram.NativeRecord
+
   alias Hologram.Commons.Types, as: T
   alias Hologram.Compiler.AST
   alias Hologram.DB.Codec
@@ -13,6 +15,7 @@ defmodule Hologram.Entity do
   alias Hologram.Entity.Validator
   alias Hologram.Job
   alias Hologram.MisuseError
+  alias Hologram.NativeRecord
   alias Hologram.Policy.Expression, as: PolicyExpression
   alias Hologram.Reflection
 
@@ -1125,6 +1128,12 @@ defmodule Hologram.Entity do
     |> Tuple.to_list()
     |> Enum.map(&strip_server_only_deep/1)
     |> List.to_tuple()
+  end
+
+  if NativeRecord.supported?() do
+    def strip_server_only_deep(term) when :erlang.is_record(term) do
+      NativeRecord.map_values(term, &strip_server_only_deep/1)
+    end
   end
 
   def strip_server_only_deep(term), do: term

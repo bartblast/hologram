@@ -15,6 +15,7 @@ const TERM_TYPES = new Set([
   "integer",
   "list",
   "map",
+  "native_record",
   "pid",
   "port",
   "reference",
@@ -75,6 +76,10 @@ export default class Type {
       context: Interpreter.cloneContext(context),
       name: name,
       uniq: ERTS.funSequence.next(),
+      env: null,
+      index: null,
+      lambda: null,
+      oldUniq: null,
     };
   }
 
@@ -153,6 +158,31 @@ export default class Type {
       [Type.atom("params"), params],
       [Type.atom("target"), target],
     ]);
+  }
+
+  // A fun made by bytecode-compiled code (the BEAM's make_fun3). module is the module atom, name
+  // the name of the function the fun runs (the lambda), arity the fun's arity, index and oldUniq
+  // the BEAM's identity of the fun within its module, env the captured values and lambda the JS
+  // function, called with the fun's args followed by env. env is never mutated.
+  // The context is built directly, since Interpreter.buildContext() turns any module into an
+  // Elixir alias.
+  static compiledFunction(module, name, arity, index, oldUniq, env, lambda) {
+    return {
+      type: "anonymous_function",
+      arity: arity,
+      asyncClauses: null,
+      capturedFunction: null,
+      capturedModule: null,
+      clauses: null,
+      context: {module: module, stacktrace: null, vars: {}},
+      name: name,
+      // Kept so code that doesn't know compiled funs yet keeps working.
+      uniq: ERTS.funSequence.next(),
+      env: env,
+      index: index,
+      lambda: lambda,
+      oldUniq: oldUniq,
+    };
   }
 
   static componentMetadataStruct(data = {}) {
@@ -265,6 +295,9 @@ export default class Type {
       case "map":
         return Type.#encodeMapTypeMapKey(term);
 
+      case "native_record":
+        return Type.#encodeNativeRecordTypeMapKey(term);
+
       case "pid":
       case "port":
         return Type.#encodeIdentifierTypeMapKey(term);
@@ -311,6 +344,10 @@ export default class Type {
       // A capture is named by what it captures, so it needs no fun name.
       name: null,
       uniq: ERTS.funSequence.next(),
+      env: null,
+      index: null,
+      lambda: null,
+      oldUniq: null,
     };
   }
 
@@ -455,6 +492,10 @@ export default class Type {
 
   static isMatchPlaceholder(term) {
     return term.type === "match_placeholder";
+  }
+
+  static isNativeRecord(term) {
+    return term.type === "native_record";
   }
 
   static isNativeValueStruct(term) {
@@ -687,6 +728,75 @@ export default class Type {
     return [type, value1, value2];
   }
 
+  // Builds a native record from a definition made by nativeRecordDefinition and its values in the
+  // definition's field order. Records built from the same definition share it.
+  static nativeRecord(definition, values) {
+    return {
+      type: "native_record",
+      recordDefinition: definition,
+      fieldValues: values,
+    };
+  }
+
+  // Builds the part of a native record that identifies it besides its values: the defining module
+  // and the record name as atom terms, whether it is exported as a JS boolean, and the field names
+  // as atom terms in declaration order. Defaults aren't part of it, as they aren't part of a
+  // record's identity on the BEAM. The result and its field names are frozen, so every record built
+  // from it can share it. Its name to index map can't be frozen, so callers must not mutate it.
+  static nativeRecordDefinition(module, name, isExported, fieldNames) {
+    const indexByName = new Map(
+      fieldNames.map((fieldName, index) => [fieldName.value, index]),
+    );
+
+    return Object.freeze({
+      module: module,
+      name: name,
+      isExported: isExported,
+      fieldNames: Object.freeze([...fieldNames]),
+      indexByName: indexByName,
+    });
+  }
+
+  // Returns the record's definition, to build a record with the same one and new values.
+  static nativeRecordDefinitionOf(record) {
+    return record.recordDefinition;
+  }
+
+  // Returns the field names as atom terms in declaration order.
+  // The array is the definition's own storage, so callers must not mutate it.
+  static nativeRecordFieldNames(record) {
+    return record.recordDefinition.fieldNames;
+  }
+
+  // Returns the value of the field with the given name (a JS string), or undefined when the record
+  // has no such field.
+  static nativeRecordGet(record, fieldName) {
+    const index = record.recordDefinition.indexByName.get(fieldName);
+
+    return index === undefined ? undefined : record.fieldValues[index];
+  }
+
+  // Returns whether the record is exported, as a JS boolean.
+  static nativeRecordIsExported(record) {
+    return record.recordDefinition.isExported;
+  }
+
+  // Returns the defining module as an atom term.
+  static nativeRecordModule(record) {
+    return record.recordDefinition.module;
+  }
+
+  // Returns the record name as an atom term.
+  static nativeRecordName(record) {
+    return record.recordDefinition.name;
+  }
+
+  // Returns the values in declaration order.
+  // The array may be the record's own storage, so callers must not mutate it.
+  static nativeRecordValues(record) {
+    return record.fieldValues;
+  }
+
   static nativeValueStruct(jsType, boxedValue) {
     return Type.struct("Hologram.JS.NativeValue", [
       [Type.atom("type"), Type.atom(jsType)],
@@ -788,7 +898,35 @@ export default class Type {
     return {type: "variable_pattern", name: name};
   }
 
+  // A fun's key follows its identity: a compiled fun's is its module, index, oldUniq, arity and env, a
+  // capture's what it captures, and any other fun's is its own. The JSON parts keep whatever
+  // characters the names hold from shifting one part into another.
   static #encodeAnonymousFunctionTypeMapKey(anonymousFunction) {
+    if (anonymousFunction.lambda !== null) {
+      const definitionStr = JSON.stringify([
+        Type.atomToString(anonymousFunction.context.module),
+        anonymousFunction.index,
+        anonymousFunction.oldUniq,
+        anonymousFunction.arity,
+      ]);
+
+      const envStr = anonymousFunction.env
+        .map((value) => Type.encodeMapKey(value))
+        .join(",");
+
+      return "compiled_function(" + definitionStr + "," + envStr + ")";
+    }
+
+    if (anonymousFunction.capturedModule !== null) {
+      const captureStr = JSON.stringify([
+        anonymousFunction.capturedModule,
+        anonymousFunction.capturedFunction,
+        anonymousFunction.arity,
+      ]);
+
+      return "function_capture(" + captureStr + ")";
+    }
+
     return "anonymous_function(" + anonymousFunction.uniq + ")";
   }
 
@@ -813,6 +951,25 @@ export default class Type {
       .join(",");
 
     return "map(" + itemsStr + ")";
+  }
+
+  // The definition goes in as JSON, so whatever characters its atoms hold can't shift one part of
+  // it into another. The values join like a tuple's items.
+  static #encodeNativeRecordTypeMapKey(record) {
+    const definition = record.recordDefinition;
+
+    const definitionStr = JSON.stringify([
+      definition.module.value,
+      definition.name.value,
+      definition.isExported,
+      definition.fieldNames.map((fieldName) => fieldName.value),
+    ]);
+
+    const valuesStr = record.fieldValues
+      .map((value) => Type.encodeMapKey(value))
+      .join(",");
+
+    return "native_record(" + definitionStr + "," + valuesStr + ")";
   }
 
   static #encodePrimitiveTypeMapKey(term) {

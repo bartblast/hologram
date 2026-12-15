@@ -1885,6 +1885,21 @@ defmodule Hologram.EntityTest do
 
       assert strip_server_only_deep(term) == term
     end
+
+    # OTP 28 has no native records.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "strips an entity struct held in a native record value" do
+        entity = new(Module15, label: "Report", token: "tok_G7")
+        record = :records.create(:nr, :row, [entity: entity, n: 1], %{is_exported: false})
+
+        expected =
+          :records.create(:nr, :row, [entity: strip_server_only(entity), n: 1], %{
+            is_exported: false
+          })
+
+        assert strip_server_only_deep(record) === expected
+      end
+    end
   end
 
   describe "system_attributes/0" do

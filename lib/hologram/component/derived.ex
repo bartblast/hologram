@@ -1,6 +1,8 @@
 defmodule Hologram.Component.Derived do
   @moduledoc false
 
+  require Hologram.NativeRecord
+
   # The derived fields of a component or a page: declared by derived/3, checked once the module body
   # has run, reflected as __derived__/0 with a public function per field holding its body, and
   # computed by the server render (compute/6), which the client render mirrors.
@@ -12,6 +14,7 @@ defmodule Hologram.Component.Derived do
   alias Hologram.Compiler.AST
   alias Hologram.Component.Derived.QueryCheck
   alias Hologram.Component.NotComputed
+  alias Hologram.NativeRecord
   alias Hologram.Query
   alias Hologram.Query.Stage
   alias Hologram.Query.Window
@@ -345,7 +348,8 @@ defmodule Hologram.Component.Derived do
     end)
   end
 
-  # Whether the value holds a query term, anywhere inside it.
+  # Whether the value holds a query term, anywhere inside it: a map, a list, a tuple or a native
+  # record.
   defp holds_query?(%Query{}), do: true
 
   defp holds_query?([head | tail]), do: holds_query?(head) or holds_query?(tail)
@@ -360,6 +364,14 @@ defmodule Hologram.Component.Derived do
     value
     |> Tuple.to_list()
     |> holds_query?()
+  end
+
+  if NativeRecord.supported?() do
+    defp holds_query?(value) when :erlang.is_record(value) do
+      value
+      |> record_values()
+      |> holds_query?()
+    end
   end
 
   defp holds_query?(_value), do: false
@@ -431,7 +443,7 @@ defmodule Hologram.Component.Derived do
   end
 
   # Adds to the given list the placeholders the given value holds, itself or anywhere inside a map,
-  # a list or a tuple (an improper list's tail too). Every one is gathered, so that the smallest
+  # a list, a tuple or a native record (an improper list's tail too). Every one is gathered, so that the smallest
   # field can be named whatever order a map is walked in.
   defp placeholders_in(%NotComputed{} = placeholder, acc), do: [placeholder | acc]
 
@@ -447,6 +459,14 @@ defmodule Hologram.Component.Derived do
     value
     |> Tuple.to_list()
     |> placeholders_in(acc)
+  end
+
+  if NativeRecord.supported?() do
+    defp placeholders_in(value, acc) when :erlang.is_record(value) do
+      value
+      |> record_values()
+      |> placeholders_in(acc)
+    end
   end
 
   defp placeholders_in(_value, acc), do: acc
@@ -542,6 +562,14 @@ defmodule Hologram.Component.Derived do
         acc
       end
     end)
+  end
+
+  # The values of a native record, in declaration order.
+  if NativeRecord.supported?() do
+    defp record_values(record) do
+      {_module, _name, _exported?, pairs} = NativeRecord.to_parts(record)
+      Enum.map(pairs, fn {_field, value} -> value end)
+    end
   end
 
   # The body is compiled into its def once the module body has run, so what a def at the declaration

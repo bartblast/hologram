@@ -21,8 +21,8 @@ const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
 
 function resolveBinding(term, callerModule) {
-  if (term.type === "atom") {
-    const name = term.value;
+  if (Type.isAtom(term)) {
+    const name = Type.atomToString(term);
     const moduleProxy = Interpreter.moduleProxy(callerModule);
 
     if (moduleProxy.__jsBindings__.has(name)) {
@@ -49,7 +49,7 @@ function resolveBinding(term, callerModule) {
 }
 
 function unbox(term, callerModule) {
-  switch (term.type) {
+  switch (Type.typeOf(term)) {
     case "anonymous_function":
       return (...jsArgs) => {
         const boxedArgs = jsArgs.slice(0, term.arity).map(box);
@@ -58,37 +58,42 @@ function unbox(term, callerModule) {
         return unbox(result, callerModule);
       };
 
-    case "atom":
-      if (term.value === "true") return true;
-      if (term.value === "false") return false;
-      if (term.value === "nil") return null;
+    case "atom": {
+      const name = Type.atomToString(term);
 
-      {
-        const name = term.value;
-        const moduleProxy = Interpreter.moduleProxy(callerModule);
+      if (name === "true") return true;
+      if (name === "false") return false;
+      if (name === "nil") return null;
 
-        if (moduleProxy.__jsBindings__.has(name)) {
-          return moduleProxy.__jsBindings__.get(name);
-        }
+      const moduleProxy = Interpreter.moduleProxy(callerModule);
+
+      if (moduleProxy.__jsBindings__.has(name)) {
+        return moduleProxy.__jsBindings__.get(name);
       }
 
-      return term.value in globalThis ? globalThis[term.value] : term.value;
+      return name in globalThis ? globalThis[name] : name;
+    }
 
     case "bitstring":
       return Bitstring.toText(term);
 
     case "float":
-      return term.value;
+      return Type.floatToNumber(term);
 
-    case "integer":
-      if (term.value >= MIN_SAFE_BIGINT && term.value <= MAX_SAFE_BIGINT) {
-        return Number(term.value);
+    case "integer": {
+      const value = Type.integerToBigInt(term);
+
+      if (value >= MIN_SAFE_BIGINT && value <= MAX_SAFE_BIGINT) {
+        return Number(value);
       }
 
-      return term.value;
+      return value;
+    }
 
     case "list":
-      return term.data.map((item) => unbox(item, callerModule));
+      return Array.from(Type.listItems(term), (item) =>
+        unbox(item, callerModule),
+      );
 
     case "map":
       if (Type.isNativeValueStruct(term)) {
@@ -98,9 +103,10 @@ function unbox(term, callerModule) {
       {
         const obj = {};
 
-        for (const [_encodedKey, [key, value]] of Object.entries(term.data)) {
-          const jsKey =
-            key.type === "atom" ? key.value : unbox(key, callerModule);
+        for (const [key, value] of Type.mapEntries(term)) {
+          const jsKey = Type.isAtom(key)
+            ? Type.atomToString(key)
+            : unbox(key, callerModule);
 
           Object.defineProperty(obj, jsKey, {
             value: unbox(value, callerModule),
@@ -114,7 +120,7 @@ function unbox(term, callerModule) {
       }
 
     case "tuple":
-      return term.data.map((item) => unbox(item, callerModule));
+      return Type.tupleToArray(term).map((item) => unbox(item, callerModule));
 
     default:
       return term;
@@ -122,15 +128,12 @@ function unbox(term, callerModule) {
 }
 
 function unboxNativeValue(term) {
-  const typeKey = Type.encodeMapKey(Type.atom("type"));
-  const jsType = term.data[typeKey][1].value;
-
-  const valueKey = Type.encodeMapKey(Type.atom("value"));
-  const boxedValue = term.data[valueKey][1];
+  const jsType = Type.atomToString(Type.mapGet(term, Type.atom("type")));
+  const boxedValue = Type.mapGet(term, Type.atom("value"));
 
   switch (jsType) {
     case "bigint":
-      return boxedValue.value;
+      return Type.integerToBigInt(boxedValue);
 
     case "function":
     case "object":
@@ -150,7 +153,8 @@ const Elixir_Hologram_JS = {
       jsFunction = resolveBinding(methodOrFunction, callerModule);
     } else {
       const jsReceiver = resolveBinding(receiver, callerModule);
-      jsFunction = jsReceiver[methodOrFunction.value].bind(jsReceiver);
+      jsFunction =
+        jsReceiver[Type.atomToString(methodOrFunction)].bind(jsReceiver);
     }
 
     return box(jsFunction(...unbox(args, callerModule)));
@@ -158,7 +162,7 @@ const Elixir_Hologram_JS = {
 
   "delete/3": (receiver, property, callerModule) => {
     const jsReceiver = resolveBinding(receiver, callerModule);
-    const jsPropertyName = property.value;
+    const jsPropertyName = Type.atomToString(property);
 
     delete jsReceiver[jsPropertyName];
 
@@ -182,11 +186,11 @@ const Elixir_Hologram_JS = {
       return ref;
     }
 
-    if (Type.isAtom(ref) && ref.value === "window") {
+    if (Type.isAtom(ref) && Type.atomToString(ref) === "window") {
       return box(window);
     }
 
-    if (Type.isAtom(ref) && ref.value === "document") {
+    if (Type.isAtom(ref) && Type.atomToString(ref) === "document") {
       return box(document);
     }
 
@@ -225,7 +229,7 @@ const Elixir_Hologram_JS = {
 
   "get/3": (receiver, property, callerModule) => {
     const jsReceiver = resolveBinding(receiver, callerModule);
-    const jsPropertyName = property.value;
+    const jsPropertyName = Type.atomToString(property);
 
     return box(jsReceiver[jsPropertyName]);
   },
@@ -245,7 +249,7 @@ const Elixir_Hologram_JS = {
 
   "set/4": (receiver, property, value, callerModule) => {
     const jsReceiver = resolveBinding(receiver, callerModule);
-    const jsPropertyName = property.value;
+    const jsPropertyName = Type.atomToString(property);
 
     jsReceiver[jsPropertyName] = unbox(value, callerModule);
 

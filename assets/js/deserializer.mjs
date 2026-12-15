@@ -95,6 +95,26 @@ export default class Deserializer {
         return map;
       }
 
+      // Each record gets a definition of its own, built from the parts it carries.
+      case "nr": {
+        const fieldNames = [];
+        const values = [];
+
+        for (const [fieldName, value] of obj.d) {
+          fieldNames.push($.#deserializeValue(fieldName, version));
+          values.push($.#deserializeValue(value, version));
+        }
+
+        const definition = Type.nativeRecordDefinition(
+          $.#deserializeValue(obj.m, version),
+          $.#deserializeValue(obj.n, version),
+          Type.isTrue($.#deserializeValue(obj.e, version)),
+          fieldNames,
+        );
+
+        return Type.nativeRecord(definition, values);
+      }
+
       case "r":
         return Type.reference(
           $.#maybeDeserializeFromString(obj.n, version),

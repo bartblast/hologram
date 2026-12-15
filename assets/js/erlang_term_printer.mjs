@@ -1,0 +1,1343 @@
+"use strict";
+
+import Bitstring from "./bitstring.mjs";
+import HologramInterpreterError from "./errors/interpreter_error.mjs";
+import KeyOrder from "./persistent_map/key_order.mjs";
+import NodeTable from "./erts/node_table.mjs";
+import Type from "./type.mjs";
+
+// Prints a term in Erlang syntax the way io_lib:format("~p", [Term]) does with the latin1 encoding,
+// which is how Elixir's inspect prints a native record (Inspect.Any) and everything inside it.
+//
+// The layout is a port of OTP 29's io_lib_pretty as ~p calls it from io_lib:format: from column 1,
+// with a line length of 80 and no depth or chars limit. A term that fits in 78 chars prints on one
+// line. A longer one breaks into lines and indents the way io_lib_pretty does, which counts every
+// length in the chars io_lib writes, so in the bytes before the UTF-8 decode below.
+//
+// io_lib writes chars, where every char above 255 is escaped, and Elixir turns them into bytes, so a
+// char from 128 to 255 becomes a single byte. The writer builds those bytes as a latin1 string and
+// decodes it as UTF-8 at the end, so a UTF-8 binary "é" prints as <<"é">>, as it does on the BEAM.
+// Where the bytes aren't valid UTF-8, like an atom 'é' or the binary <<255>> printed as text, the
+// BEAM's output isn't a valid string, and each such byte prints as the code point of the same number.
+//
+// Pids, ports, references and funs print the way the BEAM prints them, from the parts the client
+// has: a fun carries no index of its own, so it prints its uniq number in that place too, and a fun
+// built by the runtime, which has no module, prints as one the Erlang shell built (erl_eval). The
+// BEAM writes a fun's module name unquoted, the way fun_to_list does, and quotes a capture's.
+//
+// A map prints its entries in the order a flat map keeps them on the BEAM (see KeyOrder). A map
+// over 32 keys prints in the BEAM's hash order there, which the client doesn't reproduce. Atom keys
+// can print in a different order too: the BEAM orders them by when each atom entered its atom
+// table, and the client by when it first compared them (see AtomOrder), which can differ for atoms
+// created at runtime.
+export default class ErlangTermPrinter {
+  static #ESCAPES = {
+    8: "\\b",
+    9: "\\t",
+    10: "\\n",
+    11: "\\v",
+    12: "\\f",
+    13: "\\r",
+    27: "\\e",
+    127: "\\d",
+  };
+
+  static #RESERVED_WORDS = new Set([
+    "after",
+    "and",
+    "andalso",
+    "band",
+    "begin",
+    "bnot",
+    "bor",
+    "bsl",
+    "bsr",
+    "bxor",
+    "case",
+    "catch",
+    "cond",
+    "div",
+    "else",
+    "end",
+    "fun",
+    "if",
+    "let",
+    "maybe",
+    "not",
+    "of",
+    "or",
+    "orelse",
+    "receive",
+    "rem",
+    "try",
+    "when",
+    "xor",
+  ]);
+
+  static #LINE_LENGTH = 80;
+
+  // Thrown by the indent checks when a tag indent doesn't work out, like io_lib_pretty's no_good.
+  static #NO_GOOD = new Error("no_good");
+
+  static #utf8Decoder = null;
+
+  // io_lib_pretty's print/10 from column 1.
+  static print(term) {
+    const node = ErlangTermPrinter.#measure(term);
+    const column = 1;
+
+    const layout = {
+      lineLength: ErlangTermPrinter.#LINE_LENGTH,
+      maxChars: node.length,
+      tagIndent: null,
+    };
+
+    if (node.length < layout.lineLength - column) {
+      return ErlangTermPrinter.#decodeBytes(ErlangTermPrinter.#writeNode(node));
+    }
+
+    layout.tagIndent = ErlangTermPrinter.#findTagIndent(node, column, layout);
+
+    const output = ErlangTermPrinter.#pp(
+      node,
+      column,
+      layout,
+      " ".repeat(column - 1),
+      0,
+      0,
+    );
+
+    return ErlangTermPrinter.#decodeBytes(output);
+  }
+
+  static #binaryNode(parts) {
+    const chars = `<<${parts.join(",")}>>`;
+
+    return {kind: "binary", parts, chars, length: chars.length};
+  }
+
+  // io_lib_pretty's cind/7, which checks that the tag indent in the layout keeps every line in reach:
+  // it throws #NO_GOOD when the indent would go past half the line with no room for the whole term.
+  static #checkIndent(node, column, layout, lastDepth, width) {
+    if (ErlangTermPrinter.#fits(node, column, layout, lastDepth, width)) {
+      return;
+    }
+
+    switch (node.kind) {
+      case "list":
+        return ErlangTermPrinter.#checkItemsIndent(
+          node.items,
+          0,
+          node.tail,
+          column + 1,
+          layout,
+          lastDepth,
+          width + 1,
+          false,
+        );
+
+      case "map":
+        return ErlangTermPrinter.#checkItemsIndent(
+          node.items,
+          0,
+          null,
+          column + 2,
+          layout,
+          lastDepth,
+          width + 2,
+          false,
+        );
+
+      case "record":
+        return ErlangTermPrinter.#checkRecordIndent(
+          node,
+          column,
+          layout,
+          lastDepth,
+          width + node.nameLength + 1,
+        );
+
+      case "tuple":
+        if (node.isTagged) {
+          return ErlangTermPrinter.#checkTagTupleIndent(
+            node,
+            column,
+            layout,
+            lastDepth,
+            width + 1,
+          );
+        }
+
+        return ErlangTermPrinter.#checkItemsIndent(
+          node.items,
+          0,
+          null,
+          column + 1,
+          layout,
+          lastDepth,
+          width + 1,
+          false,
+        );
+    }
+  }
+
+  // io_lib_pretty's cind_element/7, cind_pair/7 and cind_field/7.
+  static #checkItemIndent(node, column, layout, lastDepth, width) {
+    if (ErlangTermPrinter.#fits(node, column, layout, lastDepth, width)) {
+      return ErlangTermPrinter.#isAtomicItem(node)
+        ? node.length
+        : layout.lineLength;
+    }
+
+    if (node.kind === "pair") {
+      ErlangTermPrinter.#checkIndent(
+        node.keyNode,
+        column,
+        layout,
+        lastDepth,
+        width,
+      );
+
+      ErlangTermPrinter.#checkIndent(
+        node.valueNode,
+        column + ErlangTermPrinter.#mapValueIndent(layout.tagIndent),
+        layout,
+        lastDepth,
+        0,
+      );
+    } else if (node.kind === "field") {
+      const [valueColumn, valueWidth] = ErlangTermPrinter.#checkRecordColumn(
+        node.nameLength,
+        column,
+        layout,
+        width + node.nameLength,
+      );
+
+      ErlangTermPrinter.#checkIndent(
+        node.valueNode,
+        valueColumn,
+        layout,
+        lastDepth,
+        valueWidth,
+      );
+    } else {
+      ErlangTermPrinter.#checkIndent(node, column, layout, lastDepth, width);
+    }
+
+    return layout.lineLength;
+  }
+
+  // io_lib_pretty's cind_list/7 and cind_tail/8, and the same walk in cind_map/7, cind_pairs_tail/8,
+  // cind_record/8 and cind_fields_tail/8. Starts at items[index] as the first item on its line.
+  static #checkItemsIndent(
+    items,
+    index,
+    tail,
+    column,
+    layout,
+    lastDepth,
+    width,
+    isRecord,
+  ) {
+    const itemWidth = ErlangTermPrinter.#checkItemIndent(
+      items[index],
+      column,
+      layout,
+      ErlangTermPrinter.#lastDepth(items, index, lastDepth),
+      width,
+    );
+
+    ErlangTermPrinter.#checkTailIndent(
+      items,
+      index + 1,
+      tail,
+      column,
+      column + itemWidth,
+      layout,
+      lastDepth,
+      width + itemWidth,
+      isRecord,
+    );
+  }
+
+  // io_lib_pretty's cind_rec/6.
+  static #checkRecordColumn(recordIndent, column, layout, width) {
+    const {lineLength, maxChars, tagIndent} = layout;
+    const isNewLine = tagIndent > 0 && recordIndent > tagIndent;
+    const newColumn = column + (isNewLine ? tagIndent : recordIndent);
+
+    if (
+      maxChars + newColumn <= lineLength ||
+      newColumn <= Math.trunc(lineLength / 2)
+    ) {
+      return [newColumn, isNewLine ? 0 : width];
+    }
+
+    throw ErlangTermPrinter.#NO_GOOD;
+  }
+
+  // io_lib_pretty's cind_record/8.
+  static #checkRecordIndent(node, column, layout, lastDepth, width) {
+    if (node.items.length === 0) {
+      return;
+    }
+
+    const [fieldsColumn, fieldsWidth] = ErlangTermPrinter.#checkRecordColumn(
+      node.nameLength + 1,
+      column,
+      layout,
+      width,
+    );
+
+    ErlangTermPrinter.#checkItemsIndent(
+      node.items,
+      0,
+      null,
+      fieldsColumn,
+      layout,
+      lastDepth,
+      fieldsWidth,
+      true,
+    );
+  }
+
+  // io_lib_pretty's cind_tag_tuple/7.
+  static #checkTagTupleIndent(node, column, layout, lastDepth, width) {
+    const {lineLength, maxChars, tagIndent} = layout;
+    const tag = node.items[0];
+    const tagColumnIndent = tag.length + 2;
+    const tagColumn = column + tagColumnIndent;
+
+    if (tagIndent > 0 && tagColumnIndent > tagIndent) {
+      const itemsColumn = column + tagIndent;
+
+      if (
+        maxChars + itemsColumn <= lineLength ||
+        itemsColumn <= Math.trunc(lineLength / 2)
+      ) {
+        return ErlangTermPrinter.#checkTailIndent(
+          node.items,
+          1,
+          null,
+          itemsColumn,
+          tagColumn,
+          layout,
+          lastDepth,
+          width + tag.length,
+          false,
+        );
+      }
+    } else if (
+      maxChars + tagColumn < lineLength ||
+      tagColumn < Math.trunc(lineLength / 2)
+    ) {
+      return ErlangTermPrinter.#checkItemsIndent(
+        node.items,
+        1,
+        null,
+        tagColumn,
+        layout,
+        lastDepth,
+        width + tag.length + 1,
+        false,
+      );
+    }
+
+    throw ErlangTermPrinter.#NO_GOOD;
+  }
+
+  // io_lib_pretty's cind_tail/8, cind_pairs_tail/8 and cind_fields_tail/8. cind_fields_tail/8 moves
+  // on from the column it was at, not from the start of the line, after a field that breaks.
+  static #checkTailIndent(
+    items,
+    index,
+    tail,
+    startColumn,
+    column,
+    layout,
+    lastDepth,
+    width,
+    isRecord,
+  ) {
+    for (let i = index; i < items.length; i++) {
+      const item = items[i];
+      const itemLastDepth = ErlangTermPrinter.#lastDepth(items, i, lastDepth);
+
+      if (
+        ErlangTermPrinter.#fitsAfterComma(
+          item,
+          column,
+          layout,
+          itemLastDepth,
+          width,
+        )
+      ) {
+        column += 1 + item.length;
+        width += 1 + item.length;
+      } else {
+        const itemWidth = ErlangTermPrinter.#checkItemIndent(
+          item,
+          startColumn,
+          layout,
+          itemLastDepth,
+          0,
+        );
+
+        column = (isRecord ? column : startColumn) + itemWidth;
+        width = itemWidth;
+      }
+    }
+
+    if (
+      tail !== null &&
+      !ErlangTermPrinter.#fitsAsListTail(tail, column, layout, lastDepth, width)
+    ) {
+      ErlangTermPrinter.#checkIndent(tail, column, layout, lastDepth + 1, 0);
+    }
+  }
+
+  // Decodes a latin1 string of bytes as UTF-8, taking each byte that doesn't start a valid UTF-8
+  // sequence as the code point of the same number.
+  static #decodeBytes(bytes) {
+    // eslint-disable-next-line no-control-regex
+    if (/^[\x00-\x7f]*$/.test(bytes)) {
+      return bytes;
+    }
+
+    // Each sequence is decoded on its own, so without ignoreBOM a U+FEFF anywhere would count as a
+    // leading byte order mark and be dropped.
+    ErlangTermPrinter.#utf8Decoder ??= new TextDecoder("utf-8", {
+      fatal: true,
+      ignoreBOM: true,
+    });
+
+    let result = "";
+    let index = 0;
+
+    while (index < bytes.length) {
+      const length = Bitstring.getUtf8SequenceLength(bytes.charCodeAt(index));
+      const sequence = ErlangTermPrinter.#decodeUtf8Sequence(
+        bytes.slice(index, index + (length || 1)),
+      );
+
+      if (length > 1 && sequence !== null) {
+        result += sequence;
+        index += length;
+      } else {
+        result += bytes[index];
+        index += 1;
+      }
+    }
+
+    return result;
+  }
+
+  static #decodeUtf8Sequence(bytes) {
+    const array = Uint8Array.from(bytes, (char) => char.charCodeAt(0));
+
+    try {
+      return ErlangTermPrinter.#utf8Decoder.decode(array);
+    } catch {
+      return null;
+    }
+  }
+
+  // io_lib's string_char/4 with the latin1 encoding.
+  static #escapeChar(codePoint, quote) {
+    if (codePoint === quote || codePoint === 92) {
+      return "\\" + String.fromCharCode(codePoint);
+    }
+
+    if (
+      (codePoint >= 32 && codePoint <= 126) ||
+      (codePoint >= 160 && codePoint <= 255)
+    ) {
+      return String.fromCharCode(codePoint);
+    }
+
+    const escape = ErlangTermPrinter.#ESCAPES[codePoint];
+
+    if (escape) {
+      return escape;
+    }
+
+    if (codePoint < 160) {
+      return "\\" + codePoint.toString(8).padStart(3, "0");
+    }
+
+    return `\\x{${codePoint.toString(16).toUpperCase()}}`;
+  }
+
+  // io_lib_pretty's while_fail([-1, 4], ...) around cind/7: the first tag indent that keeps every
+  // line in reach, or 1.
+  static #findTagIndent(node, column, layout) {
+    for (const tagIndent of [-1, 4]) {
+      try {
+        ErlangTermPrinter.#checkIndent(
+          node,
+          column,
+          {...layout, tagIndent},
+          0,
+          0,
+        );
+
+        return tagIndent;
+      } catch (error) {
+        if (error !== ErlangTermPrinter.#NO_GOOD) {
+          throw error;
+        }
+      }
+    }
+
+    return 1;
+  }
+
+  // io_lib_pretty's fits test: the whole node fits on the rest of the line, with room for the
+  // lastDepth closing brackets after it, within maxChars.
+  static #fits(node, column, layout, lastDepth, width) {
+    return (
+      node.length < layout.lineLength - column - lastDepth &&
+      node.length + width + lastDepth <= layout.maxChars
+    );
+  }
+
+  // The test pp_tail/10 and its pairs and fields versions run before they write an item after a comma
+  // on the same line. With more items after it, there must also be room for the next comma.
+  static #fitsAfterComma(node, column, layout, lastDepth, width) {
+    const {lineLength, maxChars} = layout;
+    const itemLength = 1 + node.length;
+
+    const fits =
+      lastDepth === 0
+        ? itemLength + 1 < lineLength - column &&
+          width + itemLength + 1 <= maxChars
+        : itemLength < lineLength - column - lastDepth &&
+          width + itemLength + lastDepth <= maxChars;
+
+    return fits && ErlangTermPrinter.#isAtomicItem(node);
+  }
+
+  // The test pp_tail/10 runs before it writes an improper list's tail after the bar on the same line.
+  static #fitsAsListTail(node, column, layout, lastDepth, width) {
+    return (
+      node.length + 1 < layout.lineLength - column - (lastDepth + 1) &&
+      node.length + 1 + width + (lastDepth + 1) <= layout.maxChars &&
+      node.kind === "leaf"
+    );
+  }
+
+  // io_lib's name_char/1.
+  static #isAtomNameChar(codePoint) {
+    return (
+      ErlangTermPrinter.#isAtomStartChar(codePoint) ||
+      (codePoint >= 65 && codePoint <= 90) ||
+      (codePoint >= 192 && codePoint <= 222 && codePoint !== 215) ||
+      (codePoint >= 48 && codePoint <= 57) ||
+      codePoint === 95 ||
+      codePoint === 64
+    );
+  }
+
+  static #isAtomStartChar(codePoint) {
+    return (
+      (codePoint >= 97 && codePoint <= 122) ||
+      (codePoint >= 223 && codePoint <= 255 && codePoint !== 247)
+    );
+  }
+
+  // io_lib_pretty's ?ATM, ?ATM_PAIR and ?ATM_FLD: an item that's written as is, with no parts that
+  // could go on lines of their own.
+  static #isAtomicItem(node) {
+    switch (node.kind) {
+      case "field":
+        return node.valueNode.kind === "leaf";
+
+      case "leaf":
+        return true;
+
+      case "pair":
+        return node.keyNode.kind === "leaf" && node.valueNode.kind === "leaf";
+
+      default:
+        return false;
+    }
+  }
+
+  // io_lib:printable_latin1_list/1.
+  static #isPrintableLatin1(codePoint) {
+    return (
+      (codePoint >= 32 && codePoint <= 126) ||
+      (codePoint >= 160 && codePoint <= 255) ||
+      (codePoint >= 8 && codePoint <= 13) ||
+      codePoint === 27
+    );
+  }
+
+  // io_lib_pretty's last_depth/2: how many closing brackets follow the item at index, which is 0 when
+  // more items come after it.
+  static #lastDepth(items, index, lastDepth) {
+    return index + 1 < items.length ? 0 : lastDepth + 1;
+  }
+
+  static #leaf(text) {
+    return {kind: "leaf", chars: text, length: text.length};
+  }
+
+  // io_lib_pretty's list_length/3.
+  static #listLength(items, baseLength) {
+    const itemsLength = items.reduce((sum, item) => sum + item.length, 0);
+
+    return baseLength + itemsLength + Math.max(items.length - 1, 0);
+  }
+
+  // io_lib_pretty's map_value_indent/1.
+  static #mapValueIndent(tagIndent) {
+    return tagIndent > 0 ? tagIndent : 4;
+  }
+
+  // io_lib_pretty's print_length/7 with no depth or chars limit: the term as a tree of nodes, each
+  // with the length it takes on one line.
+  static #measure(term) {
+    switch (Type.typeOf(term)) {
+      case "bitstring":
+        return ErlangTermPrinter.#measureBitstring(term);
+
+      case "list":
+        return ErlangTermPrinter.#measureList(term);
+
+      case "map":
+        return ErlangTermPrinter.#measureMap(term);
+
+      case "native_record":
+        return ErlangTermPrinter.#measureNativeRecord(term);
+
+      case "tuple":
+        return ErlangTermPrinter.#measureTuple(term);
+
+      default:
+        return ErlangTermPrinter.#leaf(ErlangTermPrinter.#writeAtomic(term));
+    }
+  }
+
+  static #measureBitstring(bitstring) {
+    const bytes = Bitstring.toBytes(bitstring);
+    const leftoverBitCount = Bitstring.leftoverBitCount(bitstring);
+
+    if (leftoverBitCount === 0) {
+      if (bytes.length === 0) {
+        return ErlangTermPrinter.#leaf("<<>>");
+      }
+
+      const codePoints = Array.from(bytes);
+
+      if (codePoints.every(ErlangTermPrinter.#isPrintableLatin1)) {
+        return ErlangTermPrinter.#leaf(
+          `<<${ErlangTermPrinter.#quote(codePoints, 34)}>>`,
+        );
+      }
+
+      return ErlangTermPrinter.#binaryNode(codePoints.map(String));
+    }
+
+    const leftoverBitsValue = bytes.at(-1) >>> (8 - leftoverBitCount);
+
+    return ErlangTermPrinter.#binaryNode([
+      ...Array.from(bytes.slice(0, -1), String),
+      `${leftoverBitsValue}:${leftoverBitCount}`,
+    ]);
+  }
+
+  static #measureList(list) {
+    if (Type.isEmptyList(list)) {
+      return ErlangTermPrinter.#leaf("[]");
+    }
+
+    const codePoints = ErlangTermPrinter.#printableCodePoints(list);
+
+    if (codePoints !== null) {
+      return ErlangTermPrinter.#leaf(ErlangTermPrinter.#quote(codePoints, 34));
+    }
+
+    // An improper list's items are its heads followed by its tail.
+    const items = Type.listToArray(list).map(ErlangTermPrinter.#measure);
+    const tail = Type.isProperList(list) ? null : items.pop();
+
+    return {
+      kind: "list",
+      items,
+      tail,
+      length:
+        ErlangTermPrinter.#listLength(items, 2) +
+        (tail === null ? 0 : 1 + tail.length),
+    };
+  }
+
+  static #measureMap(map) {
+    const items = Type.mapEntries(map)
+      .toSorted(([key1], [key2]) => KeyOrder.compare(key1, key2))
+      .map(([key, value]) => {
+        const keyNode = ErlangTermPrinter.#measure(key);
+        const valueNode = ErlangTermPrinter.#measure(value);
+
+        return {
+          kind: "pair",
+          keyNode,
+          valueNode,
+          length: keyNode.length + 4 + valueNode.length,
+        };
+      });
+
+    if (items.length === 0) {
+      return ErlangTermPrinter.#leaf("#{}");
+    }
+
+    return {
+      kind: "map",
+      items,
+      length: ErlangTermPrinter.#listLength(items, 3),
+    };
+  }
+
+  static #measureNativeRecord(record) {
+    const name =
+      "#" +
+      ErlangTermPrinter.#writeAtomic(Type.nativeRecordModule(record)) +
+      ":" +
+      ErlangTermPrinter.#writeAtomic(Type.nativeRecordName(record));
+
+    const values = Type.nativeRecordValues(record);
+
+    const items = Type.nativeRecordFieldNames(record).map(
+      (fieldName, index) => {
+        const fieldNameText = ErlangTermPrinter.#writeAtomic(fieldName);
+        const valueNode = ErlangTermPrinter.#measure(values[index]);
+        // The name's length counts the " = " after it.
+        const nameLength = fieldNameText.length + 3;
+
+        return {
+          kind: "field",
+          name: fieldNameText,
+          nameLength,
+          valueNode,
+          length: nameLength + valueNode.length,
+        };
+      },
+    );
+
+    return {
+      kind: "record",
+      name,
+      nameLength: name.length,
+      items,
+      length: ErlangTermPrinter.#listLength(items, name.length + 2),
+    };
+  }
+
+  static #measureTuple(tuple) {
+    const terms = Type.tupleToArray(tuple);
+
+    if (terms.length === 0) {
+      return ErlangTermPrinter.#leaf("{}");
+    }
+
+    const items = terms.map(ErlangTermPrinter.#measure);
+
+    return {
+      kind: "tuple",
+      isTagged: terms.length > 1 && Type.isAtom(terms[0]),
+      items,
+      length: ErlangTermPrinter.#listLength(items, 2),
+    };
+  }
+
+  // io_lib_pretty's pp/8: lays the node out from the given column, with indent being the spaces that
+  // start each line it breaks onto and width the chars already on the line within maxChars.
+  static #pp(node, column, layout, indent, lastDepth, width) {
+    if (ErlangTermPrinter.#fits(node, column, layout, lastDepth, width)) {
+      return ErlangTermPrinter.#writeNode(node);
+    }
+
+    switch (node.kind) {
+      case "binary":
+        return ErlangTermPrinter.#ppBinary(
+          node,
+          column + 2,
+          layout,
+          indent + "  ",
+          lastDepth,
+          width,
+        );
+
+      case "list":
+        return (
+          "[" +
+          ErlangTermPrinter.#ppItems(
+            node.items,
+            0,
+            node.tail,
+            column + 1,
+            layout,
+            indent + " ",
+            lastDepth,
+            width + 1,
+          ) +
+          "]"
+        );
+
+      case "map":
+        return (
+          "#{" +
+          ErlangTermPrinter.#ppMap(
+            node.items,
+            column + 2,
+            layout,
+            indent + "  ",
+            lastDepth,
+            width + 1,
+          ) +
+          "}"
+        );
+
+      case "record":
+        return (
+          node.name +
+          "{" +
+          ErlangTermPrinter.#ppRecord(
+            node,
+            column,
+            layout,
+            indent,
+            lastDepth,
+            width + node.nameLength + 1,
+          ) +
+          "}"
+        );
+
+      case "tuple":
+        return (
+          "{" +
+          (node.isTagged
+            ? ErlangTermPrinter.#ppTagTuple(
+                node,
+                column,
+                layout,
+                indent,
+                lastDepth,
+                width + 1,
+              )
+            : ErlangTermPrinter.#ppItems(
+                node.items,
+                0,
+                null,
+                column + 1,
+                layout,
+                indent + " ",
+                lastDepth,
+                width + 1,
+              )) +
+          "}"
+        );
+
+      default:
+        return node.chars;
+    }
+  }
+
+  // io_lib_pretty's pp_binary/7 and pp_binary/4: the bytes go on as many lines as they need, each
+  // line holding as many as fit in the room left of the line from the column.
+  static #ppBinary(node, column, layout, indent, lastDepth, width) {
+    const lineRoom = Math.max(
+      8,
+      Math.min(layout.lineLength - column, layout.maxChars - 4 - width) -
+        lastDepth,
+    );
+
+    let room = lineRoom;
+    let result = "<<";
+
+    for (const part of node.parts.slice(0, -1)) {
+      const partLength = part.length + 1;
+
+      if (room - partLength < 0) {
+        result += "\n" + indent + part + ",";
+        room = lineRoom - partLength;
+      } else {
+        result += part + ",";
+        room -= partLength;
+      }
+    }
+
+    const lastPart = node.parts.at(-1);
+
+    if (lastPart.length > room) {
+      result += "\n" + indent;
+    }
+
+    return result + lastPart + ">>";
+  }
+
+  // io_lib_pretty's pp_element/8, pp_pair/8 and pp_field/8: returns the item's text and the width it
+  // takes on its line, which is the line length when the next item has to go on a new line.
+  static #ppItem(node, column, layout, indent, lastDepth, width) {
+    if (ErlangTermPrinter.#fits(node, column, layout, lastDepth, width)) {
+      return [
+        ErlangTermPrinter.#writeNode(node),
+        ErlangTermPrinter.#isAtomicItem(node) ? node.length : layout.lineLength,
+      ];
+    }
+
+    if (node.kind === "pair") {
+      const valueIndent = ErlangTermPrinter.#mapValueIndent(layout.tagIndent);
+      const indent2 = indent + " ".repeat(valueIndent);
+
+      const text =
+        ErlangTermPrinter.#pp(
+          node.keyNode,
+          column,
+          layout,
+          indent,
+          lastDepth,
+          width,
+        ) +
+        " =>\n" +
+        indent2 +
+        ErlangTermPrinter.#pp(
+          node.valueNode,
+          column + valueIndent,
+          layout,
+          indent2,
+          lastDepth,
+          0,
+        );
+
+      return [text, layout.lineLength];
+    }
+
+    if (node.kind === "field") {
+      const [valueColumn, valueIndent, separator, valueWidth] =
+        ErlangTermPrinter.#recordIndent(
+          node.nameLength,
+          column,
+          layout,
+          indent,
+          width + node.nameLength,
+        );
+
+      const text =
+        node.name +
+        (separator === "" ? " = " : " =") +
+        separator +
+        ErlangTermPrinter.#pp(
+          node.valueNode,
+          valueColumn,
+          layout,
+          valueIndent,
+          lastDepth,
+          valueWidth,
+        );
+
+      return [text, layout.lineLength];
+    }
+
+    return [
+      ErlangTermPrinter.#pp(node, column, layout, indent, lastDepth, width),
+      layout.lineLength,
+    ];
+  }
+
+  // io_lib_pretty's pp_list/9, and the first item of pp_record/9: items[index] goes first on its
+  // line, then the rest.
+  static #ppItems(
+    items,
+    index,
+    tail,
+    column,
+    layout,
+    indent,
+    lastDepth,
+    width,
+  ) {
+    const [text, itemWidth] = ErlangTermPrinter.#ppItem(
+      items[index],
+      column,
+      layout,
+      indent,
+      ErlangTermPrinter.#lastDepth(items, index, lastDepth),
+      width,
+    );
+
+    return (
+      text +
+      ErlangTermPrinter.#ppTail(
+        items,
+        index + 1,
+        tail,
+        column,
+        column + itemWidth,
+        layout,
+        indent,
+        lastDepth,
+        width + itemWidth,
+      )
+    );
+  }
+
+  // io_lib_pretty's pp_map/8, which unlike pp_list/9 goes on with the width of the first pair alone.
+  static #ppMap(items, column, layout, indent, lastDepth, width) {
+    const [text, itemWidth] = ErlangTermPrinter.#ppItem(
+      items[0],
+      column,
+      layout,
+      indent,
+      ErlangTermPrinter.#lastDepth(items, 0, lastDepth),
+      width,
+    );
+
+    return (
+      text +
+      ErlangTermPrinter.#ppTail(
+        items,
+        1,
+        null,
+        column,
+        column + itemWidth,
+        layout,
+        indent,
+        lastDepth,
+        itemWidth,
+      )
+    );
+  }
+
+  // io_lib_pretty's pp_record/9.
+  static #ppRecord(node, column, layout, indent, lastDepth, width) {
+    if (node.items.length === 0) {
+      return "";
+    }
+
+    const [fieldsColumn, fieldsIndent, separator, fieldsWidth] =
+      ErlangTermPrinter.#recordIndent(
+        node.nameLength + 1,
+        column,
+        layout,
+        indent,
+        width,
+      );
+
+    return (
+      separator +
+      ErlangTermPrinter.#ppItems(
+        node.items,
+        0,
+        null,
+        fieldsColumn,
+        layout,
+        fieldsIndent,
+        lastDepth,
+        fieldsWidth,
+      )
+    );
+  }
+
+  // io_lib_pretty's pp_tag_tuple/8: a tuple tagged with an atom keeps its second item on the tag's
+  // line and lines the rest up under it, unless the tag indent asks for less.
+  static #ppTagTuple(node, column, layout, indent, lastDepth, width) {
+    const {tagIndent} = layout;
+    const tag = node.items[0];
+    const tagColumnIndent = tag.length + 2;
+    const tagColumn = column + tagColumnIndent;
+
+    if (tagIndent > 0 && tagColumnIndent > tagIndent) {
+      return (
+        tag.chars +
+        ErlangTermPrinter.#ppTail(
+          node.items,
+          1,
+          null,
+          column + tagIndent,
+          tagColumn,
+          layout,
+          indent + " ".repeat(tagIndent),
+          lastDepth,
+          width + tag.length,
+        )
+      );
+    }
+
+    return (
+      tag.chars +
+      "," +
+      ErlangTermPrinter.#ppItems(
+        node.items,
+        1,
+        null,
+        tagColumn,
+        layout,
+        indent + " ".repeat(tagColumnIndent),
+        lastDepth,
+        width + tag.length + 1,
+      )
+    );
+  }
+
+  // io_lib_pretty's pp_tail/10, pp_pairs_tail/9 and pp_fields_tail/9: each item goes after a comma on
+  // the same line when it fits there, else on a new line from startColumn.
+  static #ppTail(
+    items,
+    index,
+    tail,
+    startColumn,
+    column,
+    layout,
+    indent,
+    lastDepth,
+    width,
+  ) {
+    const parts = [];
+
+    for (let i = index; i < items.length; i++) {
+      const item = items[i];
+      const itemLastDepth = ErlangTermPrinter.#lastDepth(items, i, lastDepth);
+
+      if (
+        ErlangTermPrinter.#fitsAfterComma(
+          item,
+          column,
+          layout,
+          itemLastDepth,
+          width,
+        )
+      ) {
+        parts.push(",", ErlangTermPrinter.#writeNode(item));
+        column += 1 + item.length;
+        width += 1 + item.length;
+      } else {
+        const [text, itemWidth] = ErlangTermPrinter.#ppItem(
+          item,
+          startColumn,
+          layout,
+          indent,
+          itemLastDepth,
+          0,
+        );
+
+        parts.push(",\n", indent, text);
+        column = startColumn + itemWidth;
+        width = itemWidth;
+      }
+    }
+
+    if (tail === null) {
+      return parts.join("");
+    }
+
+    if (
+      ErlangTermPrinter.#fitsAsListTail(tail, column, layout, lastDepth, width)
+    ) {
+      parts.push("|", ErlangTermPrinter.#writeNode(tail));
+    } else {
+      parts.push(
+        "|\n",
+        indent,
+        ErlangTermPrinter.#pp(
+          tail,
+          startColumn,
+          layout,
+          indent,
+          lastDepth + 1,
+          0,
+        ),
+      );
+    }
+
+    return parts.join("");
+  }
+
+  static #printableCodePoints(list) {
+    if (Type.isEmptyList(list) || !Type.isProperList(list)) {
+      return null;
+    }
+
+    const codePoints = [];
+
+    for (const item of Type.listItems(list)) {
+      if (!Type.isInteger(item)) {
+        return null;
+      }
+
+      const codePoint = Type.integerToNumber(item);
+
+      if (!ErlangTermPrinter.#isPrintableLatin1(codePoint)) {
+        return null;
+      }
+
+      codePoints.push(codePoint);
+    }
+
+    return codePoints;
+  }
+
+  static #quote(codePoints, quote) {
+    const quoteChar = String.fromCharCode(quote);
+
+    return (
+      quoteChar +
+      codePoints
+        .map((codePoint) => ErlangTermPrinter.#escapeChar(codePoint, quote))
+        .join("") +
+      quoteChar
+    );
+  }
+
+  // io_lib_pretty's rec_indent/5: a record's fields, or a field's value, go on the next line when
+  // their indent would be over the tag indent.
+  static #recordIndent(recordIndent, column, layout, indent, width) {
+    const {tagIndent} = layout;
+    const isNewLine = tagIndent > 0 && recordIndent > tagIndent;
+    const columnIndent = isNewLine ? tagIndent : recordIndent;
+    const newIndent = indent + " ".repeat(columnIndent);
+
+    return [
+      column + columnIndent,
+      newIndent,
+      isNewLine ? "\n" + newIndent : "",
+      isNewLine ? 0 : width,
+    ];
+  }
+
+  // io_lib's write_possibly_quoted_atom/2 and quote_atom/2.
+  static #writeAtomName(name) {
+    const codePoints = Array.from(name, (char) => char.codePointAt(0));
+
+    const isBare =
+      !ErlangTermPrinter.#RESERVED_WORDS.has(name) &&
+      codePoints.length > 0 &&
+      ErlangTermPrinter.#isAtomStartChar(codePoints[0]) &&
+      codePoints.every(ErlangTermPrinter.#isAtomNameChar);
+
+    return isBare
+      ? String.fromCharCode(...codePoints)
+      : ErlangTermPrinter.#quote(codePoints, 39);
+  }
+
+  static #writeAtomic(term) {
+    switch (Type.typeOf(term)) {
+      case "anonymous_function":
+        return ErlangTermPrinter.#writeFun(term);
+
+      case "atom":
+        return ErlangTermPrinter.#writeAtomName(Type.atomToString(term));
+
+      case "float":
+        return ErlangTermPrinter.#writeFloat(term);
+
+      case "integer":
+        return Type.integerToBigInt(term).toString();
+
+      case "pid":
+        return `<${term.segments.join(".")}>`;
+
+      case "port":
+        return `#Port<${term.segments.join(".")}>`;
+
+      case "reference":
+        return ErlangTermPrinter.#writeReference(term);
+
+      default:
+        throw new HologramInterpreterError(
+          `can't print a value that isn't a term in Erlang syntax: ${String(term)}`,
+        );
+    }
+  }
+
+  // Deps: [:erlang.float_to_binary/2]
+  static #writeFloat(float) {
+    const value = Type.floatToNumber(float);
+
+    // The BEAM has no Infinity or NaN, which reach this only from JavaScript.
+    if (!Number.isFinite(value)) {
+      return String(value);
+    }
+
+    return Bitstring.toText(
+      Erlang["float_to_binary/2"](float, Type.list([Type.atom("short")])),
+    );
+  }
+
+  static #writeFun(fun) {
+    if (fun.capturedModule !== null) {
+      const moduleName = fun.capturedModule.startsWith(":")
+        ? fun.capturedModule.slice(1)
+        : `Elixir.${fun.capturedModule}`;
+
+      return (
+        "fun " +
+        ErlangTermPrinter.#writeAtomName(moduleName) +
+        ":" +
+        ErlangTermPrinter.#writeAtomName(fun.capturedFunction) +
+        `/${fun.arity}`
+      );
+    }
+
+    const moduleName =
+      fun.context.module === null
+        ? "erl_eval"
+        : Type.atomToString(fun.context.module);
+
+    // fun_to_list writes the name as UTF-8 bytes, which the final decode turns back into the name.
+    const moduleBytes = String.fromCharCode(
+      ...new TextEncoder().encode(moduleName),
+    );
+
+    if (fun.lambda !== null) {
+      return `#Fun<${moduleBytes}.${fun.index}.${fun.oldUniq}>`;
+    }
+
+    return `#Fun<${moduleBytes}.${fun.uniq}.${fun.uniq}>`;
+  }
+
+  static #writeNode(node) {
+    switch (node.kind) {
+      case "field":
+        return node.name + " = " + ErlangTermPrinter.#writeNode(node.valueNode);
+
+      case "list":
+        return (
+          "[" +
+          node.items.map(ErlangTermPrinter.#writeNode).join(",") +
+          (node.tail === null
+            ? ""
+            : "|" + ErlangTermPrinter.#writeNode(node.tail)) +
+          "]"
+        );
+
+      case "map":
+        return `#{${node.items.map(ErlangTermPrinter.#writeNode).join(",")}}`;
+
+      case "pair":
+        return (
+          ErlangTermPrinter.#writeNode(node.keyNode) +
+          " => " +
+          ErlangTermPrinter.#writeNode(node.valueNode)
+        );
+
+      case "record":
+        return `${node.name}{${node.items.map(ErlangTermPrinter.#writeNode).join(",")}}`;
+
+      case "tuple":
+        return `{${node.items.map(ErlangTermPrinter.#writeNode).join(",")}}`;
+
+      default:
+        return node.chars;
+    }
+  }
+
+  static #writeReference(ref) {
+    const localIncarnationId = NodeTable.getLocalIncarnationId(
+      ref.node,
+      ref.creation,
+    );
+
+    return `#Ref<${localIncarnationId}.${ref.idWords.toReversed().join(".")}>`;
+  }
+}

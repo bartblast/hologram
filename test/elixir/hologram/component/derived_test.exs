@@ -96,6 +96,28 @@ defmodule Hologram.Component.DerivedTest do
       end
     end
 
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "raises on a query of a lazy type with an argument holding a query inside a native record, before running it" do
+        entries = [
+          entry(:entities, [LazyEntity], [:name, :base], fn _name, _base -> LazyEntity end)
+        ]
+
+        query = Stage.filter(LazyEntity, name: "a")
+        base = :records.create(:nr, :point, [x: 1, y: query], %{is_exported: true})
+
+        assert_error Hologram.MisuseError, @lazy_arg_msg, fn ->
+          compute(
+            entries,
+            Module37,
+            %{base: base, name: "a"},
+            %{},
+            %{},
+            query_opts(&no_query/3)
+          )
+        end
+      end
+    end
+
     test "runs a query of a lazy type with plain values as arguments" do
       entries = [entry(:entities, [LazyEntity], [:base], fn _base -> LazyEntity end)]
       run_query = fn _name, _args, term -> term end
@@ -552,6 +574,24 @@ defmodule Hologram.Component.DerivedTest do
 
       assert_error Hologram.StateError, expected_msg, fn ->
         validate_state_computed!(state, Module37, "init/3")
+      end
+    end
+
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "raises on state holding a placeholder inside a native record" do
+        record =
+          :records.create(:nr, :point, [x: 1, y: %NotComputed{field: :double}], %{
+            is_exported: true
+          })
+
+        state = %{copy: record}
+
+        expected_msg =
+          "init/3 of Hologram.Test.Fixtures.Component.Module37 stored derived field :double in state :copy before it was computed - it reads state, so it's computed after init"
+
+        assert_error Hologram.StateError, expected_msg, fn ->
+          validate_state_computed!(state, Module37, "init/3")
+        end
       end
     end
   end

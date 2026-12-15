@@ -4,6 +4,7 @@ import ActionLock from "./action_lock.mjs";
 import Bitstring from "./bitstring.mjs";
 import CallStack from "./erts/call_stack.mjs";
 import ERTS from "./erts.mjs";
+import ErlangTermPrinter from "./erlang_term_printer.mjs";
 import HologramBoxedError from "./errors/boxed_error.mjs";
 import HologramInterpreterError from "./errors/interpreter_error.mjs";
 import LiteralSet from "./literal_set.mjs";
@@ -121,10 +122,11 @@ export default class Interpreter {
       !Type.isFloat(term) &&
       !Type.isInteger(term) &&
       !Type.isList(term) &&
+      !Type.isNativeRecord(term) &&
       !Type.isPid(term) &&
       !Type.isTuple(term)
     ) {
-      const message = `Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: ${Interpreter.inspect(
+      const message = `Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: ${Interpreter.inspect(
         term,
       )}`;
 
@@ -229,7 +231,7 @@ export default class Interpreter {
     );
   }
 
-  // Apart from the frame tracking unit tests, callAnonymousFunction() has no
+  // Apart from the frame tracking and compiled fun unit tests, callAnonymousFunction() has no
   // unit tests in interpreter_test.mjs, only:
   // * feature tests in test/features/test/function_calls/anonymous_function_test.exs,
   // * feature tests in test/features/test/function_calls/function_capture_test.exs,
@@ -240,6 +242,11 @@ export default class Interpreter {
   static callAnonymousFunction(fun, argsArray) {
     if (argsArray.length !== fun.arity) {
       Interpreter.raiseBadArityError(fun, argsArray);
+    }
+
+    // A compiled fun's lambda pushes its own frame.
+    if (fun.lambda !== null) {
+      return fun.lambda(...argsArray, ...fun.env);
     }
 
     return Interpreter.#callAnonymousFunctionClauses(
@@ -256,6 +263,11 @@ export default class Interpreter {
   static asyncCallAnonymousFunction(fun, argsArray) {
     if (argsArray.length !== fun.arity) {
       Interpreter.raiseBadArityError(fun, argsArray);
+    }
+
+    // A compiled fun has no waiting version, so its lambda runs here too.
+    if (fun.lambda !== null) {
+      return fun.lambda(...argsArray, ...fun.env);
     }
 
     // A capture of a function the client doesn't have, like a server-only one, runs its own body,
@@ -385,6 +397,17 @@ export default class Interpreter {
     }
   }
 
+  // Calls the fun in bytecode-compiled code's call_fun and call_fun2. Compiled code can't wait,
+  // and even a compiled fun can return a promise when it reaches a waiting function through
+  // apply/3 or an external call, so every fun goes through callAnonymousFunctionSync().
+  static callFun(fun, argsArray) {
+    if (!Type.isAnonymousFunction(fun)) {
+      Interpreter.raiseBadFunctionError(fun);
+    }
+
+    return Interpreter.callAnonymousFunctionSync(fun, argsArray);
+  }
+
   // callNamedFunction() has no unit tests in interpreter_test.mjs, only:
   // * feature tests in test/features/test/function_calls/local_function_test.exs,
   // * feature tests in test/features/test/function_calls/remote_function_test.exs,
@@ -500,6 +523,9 @@ export default class Interpreter {
 
       case "list":
         return Interpreter.#compareLists(term1, term2);
+
+      case "native_record":
+        return Interpreter.#compareNativeRecords(term1, term2);
 
       case "pid":
         return Interpreter.#comparePids(term1, term2);
@@ -946,16 +972,19 @@ export default class Interpreter {
         return 2;
 
       case "bitstring":
-        return 10;
+        return 11;
 
       case "float":
       case "integer":
         return 1;
 
       case "list":
-        return 9;
+        return 10;
 
       case "map":
+        return 9;
+
+      case "native_record":
         return 8;
 
       case "pid":
@@ -1009,6 +1038,10 @@ export default class Interpreter {
 
       case "port":
         return `#Port<${term.segments.join(".")}>`;
+
+      // Elixir prints a native record in Erlang syntax, with :io_lib.format("~p", [record]).
+      case "native_record":
+        return ErlangTermPrinter.print(term);
 
       default:
         return Interpreter.#inspectUnboxed(term);
@@ -1097,6 +1130,18 @@ export default class Interpreter {
       case "map":
         return $.#areMapsEqual(left, right);
 
+      case "anonymous_function":
+        return $.#areFunctionsEqual(left, right, false);
+
+      case "native_record":
+        return (
+          $.#areNativeRecordDefinitionsEqual(left, right) &&
+          $.#areCollectionsItemsEqual(
+            Type.nativeRecordValues(left),
+            Type.nativeRecordValues(right),
+          )
+        );
+
       case "tuple":
         return $.#areCollectionsItemsEqual(
           Type.tupleToArray(left),
@@ -1141,7 +1186,7 @@ export default class Interpreter {
         );
 
       case "anonymous_function":
-        return $.#areFunctionsEqual(left, right);
+        return $.#areFunctionsEqual(left, right, true);
 
       case "float":
         return Type.floatToNumber(left) === Type.floatToNumber(right);
@@ -1154,6 +1199,15 @@ export default class Interpreter {
 
       case "port":
         return $.#areIdentifiersEqual(left, right);
+
+      case "native_record":
+        return (
+          $.#areNativeRecordDefinitionsEqual(left, right) &&
+          $.#areCollectionsItemsStrictlyEqual(
+            Type.nativeRecordValues(left),
+            Type.nativeRecordValues(right),
+          )
+        );
     }
   }
 
@@ -2072,7 +2126,16 @@ export default class Interpreter {
     return true;
   }
 
-  static #areFunctionsEqual(function1, function2) {
+  // A compiled fun is identified the way the BEAM identifies a local fun: by its module, index,
+  // oldUniq and arity, and its env, compared item by item with == or =:=. Any other fun that isn't
+  // a capture equals only itself.
+  static #areFunctionsEqual(function1, function2, isStrict) {
+    if (function1 === function2) return true;
+
+    if (function1.lambda !== null || function2.lambda !== null) {
+      return $.#areCompiledFunctionsEqual(function1, function2, isStrict);
+    }
+
     if (function1.capturedModule === null) return false;
 
     return (
@@ -2080,6 +2143,24 @@ export default class Interpreter {
       function1.capturedFunction === function2.capturedFunction &&
       function1.arity === function2.arity
     );
+  }
+
+  static #areCompiledFunctionsEqual(function1, function2, isStrict) {
+    if (function1.lambda === null || function2.lambda === null) return false;
+
+    if (
+      Type.atomToString(function1.context.module) !==
+        Type.atomToString(function2.context.module) ||
+      function1.index !== function2.index ||
+      function1.oldUniq !== function2.oldUniq ||
+      function1.arity !== function2.arity
+    ) {
+      return false;
+    }
+
+    return isStrict
+      ? $.#areCollectionsItemsStrictlyEqual(function1.env, function2.env)
+      : $.#areCollectionsItemsEqual(function1.env, function2.env);
   }
 
   static #areIdentifiersEqual(identifier1, identifier2) {
@@ -2168,6 +2249,34 @@ export default class Interpreter {
     }
 
     return true;
+  }
+
+  // Records built from the same definition share it. Otherwise the definitions are equal when the
+  // module, name, export and field names in declaration order are.
+  static #areNativeRecordDefinitionsEqual(record1, record2) {
+    if (
+      Type.nativeRecordDefinitionOf(record1) ===
+      Type.nativeRecordDefinitionOf(record2)
+    ) {
+      return true;
+    }
+
+    return (
+      $.isStrictlyEqual(
+        Type.nativeRecordModule(record1),
+        Type.nativeRecordModule(record2),
+      ) &&
+      $.isStrictlyEqual(
+        Type.nativeRecordName(record1),
+        Type.nativeRecordName(record2),
+      ) &&
+      Type.nativeRecordIsExported(record1) ===
+        Type.nativeRecordIsExported(record2) &&
+      $.#areCollectionsItemsStrictlyEqual(
+        Type.nativeRecordFieldNames(record1),
+        Type.nativeRecordFieldNames(record2),
+      )
+    );
   }
 
   static #areReferencesEqual(ref1, ref2) {
@@ -2406,6 +2515,25 @@ export default class Interpreter {
     };
   }
 
+  // Compares two arrays of terms of the same length item by item.
+  static #compareArrays(items1, items2) {
+    for (let i = 0; i < items1.length; ++i) {
+      const itemOrder = Interpreter.compareTerms(items1[i], items2[i]);
+
+      if (itemOrder !== 0) {
+        return itemOrder;
+      }
+    }
+
+    return 0;
+  }
+
+  static #compareBooleans(boolean1, boolean2) {
+    if (boolean1 === boolean2) return 0;
+
+    return boolean1 ? 1 : -1;
+  }
+
   // Lists compare element by element. When the shared elements are equal,
   // the tails decide: a proper list's tail is the empty list, an improper
   // list's tail is the last item Type.listItems gives for it, and elements
@@ -2465,6 +2593,43 @@ export default class Interpreter {
     );
   }
 
+  // Native records compare by module, then name, then export (not exported first), then field
+  // count, then field names and then values, both in declaration order, the BEAM's order.
+  static #compareNativeRecords(record1, record2) {
+    const order =
+      Interpreter.compareTerms(
+        Type.nativeRecordModule(record1),
+        Type.nativeRecordModule(record2),
+      ) ||
+      Interpreter.compareTerms(
+        Type.nativeRecordName(record1),
+        Type.nativeRecordName(record2),
+      ) ||
+      Interpreter.#compareBooleans(
+        Type.nativeRecordIsExported(record1),
+        Type.nativeRecordIsExported(record2),
+      );
+
+    if (order !== 0) {
+      return order;
+    }
+
+    const fieldNames1 = Type.nativeRecordFieldNames(record1);
+    const fieldNames2 = Type.nativeRecordFieldNames(record2);
+
+    if (fieldNames1.length !== fieldNames2.length) {
+      return fieldNames1.length < fieldNames2.length ? -1 : 1;
+    }
+
+    return (
+      Interpreter.#compareArrays(fieldNames1, fieldNames2) ||
+      Interpreter.#compareArrays(
+        Type.nativeRecordValues(record1),
+        Type.nativeRecordValues(record2),
+      )
+    );
+  }
+
   static #comparePids(pid1, pid2) {
     for (let i = 2; i >= 0; --i) {
       if (pid1.segments[i] === pid2.segments[i]) {
@@ -2485,18 +2650,34 @@ export default class Interpreter {
       return size1 < size2 ? -1 : 1;
     }
 
-    for (let i = 0; i < size1; ++i) {
-      const itemOrder = Interpreter.compareTerms(
-        Type.tupleGet(tuple1, i),
-        Type.tupleGet(tuple2, i),
-      );
+    return Interpreter.#compareArrays(
+      Type.tupleToArray(tuple1),
+      Type.tupleToArray(tuple2),
+    );
+  }
 
-      if (itemOrder !== 0) {
-        return itemOrder;
+  // Where a compiled fun was defined, as Elixir's Inspect.Function writes it: the module
+  // inspected as an atom (":u" for an Erlang module, "Enum" for an Elixir one), then
+  // ".name/arity" of the function definition when the lambda's name follows the
+  // "-name/arity-fun-N-" form (see Code.Identifier.extract_anonymous_fun_parent/1), or
+  // ".name" of the lambda itself otherwise, like "a" of fun a/1.
+  // Deps: [Macro.inspect_atom/3]
+  static #compiledFunctionPlace(fun) {
+    const moduleName = Interpreter.#inspectAtom(fun.context.module);
+
+    if (fun.name.startsWith("-")) {
+      const segments = fun.name.slice(1).split("/");
+      const trailingParts = segments.at(-1).split("-");
+
+      if (trailingParts.length === 4 && trailingParts[3] === "") {
+        const parentName = segments.slice(0, -1).join("/");
+        const parentArity = trailingParts[0];
+
+        return `${moduleName}.${Interpreter.inspectAtomAs("remote_call", parentName)}/${parentArity}`;
       }
     }
 
-    return 0;
+    return `${moduleName}.${Interpreter.inspectAtomAs("remote_call", fun.name)}`;
   }
 
   // Gives a comprehension a copy of the caller's vars without the caller's
@@ -2531,6 +2712,10 @@ export default class Interpreter {
   static #describeCallback(fun) {
     if (fun.capturedModule !== null) {
       return `the function &${fun.capturedModule}.${fun.capturedFunction}/${fun.arity}`;
+    }
+
+    if (fun.lambda !== null) {
+      return `the anonymous function in ${Interpreter.#compiledFunctionPlace(fun)}`;
     }
 
     if (!fun.context.module) {
@@ -2673,6 +2858,11 @@ export default class Interpreter {
   static #inspectAnonymousFunction(term, _opts) {
     if (term.capturedModule) {
       return `&${term.capturedModule}.${term.capturedFunction}/${term.arity}`;
+    }
+
+    if (term.lambda !== null) {
+      const place = Interpreter.#compiledFunctionPlace(term);
+      return `#Function<${term.index}.${term.oldUniq}/${term.arity} in ${place}>`;
     }
 
     const moduleName = Interpreter.moduleExName(term.context.module);

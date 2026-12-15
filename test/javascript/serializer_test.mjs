@@ -4,6 +4,7 @@ import {
   assert,
   contextFixture,
   defineRuntimeGlobals,
+  nativeRecordFixture,
 } from "./support/helpers.mjs";
 
 import ERTS from "../../assets/js/erts.mjs";
@@ -125,7 +126,7 @@ describe("Serializer", () => {
               );
 
               const expected =
-                '[4,{"type":"janonymous_function","arity":4,"asyncClauses":null,"capturedFunction":"jdate_to_string","capturedModule":"jCalendar.ISO","clauses":["u(param) => Type.integer(param)","u(param) => Type.bitstring(param)"],"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{}},"name":null,"uniq":1}]';
+                '[4,{"type":"janonymous_function","arity":4,"asyncClauses":null,"capturedFunction":"jdate_to_string","capturedModule":"jCalendar.ISO","clauses":["u(param) => Type.integer(param)","u(param) => Type.bitstring(param)"],"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{}},"name":null,"uniq":1,"env":null,"index":null,"lambda":null,"oldUniq":null}]';
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -163,7 +164,7 @@ describe("Serializer", () => {
               };
 
               const expected =
-                '[4,{"a":{"type":"janonymous_function","arity":4,"asyncClauses":null,"capturedFunction":"jdate_to_string","capturedModule":"jCalendar.ISO","clauses":["u(param) => Type.integer(param)","u(param) => Type.bitstring(param)"],"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{}},"name":null,"uniq":1}}]';
+                '[4,{"a":{"type":"janonymous_function","arity":4,"asyncClauses":null,"capturedFunction":"jdate_to_string","capturedModule":"jCalendar.ISO","clauses":["u(param) => Type.integer(param)","u(param) => Type.bitstring(param)"],"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{}},"name":null,"uniq":1,"env":null,"index":null,"lambda":null,"oldUniq":null}}]';
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -203,7 +204,7 @@ describe("Serializer", () => {
               );
 
               const expected =
-                '[4,{"type":"janonymous_function","arity":4,"asyncClauses":null,"capturedFunction":null,"capturedModule":null,"clauses":[{"params":"u(_context) => [Type.variablePattern(\\"x\\")]","guards":[],"body":"u(_context) => { return Type.atom(\\"expr_a\\"); }"},{"params":"u(_context) => [Type.variablePattern(\\"y\\")]","guards":[],"body":"u(_context) => { return Type.atom(\\"expr_b\\"); }"}],"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{"x":"i10","y":"i20"}},"name":null,"uniq":1}]';
+                '[4,{"type":"janonymous_function","arity":4,"asyncClauses":null,"capturedFunction":null,"capturedModule":null,"clauses":[{"params":"u(_context) => [Type.variablePattern(\\"x\\")]","guards":[],"body":"u(_context) => { return Type.atom(\\"expr_a\\"); }"},{"params":"u(_context) => [Type.variablePattern(\\"y\\")]","guards":[],"body":"u(_context) => { return Type.atom(\\"expr_b\\"); }"}],"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{"x":"i10","y":"i20"}},"name":null,"uniq":1,"env":null,"index":null,"lambda":null,"oldUniq":null}]';
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -245,7 +246,7 @@ describe("Serializer", () => {
               };
 
               const expected =
-                '[4,{"a":{"type":"janonymous_function","arity":4,"asyncClauses":null,"capturedFunction":null,"capturedModule":null,"clauses":[{"params":"u(_context) => [Type.variablePattern(\\"x\\")]","guards":[],"body":"u(_context) => { return Type.atom(\\"expr_a\\"); }"},{"params":"u(_context) => [Type.variablePattern(\\"y\\")]","guards":[],"body":"u(_context) => { return Type.atom(\\"expr_b\\"); }"}],"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{"x":"i10","y":"i20"}},"name":null,"uniq":1}}]';
+                '[4,{"a":{"type":"janonymous_function","arity":4,"asyncClauses":null,"capturedFunction":null,"capturedModule":null,"clauses":[{"params":"u(_context) => [Type.variablePattern(\\"x\\")]","guards":[],"body":"u(_context) => { return Type.atom(\\"expr_a\\"); }"},{"params":"u(_context) => [Type.variablePattern(\\"y\\")]","guards":[],"body":"u(_context) => { return Type.atom(\\"expr_b\\"); }"}],"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{"x":"i10","y":"i20"}},"name":null,"uniq":1,"env":null,"index":null,"lambda":null,"oldUniq":null}}]';
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -337,6 +338,99 @@ describe("Serializer", () => {
             '[4,{"a":{"t":"m","d":[["ax","i1"],["sy","f1.23"]]}}]';
 
           assert.equal(serialize(term), expected);
+        });
+      });
+
+      describe("native record", () => {
+        const pointJson =
+          '{"t":"nr","m":"anr","n":"apoint","e":"atrue","d":[["ax","i1"],["ay","i2"]]}';
+
+        for (const destination of ["server", "client"]) {
+          describe(`to the ${destination}`, () => {
+            it("exported, fields in declaration order", () => {
+              const term = nativeRecordFixture(
+                [Type.bitstring("b"), Type.integer(1)],
+                {fieldNames: ["y", "x"]},
+              );
+
+              const expected =
+                '[4,{"t":"nr","m":"anr","n":"apoint","e":"atrue","d":[["ay","sb"],["ax","i1"]]}]';
+
+              assert.equal(serialize(term, destination), expected);
+            });
+
+            it("unexported", () => {
+              const term = nativeRecordFixture(undefined, {isExported: false});
+
+              const expected =
+                '[4,{"t":"nr","m":"anr","n":"apoint","e":"afalse","d":[["ax","i1"],["ay","i2"]]}]';
+
+              assert.equal(serialize(term, destination), expected);
+            });
+
+            it("empty", () => {
+              const term = nativeRecordFixture([], {
+                name: "empty",
+                fieldNames: [],
+              });
+
+              const expected =
+                '[4,{"t":"nr","m":"anr","n":"aempty","e":"atrue","d":[]}]';
+
+              assert.equal(serialize(term, destination), expected);
+            });
+
+            it("collections as values", () => {
+              const term = nativeRecordFixture([
+                Type.list([Type.integer(1)]),
+                Type.map([[Type.atom("a"), Type.tuple([Type.integer(2)])]]),
+              ]);
+
+              const expected =
+                '[4,{"t":"nr","m":"anr","n":"apoint","e":"atrue","d":[["ax",{"t":"l","d":["i1"]}],["ay",{"t":"m","d":[["aa",{"t":"t","d":["i2"]}]]}]]}]';
+
+              assert.equal(serialize(term, destination), expected);
+            });
+
+            it("nested", () => {
+              const term = {b: nativeRecordFixture()};
+              const expected = `[4,{"b":${pointJson}}]`;
+
+              assert.equal(serialize(term, destination), expected);
+            });
+
+            it("as a map key", () => {
+              const term = Type.map([
+                [nativeRecordFixture(), Type.bitstring("held")],
+              ]);
+
+              const expected = `[4,{"t":"m","d":[[${pointJson},"sheld"]]}]`;
+
+              assert.equal(serialize(term, destination), expected);
+            });
+
+            it("in a record", () => {
+              const term = nativeRecordFixture([nativeRecordFixture()], {
+                name: "line",
+                fieldNames: ["from"],
+              });
+
+              const expected = `[4,{"t":"nr","m":"anr","n":"aline","e":"atrue","d":[["afrom",${pointJson}]]}]`;
+
+              assert.equal(serialize(term, destination), expected);
+            });
+          });
+        }
+
+        it("leaves the record's arrays untouched", () => {
+          const term = nativeRecordFixture();
+          const fieldNames = [...Type.nativeRecordFieldNames(term)];
+          const values = [...Type.nativeRecordValues(term)];
+
+          serialize(term);
+
+          assert.deepStrictEqual(Type.nativeRecordFieldNames(term), fieldNames);
+          assert.deepStrictEqual(Type.nativeRecordValues(term), values);
         });
       });
 
