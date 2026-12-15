@@ -2449,6 +2449,210 @@ describe("Interpreter", () => {
       });
     });
 
+    describe("map type", () => {
+      it("empty map == empty map", () => {
+        const result = Interpreter.compareTerms(Type.map(), Type.map());
+
+        assert.equal(result, 0);
+      });
+
+      it("map == map", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("b"), Type.integer(2)],
+          ]),
+          Type.map([
+            [Type.atom("b"), Type.integer(2)],
+            [Type.atom("a"), Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("smaller map < bigger map", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.atom("b"), Type.integer(2)]]),
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("b"), Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("bigger map > smaller map", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("b"), Type.integer(1)],
+          ]),
+          Type.map([[Type.atom("b"), Type.integer(2)]]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("keys decide", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+          Type.map([[Type.atom("b"), Type.integer(1)]]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("keys decide, reversed", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.atom("b"), Type.integer(1)]]),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("first differing key decides over values", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.atom("a"), Type.integer(2)],
+            [Type.atom("b"), Type.integer(1)],
+          ]),
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("c"), Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("values decide in key order", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("b"), Type.integer(2)],
+          ]),
+          Type.map([
+            [Type.atom("b"), Type.integer(1)],
+            [Type.atom("a"), Type.integer(2)],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("values compare loosely", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+          Type.map([[Type.atom("a"), Type.float(1.0)]]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("integer key < float key with the same value", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.integer(1), Type.atom("a")]]),
+          Type.map([[Type.float(1.0), Type.atom("a")]]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("integer key < float key with a smaller value", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.integer(2), Type.atom("a")]]),
+          Type.map([[Type.float(1.0), Type.atom("a")]]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("float key > integer key", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.float(1.0), Type.atom("a")]]),
+          Type.map([[Type.integer(2), Type.atom("a")]]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("-0.0 key < 0.0 key", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.float(-0.0), Type.atom("a")]]),
+          Type.map([[Type.float(0.0), Type.atom("a")]]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("integer inside a key < float inside a key", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.tuple([Type.integer(1)]), Type.atom("a")]]),
+          Type.map([[Type.tuple([Type.float(1.0)]), Type.atom("a")]]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("values inside a map key compare exactly", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.map([[Type.atom("a"), Type.integer(1)]]), Type.atom("x")],
+          ]),
+          Type.map([
+            [Type.map([[Type.atom("a"), Type.float(1.0)]]), Type.atom("x")],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("tuple < map", () => {
+        const result = Interpreter.compareTerms(
+          Type.tuple([Type.integer(1)]),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("map < list", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+          Type.list([Type.integer(1)]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("map nested in a tuple", () => {
+        const result = Interpreter.compareTerms(
+          Type.tuple([
+            Type.integer(1),
+            Type.map([[Type.atom("a"), Type.integer(1)]]),
+          ]),
+          Type.tuple([
+            Type.integer(1),
+            Type.map([[Type.atom("b"), Type.integer(1)]]),
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("map nested in a list", () => {
+        const result = Interpreter.compareTerms(
+          Type.list([Type.map([[Type.atom("b"), Type.integer(1)]])]),
+          Type.list([Type.map([[Type.atom("a"), Type.integer(1)]])]),
+        );
+
+        assert.equal(result, 1);
+      });
+    });
+
     describe("number types (float or integer)", () => {
       it("float == float", () => {
         const result = Interpreter.compareTerms(

@@ -48,6 +48,13 @@ const float2 = Type.float(2.0);
 const float3 = Type.float(3.0);
 const float5 = Type.float(5.0);
 const float6 = Type.float(6.0);
+const functionCapture = Type.functionCapture(
+  "MyModule",
+  "my_fun",
+  2,
+  [],
+  contextFixture(),
+);
 const integer0 = Type.integer(0);
 const integer1 = Type.integer(1);
 const integer2 = Type.integer(2);
@@ -943,10 +950,10 @@ describe("Erlang", () => {
 
     it("throws a not yet implemented error when the left argument type is not yet supported", () => {
       const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: %{a: 1, b: 2}";
+        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, maps, pids and tuples, got: &MyModule.my_fun/2";
 
       assert.throw(
-        () => testedFun(mapA1B2, integer1),
+        () => testedFun(functionCapture, integer1),
         HologramInterpreterError,
         expectedMessage,
       );
@@ -954,10 +961,10 @@ describe("Erlang", () => {
 
     it("throws a not yet implemented error when the right argument type is not yet supported", () => {
       const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: %{a: 1, b: 2}";
+        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, maps, pids and tuples, got: &MyModule.my_fun/2";
 
       assert.throw(
-        () => testedFun(integer1, mapA1B2),
+        () => testedFun(integer1, functionCapture),
         HologramInterpreterError,
         expectedMessage,
       );
@@ -1323,10 +1330,10 @@ describe("Erlang", () => {
 
     it("throws a not yet implemented error when the left argument type is not yet supported", () => {
       const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: %{a: 1, b: 2}";
+        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, maps, pids and tuples, got: &MyModule.my_fun/2";
 
       assert.throw(
-        () => testedFun(mapA1B2, integer1),
+        () => testedFun(functionCapture, integer1),
         HologramInterpreterError,
         expectedMessage,
       );
@@ -1334,10 +1341,10 @@ describe("Erlang", () => {
 
     it("throws a not yet implemented error when the right argument type is not yet supported", () => {
       const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: %{a: 1, b: 2}";
+        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, maps, pids and tuples, got: &MyModule.my_fun/2";
 
       assert.throw(
-        () => testedFun(integer1, mapA1B2),
+        () => testedFun(integer1, functionCapture),
         HologramInterpreterError,
         expectedMessage,
       );
@@ -1609,10 +1616,10 @@ describe("Erlang", () => {
 
     it("throws a not yet implemented error when the left argument type is not yet supported", () => {
       const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: %{a: 1, b: 2}";
+        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, maps, pids and tuples, got: &MyModule.my_fun/2";
 
       assert.throw(
-        () => testedFun(mapA1B2, integer1),
+        () => testedFun(functionCapture, integer1),
         HologramInterpreterError,
         expectedMessage,
       );
@@ -1620,10 +1627,10 @@ describe("Erlang", () => {
 
     it("throws a not yet implemented error when the right argument type is not yet supported", () => {
       const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: %{a: 1, b: 2}";
+        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, maps, pids and tuples, got: &MyModule.my_fun/2";
 
       assert.throw(
-        () => testedFun(integer1, mapA1B2),
+        () => testedFun(integer1, functionCapture),
         HologramInterpreterError,
         expectedMessage,
       );
@@ -1745,10 +1752,10 @@ describe("Erlang", () => {
 
     it("throws a not yet implemented error when the left argument type is not yet supported", () => {
       const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: %{a: 1, b: 2}";
+        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, maps, pids and tuples, got: &MyModule.my_fun/2";
 
       assert.throw(
-        () => testedFun(mapA1B2, integer1),
+        () => testedFun(functionCapture, integer1),
         HologramInterpreterError,
         expectedMessage,
       );
@@ -1756,10 +1763,10 @@ describe("Erlang", () => {
 
     it("throws a not yet implemented error when the right argument type is not yet supported", () => {
       const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: %{a: 1, b: 2}";
+        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, maps, pids and tuples, got: &MyModule.my_fun/2";
 
       assert.throw(
-        () => testedFun(integer1, mapA1B2),
+        () => testedFun(integer1, functionCapture),
         HologramInterpreterError,
         expectedMessage,
       );

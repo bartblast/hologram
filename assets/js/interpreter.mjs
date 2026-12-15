@@ -119,10 +119,11 @@ export default class Interpreter {
       !Type.isFloat(term) &&
       !Type.isInteger(term) &&
       !Type.isList(term) &&
+      !Type.isMap(term) &&
       !Type.isPid(term) &&
       !Type.isTuple(term)
     ) {
-      const message = `Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: ${Interpreter.inspect(
+      const message = `Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, maps, pids and tuples, got: ${Interpreter.inspect(
         term,
       )}`;
 
@@ -460,42 +461,9 @@ export default class Interpreter {
   }
 
   // Implements structural comparison, see: https://hexdocs.pm/elixir/main/Kernel.html#module-structural-comparison
-  // TODO: support comparing the remaining types: anonymous function, map, port, reference
+  // TODO: support comparing the remaining types: anonymous function, port, reference
   static compareTerms(term1, term2) {
-    Interpreter.assertStructuralComparisonSupportedType(term1);
-    Interpreter.assertStructuralComparisonSupportedType(term2);
-
-    const term1TypeOrder = Interpreter.getStructuralComparisonTypeOrder(term1);
-    const term2TypeOrder = Interpreter.getStructuralComparisonTypeOrder(term2);
-
-    if (term1TypeOrder !== term2TypeOrder) {
-      return term1TypeOrder < term2TypeOrder ? -1 : 1;
-    }
-
-    switch (term1.type) {
-      case "atom":
-        return StringOrder.compare(term1.value, term2.value);
-
-      case "float":
-      case "integer":
-        return term1.value == term2.value
-          ? 0
-          : term1.value < term2.value
-            ? -1
-            : 1;
-
-      case "bitstring":
-        return Bitstring.compare(term1, term2);
-
-      case "list":
-        return Interpreter.#compareLists(term1, term2);
-
-      case "pid":
-        return Interpreter.#comparePids(term1, term2);
-
-      case "tuple":
-        return Interpreter.#compareTuples(term1, term2);
-    }
+    return Interpreter.#compare(term1, term2, false);
   }
 
   // SYNC/ASYNC PAIR: When modifying this function, also update asyncComprehension().
@@ -2329,11 +2297,52 @@ export default class Interpreter {
     };
   }
 
+  // With exact set, numbers compare in map key order: an integer precedes
+  // any float, and -0.0 precedes 0.0. Otherwise integers and floats compare
+  // by value, so 1 equals 1.0 and -0.0 equals 0.0.
+  static #compare(term1, term2, exact) {
+    Interpreter.assertStructuralComparisonSupportedType(term1);
+    Interpreter.assertStructuralComparisonSupportedType(term2);
+
+    const term1TypeOrder = Interpreter.getStructuralComparisonTypeOrder(term1);
+    const term2TypeOrder = Interpreter.getStructuralComparisonTypeOrder(term2);
+
+    if (term1TypeOrder !== term2TypeOrder) {
+      return term1TypeOrder < term2TypeOrder ? -1 : 1;
+    }
+
+    switch (term1.type) {
+      case "atom":
+        return StringOrder.compare(term1.value, term2.value);
+
+      case "float":
+      case "integer":
+        return exact
+          ? Interpreter.#compareNumbersExactly(term1, term2)
+          : Interpreter.#compareNumberValues(term1.value, term2.value);
+
+      case "bitstring":
+        return Bitstring.compare(term1, term2);
+
+      case "list":
+        return Interpreter.#compareLists(term1, term2, exact);
+
+      case "map":
+        return Interpreter.#compareMaps(term1, term2, exact);
+
+      case "pid":
+        return Interpreter.#comparePids(term1, term2);
+
+      case "tuple":
+        return Interpreter.#compareTuples(term1, term2, exact);
+    }
+  }
+
   // Lists compare element by element. When the shared elements are equal,
   // the tails decide: a proper list's tail is the empty list, an improper
   // list's tail is its last stored item, and elements remaining in the
   // longer list form a nonempty list tail.
-  static #compareLists(list1, list2) {
+  static #compareLists(list1, list2, exact) {
     const elementCount1 = list1.isProper
       ? list1.data.length
       : list1.data.length - 1;
@@ -2345,7 +2354,11 @@ export default class Interpreter {
     const sharedCount = Math.min(elementCount1, elementCount2);
 
     for (let i = 0; i < sharedCount; ++i) {
-      const itemOrder = Interpreter.compareTerms(list1.data[i], list2.data[i]);
+      const itemOrder = Interpreter.#compare(
+        list1.data[i],
+        list2.data[i],
+        exact,
+      );
 
       if (itemOrder !== 0) {
         return itemOrder;
@@ -2362,25 +2375,96 @@ export default class Interpreter {
       const tail1 = list1.isProper ? Type.list() : list1.data.at(-1);
       const tail2 = list2.isProper ? Type.list() : list2.data.at(-1);
 
-      return Interpreter.compareTerms(tail1, tail2);
+      return Interpreter.#compare(tail1, tail2, exact);
     }
 
     if (exhausted1) {
       // The empty tail precedes any nonempty list remainder
       if (list1.isProper) return -1;
 
-      return Interpreter.compareTerms(
+      return Interpreter.#compare(
         list1.data.at(-1),
         Interpreter.#listRemainder(list2, sharedCount),
+        exact,
       );
     }
 
     if (list2.isProper) return 1;
 
-    return Interpreter.compareTerms(
+    return Interpreter.#compare(
       Interpreter.#listRemainder(list1, sharedCount),
       list2.data.at(-1),
+      exact,
     );
+  }
+
+  // Maps compare by size first, then by their keys and then by their values,
+  // both walked in key order. Keys always compare exactly, so 1 precedes 1.0
+  // and a map with key 1 precedes one with key 1.0. Values compare exactly
+  // only when the map is itself (part of) a key.
+  // Inside a small map used as a key, the BEAM walks atom keys in atom table
+  // order, while here they come in text order.
+  static #compareMaps(map1, map2, exact) {
+    const entries1 = Interpreter.#sortedMapEntries(map1);
+    const entries2 = Interpreter.#sortedMapEntries(map2);
+
+    if (entries1.length !== entries2.length) {
+      return entries1.length < entries2.length ? -1 : 1;
+    }
+
+    for (let i = 0; i < entries1.length; ++i) {
+      const keyOrder = Interpreter.#compare(
+        entries1[i][0],
+        entries2[i][0],
+        true,
+      );
+
+      if (keyOrder !== 0) {
+        return keyOrder;
+      }
+    }
+
+    for (let i = 0; i < entries1.length; ++i) {
+      const valueOrder = Interpreter.#compare(
+        entries1[i][1],
+        entries2[i][1],
+        exact,
+      );
+
+      if (valueOrder !== 0) {
+        return valueOrder;
+      }
+    }
+
+    return 0;
+  }
+
+  static #compareNumberValues(value1, value2) {
+    return value1 == value2 ? 0 : value1 < value2 ? -1 : 1;
+  }
+
+  static #compareNumbersExactly(number1, number2) {
+    if (number1.type !== number2.type) {
+      return Type.isInteger(number1) ? -1 : 1;
+    }
+
+    const valueOrder = Interpreter.#compareNumberValues(
+      number1.value,
+      number2.value,
+    );
+
+    if (valueOrder !== 0 || Type.isInteger(number1)) {
+      return valueOrder;
+    }
+
+    const isNegativeZero1 = Object.is(number1.value, -0);
+    const isNegativeZero2 = Object.is(number2.value, -0);
+
+    if (isNegativeZero1 === isNegativeZero2) {
+      return 0;
+    }
+
+    return isNegativeZero1 ? -1 : 1;
   }
 
   static #comparePids(pid1, pid2) {
@@ -2395,15 +2479,16 @@ export default class Interpreter {
     return 0;
   }
 
-  static #compareTuples(tuple1, tuple2) {
+  static #compareTuples(tuple1, tuple2, exact) {
     if (tuple1.data.length !== tuple2.data.length) {
       return tuple1.data.length < tuple2.data.length ? -1 : 1;
     }
 
     for (let i = 0; i < tuple1.data.length; ++i) {
-      const itemOrder = Interpreter.compareTerms(
+      const itemOrder = Interpreter.#compare(
         tuple1.data[i],
         tuple2.data[i],
+        exact,
       );
 
       if (itemOrder !== 0) {
@@ -3195,6 +3280,13 @@ export default class Interpreter {
     }
 
     moduleProxy[key] = fun;
+  }
+
+  // Returns the map's [key, value] entries sorted by exact key order.
+  static #sortedMapEntries(map) {
+    return Object.values(map.data).sort(([key1], [key2]) =>
+      Interpreter.#compare(key1, key2, true),
+    );
   }
 
   // What the message of an UndefinedFunctionError adds for the given function,
