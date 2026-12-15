@@ -85,9 +85,12 @@ const Erlang_Erl_Stdlib_Errors = {
     const mustBeReplacement =
       Erlang_Erl_Stdlib_Errors["_must_be_binary_replacement/1"];
 
-    const args = Type.isList(argsOrArity) ? argsOrArity.data : null;
+    const args = Type.isList(argsOrArity)
+      ? Type.listToArray(argsOrArity)
+      : null;
+    const funName = Type.isAtom(fun) ? Type.atomToString(fun) : null;
 
-    if (fun.value === "matches") {
+    if (funName === "matches") {
       return Erlang_Erl_Stdlib_Errors["_format_binary_error/3"](
         Type.atom("match"),
         argsOrArity,
@@ -99,28 +102,28 @@ const Erlang_Erl_Stdlib_Errors = {
     // Start and Len, which turns a syntactically valid scope option into
     // the part-not-inside-binary diagnosis.
     const isSingleScopeOption = (options) => {
-      if (!Type.isList(options) || options.data.length !== 1) {
+      if (!Type.isList(options) || Type.listLength(options) !== 1) {
         return false;
       }
 
-      const option = options.data[0];
+      const option = Type.listHead(options);
 
       if (
         !Type.isTuple(option) ||
-        option.data.length !== 2 ||
-        !Type.isAtom(option.data[0]) ||
-        option.data[0].value !== "scope"
+        Type.tupleSize(option) !== 2 ||
+        !Type.isAtom(Type.tupleGet(option, 0)) ||
+        Type.atomToString(Type.tupleGet(option, 0)) !== "scope"
       ) {
         return false;
       }
 
-      const scope = option.data[1];
+      const scope = Type.tupleGet(option, 1);
 
       return (
         Type.isTuple(scope) &&
-        scope.data.length === 2 &&
-        Type.isInteger(scope.data[0]) &&
-        Type.isInteger(scope.data[1])
+        Type.tupleSize(scope) === 2 &&
+        Type.isInteger(Type.tupleGet(scope, 0)) &&
+        Type.isInteger(Type.tupleGet(scope, 1))
       );
     };
 
@@ -129,12 +132,10 @@ const Erlang_Erl_Stdlib_Errors = {
         return false;
       }
 
-      Bitstring.maybeSetBytesFromText(term);
-
-      return term.bytes.length === 0;
+      return Bitstring.toBytes(term).length === 0;
     };
 
-    switch (fun.value) {
+    switch (funName) {
       case "at":
         if (args?.length === 2) {
           return [mustBeBinary(args[0]), mustBePosition(args[1])];
@@ -204,7 +205,7 @@ const Erlang_Erl_Stdlib_Errors = {
             mustBeReplacement(args[2]),
           ];
 
-          if (cause.value === "badopt") {
+          if (Type.isAtom(cause) && Type.atomToString(cause) === "badopt") {
             return [...errors, "bad_options"];
           }
 
@@ -281,9 +282,12 @@ const Erlang_Erl_Stdlib_Errors = {
     const mustBeInteger = (term) => (Type.isInteger(term) ? "" : "not_integer");
     const mustBeList = Erlang_Erl_Stdlib_Errors["_must_be_list/1"];
 
-    const args = Type.isList(argsOrArity) ? argsOrArity.data : null;
+    const args = Type.isList(argsOrArity)
+      ? Type.listToArray(argsOrArity)
+      : null;
+    const funName = Type.isAtom(fun) ? Type.atomToString(fun) : null;
 
-    switch (fun.value) {
+    switch (funName) {
       case "keyfind":
       case "keymember":
       case "keysearch": {
@@ -296,7 +300,7 @@ const Erlang_Erl_Stdlib_Errors = {
         let posError = "";
 
         if (Type.isInteger(pos)) {
-          if (pos.value < 1n) {
+          if (Type.integerToBigInt(pos) < 1n) {
             posError = "range";
           }
         } else {
@@ -339,8 +343,12 @@ const Erlang_Erl_Stdlib_Errors = {
           return intErrors;
         }
 
+        const firstValue = Type.integerToBigInt(first);
+        const lastValue = Type.integerToBigInt(last);
+        const incValue = Type.integerToBigInt(inc);
+
         const incError =
-          inc.value <= 0n && first.value - inc.value <= last.value
+          incValue <= 0n && firstValue - incValue <= lastValue
             ? "not a positive increment"
             : "not a negative increment";
 
@@ -417,8 +425,14 @@ const Erlang_Erl_Stdlib_Errors = {
       values: ["not_map"],
     };
 
-    const args = Type.isList(argsOrArity) ? argsOrArity.data : null;
-    const spec = specs[fun.value];
+    const args = Type.isList(argsOrArity)
+      ? Type.listToArray(argsOrArity)
+      : null;
+    const funName = Type.isAtom(fun) ? Type.atomToString(fun) : null;
+
+    // Own keys only, so a function named like an Object.prototype member
+    // (constructor, toString) matches no clause, like in OTP.
+    const spec = Object.hasOwn(specs, funName) ? specs[funName] : undefined;
 
     if (spec === undefined) {
       raiseFunctionClause();
@@ -454,7 +468,10 @@ const Erlang_Erl_Stdlib_Errors = {
   "_format_math_error/2": (fun, argsOrArity) => {
     const mustBeNumber = Erlang_Erl_Stdlib_Errors["_must_be_number/1"];
 
-    const args = Type.isList(argsOrArity) ? argsOrArity.data : null;
+    const args = Type.isList(argsOrArity)
+      ? Type.listToArray(argsOrArity)
+      : null;
+    const funName = Type.isAtom(fun) ? Type.atomToString(fun) : null;
 
     const domainErrorFuns = [
       "acos",
@@ -467,7 +484,7 @@ const Erlang_Erl_Stdlib_Errors = {
       "sqrt",
     ];
 
-    if (domainErrorFuns.includes(fun.value)) {
+    if (domainErrorFuns.includes(funName)) {
       if (args?.length !== 1) {
         Interpreter.raiseFunctionClauseError(
           "erl_stdlib_errors",
@@ -512,9 +529,14 @@ const Erlang_Erl_Stdlib_Errors = {
     const mustBeRegexp = Erlang_Erl_Stdlib_Errors["_must_be_regexp/1"];
     const reCompileError = Erlang_Erl_Stdlib_Errors["_re_compile_error/1"];
 
-    const args = Type.isList(argsOrArity) ? argsOrArity.data : null;
+    const args = Type.isList(argsOrArity)
+      ? Type.listToArray(argsOrArity)
+      : null;
+    const funName = Type.isAtom(fun) ? Type.atomToString(fun) : null;
+    const isBadOpt =
+      Type.isAtom(cause) && Type.atomToString(cause) === "badopt";
 
-    switch (fun.value) {
+    switch (funName) {
       case "compile":
         if (args?.length === 1) {
           return ["not_iodata"];
@@ -523,9 +545,7 @@ const Erlang_Erl_Stdlib_Errors = {
         if (args?.length === 2) {
           const reError = reCompileError(args[0]);
 
-          return cause.value === "badopt"
-            ? [reError, "bad_options"]
-            : [reError];
+          return isBadOpt ? [reError, "bad_options"] : [reError];
         }
         break;
 
@@ -565,7 +585,7 @@ const Erlang_Erl_Stdlib_Errors = {
         if (args?.length === 3) {
           const errors = [mustBeIodata(args[0]), mustBeRegexp(args[1])];
 
-          return cause.value === "badopt" ? [...errors, "bad_options"] : errors;
+          return isBadOpt ? [...errors, "bad_options"] : errors;
         }
         break;
     }
@@ -602,16 +622,19 @@ const Erlang_Erl_Stdlib_Errors = {
       "characters_to_nfkd_list",
     ];
 
-    const args = Type.isList(argsOrArity) ? argsOrArity.data : null;
+    const args = Type.isList(argsOrArity)
+      ? Type.listToArray(argsOrArity)
+      : null;
+    const funName = Type.isAtom(fun) ? Type.atomToString(fun) : null;
 
-    if (fun.value === "characters_to_list") {
+    if (funName === "characters_to_list") {
       return Erlang_Erl_Stdlib_Errors["_format_unicode_error/2"](
         Type.atom("characters_to_binary"),
         argsOrArity,
       );
     }
 
-    if (fun.value === "characters_to_binary") {
+    if (funName === "characters_to_binary") {
       if (args?.length === 1) {
         return ["bad_char_data"];
       }
@@ -629,7 +652,7 @@ const Erlang_Erl_Stdlib_Errors = {
       }
     }
 
-    if (badCharDataFuns.includes(fun.value) && args?.length === 1) {
+    if (badCharDataFuns.includes(funName) && args?.length === 1) {
       return ["bad_char_data"];
     }
 
@@ -658,14 +681,22 @@ const Erlang_Erl_Stdlib_Errors = {
     }
 
     const isValidIolist = (list) => {
-      const data = list.data;
-      const elemCount = list.isProper ? data.length : data.length - 1;
+      const isProper = Type.isProperList(list);
+      let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
 
-      for (let index = 0; index < elemCount; index++) {
-        const item = data[index];
+      for (const item of Type.listItems(list)) {
+        if (headsLeft-- === 0) {
+          if (Type.isList(item)) {
+            return isValidIolist(item);
+          }
+
+          return Type.isBinary(item);
+        }
 
         if (Type.isInteger(item)) {
-          if (item.value < 0n || item.value > 255n) {
+          const byte = Type.integerToBigInt(item);
+
+          if (byte < 0n || byte > 255n) {
             return false;
           }
         } else if (Type.isList(item)) {
@@ -675,16 +706,6 @@ const Erlang_Erl_Stdlib_Errors = {
         } else if (!Type.isBinary(item)) {
           return false;
         }
-      }
-
-      if (!list.isProper) {
-        const tail = data[data.length - 1];
-
-        if (Type.isList(tail)) {
-          return isValidIolist(tail);
-        }
-
-        return Type.isBinary(tail);
       }
 
       return true;
@@ -772,7 +793,7 @@ const Erlang_Erl_Stdlib_Errors = {
       return "not_integer";
     }
 
-    return term.value >= 0n ? "" : "range";
+    return Type.integerToBigInt(term) >= 0n ? "" : "range";
   },
   // End _must_be_non_neg_integer/1
   // Deps: []
@@ -801,7 +822,7 @@ const Erlang_Erl_Stdlib_Errors = {
       return "not_integer";
     }
 
-    return term.value >= 0n ? "" : "range";
+    return Type.integerToBigInt(term) >= 0n ? "" : "range";
   },
   // End _must_be_position/1
   // Deps: []
@@ -839,9 +860,7 @@ const Erlang_Erl_Stdlib_Errors = {
 
     const binary = Erlang["iolist_to_binary/1"](pattern);
 
-    Bitstring.maybeSetBytesFromText(binary);
-
-    const result = ERTS.regex.compileBytes(binary.bytes, {});
+    const result = ERTS.regex.compileBytes(Bitstring.toBytes(binary), {});
 
     return result.error ? {badRegexp: result.error} : "";
   },
@@ -872,18 +891,24 @@ const Erlang_Erl_Stdlib_Errors = {
   "_unicode_encoding/1": (encoding) => {
     if (
       Type.isAtom(encoding) &&
-      ["latin1", "unicode", "utf8", "utf16", "utf32"].includes(encoding.value)
+      ["latin1", "unicode", "utf8", "utf16", "utf32"].includes(
+        Type.atomToString(encoding),
+      )
     ) {
       return "";
     }
 
+    if (!Type.isTuple(encoding) || Type.tupleSize(encoding) !== 2) {
+      return "bad_encoding";
+    }
+
+    const [unit, endianness] = Type.tupleToArray(encoding);
+
     const isEndiannessTuple =
-      Type.isTuple(encoding) &&
-      encoding.data.length === 2 &&
-      Type.isAtom(encoding.data[0]) &&
-      ["utf16", "utf32"].includes(encoding.data[0].value) &&
-      Type.isAtom(encoding.data[1]) &&
-      ["big", "little"].includes(encoding.data[1].value);
+      Type.isAtom(unit) &&
+      ["utf16", "utf32"].includes(Type.atomToString(unit)) &&
+      Type.isAtom(endianness) &&
+      ["big", "little"].includes(Type.atomToString(endianness));
 
     return isEndiannessTuple ? "" : "bad_encoding";
   },
@@ -906,14 +931,17 @@ const Erlang_Erl_Stdlib_Errors = {
     // Mirrors OTP's cause lookup: the frame's error_info map may carry a
     // cause entry that refines the formatter's diagnosis, defaulting to
     // :none.
-    const causeEntry =
-      frame.errorInfo?.data[Type.encodeMapKey(Type.atom("cause"))];
+    const cause =
+      (frame.errorInfo && Type.mapGet(frame.errorInfo, Type.atom("cause"))) ??
+      Type.atom("none");
 
-    const cause = causeEntry ? causeEntry[1] : Type.atom("none");
+    const moduleName = Type.isAtom(frame.module)
+      ? Type.atomToString(frame.module)
+      : null;
 
     let fragments;
 
-    switch (frame.module.value) {
+    switch (moduleName) {
       case "binary":
         fragments = Erlang_Erl_Stdlib_Errors["_format_binary_error/3"](
           frame.function,

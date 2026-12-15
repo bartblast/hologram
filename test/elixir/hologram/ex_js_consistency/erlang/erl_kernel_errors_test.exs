@@ -24,6 +24,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlKernelErrorsTest do
       assert :erl_kernel_errors.format_error(:badarg, stacktrace) == %{}
     end
 
+    test "returns an empty map when the module is not an atom" do
+      stacktrace = [{{:os}, :system_time, [:bad], @error_info}]
+
+      assert :erl_kernel_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "returns an empty map when the function is not an atom" do
+      stacktrace = [{:os, 1, [:bad], @error_info}]
+
+      assert :erl_kernel_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
     test "returns an empty map when the frame carries an arity" do
       stacktrace = [{:os, :system_time, 1, @error_info}]
 

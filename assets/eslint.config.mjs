@@ -130,12 +130,6 @@ export default [
       "assets/js/elixir/string.mjs",
       "assets/js/elixir/string/tokenizer.mjs",
       "assets/js/elixir/uri.mjs",
-      // #2401 file names and error modules
-      "assets/js/erlang/erl_erts_errors.mjs",
-      "assets/js/erlang/erl_kernel_errors.mjs",
-      "assets/js/erlang/erl_stdlib_errors.mjs",
-      "assets/js/erlang/filelib.mjs",
-      "assets/js/erlang/filename.mjs",
       // No issue yet: persistent map
       "assets/js/persistent_map/hash_map.mjs",
       "assets/js/persistent_map/key_hash.mjs",

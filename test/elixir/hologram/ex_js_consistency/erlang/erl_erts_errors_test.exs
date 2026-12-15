@@ -157,6 +157,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
     end
 
+    test "returns an empty map when the module is not an atom" do
+      stacktrace = [{{:erlang}, :atom_to_list, [1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "returns an empty map when the function is not an atom" do
+      stacktrace = [{:erlang, 1, [1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
     test "erlang atom_to_binary/1: not an atom" do
       stacktrace = [{:erlang, :atom_to_binary, [1], @error_info}]
 

@@ -397,6 +397,36 @@ describe("Erlang_Erl_Erts_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
+    it("returns an empty map when the module is not an atom", () => {
+      const stacktrace = Type.list([
+        Type.tuple([
+          Type.tuple([Type.atom("erlang")]),
+          Type.atom("atom_to_list"),
+          Type.list([Type.integer(1)]),
+          errorInfo,
+        ]),
+      ]);
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("returns an empty map when the function is not an atom", () => {
+      const stacktrace = Type.list([
+        Type.tuple([
+          Type.atom("erlang"),
+          Type.integer(1),
+          Type.list([Type.integer(1)]),
+          errorInfo,
+        ]),
+      ]);
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
     it("erlang atom_to_binary/1: not an atom", () => {
       const stacktrace = erlangStacktrace(
         "atom_to_binary",
