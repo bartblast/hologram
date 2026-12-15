@@ -20,13 +20,17 @@ defmodule Hologram.Test.TermGenerator do
 
   @max_bits 64
 
+  # The most times a nonempty_improper_list/2 tail is drawn while it comes out a list, after which
+  # the list is kept.
+  @max_tail_draws 20
+
   # Maps stay out of term() draws until #1821 (comparing maps with other terms on the client) is
   # fixed on this branch.
   @term_maps? false
 
   @typep int_bound :: integer | :neg_inf | :pos_inf
 
-  @typep tail :: nil | {:maybe, gen} | {:always, gen}
+  @typep tail :: nil | {:maybe, gen} | {:always, gen} | {:improper, gen}
 
   @typep gen ::
            :term
@@ -407,7 +411,7 @@ defmodule Hologram.Test.TermGenerator do
             ] do
     case all_ok([gen(element, ctx), gen(tail, ctx)]) do
       {:ok, [element_gen, tail_gen]} ->
-        tail_kind = if name == :nonempty_improper_list, do: :always, else: :maybe
+        tail_kind = if name == :nonempty_improper_list, do: :improper, else: :maybe
         {:ok, {:list, element_gen, min_length(name), {tail_kind, tail_gen}}}
 
       unsupported ->
@@ -689,9 +693,22 @@ defmodule Hologram.Test.TermGenerator do
 
   defp draw_tail({:always, gen}, _length, depth, state), do: draw(gen, max(depth - 1, 0), state)
 
+  defp draw_tail({:improper, gen}, length, depth, state),
+    do: draw_improper_tail(gen, length, depth, state, @max_tail_draws)
+
   defp draw_tail({:maybe, gen}, length, depth, state) do
     {roll, state} = uniform(4, state)
     if roll == 1, do: draw_tail({:always, gen}, length, depth, state), else: {[], state}
+  end
+
+  # A list tail would make the list proper, so the tail is drawn again, up to `draws` times. A tail
+  # type holding only lists keeps the last draw.
+  defp draw_improper_tail(gen, length, depth, state, draws) do
+    {tail, tail_state} = draw_tail({:always, gen}, length, depth, state)
+
+    if is_list(tail) and draws > 1,
+      do: draw_improper_tail(gen, length, depth, tail_state, draws - 1),
+      else: {tail, tail_state}
   end
 
   # Mostly -20..20, so values like list lengths and counts stay small, with an occasional draw from

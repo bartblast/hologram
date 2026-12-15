@@ -47,6 +47,7 @@ defmodule Hologram.Test.TermGeneratorTest do
     "maybe_improper_list(byte(), binary())",
     "nonempty_maybe_improper_list(byte(), binary())",
     "nonempty_improper_list(atom(), binary())",
+    "nonempty_improper_list(integer(), term())",
     "string()",
     "nonempty_string()",
     "iolist()",
@@ -207,6 +208,9 @@ defmodule Hologram.Test.TermGeneratorTest do
 
   defp has_type?("nonempty_improper_list(atom(), binary())", value),
     do: list?(value, 1, &is_atom/1, &is_binary/1)
+
+  defp has_type?("nonempty_improper_list(integer(), term())", value),
+    do: list?(value, 1, &is_integer/1, &(not is_list(&1)))
 
   defp has_type?("string()", value),
     do: proper_list?(value, 0) and Enum.all?(value, &(&1 in 0..0x10FFFF))
