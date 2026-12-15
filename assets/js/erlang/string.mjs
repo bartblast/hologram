@@ -342,7 +342,10 @@ const Erlang_String = {
       count++;
 
       if (Type.isImproperList(gcResult)) {
-        current = gcResult.data[gcResult.data.length - 1];
+        current =
+          gcResult.data.length === 2
+            ? gcResult.data[1]
+            : Type.improperList(gcResult.data.slice(1));
       } else {
         current = Type.list(gcResult.data.slice(1));
       }
@@ -646,8 +649,9 @@ const Erlang_String = {
       const firstCodepoint = cpResult.data[0];
       const codepointNum = Number(firstCodepoint.value);
       const rest = cpResult.data.slice(1);
+      const isImproper = Type.isImproperList(cpResult);
 
-      return {codepointNum, rest};
+      return {codepointNum, rest, isImproper};
     };
 
     // Helper: Uppercase a single codepoint and return array of uppercased codepoints
@@ -694,7 +698,7 @@ const Erlang_String = {
         return Type.list();
       }
 
-      const {codepointNum, rest} = extraction;
+      const {codepointNum, rest, isImproper} = extraction;
       const uppercasedCodepoints = uppercaseCodepoint(codepointNum).map((cp) =>
         Type.integer(cp),
       );
@@ -702,14 +706,16 @@ const Erlang_String = {
       const firstRest = rest.length > 0 ? rest[0] : null;
 
       // Check for ligature grouping: ligatures (64256-64262) that expand to multiple
-      // codepoints should be grouped when followed by a non-empty binary
+      // codepoints should be grouped when followed by a non-empty binary improper tail,
+      // not when the binary is an element of a proper list
       const isLigature = codepointNum >= 64_256 && codepointNum <= 64_262;
       if (
         isLigature &&
         uppercasedCodepoints.length > 1 &&
-        firstRest &&
+        isImproper &&
+        rest.length === 1 &&
         Type.isBitstring(firstRest) &&
-        firstRest.text.length > 0
+        !Bitstring.isEmpty(firstRest)
       ) {
         return Type.list([Type.list(uppercasedCodepoints), ...rest]);
       }
@@ -718,7 +724,7 @@ const Erlang_String = {
       if (
         rest.length === 1 &&
         Type.isBitstring(firstRest) &&
-        firstRest.text.length === 0
+        Bitstring.isEmpty(firstRest)
       ) {
         return Type.list([...uppercasedCodepoints]);
       }

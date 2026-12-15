@@ -445,6 +445,68 @@ describe("Erlang_Unicode_Util", () => {
         );
       });
 
+      it("handles improper list of 3+ items with binary head", () => {
+        const input = Type.improperList([
+          Type.bitstring("bc"),
+          Type.bitstring("d"),
+          Type.bitstring("e"),
+        ]);
+
+        const result = cp(input);
+
+        assert.deepStrictEqual(
+          result,
+          Type.improperList([
+            Type.integer(98),
+            Type.bitstring("c"),
+            Type.bitstring("d"),
+            Type.bitstring("e"),
+          ]),
+        );
+      });
+
+      it("handles improper list of 3+ items with list head", () => {
+        const input = Type.improperList([
+          Type.list([Type.integer(98)]),
+          Type.bitstring("d"),
+          Type.bitstring("e"),
+        ]);
+
+        const result = cp(input);
+
+        assert.deepStrictEqual(
+          result,
+          Type.improperList([
+            Type.integer(98),
+            Type.bitstring("d"),
+            Type.bitstring("e"),
+          ]),
+        );
+      });
+
+      it("returns error tuple with the whole list for improper list with invalid binary head", () => {
+        const input = Type.improperList([
+          Bitstring.fromBytes([255]),
+          Type.bitstring("e"),
+        ]);
+
+        const result = cp(input);
+
+        assert.deepStrictEqual(result, Type.tuple([Type.atom("error"), input]));
+      });
+
+      it("returns error tuple with the whole list for improper list of 3+ items with invalid binary head", () => {
+        const input = Type.improperList([
+          Bitstring.fromBytes([255]),
+          Type.bitstring("d"),
+          Type.bitstring("e"),
+        ]);
+
+        const result = cp(input);
+
+        assert.deepStrictEqual(result, Type.tuple([Type.atom("error"), input]));
+      });
+
       it("raises FunctionClauseError for nested improper list with empty list and integer tail", () => {
         const input = Type.list([
           Type.improperList([Type.list(), Type.integer(97)]),
@@ -804,6 +866,55 @@ describe("Erlang_Unicode_Util", () => {
           () => cp(input),
           "FunctionClauseError",
           buildFunctionClauseErrorMsg(":unicode_util.cp/1", [Type.float(3.14)]),
+        );
+      });
+
+      it("raises FunctionClauseError for improper list with negative integer head", () => {
+        const input = Type.improperList([
+          Type.integer(-1),
+          Type.bitstring("x"),
+        ]);
+
+        assertBoxedError(
+          () => cp(input),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg(":unicode_util.cpl/2", [
+            Type.integer(-1),
+            Type.bitstring("x"),
+          ]),
+        );
+      });
+
+      it("raises FunctionClauseError for improper list with out-of-range integer head", () => {
+        const input = Type.improperList([
+          Type.integer(0x110000),
+          Type.bitstring("x"),
+        ]);
+
+        assertBoxedError(
+          () => cp(input),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg(":unicode_util.cpl/2", [
+            Type.integer(1114112),
+            Type.bitstring("x"),
+          ]),
+        );
+      });
+
+      it("raises FunctionClauseError for improper list of 3 elements with negative integer head", () => {
+        const input = Type.improperList([
+          Type.integer(-1),
+          Type.integer(97),
+          Type.bitstring("x"),
+        ]);
+
+        assertBoxedError(
+          () => cp(input),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg(":unicode_util.cpl/2", [
+            Type.integer(-1),
+            Type.improperList([Type.integer(97), Type.bitstring("x")]),
+          ]),
         );
       });
     });

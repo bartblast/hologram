@@ -6,6 +6,7 @@ import {
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
+import Bitstring from "../../../assets/js/bitstring.mjs";
 import Elixir_String from "../../../assets/js/elixir/string.mjs";
 import Type from "../../../assets/js/type.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
@@ -87,6 +88,68 @@ describe("Elixir_String", () => {
 
         const result = contains(subject, pattern);
         const expected = Type.boolean(false);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("invalid bytes subject, never read as text", () => {
+        const subject = Bitstring.fromBytes([255, 254]);
+        const pattern = Type.bitstring("a");
+
+        const result = contains(subject, pattern);
+        const expected = Type.boolean(false);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("invalid bytes subject, already read as text", () => {
+        const subject = Bitstring.fromBytes([255, 254]);
+        Bitstring.toText(subject);
+
+        const pattern = Type.bitstring("a");
+
+        const result = contains(subject, pattern);
+        const expected = Type.boolean(false);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("text pattern found in a subject with an invalid byte", () => {
+        const subject = Bitstring.fromBytes([97, 255, 98]);
+        const pattern = Type.bitstring("b");
+
+        const result = contains(subject, pattern);
+        const expected = Type.boolean(true);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("invalid byte pattern found in a subject with an invalid byte", () => {
+        const subject = Bitstring.fromBytes([97, 255, 98]);
+        const pattern = Bitstring.fromBytes([255]);
+
+        const result = contains(subject, pattern);
+        const expected = Type.boolean(true);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("invalid byte pattern not found in a text subject", () => {
+        const subject = Type.bitstring("false");
+        const pattern = Bitstring.fromBytes([255]);
+
+        const result = contains(subject, pattern);
+        const expected = Type.boolean(false);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("empty pattern in an invalid bytes subject", () => {
+        const subject = Bitstring.fromBytes([255, 254]);
+        const pattern = Type.bitstring("");
+
+        const result = contains(subject, pattern);
+        const expected = Type.boolean(true);
 
         assert.deepStrictEqual(result, expected);
       });
@@ -172,6 +235,34 @@ describe("Elixir_String", () => {
 
         const result = contains(subject, patterns);
         const expected = Type.boolean(true);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("invalid byte pattern found in a subject with an invalid byte", () => {
+        const subject = Bitstring.fromBytes([97, 255]);
+
+        const patterns = Type.list([
+          Type.bitstring("x"),
+          Bitstring.fromBytes([255]),
+        ]);
+
+        const result = contains(subject, patterns);
+        const expected = Type.boolean(true);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("invalid byte pattern not found in a text subject", () => {
+        const subject = Type.bitstring("false");
+
+        const patterns = Type.list([
+          Type.bitstring("x"),
+          Bitstring.fromBytes([255]),
+        ]);
+
+        const result = contains(subject, patterns);
+        const expected = Type.boolean(false);
 
         assert.deepStrictEqual(result, expected);
       });
@@ -376,6 +467,63 @@ describe("Elixir_String", () => {
 
         assert.deepStrictEqual(result, expected);
       });
+
+      const assertBytes = (bytes, expectedBytes, readAsText = false) => {
+        const bitstring = Bitstring.fromBytes(bytes);
+
+        if (readAsText) {
+          Bitstring.toText(bitstring);
+        }
+
+        const result = downcase(bitstring, mode);
+        Bitstring.maybeSetBytesFromText(result);
+
+        assert.deepStrictEqual(result.bytes, new Uint8Array(expectedBytes));
+      };
+
+      it("invalid bytes only, never read as text", () => {
+        assertBytes([255, 254], [255, 254]);
+      });
+
+      it("invalid bytes only, already read as text", () => {
+        assertBytes([255, 254], [255, 254], true);
+      });
+
+      it("invalid byte between text", () => {
+        // " AbÉ" <> <<255>> <> "Cd "
+        assertBytes(
+          [32, 65, 98, 0xc3, 0x89, 255, 67, 100, 32],
+          [32, 97, 98, 0xc3, 0xa9, 255, 99, 100, 32],
+        );
+      });
+
+      it("invalid 1-byte casing prefix swallows the next byte", () => {
+        assertBytes([0xc3, 65, 66], [0xc3, 65, 98]);
+      });
+
+      it("invalid 1-byte casing prefix swallows a lead byte", () => {
+        assertBytes([0xc3, 0xc3, 0x89], [0xc3, 0xc3, 0x89]);
+      });
+
+      it("invalid 2-byte casing prefix swallows the next byte", () => {
+        assertBytes([0xe1, 0xb8, 65], [0xe1, 0xb8, 65]);
+      });
+
+      it("invalid 3-byte casing prefix swallows the next byte", () => {
+        assertBytes([0xf0, 0x90, 0x90, 65], [0xf0, 0x90, 0x90, 65]);
+      });
+
+      it("invalid lead byte that isn't a casing prefix", () => {
+        assertBytes([0xdc, 65], [0xdc, 97]);
+      });
+
+      it("invalid casing prefix at the end", () => {
+        assertBytes([65, 0xc3], [97, 0xc3]);
+      });
+
+      it("invalid upcase-only casing prefix", () => {
+        assertBytes([0xca, 65, 66], [0xca, 97, 98]);
+      });
     });
 
     // The attempted function clauses come from the clause heads the runtime script
@@ -513,6 +661,103 @@ describe("Elixir_String", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("replacement with $& is inserted literally", () => {
+      const subject = Type.bitstring("aXb");
+      const pattern = Type.bitstring("X");
+      const replacement = Type.bitstring("$&");
+
+      const result = replace(subject, pattern, replacement);
+      const expected = Type.bitstring("a$&b");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("replacement with $$ is inserted literally", () => {
+      const subject = Type.bitstring("aXb");
+      const pattern = Type.bitstring("X");
+      const replacement = Type.bitstring("$$");
+
+      const result = replace(subject, pattern, replacement);
+      const expected = Type.bitstring("a$$b");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    const assertReplace = (
+      subject,
+      pattern,
+      replacement,
+      expectedBytes,
+      readAsText = false,
+    ) => {
+      if (readAsText) {
+        Bitstring.toText(subject);
+      }
+
+      const result = replace(subject, pattern, replacement);
+      Bitstring.maybeSetBytesFromText(result);
+
+      assert.deepStrictEqual(result.bytes, new Uint8Array(expectedBytes));
+    };
+
+    it("invalid bytes subject without a match, never read as text", () => {
+      assertReplace(
+        Bitstring.fromBytes([255, 254]),
+        Type.bitstring("a"),
+        Type.bitstring("b"),
+        [255, 254],
+      );
+    });
+
+    it("invalid bytes subject without a match, already read as text", () => {
+      assertReplace(
+        Bitstring.fromBytes([255, 254]),
+        Type.bitstring("a"),
+        Type.bitstring("b"),
+        [255, 254],
+        true,
+      );
+    });
+
+    it("text pattern in a subject with an invalid byte", () => {
+      // "ab" <> <<255>> <> "b"
+      assertReplace(
+        Bitstring.fromBytes([97, 98, 255, 98]),
+        Type.bitstring("b"),
+        Type.bitstring("x"),
+        [97, 120, 255, 120],
+      );
+    });
+
+    it("invalid byte pattern in a subject with an invalid byte", () => {
+      // " AbÉ" <> <<255>> <> "Cd "
+      assertReplace(
+        Bitstring.fromBytes([32, 65, 98, 0xc3, 0x89, 255, 67, 100, 32]),
+        Bitstring.fromBytes([255]),
+        Type.bitstring("x"),
+        [32, 65, 98, 0xc3, 0x89, 120, 67, 100, 32],
+      );
+    });
+
+    it("invalid byte pattern in a text subject", () => {
+      // "false"
+      assertReplace(
+        Type.bitstring("false"),
+        Bitstring.fromBytes([255]),
+        Type.bitstring("x"),
+        [102, 97, 108, 115, 101],
+      );
+    });
+
+    it("invalid byte replacement", () => {
+      assertReplace(
+        Type.bitstring("aXb"),
+        Type.bitstring("X"),
+        Bitstring.fromBytes([255]),
+        [97, 255, 98],
+      );
+    });
+
     // The attempted function clauses come from the clause heads the runtime script
     // registers at bundle load, which unit tests don't run, so this twin asserts
     // the message without them.
@@ -608,6 +853,43 @@ describe("Elixir_String", () => {
       assert.deepStrictEqual(result, Type.bitstring("abc"));
     });
 
+    const assertTrim = (bytes, expectedBytes, readAsText = false) => {
+      const bitstring = Bitstring.fromBytes(bytes);
+
+      if (readAsText) {
+        Bitstring.toText(bitstring);
+      }
+
+      const result = trim(bitstring);
+      Bitstring.maybeSetBytesFromText(result);
+
+      assert.deepStrictEqual(result.bytes, new Uint8Array(expectedBytes));
+    };
+
+    it("invalid bytes only, never read as text", () => {
+      assertTrim([255, 254], [255, 254]);
+    });
+
+    it("invalid bytes only, already read as text", () => {
+      assertTrim([255, 254], [255, 254], true);
+    });
+
+    it("invalid byte before trailing whitespace", () => {
+      assertTrim([255, 32], [255]);
+    });
+
+    it("invalid byte after leading whitespace", () => {
+      assertTrim([32, 255], [255]);
+    });
+
+    it("invalid byte between text", () => {
+      // " AbÉ" <> <<255>> <> "Cd "
+      assertTrim(
+        [32, 65, 98, 0xc3, 0x89, 255, 67, 100, 32],
+        [65, 98, 0xc3, 0x89, 255, 67, 100],
+      );
+    });
+
     // The attempted function clauses come from the clause heads the runtime script
     // registers at bundle load, which unit tests don't run, so this twin asserts
     // the message without them.
@@ -686,6 +968,43 @@ describe("Elixir_String", () => {
         const expected = Type.bitstring("ŹRÓDŁO");
 
         assert.deepStrictEqual(result, expected);
+      });
+
+      const assertBytes = (bytes, expectedBytes, readAsText = false) => {
+        const bitstring = Bitstring.fromBytes(bytes);
+
+        if (readAsText) {
+          Bitstring.toText(bitstring);
+        }
+
+        const result = upcase(bitstring, mode);
+        Bitstring.maybeSetBytesFromText(result);
+
+        assert.deepStrictEqual(result.bytes, new Uint8Array(expectedBytes));
+      };
+
+      it("invalid bytes only, never read as text", () => {
+        assertBytes([255, 254], [255, 254]);
+      });
+
+      it("invalid bytes only, already read as text", () => {
+        assertBytes([255, 254], [255, 254], true);
+      });
+
+      it("invalid byte between text", () => {
+        // " AbÉ" <> <<255>> <> "Cd "
+        assertBytes(
+          [32, 65, 98, 0xc3, 0x89, 255, 67, 100, 32],
+          [32, 65, 66, 0xc3, 0x89, 255, 67, 68, 32],
+        );
+      });
+
+      it("invalid casing prefix swallows the next byte", () => {
+        assertBytes([0xc3, 97, 98], [0xc3, 97, 66]);
+      });
+
+      it("invalid upcase-only casing prefix swallows the next byte", () => {
+        assertBytes([0xca, 97, 98], [0xca, 97, 66]);
       });
     });
 

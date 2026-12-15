@@ -600,10 +600,41 @@ const Erlang_Unicode_Util = {
       return Erlang_Unicode_Util["_cpl/2"](string.data[0], restList);
     }
 
-    // [List|Tail] - improper list (tail is not a list)
-    if (Type.isList(string) && !string.isProper && string.data.length === 2) {
+    // [List|R] - improper list whose head is neither a code point, a list nor
+    // a binary: the server's cpl/2 has no clause for such a head
+    if (
+      Type.isList(string) &&
+      !string.isProper &&
+      string.data.length > 1 &&
+      !Type.isList(string.data[0]) &&
+      !Type.isBinary(string.data[0])
+    ) {
+      const rest =
+        string.data.length === 2
+          ? string.data[1]
+          : Type.improperList(string.data.slice(1));
+
+      Interpreter.raiseFunctionClauseError("unicode_util", "cpl", 2, [
+        string.data[0],
+        rest,
+      ]);
+    }
+
+    // [Head|Tail] - improper list. A list of more than two items is read as
+    // its head followed by the improper rest, the way the server sees it.
+    if (Type.isList(string) && !string.isProper && string.data.length > 1) {
       const head = string.data[0];
-      const tail = string.data[1];
+
+      const tail =
+        string.data.length === 2
+          ? string.data[1]
+          : Type.improperList(string.data.slice(1));
+
+      // Joins items onto the tail without nesting an improper tail list
+      const prependToTail = (items) =>
+        Type.isList(tail)
+          ? Type.improperList([...items, ...tail.data])
+          : Type.improperList([...items, tail]);
 
       // If head is empty list, continue with tail
       if (Type.isList(head) && head.data.length === 0) {
@@ -625,8 +656,9 @@ const Erlang_Unicode_Util = {
       if (Type.isBinary(head)) {
         const text = Bitstring.toText(head);
 
+        // The server reports the whole list, not just the binary
         if (text === false) {
-          return Type.tuple([Type.atom("error"), head]);
+          return Type.tuple([Type.atom("error"), string]);
         }
 
         if (text.length === 0) {
@@ -639,7 +671,7 @@ const Erlang_Unicode_Util = {
         const restBinary = Bitstring.fromText(restText);
 
         // Create improper list: [codepoint | [restBinary | tail]]
-        return Type.improperList([Type.integer(codepoint), restBinary, tail]);
+        return prependToTail([Type.integer(codepoint), restBinary]);
       }
 
       // Case: head is a list - recursively process it, then append tail
@@ -653,7 +685,7 @@ const Erlang_Unicode_Util = {
 
         // If head processing yielded a list (proper or improper), append tail
         if (Type.isList(headResult)) {
-          return Type.improperList([...headResult.data, tail]);
+          return prependToTail(headResult.data);
         }
       }
     }

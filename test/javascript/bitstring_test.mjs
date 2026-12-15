@@ -5713,6 +5713,29 @@ describe("Bitstring", () => {
     assert.deepStrictEqual(result, expected);
   });
 
+  describe("fromUtf8Runs()", () => {
+    it("no runs", () => {
+      const result = Bitstring.fromUtf8Runs([]);
+
+      assert.deepStrictEqual(result, Type.bitstring(""));
+    });
+
+    it("text and byte runs", () => {
+      const result = Bitstring.fromUtf8Runs([
+        "aÉ",
+        new Uint8Array([255, 254]),
+        "b",
+      ]);
+
+      Bitstring.maybeSetBytesFromText(result);
+
+      assert.deepStrictEqual(
+        result.bytes,
+        new Uint8Array([97, 0xc3, 0x89, 255, 254, 98]),
+      );
+    });
+  });
+
   describe("getUtf8SequenceLength()", () => {
     it("returns 1 for 0x41 (ASCII)", () => {
       assert.equal(Bitstring.getUtf8SequenceLength(0x41), 1);
@@ -5740,6 +5763,51 @@ describe("Bitstring", () => {
 
     it("returns false for 0x80 (invalid: continuation byte)", () => {
       assert.equal(Bitstring.getUtf8SequenceLength(0x80), false);
+    });
+  });
+
+  describe("indexOfBytes()", () => {
+    const subject = Bitstring.fromBytes([97, 255, 98, 255, 98]);
+
+    it("found at the start", () => {
+      const pattern = Bitstring.fromBytes([97, 255]);
+
+      assert.equal(Bitstring.indexOfBytes(subject, pattern, 0), 0);
+    });
+
+    it("found later", () => {
+      const pattern = Bitstring.fromBytes([255, 98]);
+
+      assert.equal(Bitstring.indexOfBytes(subject, pattern, 0), 1);
+    });
+
+    it("not found", () => {
+      const pattern = Bitstring.fromBytes([98, 97]);
+
+      assert.equal(Bitstring.indexOfBytes(subject, pattern, 0), -1);
+    });
+
+    it("fromByte skips an earlier match", () => {
+      const pattern = Bitstring.fromBytes([255, 98]);
+
+      assert.equal(Bitstring.indexOfBytes(subject, pattern, 2), 3);
+    });
+
+    it("pattern longer than the subject", () => {
+      const shortSubject = Bitstring.fromBytes([97, 255]);
+      const pattern = Bitstring.fromBytes([97, 255, 98]);
+
+      assert.equal(Bitstring.indexOfBytes(shortSubject, pattern, 0), -1);
+    });
+
+    it("text-only inputs", () => {
+      const textSubject = Type.bitstring("aÉbÉ");
+      textSubject.bytes = null;
+
+      const pattern = Type.bitstring("bÉ");
+      pattern.bytes = null;
+
+      assert.equal(Bitstring.indexOfBytes(textSubject, pattern, 0), 3);
     });
   });
 
@@ -7735,6 +7803,127 @@ describe("Bitstring", () => {
 
     assert.equal(bitstring.text, "abc");
     assert.equal(result, "abc");
+  });
+
+  describe("toUtf8Runs()", () => {
+    const runsOf = (bytes, swallowPrefixes) =>
+      Bitstring.toUtf8Runs(Bitstring.fromBytes(bytes), swallowPrefixes);
+
+    it("empty binary", () => {
+      assert.deepStrictEqual(runsOf([]), []);
+    });
+
+    it("valid UTF-8 only", () => {
+      assert.deepStrictEqual(runsOf([97, 0xc3, 0x89, 98]), ["aÉb"]);
+    });
+
+    it("invalid bytes only", () => {
+      assert.deepStrictEqual(runsOf([255, 254]), [new Uint8Array([255, 254])]);
+    });
+
+    it("invalid byte at the start", () => {
+      assert.deepStrictEqual(runsOf([255, 97, 98]), [
+        new Uint8Array([255]),
+        "ab",
+      ]);
+    });
+
+    it("invalid byte in the middle", () => {
+      assert.deepStrictEqual(runsOf([97, 255, 98]), [
+        "a",
+        new Uint8Array([255]),
+        "b",
+      ]);
+    });
+
+    it("invalid byte at the end", () => {
+      assert.deepStrictEqual(runsOf([97, 98, 255]), [
+        "ab",
+        new Uint8Array([255]),
+      ]);
+    });
+
+    it("truncated multibyte sequence", () => {
+      assert.deepStrictEqual(runsOf([97, 0xe2, 0x80]), [
+        "a",
+        new Uint8Array([0xe2, 0x80]),
+      ]);
+    });
+
+    it("overlong 2-byte sequence", () => {
+      assert.deepStrictEqual(runsOf([0xc0, 0x80]), [
+        new Uint8Array([0xc0, 0x80]),
+      ]);
+    });
+
+    it("overlong 3-byte sequence", () => {
+      assert.deepStrictEqual(runsOf([0xe0, 0x80, 0x80]), [
+        new Uint8Array([0xe0, 0x80, 0x80]),
+      ]);
+    });
+
+    it("surrogate", () => {
+      assert.deepStrictEqual(runsOf([0xed, 0xa0, 0x80]), [
+        new Uint8Array([0xed, 0xa0, 0x80]),
+      ]);
+    });
+
+    it("code point above U+10FFFF", () => {
+      assert.deepStrictEqual(runsOf([0xf4, 0x90, 0x80, 0x80]), [
+        new Uint8Array([0xf4, 0x90, 0x80, 0x80]),
+      ]);
+    });
+
+    it("4-byte character", () => {
+      assert.deepStrictEqual(runsOf([255, 0xf0, 0x9f, 0x98, 0x80]), [
+        new Uint8Array([255]),
+        "😀",
+      ]);
+    });
+
+    it("keeps a byte order mark after an invalid byte", () => {
+      assert.deepStrictEqual(runsOf([255, 0xef, 0xbb, 0xbf, 97]), [
+        new Uint8Array([255]),
+        "\uFEFFa",
+      ]);
+    });
+
+    it("binary built from text", () => {
+      const bitstring = Bitstring.fromText("aÉ");
+
+      assert.deepStrictEqual(Bitstring.toUtf8Runs(bitstring), ["aÉ"]);
+    });
+
+    describe("with swallowPrefixes", () => {
+      const prefixes = new Set(["c3", "e1b8"]);
+
+      it("1-byte prefix swallows the next byte", () => {
+        assert.deepStrictEqual(runsOf([0xc3, 0x41, 0x42], prefixes), [
+          new Uint8Array([0xc3, 0x41]),
+          "B",
+        ]);
+      });
+
+      it("2-byte prefix swallows the next byte", () => {
+        assert.deepStrictEqual(runsOf([0xe1, 0xb8, 0x41], prefixes), [
+          new Uint8Array([0xe1, 0xb8, 0x41]),
+        ]);
+      });
+
+      it("prefix at the end", () => {
+        assert.deepStrictEqual(runsOf([0x41, 0xc3], prefixes), [
+          "A",
+          new Uint8Array([0xc3]),
+        ]);
+      });
+
+      it("invalid byte that isn't a prefix", () => {
+        assert.deepStrictEqual(runsOf([0xdc, 0x41], prefixes), [
+          new Uint8Array([0xdc]),
+          "A",
+        ]);
+      });
+    });
   });
 
   describe("validateCodePoint()", () => {
