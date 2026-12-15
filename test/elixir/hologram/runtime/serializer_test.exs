@@ -523,4 +523,85 @@ defmodule Hologram.Runtime.SerializerTest do
       assert round_trip_through_storage(term) === term
     end
   end
+
+  # OTP 28 has no native records.
+  if String.to_integer(System.otp_release()) >= 29 do
+    describe "native records" do
+      # Field order not alphabetical on purpose: the pairs keep the declaration order.
+      defp point(exported? \\ true) do
+        :records.create(:nr, :point, [y: "b", x: 1], %{is_exported: exported?})
+      end
+
+      @point_json ~s'{"t":"nr","m":"anr","n":"apoint","e":"atrue","d":[["ay","sb"],["ax","i1"]]}'
+
+      test "exported record, fields in declaration order" do
+        assert serialize!(point()) == ~s'[4,#{@point_json}]'
+      end
+
+      test "unexported record" do
+        assert serialize!(point(false)) ==
+                 ~s'[4,{"t":"nr","m":"anr","n":"apoint","e":"afalse","d":[["ay","sb"],["ax","i1"]]}]'
+      end
+
+      test "empty record" do
+        record = :records.create(:nr, :empty, [], %{is_exported: true})
+
+        assert serialize!(record) ==
+                 ~s'[4,{"t":"nr","m":"anr","n":"aempty","e":"atrue","d":[]}]'
+      end
+
+      test "module that is an Elixir alias" do
+        record =
+          :records.create(Hologram.Test.SerializerRecord, :point, [x: 1], %{is_exported: true})
+
+        assert serialize!(record) ==
+                 ~s'[4,{"t":"nr","m":"aElixir.Hologram.Test.SerializerRecord","n":"apoint","e":"atrue","d":[["ax","i1"]]}]'
+      end
+
+      test "record nested in a list, a tuple and a map value" do
+        assert serialize!([{%{a: point()}}]) ==
+                 ~s'[4,{"t":"l","d":[{"t":"t","d":[{"t":"m","d":[["aa",#{@point_json}]]}]}]}]'
+      end
+
+      test "record as a map key" do
+        assert serialize!(%{point() => 1}) == ~s'[4,{"t":"m","d":[[#{@point_json},"i1"]]}]'
+      end
+
+      test "record holding a record and collections" do
+        record =
+          :records.create(:nr, :line, [from: point(), via: [{1}]], %{is_exported: true})
+
+        assert serialize!(record) ==
+                 ~s'[4,{"t":"nr","m":"anr","n":"aline","e":"atrue","d":[["afrom",#{@point_json}],["avia",{"t":"l","d":[{"t":"t","d":["i1"]}]}]]}]'
+      end
+
+      test "record holding an anonymous function" do
+        record = :records.create(:nr, :handler, [run: fn x -> x end], %{is_exported: true})
+
+        assert serialize(record) ==
+                 {:error, "term contains a function that is not a named function capture"}
+      end
+
+      test "storage target writes the same form" do
+        assert serialize_for_storage!(point()) == ~s'[4,#{@point_json}]'
+      end
+
+      test "storage target, record holding a pid" do
+        term = self()
+        record = :records.create(:nr, :owner, [pid: term], %{is_exported: true})
+
+        assert_error ArgumentError, "can't encode #{inspect(term)}", fn ->
+          serialize_for_storage!(record)
+        end
+      end
+
+      test "storage target, record whose field name has a NUL" do
+        record = :records.create(:nr, :point, [{:"a\0b", 1}], %{is_exported: true})
+
+        assert_error ArgumentError, "can't encode #{inspect(:"a\0b")}", fn ->
+          serialize_for_storage!(record)
+        end
+      end
+    end
+  end
 end
