@@ -132,7 +132,7 @@ defmodule Hologram.Test.BytecodeRunnerTest do
                    )
                  end
 
-    refute File.exists?(Path.join(tmp_dir, "run.mjs"))
+    refute tmp_dir |> Path.join("run.mjs") |> File.exists?()
   end
 
   test "a node run past the timeout is killed and raises naming the module", %{tmp_dir: tmp_dir} do
