@@ -2342,6 +2342,79 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("catchValue()", () => {
+    const frame = {
+      module: "my_module",
+      function: "my_fun",
+      arityOrArgs: 1,
+      file: "my_module.erl",
+      line: 2,
+      errorInfo: null,
+    };
+
+    beforeEach(() => {
+      CallStack.reset();
+      CallStack.push(frame);
+    });
+
+    afterEach(() => {
+      CallStack.reset();
+    });
+
+    it("throw gives the value", () => {
+      const error = new HologramBoxedError(
+        Type.atom("my_value"),
+        Type.atom("throw"),
+      );
+
+      assert.deepStrictEqual(
+        Interpreter.catchValue(error),
+        Type.atom("my_value"),
+      );
+    });
+
+    it("exit gives {'EXIT', Reason}", () => {
+      const error = new HologramBoxedError(
+        Type.atom("my_reason"),
+        Type.atom("exit"),
+      );
+
+      assert.deepStrictEqual(
+        Interpreter.catchValue(error),
+        Type.tuple([Type.atom("EXIT"), Type.atom("my_reason")]),
+      );
+    });
+
+    it("error gives {'EXIT', {Reason, Stacktrace}}", () => {
+      const error = new HologramBoxedError(Type.atom("my_reason"));
+
+      assert.deepStrictEqual(
+        Interpreter.catchValue(error),
+        Type.tuple([
+          Type.atom("EXIT"),
+          Type.tuple([
+            Type.atom("my_reason"),
+            Type.list([CallStack.boxFrame(frame)]),
+          ]),
+        ]),
+      );
+    });
+
+    it("error with a boxed stacktrace keeps it", () => {
+      const error = new HologramBoxedError(Type.atom("my_reason"));
+      const stacktrace = Type.list([Type.atom("my_frame")]);
+      error.stacktrace = stacktrace;
+
+      assert.deepStrictEqual(
+        Interpreter.catchValue(error),
+        Type.tuple([
+          Type.atom("EXIT"),
+          Type.tuple([Type.atom("my_reason"), stacktrace]),
+        ]),
+      );
+    });
+  });
+
   describe("compareTerms()", () => {
     describe("different types", () => {
       it("first term smaller than second term", () => {

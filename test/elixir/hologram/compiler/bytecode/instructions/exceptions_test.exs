@@ -184,6 +184,24 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
       assert compile([:build_stacktrace]) =~ ~s/\nx0 = Interpreter.boxStacktrace(x0);\n/
     end
 
+    test "catch" do
+      js = compile([{:allocate, 1, 1}, {:catch, {:y, 0}, {:f, 3}}])
+
+      assert js =~ ~s/\nlet y0, caught, handler;\n/
+      assert js =~ ~s/\ny0 = handler; handler = 3;\n/
+      assert js =~ ~s/\n} catch (error) {\nif (handler === undefined || /
+    end
+
+    test "catch_end" do
+      js = compile([{:catch_end, {:y, 1}}], 0)
+
+      assert js =~ ~s/\nlet x0, y1;\n/
+
+      assert js =~
+               ~s/\nhandler = y1; if (caught !== undefined) {x0 = Interpreter.catchValue(caught); / <>
+                 ~s/caught = undefined;}\n/
+    end
+
     test "a raise writes the location of the last line instruction" do
       assert compile(
                [{:line, [{:location, ~c"m.erl", 7}]}, {:badmatch, {:x, 0}}],
@@ -360,6 +378,53 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
       assert_raise RuntimeError, ~r/is not yet ported/, fn ->
         run_js(compile_erlang(source), [{:h, ["a"]}], tmp_dir, setup_js: setup_js)
       end
+    end
+
+    test "catch", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(exceptions_test_catch).
+      -export([c/2]).
+      c(C, R) ->
+          case catch raise(C, R) of
+              {'EXIT', {Reason, St}} when is_list(St) -> {error, Reason};
+              V -> V
+          end.
+      raise(throw, R) -> throw(R);
+      raise(error, R) -> error(R);
+      raise(exit, R) -> exit(R);
+      raise(none, R) -> R.
+      """
+
+      assert_keys(compile_erlang(source), [:catch, :catch_end])
+
+      calls = for class <- [:throw, :error, :exit, :none], do: {:c, [class, {:r, 1}]}
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "a catch in a try", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(exceptions_test_catch_in_try).
+      -export([t/1]).
+      t(X) -> try {catch g(X), g(X)} catch C:R -> {C, R} end.
+      g(ok) -> ok;
+      g(X) -> throw(X).
+      """
+
+      assert_keys(compile_erlang(source), [:try, :catch, :catch_end])
+      assert_runs_like_beam(source, [{:t, [:ok]}, {:t, [:bad]}], tmp_dir)
+    end
+
+    test "a try in a catch", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(exceptions_test_try_in_catch).
+      -export([c/1]).
+      c(X) -> catch {try g(X) catch C:R -> {C, R} end, g(X)}.
+      g(ok) -> ok;
+      g(X) -> throw(X).
+      """
+
+      assert_keys(compile_erlang(source), [:try, :catch, :catch_end])
+      assert_runs_like_beam(source, [{:c, [:ok]}, {:c, [:bad]}], tmp_dir)
     end
   end
 end

@@ -182,6 +182,26 @@ export default class Interpreter {
     return error;
   }
 
+  // The value a compiled catch expression gives for the error it caught, as
+  // on the BEAM: a throw gives its value, an exit {'EXIT', Reason} and an
+  // error {'EXIT', {Reason, Stacktrace}}.
+  static catchValue(error) {
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    const value = error.value;
+    const kind = Type.atomToString(error.kind);
+
+    if (kind === "throw") {
+      return value;
+    }
+
+    const reason =
+      kind === "exit"
+        ? value
+        : Type.tuple([value, Interpreter.boxStacktrace(error)]);
+
+    return Type.tuple([Type.atom("EXIT"), reason]);
+  }
+
   static buildContext(data = {}) {
     const {module, stacktrace, vars} = data;
     const context = {module: null, stacktrace: null, vars: {}};

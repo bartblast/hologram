@@ -11,6 +11,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Exceptions do
   # (try_end) and entering its handler (try_case) restore the saved one. So the catch tag y
   # registers chain the handler stack, as catch tags do on the BEAM, and the BEAM's validator keeps
   # a catch tag register unwritten while its try is active.
+  #
+  # Catch expressions use the same chain. A catch's label is its catch_end, which both the normal
+  # flow (x0 holds the value) and the catch block (caught holds the error) reach, so catch_end
+  # turns a caught error into the catch's value only when there is one.
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
@@ -37,7 +41,16 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Exceptions do
   """
   @spec instructions() :: [atom | {atom, atom}]
   def instructions,
-    do: [:build_stacktrace, :if_end, :try, :try_case, :try_end | Map.keys(@raise_tags)]
+    do: [
+      :build_stacktrace,
+      :catch,
+      :catch_end,
+      :if_end,
+      :try,
+      :try_case,
+      :try_end
+      | Map.keys(@raise_tags)
+    ]
 
   @doc """
   Returns the JS of the given instruction.
@@ -49,6 +62,16 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Exceptions do
   def encode(:build_stacktrace, context) do
     {x0, new_context} = Context.register(context, {:x, 0})
     {"#{x0} = Interpreter.boxStacktrace(#{x0});", new_context}
+  end
+
+  def encode({:catch, tag, label}, context), do: encode({:try, tag, label}, context)
+
+  def encode({:catch_end, {:y, _n} = tag}, context) do
+    {tag, tag_context} = Context.register(context, tag)
+    {x0, new_context} = Context.register(tag_context, {:x, 0})
+
+    {"handler = #{tag}; if (caught !== undefined) {#{x0} = Interpreter.catchValue(caught); " <>
+       "caught = undefined;}", new_context}
   end
 
   def encode({:try, {:y, _n} = tag, {:f, label}}, context) do
