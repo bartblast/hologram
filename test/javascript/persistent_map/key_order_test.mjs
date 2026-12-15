@@ -43,6 +43,18 @@ function capture(module, fun, arity) {
   return Type.functionCapture(module, fun, arity, [], context);
 }
 
+function compiled(module, index, oldUniq, env, arity = 1) {
+  return Type.compiledFunction(
+    Type.atom(module),
+    "-f/1-fun-0-",
+    arity,
+    index,
+    oldUniq,
+    env,
+    () => null,
+  );
+}
+
 function closure(arity) {
   return Type.anonymousFunction(arity, [], context);
 }
@@ -305,6 +317,38 @@ describe("KeyOrder", () => {
       ]);
     });
 
+    // Each test builds its funs last to first, so an order by creation fails it.
+    it("puts compiled funs after captures and before other funs", () => {
+      const otherFun = closure(1);
+      const compiledFun = compiled("Elixir.MyModule", 0, 123, []);
+
+      assertInOrder([capture("Enum", "reverse", 1), compiledFun, otherFun]);
+    });
+
+    it("orders compiled funs by module, index, oldUniq, arity, env length, then env", () => {
+      const funs = [
+        compiled("Elixir.B", 1, 1, [integer(1)], 1),
+        compiled("Elixir.B", 1, 1, [integer(0)], 1),
+        compiled("Elixir.B", 1, 1, [], 1),
+        compiled("Elixir.B", 1, 1, [integer(9)], 0),
+        compiled("Elixir.B", 1, 0, [integer(9)], 9),
+        compiled("Elixir.B", 0, 9, [integer(9)], 9),
+        compiled("Elixir.A", 9, 9, [integer(9)], 9),
+      ];
+
+      assertInOrder(funs.reverse());
+    });
+
+    it("orders atoms in a compiled fun's env by name", () => {
+      AtomOrder.number("b");
+      AtomOrder.number("a");
+
+      const funB = compiled("Elixir.MyModule", 0, 123, [atom("b")]);
+      const funA = compiled("Elixir.MyModule", 0, 123, [atom("a")]);
+
+      assertBefore(funA, funB);
+    });
+
     it("orders other funs by when they were created", () => {
       assertBefore(closure(1), closure(1));
     });
@@ -430,6 +474,13 @@ describe("KeyOrder", () => {
         assertEqual(
           capture("Enum", "reverse", 1),
           capture("Enum", "reverse", 1),
+        );
+      });
+
+      it("compiled fun", () => {
+        assertEqual(
+          compiled("Elixir.MyModule", 0, 123, [atom("a"), integer(1)]),
+          compiled("Elixir.MyModule", 0, 123, [atom("a"), integer(1)]),
         );
       });
 

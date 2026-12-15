@@ -125,25 +125,61 @@ export default class KeyOrder {
     return Object.is(value1, -0) ? -1 : 1;
   }
 
-  // A capture is the same key as another capture of the same function. Any
-  // other fun is the same key only as itself.
+  // A capture is the same key as another capture of the same function, and a
+  // compiled fun as another compiled fun with the same module, index, oldUniq,
+  // arity and env. Any other fun is the same key only as itself. Captures come
+  // first, then compiled funs, then other funs. That isn't the BEAM's order, it
+  // only has to agree with which funs are the same key.
   static #compareFuns(fun1, fun2) {
-    const isCapture1 = fun1.capturedModule !== null;
-    const isCapture2 = fun2.capturedModule !== null;
+    const kindRank1 = KeyOrder.#funKindRank(fun1);
+    const kindRank2 = KeyOrder.#funKindRank(fun2);
 
-    if (isCapture1 !== isCapture2) {
-      return isCapture1 ? -1 : 1;
+    if (kindRank1 !== kindRank2) {
+      return kindRank1 < kindRank2 ? -1 : 1;
     }
 
-    if (!isCapture1) {
-      return KeyOrder.#compareValues(fun1.uniq, fun2.uniq);
+    switch (kindRank1) {
+      case 0:
+        return (
+          StringOrder.compare(fun1.capturedModule, fun2.capturedModule) ||
+          StringOrder.compare(fun1.capturedFunction, fun2.capturedFunction) ||
+          KeyOrder.#compareValues(fun1.arity, fun2.arity)
+        );
+
+      case 1:
+        return KeyOrder.#compareCompiledFuns(fun1, fun2);
+
+      default:
+        return KeyOrder.#compareValues(fun1.uniq, fun2.uniq);
+    }
+  }
+
+  // Compares by module name, index, oldUniq, arity, env length, then the env
+  // items, as Interpreter compares compiled funs for equality.
+  static #compareCompiledFuns(fun1, fun2) {
+    const order =
+      StringOrder.compare(
+        Type.atomToString(fun1.context.module),
+        Type.atomToString(fun2.context.module),
+      ) ||
+      KeyOrder.#compareValues(fun1.index, fun2.index) ||
+      KeyOrder.#compareValues(fun1.oldUniq, fun2.oldUniq) ||
+      KeyOrder.#compareValues(fun1.arity, fun2.arity) ||
+      KeyOrder.#compareValues(fun1.env.length, fun2.env.length);
+
+    if (order !== 0) {
+      return order;
     }
 
-    return (
-      StringOrder.compare(fun1.capturedModule, fun2.capturedModule) ||
-      StringOrder.compare(fun1.capturedFunction, fun2.capturedFunction) ||
-      KeyOrder.#compareValues(fun1.arity, fun2.arity)
-    );
+    return KeyOrder.#compareTermArrays(fun1.env, fun2.env);
+  }
+
+  // 0 for a capture, 1 for a compiled fun and 2 for any other fun.
+  static #funKindRank(fun) {
+    if (fun.capturedModule !== null) return 0;
+    if (fun.lambda !== null) return 1;
+
+    return 2;
   }
 
   // Lists compare element by element. When the shared elements are equal,

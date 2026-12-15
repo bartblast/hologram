@@ -35,6 +35,18 @@ function capture(module, fun, arity) {
   return Type.functionCapture(module, fun, arity, [], context);
 }
 
+function compiled(module, index, oldUniq, env, arity = 1) {
+  return Type.compiledFunction(
+    Type.atom(module),
+    "-f/1-fun-0-",
+    arity,
+    index,
+    oldUniq,
+    env,
+    () => null,
+  );
+}
+
 describe("KeyHash", () => {
   beforeEach(() => {
     AtomOrder.reset();
@@ -214,6 +226,13 @@ describe("KeyHash", () => {
         );
       });
 
+      it("compiled funs with the same module, index, oldUniq, arity and env", () => {
+        assertSame(
+          compiled("Elixir.MyModule", 0, 123, [atom("a"), integer(1)]),
+          compiled("Elixir.MyModule", 0, 123, [atom("a"), integer(1)]),
+        );
+      });
+
       it("the same non-capture fun", () => {
         const fun = Type.anonymousFunction(0, [], context);
 
@@ -301,6 +320,34 @@ describe("KeyHash", () => {
         assertDifferent(
           capture("Elixir.MyModule", "my_fun", 1),
           capture("Elixir.MyModule", "my_fun", 2),
+        );
+      });
+
+      it("compiled funs with different env items", () => {
+        assertDifferent(
+          compiled("Elixir.MyModule", 0, 123, [integer(1)]),
+          compiled("Elixir.MyModule", 0, 123, [integer(2)]),
+        );
+      });
+
+      it("compiled funs with different indexes", () => {
+        assertDifferent(
+          compiled("Elixir.MyModule", 0, 123, []),
+          compiled("Elixir.MyModule", 1, 123, []),
+        );
+      });
+
+      it("compiled funs with different oldUniqs", () => {
+        assertDifferent(
+          compiled("Elixir.MyModule", 0, 123, []),
+          compiled("Elixir.MyModule", 0, 124, []),
+        );
+      });
+
+      it("compiled funs with different modules", () => {
+        assertDifferent(
+          compiled("Elixir.ModuleA", 0, 123, []),
+          compiled("Elixir.ModuleB", 0, 123, []),
         );
       });
 

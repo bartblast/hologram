@@ -41,6 +41,18 @@ function fromKeys(keys) {
   return map;
 }
 
+function compiled(module, index, oldUniq, env, arity = 1) {
+  return Type.compiledFunction(
+    Type.atom(module),
+    "-f/1-fun-0-",
+    arity,
+    index,
+    oldUniq,
+    env,
+    () => null,
+  );
+}
+
 function assertHasIntegers(map, count) {
   assert.equal(PersistentMap.size(map), count);
 
@@ -247,6 +259,51 @@ describe("PersistentMap", () => {
         const map = PersistentMap.put(fromIntegers(count), key1, atom("x"));
 
         assert.deepStrictEqual(PersistentMap.get(map, key2), atom("x"));
+      }
+    });
+  });
+
+  describe("compiled fun keys", () => {
+    it("keeps separately built compiled funs with the same identity as one key in both layouts", () => {
+      for (const count of [3, 40]) {
+        let map = fromIntegers(count);
+        map = PersistentMap.put(
+          map,
+          compiled("Elixir.M", 0, 123, [atom("a")]),
+          atom("x"),
+        );
+        map = PersistentMap.put(
+          map,
+          compiled("Elixir.M", 0, 123, [atom("a")]),
+          atom("y"),
+        );
+
+        assert.equal(PersistentMap.size(map), count + 1);
+
+        assert.deepStrictEqual(
+          PersistentMap.get(map, compiled("Elixir.M", 0, 123, [atom("a")])),
+          atom("y"),
+        );
+      }
+    });
+
+    it("keeps compiled funs that differ in env, index, oldUniq or module as separate keys in both layouts", () => {
+      const funs = [
+        compiled("Elixir.M", 0, 123, [atom("a")]),
+        compiled("Elixir.M", 0, 123, [atom("b")]),
+        compiled("Elixir.M", 1, 123, [atom("a")]),
+        compiled("Elixir.M", 0, 124, [atom("a")]),
+        compiled("Elixir.N", 0, 123, [atom("a")]),
+      ];
+
+      for (const count of [3, 40]) {
+        let map = fromIntegers(count);
+
+        for (const fun of funs) {
+          map = PersistentMap.put(map, fun, atom("v"));
+        }
+
+        assert.equal(PersistentMap.size(map), count + funs.length);
       }
     });
   });
