@@ -32,6 +32,16 @@ const badoptErrorInfo = Type.keywordList([
   ],
 ]);
 
+const nonAtomCauseErrorInfo = Type.keywordList([
+  [
+    Type.atom("error_info"),
+    Type.map([
+      [Type.atom("cause"), Type.tuple([Type.atom("badopt")])],
+      [Type.atom("module"), Type.atom("erl_stdlib_errors")],
+    ]),
+  ],
+]);
+
 function binaryStacktrace(functionName, argsOrArity, location = errorInfo) {
   return Type.list([
     Type.tuple([
@@ -146,6 +156,21 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
         ]),
         Type.tuple([
           Type.atom("maps"),
+          Type.atom("get"),
+          Type.list([Type.atom("a"), Type.atom("b")]),
+          errorInfo,
+        ]),
+      ]);
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("returns an empty map when the module is not an atom", () => {
+      const stacktrace = Type.list([
+        Type.tuple([
+          Type.tuple([Type.atom("maps")]),
           Type.atom("get"),
           Type.list([Type.atom("a"), Type.atom("b")]),
           errorInfo,
@@ -456,6 +481,28 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
         Type.map([
           [Type.integer(3), Type.bitstring("not a valid replacement")],
           [Type.integer(4), Type.bitstring("invalid options")],
+        ]),
+      );
+    });
+
+    it("binary replace/4: non-atom cause adds no options fragment", () => {
+      const stacktrace = binaryStacktrace(
+        "replace",
+        Type.list([
+          Type.bitstring("abc"),
+          Type.bitstring("b"),
+          Type.atom("x"),
+          Type.list([Type.atom("y")]),
+        ]),
+        nonAtomCauseErrorInfo,
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(3), Type.bitstring("not a valid replacement")],
         ]),
       );
     });
@@ -1239,6 +1286,24 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
+    it("math non-atom function falls to the argument-count clauses", () => {
+      const stacktrace = Type.list([
+        Type.tuple([
+          Type.atom("math"),
+          Type.integer(1),
+          Type.list([Type.atom("a")]),
+          errorInfo,
+        ]),
+      ]);
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a number")]]),
+      );
+    });
+
     it("re compile/1: not an iodata term", () => {
       const stacktrace = reStacktrace("compile", Type.list([Type.atom("abc")]));
 
@@ -1325,6 +1390,18 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
           [Type.integer(2), Type.bitstring("invalid options")],
         ]),
       );
+    });
+
+    it("re compile/2: non-atom cause adds no options fragment", () => {
+      const stacktrace = reStacktrace(
+        "compile",
+        Type.list([Type.bitstring("abc"), Type.list([Type.atom("bad")])]),
+        nonAtomCauseErrorInfo,
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
     });
 
     it("re import: not an exported regular expression", () => {
@@ -1582,6 +1659,22 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
           [Type.integer(3), Type.bitstring("invalid options")],
         ]),
       );
+    });
+
+    it("re run/3: non-atom cause adds no options fragment", () => {
+      const stacktrace = reStacktrace(
+        "run",
+        Type.list([
+          Type.bitstring("abc"),
+          Type.bitstring("a"),
+          Type.list([Type.atom("bad")]),
+        ]),
+        nonAtomCauseErrorInfo,
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
     });
 
     it("re run/3: valid arguments produce no fragments", () => {
@@ -1918,6 +2011,23 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
+    it("raises FunctionClauseError when the binary function is not an atom", () => {
+      const args = Type.list([Type.bitstring("abc"), Type.integer(0)]);
+
+      const stacktrace = Type.list([
+        Type.tuple([Type.atom("binary"), Type.integer(1), args, errorInfo]),
+      ]);
+
+      assertBoxedError(
+        () => format_error(Type.atom("badarg"), stacktrace),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(
+          ":erl_stdlib_errors.format_binary_error/3",
+          [Type.integer(1), args, Type.atom("none")],
+        ),
+      );
+    });
+
     it("raises FunctionClauseError when matches delegates a frame that carries an arity", () => {
       const stacktrace = binaryStacktrace("matches", Type.integer(2));
 
@@ -1969,6 +2079,20 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
         buildFunctionClauseErrorMsg(":erl_stdlib_errors.format_maps_error/2", [
           Type.atom("get"),
           Type.integer(2),
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError for a maps function named like an object member", () => {
+      const args = Type.list([Type.atom("a")]);
+      const stacktrace = mapsStacktrace("constructor", args);
+
+      assertBoxedError(
+        () => format_error(Type.atom("badarg"), stacktrace),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":erl_stdlib_errors.format_maps_error/2", [
+          Type.atom("constructor"),
+          args,
         ]),
       );
     });
