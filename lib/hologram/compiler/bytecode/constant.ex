@@ -1,14 +1,18 @@
 defmodule Hologram.Compiler.Bytecode.Constant do
   @moduledoc false
 
+  require Hologram.NativeRecord
+
   alias Hologram.Compiler.Encoder
+  alias Hologram.NativeRecord
 
   @doc """
   Encodes a BEAM literal as the JavaScript expression that builds it with the client's Type and
   Bitstring classes.
 
   Map pairs are sorted, so the output doesn't depend on the hash order of large maps. An external
-  fun (`fun M:F/A`) becomes the capture of that function. Raises ArgumentError for a local fun,
+  fun (`fun M:F/A`) becomes the capture of that function. A native record becomes a record built
+  from its definition, with its values in declaration order. Raises ArgumentError for a local fun,
   pid, port or reference.
   """
   @spec encode(term) :: String.t()
@@ -70,6 +74,20 @@ defmodule Hologram.Compiler.Bytecode.Constant do
 
       {:type, :local} ->
         raise_unencodable(term)
+    end
+  end
+
+  if NativeRecord.supported?() do
+    # The definition carries the field names in declaration order, which is part of a record's
+    # identity, and the values follow that order.
+    def encode(term) when :erlang.is_record(term) do
+      {module, name, exported?, pairs} = NativeRecord.to_parts(term)
+      {field_names, values} = Enum.unzip(pairs)
+
+      definition_js =
+        "Type.nativeRecordDefinition(#{encode(module)}, #{encode(name)}, #{exported?}, [#{encode_all(field_names)}])"
+
+      "Type.nativeRecord(#{definition_js}, [#{encode_all(values)}])"
     end
   end
 
