@@ -37,11 +37,11 @@ const Elixir_Exception = {
       );
     }
 
-    if (stacktrace.data.length === 0) {
+    if (Type.listLength(stacktrace) === 0) {
       return Bitstring.fromText("\n");
     }
 
-    const entries = stacktrace.data.map((frame) => {
+    const entries = Array.from(Type.listItems(stacktrace), (frame) => {
       const {app, location, running} = Stacktrace.frameParts(frame);
 
       return `${app}${location}${running}`;

@@ -389,20 +389,25 @@ const Elixir_String_Tokenizer = {
       ]);
     }
 
-    // An improper list keeps its tail as the last data element. The tokenizer
+    // listToArray gives an improper list's tail as its last item. The tokenizer
     // never reads it - it's what the terms it stops before hang off.
     // TODO: raise the way the server does when the read runs past the last
     // term, which calls continue/6 with the tail and matches no clause.
     const improper = Type.isImproperList(subject);
-    const terms = improper ? subject.data.slice(0, -1) : subject.data;
-    const tail = improper ? subject.data.at(-1) : null;
+    const items = Type.listToArray(subject);
+    const terms = improper ? items.slice(0, -1) : items;
+    const tail = improper ? items.at(-1) : null;
 
     // A term that isn't a number sorts above every code point in Erlang term
     // order, so it fails the "<= 127" test the way the server's guard does.
     // The result carries the original terms - the server reports the term it
     // stopped at, not a number derived from it.
     const codePoints = terms.map((term) =>
-      Type.isNumber(term) ? Number(term.value) : NON_NUMERIC,
+      Type.isInteger(term)
+        ? Type.integerToNumber(term)
+        : Type.isFloat(term)
+          ? Type.floatToNumber(term)
+          : NON_NUMERIC,
     );
 
     if (codePoints.length === 0) {
