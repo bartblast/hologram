@@ -271,6 +271,12 @@ defmodule Hologram.Test.DifferentialTest do
     assert run.passed == 2
   end
 
+  test "a module run raises on hand-picked args of another arity", %{tmp_dir: tmp_dir} do
+    assert_raise ArgumentError, "the :args of id/1 hold [], which isn't 1 args", fn ->
+      run_module(run_binary(), tmp_dir, only: [{:id, 1}], args: %{{:id, 1} => [[:a], []]})
+    end
+  end
+
   test "a module run skips a function it can't compile", %{tmp_dir: tmp_dir} do
     families = families() -- [Instructions.Collections]
     run = run_module(run_binary(), tmp_dir, only: [{:id, 1}, {:pair, 1}], families: families)

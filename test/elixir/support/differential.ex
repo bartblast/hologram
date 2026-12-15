@@ -238,8 +238,8 @@ defmodule Hologram.Test.Differential do
     * `:seed` - the generator's seed (default: 2284)
     * `:families` - the instruction families to compile with (default: the real ones)
     * `:only` - the `{name, arity}` functions to run (default: every export)
-    * `:args` - a map of `{name, arity}` to arg lists added to the generated ones. A function the
-      generator can't build args for runs only these
+    * `:args` - a map of `{name, arity}` to arg lists added to the generated ones, raising for a
+      list of another length. A function the generator can't build args for runs only these
     * `:known` - a map of `{name, arity}` to the issue of a known difference, like `"#1821"`. The
       function's differences are reported as known, except JS crashes, which stay different
     * `:skipped` - the `name: arity` functions the run may skip, checked by
@@ -503,8 +503,19 @@ defmodule Hologram.Test.Differential do
       else: close_skipped(Map.merge(skipped, newly_skipped), deps)
   end
 
-  defp function_calls(binary, {name, _arity} = function, opts) do
+  defp function_calls(binary, {name, arity} = function, opts) do
     extra_args = Map.get(opts[:args], function, [])
+
+    case Enum.find(extra_args, &(length(&1) != arity)) do
+      nil ->
+        :ok
+
+      bad_args ->
+        raise ArgumentError,
+              "the :args of #{format_function(function)} hold #{inspect(bad_args)}, " <>
+                "which isn't #{arity} args"
+    end
+
     generated = TermGenerator.generate_args(binary, function, opts[:calls], opts[:seed])
 
     case {generated, extra_args} do
