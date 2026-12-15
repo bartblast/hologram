@@ -86,6 +86,10 @@ describe("Type", () => {
         context: context,
         name: null,
         uniq: 1,
+        env: null,
+        index: null,
+        lambda: null,
+        oldUniq: null,
       };
 
       assert.deepStrictEqual(result, expected);
@@ -120,6 +124,10 @@ describe("Type", () => {
         context: context,
         name: "-my_fun/2-fun-0-",
         uniq: 1,
+        env: null,
+        index: null,
+        lambda: null,
+        oldUniq: null,
       };
 
       assert.deepStrictEqual(result, expected);
@@ -428,6 +436,42 @@ describe("Type", () => {
         ]),
       );
     });
+  });
+
+  it("compiledFunction()", () => {
+    ERTS.funSequence.reset();
+
+    const module = Type.atom("my_module");
+    const env = [Type.integer(1), Type.atom("a")];
+    const lambda = (x, y, z) => Type.tuple([x, y, z]);
+
+    const result = Type.compiledFunction(
+      module,
+      "-my_fun/1-fun-0-",
+      1,
+      2,
+      12345,
+      env,
+      lambda,
+    );
+
+    const expected = {
+      type: "anonymous_function",
+      arity: 1,
+      asyncClauses: null,
+      capturedFunction: null,
+      capturedModule: null,
+      clauses: null,
+      context: {module: module, stacktrace: null, vars: {}},
+      name: "-my_fun/1-fun-0-",
+      uniq: 1,
+      env: env,
+      index: 2,
+      lambda: lambda,
+      oldUniq: 12345,
+    };
+
+    assert.deepStrictEqual(result, expected);
   });
 
   describe("componentMetadataStruct()", () => {
@@ -964,6 +1008,10 @@ describe("Type", () => {
       context: contextFixture({module: "Aaa.Bbb", vars: {}}),
       name: null,
       uniq: 1,
+      env: null,
+      index: null,
+      lambda: null,
+      oldUniq: null,
     };
 
     assert.deepStrictEqual(result, expected);

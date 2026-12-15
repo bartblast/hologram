@@ -7,6 +7,7 @@ import {
   assertBoxedStrictEqual,
   boxedErrorMessage,
   buildBadArityErrorMsg,
+  buildBadFunctionErrorMsg,
   buildCantWaitErrorMsg,
   buildCaseClauseErrorMsg,
   buildFunctionClauseErrorMsg,
@@ -36,6 +37,19 @@ import Type from "../../assets/js/type.mjs";
 defineRuntimeGlobals();
 defineInterpreterModule1Fixture();
 defineMatchOperatorModule1Fixture();
+
+// A compiled fun of arity 1 whose lambda returns its arg and env values in a tuple.
+function compiledFunFixture(env = [Type.atom("a"), Type.atom("b")]) {
+  return Type.compiledFunction(
+    Type.atom("my_module"),
+    "-my_fun/0-fun-0-",
+    1,
+    0,
+    12345,
+    env,
+    (...args) => Type.tuple(args),
+  );
+}
 
 describe("Interpreter", () => {
   describe("accessKeywordListElement()", () => {
@@ -259,6 +273,30 @@ describe("Interpreter", () => {
         asyncClausesReturning("waiting"),
       );
 
+      const args = [Type.integer(1), Type.integer(2)];
+
+      assertBoxedError(
+        () => Interpreter.asyncCallAnonymousFunction(fun, args),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, args),
+      );
+    });
+
+    it("calls a compiled fun's lambda with the args followed by the env", () => {
+      const fun = compiledFunFixture();
+
+      const result = Interpreter.asyncCallAnonymousFunction(fun, [
+        Type.integer(1),
+      ]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.integer(1), Type.atom("a"), Type.atom("b")]),
+      );
+    });
+
+    it("raises BadArityError when a compiled fun gets the wrong number of args", () => {
+      const fun = compiledFunFixture();
       const args = [Type.integer(1), Type.integer(2)];
 
       assertBoxedError(
@@ -1784,6 +1822,38 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("callAnonymousFunction()", () => {
+    it("calls a compiled fun's lambda with the args followed by the env", () => {
+      const fun = compiledFunFixture();
+
+      const result = Interpreter.callAnonymousFunction(fun, [Type.integer(1)]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.integer(1), Type.atom("a"), Type.atom("b")]),
+      );
+    });
+
+    it("calls a compiled fun's lambda without env", () => {
+      const fun = compiledFunFixture([]);
+
+      const result = Interpreter.callAnonymousFunction(fun, [Type.integer(1)]);
+
+      assert.deepStrictEqual(result, Type.tuple([Type.integer(1)]));
+    });
+
+    it("raises BadArityError when a compiled fun gets the wrong number of args", () => {
+      const fun = compiledFunFixture();
+      const args = [Type.integer(1), Type.integer(2)];
+
+      assertBoxedError(
+        () => Interpreter.callAnonymousFunction(fun, args),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, args),
+      );
+    });
+  });
+
   // Only frame tracking is unit-tested here - clause dispatch behavior is
   // covered by feature and consistency tests, because its unit tests would
   // need updating each time Hologram.Compiler.Encoder's implementation
@@ -2249,6 +2319,106 @@ describe("Interpreter", () => {
       }
 
       assert.deepStrictEqual(unhandledRejections, []);
+    });
+
+    it("calls a compiled fun's lambda with the args followed by the env", () => {
+      const fun = compiledFunFixture();
+
+      const result = Interpreter.callAnonymousFunctionSync(fun, [
+        Type.integer(1),
+      ]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.integer(1), Type.atom("a"), Type.atom("b")]),
+      );
+    });
+  });
+
+  describe("callFun()", () => {
+    it("calls a compiled fun", () => {
+      const fun = compiledFunFixture();
+
+      const result = Interpreter.callFun(fun, [Type.integer(1)]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.integer(1), Type.atom("a"), Type.atom("b")]),
+      );
+    });
+
+    it("calls an interpreted closure", () => {
+      const fun = Type.anonymousFunction(
+        1,
+        [
+          {
+            params: (_context) => [Type.variablePattern("x")],
+            guards: [],
+            body: (context) => Type.tuple([context.vars.x, context.vars.y]),
+          },
+        ],
+        contextFixture({vars: {y: Type.integer(2)}}),
+      );
+
+      const result = Interpreter.callFun(fun, [Type.integer(1)]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.integer(1), Type.integer(2)]),
+      );
+    });
+
+    it("calls a capture", () => {
+      const fun = Interpreter.buildFunctionCapture(
+        Type.atom("erlang"),
+        Type.atom("+"),
+        2,
+      );
+
+      const result = Interpreter.callFun(fun, [
+        Type.integer(2),
+        Type.integer(3),
+      ]);
+
+      assert.deepStrictEqual(result, Type.integer(5));
+    });
+
+    it("raises BadFunctionError for a term that isn't a fun", () => {
+      const term = Type.atom("foo");
+
+      assertBoxedError(
+        () => Interpreter.callFun(term, [Type.integer(1)]),
+        "BadFunctionError",
+        buildBadFunctionErrorMsg(term),
+      );
+    });
+
+    it("raises BadArityError when a compiled fun gets the wrong number of args", () => {
+      const fun = compiledFunFixture();
+      const args = [Type.integer(1), Type.integer(2)];
+
+      assertBoxedError(
+        () => Interpreter.callFun(fun, args),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, args),
+      );
+    });
+
+    it("raises for a compiled fun whose lambda waits", () => {
+      const fun = Type.compiledFunction(
+        Type.atom("my_module"),
+        "-my_fun/0-fun-0-",
+        1,
+        0,
+        12345,
+        [],
+        async (x) => x,
+      );
+
+      assert.throws(
+        () => Interpreter.callFun(fun, [Type.integer(1)]),
+        HologramBoxedError,
+      );
     });
   });
 

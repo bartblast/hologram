@@ -231,7 +231,7 @@ export default class Interpreter {
     );
   }
 
-  // Apart from the frame tracking unit tests, callAnonymousFunction() has no
+  // Apart from the frame tracking and compiled fun unit tests, callAnonymousFunction() has no
   // unit tests in interpreter_test.mjs, only:
   // * feature tests in test/features/test/function_calls/anonymous_function_test.exs,
   // * feature tests in test/features/test/function_calls/function_capture_test.exs,
@@ -242,6 +242,11 @@ export default class Interpreter {
   static callAnonymousFunction(fun, argsArray) {
     if (argsArray.length !== fun.arity) {
       Interpreter.raiseBadArityError(fun, argsArray);
+    }
+
+    // A compiled fun's lambda pushes its own frame.
+    if (fun.lambda !== null) {
+      return fun.lambda(...argsArray, ...fun.env);
     }
 
     return Interpreter.#callAnonymousFunctionClauses(
@@ -258,6 +263,11 @@ export default class Interpreter {
   static asyncCallAnonymousFunction(fun, argsArray) {
     if (argsArray.length !== fun.arity) {
       Interpreter.raiseBadArityError(fun, argsArray);
+    }
+
+    // A compiled fun has no waiting version, so its lambda runs here too.
+    if (fun.lambda !== null) {
+      return fun.lambda(...argsArray, ...fun.env);
     }
 
     // A capture of a function the client doesn't have, like a server-only one, runs its own body,
@@ -385,6 +395,17 @@ export default class Interpreter {
         CallStack.pop();
       }
     }
+  }
+
+  // Calls the fun in bytecode-compiled code's call_fun and call_fun2. Compiled code can't wait,
+  // and even a compiled fun can return a promise when it reaches a waiting function through
+  // apply/3 or an external call, so every fun goes through callAnonymousFunctionSync().
+  static callFun(fun, argsArray) {
+    if (!Type.isAnonymousFunction(fun)) {
+      Interpreter.raiseBadFunctionError(fun);
+    }
+
+    return Interpreter.callAnonymousFunctionSync(fun, argsArray);
   }
 
   // callNamedFunction() has no unit tests in interpreter_test.mjs, only:
