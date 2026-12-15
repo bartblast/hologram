@@ -97,7 +97,6 @@ export default [
       // #2257 data layer
       "assets/js/elixir/hologram/auth.mjs",
       "assets/js/elixir/hologram/db.mjs",
-      "assets/js/elixir/hologram/entity.mjs",
       // #2262 tests
       "test/javascript/client_test.mjs",
       "test/javascript/component_registry_test.mjs",

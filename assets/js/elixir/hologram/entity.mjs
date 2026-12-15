@@ -126,11 +126,18 @@ function buildStruct(entityType, entry, pairs) {
 // written twice keeps the value written last, which is what building the map from them does.
 function fieldPairs(values) {
   if (Type.isMap(values)) {
-    return Object.values(values.data).map(([key, value]) => [key.value, value]);
+    return Type.mapEntries(values).map(([key, value]) => [
+      Type.atomToString(key),
+      value,
+    ]);
   }
 
   if (Type.isProperList(values)) {
-    return values.data.map((pair) => [pair.data[0].value, pair.data[1]]);
+    return Array.from(Type.listItems(values), (pair) => {
+      const [key, value] = Type.tupleToArray(pair);
+
+      return [Type.atomToString(key), value];
+    });
   }
 
   Interpreter.raiseMisuseError(
@@ -329,8 +336,8 @@ function compareValues(left, right, attributeType) {
   // Compared with the ordering operators alone, never with ===, so that a BigInt and a Number
   // compare by their value: a float attribute takes an integer bound beside a float one, so the
   // two spellings reach here as different kinds of JavaScript number, and 0n === 0 is false.
-  const leftValue = left.value;
-  const rightValue = right.value;
+  const leftValue = Type.numberValue(left);
+  const rightValue = Type.numberValue(right);
 
   if (leftValue < rightValue) {
     return -1;
@@ -351,7 +358,7 @@ function compareKeys(left, right) {
 
 function dateKey(value) {
   return ["year", "month", "day"].map((name) =>
-    Number(structField(value, name).value),
+    Type.integerToNumber(structField(value, name)),
   );
 }
 
@@ -359,14 +366,16 @@ function dateKey(value) {
 // offsets the struct carries, and the microsecond amount beside it. Built through setUTCFullYear
 // rather than Date.UTC, which maps years 0 to 99 into the 1900s.
 function datetimeKey(value) {
-  const part = (name) => Number(structField(value, name).value);
+  const part = (name) => Type.integerToNumber(structField(value, name));
 
   const date = new Date(0);
   date.setUTCFullYear(part("year"), part("month") - 1, part("day"));
   date.setUTCHours(part("hour"), part("minute"), part("second"), 0);
 
   const offset = part("utc_offset") + part("std_offset");
-  const microsecond = Number(structField(value, "microsecond").data[0].value);
+  const microsecond = Type.integerToNumber(
+    Type.tupleGet(structField(value, "microsecond"), 0),
+  );
 
   return [date.getTime() / 1000 - offset, microsecond];
 }
@@ -375,8 +384,10 @@ function datetimeKey(value) {
 // amount beside it. No date to fold in and no zone to move by, which is the whole difference
 // between a time of day and the instant above.
 function timeKey(value) {
-  const part = (name) => Number(structField(value, name).value);
-  const microsecond = Number(structField(value, "microsecond").data[0].value);
+  const part = (name) => Type.integerToNumber(structField(value, name));
+  const microsecond = Type.integerToNumber(
+    Type.tupleGet(structField(value, "microsecond"), 0),
+  );
 
   return [
     part("hour") * 3600 + part("minute") * 60 + part("second"),
@@ -386,7 +397,7 @@ function timeKey(value) {
 
 // A struct's integer field as a plain number, the way the ordering keys above read one.
 function fieldNumber(struct, name) {
-  return Number(structField(struct, name).value);
+  return Type.integerToNumber(structField(struct, name));
 }
 
 // The is_integer half of Calendar.ISO's own guards, asked of the BOXED term rather than of the
@@ -430,9 +441,9 @@ function storableDateFields(struct) {
   return (
     isoCalendar(struct) &&
     Calendar.storableDate(
-      structField(struct, "year").value,
-      structField(struct, "month").value,
-      structField(struct, "day").value,
+      Type.integerToBigInt(structField(struct, "year")),
+      Type.integerToBigInt(structField(struct, "month")),
+      Type.integerToBigInt(structField(struct, "day")),
     )
   );
 }
@@ -457,13 +468,13 @@ function storableDateTimeFields(struct) {
   }
 
   return Calendar.storableDateTime(
-    structField(struct, "year").value,
-    structField(struct, "month").value,
-    structField(struct, "day").value,
-    structField(struct, "hour").value,
-    structField(struct, "minute").value,
-    structField(struct, "second").value,
-    utcOffset.value + stdOffset.value,
+    Type.integerToBigInt(structField(struct, "year")),
+    Type.integerToBigInt(structField(struct, "month")),
+    Type.integerToBigInt(structField(struct, "day")),
+    Type.integerToBigInt(structField(struct, "hour")),
+    Type.integerToBigInt(structField(struct, "minute")),
+    Type.integerToBigInt(structField(struct, "second")),
+    Type.integerToBigInt(utcOffset) + Type.integerToBigInt(stdOffset),
   );
 }
 
@@ -472,8 +483,8 @@ function storableDateTimeFields(struct) {
 function safeOffset(term) {
   return (
     Type.isInteger(term) &&
-    term.value >= BigInt(Number.MIN_SAFE_INTEGER) &&
-    term.value <= BigInt(Number.MAX_SAFE_INTEGER)
+    Type.integerToBigInt(term) >= BigInt(Number.MIN_SAFE_INTEGER) &&
+    Type.integerToBigInt(term) <= BigInt(Number.MAX_SAFE_INTEGER)
   );
 }
 
@@ -482,11 +493,11 @@ function validTimeFields(struct) {
 
   // The server's clause head destructures this as {amount, precision}, so a microsecond that is
   // not a pair falls through to its catch-all - the same answer this shortcut gives.
-  if (!Type.isTuple(microsecond) || microsecond.data.length !== 2) {
+  if (!Type.isTuple(microsecond) || Type.tupleSize(microsecond) !== 2) {
     return false;
   }
 
-  const [amount, precision] = microsecond.data;
+  const [amount, precision] = Type.tupleToArray(microsecond);
 
   return (
     integerFields(struct, ["hour", "minute", "second"]) &&
@@ -496,8 +507,8 @@ function validTimeFields(struct) {
       fieldNumber(struct, "hour"),
       fieldNumber(struct, "minute"),
       fieldNumber(struct, "second"),
-      Number(amount.value),
-      Number(precision.value),
+      Type.integerToNumber(amount),
+      Type.integerToNumber(precision),
     )
   );
 }
@@ -519,7 +530,7 @@ function formatErrors(name, value, constraints) {
     Type.list([Type.tuple([Type.atom("capture"), Type.atom("none")])]),
   );
 
-  return Type.isAtom(result) && result.value === "match"
+  return Type.isAtom(result) && Type.atomToString(result) === "match"
     ? []
     : [errorTuple(name, Type.tuple([Type.atom("format"), regex]))];
 }
@@ -532,16 +543,17 @@ function inErrors(name, value, constraints) {
   }
 
   const range = constraints.in;
-  const first = structField(range, "first").value;
-  const last = structField(range, "last").value;
-  const step = structField(range, "step").value;
+  const first = Type.integerToBigInt(structField(range, "first"));
+  const last = Type.integerToBigInt(structField(range, "last"));
+  const step = Type.integerToBigInt(structField(range, "step"));
+  const integer = Type.integerToBigInt(value);
 
   const withinEnds =
     step > 0n
-      ? value.value >= first && value.value <= last
-      : value.value <= first && value.value >= last;
+      ? integer >= first && integer <= last
+      : integer <= first && integer >= last;
 
-  const onStep = (value.value - first) % step === 0n;
+  const onStep = (integer - first) % step === 0n;
 
   return withinEnds && onStep
     ? []
@@ -587,7 +599,7 @@ function lengthSatisfied(count, key, bound) {
 }
 
 function hasField(struct, name) {
-  return Type.encodeMapKey(Type.atom(name)) in struct.data;
+  return Type.mapHas(struct, Type.atom(name));
 }
 
 // A struct with a field dropped is no value of its type. The server's clause head doesn't match
@@ -597,7 +609,7 @@ function hasFields(struct, names) {
 }
 
 function structField(struct, name) {
-  return struct.data[Type.encodeMapKey(Type.atom(name))][1];
+  return Type.mapGet(struct, Type.atom(name));
 }
 
 // The bound belongs to the INDEX rather than to the type, so only a string under a unique index
@@ -609,9 +621,7 @@ function uniqueBytesErrors(name, value, attributeType, constraints) {
     return [];
   }
 
-  Bitstring.maybeSetBytesFromText(value);
-
-  return value.bytes.length > constraints.max_bytes
+  return Bitstring.toBytes(value).length > constraints.max_bytes
     ? [
         errorTuple(
           name,
@@ -636,10 +646,11 @@ function groupErrors(errors) {
   const grouped = new Map();
 
   for (const error of sorted) {
-    const [name, reason] = error.data;
-    const reasons = grouped.get(name.value) ?? [];
+    const [nameAtom, reason] = Type.tupleToArray(error);
+    const name = Type.atomToString(nameAtom);
+    const reasons = grouped.get(name) ?? [];
 
-    grouped.set(name.value, [...reasons, reason]);
+    grouped.set(name, [...reasons, reason]);
   }
 
   const violations = [...grouped].map(([name, reasons]) => [
@@ -827,8 +838,8 @@ export function datetimeServerMayAccept(value) {
       "utc_offset",
     ]) &&
     Type.isTuple(microsecond) &&
-    microsecond.data.length === 2 &&
-    microsecond.data.every((term) => Type.isInteger(term))
+    Type.tupleSize(microsecond) === 2 &&
+    Type.tupleToArray(microsecond).every((term) => Type.isInteger(term))
   );
 }
 
@@ -858,7 +869,7 @@ export function typeValid(value, attributeType) {
 
     // JSON writes a non-finite number as null, so the server would store nothing in its place.
     case "float":
-      return Type.isFloat(value) && Number.isFinite(Number(value.value));
+      return Type.isFloat(value) && Number.isFinite(Type.floatToNumber(value));
 
     case "id":
       return idValue(value);
@@ -867,8 +878,8 @@ export function typeValid(value, attributeType) {
     case "integer":
       return (
         Type.isInteger(value) &&
-        value.value >= -9223372036854775808n &&
-        value.value <= 9223372036854775807n
+        Type.integerToBigInt(value) >= -9223372036854775808n &&
+        Type.integerToBigInt(value) <= 9223372036854775807n
       );
 
     // A NUL is valid UTF-8, and a PostgreSQL text column can't hold it.
@@ -904,24 +915,29 @@ function defaultStruct(type) {
 // None of new/2's refusals apply.
 // Deps: [Enum.to_list/1]
 function structWith(type, values) {
-  const struct = Type.cloneMap(defaultStruct(type));
+  const struct = defaultStruct(type);
   const list = Elixir_Enum["to_list/1"](values);
   const isProper = Type.isProperList(list);
+  const pairs = [];
+  let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
 
   // An improper tail is reached last, so what's wrong with an element before it is what raises.
-  for (const element of isProper ? list.data : list.data.slice(0, -1)) {
-    if (!Type.isTuple(element) || element.data.length !== 2) {
+  for (const element of Type.listItems(list)) {
+    if (headsLeft-- === 0) {
+      break;
+    }
+
+    if (!Type.isTuple(element) || Type.tupleSize(element) !== 2) {
       Interpreter.raiseFunctionClauseError(type, "-__struct__/1-inlined-0-", 2);
     }
 
-    const [key, value] = element.data;
-    const encodedKey = Type.encodeMapKey(key);
+    const [key, value] = Type.tupleToArray(element);
 
-    if (!Object.hasOwn(struct.data, encodedKey)) {
+    if (!Type.mapHas(struct, key)) {
       Interpreter.raiseFramelessError(["badkey", key]);
     }
 
-    struct.data[encodedKey] = [key, value];
+    pairs.push([key, value]);
   }
 
   if (!isProper) {
@@ -932,7 +948,7 @@ function structWith(type, values) {
     );
   }
 
-  return struct;
+  return Type.mapMerge(struct, Type.map(pairs));
 }
 
 function defineStructFunction(type, functionArityStr, fun) {
