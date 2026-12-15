@@ -1440,6 +1440,27 @@ export function narrowedInclude(query, name, narrow) {
   };
 }
 
+// A native record built from its own definition: nr:point{x = 1, y = 2}, exported, unless the
+// arguments say otherwise.
+export function nativeRecordFixture(
+  values = [Type.integer(1), Type.integer(2)],
+  {
+    module = "nr",
+    name = "point",
+    isExported = true,
+    fieldNames = ["x", "y"],
+  } = {},
+) {
+  const definition = Type.nativeRecordDefinition(
+    Type.atom(module),
+    Type.atom(name),
+    isExported,
+    fieldNames.map((fieldName) => Type.atom(fieldName)),
+  );
+
+  return Type.nativeRecord(definition, values);
+}
+
 export function putAction(component, action) {
   return Erlang_Maps["put/3"](Type.atom("next_action"), action, component);
 }

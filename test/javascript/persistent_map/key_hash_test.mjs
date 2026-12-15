@@ -4,6 +4,7 @@ import {
   assert,
   contextFixture,
   defineRuntimeGlobals,
+  nativeRecordFixture,
 } from "../support/helpers.mjs";
 
 import AtomOrder from "../../../assets/js/persistent_map/atom_order.mjs";
@@ -19,6 +20,7 @@ const atom = Type.atom;
 const float = Type.float;
 const integer = Type.integer;
 const list = Type.list;
+const record = nativeRecordFixture;
 const tuple = Type.tuple;
 
 function assertDifferent(term1, term2) {
@@ -50,6 +52,7 @@ describe("KeyHash", () => {
         list([integer(1), integer(2)]),
         tuple([integer(1), atom("b")]),
         Type.map([[atom("a"), integer(1)]]),
+        record(),
       ];
 
       for (const term of terms) {
@@ -121,6 +124,10 @@ describe("KeyHash", () => {
           tuple([integer(1), Type.bitstring("a")]),
           tuple([integer(1), Type.bitstring("a")]),
         );
+      });
+
+      it("native record", () => {
+        assertSame(record(), record());
       });
 
       it("map built in two key orders", () => {
@@ -244,6 +251,37 @@ describe("KeyHash", () => {
           tuple([integer(1), integer(2)]),
           list([integer(1), integer(2)]),
         );
+      });
+
+      it("native record vs tuple with the same values", () => {
+        assertDifferent(record(), tuple([integer(1), integer(2)]));
+      });
+
+      it("native records with different modules", () => {
+        assertDifferent(record(), record(undefined, {module: "other"}));
+      });
+
+      it("native records with different names", () => {
+        assertDifferent(record(), record(undefined, {name: "other"}));
+      });
+
+      it("native records with different exports", () => {
+        assertDifferent(record(), record(undefined, {isExported: false}));
+      });
+
+      it("native records with different field orders", () => {
+        assertDifferent(record(), record(undefined, {fieldNames: ["y", "x"]}));
+      });
+
+      it("native records with different field counts", () => {
+        assertDifferent(
+          record([integer(1)], {fieldNames: ["x"]}),
+          record([integer(1), integer(2)], {fieldNames: ["x", "y"]}),
+        );
+      });
+
+      it("native records with different values", () => {
+        assertDifferent(record(), record([integer(1), integer(3)]));
       });
 
       it("integers on either side of the signed 32-bit range edges", () => {

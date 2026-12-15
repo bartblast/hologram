@@ -15,6 +15,7 @@ import {
   buildWithClauseErrorMsg,
   contextFixture,
   defineRuntimeGlobals,
+  nativeRecordFixture,
   sinon,
   waitForEventLoop,
 } from "./support/helpers.mjs";
@@ -2741,6 +2742,98 @@ describe("Interpreter", () => {
         );
 
         assert.equal(result, 1);
+      });
+    });
+
+    // Probed on OTP 29
+    describe("native record type", () => {
+      const rec = nativeRecordFixture;
+      const compare = Interpreter.compareTerms;
+
+      it("native record > tuple", () => {
+        assert.equal(compare(rec(), Type.tuple([Type.integer(1)])), 1);
+      });
+
+      it("native record < list", () => {
+        assert.equal(compare(rec(), Type.list()), -1);
+      });
+
+      it("native record < bitstring", () => {
+        assert.equal(compare(rec(), Type.bitstring("")), -1);
+      });
+
+      it("records built from separate definitions are equal", () => {
+        assert.equal(compare(rec(), rec()), 0);
+      });
+
+      it("integer and float of the same value are equal inside", () => {
+        const record1 = rec([Type.integer(1), Type.integer(2)]);
+        const record2 = rec([Type.float(1.0), Type.integer(2)]);
+
+        assert.equal(compare(record1, record2), 0);
+      });
+
+      it("module decides first", () => {
+        const record1 = rec(undefined, {module: "a", name: "z"});
+        const record2 = rec(undefined, {module: "b", name: "a"});
+
+        assert.equal(compare(record1, record2), -1);
+        assert.equal(compare(record2, record1), 1);
+      });
+
+      it("name decides after module", () => {
+        const record1 = rec(undefined, {name: "a", isExported: true});
+        const record2 = rec(undefined, {name: "b", isExported: false});
+
+        assert.equal(compare(record1, record2), -1);
+        assert.equal(compare(record2, record1), 1);
+      });
+
+      it("export decides after name, not exported first", () => {
+        const record1 = rec([Type.integer(1), Type.integer(2)], {
+          isExported: false,
+          fieldNames: ["x", "y"],
+        });
+
+        const record2 = rec([Type.integer(1)], {
+          isExported: true,
+          fieldNames: ["x"],
+        });
+
+        assert.equal(compare(record1, record2), -1);
+        assert.equal(compare(record2, record1), 1);
+      });
+
+      it("field count decides after export", () => {
+        const record1 = rec([Type.integer(1)], {fieldNames: ["z"]});
+
+        const record2 = rec([Type.integer(1), Type.integer(2)], {
+          fieldNames: ["a", "b"],
+        });
+
+        assert.equal(compare(record1, record2), -1);
+        assert.equal(compare(record2, record1), 1);
+      });
+
+      it("field names in declaration order decide after field count", () => {
+        const record1 = rec([Type.integer(9), Type.integer(9)], {
+          fieldNames: ["b", "a"],
+        });
+
+        const record2 = rec([Type.integer(1), Type.integer(1)], {
+          fieldNames: ["b", "c"],
+        });
+
+        assert.equal(compare(record1, record2), -1);
+        assert.equal(compare(record2, record1), 1);
+      });
+
+      it("values in declaration order decide last", () => {
+        const record1 = rec([Type.integer(1), Type.integer(3)]);
+        const record2 = rec([Type.integer(2), Type.integer(1)]);
+
+        assert.equal(compare(record1, record2), -1);
+        assert.equal(compare(record2, record1), 1);
       });
     });
   });
@@ -6204,6 +6297,40 @@ describe("Interpreter", () => {
 
       assert.equal(result, 2);
     });
+
+    it("tuple", () => {
+      const result = Interpreter.getStructuralComparisonTypeOrder(Type.tuple());
+
+      assert.equal(result, 7);
+    });
+
+    it("native record", () => {
+      const result = Interpreter.getStructuralComparisonTypeOrder(
+        nativeRecordFixture(),
+      );
+
+      assert.equal(result, 8);
+    });
+
+    it("map", () => {
+      const result = Interpreter.getStructuralComparisonTypeOrder(Type.map());
+
+      assert.equal(result, 9);
+    });
+
+    it("list", () => {
+      const result = Interpreter.getStructuralComparisonTypeOrder(Type.list());
+
+      assert.equal(result, 10);
+    });
+
+    it("bitstring", () => {
+      const result = Interpreter.getStructuralComparisonTypeOrder(
+        Type.bitstring(""),
+      );
+
+      assert.equal(result, 11);
+    });
   });
 
   // Keep Elixir consistency tests in sync: test/elixir/hologram/ex_js_consistency/interpreter_test.exs ("inspect" section).
@@ -6663,6 +6790,50 @@ describe("Interpreter", () => {
       assert.equal(result, "#Port<0.11>");
     });
 
+    // The expected strings are what Elixir 1.20 on OTP 29 prints for the same terms.
+    describe("native record", () => {
+      it("on its own", () => {
+        const term = nativeRecordFixture([
+          Type.integer(1),
+          Type.bitstring("a"),
+        ]);
+        const result = Interpreter.inspect(term);
+
+        assert.equal(result, '#nr:point{x = 1,y = <<"a">>}');
+      });
+
+      it("inside a list", () => {
+        const term = Type.list([nativeRecordFixture(), Type.integer(3)]);
+        const result = Interpreter.inspect(term);
+
+        assert.equal(result, "[#nr:point{x = 1,y = 2}, 3]");
+      });
+
+      it("inside a list, over 80 chars", () => {
+        const record = nativeRecordFixture([
+          Type.bitstring("a".repeat(40)),
+          Type.bitstring("b".repeat(40)),
+        ]);
+
+        const result = Interpreter.inspect(
+          Type.list([record, Type.integer(1)]),
+        );
+
+        assert.equal(
+          result,
+          '[#nr:point{x = <<"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">>,\n' +
+            '          y = <<"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb">>}, 1]',
+        );
+      });
+
+      it("inside a map", () => {
+        const term = Type.map([[Type.atom("a"), nativeRecordFixture()]]);
+        const result = Interpreter.inspect(term);
+
+        assert.equal(result, "%{a: #nr:point{x = 1,y = 2}}");
+      });
+    });
+
     describe("reference", () => {
       it("client node", () => {
         const term = Type.reference(NodeTable.CLIENT_NODE, 4, [3, 2, 1]);
@@ -7017,6 +7188,50 @@ describe("Interpreter", () => {
     it("returns false for a boxed list compared to a boxed tuple with the same items", () => {
       const left = Type.list([Type.integer(1)]);
       const right = Type.tuple([Type.integer(1)]);
+
+      assert.isFalse(Interpreter.isEqual(left, right));
+    });
+
+    it("returns true for native records whose values are an integer and a float of the same value", () => {
+      const left = nativeRecordFixture([Type.integer(1), Type.integer(2)]);
+      const right = nativeRecordFixture([Type.float(1.0), Type.integer(2)]);
+
+      assert.isTrue(Interpreter.isEqual(left, right));
+    });
+
+    it("returns true for native records sharing a definition", () => {
+      const left = nativeRecordFixture();
+
+      const right = Type.nativeRecord(Type.nativeRecordDefinitionOf(left), [
+        Type.float(1.0),
+        Type.integer(2),
+      ]);
+
+      assert.isTrue(Interpreter.isEqual(left, right));
+    });
+
+    it("returns false for native records with different values", () => {
+      const left = nativeRecordFixture([Type.integer(1), Type.integer(2)]);
+      const right = nativeRecordFixture([Type.integer(1), Type.integer(3)]);
+
+      assert.isFalse(Interpreter.isEqual(left, right));
+    });
+
+    it("returns false for native records with the same values but different definitions", () => {
+      const left = nativeRecordFixture();
+      const right = nativeRecordFixture(undefined, {isExported: false});
+
+      assert.isFalse(Interpreter.isEqual(left, right));
+    });
+
+    it("returns false for a native record compared to a tuple", () => {
+      const left = nativeRecordFixture();
+
+      const right = Type.tuple([
+        Type.atom("point"),
+        Type.integer(1),
+        Type.integer(2),
+      ]);
 
       assert.isFalse(Interpreter.isEqual(left, right));
     });
@@ -7443,6 +7658,62 @@ describe("Interpreter", () => {
 
       it("both maps are empty", () => {
         assert.isTrue(isStrictlyEqual(Type.map(), Type.map()));
+      });
+    });
+
+    describe("native records", () => {
+      const rec = nativeRecordFixture;
+
+      it("equal, sharing a definition", () => {
+        const record1 = rec();
+
+        const record2 = Type.nativeRecord(
+          Type.nativeRecordDefinitionOf(record1),
+          [Type.integer(1), Type.integer(2)],
+        );
+
+        assert.isTrue(isStrictlyEqual(record1, record2));
+      });
+
+      it("equal, built from separate definitions", () => {
+        assert.isTrue(isStrictlyEqual(rec(), rec()));
+      });
+
+      it("integer and float of the same value inside", () => {
+        const record1 = rec([Type.integer(1), Type.integer(2)]);
+        const record2 = rec([Type.float(1.0), Type.integer(2)]);
+
+        assert.isFalse(isStrictlyEqual(record1, record2));
+      });
+
+      describe("not equal", () => {
+        it("different module", () => {
+          assert.isFalse(isStrictlyEqual(rec(), rec(undefined, {module: "a"})));
+        });
+
+        it("different name", () => {
+          assert.isFalse(isStrictlyEqual(rec(), rec(undefined, {name: "a"})));
+        });
+
+        it("different export", () => {
+          const record = rec(undefined, {isExported: false});
+          assert.isFalse(isStrictlyEqual(rec(), record));
+        });
+
+        it("different field order", () => {
+          const record = rec(undefined, {fieldNames: ["y", "x"]});
+          assert.isFalse(isStrictlyEqual(rec(), record));
+        });
+
+        it("different field count", () => {
+          const record = rec([Type.integer(1)], {fieldNames: ["x"]});
+          assert.isFalse(isStrictlyEqual(rec(), record));
+        });
+
+        it("different values", () => {
+          const record = rec([Type.integer(1), Type.integer(3)]);
+          assert.isFalse(isStrictlyEqual(rec(), record));
+        });
       });
     });
 

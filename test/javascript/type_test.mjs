@@ -4,6 +4,7 @@ import {
   assert,
   contextFixture,
   defineRuntimeGlobals,
+  nativeRecordFixture,
 } from "./support/helpers.mjs";
 
 import ERTS from "../../assets/js/erts.mjs";
@@ -821,6 +822,79 @@ describe("Type", () => {
         "tuple(atom(room),s1:a,s1:b,s1:c)",
       );
     });
+
+    describe("native record", () => {
+      it("encodes the definition and the values", () => {
+        assert.equal(
+          Type.encodeMapKey(nativeRecordFixture()),
+          'native_record(["nr","point",true,["x","y"]],integer(1),integer(2))',
+        );
+      });
+
+      it("encodes equal records built from separate definitions the same way", () => {
+        assert.equal(
+          Type.encodeMapKey(nativeRecordFixture()),
+          Type.encodeMapKey(nativeRecordFixture()),
+        );
+      });
+
+      it("encodes records with a different module differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(nativeRecordFixture()),
+          Type.encodeMapKey(nativeRecordFixture(undefined, {module: "other"})),
+        );
+      });
+
+      it("encodes records with a different name differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(nativeRecordFixture()),
+          Type.encodeMapKey(nativeRecordFixture(undefined, {name: "other"})),
+        );
+      });
+
+      it("encodes records with a different export differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(nativeRecordFixture()),
+          Type.encodeMapKey(
+            nativeRecordFixture(undefined, {isExported: false}),
+          ),
+        );
+      });
+
+      it("encodes records with a different field order differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(nativeRecordFixture()),
+          Type.encodeMapKey(
+            nativeRecordFixture(undefined, {fieldNames: ["y", "x"]}),
+          ),
+        );
+      });
+
+      it("encodes records with different values differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(nativeRecordFixture()),
+          Type.encodeMapKey(
+            nativeRecordFixture([Type.integer(1), Type.integer(3)]),
+          ),
+        );
+      });
+
+      it("encodes atoms that would join the same way as different map keys", () => {
+        const record1 = nativeRecordFixture([Type.integer(1)], {
+          module: 'a","b',
+          name: "c",
+          fieldNames: ["x"],
+        });
+
+        const record2 = nativeRecordFixture([Type.integer(1)], {
+          module: "a",
+          name: 'b","c',
+          fieldNames: ["x"],
+        });
+
+        assert.notEqual(Type.encodeMapKey(record1), Type.encodeMapKey(record2));
+      });
+    });
   });
 
   it("errorStruct()", () => {
@@ -1396,6 +1470,17 @@ describe("Type", () => {
     });
   });
 
+  describe("isNativeRecord()", () => {
+    it("returns true if the term is a native record", () => {
+      assert.isTrue(Type.isNativeRecord(nativeRecordFixture()));
+    });
+
+    it("returns false if the term is a tuple", () => {
+      const term = Type.tuple([Type.atom("point"), Type.integer(1)]);
+      assert.isFalse(Type.isNativeRecord(term));
+    });
+  });
+
   describe("isNativeValueStruct()", () => {
     it("returns true for a NativeValue struct", () => {
       const term = Type.nativeValueStruct("object", ERTS.uniqueReference());
@@ -1965,6 +2050,25 @@ describe("Type", () => {
   });
 
   describe("map()", () => {
+    it("native record keys", () => {
+      const map = Type.map([
+        [nativeRecordFixture(), Type.atom("a")],
+        [nativeRecordFixture(undefined, {isExported: false}), Type.atom("b")],
+        [nativeRecordFixture(), Type.atom("c")],
+      ]);
+
+      assert.equal(Type.mapSize(map), 2);
+      assert.deepStrictEqual(
+        Type.mapGet(map, nativeRecordFixture()),
+        Type.atom("c"),
+      );
+
+      assert.deepStrictEqual(
+        Type.mapGet(map, nativeRecordFixture(undefined, {isExported: false})),
+        Type.atom("b"),
+      );
+    });
+
     it("returns empty boxed map value", () => {
       const expected = {type: "map", data: {}};
 
@@ -2359,6 +2463,133 @@ describe("Type", () => {
     });
   });
 
+  describe("nativeRecord()", () => {
+    it("builds a native record from a definition and values", () => {
+      const definition = Type.nativeRecordDefinition(
+        Type.atom("nr"),
+        Type.atom("point"),
+        true,
+        [Type.atom("x"), Type.atom("y")],
+      );
+
+      const values = [Type.integer(1), Type.integer(2)];
+      const result = Type.nativeRecord(definition, values);
+
+      assert.equal(Type.typeOf(result), "native_record");
+      assert.equal(Type.nativeRecordDefinitionOf(result), definition);
+      assert.equal(Type.nativeRecordValues(result), values);
+    });
+
+    it("records built from the same definition share it", () => {
+      const record = nativeRecordFixture();
+      const definition = Type.nativeRecordDefinitionOf(record);
+
+      const result = Type.nativeRecord(definition, [
+        Type.integer(3),
+        Type.integer(4),
+      ]);
+
+      assert.equal(Type.nativeRecordDefinitionOf(result), definition);
+    });
+  });
+
+  describe("nativeRecordDefinition()", () => {
+    it("freezes the definition and its field names", () => {
+      const definition = Type.nativeRecordDefinitionOf(nativeRecordFixture());
+
+      assert.isTrue(Object.isFrozen(definition));
+      assert.isTrue(
+        Object.isFrozen(Type.nativeRecordFieldNames(nativeRecordFixture())),
+      );
+    });
+
+    it("copies the field names", () => {
+      const fieldNames = [Type.atom("x")];
+
+      const record = Type.nativeRecord(
+        Type.nativeRecordDefinition(
+          Type.atom("nr"),
+          Type.atom("point"),
+          true,
+          fieldNames,
+        ),
+        [Type.integer(1)],
+      );
+
+      fieldNames.push(Type.atom("y"));
+
+      assert.deepStrictEqual(Type.nativeRecordFieldNames(record), [
+        Type.atom("x"),
+      ]);
+    });
+
+    it("allows a record with no fields", () => {
+      const record = nativeRecordFixture([], {fieldNames: []});
+
+      assert.deepStrictEqual(Type.nativeRecordFieldNames(record), []);
+      assert.deepStrictEqual(Type.nativeRecordValues(record), []);
+    });
+  });
+
+  it("nativeRecordFieldNames()", () => {
+    assert.deepStrictEqual(Type.nativeRecordFieldNames(nativeRecordFixture()), [
+      Type.atom("x"),
+      Type.atom("y"),
+    ]);
+  });
+
+  describe("nativeRecordGet()", () => {
+    it("returns the value of each field", () => {
+      const record = nativeRecordFixture();
+
+      assert.deepStrictEqual(
+        Type.nativeRecordGet(record, "x"),
+        Type.integer(1),
+      );
+
+      assert.deepStrictEqual(
+        Type.nativeRecordGet(record, "y"),
+        Type.integer(2),
+      );
+    });
+
+    it("returns undefined for a field the record doesn't have", () => {
+      assert.isUndefined(Type.nativeRecordGet(nativeRecordFixture(), "z"));
+    });
+  });
+
+  describe("nativeRecordIsExported()", () => {
+    it("exported", () => {
+      assert.isTrue(Type.nativeRecordIsExported(nativeRecordFixture()));
+    });
+
+    it("not exported", () => {
+      const record = nativeRecordFixture(undefined, {isExported: false});
+      assert.isFalse(Type.nativeRecordIsExported(record));
+    });
+  });
+
+  it("nativeRecordModule()", () => {
+    assert.deepStrictEqual(
+      Type.nativeRecordModule(nativeRecordFixture()),
+      Type.atom("nr"),
+    );
+  });
+
+  it("nativeRecordName()", () => {
+    assert.deepStrictEqual(
+      Type.nativeRecordName(nativeRecordFixture()),
+      Type.atom("point"),
+    );
+  });
+
+  it("nativeRecordValues()", () => {
+    assert.deepStrictEqual(Type.nativeRecordValues(nativeRecordFixture()), [
+      Type.integer(1),
+      Type.integer(2),
+    ]);
+  });
+
   describe("nativeValueStruct()", () => {
     it("object type with reference value", () => {
       const ref = ERTS.uniqueReference();
@@ -2663,6 +2894,10 @@ describe("Type", () => {
 
     it("map", () => {
       assert.equal(Type.typeOf(Type.map()), "map");
+    });
+
+    it("native record", () => {
+      assert.equal(Type.typeOf(nativeRecordFixture()), "native_record");
     });
 
     it("pid", () => {

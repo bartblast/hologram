@@ -36,6 +36,7 @@ ruleTester.run("no-term-field-access", rule, {
     "x[`data`]",
 
     "Type.listToArray(list)",
+    "Type.nativeRecordValues(record)",
 
     // Calls to the accessor modules
     "Bitstring.leftoverBitCount(b)",
@@ -62,6 +63,12 @@ ruleTester.run("no-term-field-access", rule, {
     {code: "x.text", errors: [fieldError("text")]},
     {code: "x.leftoverBitCount", errors: [fieldError("leftoverBitCount")]},
     {code: "x.hex", errors: [fieldError("hex")]},
+    {code: "x.recordDefinition", errors: [fieldError("recordDefinition")]},
+    {code: "x.fieldValues", errors: [fieldError("fieldValues")]},
+    {
+      code: "const {recordDefinition, fieldValues} = record",
+      errors: [fieldError("recordDefinition"), fieldError("fieldValues")],
+    },
     {code: "list?.data", errors: [fieldError("data")]},
     {code: 'tuple["data"]', errors: [fieldError("data")]},
     {code: "term.data = x", errors: [fieldError("data")]},
@@ -98,5 +105,9 @@ ruleTester.run("no-term-field-access", rule, {
     {code: '({["type"]: "map", data})', errors: [literalError]},
     {code: '({type: "atom", value: "x"})', errors: [literalError]},
     {code: '({type: "pid", node, segments, origin})', errors: [literalError]},
+    {
+      code: '({type: "native_record", recordDefinition, fieldValues})',
+      errors: [literalError],
+    },
   ],
 });
