@@ -1104,6 +1104,20 @@ describe("Bitstring", () => {
       );
     });
 
+    it("keeps the byte order mark of a bitstring built from text starting with it", () => {
+      const bs1 = Bitstring.fromText("\uFEFFa");
+      const bs2 = Bitstring.fromText("b");
+
+      const result = Bitstring.concat([bs1, bs2]);
+
+      assert.equal(Bitstring.toText(result), "\uFEFFab");
+
+      assert.deepStrictEqual(
+        Bitstring.toBytes(result),
+        new Uint8Array([0xef, 0xbb, 0xbf, 97, 98]),
+      );
+    });
+
     it("skips empty bitstrings with no bits", () => {
       const bs1 = Bitstring.fromBytes([1, 2]);
       const bs2 = Bitstring.fromBytes([]);

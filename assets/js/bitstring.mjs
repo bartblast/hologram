@@ -239,12 +239,12 @@ export default class Bitstring {
 
     // Fast path: if all bitstrings hold decoded text join them
     // (text is false once the bytes failed to decode, so only a string takes it)
-    // A bitstring starting with a byte order mark is left out, since the decoder drops the mark
-    // from the text it takes from the bytes.
+    // A bitstring whose bytes start with a byte order mark its text lacks is left out, since the
+    // decoder drops the mark from the text it takes from the bytes.
     // Notice: this also covers the case when an empty array is given (an empty bitstring is returned)
     if (
       bitstrings.every(
-        (bs) => typeof bs.text === "string" && !$.#hasByteOrderMark(bs),
+        (bs) => typeof bs.text === "string" && !$.#textLacksByteOrderMark(bs),
       )
     ) {
       const text = bitstrings.map((bs) => bs.text).join("");
@@ -1738,11 +1738,7 @@ export default class Bitstring {
 
   // Whether the bitstring starts with a byte order mark, in its text or in its bytes. The text of a
   // bitstring built from bytes has already lost the mark, so the bytes are checked as well.
-  static #hasByteOrderMark(bitstring) {
-    if (bitstring.text.startsWith("\uFEFF")) {
-      return true;
-    }
-
+  static #bytesStartWithByteOrderMark(bitstring) {
     const bytes = bitstring.bytes;
 
     return (
@@ -1751,6 +1747,20 @@ export default class Bitstring {
       bytes[0] === 0xef &&
       bytes[1] === 0xbb &&
       bytes[2] === 0xbf
+    );
+  }
+
+  static #textLacksByteOrderMark(bitstring) {
+    return (
+      !bitstring.text.startsWith("\uFEFF") &&
+      $.#bytesStartWithByteOrderMark(bitstring)
+    );
+  }
+
+  static #hasByteOrderMark(bitstring) {
+    return (
+      bitstring.text.startsWith("\uFEFF") ||
+      $.#bytesStartWithByteOrderMark(bitstring)
     );
   }
 
