@@ -130,12 +130,19 @@ function callResult(moduleProxy, name, args) {
       return {missing: error.mfa};
     }
 
-    return {
-      crash:
-        error instanceof Error
-          ? `${error.name}: ${error.message}`
-          : String(error),
-    };
+    return {crash: crashText(error)};
+  }
+}
+
+// Formatting a thrown value can throw too, like String() on an object without a prototype, so a
+// fixed text stands in, leaving the later calls running.
+function crashText(error) {
+  try {
+    return error instanceof Error
+      ? `${error.name}: ${error.message}`
+      : String(error);
+  } catch {
+    return "unformattable thrown value";
   }
 }
 

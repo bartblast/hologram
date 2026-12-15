@@ -171,6 +171,19 @@ defmodule Hologram.Test.BytecodeRunnerTest do
            ]
   end
 
+  test "a thrown value that can't be formatted crashes its call only", %{tmp_dir: tmp_dir} do
+    setup_js = """
+    Interpreter.defineErlangFunction("bytecode_runner_test_identity", "id", 1, (x0) => {
+      if (x0.value === "bad") throw Object.create(null);
+      return x0;
+    });
+    """
+
+    assert run_js(compile_erlang(@identity_source), [{:id, [:bad]}, {:id, [:a]}], tmp_dir,
+             setup_js: setup_js
+           ) == [{:crash, "unformattable thrown value"}, {:ok, :a}]
+  end
+
   test "a call reaching an import the client lacks gives missing", %{tmp_dir: tmp_dir} do
     source = """
     -module(bytecode_runner_test_missing).
