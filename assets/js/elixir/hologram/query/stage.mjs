@@ -64,6 +64,39 @@ const WIDENINGS = [
   ["integer", "float"],
 ];
 
+// Whether every item of a list passes the check.
+function everyItem(list, fn) {
+  for (const item of Type.listItems(list)) {
+    if (!fn(item)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+// The first item of a list that passes the check, or undefined.
+function findItem(list, fn) {
+  for (const item of Type.listItems(list)) {
+    if (fn(item)) {
+      return item;
+    }
+  }
+
+  return undefined;
+}
+
+// Whether any item of a list passes the check.
+function someItem(list, fn) {
+  for (const item of Type.listItems(list)) {
+    if (fn(item)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 // The names an attribute may be ordered or read by - declared and system alike, sorted, the way
 // the model bakes them. Reference fields are deliberately absent, as they are on the server: a
 // relationship is followed, not ordered by.
@@ -75,7 +108,7 @@ function attributeNames(entityType) {
 // value.
 function attributeOperand(value) {
   if (isAttributeOperand(value)) {
-    return value.data[1];
+    return Type.tupleGet(value, 1);
   }
 
   if (
@@ -84,14 +117,17 @@ function attributeOperand(value) {
       ...EQUALITY_OPERATORS,
       ...ORDERING_OPERATORS,
       ...SEARCH_OPERATORS,
-    ].includes(value.data[0].value) &&
-    isAttributeOperand(value.data[1])
+    ].includes(Type.tupleGet(value, 0).value) &&
+    isAttributeOperand(Type.tupleGet(value, 1))
   ) {
-    return value.data[1].data[1];
+    return Type.tupleGet(Type.tupleGet(value, 1), 1);
   }
 
-  if (isSearchWithOptions(value) && isAttributeOperand(value.data[1])) {
-    return value.data[1].data[1];
+  if (
+    isSearchWithOptions(value) &&
+    isAttributeOperand(Type.tupleGet(value, 1))
+  ) {
+    return Type.tupleGet(Type.tupleGet(value, 1), 1);
   }
 
   return null;
@@ -242,14 +278,14 @@ function derivedValueTypes(entityType) {
 // One alternative says what its predicates say alone, and an empty one says nothing at all - it
 // would make the disjunction hold for every row - so neither is a disjunction, as on the server.
 function disjunctionClause(alternatives, scope, hints) {
-  if (alternatives.data.length < 2) {
+  if (Type.listLength(alternatives) < 2) {
     Interpreter.raiseMisuseError(
       `a disjunction takes a list of at least two predicate lists, got: ${Interpreter.inspect(alternatives)}`,
     );
   }
 
-  for (const alternative of alternatives.data) {
-    if (!isPredicateList(alternative) || alternative.data.length === 0) {
+  for (const alternative of Type.listItems(alternatives)) {
+    if (!isPredicateList(alternative) || Type.isEmptyList(alternative)) {
       Interpreter.raiseMisuseError(
         `an alternative of a disjunction is a non-empty list of name and value pairs, got: ${Interpreter.inspect(alternative)}`,
       );
@@ -257,8 +293,10 @@ function disjunctionClause(alternatives, scope, hints) {
   }
 
   return {
-    or: alternatives.data.map((alternative) =>
-      alternative.data.flatMap((pair) => entryClauses(pair, scope, hints)),
+    or: Array.from(Type.listItems(alternatives), (alternative) =>
+      Array.from(Type.listItems(alternative), (pair) =>
+        entryClauses(pair, scope, hints),
+      ).flat(),
     ),
   };
 }
@@ -325,13 +363,13 @@ function entityTypeOf(entity, stage) {
 // makes it, an operand's row hint handed to the triple. A key's fix is about a comparison with a
 // name, the only one the macros leave it for, so a membership of the same name doesn't take it.
 function entryClauses(pair, scope, hints) {
-  const [name, value] = pair.data;
+  const [name, value] = Type.tupleToArray(pair);
 
   if (
     Type.isAtom(name) &&
     name.value === "or" &&
     Type.isList(value) &&
-    value.data.every(Type.isList)
+    everyItem(value, Type.isList)
   ) {
     return [disjunctionClause(value, scope, hints)];
   }
@@ -359,7 +397,7 @@ function entryClauses(pair, scope, hints) {
     const otherName = localName(other);
 
     if (isPath(otherName)) {
-      validatePathHop(otherName.data[0], otherType, operandFix);
+      validatePathHop(Type.listHead(otherName), otherType, operandFix);
     } else {
       validateOperandName(other, otherType, operandFix);
     }
@@ -380,7 +418,9 @@ function entryClauses(pair, scope, hints) {
     rowHint(hints, "operand", other, otherType, scope);
 
   if (operandRowHint) {
-    const operator = isAttributeOperand(value) ? "==" : value.data[0].value;
+    const operator = isAttributeOperand(value)
+      ? "=="
+      : Type.tupleGet(value, 0).value;
 
     return [
       attributeTriple(name, operator, other, entityType, scope, operandRowHint),
@@ -434,7 +474,9 @@ function orderEntries(spec, entityType, hints) {
   }
 
   if (Type.isList(spec)) {
-    return spec.data.map((entry) => orderEntry(entry, entityType, hints));
+    return Array.from(Type.listItems(spec), (entry) =>
+      orderEntry(entry, entityType, hints),
+    );
   }
 
   Interpreter.raiseMisuseError(
@@ -453,10 +495,10 @@ function orderEntry(entry, entityType, hints) {
 
   if (
     Type.isTuple(entry) &&
-    entry.data.length === 2 &&
-    Type.isAtom(entry.data[0])
+    Type.tupleSize(entry) === 2 &&
+    Type.isAtom(Type.tupleGet(entry, 0))
   ) {
-    const [name, direction] = entry.data;
+    const [name, direction] = Type.tupleToArray(entry);
 
     validateAttributeName(name, entityType, "ordered", sortHint(hints, name));
 
@@ -500,19 +542,20 @@ function holdsActorLeaf(value) {
     return true;
   }
 
-  return (
-    (Type.isList(value) || Type.isTuple(value)) &&
-    value.data.some(holdsActorLeaf)
-  );
+  if (Type.isList(value)) {
+    return someItem(value, holdsActorLeaf);
+  }
+
+  return Type.isTuple(value) && Type.tupleToArray(value).some(holdsActorLeaf);
 }
 
 function includeHint(hints, name) {
-  const entry = hints.data.find((hint) => {
+  const entry = findItem(hints, (hint) => {
     if (!isHintTuple(hint)) {
       return false;
     }
 
-    const [position, depth, hintName, fix] = hint.data;
+    const [position, depth, hintName, fix] = Type.tupleToArray(hint);
 
     return (
       position.value === "include" &&
@@ -522,7 +565,7 @@ function includeHint(hints, name) {
     );
   });
 
-  return entry ? Bitstring.toText(entry.data[3]) : null;
+  return entry ? Bitstring.toText(Type.tupleGet(entry, 3)) : null;
 }
 
 // A derived field holding a value is included with nothing under it, as null. Any other name is
@@ -565,7 +608,7 @@ function includeSpecEntry(term, entry, hints) {
   }
 
   if (isConstraintTuple(entry)) {
-    const [name, spec] = entry.data;
+    const [name, spec] = Type.tupleToArray(entry);
 
     if (Type.isAnonymousFunction(spec)) {
       Interpreter.raiseMisuseError(
@@ -597,11 +640,11 @@ function inspectEnumValues(values) {
 // written.
 function inspectName(name) {
   if (isOuterName(name)) {
-    return inspectName(name.data[2]);
+    return inspectName(Type.tupleGet(name, 2));
   }
 
   return isPath(name)
-    ? name.data.map((atom) => atom.value).join(".")
+    ? Array.from(Type.listItems(name), (atom) => atom.value).join(".")
     : Interpreter.inspect(name);
 }
 
@@ -610,9 +653,10 @@ function inspectName(name) {
 function isActorLeaf(value) {
   return (
     Type.isTuple(value) &&
-    value.data.length === 1 &&
-    Type.isAtom(value.data[0]) &&
-    (value.data[0].value === "actor" || value.data[0].value === "logged_in")
+    Type.tupleSize(value) === 1 &&
+    Type.isAtom(Type.tupleGet(value, 0)) &&
+    (Type.tupleGet(value, 0).value === "actor" ||
+      Type.tupleGet(value, 0).value === "logged_in")
   );
 }
 
@@ -621,12 +665,12 @@ function isActorLeaf(value) {
 function isAttributeOperand(value) {
   return (
     Type.isTuple(value) &&
-    value.data.length === 2 &&
-    Type.isAtom(value.data[0]) &&
-    value.data[0].value === "attribute" &&
-    (Type.isAtom(value.data[1]) ||
-      Type.isList(value.data[1]) ||
-      isOuterTuple(value.data[1]))
+    Type.tupleSize(value) === 2 &&
+    Type.isAtom(Type.tupleGet(value, 0)) &&
+    Type.tupleGet(value, 0).value === "attribute" &&
+    (Type.isAtom(Type.tupleGet(value, 1)) ||
+      Type.isList(Type.tupleGet(value, 1)) ||
+      isOuterTuple(Type.tupleGet(value, 1)))
   );
 }
 
@@ -634,7 +678,9 @@ function isAttributeOperand(value) {
 // list of them from a list of plain values.
 function isConstraintTuple(value) {
   return (
-    Type.isTuple(value) && value.data.length === 2 && Type.isAtom(value.data[0])
+    Type.isTuple(value) &&
+    Type.tupleSize(value) === 2 &&
+    Type.isAtom(Type.tupleGet(value, 0))
   );
 }
 
@@ -669,9 +715,9 @@ function isEntityStruct(value) {
 function isHintTuple(hint) {
   return (
     Type.isTuple(hint) &&
-    hint.data.length === 5 &&
-    Type.isAtom(hint.data[0]) &&
-    Type.isInteger(hint.data[1])
+    Type.tupleSize(hint) === 5 &&
+    Type.isAtom(Type.tupleGet(hint, 0)) &&
+    Type.isInteger(Type.tupleGet(hint, 1))
   );
 }
 
@@ -680,8 +726,8 @@ function isHintTuple(hint) {
 function isOuterName(value) {
   return (
     isOuterTuple(value) &&
-    Type.isInteger(value.data[1]) &&
-    (Type.isAtom(value.data[2]) || isPath(value.data[2]))
+    Type.isInteger(Type.tupleGet(value, 1)) &&
+    (Type.isAtom(Type.tupleGet(value, 2)) || isPath(Type.tupleGet(value, 2)))
   );
 }
 
@@ -689,9 +735,9 @@ function isOuterName(value) {
 function isOuterTuple(value) {
   return (
     Type.isTuple(value) &&
-    value.data.length === 3 &&
-    Type.isAtom(value.data[0]) &&
-    value.data[0].value === "outer"
+    Type.tupleSize(value) === 3 &&
+    Type.isAtom(Type.tupleGet(value, 0)) &&
+    Type.tupleGet(value, 0).value === "outer"
   );
 }
 
@@ -699,7 +745,9 @@ function isOuterTuple(value) {
 // the row they lead to.
 function isPath(name) {
   return (
-    Type.isList(name) && name.data.length >= 2 && name.data.every(Type.isAtom)
+    Type.isList(name) &&
+    Type.listLength(name) >= 2 &&
+    everyItem(name, Type.isAtom)
   );
 }
 
@@ -714,13 +762,14 @@ function isPlainValue(value) {
 function isPredicateList(value) {
   return (
     Type.isList(value) &&
-    value.data.every(
+    everyItem(
+      value,
       (entry) =>
         Type.isTuple(entry) &&
-        entry.data.length === 2 &&
-        (Type.isAtom(entry.data[0]) ||
-          isPath(entry.data[0]) ||
-          isOuterName(entry.data[0])),
+        Type.tupleSize(entry) === 2 &&
+        (Type.isAtom(Type.tupleGet(entry, 0)) ||
+          isPath(Type.tupleGet(entry, 0)) ||
+          isOuterName(Type.tupleGet(entry, 0))),
     )
   );
 }
@@ -729,9 +778,10 @@ function isPredicateList(value) {
 function isQuantifierValue(value) {
   return (
     Type.isTuple(value) &&
-    value.data.length === 2 &&
-    Type.isList(value.data[1]) &&
-    (Type.isList(value.data[0]) || isOuterTuple(value.data[0]))
+    Type.tupleSize(value) === 2 &&
+    Type.isList(Type.tupleGet(value, 1)) &&
+    (Type.isList(Type.tupleGet(value, 0)) ||
+      isOuterTuple(Type.tupleGet(value, 0)))
   );
 }
 
@@ -745,9 +795,9 @@ function isQueryTerm(value) {
 function isSearchWithOptions(value) {
   return (
     Type.isTuple(value) &&
-    value.data.length === 3 &&
-    Type.isAtom(value.data[0]) &&
-    SEARCH_OPERATORS.includes(value.data[0].value)
+    Type.tupleSize(value) === 3 &&
+    Type.isAtom(Type.tupleGet(value, 0)) &&
+    SEARCH_OPERATORS.includes(Type.tupleGet(value, 0).value)
   );
 }
 
@@ -764,7 +814,7 @@ function isStruct(value, name) {
 // A list is either a membership shorthand or a conjunction of operator tuples - never a mix,
 // since the two read the same at a glance and mean opposite things.
 function listTriples(name, list, entityType, scope) {
-  const values = list.data;
+  const values = Type.listToArray(list);
 
   if (values.length === 0) {
     Interpreter.raiseMisuseError(
@@ -797,7 +847,7 @@ function listTriples(name, list, entityType, scope) {
 
 // A name as the row it lives on declares it - an attribute or a path - whichever row that is.
 function localName(name) {
-  return isOuterTuple(name) ? name.data[2] : name;
+  return isOuterTuple(name) ? Type.tupleGet(name, 2) : name;
 }
 
 function membershipValues(values, name, entityType) {
@@ -828,12 +878,12 @@ function mergedSubTerm(included, subTerm) {
 function nameHint(hints, position, name, scope) {
   const depth = scope.length - 1;
 
-  const entry = hints.data.find((hint) => {
+  const entry = findItem(hints, (hint) => {
     if (!isHintTuple(hint)) {
       return false;
     }
 
-    const [hintPosition, hintDepth, hintName, fix] = hint.data;
+    const [hintPosition, hintDepth, hintName, fix] = Type.tupleToArray(hint);
 
     return (
       hintPosition.value === position &&
@@ -843,7 +893,7 @@ function nameHint(hints, position, name, scope) {
     );
   });
 
-  return entry ? Bitstring.toText(entry.data[3]) : null;
+  return entry ? Bitstring.toText(Type.tupleGet(entry, 3)) : null;
 }
 
 // The type of what a name reads: an attribute's, or the one a path ends at.
@@ -860,7 +910,7 @@ function nameTypeOf(scope, name) {
     return scope[0];
   }
 
-  const levelsTerm = name.data[1];
+  const levelsTerm = Type.tupleGet(name, 1);
   const rowsAbove = scope.length - 1;
 
   const levels = Type.isInteger(levelsTerm) ? Number(levelsTerm.value) : null;
@@ -878,10 +928,15 @@ function nameTypeOf(scope, name) {
 // above with how many quantifiers out it lies.
 function nameValue(name) {
   if (isOuterTuple(name)) {
-    return {outer: Number(name.data[1].value), name: nameValue(name.data[2])};
+    return {
+      outer: Number(Type.tupleGet(name, 1).value),
+      name: nameValue(Type.tupleGet(name, 2)),
+    };
   }
 
-  return isPath(name) ? name.data.map((atom) => atom.value) : name.value;
+  return isPath(name)
+    ? Array.from(Type.listItems(name), (atom) => atom.value)
+    : name.value;
 }
 
 // A to-one embeds one row, and a derived field's rows are the ones its definition states, so
@@ -926,7 +981,7 @@ function normalizedTerm(term) {
 }
 
 function operatorTriples(name, tuple, entityType, scope) {
-  const [operatorAtom, operand] = tuple.data;
+  const [operatorAtom, operand] = Type.tupleToArray(tuple);
   const operator = operatorAtom.value;
 
   if (isStruct(operand, "Range") && operator === "in") {
@@ -940,7 +995,13 @@ function operatorTriples(name, tuple, entityType, scope) {
       SEARCH_OPERATORS.includes(operator))
   ) {
     return [
-      attributeTriple(name, operator, operand.data[1], entityType, scope),
+      attributeTriple(
+        name,
+        operator,
+        Type.tupleGet(operand, 1),
+        entityType,
+        scope,
+      ),
     ];
   }
 
@@ -964,7 +1025,7 @@ function operatorTriples(name, tuple, entityType, scope) {
       [
         nameValue(name),
         operator,
-        membershipValues(operand.data, name, entityType),
+        membershipValues(Type.listToArray(operand), name, entityType),
       ],
     ];
   }
@@ -1000,7 +1061,9 @@ function predicateTriples(name, value, entityType, scope) {
   }
 
   if (isAttributeOperand(value)) {
-    return [attributeTriple(name, "==", value.data[1], entityType, scope)];
+    return [
+      attributeTriple(name, "==", Type.tupleGet(value, 1), entityType, scope),
+    ];
   }
 
   if (isConstraintTuple(value)) {
@@ -1010,7 +1073,7 @@ function predicateTriples(name, value, entityType, scope) {
   // An exact search is checked as the loose one, so that a refusal names the operator as it was
   // written, and only the triple holds the exact operator.
   if (isSearchWithOptions(value)) {
-    const [operator, operand, opts] = value.data;
+    const [operator, operand, opts] = Type.tupleToArray(value);
     const tripleOperator = searchOperator(name, operator.value, opts);
 
     const [[tripleName, , tripleOperand]] = operatorTriples(
@@ -1043,7 +1106,7 @@ function predicateTriples(name, value, entityType, scope) {
 // The source decides the related type the predicates are about, and the rows above them stay in
 // the scope, nearest first.
 function quantifierClause(scope, quantifier, value, hints) {
-  const [source, predicates] = value.data;
+  const [source, predicates] = Type.tupleToArray(value);
   const {entityType: sourceType, hops} = sourceStart(scope, source);
   const relatedType = validateSource(hops, sourceType);
 
@@ -1053,7 +1116,7 @@ function quantifierClause(scope, quantifier, value, hints) {
     );
   }
 
-  if (quantifier === "all" && predicates.data.length === 0) {
+  if (quantifier === "all" && Type.isEmptyList(predicates)) {
     Interpreter.raiseMisuseError(
       `all takes a condition - all over no condition says nothing, got: ${Interpreter.inspect(value)}`,
     );
@@ -1062,9 +1125,9 @@ function quantifierClause(scope, quantifier, value, hints) {
   const innerScope = [relatedType, ...scope];
 
   return {
-    filter: predicates.data.flatMap((pair) =>
+    filter: Array.from(Type.listItems(predicates), (pair) =>
       entryClauses(pair, innerScope, hints),
-    ),
+    ).flat(),
     quantifier,
     source: sourceValue(source),
   };
@@ -1116,7 +1179,7 @@ function rowHint(hints, position, name, rowType, scope) {
   const local = localName(name);
 
   if (
-    hints.data.length === 0 ||
+    Type.listLength(hints) === 0 ||
     !Type.isAtom(local) ||
     filterableNames(rowType).includes(local.value)
   ) {
@@ -1125,23 +1188,28 @@ function rowHint(hints, position, name, rowType, scope) {
 
   const depth = scope.length - 1;
 
-  const spellingLists = hints.data
-    .filter(
-      (hint) =>
-        isHintTuple(hint) &&
-        hint.data[0].value === position &&
-        Number(hint.data[1].value) === depth &&
-        Interpreter.isStrictlyEqual(hint.data[2], name) &&
-        Type.isList(hint.data[4]) &&
-        hint.data[4].data.length > 0,
-    )
-    .map((hint) => hint.data[4].data);
+  const spellingLists = [];
+
+  for (const hint of Type.listItems(hints)) {
+    if (
+      isHintTuple(hint) &&
+      Type.tupleGet(hint, 0).value === position &&
+      Number(Type.tupleGet(hint, 1).value) === depth &&
+      Interpreter.isStrictlyEqual(Type.tupleGet(hint, 2), name) &&
+      Type.isList(Type.tupleGet(hint, 4)) &&
+      !Type.isEmptyList(Type.tupleGet(hint, 4))
+    ) {
+      spellingLists.push(Type.listToArray(Type.tupleGet(hint, 4)));
+    }
+  }
 
   if (spellingLists.length === 0) {
     return null;
   }
 
-  const ownLevel = isOuterTuple(name) ? Number(name.data[1].value) : 0;
+  const ownLevel = isOuterTuple(name)
+    ? Number(Type.tupleGet(name, 1).value)
+    : 0;
   const levels = Math.max(...spellingLists.map((list) => list.length));
 
   for (let level = 0; level < levels; level++) {
@@ -1196,7 +1264,7 @@ function reachedNameType(scope, name) {
     return scope[0];
   }
 
-  const levelsTerm = name.data[1];
+  const levelsTerm = Type.tupleGet(name, 1);
   const levels = Type.isInteger(levelsTerm) ? Number(levelsTerm.value) : null;
 
   return levels !== null && levels >= 1 && levels < scope.length
@@ -1289,12 +1357,12 @@ function setViewBound(query, field, value) {
 }
 
 function sortHint(hints, name) {
-  const entry = hints.data.find((hint) => {
+  const entry = findItem(hints, (hint) => {
     if (!isHintTuple(hint)) {
       return false;
     }
 
-    const [position, depth, hintName, fix] = hint.data;
+    const [position, depth, hintName, fix] = Type.tupleToArray(hint);
 
     return (
       position.value === "sort" &&
@@ -1304,7 +1372,7 @@ function sortHint(hints, name) {
     );
   });
 
-  return entry ? Bitstring.toText(entry.data[3]) : null;
+  return entry ? Bitstring.toText(Type.tupleGet(entry, 3)) : null;
 }
 
 function sortedClause(clause) {
@@ -1342,19 +1410,22 @@ function sortedFilter(filter) {
 // Where a source starts: the row the quantifier is about, or for {:outer, levels, hops} the row
 // that many quantifiers out.
 function sourceStart(scope, source) {
-  const hops = isOuterTuple(source) ? source.data[2] : source;
+  const hops = isOuterTuple(source) ? Type.tupleGet(source, 2) : source;
 
   if (
     !Type.isList(hops) ||
-    hops.data.length === 0 ||
-    !hops.data.every(Type.isAtom)
+    Type.isEmptyList(hops) ||
+    !everyItem(hops, Type.isAtom)
   ) {
     Interpreter.raiseMisuseError(
       `a quantifier's source is a list of relationship names, or {:outer, levels, list}, got: ${Interpreter.inspect(source)}`,
     );
   }
 
-  return {entityType: nameTypeOf(scope, source), hops: hops.data};
+  return {
+    entityType: nameTypeOf(scope, source),
+    hops: Type.listToArray(hops),
+  };
 }
 
 // A source as the term spells it: its relationships in order, or those of a row above with how
@@ -1362,26 +1433,29 @@ function sourceStart(scope, source) {
 function sourceValue(source) {
   if (isOuterTuple(source)) {
     return {
-      outer: Number(source.data[1].value),
-      name: source.data[2].data.map((atom) => atom.value),
+      outer: Number(Type.tupleGet(source, 1).value),
+      name: Array.from(
+        Type.listItems(Type.tupleGet(source, 2)),
+        (atom) => atom.value,
+      ),
     };
   }
 
-  return source.data.map((atom) => atom.value);
+  return Array.from(Type.listItems(source), (atom) => atom.value);
 }
 
 // Where a name is declared: an attribute on the queried type, a path's last name on the type its
 // relationships lead to. The path is validated before anything asks.
 function subject(entityType, name) {
   if (isOuterTuple(name)) {
-    return subject(entityType, name.data[2]);
+    return subject(entityType, Type.tupleGet(name, 2));
   }
 
   if (!isPath(name)) {
     return {entityType, name: name.value};
   }
 
-  const names = name.data.map((atom) => atom.value);
+  const names = Array.from(Type.listItems(name), (atom) => atom.value);
 
   return {
     entityType: Model.pathTarget(entityType, names.slice(0, -1)),
@@ -1437,19 +1511,22 @@ function termFromStruct(struct) {
 
   const clauses = structField("filter");
 
-  if (clauses.data.length > 0) {
-    term = stages["filter/2"](term, Type.list(clauses.data.map(structClause)));
+  if (Type.listLength(clauses) > 0) {
+    term = stages["filter/2"](
+      term,
+      Type.list(Array.from(Type.listItems(clauses), structClause)),
+    );
   }
 
   const includeSpec = structIncludeSpec(structField("include"));
 
-  if (includeSpec.data.length > 0) {
+  if (!Type.isEmptyList(includeSpec)) {
     term = stages["include/2"](term, includeSpec);
   }
 
   const sort = structField("sort");
 
-  if (sort.data.length > 0) {
+  if (Type.listLength(sort) > 0) {
     term = stages["sort/2"](term, sort);
   }
 
@@ -1468,8 +1545,8 @@ function termFromStruct(struct) {
 // source with its clause list, or a triple, written as its name and an operator tuple - an exact
 // search's with the option that asks for it.
 function structClause(clause) {
-  if (clause.data.length === 3) {
-    const [name, operator, value] = clause.data;
+  if (Type.tupleSize(clause) === 3) {
+    const [name, operator, value] = Type.tupleToArray(clause);
 
     const writtenOperator = SEARCH_OPERATORS.find(
       (candidate) => EXACT_SEARCH_OPERATORS[candidate] === operator.value,
@@ -1485,24 +1562,27 @@ function structClause(clause) {
     return Type.tuple([name, Type.tuple([operator, value])]);
   }
 
-  const [kind, body] = clause.data;
+  const [kind, body] = Type.tupleToArray(clause);
 
   if (kind.value === "or") {
     return Type.tuple([
       kind,
       Type.list(
-        body.data.map((alternative) =>
-          Type.list(alternative.data.map(structClause)),
+        Array.from(Type.listItems(body), (alternative) =>
+          Type.list(Array.from(Type.listItems(alternative), structClause)),
         ),
       ),
     ]);
   }
 
-  const [source, innerClauses] = body.data;
+  const [source, innerClauses] = Type.tupleToArray(body);
 
   return Type.tuple([
     kind,
-    Type.tuple([source, Type.list(innerClauses.data.map(structClause))]),
+    Type.tuple([
+      source,
+      Type.list(Array.from(Type.listItems(innerClauses), structClause)),
+    ]),
   ]);
 }
 
@@ -1517,7 +1597,7 @@ function structIncludeSpec(include) {
 
       const nested = structIncludeSpec(field(subStruct, "include"));
 
-      return nested.data.length === 0 ? name : Type.tuple([name, nested]);
+      return Type.isEmptyList(nested) ? name : Type.tuple([name, nested]);
     }),
   );
 }
@@ -1564,8 +1644,8 @@ function putDelta(entity, name, amount, sign, stage) {
   const moved = BigInt(sign) * amount.value;
 
   // Stages apply in order: a move after a put folds into the value, so the attribute keeps one op.
-  if (recorded !== null && recorded.data[0].value === "put") {
-    const value = recorded.data[1];
+  if (recorded !== null && Type.tupleGet(recorded, 0).value === "put") {
+    const value = Type.tupleGet(recorded, 1);
 
     if (!Type.isInteger(value)) {
       Interpreter.raiseMisuseError(
@@ -1580,7 +1660,8 @@ function putDelta(entity, name, amount, sign, stage) {
     );
   }
 
-  const delta = (recorded === null ? 0n : recorded.data[1].value) + moved;
+  const delta =
+    (recorded === null ? 0n : Type.tupleGet(recorded, 1).value) + moved;
   const updatedOps = Type.cloneMap(ops);
   const key = Type.encodeMapKey(name);
 
@@ -1674,7 +1755,8 @@ function putField(struct, key, value) {
 // and records the later op, which is exactly what Map.new/1 leaves the server with.
 function putPairs(values, stage) {
   const entries = Type.isList(values)
-    ? Type.isKeywordList(values) && values.data.map((pair) => pair.data)
+    ? Type.isKeywordList(values) &&
+      Array.from(Type.listItems(values), (pair) => Type.tupleToArray(pair))
     : Type.isMap(values) && Object.values(values.data);
 
   if (!entries) {
@@ -1875,19 +1957,19 @@ function validateMembershipList(operand, name, operator) {
     );
   }
 
-  if (operand.data.length === 0) {
+  if (Type.isEmptyList(operand)) {
     Interpreter.raiseMisuseError(
       `membership list for attribute ${inspectName(name)} must not be empty`,
     );
   }
 
-  operand.data.forEach((value) => {
+  for (const value of Type.listItems(operand)) {
     if (Type.isList(value) || Type.isTuple(value) || isStruct(value, "Range")) {
       Interpreter.raiseMisuseError(
         `invalid membership list element ${Interpreter.inspect(value)} for attribute ${inspectName(name)} - membership lists hold plain values`,
       );
     }
-  });
+  }
 }
 
 function validateMembershipRange(range, name, entityType) {
@@ -2012,7 +2094,7 @@ function validateOrderableAttribute(name, entityType, operator) {
 // refusal names the type it was asked of, as on the server. A hint is about the name the path
 // starts at, so only its first hop takes it.
 function validatePath(path, entityType, hint = null) {
-  const names = path.data;
+  const names = Type.listToArray(path);
 
   const endType = names
     .slice(0, -1)
@@ -2404,9 +2486,9 @@ const Elixir_Hologram_Query_Stage = {
       );
     }
 
-    const clauses = predicates.data.flatMap((pair) =>
+    const clauses = Array.from(Type.listItems(predicates), (pair) =>
       entryClauses(pair, [term.entity], hints),
-    );
+    ).flat();
 
     return {...term, filter: [...term.filter, ...clauses]};
   },
@@ -2421,14 +2503,17 @@ const Elixir_Hologram_Query_Stage = {
     }
 
     if (Type.isList(spec)) {
-      if (spec.data.length === 0) {
+      if (Type.isEmptyList(spec)) {
         Interpreter.raiseMisuseError("include spec must not be empty");
       }
 
-      return spec.data.reduce(
-        (term, entry) => includeSpecEntry(term, entry, hints),
-        toTerm(query),
-      );
+      let term = toTerm(query);
+
+      for (const entry of Type.listItems(spec)) {
+        term = includeSpecEntry(term, entry, hints);
+      }
+
+      return term;
     }
 
     Interpreter.raiseMisuseError(
