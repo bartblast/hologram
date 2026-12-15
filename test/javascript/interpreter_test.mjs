@@ -13787,6 +13787,7 @@ describe("Interpreter", () => {
 
         assert.instanceOf(error, HologramBoxedError);
         assert.deepStrictEqual(error.kind, Type.atom(kind));
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.deepStrictEqual(error.value, Type.atom("my_value"));
       }
     });
@@ -13884,6 +13885,7 @@ describe("Interpreter", () => {
       }
 
       assert.deepStrictEqual(caught.kind, Type.atom("error"));
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(caught.value, Type.atom("function_clause"));
       assert.deepStrictEqual(caught.stacktrace, [raisingFrame, callerFrame]);
     });
@@ -13903,6 +13905,7 @@ describe("Interpreter", () => {
         caught = error;
       }
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(caught.value, Type.atom("function_clause"));
       assert.deepStrictEqual(caught.stacktrace, [raisingFrame]);
     });
@@ -14624,6 +14627,7 @@ describe("Interpreter", () => {
     };
 
     it("raises the caught error itself when the class and reason are the same", () => {
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       const value = error.value;
       const stacktrace = error.stacktrace;
 
@@ -14643,6 +14647,7 @@ describe("Interpreter", () => {
       assert.notStrictEqual(thrown, error);
       assert.instanceOf(thrown, HologramBoxedError);
       assert.deepStrictEqual(thrown.kind, Type.atom("throw"));
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(thrown.value, Type.atom("other"));
       assert.notStrictEqual(thrown.stacktrace, error.stacktrace);
       assert.deepStrictEqual(thrown.stacktrace, [frame]);
@@ -14651,11 +14656,13 @@ describe("Interpreter", () => {
 
     it("raises a new error when the class changed", () => {
       const thrown = raised(() =>
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         Interpreter.rawRaise(Type.atom("exit"), error.value, error),
       );
 
       assert.notStrictEqual(thrown, error);
       assert.deepStrictEqual(thrown.kind, Type.atom("exit"));
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(thrown.value, Type.atom("my_reason"));
       assert.deepStrictEqual(thrown.stacktrace, [frame]);
     });
@@ -14675,6 +14682,7 @@ describe("Interpreter", () => {
 
       assert.notStrictEqual(thrown, error);
       assert.deepStrictEqual(thrown.kind, error.kind);
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(thrown.value, error.value);
       assert.deepStrictEqual(thrown.stacktrace, error.stacktrace);
     });
@@ -14853,6 +14861,7 @@ describe("Interpreter", () => {
 
     it("raises the caught error itself when the reason is the same", () => {
       const stacktrace = error.stacktrace;
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       const thrown = raised(() => Interpreter.reraise(error, error.value));
 
       assert.strictEqual(thrown, error);
@@ -14866,6 +14875,7 @@ describe("Interpreter", () => {
 
       assert.notStrictEqual(thrown, error);
       assert.deepStrictEqual(thrown.kind, Type.atom("exit"));
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(thrown.value, Type.atom("other"));
       assert.deepStrictEqual(thrown.stacktrace, [frame]);
     });
