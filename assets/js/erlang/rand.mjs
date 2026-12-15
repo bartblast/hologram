@@ -31,7 +31,7 @@ const Erlang_Rand = {
 
     // Draws uniformly from [0, N) with BigInt rejection sampling, so integers
     // outside the JS number range get every value with equal chance.
-    const maxDraw = integer.value - 1n;
+    const maxDraw = Type.integerToBigInt(integer) - 1n;
 
     if (maxDraw === 0n) {
       return Type.integer(1n);
