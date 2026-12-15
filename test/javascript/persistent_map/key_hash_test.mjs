@@ -243,7 +243,10 @@ describe("KeyHash", () => {
 
       KeyHash.hash(tuple([atom(b)]));
 
-      assert.isBelow(AtomOrder.number(b), AtomOrder.number(a));
+      // Number a first, so the assertion can't be what numbers b.
+      const numberA = AtomOrder.number(a);
+
+      assert.isBelow(AtomOrder.number(b), numberA);
     });
 
     describe("hashes different terms differently", () => {
