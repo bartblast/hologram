@@ -5,13 +5,14 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
 
   alias Hologram.Compiler.Bytecode.BeamFile
 
-  defstruct module: nil, exports: nil, imports: [], functions: []
+  defstruct module: nil, exports: nil, imports: [], functions: [], records: []
 
   @type t :: %BeamFile{
           module: module,
           exports: MapSet.t({atom, arity}),
           imports: [mfa],
-          functions: [function_info]
+          functions: [function_info],
+          records: [record_def]
         }
 
   # A function in BEAM order: entry is the label calls jump to, fail the func_info label (the
@@ -30,16 +31,36 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
 
   @type location :: {charlist, non_neg_integer}
 
+  # A native record definition (OTP 29+), fields in declaration order. A default comes wrapped,
+  # so the atom default none doesn't read as a field without a default.
+  @type record_def :: %{
+          name: atom,
+          exported?: boolean,
+          fields: [{atom, :none | {:default, term}}]
+        }
+
   # Compact term tags (see beam_asm).
+  @tag_u 0
   @tag_i 1
   @tag_a 2
+  @tag_z 7
+
+  # Extended tag values (see beam_asm).
+  @z_list 1
+  @z_literal 4
+
+  # The byte that starts each definition in the Recs chunk.
+  @record_def_marker 5
 
   @doc """
-  Reads a module's BEAM binary: its name, exports, imports and functions.
+  Reads a module's BEAM binary: its name, exports, imports, functions and native record
+  definitions.
 
   Atoms and literals come resolved inside the instructions. Every line instruction comes in
   OTP 29's form, `{:line, [{:location, file, line}]}` or `{:line, []}`, on every OTP version.
   `executable_line` and `debug_line` instructions keep their line index on every OTP version.
+  Records come from the Recs chunk in definition order, and are `[]` when the module has none,
+  as on OTP versions before 29.
 
   Raises `ArgumentError` when the binary isn't a BEAM file or beam_disasm reports an error.
   Other damage, like a corrupt Code chunk, can fail with a different error.
@@ -48,8 +69,8 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
   def read(binary) do
     case :beam_disasm.file(binary) do
       {:beam_file, module, labeled_exports, _attributes, compile_info, code} ->
-        {:ok, {^module, [{:imports, imports}, {~c"Line", line_chunk}]}} =
-          :beam_lib.chunks(binary, [:imports, ~c"Line"], [:allow_missing_chunks])
+        {:ok, {^module, [{:imports, imports}, {~c"Line", line_chunk}, {~c"Recs", recs_chunk}]}} =
+          :beam_lib.chunks(binary, [:imports, ~c"Line", ~c"Recs"], [:allow_missing_chunks])
 
         line_table =
           if line_chunk == :missing_chunk,
@@ -60,7 +81,8 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
           module: module,
           exports: MapSet.new(labeled_exports, fn {name, arity, _label} -> {name, arity} end),
           imports: imports,
-          functions: Enum.map(code, &build_function(&1, line_table))
+          functions: Enum.map(code, &build_function(&1, line_table)),
+          records: read_records(binary, module, recs_chunk)
         }
 
       {:error, source, reason} when source in [:beam_lib, :beam_disasm] ->
@@ -93,6 +115,29 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
 
   def decode_line_table(line_chunk, _compile_info) do
     raise ArgumentError, "unsupported Line chunk: #{inspect(line_chunk, limit: 8)}"
+  end
+
+  @doc """
+  Decodes a BEAM file's raw Recs chunk into native record definitions, in chunk order.
+
+  `atoms` is the atom table as beam_lib's `:atoms` chunk gives it, `{index, atom}` pairs, and
+  `literals` the literal table as a tuple, with literal index i at element i. Raises
+  `ArgumentError` on an unsupported chunk version or an unexpected term.
+  """
+  @spec decode_records(binary, [{pos_integer, atom}], tuple) :: [record_def]
+  def decode_records(recs_chunk, atoms, literals)
+
+  def decode_records(<<0::32, count::32, _total_fields::32, defs::binary>>, atoms, literals) do
+    atom_table = Map.new(atoms)
+
+    {records, _rest} =
+      decode_repeated(defs, count, &decode_record_def(&1, atom_table, literals), [])
+
+    records
+  end
+
+  def decode_records(<<version::32, _rest::binary>>, _atoms, _literals) do
+    raise ArgumentError, "unsupported Recs chunk version #{version}"
   end
 
   defp build_function({:function, name, arity, entry, instructions}, line_table) do
@@ -137,8 +182,10 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
         <<next, rest::binary>> = rest
         {tag, (byte >>> 5) <<< 8 ||| next, rest}
 
+      # More than 8 bytes: a nested unsigned term gives the byte count minus 9.
       byte >>> 5 == 7 ->
-        raise ArgumentError, "unsupported compact term with a nested length in the Line chunk"
+        {@tag_u, extra_count, rest} = decode_compact(rest)
+        decode_compact_bytes(tag, extra_count + 9, rest)
 
       true ->
         decode_compact_bytes(tag, (byte >>> 5) + 2, rest)
@@ -184,6 +231,99 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
     end
   end
 
+  defp decode_literal_list(<<>>, acc), do: Enum.reverse(acc)
+
+  defp decode_literal_list(<<len::32, ext::binary-size(len), rest::binary>>, acc) do
+    decode_literal_list(rest, [:erlang.binary_to_term(ext) | acc])
+  end
+
+  defp decode_literal_table(<<_count::32, literals::binary>>) do
+    literals
+    |> decode_literal_list([])
+    |> List.to_tuple()
+  end
+
+  # LitT: the uncompressed size (0 when stored uncompressed), then the literal count and each
+  # literal in the external term format.
+  defp decode_literals(:missing_chunk), do: {}
+
+  defp decode_literals(<<0::32, table::binary>>), do: decode_literal_table(table)
+
+  defp decode_literals(<<_size::32, compressed::binary>>) do
+    compressed
+    |> :zlib.uncompress()
+    |> decode_literal_table()
+  end
+
+  defp decode_record_atom(bin, atom_table) do
+    case decode_compact(bin) do
+      {@tag_a, index, rest} when index > 0 -> {Map.fetch!(atom_table, index), rest}
+      {tag, value, _rest} -> raise_unexpected_record_term(tag, value)
+    end
+  end
+
+  defp decode_record_def(<<@record_def_marker, bin::binary>>, atom_table, literals) do
+    {name, after_name} = decode_record_atom(bin, atom_table)
+    {exported?, after_flag} = decode_record_atom(after_name, atom_table)
+
+    if not is_boolean(exported?) do
+      raise ArgumentError, "unexpected export flag in the Recs chunk: #{inspect(exported?)}"
+    end
+
+    {fields, rest} = decode_record_fields(after_flag, atom_table, literals)
+
+    {%{name: name, exported?: exported?, fields: fields}, rest}
+  end
+
+  defp decode_record_def(<<byte, _rest::binary>>, _atom_table, _literals) do
+    raise ArgumentError, "unexpected record definition marker in the Recs chunk: #{byte}"
+  end
+
+  defp decode_record_default(bin, atom_table, literals) do
+    case decode_compact(bin) do
+      {@tag_u, 0, rest} ->
+        {:none, rest}
+
+      {@tag_i, value, rest} ->
+        {{:default, value}, rest}
+
+      {@tag_a, 0, rest} ->
+        {{:default, []}, rest}
+
+      {@tag_a, index, rest} ->
+        {{:default, Map.fetch!(atom_table, index)}, rest}
+
+      {@tag_z, @z_literal, rest} ->
+        {@tag_u, index, rest} = decode_compact(rest)
+        {{:default, elem(literals, index)}, rest}
+
+      {tag, value, _rest} ->
+        raise_unexpected_record_term(tag, value)
+    end
+  end
+
+  defp decode_record_field(bin, atom_table, literals) do
+    {field, after_field} = decode_record_atom(bin, atom_table)
+    {default, rest} = decode_record_default(after_field, atom_table, literals)
+
+    {{field, default}, rest}
+  end
+
+  # An extended list of field and default pairs.
+  defp decode_record_fields(bin, atom_table, literals) do
+    {@tag_z, @z_list, after_list_tag} = decode_compact(bin)
+    {@tag_u, length, pairs} = decode_compact(after_list_tag)
+
+    decode_repeated(pairs, div(length, 2), &decode_record_field(&1, atom_table, literals), [])
+  end
+
+  defp decode_repeated(bin, 0, _decode, acc), do: {Enum.reverse(acc), bin}
+
+  defp decode_repeated(bin, count, decode, acc) do
+    {item, rest} = decode.(bin)
+    decode_repeated(rest, count - 1, decode, [item | acc])
+  end
+
   defp location({:line, [{:location, file, line}]}), do: {file, line}
   defp location({:line, []}), do: nil
 
@@ -199,4 +339,20 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
   end
 
   defp normalize_line(instruction, _line_table), do: instruction
+
+  @spec raise_unexpected_record_term(non_neg_integer, integer) :: no_return
+  defp raise_unexpected_record_term(tag, value) do
+    raise ArgumentError, "unexpected compact term in the Recs chunk: tag #{tag}, value #{value}"
+  end
+
+  # Atoms and LitT are read only for a module with records, so reading one without them doesn't
+  # deserialize its literal table.
+  defp read_records(_binary, _module, :missing_chunk), do: []
+
+  defp read_records(binary, module, recs_chunk) do
+    {:ok, {^module, [{:atoms, atoms}, {~c"LitT", lit_chunk}]}} =
+      :beam_lib.chunks(binary, [:atoms, ~c"LitT"], [:allow_missing_chunks])
+
+    decode_records(recs_chunk, atoms, decode_literals(lit_chunk))
+  end
 end
