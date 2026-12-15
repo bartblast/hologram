@@ -1202,6 +1202,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang."=<"(left, right) == true
     end
 
+    test "equal tuples holding a map with keys that can't be ordered" do
+      map = %{fn -> 1 end => 1, fn -> 2 end => 2}
+
+      assert :erlang."=<"({map}, {map}) == true
+    end
+
     test "atom =< function (always)" do
       left = wrap_term(:a)
       right = wrap_term(fn -> 1 end)
@@ -1750,6 +1756,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       right = wrap_term(%{0.0 => 1})
 
       assert :erlang.>=(left, right) == false
+    end
+
+    test "equal tuples holding a map with keys that can't be ordered" do
+      map = %{fn -> 1 end => 1, fn -> 2 end => 2}
+
+      assert :erlang.>=({map}, {map}) == true
     end
 
     test "function >= atom (always)" do

@@ -2625,6 +2625,201 @@ describe("Interpreter", () => {
         assert.equal(result, 1);
       });
 
+      it("the same map with keys that can't be ordered", () => {
+        const map = Type.map([
+          [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
+          [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
+        ]);
+
+        const result = Interpreter.compareTerms(map, map);
+
+        assert.equal(result, 0);
+      });
+
+      it("equal maps with keys that can't be ordered", () => {
+        const fun1 = Type.anonymousFunction(0, [], contextFixture());
+        const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [fun1, Type.integer(1)],
+            [fun2, Type.integer(2)],
+          ]),
+          Type.map([
+            [fun2, Type.float(2.0)],
+            [fun1, Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("a key of a lower type decides before keys that can't be ordered", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("b"), Type.integer(2)],
+          ]),
+          Type.map([
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("a key of a lower type decides before keys that can't be ordered, reversed", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
+          ]),
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("b"), Type.integer(2)],
+          ]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("values of a lower type key decide before keys that can't be ordered", () => {
+        const fun1 = Type.anonymousFunction(0, [], contextFixture());
+        const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [fun1, Type.integer(1)],
+            [fun2, Type.integer(2)],
+          ]),
+          Type.map([
+            [Type.atom("a"), Type.integer(2)],
+            [fun1, Type.integer(2)],
+            [fun2, Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("keys of a lower type that only one map has decide without being ordered", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
+          ]),
+          Type.map([
+            [Type.tuple([Type.atom("a")]), Type.integer(1)],
+            [Type.tuple([Type.atom("b")]), Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("values that differ the same way decide under keys that can't be ordered", () => {
+        const fun1 = Type.anonymousFunction(0, [], contextFixture());
+        const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [fun1, Type.integer(1)],
+            [fun2, Type.integer(2)],
+          ]),
+          Type.map([
+            [fun1, Type.integer(1)],
+            [fun2, Type.integer(3)],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("equal captures built separately as keys", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [
+              Type.functionCapture(
+                "MyModule",
+                "my_fun",
+                1,
+                [],
+                contextFixture(),
+              ),
+              Type.integer(1),
+            ],
+          ]),
+          Type.map([
+            [
+              Type.functionCapture(
+                "MyModule",
+                "my_fun",
+                1,
+                [],
+                contextFixture(),
+              ),
+              Type.integer(1),
+            ],
+          ]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("values decide under equal captures built separately as keys", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [
+              Type.functionCapture(
+                "MyModule",
+                "my_fun",
+                1,
+                [],
+                contextFixture(),
+              ),
+              Type.integer(2),
+            ],
+          ]),
+          Type.map([
+            [
+              Type.functionCapture(
+                "MyModule",
+                "my_fun",
+                1,
+                [],
+                contextFixture(),
+              ),
+              Type.integer(1),
+            ],
+          ]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("raises when keys that can't be ordered decide", () => {
+        const fun1 = Type.anonymousFunction(0, [], contextFixture());
+        const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+        assert.throw(
+          () =>
+            Interpreter.compareTerms(
+              Type.map([
+                [fun1, Type.integer(1)],
+                [fun2, Type.integer(2)],
+              ]),
+              Type.map([
+                [fun1, Type.integer(2)],
+                [fun2, Type.integer(1)],
+              ]),
+            ),
+          HologramInterpreterError,
+          "Comparing two functions isn't supported yet",
+        );
+      });
+
       it("keys decide", () => {
         const result = Interpreter.compareTerms(
           Type.map([[Type.atom("a"), Type.integer(1)]]),
@@ -2716,6 +2911,15 @@ describe("Interpreter", () => {
         );
 
         assert.equal(result, -1);
+      });
+
+      it("0.0 key > -0.0 key", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.float(0.0), Type.atom("a")]]),
+          Type.map([[Type.float(-0.0), Type.atom("a")]]),
+        );
+
+        assert.equal(result, 1);
       });
 
       it("integer inside a key < float inside a key", () => {

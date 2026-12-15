@@ -2416,37 +2416,99 @@ export default class Interpreter {
   // both walked in key order. Keys always compare exactly, so 1 precedes 1.0
   // and a map with key 1 precedes one with key 1.0. Values compare exactly
   // only when the map is itself (part of) a key.
+  // Keys are ordered only as far as the result needs: the smallest key that
+  // only one map has decides, and with none, the values of the smallest key
+  // whose values differ. So keys that can't be ordered yet, like two functions
+  // (#2434), raise only when they decide.
   // Inside a small map used as a key, the BEAM walks atom keys in atom table
   // order, while here they come in text order.
   static #compareMaps(map1, map2, exact) {
-    const size1 = Object.keys(map1.data).length;
-    const size2 = Object.keys(map2.data).length;
-
-    if (size1 !== size2) {
-      return size1 < size2 ? -1 : 1;
+    if (map1 === map2) {
+      return 0;
     }
 
-    const entries1 = Interpreter.#sortedMapEntries(map1);
-    const entries2 = Interpreter.#sortedMapEntries(map2);
+    const encodedKeys1 = Object.keys(map1.data);
+    const encodedKeys2 = Object.keys(map2.data);
 
-    for (let i = 0; i < entries1.length; ++i) {
-      const keyOrder = Interpreter.#compare(
-        entries1[i][0],
-        entries2[i][0],
-        true,
-      );
+    if (encodedKeys1.length !== encodedKeys2.length) {
+      return encodedKeys1.length < encodedKeys2.length ? -1 : 1;
+    }
+
+    // [key, order, value] for each key only one map has, with the order the
+    // result gets when that key is the smallest of them.
+    const unsharedEntries = [];
+
+    // [key, value1, value2] for each key both maps have.
+    const sharedEntries = [];
+
+    // Keys that encode the same can still differ exactly, like -0.0 and 0.0
+    // (#1309), so they count as shared only when they are exactly equal.
+    for (const encodedKey of encodedKeys1) {
+      const [key1, value1] = map1.data[encodedKey];
+      const entry2 = map2.data[encodedKey];
+
+      if (entry2 && Interpreter.#compare(key1, entry2[0], true) === 0) {
+        sharedEntries.push([key1, value1, entry2[1]]);
+      } else {
+        unsharedEntries.push([key1, -1, value1]);
+      }
+    }
+
+    for (const encodedKey of encodedKeys2) {
+      const [key2, value2] = map2.data[encodedKey];
+      const entry1 = map1.data[encodedKey];
+
+      if (!entry1 || Interpreter.#compare(entry1[0], key2, true) !== 0) {
+        unsharedEntries.push([key2, 1, value2]);
+      }
+    }
+
+    for (const group of Interpreter.#groupByKeyTypeOrder(unsharedEntries)) {
+      const keyOrder = Interpreter.#pairUnsharedMapKeys(group, sharedEntries);
 
       if (keyOrder !== 0) {
         return keyOrder;
       }
     }
 
-    for (let i = 0; i < entries1.length; ++i) {
-      const valueOrder = Interpreter.#compare(
-        entries1[i][1],
-        entries2[i][1],
-        exact,
+    for (const group of Interpreter.#groupByKeyTypeOrder(sharedEntries)) {
+      const valueOrder = Interpreter.#compareMapValuesInKeyOrder(group, exact);
+
+      if (valueOrder !== 0) {
+        return valueOrder;
+      }
+    }
+
+    return 0;
+  }
+
+  // Compares the values of [key, value1, value2] entries whose keys share a
+  // type, walking the keys in order. Keys that can't be ordered yet, like two
+  // functions (#2434), still compare when the values that differ all differ the
+  // same way.
+  static #compareMapValuesInKeyOrder(entries, exact) {
+    let sortedEntries;
+
+    try {
+      sortedEntries = entries.sort(([key1], [key2]) =>
+        Interpreter.#compare(key1, key2, true),
       );
+    } catch (error) {
+      const valueOrders = entries
+        .map(([, value1, value2]) =>
+          Interpreter.#compare(value1, value2, exact),
+        )
+        .filter((valueOrder) => valueOrder !== 0);
+
+      if (valueOrders.every((valueOrder) => valueOrder === valueOrders[0])) {
+        return valueOrders[0] ?? 0;
+      }
+
+      throw error;
+    }
+
+    for (const [, value1, value2] of sortedEntries) {
+      const valueOrder = Interpreter.#compare(value1, value2, exact);
 
       if (valueOrder !== 0) {
         return valueOrder;
@@ -2722,6 +2784,26 @@ export default class Interpreter {
     }
 
     return false;
+  }
+
+  // Groups entries whose first item is a key by the key's type, lowest type
+  // first, since keys of different types order by type alone.
+  static #groupByKeyTypeOrder(entries) {
+    const groups = new Map();
+
+    for (const entry of entries) {
+      const typeOrder = Interpreter.getStructuralComparisonTypeOrder(entry[0]);
+
+      if (groups.has(typeOrder)) {
+        groups.get(typeOrder).push(entry);
+      } else {
+        groups.set(typeOrder, [entry]);
+      }
+    }
+
+    return [...groups.keys()]
+      .sort((typeOrder1, typeOrder2) => typeOrder1 - typeOrder2)
+      .map((typeOrder) => groups.get(typeOrder));
   }
 
   static #inspectAnonymousFunction(term, _opts) {
@@ -3272,6 +3354,46 @@ export default class Interpreter {
     return typeof node === "string" ? node : node.value;
   }
 
+  // Takes the [key, order, value] entries of keys that only one map has, all
+  // of one type, and gives the order of the smallest key, or 0 when every key
+  // has an exactly equal one in the other map. Keys that encode differently can
+  // still be exactly equal, like two captures of one function, so those pair up
+  // and go to sharedEntries as [key, value1, value2].
+  static #pairUnsharedMapKeys(entries, sharedEntries) {
+    if (entries.every(([, order]) => order === entries[0][1])) {
+      return entries[0][1];
+    }
+
+    entries.sort(([key1], [key2]) => Interpreter.#compare(key1, key2, true));
+
+    let runStart = 0;
+
+    for (let i = 1; i <= entries.length; ++i) {
+      if (
+        i < entries.length &&
+        Interpreter.#compare(entries[i][0], entries[runStart][0], true) === 0
+      ) {
+        continue;
+      }
+
+      const run = entries.slice(runStart, i);
+      const fromMap1 = run.filter(([, order]) => order === -1);
+      const fromMap2 = run.filter(([, order]) => order === 1);
+
+      if (fromMap1.length !== fromMap2.length) {
+        return fromMap1.length > fromMap2.length ? -1 : 1;
+      }
+
+      fromMap1.forEach(([key, , value1], index) =>
+        sharedEntries.push([key, value1, fromMap2[index][2]]),
+      );
+
+      runStart = i;
+    }
+
+    return 0;
+  }
+
   static #raiseCondClauseError() {
     Interpreter.#raiseFieldBearingError("CondClauseError", []);
   }
@@ -3342,13 +3464,6 @@ export default class Interpreter {
     }
 
     moduleProxy[key] = fun;
-  }
-
-  // Returns the map's [key, value] entries sorted by exact key order.
-  static #sortedMapEntries(map) {
-    return Object.values(map.data).sort(([key1], [key2]) =>
-      Interpreter.#compare(key1, key2, true),
-    );
   }
 
   // What the message of an UndefinedFunctionError adds for the given function,

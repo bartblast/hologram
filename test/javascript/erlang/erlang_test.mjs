@@ -1367,6 +1367,15 @@ describe("Erlang", () => {
       );
     });
 
+    it("equal tuples holding a map with keys that can't be ordered", () => {
+      const map = Type.map([
+        [Type.anonymousFunction(0, [], contextFixture()), integer1],
+        [Type.anonymousFunction(0, [], contextFixture()), integer2],
+      ]);
+
+      assertBoxedTrue(testedFun(Type.tuple([map]), Type.tuple([map])));
+    });
+
     it("atom =< function (always)", () => {
       const fun1 = Type.anonymousFunction(0, [], contextFixture());
 
@@ -1837,6 +1846,15 @@ describe("Erlang", () => {
       assertBoxedFalse(
         testedFun(mapWithNegativeZeroKey, mapWithPositiveZeroKey),
       );
+    });
+
+    it("equal tuples holding a map with keys that can't be ordered", () => {
+      const map = Type.map([
+        [Type.anonymousFunction(0, [], contextFixture()), integer1],
+        [Type.anonymousFunction(0, [], contextFixture()), integer2],
+      ]);
+
+      assertBoxedTrue(testedFun(Type.tuple([map]), Type.tuple([map])));
     });
 
     it("function >= atom (always)", () => {
