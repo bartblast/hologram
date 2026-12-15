@@ -737,7 +737,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.<(left, right) == true
     end
 
-    # TODO: reference, function, port, list, bitstring
+    test "atom < function (always)" do
+      left = wrap_term(:a)
+      right = wrap_term(fn -> 1 end)
+
+      assert :erlang.<(left, right) == true
+    end
+
+    test "reference < function (always)" do
+      left = wrap_term(make_ref())
+      right = wrap_term(fn -> 1 end)
+
+      assert :erlang.<(left, right) == true
+    end
+
+    # TODO: port, list, bitstring
   end
 
   describe "=/=/2" do
@@ -1188,7 +1202,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang."=<"(left, right) == true
     end
 
-    # TODO: reference, function, port, bitstring
+    test "atom =< function (always)" do
+      left = wrap_term(:a)
+      right = wrap_term(fn -> 1 end)
+
+      assert :erlang."=<"(left, right) == true
+    end
+
+    test "reference =< function (always)" do
+      left = wrap_term(make_ref())
+      right = wrap_term(fn -> 1 end)
+
+      assert :erlang."=<"(left, right) == true
+    end
+
+    # TODO: port, bitstring
   end
 
   describe "==/2" do
@@ -1519,7 +1547,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.>(left, right) == false
     end
 
-    # TODO: reference, function, port, list, bitstring
+    test "function > atom (always)" do
+      left = wrap_term(fn -> 1 end)
+      right = wrap_term(:a)
+
+      assert :erlang.>(left, right) == true
+    end
+
+    test "function > reference (always)" do
+      left = wrap_term(fn -> 1 end)
+      right = wrap_term(make_ref())
+
+      assert :erlang.>(left, right) == true
+    end
+
+    # TODO: port, list, bitstring
   end
 
   describe ">=/2" do
@@ -1710,7 +1752,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.>=(left, right) == false
     end
 
-    # TODO: reference, function, port, bitstring
+    test "function >= atom (always)" do
+      left = wrap_term(fn -> 1 end)
+      right = wrap_term(:a)
+
+      assert :erlang.>=(left, right) == true
+    end
+
+    test "function >= reference (always)" do
+      left = wrap_term(fn -> 1 end)
+      right = wrap_term(make_ref())
+
+      assert :erlang.>=(left, right) == true
+    end
+
+    # TODO: port, bitstring
   end
 
   describe "abs/1" do

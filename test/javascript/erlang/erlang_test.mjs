@@ -48,13 +48,6 @@ const float2 = Type.float(2.0);
 const float3 = Type.float(3.0);
 const float5 = Type.float(5.0);
 const float6 = Type.float(6.0);
-const functionCapture = Type.functionCapture(
-  "MyModule",
-  "my_fun",
-  2,
-  [],
-  contextFixture(),
-);
 const integer0 = Type.integer(0);
 const integer1 = Type.integer(1);
 const integer2 = Type.integer(2);
@@ -966,29 +959,35 @@ describe("Erlang", () => {
       assertBoxedTrue(testedFun(integer1, mapA1));
     });
 
-    it("throws a not yet implemented error when the left argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, maps, pids and tuples, got: &MyModule.my_fun/2";
+    it("atom < function (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+
+      assertBoxedTrue(testedFun(atomA, fun1));
+    });
+
+    it("reference < function (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
+
+      assertBoxedTrue(testedFun(reference, fun1));
+    });
+
+    it("throws a not yet implemented error when comparing two different functions", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+      const expectedMessage = `Comparing two functions isn't supported yet, got: ${Interpreter.inspect(
+        fun1,
+      )} and ${Interpreter.inspect(fun2)}`;
 
       assert.throw(
-        () => testedFun(functionCapture, integer1),
+        () => testedFun(fun1, fun2),
         HologramInterpreterError,
         expectedMessage,
       );
     });
 
-    it("throws a not yet implemented error when the right argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, maps, pids and tuples, got: &MyModule.my_fun/2";
-
-      assert.throw(
-        () => testedFun(integer1, functionCapture),
-        HologramInterpreterError,
-        expectedMessage,
-      );
-    });
-
-    // TODO: reference, function, port, bitstring
+    // TODO: port, bitstring
   });
 
   describe("=/=/2", () => {
@@ -1368,23 +1367,29 @@ describe("Erlang", () => {
       );
     });
 
-    it("throws a not yet implemented error when the left argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, maps, pids and tuples, got: &MyModule.my_fun/2";
+    it("atom =< function (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
 
-      assert.throw(
-        () => testedFun(functionCapture, integer1),
-        HologramInterpreterError,
-        expectedMessage,
-      );
+      assertBoxedTrue(testedFun(atomA, fun1));
     });
 
-    it("throws a not yet implemented error when the right argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, maps, pids and tuples, got: &MyModule.my_fun/2";
+    it("reference =< function (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
+
+      assertBoxedTrue(testedFun(reference, fun1));
+    });
+
+    it("throws a not yet implemented error when comparing two different functions", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+      const expectedMessage = `Comparing two functions isn't supported yet, got: ${Interpreter.inspect(
+        fun1,
+      )} and ${Interpreter.inspect(fun2)}`;
 
       assert.throw(
-        () => testedFun(integer1, functionCapture),
+        () => testedFun(fun1, fun2),
         HologramInterpreterError,
         expectedMessage,
       );
@@ -1394,7 +1399,7 @@ describe("Erlang", () => {
       assertBoxedTrue(testedFun(listWithInteger, listWithFloat));
     });
 
-    // TODO: reference, function, port, bitstring
+    // TODO: port, bitstring
   });
 
   describe("==/2", () => {
@@ -1670,29 +1675,35 @@ describe("Erlang", () => {
       assertBoxedFalse(testedFun(integer1, mapA1));
     });
 
-    it("throws a not yet implemented error when the left argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, maps, pids and tuples, got: &MyModule.my_fun/2";
+    it("function > atom (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+
+      assertBoxedTrue(testedFun(fun1, atomA));
+    });
+
+    it("function > reference (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
+
+      assertBoxedTrue(testedFun(fun1, reference));
+    });
+
+    it("throws a not yet implemented error when comparing two different functions", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+      const expectedMessage = `Comparing two functions isn't supported yet, got: ${Interpreter.inspect(
+        fun1,
+      )} and ${Interpreter.inspect(fun2)}`;
 
       assert.throw(
-        () => testedFun(functionCapture, integer1),
+        () => testedFun(fun1, fun2),
         HologramInterpreterError,
         expectedMessage,
       );
     });
 
-    it("throws a not yet implemented error when the right argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, maps, pids and tuples, got: &MyModule.my_fun/2";
-
-      assert.throw(
-        () => testedFun(integer1, functionCapture),
-        HologramInterpreterError,
-        expectedMessage,
-      );
-    });
-
-    // TODO: reference, function, port, bitstring
+    // TODO: port, bitstring
   });
 
   describe(">=/2", () => {
@@ -1828,23 +1839,29 @@ describe("Erlang", () => {
       );
     });
 
-    it("throws a not yet implemented error when the left argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, maps, pids and tuples, got: &MyModule.my_fun/2";
+    it("function >= atom (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
 
-      assert.throw(
-        () => testedFun(functionCapture, integer1),
-        HologramInterpreterError,
-        expectedMessage,
-      );
+      assertBoxedTrue(testedFun(fun1, atomA));
     });
 
-    it("throws a not yet implemented error when the right argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, maps, pids and tuples, got: &MyModule.my_fun/2";
+    it("function >= reference (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
+
+      assertBoxedTrue(testedFun(fun1, reference));
+    });
+
+    it("throws a not yet implemented error when comparing two different functions", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+      const expectedMessage = `Comparing two functions isn't supported yet, got: ${Interpreter.inspect(
+        fun1,
+      )} and ${Interpreter.inspect(fun2)}`;
 
       assert.throw(
-        () => testedFun(integer1, functionCapture),
+        () => testedFun(fun1, fun2),
         HologramInterpreterError,
         expectedMessage,
       );
@@ -1854,7 +1871,7 @@ describe("Erlang", () => {
       assertBoxedTrue(testedFun(listWithInteger, listWithFloat));
     });
 
-    // TODO: reference, function, port, bitstring
+    // TODO: port, bitstring
   });
 
   describe("abs/1", () => {

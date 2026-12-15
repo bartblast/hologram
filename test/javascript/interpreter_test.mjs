@@ -2270,6 +2270,104 @@ describe("Interpreter", () => {
 
         assert.equal(result, 1);
       });
+
+      it("function > atom", () => {
+        const result = Interpreter.compareTerms(
+          Type.anonymousFunction(0, [], contextFixture()),
+          Type.atom("abc"),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("function > reference", () => {
+        const result = Interpreter.compareTerms(
+          Type.anonymousFunction(0, [], contextFixture()),
+          Type.reference("my_node@my_host", 1, [3, 2, 1]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("port > function", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("my_node@my_host", [0, 11]),
+          Type.anonymousFunction(0, [], contextFixture()),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("reference > integer", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("my_node@my_host", 1, [3, 2, 1]),
+          Type.integer(123),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("port < pid", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("my_node@my_host", [0, 11]),
+          Type.pid("my_node@my_host", [0, 11, 0]),
+        );
+
+        assert.equal(result, -1);
+      });
+    });
+
+    describe("anonymous function type", () => {
+      it("equal captures", () => {
+        const result = Interpreter.compareTerms(
+          Type.functionCapture("MyModule", "my_fun", 2, [], contextFixture()),
+          Type.functionCapture("MyModule", "my_fun", 2, [], contextFixture()),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("the same local function", () => {
+        const fun = Type.anonymousFunction(0, [], contextFixture());
+        const result = Interpreter.compareTerms(fun, fun);
+
+        assert.equal(result, 0);
+      });
+
+      it("raises for different captures", () => {
+        const fun1 = Type.functionCapture(
+          "MyModule",
+          "my_fun_1",
+          2,
+          [],
+          contextFixture(),
+        );
+
+        const fun2 = Type.functionCapture(
+          "MyModule",
+          "my_fun_2",
+          2,
+          [],
+          contextFixture(),
+        );
+
+        assert.throw(
+          () => Interpreter.compareTerms(fun1, fun2),
+          HologramInterpreterError,
+          "Comparing two functions isn't supported yet, got: &MyModule.my_fun_1/2 and &MyModule.my_fun_2/2",
+        );
+      });
+
+      it("raises for two local functions", () => {
+        const fun1 = Type.anonymousFunction(0, [], contextFixture());
+        const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+        assert.throw(
+          () => Interpreter.compareTerms(fun1, fun2),
+          HologramInterpreterError,
+          `Comparing two functions isn't supported yet, got: ${Interpreter.inspect(fun1)} and ${Interpreter.inspect(fun2)}`,
+        );
+      });
     });
 
     describe("atom type", () => {
@@ -2849,6 +2947,226 @@ describe("Interpreter", () => {
         const result = Interpreter.compareTerms(
           Type.pid("my_node@my_host", [0, 11, 111]),
           Type.pid("my_node@my_host", [1, 11, 111]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("node decides when the segments are equal", () => {
+        const result = Interpreter.compareTerms(
+          Type.pid("aaa@my_host", [0, 11, 0]),
+          Type.pid("bbb@my_host", [0, 11, 0]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("segments decide over the node", () => {
+        const result = Interpreter.compareTerms(
+          Type.pid("bbb@my_host", [0, 10, 0]),
+          Type.pid("aaa@my_host", [0, 11, 0]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("origin decides when the segments and node are equal", () => {
+        const result = Interpreter.compareTerms(
+          Type.pid("my_node@my_host", [0, 11, 0], "client"),
+          Type.pid("my_node@my_host", [0, 11, 0], "server"),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("boxed atom node", () => {
+        const result = Interpreter.compareTerms(
+          Type.pid(Type.atom("my_node@my_host"), [0, 11, 0]),
+          Type.pid("my_node@my_host", [0, 11, 0]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("boxed atom node decides", () => {
+        const result = Interpreter.compareTerms(
+          Type.pid(Type.atom("aaa@my_host"), [0, 11, 0]),
+          Type.pid("bbb@my_host", [0, 11, 0]),
+        );
+
+        assert.equal(result, -1);
+      });
+    });
+
+    describe("port type", () => {
+      it("port == port", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("my_node@my_host", [0, 11]),
+          Type.port("my_node@my_host", [0, 11]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("node decides", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("aaa@my_host", [0, 12]),
+          Type.port("bbb@my_host", [0, 11]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("node decides, reversed", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("bbb@my_host", [0, 11]),
+          Type.port("aaa@my_host", [0, 12]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("last segment decides over the first", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("my_node@my_host", [1, 11]),
+          Type.port("my_node@my_host", [0, 12]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("first segment decides when the last ones are equal", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("my_node@my_host", [1, 11]),
+          Type.port("my_node@my_host", [0, 11]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("BigInt id == number id", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("my_node@my_host", [5n, 1]),
+          Type.port("my_node@my_host", [5, 1]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("BigInt id < number id", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("my_node@my_host", [5n, 1]),
+          Type.port("my_node@my_host", [6, 1]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("origin decides", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("my_node@my_host", [0, 11], "client"),
+          Type.port("my_node@my_host", [0, 11], "server"),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("boxed atom node", () => {
+        const result = Interpreter.compareTerms(
+          Type.port(Type.atom("my_node@my_host"), [0, 11]),
+          Type.port("my_node@my_host", [0, 11]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("boxed atom node decides", () => {
+        const result = Interpreter.compareTerms(
+          Type.port(Type.atom("aaa@my_host"), [0, 12]),
+          Type.port("bbb@my_host", [0, 11]),
+        );
+
+        assert.equal(result, -1);
+      });
+    });
+
+    describe("reference type", () => {
+      it("reference == reference", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("my_node@my_host", 1, [3, 2, 1]),
+          Type.reference("my_node@my_host", 1, [3, 2, 1]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("node decides", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("aaa@my_host", 2, [4, 4, 4]),
+          Type.reference("bbb@my_host", 1, [3, 3, 3]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("node decides, reversed", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("bbb@my_host", 1, [3, 3, 3]),
+          Type.reference("aaa@my_host", 2, [4, 4, 4]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("creation decides", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("my_node@my_host", 1, [4, 4, 4]),
+          Type.reference("my_node@my_host", 2, [3, 3, 3]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("fewer id words first", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("my_node@my_host", 1, [9, 9, 9]),
+          Type.reference("my_node@my_host", 1, [1, 1, 1, 1]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("most significant word decides over lower ones", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("my_node@my_host", 1, [9, 9, 1]),
+          Type.reference("my_node@my_host", 1, [1, 1, 2]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("least significant word decides when the others are equal", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("my_node@my_host", 1, [2, 1, 1]),
+          Type.reference("my_node@my_host", 1, [1, 1, 1]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("boxed atom node", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference(Type.atom("my_node@my_host"), 1, [3, 2, 1]),
+          Type.reference("my_node@my_host", 1, [3, 2, 1]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("boxed atom node decides", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference(Type.atom("aaa@my_host"), 2, [4, 4, 4]),
+          Type.reference("bbb@my_host", 1, [3, 3, 3]),
         );
 
         assert.equal(result, -1);

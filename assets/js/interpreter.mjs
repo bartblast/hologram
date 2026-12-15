@@ -109,28 +109,6 @@ export default class Interpreter {
     return Type.isTuple(keyfindRes) ? keyfindRes.data[1] : defaultValue;
   }
 
-  // TODO: Remove when structural comparison is fully implemented.
-  // See: https://hexdocs.pm/elixir/main/Kernel.html#module-structural-comparison
-  // and :erlang.</2, :erlang.>/2 and similar
-  static assertStructuralComparisonSupportedType(term) {
-    if (
-      !Type.isAtom(term) &&
-      !Type.isBitstring(term) &&
-      !Type.isFloat(term) &&
-      !Type.isInteger(term) &&
-      !Type.isList(term) &&
-      !Type.isMap(term) &&
-      !Type.isPid(term) &&
-      !Type.isTuple(term)
-    ) {
-      const message = `Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, maps, pids and tuples, got: ${Interpreter.inspect(
-        term,
-      )}`;
-
-      throw new HologramInterpreterError(message);
-    }
-  }
-
   // Turns an :error reason into the exception struct in its display form,
   // mirroring Elixir's Exception.blame/3: the reason is normalized and the
   // exception module's blame/2 callback refines the struct against the
@@ -461,7 +439,6 @@ export default class Interpreter {
   }
 
   // Implements structural comparison, see: https://hexdocs.pm/elixir/main/Kernel.html#module-structural-comparison
-  // TODO: support comparing the remaining types: anonymous function, port, reference
   static compareTerms(term1, term2) {
     return Interpreter.#compare(term1, term2, false);
   }
@@ -2301,9 +2278,6 @@ export default class Interpreter {
   // any float, and -0.0 precedes 0.0. Otherwise integers and floats compare
   // by value, so 1 equals 1.0 and -0.0 equals 0.0.
   static #compare(term1, term2, exact) {
-    Interpreter.assertStructuralComparisonSupportedType(term1);
-    Interpreter.assertStructuralComparisonSupportedType(term2);
-
     const term1TypeOrder = Interpreter.getStructuralComparisonTypeOrder(term1);
     const term2TypeOrder = Interpreter.getStructuralComparisonTypeOrder(term2);
 
@@ -2312,6 +2286,9 @@ export default class Interpreter {
     }
 
     switch (term1.type) {
+      case "anonymous_function":
+        return Interpreter.#compareFunctions(term1, term2);
+
       case "atom":
         return StringOrder.compare(term1.value, term2.value);
 
@@ -2333,9 +2310,46 @@ export default class Interpreter {
       case "pid":
         return Interpreter.#comparePids(term1, term2);
 
+      case "port":
+        return Interpreter.#comparePorts(term1, term2);
+
+      case "reference":
+        return Interpreter.#compareReferences(term1, term2);
+
       case "tuple":
         return Interpreter.#compareTuples(term1, term2, exact);
     }
+  }
+
+  // Ordering two different functions is #2434, so only the same closure or
+  // strictly equal captures compare, as 0.
+  static #compareFunctions(function1, function2) {
+    if (
+      function1 === function2 ||
+      Interpreter.isStrictlyEqual(function1, function2)
+    ) {
+      return 0;
+    }
+
+    const message = `Comparing two functions isn't supported yet, got: ${Interpreter.inspect(
+      function1,
+    )} and ${Interpreter.inspect(function2)}`;
+
+    throw new HologramInterpreterError(message);
+  }
+
+  // Compares two arrays of the same length from the last item to the first.
+  // Items compare by value, since a decoded port can hold a BigInt id.
+  static #compareIntegerArraysFromLast(array1, array2) {
+    for (let i = array1.length - 1; i >= 0; --i) {
+      const itemOrder = Interpreter.#compareNumberValues(array1[i], array2[i]);
+
+      if (itemOrder !== 0) {
+        return itemOrder;
+      }
+    }
+
+    return 0;
   }
 
   // Lists compare element by element. When the shared elements are equal,
@@ -2467,16 +2481,53 @@ export default class Interpreter {
     return isNegativeZero1 ? -1 : 1;
   }
 
+  // Segments compare from the last to the first, then the node name and the
+  // origin decide, so pids compare as 0 only when all of them match.
   static #comparePids(pid1, pid2) {
-    for (let i = 2; i >= 0; --i) {
-      if (pid1.segments[i] === pid2.segments[i]) {
-        continue;
-      }
+    return (
+      Interpreter.#compareIntegerArraysFromLast(pid1.segments, pid2.segments) ||
+      StringOrder.compare(
+        Interpreter.#nodeName(pid1),
+        Interpreter.#nodeName(pid2),
+      ) ||
+      StringOrder.compare(pid1.origin, pid2.origin)
+    );
+  }
 
-      return pid1.segments[i] < pid2.segments[i] ? -1 : 1;
-    }
+  // The node name decides first, then the segments from the last to the first:
+  // a decoded port holds [id, creation], which gives the BEAM's creation, id
+  // order, and a port the server sent holds the printed [0, id], which gives id
+  // order. The origin decides last, so ports compare as 0 only when all of
+  // them match.
+  static #comparePorts(port1, port2) {
+    return (
+      StringOrder.compare(
+        Interpreter.#nodeName(port1),
+        Interpreter.#nodeName(port2),
+      ) ||
+      Interpreter.#compareIntegerArraysFromLast(
+        port1.segments,
+        port2.segments,
+      ) ||
+      StringOrder.compare(port1.origin, port2.origin)
+    );
+  }
 
-    return 0;
+  // As on the BEAM: the node name, then the creation, then the number of id
+  // words, then the id words from the most significant (the last) to the least.
+  static #compareReferences(ref1, ref2) {
+    return (
+      StringOrder.compare(
+        Interpreter.#nodeName(ref1),
+        Interpreter.#nodeName(ref2),
+      ) ||
+      Interpreter.#compareNumberValues(ref1.creation, ref2.creation) ||
+      Interpreter.#compareNumberValues(
+        ref1.idWords.length,
+        ref2.idWords.length,
+      ) ||
+      Interpreter.#compareIntegerArraysFromLast(ref1.idWords, ref2.idWords)
+    );
   }
 
   static #compareTuples(tuple1, tuple2, exact) {
@@ -3208,6 +3259,14 @@ export default class Interpreter {
     }
 
     return moduleProxy;
+  }
+
+  // A decoded pid, port or reference holds its node as a boxed atom, any
+  // other one as a string.
+  static #nodeName(identifier) {
+    const node = identifier.node;
+
+    return typeof node === "string" ? node : node.value;
   }
 
   static #raiseCondClauseError() {
