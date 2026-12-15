@@ -12,6 +12,10 @@ const SEEDED_ATOMS = [
   "__struct__",
   "__exception__",
   ..."abcdefghijklmnopqrstuvwxyz",
+  "calendar",
+  "day",
+  "month",
+  "year",
 ];
 
 for (const name of SEEDED_ATOMS) {

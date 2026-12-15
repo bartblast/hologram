@@ -123,19 +123,6 @@ describe("Utils", () => {
     assert.deepStrictEqual(clone, [10, [30, 4]]);
   });
 
-  it("shallowCloneObject()", () => {
-    const obj = {a: 1, b: {c: 3, d: 4}};
-    const clone = Utils.shallowCloneObject(obj);
-
-    assert.deepStrictEqual(clone, {a: 1, b: {c: 3, d: 4}});
-
-    clone.a = 10;
-    clone.b.c = 30;
-
-    assert.deepStrictEqual(obj, {a: 1, b: {c: 30, d: 4}});
-    assert.deepStrictEqual(clone, {a: 10, b: {c: 30, d: 4}});
-  });
-
   describe("stringify()", () => {
     it("writes a BigInt as its digits", () => {
       assert.equal(

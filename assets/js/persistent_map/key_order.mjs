@@ -231,35 +231,31 @@ export default class KeyOrder {
   }
 
   // Maps compare by size, then by their keys in ascending order, then by the
-  // values in that key order. The sort breaks key ties by value, to keep the
-  // result independent of the stored entry order should a map hold two keys
-  // that key order calls equal. It sorts copies, as the entries array may be
-  // the map's own storage.
+  // values in that key order. A map never holds two keys that key order calls
+  // equal, as it is keyed by KeyOrder itself, so sorting by key alone gives one
+  // order whatever the map's iteration order.
   static #compareMaps(map1, map2) {
-    const entries1 = Type.mapEntries(map1).slice();
-    const entries2 = Type.mapEntries(map2).slice();
+    const entries1 = Type.mapEntries(map1);
+    const entries2 = Type.mapEntries(map2);
 
     if (entries1.length !== entries2.length) {
       return entries1.length < entries2.length ? -1 : 1;
     }
 
-    const byKeyThenValue = ([key1, value1], [key2, value2]) =>
-      KeyOrder.compareNested(key1, key2) ||
-      KeyOrder.compareNested(value1, value2);
+    const byKey = ([key1], [key2]) => KeyOrder.compareNested(key1, key2);
+    const sorted1 = entries1.toSorted(byKey);
+    const sorted2 = entries2.toSorted(byKey);
 
-    entries1.sort(byKeyThenValue);
-    entries2.sort(byKeyThenValue);
-
-    for (let i = 0; i < entries1.length; ++i) {
-      const keyOrder = KeyOrder.compareNested(entries1[i][0], entries2[i][0]);
+    for (let i = 0; i < sorted1.length; ++i) {
+      const keyOrder = KeyOrder.compareNested(sorted1[i][0], sorted2[i][0]);
 
       if (keyOrder !== 0) {
         return keyOrder;
       }
     }
 
-    for (let i = 0; i < entries1.length; ++i) {
-      const valueOrder = KeyOrder.compareNested(entries1[i][1], entries2[i][1]);
+    for (let i = 0; i < sorted1.length; ++i) {
+      const valueOrder = KeyOrder.compareNested(sorted1[i][1], sorted2[i][1]);
 
       if (valueOrder !== 0) {
         return valueOrder;

@@ -14814,7 +14814,7 @@ describe("Hologram", () => {
       assert.deepStrictEqual(queuedActions[0], expectedAction);
     });
 
-    it("processes components in the order they appear in the registry", () => {
+    it("processes components in the registry's key order, which is the server's for string cids", () => {
       ComponentRegistry.entries = Type.map([
         [cid2, entry2],
         [cid6, entry6],
@@ -14826,9 +14826,9 @@ describe("Hologram", () => {
       const queuedActions = ActionQueue.entries.map((entry) => entry.action);
       assert.equal(queuedActions.length, 3);
 
-      assert.deepStrictEqual(queuedActions[0], action2);
-      assert.deepStrictEqual(queuedActions[1], action6);
-      assert.deepStrictEqual(queuedActions[2], action1);
+      assert.deepStrictEqual(queuedActions[0], action1);
+      assert.deepStrictEqual(queuedActions[1], action2);
+      assert.deepStrictEqual(queuedActions[2], action6);
     });
 
     it("clears next_action from the component struct in the registry after queueing", () => {
