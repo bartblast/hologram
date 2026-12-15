@@ -2,6 +2,15 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Exceptions do
   @moduledoc false
 
   # Exceptions and stack traces (#2282).
+  #
+  # Try handlers. A function with a try runs its body inside the layout's JS try, whose catch block
+  # hands boxed errors to the innermost active handler. Two function locals carry the state:
+  # handler, the label of the innermost active handler (undefined when none is), and caught, the
+  # error the catch block hands to that label. Entering a try saves the previous handler in the
+  # try's catch tag register and makes the try's label the handler, and both leaving the try
+  # (try_end) and entering its handler (try_case) restore the saved one. So the catch tag y
+  # registers chain the handler stack, as catch tags do on the BEAM, and the BEAM's validator keeps
+  # a catch tag register unwritten while its try is active.
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
@@ -14,17 +23,62 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Exceptions do
     try_case_end: :try_clause
   }
 
+  # The catch block of a function with a try. Only boxed errors are caught, as in Elixir's try: a
+  # JS error or an interpreter error is a bug, not an Erlang exception, and propagates.
+  @catch_js """
+  if (handler === undefined || !(error instanceof HologramBoxedError)) throw error;
+  caught = Interpreter.catchError(error);
+  label = handler;
+  continue body;\
+  """
+
   @doc """
   Returns the instruction keys this family encodes.
   """
   @spec instructions() :: [atom | {atom, atom}]
-  def instructions, do: [:if_end | Map.keys(@raise_tags)]
+  def instructions,
+    do: [:build_stacktrace, :if_end, :try, :try_case, :try_end | Map.keys(@raise_tags)]
 
   @doc """
   Returns the JS of the given instruction.
   """
   @spec encode(BeamFile.instruction(), Context.t()) :: {iodata, Context.t()}
   def encode(instruction, context)
+
+  # x0 holds the raw stacktrace try_case put there: the caught error.
+  def encode(:build_stacktrace, context) do
+    {x0, new_context} = Context.register(context, {:x, 0})
+    {"#{x0} = Interpreter.boxStacktrace(#{x0});", new_context}
+  end
+
+  def encode({:try, {:y, _n} = tag, {:f, label}}, context) do
+    {tag, new_context} = Context.register(context, tag)
+
+    {"#{tag} = handler; handler = #{label};",
+     new_context
+     |> Context.local("handler")
+     |> Context.local("caught")
+     |> Context.set_catch(@catch_js)}
+  end
+
+  def encode({:try_end, {:y, _n} = tag}, context) do
+    {tag, new_context} = Context.register(context, tag)
+    {"handler = #{tag};", new_context}
+  end
+
+  # The handler gets the class in x0, the reason in x1 and the raw stacktrace in x2, which is the
+  # error itself: build_stacktrace boxes its frames, and a rethrow raises it again.
+  def encode({:try_case, {:y, _n} = tag}, context) do
+    {tag, tag_context} = Context.register(context, tag)
+
+    {registers, new_context} =
+      Enum.map_reduce(0..2, tag_context, &Context.register(&2, {:x, &1}))
+
+    [x0, x1, x2] = registers
+
+    {"handler = #{tag}; #{x0} = caught.kind; #{x1} = caught.value; #{x2} = caught; " <>
+       "caught = undefined;", new_context}
+  end
 
   # error/1 always throws, so nothing follows the raise. It's called from the function itself, so
   # the error is attributed to it, as on the BEAM, at the line of the last line instruction.

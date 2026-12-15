@@ -2252,6 +2252,96 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("catchError()", () => {
+    const frame = (functionName, line) => ({
+      module: "my_module",
+      function: functionName,
+      arityOrArgs: 1,
+      file: "my_module.erl",
+      line: line,
+      errorInfo: null,
+    });
+
+    let caller, callee, catcher;
+
+    beforeEach(() => {
+      CallStack.reset();
+
+      caller = frame("caller", 1);
+      catcher = frame("catcher", 2);
+      callee = frame("callee", 3);
+
+      CallStack.push(caller);
+      CallStack.push(catcher);
+      CallStack.push(callee);
+    });
+
+    afterEach(() => {
+      CallStack.reset();
+    });
+
+    it("replaces the live frame of the catching function with a copy", () => {
+      const error = new HologramBoxedError(Type.atom("my_reason"));
+      CallStack.pop();
+
+      Interpreter.catchError(error);
+
+      const [calleeEntry, catcherEntry, callerEntry] = error.stacktrace;
+
+      assert.strictEqual(calleeEntry, callee);
+      assert.strictEqual(callerEntry, caller);
+      assert.notStrictEqual(catcherEntry, catcher);
+      assert.deepStrictEqual(catcherEntry, catcher);
+
+      catcher.line = 9;
+
+      assert.equal(catcherEntry.line, 2);
+    });
+
+    it("leaves the trace as it is when the call stack is empty", () => {
+      const error = new HologramBoxedError(Type.atom("my_reason"));
+      const stacktrace = error.stacktrace;
+
+      CallStack.reset();
+      Interpreter.catchError(error);
+
+      assert.strictEqual(error.stacktrace, stacktrace);
+      assert.deepStrictEqual(error.stacktrace, [callee, catcher, caller]);
+      assert.strictEqual(error.stacktrace[1], catcher);
+    });
+
+    it("leaves a trace that doesn't hold the live frame as it is", () => {
+      const error = new HologramBoxedError(Type.atom("my_reason"));
+      const raisingFrame = {...callee};
+      error.stacktrace = [raisingFrame, caller];
+      CallStack.pop();
+
+      Interpreter.catchError(error);
+
+      assert.deepStrictEqual(error.stacktrace, [raisingFrame, caller]);
+      assert.strictEqual(error.stacktrace[0], raisingFrame);
+      assert.strictEqual(error.stacktrace[1], caller);
+    });
+
+    it("leaves a boxed stacktrace as it is", () => {
+      const error = new HologramBoxedError(Type.atom("my_reason"));
+      const stacktrace = Type.list([CallStack.boxFrame(catcher)]);
+      error.stacktrace = stacktrace;
+      CallStack.pop();
+
+      Interpreter.catchError(error);
+
+      assert.strictEqual(error.stacktrace, stacktrace);
+    });
+
+    it("returns the error", () => {
+      const error = new HologramBoxedError(Type.atom("my_reason"));
+      CallStack.pop();
+
+      assert.strictEqual(Interpreter.catchError(error), error);
+    });
+  });
+
   describe("compareTerms()", () => {
     describe("different types", () => {
       it("first term smaller than second term", () => {

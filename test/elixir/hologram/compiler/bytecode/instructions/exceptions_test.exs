@@ -128,6 +128,62 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
                ~s/\nErlang["error\/1"](Type.tuple([c0, c1]));\n/
     end
 
+    test "try" do
+      js = compile([{:allocate, 1, 1}, {:try, {:y, 0}, {:f, 3}}])
+
+      assert js =~ ~s/\nlet y0, caught, handler;\n/
+      assert js =~ ~s/\ny0 = handler; handler = 3;\n/
+    end
+
+    test "try lays out the function in a try with the catch block" do
+      assert compile([{:try, {:y, 0}, {:f, 3}}]) ==
+               """
+               (() => {
+               const f0 = Interpreter.defineErlangFunction("m", "f", 1, (x0) => {
+               let y0, caught, handler;
+               let label = 2;
+               body: for (;;) try {
+               switch (label) {
+               case 2:
+               y0 = handler; handler = 3;
+               case 3:
+               return x0;
+               }
+               } catch (error) {
+               if (handler === undefined || !(error instanceof HologramBoxedError)) throw error;
+               caught = Interpreter.catchError(error);
+               label = handler;
+               continue body;
+               }
+               });
+               })();
+               """
+    end
+
+    test "try_end" do
+      js = compile([{:try_end, {:y, 2}}])
+
+      assert js =~ ~s/\nlet y2;\n/
+      assert js =~ ~s/\nhandler = y2;\n/
+    end
+
+    test "try_case" do
+      js = compile([{:try_case, {:y, 1}}])
+
+      assert js =~ ~s/\nlet x1, x2, y1;\n/
+
+      assert js =~
+               ~s/\nhandler = y1; x0 = caught.kind; x1 = caught.value; x2 = caught; / <>
+                 ~s/caught = undefined;\n/
+    end
+
+    test "build_stacktrace" do
+      assert compile([:build_stacktrace], 0) =~
+               ~s/\nlet x0;\n/ <> ~s/let label = 2;\n/
+
+      assert compile([:build_stacktrace]) =~ ~s/\nx0 = Interpreter.boxStacktrace(x0);\n/
+    end
+
     test "a raise writes the location of the last line instruction" do
       assert compile(
                [{:line, [{:location, ~c"m.erl", 7}]}, {:badmatch, {:x, 0}}],
@@ -190,6 +246,120 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
         [{:u, [{:r, :x, :y}]}, {:u, [{:s, :x, :y}]}, {:u, [{:r, :x}]}, {:u, [:r]}],
         tmp_dir
       )
+    end
+
+    test "try_clause", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(exceptions_test_try_clause).
+      -export([t/1]).
+      t(X) -> try id(X) of 1 -> one catch _:_ -> caught end.
+      id(X) -> X.
+      """
+
+      assert_keys(compile_erlang(source), [:try, :try_end, :try_case, :try_case_end])
+      assert_runs_like_beam(source, [{:t, [1]}, {:t, [2]}], tmp_dir)
+    end
+
+    test "try catches each class", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(exceptions_test_try_classes).
+      -export([cr/2, any/2, st/2]).
+      cr(C, R) -> try raise(C, R) of V -> {ok, V} catch Class:Reason -> {Class, Reason} end.
+      any(C, R) -> try raise(C, R) catch _:_ -> caught end.
+      st(C, R) -> try raise(C, R) catch Class:Reason:St -> {Class, Reason, is_list(St)} end.
+      raise(throw, R) -> throw(R);
+      raise(error, R) -> error(R);
+      raise(exit, R) -> exit(R);
+      raise(none, R) -> R.
+      """
+
+      assert_keys(compile_erlang(source), [:try, :try_end, :try_case, :build_stacktrace])
+
+      calls =
+        for name <- [:cr, :any, :st],
+            class <- [:throw, :error, :exit, :none],
+            do: {name, [class, {:r, 1}]}
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "nested tries", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(exceptions_test_nested_tries).
+      -export([n/1]).
+      n(X) ->
+          A = try try g(X) catch _:R1 -> {inner, R1} end catch _:_ -> outer end,
+          B = try g(X) catch _:R2 -> {second, R2} end,
+          {A, B}.
+      g(ok) -> ok;
+      g(X) -> throw(X).
+      """
+
+      assert_runs_like_beam(source, [{:n, [:ok]}, {:n, [:bad]}], tmp_dir)
+    end
+
+    test "a raise in a handler goes to the enclosing try", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(exceptions_test_handler_raise).
+      -export([h/1]).
+      h(X) ->
+          try
+              try g(X) catch _:R -> error({inner, R}) end
+          catch
+              C:R2 -> {C, R2}
+          end.
+      g(ok) -> ok;
+      g(X) -> exit(X).
+      """
+
+      assert_runs_like_beam(source, [{:h, [:ok]}, {:h, [:bad]}], tmp_dir)
+    end
+
+    test "a raise in a handler without an enclosing try leaves the function",
+         %{tmp_dir: tmp_dir} do
+      source = """
+      -module(exceptions_test_handler_escape).
+      -export([h/1]).
+      h(X) -> try g(X) catch _:R -> throw({handled, R}) end.
+      g(ok) -> ok;
+      g(X) -> error(X).
+      """
+
+      assert_runs_like_beam(source, [{:h, [:ok]}, {:h, [:bad]}], tmp_dir)
+    end
+
+    test "a try in a loop of self tail calls", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(exceptions_test_try_loop).
+      -export([l/2]).
+      l([], Acc) -> Acc;
+      l([H | T], Acc) ->
+          V = try g(H) catch throw:R -> {thrown, R}; error:R -> {failed, R}; _:_ -> other end,
+          l(T, [V | Acc]).
+      g(X) when is_integer(X) -> X;
+      g(X) when is_atom(X) -> throw(X);
+      g(X) -> error(X).
+      """
+
+      binary = compile_erlang(source)
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+      assert Enum.any?(bodies.l, &match?({:call_last, 2, {_module, :l, 2}, _n}, &1))
+
+      assert_runs_like_beam(source, [{:l, [[1, :a, "b", 2], []]}], tmp_dir)
+    end
+
+    test "a JS error isn't caught", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(exceptions_test_js_error).
+      -export([h/1]).
+      h(X) -> try erlang:md5(X) catch _:_ -> caught end.
+      """
+
+      setup_js = ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "md5", 1);/
+
+      assert_raise RuntimeError, ~r/is not yet ported/, fn ->
+        run_js(compile_erlang(source), [{:h, ["a"]}], tmp_dir, setup_js: setup_js)
+      end
     end
   end
 end

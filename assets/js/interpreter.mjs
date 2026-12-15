@@ -162,6 +162,26 @@ export default class Interpreter {
       : Type.list(error.stacktrace.map(CallStack.boxFrame));
   }
 
+  // Takes the error a compiled function's catch block caught, before its handler runs. The error's
+  // trace shares the call stack's frames, and the catching function's frame is still live: the
+  // calls its handler makes move the frame's line, which would change the trace a rethrow or
+  // build_stacktrace gives. So that frame is replaced in the trace by a copy of it as it is now.
+  // A trace given to :erlang.raise/3 is already boxed and stays as it is. Returns the error.
+  static catchError(error) {
+    const stacktrace = error.stacktrace;
+
+    if (Array.isArray(stacktrace)) {
+      const frame = CallStack.peek();
+      const index = frame === undefined ? -1 : stacktrace.indexOf(frame);
+
+      if (index !== -1) {
+        stacktrace[index] = {...frame};
+      }
+    }
+
+    return error;
+  }
+
   static buildContext(data = {}) {
     const {module, stacktrace, vars} = data;
     const context = {module: null, stacktrace: null, vars: {}};
