@@ -1,8 +1,21 @@
+defmodule Hologram.Test.TermGeneratorTest.NoRecordsDebugInfo do
+  @moduledoc false
+
+  # A debug info backend that serves a module's forms without its record definitions.
+  @spec debug_info(atom, module, [tuple], list) :: {:ok, [tuple]} | {:error, atom}
+  def debug_info(:erlang_v1, _module, forms, _opts),
+    do: {:ok, Enum.reject(forms, &match?({:attribute, _anno, :record, _record}, &1))}
+
+  def debug_info(_format, _module, _forms, _opts), do: {:error, :unknown_format}
+end
+
 defmodule Hologram.Test.TermGeneratorTest do
   use Hologram.Test.BasicCase, async: true
 
   import Hologram.Test.BytecodeRunner
   import Hologram.Test.TermGenerator
+
+  alias Hologram.Test.TermGeneratorTest.NoRecordsDebugInfo
 
   @forms [
     "any()",
@@ -48,7 +61,8 @@ defmodule Hologram.Test.TermGeneratorTest do
     "[]",
     "mfa()",
     "timeout()",
-    "atom() | pid()"
+    "atom() | pid()",
+    "dynamic()"
   ]
 
   @forms_function_names Enum.map(1..length(@forms), &:"f#{&1}")
@@ -63,7 +77,15 @@ defmodule Hologram.Test.TermGeneratorTest do
   -module(term_generator_test_forms).
   -export([#{Enum.map_join(@forms_function_names, ", ", &"#{&1}/1")}, two/2,
            clauses/1, fun_arg/1, no_spec/3, spec_atom/1, qualified/1,
-           bounded/1]).
+           bounded/1, chained/1, pair/1, chardata/1, set/1, tree/1, nested/1,
+           ping/1, point/1, point_override/1, user_pid/1, unknown_remote/1]).
+  -record(point, {x :: integer(), y = 0, z :: atom()}).
+  -type pair(A, B) :: {A, B}.
+  -type tree() :: leaf | {node, tree(), tree()}.
+  -type nested() :: [nested()].
+  -type ping() :: stop | {ping, pong()}.
+  -type pong() :: {pong, ping()}.
+  -type user_pid() :: pid().
   #{@forms_functions}
   -spec two(integer(), atom()) -> ok.
   two(_, _) -> ok.
@@ -78,6 +100,28 @@ defmodule Hologram.Test.TermGeneratorTest do
   qualified(_) -> ok.
   -spec bounded(X) -> ok when X :: atom().
   bounded(_) -> ok.
+  -spec chained(X) -> ok when X :: [Y], Y :: integer().
+  chained(_) -> ok.
+  -spec pair(pair(atom(), integer())) -> ok.
+  pair(_) -> ok.
+  -spec chardata(unicode:chardata()) -> ok.
+  chardata(_) -> ok.
+  -spec set(sets:set(integer())) -> ok.
+  set(_) -> ok.
+  -spec tree(tree()) -> ok.
+  tree(_) -> ok.
+  -spec nested(nested()) -> ok.
+  nested(_) -> ok.
+  -spec ping(ping()) -> ok.
+  ping(_) -> ok.
+  -spec point(#point{}) -> ok.
+  point(_) -> ok.
+  -spec point_override(#point{x :: 1..2}) -> ok.
+  point_override(_) -> ok.
+  -spec user_pid(user_pid()) -> ok.
+  user_pid(_) -> ok.
+  -spec unknown_remote(term_generator_test_unknown:t()) -> ok.
+  unknown_remote(_) -> ok.
   """
 
   @forms_binary compile_erlang(@forms_source, [:debug_info])
@@ -85,6 +129,12 @@ defmodule Hologram.Test.TermGeneratorTest do
   defp generate!(function, count, seed, opts \\ []) do
     {:ok, calls} = generate_args(@forms_binary, function, count, seed, opts)
     calls
+  end
+
+  defp values(name) do
+    {name, 1}
+    |> generate!(200, 2284, wrong_args: false)
+    |> Enum.map(fn [value] -> value end)
   end
 
   defp form_values(type) do
@@ -99,6 +149,8 @@ defmodule Hologram.Test.TermGeneratorTest do
   defp has_type?("any()", _value), do: true
 
   defp has_type?("term()", _value), do: true
+
+  defp has_type?("dynamic()", _value), do: true
 
   defp has_type?(type, value) when type in ["atom()", "module()", "node()"], do: is_atom(value)
 
@@ -219,6 +271,39 @@ defmodule Hologram.Test.TermGeneratorTest do
   rescue
     ArgumentError -> false
   end
+
+  defp chardata?(value) when is_binary(value), do: true
+
+  defp chardata?(value), do: list?(value, 0, &chardata_element?/1, &(&1 == [] or is_binary(&1)))
+
+  defp chardata_element?(element) when is_integer(element), do: element in 0..0x10FFFF
+
+  defp chardata_element?(element), do: chardata?(element)
+
+  # A tree with at most `depth` nodes on each path.
+  defp tree?(:leaf, _depth), do: true
+
+  defp tree?({:node, left, right}, depth) when depth > 0,
+    do: tree?(left, depth - 1) and tree?(right, depth - 1)
+
+  defp tree?(_value, _depth), do: false
+
+  defp tree_depth({:node, left, right}), do: 1 + max(tree_depth(left), tree_depth(right))
+
+  defp tree_depth(:leaf), do: 0
+
+  defp nested?([], _depth), do: true
+
+  defp nested?(value, depth) when is_list(value) and depth > 0,
+    do: Enum.all?(value, &nested?(&1, depth - 1))
+
+  defp nested?(_value, _depth), do: false
+
+  defp ping?(:stop, _depth), do: true
+
+  defp ping?({:ping, {:pong, ping}}, depth) when depth > 0, do: ping?(ping, depth - 1)
+
+  defp ping?(_value, _depth), do: false
 
   defp contains_map?(value) when is_map(value), do: true
 
@@ -342,5 +427,122 @@ defmodule Hologram.Test.TermGeneratorTest do
     assert_raise ArgumentError, "can't read the specs of the binary, it has no debug info", fn ->
       generate_args(binary, {:two, 2}, 10, 2284)
     end
+  end
+
+  test "a user type's params are bound to its args" do
+    values = values(:pair)
+
+    assert values != []
+
+    assert Enum.all?(
+             values,
+             &match?({atom, integer} when is_atom(atom) and is_integer(integer), &1)
+           )
+  end
+
+  test "a when constraint gives its var's type, through other constraints" do
+    bounded = values(:bounded)
+
+    assert Enum.all?(bounded, &is_atom/1)
+
+    values = values(:chained)
+
+    assert Enum.any?(values, &(&1 != []))
+    assert Enum.all?(values, &(proper_list?(&1, 0) and Enum.all?(&1, fn x -> is_integer(x) end)))
+  end
+
+  test "a remote type expands with the other module's types" do
+    values = values(:chardata)
+
+    assert Enum.any?(values, &is_binary/1)
+    assert Enum.any?(values, &(is_list(&1) and Enum.any?(&1, fn element -> is_list(element) end)))
+    assert Enum.all?(values, &chardata?/1)
+  end
+
+  test "an opaque remote type expands with its definition, records from its module included" do
+    sets = values(:set)
+    {maps, records} = Enum.split_with(sets, &is_map/1)
+
+    assert Enum.any?(maps, &(map_size(&1) > 0))
+
+    assert Enum.all?(
+             maps,
+             &Enum.all?(&1, fn entry -> match?({key, []} when is_integer(key), entry) end)
+           )
+
+    assert records != []
+    assert Enum.all?(records, &(is_tuple(&1) and tuple_size(&1) == 9 and elem(&1, 0) == :set))
+  end
+
+  test "a recursive type nests in itself at most 3 times" do
+    trees = values(:tree)
+
+    assert Enum.all?(trees, &tree?(&1, 3))
+    assert Enum.any?(trees, &(tree_depth(&1) == 3))
+  end
+
+  test "a recursive type through a list ends in empty lists" do
+    values = values(:nested)
+
+    assert Enum.all?(values, &nested?(&1, 3))
+    assert Enum.any?(values, &match?([[_ | _] | _], &1))
+  end
+
+  test "mutually recursive types terminate" do
+    values = values(:ping)
+
+    assert Enum.all?(values, &ping?(&1, 3))
+    assert Enum.any?(values, &(&1 != :stop))
+  end
+
+  test "a record type gives a tuple of its fields' types, untyped fields any()" do
+    values = values(:point)
+
+    assert values != []
+
+    assert Enum.all?(values, fn value ->
+             match?({:point, x, _y, z} when is_integer(x) and is_atom(z), value)
+           end)
+  end
+
+  test "a record type's field types override the definition's" do
+    values = values(:point_override)
+
+    assert Enum.all?(values, &match?({:point, x, _y, _z} when x in 1..2, &1))
+  end
+
+  test "a user type that needs an unsupported type is unsupported" do
+    assert generate_args(@forms_binary, {:user_pid, 1}, 10, 2284) == {:unsupported, :pid}
+  end
+
+  test "a remote type of a module that can't be read is unsupported" do
+    assert generate_args(@forms_binary, {:unknown_remote, 1}, 10, 2284) ==
+             {:unsupported, :remote_type}
+  end
+
+  test "a record type without a definition is unsupported" do
+    forms =
+      """
+      -module(term_generator_test_no_records).
+      -export([point/1]).
+      -record(point, {x :: integer()}).
+      -spec point(#point{}) -> ok.
+      point(_) -> ok.
+      """
+      |> String.to_charlist()
+      |> :merl.quote()
+
+    {:ok, _module, binary} =
+      :compile.forms(forms, [:binary, debug_info: {NoRecordsDebugInfo, forms}])
+
+    assert generate_args(binary, {:point, 1}, 10, 2284) == {:unsupported, :record}
+  end
+
+  test "a spec clause past the type node budget is unsupported, not expanded" do
+    {time, result} =
+      :timer.tc(fn -> generate_args(:erl_parse, {:normalise, 1}, 50, 2284) end, :millisecond)
+
+    assert time < 5_000
+    assert result == {:unsupported, :type_too_large}
   end
 end

@@ -10,6 +10,10 @@ defmodule Hologram.Test.TermGenerator do
 
   @max_depth 3
 
+  # The most type nodes a spec clause may expand. The largest clause in lists, ordsets, orddict,
+  # proplists, sets, maps, gb_trees, gb_sets, queue and unicode expands 181 on OTP 29.
+  @max_type_nodes 10_000
+
   @max_list_length 5
 
   @max_tuple_size 4
@@ -52,6 +56,11 @@ defmodule Hologram.Test.TermGenerator do
           {:ok, [[term]]} | {:unsupported, atom}
   def generate_args(module_or_binary, {_name, arity} = function, count, seed, opts \\ []) do
     specs = fetch_specs!(module_or_binary)
+    {module, own_defs} = fetch_defs!(module_or_binary)
+    clauses = spec_clauses(specs, function)
+    {defs, _seen} = load_defs(clauses, module, {%{module => own_defs}, MapSet.new()})
+
+    ctx = %{module: module, env: %{}, stack: [], defs: defs, nodes: nil}
 
     state = %{
       atoms: Enum.uniq(@atoms ++ literal_atoms(specs)),
@@ -60,10 +69,10 @@ defmodule Hologram.Test.TermGenerator do
 
     wrong_args? = Keyword.get(opts, :wrong_args, true)
 
-    with {:ok, clauses} <- arg_gens(specs, function) do
+    with {:ok, clause_gens} <- arg_gens(clauses, arity, ctx) do
       {calls, _state} =
         Enum.map_reduce(1..count//1, state, fn _index, state ->
-          draw_call(clauses, arity, wrong_args?, state)
+          draw_call(clause_gens, arity, wrong_args?, state)
         end)
 
       {:ok, Enum.uniq(calls)}
@@ -80,8 +89,118 @@ defmodule Hologram.Test.TermGenerator do
         end)
 
       :error ->
-        name = if is_atom(module_or_binary), do: inspect(module_or_binary), else: "the binary"
-        raise ArgumentError, "can't read the specs of #{name}, it has no debug info"
+        raise_no_debug_info(module_or_binary)
+    end
+  end
+
+  defp fetch_defs!(module_or_binary) do
+    case read_defs(object_code(module_or_binary)) do
+      {_module, _defs} = module_defs -> module_defs
+      :error -> raise_no_debug_info(module_or_binary)
+    end
+  end
+
+  defp raise_no_debug_info(module_or_binary) do
+    name = if is_atom(module_or_binary), do: inspect(module_or_binary), else: "the binary"
+    raise ArgumentError, "can't read the specs of #{name}, it has no debug info"
+  end
+
+  defp object_code(binary) when is_binary(binary), do: binary
+
+  defp object_code(module) do
+    case :code.get_object_code(module) do
+      {^module, binary, _filename} -> binary
+      :error -> nil
+    end
+  end
+
+  # The module's type definitions, keyed {name, arity} with their params and form, and its record
+  # definitions, keyed by name with each field's name and type, read from its debug info.
+  defp read_defs(nil), do: :error
+
+  defp read_defs(binary) do
+    with {:ok, {module, [debug_info: {:debug_info_v1, backend, data}]}} <-
+           :beam_lib.chunks(binary, [:debug_info]),
+         {:ok, forms} <- backend.debug_info(:erlang_v1, module, data, []) do
+      types =
+        for {:attribute, _anno, kind, {name, form, params}} <- forms,
+            kind in [:type, :opaque, :nominal],
+            into: %{},
+            do: {{name, length(params)}, {params, form}}
+
+      records =
+        for {:attribute, _anno, :record, {name, fields}} <- forms,
+            into: %{},
+            do: {name, Enum.map(fields, &record_field/1)}
+
+      {module, %{types: types, records: records}}
+    else
+      _error -> :error
+    end
+  end
+
+  defp record_field({:typed_record_field, field, type}), do: {record_field_name(field), type}
+
+  # An untyped field is any().
+  defp record_field(field), do: {record_field_name(field), {:type, 0, :any, []}}
+
+  defp record_field_name({:record_field, _anno, {:atom, _name_anno, name}}), do: name
+
+  defp record_field_name({:record_field, _anno, {:atom, _name_anno, name}, _default}), do: name
+
+  # Loads the definitions of the modules whose types the forms reach, following user and remote
+  # types and records. The accumulator holds the definitions by module, :error for a module
+  # without debug info, and the types and records already followed.
+  defp load_defs({:user_type, _anno, name, args}, module, acc) do
+    follow(module, {:type, {name, length(args)}}, load_defs(args, module, acc))
+  end
+
+  defp load_defs(
+         {:remote_type, _anno, [{:atom, _module_anno, remote}, {:atom, _name_anno, name}, args]},
+         module,
+         acc
+       ) do
+    follow(remote, {:type, {name, length(args)}}, load_defs(args, module, acc))
+  end
+
+  defp load_defs({:type, _anno, :record, [{:atom, _name_anno, name} | field_types]}, module, acc) do
+    follow(module, {:record, name}, load_defs(field_types, module, acc))
+  end
+
+  defp load_defs(list, module, acc) when is_list(list),
+    do: Enum.reduce(list, acc, &load_defs(&1, module, &2))
+
+  defp load_defs(tuple, module, acc) when is_tuple(tuple),
+    do: load_defs(Tuple.to_list(tuple), module, acc)
+
+  defp load_defs(_other, _module, acc), do: acc
+
+  defp follow(module, item, {defs, seen} = acc) do
+    if MapSet.member?(seen, {module, item}) do
+      acc
+    else
+      defs = Map.put_new_lazy(defs, module, fn -> module_defs(module) end)
+      acc = {defs, MapSet.put(seen, {module, item})}
+
+      case definition(defs[module], item) do
+        nil -> acc
+        form -> load_defs(form, module, acc)
+      end
+    end
+  end
+
+  defp definition(%{types: types}, {:type, type}) do
+    with {_params, form} <- types[type], do: form
+  end
+
+  defp definition(%{records: records}, {:record, name}), do: records[name]
+
+  defp definition(:error, _item), do: nil
+
+  defp module_defs(module) do
+    case read_defs(object_code(module)) do
+      {^module, defs} -> defs
+      _error -> :error
     end
   end
 
@@ -102,6 +221,10 @@ defmodule Hologram.Test.TermGenerator do
   defp collect_atoms({:type, _anno, :constraint, [_kind, args]}, acc),
     do: collect_atoms(args, acc)
 
+  # A record field type names its field as an atom.
+  defp collect_atoms({:type, _anno, :field_type, [_field, type]}, acc),
+    do: collect_atoms(type, acc)
+
   defp collect_atoms(list, acc) when is_list(list), do: Enum.reduce(list, acc, &collect_atoms/2)
 
   defp collect_atoms(tuple, acc) when is_tuple(tuple),
@@ -109,23 +232,46 @@ defmodule Hologram.Test.TermGenerator do
 
   defp collect_atoms(_other, acc), do: acc
 
-  defp arg_gens(specs, {_name, arity} = function) do
+  defp spec_clauses(specs, function) do
     case List.keyfind(specs, function, 0) do
-      {^function, clauses} ->
-        clauses
-        |> Enum.map(&clause_gens/1)
-        |> any_ok()
-
-      nil ->
-        {:ok, [List.duplicate(:term, arity)]}
+      {^function, clauses} -> clauses
+      nil -> nil
     end
   end
 
-  defp clause_gens({:type, _anno, :fun, [{:type, _product_anno, :product, args}, _result]}) do
-    all_ok(Enum.map(args, &gen/1))
+  defp arg_gens(nil, arity, _ctx), do: {:ok, [List.duplicate(:term, arity)]}
+
+  defp arg_gens(clauses, _arity, ctx) do
+    clauses
+    |> Enum.map(&budgeted_clause_gens(&1, ctx))
+    |> any_ok()
   end
 
-  defp clause_gens({:type, _anno, form, _args}), do: {:unsupported, form}
+  defp budgeted_clause_gens(clause, ctx) do
+    nodes = :counters.new(1, [])
+
+    try do
+      clause_gens(clause, %{ctx | nodes: nodes})
+    catch
+      :throw, :type_too_large -> {:unsupported, :type_too_large}
+    end
+  end
+
+  # A when constraint binds its var to a type in the clause, looked up where the var is used.
+  defp clause_gens({:type, _anno, :bounded_fun, [fun, constraints]}, ctx) do
+    env =
+      Map.new(constraints, fn {:type, _anno, :constraint, [_kind, [{:var, _var_anno, var}, type]]} ->
+        {var, {:constraint, type}}
+      end)
+
+    clause_gens(fun, %{ctx | env: env})
+  end
+
+  defp clause_gens({:type, _anno, :fun, [{:type, _product_anno, :product, args}, _result]}, ctx) do
+    all_ok(Enum.map(args, &gen(&1, ctx)))
+  end
+
+  defp clause_gens({:type, _anno, form, _args}, _ctx), do: {:unsupported, form}
 
   # The generators when every result is supported, else the first unsupported result.
   defp all_ok(results) do
@@ -143,79 +289,176 @@ defmodule Hologram.Test.TermGenerator do
     end
   end
 
-  # Turns a type form from the abstract format into a generator, or {:unsupported, form}.
-  @spec gen(tuple) :: {:ok, gen} | {:unsupported, atom}
-  defp gen({:atom, _anno, atom}), do: {:ok, {:literal, atom}}
+  # Turns a type form from the abstract format into a generator, or {:unsupported, form}, counting
+  # the form against the spec clause's budget of @max_type_nodes. Past it, the clause is abandoned:
+  # expanding large mutually recursive types, like erl_parse's, grows exponentially.
+  @spec gen(tuple, map) :: {:ok, gen} | {:unsupported, atom}
+  defp gen(form, ctx) do
+    :counters.add(ctx.nodes, 1, 1)
 
-  defp gen({:var, _anno, _name}), do: {:ok, :term}
+    if :counters.get(ctx.nodes, 1) > @max_type_nodes, do: throw(:type_too_large)
 
-  defp gen({tag, _anno, _value} = expression) when tag in [:integer, :char],
+    gen_form(form, ctx)
+  end
+
+  # The context of gen/2 holds the module the form is in, the type vars in scope, the user and
+  # remote types being expanded, the loaded type and record definitions and the clause's node count.
+  defp gen_form({:atom, _anno, atom}, _ctx), do: {:ok, {:literal, atom}}
+
+  defp gen_form({:var, _anno, var}, ctx) do
+    case ctx.env do
+      %{^var => {:bound, result}} ->
+        result
+
+      # Dropping the var while expanding its constraint stops constraints that refer to each
+      # other from looping.
+      %{^var => {:constraint, type}} ->
+        gen(type, %{ctx | env: Map.delete(ctx.env, var)})
+
+      _env ->
+        {:ok, :term}
+    end
+  end
+
+  defp gen_form({:ann_type, _anno, [_var, type]}, ctx), do: gen(type, ctx)
+
+  defp gen_form({:paren_type, _anno, [type]}, ctx), do: gen(type, ctx)
+
+  defp gen_form({:user_type, _anno, name, args}, ctx),
+    do: expand(:user_type, ctx.module, name, args, ctx)
+
+  defp gen_form(
+         {:remote_type, _anno, [{:atom, _module_anno, module}, {:atom, _name_anno, name}, args]},
+         ctx
+       ),
+       do: expand(:remote_type, module, name, args, ctx)
+
+  defp gen_form({tag, _anno, _value} = expression, _ctx) when tag in [:integer, :char],
     do: {:ok, {:literal, integer_value(expression)}}
 
-  defp gen({:op, _anno, _operator, _operand} = expression),
+  defp gen_form({:op, _anno, _operator, _operand} = expression, _ctx),
     do: {:ok, {:literal, integer_value(expression)}}
 
-  defp gen({:op, _anno, _operator, _left, _right} = expression),
+  defp gen_form({:op, _anno, _operator, _left, _right} = expression, _ctx),
     do: {:ok, {:literal, integer_value(expression)}}
 
-  defp gen({:type, _anno, :union, alternatives}) do
-    with {:ok, gens} <- any_ok(Enum.map(alternatives, &gen/1)) do
+  defp gen_form({:type, _anno, :union, alternatives}, ctx) do
+    with {:ok, gens} <- any_ok(Enum.map(alternatives, &gen(&1, ctx))) do
       {:ok, {:one_of, gens}}
     end
   end
 
-  defp gen({:type, _anno, :range, [low, high]}),
+  defp gen_form({:type, _anno, :range, [low, high]}, _ctx),
     do: {:ok, {:integer, integer_value(low), integer_value(high)}}
 
-  defp gen({:type, _anno, :binary, [unit_min, unit]}),
+  defp gen_form({:type, _anno, :binary, [unit_min, unit]}, _ctx),
     do: {:ok, {:bits, integer_value(unit_min), integer_value(unit)}}
 
-  defp gen({:type, _anno, :tuple, :any}), do: {:ok, {:tuple, :any}}
+  defp gen_form({:type, _anno, :tuple, :any}, _ctx), do: {:ok, {:tuple, :any}}
 
-  defp gen({:type, _anno, :tuple, elements}) do
-    with {:ok, gens} <- all_ok(Enum.map(elements, &gen/1)) do
+  defp gen_form({:type, _anno, :tuple, elements}, ctx) do
+    with {:ok, gens} <- all_ok(Enum.map(elements, &gen(&1, ctx))) do
       {:ok, {:tuple, gens}}
     end
   end
 
-  defp gen({:type, _anno, :map, :any}), do: {:ok, {:map, :any}}
+  defp gen_form({:type, _anno, :map, :any}, _ctx), do: {:ok, {:map, :any}}
 
-  defp gen({:type, _anno, :map, fields}) do
-    with {:ok, field_gens} <- all_ok(Enum.map(fields, &map_field_gen/1)) do
+  defp gen_form({:type, _anno, :map, fields}, ctx) do
+    with {:ok, field_gens} <- all_ok(Enum.map(fields, &map_field_gen(&1, ctx))) do
       {:ok, {:map, field_gens}}
     end
   end
 
-  defp gen({:type, _anno, name, [element]})
-       when name in [:list, :nonempty_list] do
-    with {:ok, element_gen} <- gen(element) do
-      {:ok, {:list, element_gen, min_length(name), nil}}
+  defp gen_form({:type, _anno, :record, [{:atom, _name_anno, name} | field_types]}, ctx) do
+    module = ctx.module
+
+    case ctx.defs do
+      %{^module => %{records: %{^name => fields}}} ->
+        overrides =
+          Map.new(field_types, fn {:type, _anno, :field_type, [{:atom, _field_anno, field}, type]} ->
+            {field, type}
+          end)
+
+        gens = Enum.map(fields, fn {field, type} -> gen(Map.get(overrides, field, type), ctx) end)
+
+        with {:ok, field_gens} <- all_ok(gens) do
+          {:ok, {:tuple, [{:literal, name} | field_gens]}}
+        end
+
+      _defs ->
+        {:unsupported, :record}
     end
   end
 
-  defp gen({:type, _anno, name, [element, tail]})
+  defp gen_form({:type, _anno, name, [element]}, ctx)
+       when name in [:list, :nonempty_list] do
+    case gen(element, ctx) do
+      {:ok, element_gen} -> {:ok, {:list, element_gen, min_length(name), nil}}
+      unsupported -> empty_list_or(unsupported, name)
+    end
+  end
+
+  defp gen_form({:type, _anno, name, [element, tail]}, ctx)
        when name in [
               :maybe_improper_list,
               :nonempty_maybe_improper_list,
               :nonempty_improper_list
             ] do
-    with {:ok, [element_gen, tail_gen]} <- all_ok([gen(element), gen(tail)]) do
-      tail_kind = if name == :nonempty_improper_list, do: :always, else: :maybe
-      {:ok, {:list, element_gen, min_length(name), {tail_kind, tail_gen}}}
+    case all_ok([gen(element, ctx), gen(tail, ctx)]) do
+      {:ok, [element_gen, tail_gen]} ->
+        tail_kind = if name == :nonempty_improper_list, do: :always, else: :maybe
+        {:ok, {:list, element_gen, min_length(name), {tail_kind, tail_gen}}}
+
+      unsupported ->
+        empty_list_or(unsupported, name)
     end
   end
 
-  defp gen({:type, _anno, name, []}), do: builtin_gen(name)
+  defp gen_form({:type, _anno, name, []}, _ctx), do: builtin_gen(name)
 
-  defp gen({:type, _anno, name, _args}), do: {:unsupported, name}
+  defp gen_form({:type, _anno, name, _args}, _ctx), do: {:unsupported, name}
 
-  defp gen({tag, _anno, _name, _args}), do: {:unsupported, tag}
+  defp gen_form({tag, _anno, _name, _args}, _ctx), do: {:unsupported, tag}
 
-  defp gen({tag, _anno, _args}), do: {:unsupported, tag}
+  defp gen_form({tag, _anno, _args}, _ctx), do: {:unsupported, tag}
 
-  defp map_field_gen({:type, _anno, kind, [key, value]})
+  # Expands a user or remote type with its params bound to the args, which are turned into
+  # generators where the type is used. A type nested in itself more than @max_depth times is
+  # unsupported, so a union keeps only its other alternatives and a list that may be empty is [].
+  defp expand(tag, module, name, args, ctx) do
+    type = {name, length(args)}
+    key = {module, type}
+
+    case ctx.defs do
+      %{^module => %{types: %{^type => {params, form}}}} ->
+        if Enum.count(ctx.stack, &(&1 == key)) > @max_depth do
+          {:unsupported, :recursive_type}
+        else
+          env = bind_params(params, args, ctx)
+          gen(form, %{ctx | module: module, env: env, stack: [key | ctx.stack]})
+        end
+
+      _defs ->
+        {:unsupported, tag}
+    end
+  end
+
+  defp bind_params(params, args, ctx) do
+    params
+    |> Enum.zip(args)
+    |> Map.new(fn {{:var, _anno, var}, arg} -> {var, {:bound, gen(arg, ctx)}} end)
+  end
+
+  defp empty_list_or({:unsupported, :recursive_type}, name)
+       when name in [:list, :maybe_improper_list],
+       do: {:ok, {:literal, []}}
+
+  defp empty_list_or(unsupported, _name), do: unsupported
+
+  defp map_field_gen({:type, _anno, kind, [key, value]}, ctx)
        when kind in [:map_field_exact, :map_field_assoc] do
-    with {:ok, [key_gen, value_gen]} <- all_ok([gen(key), gen(value)]) do
+    with {:ok, [key_gen, value_gen]} <- all_ok([gen(key, ctx), gen(value, ctx)]) do
       {:ok, {if(kind == :map_field_exact, do: :exact, else: :assoc), key_gen, value_gen}}
     end
   end
@@ -224,7 +467,7 @@ defmodule Hologram.Test.TermGenerator do
 
   defp min_length(_name), do: 1
 
-  defp builtin_gen(name) when name in [:any, :term], do: {:ok, :term}
+  defp builtin_gen(name) when name in [:any, :term, :dynamic], do: {:ok, :term}
 
   defp builtin_gen(name) when name in [:atom, :module, :node], do: {:ok, :atom}
 
