@@ -898,7 +898,35 @@ export default class Type {
     return {type: "variable_pattern", name: name};
   }
 
+  // A fun's key follows its identity: a compiled fun's is its module, index, oldUniq, arity and env, a
+  // capture's what it captures, and any other fun's is its own. The JSON parts keep whatever
+  // characters the names hold from shifting one part into another.
   static #encodeAnonymousFunctionTypeMapKey(anonymousFunction) {
+    if (anonymousFunction.lambda !== null) {
+      const definitionStr = JSON.stringify([
+        Type.atomToString(anonymousFunction.context.module),
+        anonymousFunction.index,
+        anonymousFunction.oldUniq,
+        anonymousFunction.arity,
+      ]);
+
+      const envStr = anonymousFunction.env
+        .map((value) => Type.encodeMapKey(value))
+        .join(",");
+
+      return "compiled_function(" + definitionStr + "," + envStr + ")";
+    }
+
+    if (anonymousFunction.capturedModule !== null) {
+      const captureStr = JSON.stringify([
+        anonymousFunction.capturedModule,
+        anonymousFunction.capturedFunction,
+        anonymousFunction.arity,
+      ]);
+
+      return "function_capture(" + captureStr + ")";
+    }
+
     return "anonymous_function(" + anonymousFunction.uniq + ")";
   }
 

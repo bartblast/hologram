@@ -939,6 +939,116 @@ describe("Type", () => {
         assert.notEqual(Type.encodeMapKey(record1), Type.encodeMapKey(record2));
       });
     });
+
+    describe("functions", () => {
+      const buildCompiledFun = ({
+        module = "my_module",
+        index = 0,
+        oldUniq = 12345,
+        arity = 1,
+        env = [Type.integer(1)],
+      } = {}) =>
+        Type.compiledFunction(
+          Type.atom(module),
+          "-my_fun/0-fun-0-",
+          arity,
+          index,
+          oldUniq,
+          env,
+          () => null,
+        );
+
+      const buildCapture = (module, fun) =>
+        Type.functionCapture(module, fun, 2, "dummyClauses", {
+          module: Type.alias("MyModule"),
+        });
+
+      it("encodes a compiled fun by its module, index, oldUniq, arity and env", () => {
+        assert.equal(
+          Type.encodeMapKey(buildCompiledFun()),
+          'compiled_function(["my_module",0,12345,1],integer(1))',
+        );
+      });
+
+      it("encodes compiled funs made separately from the same definition the same way", () => {
+        assert.equal(
+          Type.encodeMapKey(buildCompiledFun()),
+          Type.encodeMapKey(buildCompiledFun()),
+        );
+      });
+
+      it("encodes compiled funs with a different env differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(buildCompiledFun()),
+          Type.encodeMapKey(buildCompiledFun({env: [Type.float(1.0)]})),
+        );
+      });
+
+      it("encodes compiled funs with a different module differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(buildCompiledFun()),
+          Type.encodeMapKey(buildCompiledFun({module: "other_module"})),
+        );
+      });
+
+      it("encodes compiled funs with a different index differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(buildCompiledFun()),
+          Type.encodeMapKey(buildCompiledFun({index: 1})),
+        );
+      });
+
+      it("encodes compiled funs with a different oldUniq differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(buildCompiledFun()),
+          Type.encodeMapKey(buildCompiledFun({oldUniq: 54321})),
+        );
+      });
+
+      it("encodes compiled funs with a different arity differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(buildCompiledFun()),
+          Type.encodeMapKey(buildCompiledFun({arity: 2})),
+        );
+      });
+
+      it("encodes compiled funs whose module and index would join the same way differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(buildCompiledFun({module: "a,1", index: 2})),
+          Type.encodeMapKey(buildCompiledFun({module: "a", index: 1})),
+        );
+      });
+
+      it("encodes a capture by its module, function and arity", () => {
+        assert.equal(
+          Type.encodeMapKey(buildCapture("MyModule", "my_fun")),
+          'function_capture(["MyModule","my_fun",2])',
+        );
+      });
+
+      it("encodes two captures of one function the same way", () => {
+        assert.equal(
+          Type.encodeMapKey(buildCapture("MyModule", "my_fun")),
+          Type.encodeMapKey(buildCapture("MyModule", "my_fun")),
+        );
+      });
+
+      it("encodes captures whose module and function would join the same way differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(buildCapture('a","b', "c")),
+          Type.encodeMapKey(buildCapture("a", 'b","c')),
+        );
+      });
+
+      it("encodes a closure the same way each time", () => {
+        const closure = Type.anonymousFunction(1, "dummyClauses", {
+          module: Type.alias("MyModule"),
+          vars: {},
+        });
+
+        assert.equal(Type.encodeMapKey(closure), Type.encodeMapKey(closure));
+      });
+    });
   });
 
   it("errorStruct()", () => {

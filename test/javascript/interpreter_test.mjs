@@ -7405,6 +7405,32 @@ describe("Interpreter", () => {
 
       assert.isFalse(Interpreter.isEqual(left, right));
     });
+
+    describe("compiled functions", () => {
+      it("equal when made from the same definition with an equal env", () => {
+        assert.isTrue(
+          Interpreter.isEqual(compiledFunFixture(), compiledFunFixture()),
+        );
+      });
+
+      it("equal when env items are equal but not strictly equal", () => {
+        assert.isTrue(
+          Interpreter.isEqual(
+            compiledFunFixture([Type.integer(1)]),
+            compiledFunFixture([Type.float(1.0)]),
+          ),
+        );
+      });
+
+      it("not equal when env items are not equal", () => {
+        assert.isFalse(
+          Interpreter.isEqual(
+            compiledFunFixture([Type.integer(1)]),
+            compiledFunFixture([Type.integer(2)]),
+          ),
+        );
+      });
+    });
   });
 
   describe("isMatched()", () => {
@@ -7691,6 +7717,102 @@ describe("Interpreter", () => {
             assert.isFalse(isStrictlyEqual(function1, function2));
           });
         });
+      });
+
+      describe("compiled functions", () => {
+        const buildFun = ({
+          module = "my_module",
+          index = 0,
+          oldUniq = 12345,
+          env = [Type.atom("a")],
+        } = {}) =>
+          Type.compiledFunction(
+            Type.atom(module),
+            "-my_fun/0-fun-0-",
+            1,
+            index,
+            oldUniq,
+            env,
+            (...args) => Type.tuple(args),
+          );
+
+        it("equal when made from the same definition with the same env", () => {
+          assert.isTrue(isStrictlyEqual(buildFun(), buildFun()));
+        });
+
+        it("equal to itself", () => {
+          const fun = buildFun();
+
+          assert.isTrue(isStrictlyEqual(fun, fun));
+        });
+
+        describe("not equal", () => {
+          it("different env", () => {
+            assert.isFalse(
+              isStrictlyEqual(buildFun(), buildFun({env: [Type.atom("b")]})),
+            );
+          });
+
+          it("env items equal but not strictly equal", () => {
+            assert.isFalse(
+              isStrictlyEqual(
+                buildFun({env: [Type.integer(1)]}),
+                buildFun({env: [Type.float(1.0)]}),
+              ),
+            );
+          });
+
+          it("different env length", () => {
+            assert.isFalse(
+              isStrictlyEqual(
+                buildFun(),
+                buildFun({env: [Type.atom("a"), Type.atom("a")]}),
+              ),
+            );
+          });
+
+          it("different index", () => {
+            assert.isFalse(isStrictlyEqual(buildFun(), buildFun({index: 1})));
+          });
+
+          it("same index with a different oldUniq", () => {
+            assert.isFalse(
+              isStrictlyEqual(buildFun(), buildFun({oldUniq: 54321})),
+            );
+          });
+
+          it("different module", () => {
+            assert.isFalse(
+              isStrictlyEqual(buildFun(), buildFun({module: "other_module"})),
+            );
+          });
+
+          it("compiled function vs capture", () => {
+            const capture = Type.functionCapture(
+              "my_module",
+              "my_fun",
+              1,
+              dummyClauses,
+              context,
+            );
+
+            assert.isFalse(isStrictlyEqual(buildFun(), capture));
+            assert.isFalse(isStrictlyEqual(capture, buildFun()));
+          });
+
+          it("compiled function vs closure", () => {
+            const closure = Type.anonymousFunction(1, dummyClauses, context);
+
+            assert.isFalse(isStrictlyEqual(buildFun(), closure));
+            assert.isFalse(isStrictlyEqual(closure, buildFun()));
+          });
+        });
+      });
+
+      it("a closure is equal to itself", () => {
+        const fun = Type.anonymousFunction(3, dummyClauses, context);
+
+        assert.isTrue(isStrictlyEqual(fun, fun));
       });
 
       it("not captures", () => {

@@ -1130,6 +1130,9 @@ export default class Interpreter {
       case "map":
         return $.#areMapsEqual(left, right);
 
+      case "anonymous_function":
+        return $.#areFunctionsEqual(left, right, false);
+
       case "native_record":
         return (
           $.#areNativeRecordDefinitionsEqual(left, right) &&
@@ -1183,7 +1186,7 @@ export default class Interpreter {
         );
 
       case "anonymous_function":
-        return $.#areFunctionsEqual(left, right);
+        return $.#areFunctionsEqual(left, right, true);
 
       case "float":
         return Type.floatToNumber(left) === Type.floatToNumber(right);
@@ -2123,7 +2126,16 @@ export default class Interpreter {
     return true;
   }
 
-  static #areFunctionsEqual(function1, function2) {
+  // A compiled fun is identified the way the BEAM identifies a local fun: by its module, index,
+  // oldUniq and arity, and its env, compared item by item with == or =:=. Any other fun that isn't
+  // a capture equals only itself.
+  static #areFunctionsEqual(function1, function2, isStrict) {
+    if (function1 === function2) return true;
+
+    if (function1.lambda !== null || function2.lambda !== null) {
+      return $.#areCompiledFunctionsEqual(function1, function2, isStrict);
+    }
+
     if (function1.capturedModule === null) return false;
 
     return (
@@ -2131,6 +2143,24 @@ export default class Interpreter {
       function1.capturedFunction === function2.capturedFunction &&
       function1.arity === function2.arity
     );
+  }
+
+  static #areCompiledFunctionsEqual(function1, function2, isStrict) {
+    if (function1.lambda === null || function2.lambda === null) return false;
+
+    if (
+      Type.atomToString(function1.context.module) !==
+        Type.atomToString(function2.context.module) ||
+      function1.index !== function2.index ||
+      function1.oldUniq !== function2.oldUniq ||
+      function1.arity !== function2.arity
+    ) {
+      return false;
+    }
+
+    return isStrict
+      ? $.#areCollectionsItemsStrictlyEqual(function1.env, function2.env)
+      : $.#areCollectionsItemsEqual(function1.env, function2.env);
   }
 
   static #areIdentifiersEqual(identifier1, identifier2) {
