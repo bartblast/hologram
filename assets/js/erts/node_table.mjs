@@ -1,3 +1,5 @@
+/* eslint-disable hologram/no-term-field-access -- the class's own lookup Maps, not terms */
+
 "use strict";
 
 export default class NodeTable {
