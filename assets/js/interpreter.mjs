@@ -1177,7 +1177,8 @@ export default class Interpreter {
         return $.#areListsStrictlyEqual(left, right);
 
       case "integer":
-        return Type.integerToBigInt(left) === Type.integerToBigInt(right);
+        // Canonical integers make loose == exact across a number and a BigInt
+        return Type.numberValue(left) == Type.numberValue(right);
 
       case "tuple":
         return $.#areCollectionsItemsStrictlyEqual(

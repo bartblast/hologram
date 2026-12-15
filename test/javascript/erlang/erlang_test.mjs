@@ -857,6 +857,35 @@ describe("Erlang", () => {
   describe("</2", () => {
     const testedFun = Erlang["</2"];
 
+    describe("integers on both sides of 2^53", () => {
+      it("MAX_SAFE_INTEGER number vs 2^53 BigInt", () => {
+        assertBoxedTrue(
+          testedFun(Type.integer(2 ** 53 - 1), Type.integer(2n ** 53n)),
+        );
+      });
+
+      it("2^53 BigInt vs MAX_SAFE_INTEGER number", () => {
+        assertBoxedFalse(
+          testedFun(Type.integer(2n ** 53n), Type.integer(2 ** 53 - 1)),
+        );
+      });
+
+      it("-(2^53) BigInt vs MIN_SAFE_INTEGER number", () => {
+        assertBoxedTrue(
+          testedFun(
+            Type.integer(-(2n ** 53n)),
+            Type.integer(Number.MIN_SAFE_INTEGER),
+          ),
+        );
+      });
+
+      it("equal BigInts", () => {
+        assertBoxedFalse(
+          testedFun(Type.integer(2n ** 60n), Type.integer(2n ** 60n)),
+        );
+      });
+    });
+
     it("atom == atom", () => {
       assertBoxedFalse(testedFun(atomA, atomA));
     });
@@ -1241,6 +1270,35 @@ describe("Erlang", () => {
   describe("=</2", () => {
     const testedFun = Erlang["=</2"];
 
+    describe("integers on both sides of 2^53", () => {
+      it("MAX_SAFE_INTEGER number vs 2^53 BigInt", () => {
+        assertBoxedTrue(
+          testedFun(Type.integer(2 ** 53 - 1), Type.integer(2n ** 53n)),
+        );
+      });
+
+      it("2^53 BigInt vs MAX_SAFE_INTEGER number", () => {
+        assertBoxedFalse(
+          testedFun(Type.integer(2n ** 53n), Type.integer(2 ** 53 - 1)),
+        );
+      });
+
+      it("-(2^53) BigInt vs MIN_SAFE_INTEGER number", () => {
+        assertBoxedTrue(
+          testedFun(
+            Type.integer(-(2n ** 53n)),
+            Type.integer(Number.MIN_SAFE_INTEGER),
+          ),
+        );
+      });
+
+      it("equal BigInts", () => {
+        assertBoxedTrue(
+          testedFun(Type.integer(2n ** 60n), Type.integer(2n ** 60n)),
+        );
+      });
+    });
+
     it("atom == atom", () => {
       assertBoxedTrue(testedFun(atomA, atomA));
     });
@@ -1527,6 +1585,35 @@ describe("Erlang", () => {
   describe(">/2", () => {
     const testedFun = Erlang[">/2"];
 
+    describe("integers on both sides of 2^53", () => {
+      it("MAX_SAFE_INTEGER number vs 2^53 BigInt", () => {
+        assertBoxedFalse(
+          testedFun(Type.integer(2 ** 53 - 1), Type.integer(2n ** 53n)),
+        );
+      });
+
+      it("2^53 BigInt vs MAX_SAFE_INTEGER number", () => {
+        assertBoxedTrue(
+          testedFun(Type.integer(2n ** 53n), Type.integer(2 ** 53 - 1)),
+        );
+      });
+
+      it("-(2^53) BigInt vs MIN_SAFE_INTEGER number", () => {
+        assertBoxedFalse(
+          testedFun(
+            Type.integer(-(2n ** 53n)),
+            Type.integer(Number.MIN_SAFE_INTEGER),
+          ),
+        );
+      });
+
+      it("equal BigInts", () => {
+        assertBoxedFalse(
+          testedFun(Type.integer(2n ** 60n), Type.integer(2n ** 60n)),
+        );
+      });
+    });
+
     it("atom == atom", () => {
       assertBoxedFalse(testedFun(atomA, atomA));
     });
@@ -1662,6 +1749,35 @@ describe("Erlang", () => {
 
   describe(">=/2", () => {
     const testedFun = Erlang[">=/2"];
+
+    describe("integers on both sides of 2^53", () => {
+      it("MAX_SAFE_INTEGER number vs 2^53 BigInt", () => {
+        assertBoxedFalse(
+          testedFun(Type.integer(2 ** 53 - 1), Type.integer(2n ** 53n)),
+        );
+      });
+
+      it("2^53 BigInt vs MAX_SAFE_INTEGER number", () => {
+        assertBoxedTrue(
+          testedFun(Type.integer(2n ** 53n), Type.integer(2 ** 53 - 1)),
+        );
+      });
+
+      it("-(2^53) BigInt vs MIN_SAFE_INTEGER number", () => {
+        assertBoxedFalse(
+          testedFun(
+            Type.integer(-(2n ** 53n)),
+            Type.integer(Number.MIN_SAFE_INTEGER),
+          ),
+        );
+      });
+
+      it("equal BigInts", () => {
+        assertBoxedTrue(
+          testedFun(Type.integer(2n ** 60n), Type.integer(2n ** 60n)),
+        );
+      });
+    });
 
     it("atom == atom", () => {
       assertBoxedTrue(testedFun(atomA, atomA));

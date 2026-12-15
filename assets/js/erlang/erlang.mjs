@@ -232,6 +232,10 @@ const Erlang = {
 
   // Start </2
   "</2": (left, right) => {
+    if (Type.isInteger(left) && Type.isInteger(right)) {
+      return Type.boolean(Type.numberValue(left) < Type.numberValue(right));
+    }
+
     return Type.boolean(Interpreter.compareTerms(left, right) === -1);
   },
   // End </2
@@ -253,6 +257,10 @@ const Erlang = {
 
   // Start =</2
   "=</2": (left, right) => {
+    if (Type.isInteger(left) && Type.isInteger(right)) {
+      return Type.boolean(Type.numberValue(left) <= Type.numberValue(right));
+    }
+
     Interpreter.assertStructuralComparisonSupportedType(left);
     Interpreter.assertStructuralComparisonSupportedType(right);
 
@@ -274,6 +282,10 @@ const Erlang = {
 
   // Start >/2
   ">/2": (left, right) => {
+    if (Type.isInteger(left) && Type.isInteger(right)) {
+      return Type.boolean(Type.numberValue(left) > Type.numberValue(right));
+    }
+
     return Type.boolean(Interpreter.compareTerms(left, right) === 1);
   },
   // End >/2
@@ -281,6 +293,10 @@ const Erlang = {
 
   // Start >=/2
   ">=/2": (left, right) => {
+    if (Type.isInteger(left) && Type.isInteger(right)) {
+      return Type.boolean(Type.numberValue(left) >= Type.numberValue(right));
+    }
+
     Interpreter.assertStructuralComparisonSupportedType(left);
     Interpreter.assertStructuralComparisonSupportedType(right);
 
