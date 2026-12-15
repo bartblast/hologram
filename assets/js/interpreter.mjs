@@ -4,6 +4,7 @@ import ActionLock from "./action_lock.mjs";
 import Bitstring from "./bitstring.mjs";
 import CallStack from "./erts/call_stack.mjs";
 import ERTS from "./erts.mjs";
+import ErlangTermPrinter from "./erlang_term_printer.mjs";
 import HologramBoxedError from "./errors/boxed_error.mjs";
 import HologramInterpreterError from "./errors/interpreter_error.mjs";
 import LiteralSet from "./literal_set.mjs";
@@ -121,10 +122,11 @@ export default class Interpreter {
       !Type.isFloat(term) &&
       !Type.isInteger(term) &&
       !Type.isList(term) &&
+      !Type.isNativeRecord(term) &&
       !Type.isPid(term) &&
       !Type.isTuple(term)
     ) {
-      const message = `Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: ${Interpreter.inspect(
+      const message = `Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: ${Interpreter.inspect(
         term,
       )}`;
 
@@ -500,6 +502,9 @@ export default class Interpreter {
 
       case "list":
         return Interpreter.#compareLists(term1, term2);
+
+      case "native_record":
+        return Interpreter.#compareNativeRecords(term1, term2);
 
       case "pid":
         return Interpreter.#comparePids(term1, term2);
@@ -946,16 +951,19 @@ export default class Interpreter {
         return 2;
 
       case "bitstring":
-        return 10;
+        return 11;
 
       case "float":
       case "integer":
         return 1;
 
       case "list":
-        return 9;
+        return 10;
 
       case "map":
+        return 9;
+
+      case "native_record":
         return 8;
 
       case "pid":
@@ -1009,6 +1017,10 @@ export default class Interpreter {
 
       case "port":
         return `#Port<${term.segments.join(".")}>`;
+
+      // Elixir prints a native record in Erlang syntax, with :io_lib.format("~p", [record]).
+      case "native_record":
+        return ErlangTermPrinter.print(term);
 
       default:
         return Interpreter.#inspectUnboxed(term);
@@ -1097,6 +1109,15 @@ export default class Interpreter {
       case "map":
         return $.#areMapsEqual(left, right);
 
+      case "native_record":
+        return (
+          $.#areNativeRecordDefinitionsEqual(left, right) &&
+          $.#areCollectionsItemsEqual(
+            Type.nativeRecordValues(left),
+            Type.nativeRecordValues(right),
+          )
+        );
+
       case "tuple":
         return $.#areCollectionsItemsEqual(
           Type.tupleToArray(left),
@@ -1154,6 +1175,15 @@ export default class Interpreter {
 
       case "port":
         return $.#areIdentifiersEqual(left, right);
+
+      case "native_record":
+        return (
+          $.#areNativeRecordDefinitionsEqual(left, right) &&
+          $.#areCollectionsItemsStrictlyEqual(
+            Type.nativeRecordValues(left),
+            Type.nativeRecordValues(right),
+          )
+        );
     }
   }
 
@@ -2170,6 +2200,34 @@ export default class Interpreter {
     return true;
   }
 
+  // Records built from the same definition share it. Otherwise the definitions are equal when the
+  // module, name, export and field names in declaration order are.
+  static #areNativeRecordDefinitionsEqual(record1, record2) {
+    if (
+      Type.nativeRecordDefinitionOf(record1) ===
+      Type.nativeRecordDefinitionOf(record2)
+    ) {
+      return true;
+    }
+
+    return (
+      $.isStrictlyEqual(
+        Type.nativeRecordModule(record1),
+        Type.nativeRecordModule(record2),
+      ) &&
+      $.isStrictlyEqual(
+        Type.nativeRecordName(record1),
+        Type.nativeRecordName(record2),
+      ) &&
+      Type.nativeRecordIsExported(record1) ===
+        Type.nativeRecordIsExported(record2) &&
+      $.#areCollectionsItemsStrictlyEqual(
+        Type.nativeRecordFieldNames(record1),
+        Type.nativeRecordFieldNames(record2),
+      )
+    );
+  }
+
   static #areReferencesEqual(ref1, ref2) {
     return (
       $.#areIntegerArraysEqual(ref1.idWords, ref2.idWords) &&
@@ -2406,6 +2464,25 @@ export default class Interpreter {
     };
   }
 
+  // Compares two arrays of terms of the same length item by item.
+  static #compareArrays(items1, items2) {
+    for (let i = 0; i < items1.length; ++i) {
+      const itemOrder = Interpreter.compareTerms(items1[i], items2[i]);
+
+      if (itemOrder !== 0) {
+        return itemOrder;
+      }
+    }
+
+    return 0;
+  }
+
+  static #compareBooleans(boolean1, boolean2) {
+    if (boolean1 === boolean2) return 0;
+
+    return boolean1 ? 1 : -1;
+  }
+
   // Lists compare element by element. When the shared elements are equal,
   // the tails decide: a proper list's tail is the empty list, an improper
   // list's tail is the last item Type.listItems gives for it, and elements
@@ -2465,6 +2542,43 @@ export default class Interpreter {
     );
   }
 
+  // Native records compare by module, then name, then export (not exported first), then field
+  // count, then field names and then values, both in declaration order, the BEAM's order.
+  static #compareNativeRecords(record1, record2) {
+    const order =
+      Interpreter.compareTerms(
+        Type.nativeRecordModule(record1),
+        Type.nativeRecordModule(record2),
+      ) ||
+      Interpreter.compareTerms(
+        Type.nativeRecordName(record1),
+        Type.nativeRecordName(record2),
+      ) ||
+      Interpreter.#compareBooleans(
+        Type.nativeRecordIsExported(record1),
+        Type.nativeRecordIsExported(record2),
+      );
+
+    if (order !== 0) {
+      return order;
+    }
+
+    const fieldNames1 = Type.nativeRecordFieldNames(record1);
+    const fieldNames2 = Type.nativeRecordFieldNames(record2);
+
+    if (fieldNames1.length !== fieldNames2.length) {
+      return fieldNames1.length < fieldNames2.length ? -1 : 1;
+    }
+
+    return (
+      Interpreter.#compareArrays(fieldNames1, fieldNames2) ||
+      Interpreter.#compareArrays(
+        Type.nativeRecordValues(record1),
+        Type.nativeRecordValues(record2),
+      )
+    );
+  }
+
   static #comparePids(pid1, pid2) {
     for (let i = 2; i >= 0; --i) {
       if (pid1.segments[i] === pid2.segments[i]) {
@@ -2485,18 +2599,10 @@ export default class Interpreter {
       return size1 < size2 ? -1 : 1;
     }
 
-    for (let i = 0; i < size1; ++i) {
-      const itemOrder = Interpreter.compareTerms(
-        Type.tupleGet(tuple1, i),
-        Type.tupleGet(tuple2, i),
-      );
-
-      if (itemOrder !== 0) {
-        return itemOrder;
-      }
-    }
-
-    return 0;
+    return Interpreter.#compareArrays(
+      Type.tupleToArray(tuple1),
+      Type.tupleToArray(tuple2),
+    );
   }
 
   // Gives a comprehension a copy of the caller's vars without the caller's
