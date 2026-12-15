@@ -418,7 +418,7 @@ describe("Erlang_Lists", () => {
     const calls = [];
 
     const isOdd = (context) =>
-      Type.boolean(Number(context.vars.x.value) % 2 === 1);
+      Type.boolean(Type.integerToNumber(context.vars.x) % 2 === 1);
 
     const fun = syncFunFixture(["x"], isOdd);
     const asyncFun = asyncFunFixture(["x"], isOdd, calls);
@@ -783,7 +783,7 @@ describe("Erlang_Lists", () => {
     const calls = [];
 
     const isEven = (context) =>
-      Type.boolean(Number(context.vars.x.value) % 2 === 0);
+      Type.boolean(Type.integerToNumber(context.vars.x) % 2 === 0);
 
     const fun = syncFunFixture(["x"], isEven);
     const asyncFun = asyncFunFixture(["x"], isEven, calls);
@@ -1067,7 +1067,7 @@ describe("Erlang_Lists", () => {
     const calls = [];
 
     const isOdd = (context) =>
-      Type.boolean(Number(context.vars.x.value) % 2 === 1);
+      Type.boolean(Type.integerToNumber(context.vars.x) % 2 === 1);
 
     const fun = syncFunFixture(["x"], isOdd);
     const asyncFun = asyncFunFixture(["x"], isOdd, calls);
@@ -1889,7 +1889,10 @@ describe("Erlang_Lists", () => {
           ],
           guards: [],
           body: (context) => {
-            return Type.list([context.vars.elem, ...context.vars.acc.data]);
+            return Type.list([
+              context.vars.elem,
+              ...Type.listToArray(context.vars.acc),
+            ]);
           },
         },
       ],
@@ -2044,7 +2047,7 @@ describe("Erlang_Lists", () => {
     const foldl = Erlang_Lists["foldl@async/3"];
 
     const prependBody = (context) =>
-      Type.list([context.vars.elem, ...context.vars.acc.data]);
+      Type.list([context.vars.elem, ...Type.listToArray(context.vars.acc)]);
 
     const fun = Type.anonymousFunction(
       2,
@@ -2074,7 +2077,7 @@ describe("Erlang_Lists", () => {
           ],
           guards: [],
           body: async (context) => {
-            const delay = 4 - Number(context.vars.elem.value);
+            const delay = 4 - Type.integerToNumber(context.vars.elem);
             await new Promise((resolve) => setTimeout(resolve, delay));
 
             return prependBody(context);
@@ -2212,7 +2215,10 @@ describe("Erlang_Lists", () => {
           ],
           guards: [],
           body: (context) => {
-            return Type.list([context.vars.elem, ...context.vars.acc.data]);
+            return Type.list([
+              context.vars.elem,
+              ...Type.listToArray(context.vars.acc),
+            ]);
           },
         },
       ],
@@ -2369,7 +2375,7 @@ describe("Erlang_Lists", () => {
     const acc = Type.list();
 
     const prepend = (context) =>
-      Type.list([context.vars.elem, ...context.vars.acc.data]);
+      Type.list([context.vars.elem, ...Type.listToArray(context.vars.acc)]);
 
     const fun = syncFunFixture(["elem", "acc"], prepend);
     const asyncFun = asyncFunFixture(["elem", "acc"], prepend, calls);
@@ -4222,7 +4228,7 @@ describe("Erlang_Lists", () => {
           body: async (context) => {
             calls.push(["start", context.vars.elem]);
 
-            const delay = 4 - Number(context.vars.elem.value);
+            const delay = 4 - Type.integerToNumber(context.vars.elem);
             await new Promise((resolve) => setTimeout(resolve, delay));
 
             calls.push(["end", context.vars.elem]);
@@ -5935,7 +5941,10 @@ describe("Erlang_Lists", () => {
 
     it("keeps equal elements in order for a less-or-equal fun", () => {
       const lessOrEqualKey = syncFunFixture(["a", "b"], (context) =>
-        Erlang["=</2"](context.vars.a.data[0], context.vars.b.data[0]),
+        Erlang["=</2"](
+          Type.tupleGet(context.vars.a, 0),
+          Type.tupleGet(context.vars.b, 0),
+        ),
       );
 
       assert.deepStrictEqual(
@@ -5952,7 +5961,10 @@ describe("Erlang_Lists", () => {
 
     it("reverses equal elements for a less-than fun", () => {
       const lessKey = syncFunFixture(["a", "b"], (context) =>
-        Erlang["</2"](context.vars.a.data[0], context.vars.b.data[0]),
+        Erlang["</2"](
+          Type.tupleGet(context.vars.a, 0),
+          Type.tupleGet(context.vars.b, 0),
+        ),
       );
 
       assert.deepStrictEqual(
@@ -6163,10 +6175,16 @@ describe("Erlang_Lists", () => {
     const sort = Erlang_Lists["sort@async/2"];
 
     const lessOrEqualKey = (context) =>
-      Erlang["=</2"](context.vars.a.data[0], context.vars.b.data[0]);
+      Erlang["=</2"](
+        Type.tupleGet(context.vars.a, 0),
+        Type.tupleGet(context.vars.b, 0),
+      );
 
     const lessKey = (context) =>
-      Erlang["</2"](context.vars.a.data[0], context.vars.b.data[0]);
+      Erlang["</2"](
+        Type.tupleGet(context.vars.a, 0),
+        Type.tupleGet(context.vars.b, 0),
+      );
 
     const lessOrEqual = (context) =>
       Erlang["=</2"](context.vars.a, context.vars.b);

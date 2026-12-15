@@ -11,6 +11,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
 
   @badopt_error_info [error_info: %{cause: :badopt, module: :erl_stdlib_errors}]
   @error_info [error_info: %{module: :erl_stdlib_errors}]
+  @non_atom_cause_error_info [error_info: %{cause: {:badopt}, module: :erl_stdlib_errors}]
 
   describe "format_error/2" do
     test "returns an empty map when the module has no formatter" do
@@ -30,6 +31,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
         {:some_module, :f, [1], @error_info},
         {:maps, :get, [:a, :b], @error_info}
       ]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "returns an empty map when the module is not an atom" do
+      stacktrace = [{{:maps}, :get, [:a, :b], @error_info}]
 
       assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
     end
@@ -165,6 +172,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
                3 => "not a valid replacement",
                4 => "invalid options"
+             }
+    end
+
+    test "binary replace/4: non-atom cause adds no options fragment" do
+      stacktrace = [{:binary, :replace, ["abc", "b", :x, [:y]], @non_atom_cause_error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               3 => "not a valid replacement"
              }
     end
 
@@ -512,6 +527,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not a number"}
     end
 
+    test "math non-atom function falls to the argument-count clauses" do
+      stacktrace = [{:math, 1, [:a], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not a number"}
+    end
+
     test "re compile/1: not an iodata term" do
       stacktrace = [{:re, :compile, [:abc], @error_info}]
 
@@ -552,6 +573,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
                1 => "not an iodata term",
                2 => "invalid options"
              }
+    end
+
+    test "re compile/2: non-atom cause adds no options fragment" do
+      stacktrace = [{:re, :compile, ["abc", [:bad]], @non_atom_cause_error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
     end
 
     test "re import: not an exported regular expression" do
@@ -656,6 +683,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
                2 => "neither an iodata term nor a compiled regular expression",
                3 => "invalid options"
              }
+    end
+
+    test "re run/3: non-atom cause adds no options fragment" do
+      stacktrace = [{:re, :run, ["abc", "a", [:bad]], @non_atom_cause_error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
     end
 
     test "re run/3: valid arguments produce no fragments" do
@@ -819,6 +852,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
                    {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
     end
 
+    test "raises FunctionClauseError when the binary function is not an atom" do
+      stacktrace = [{:binary, 1, ["abc", 0], @error_info}]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.format_binary_error/3", [
+                     1,
+                     ["abc", 0],
+                     :none
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
     test "raises FunctionClauseError when matches delegates a frame that carries an arity" do
       stacktrace = [{:binary, :matches, 2, @error_info}]
 
@@ -859,6 +904,17 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
                    build_function_clause_error_msg(":erl_stdlib_errors.format_maps_error/2", [
                      :get,
                      2
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError for a maps function named like an object member" do
+      stacktrace = [{:maps, :constructor, [:a], @error_info}]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.format_maps_error/2", [
+                     :constructor,
+                     [:a]
                    ]),
                    {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
     end

@@ -67,6 +67,7 @@ describe("Erlang_Erl_Erts_Errors", () => {
             params: (_context) => [Type.variablePattern("value")],
             guards: [],
             body: (context) =>
+              // eslint-disable-next-line hologram/no-term-field-access -- not a term
               Type.bitstring(Interpreter.inspect(context.vars.value)),
           },
         ],
@@ -390,6 +391,36 @@ describe("Erlang_Erl_Erts_Errors", () => {
         "++",
         Type.list([Type.atom("x"), Type.list()]),
       );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("returns an empty map when the module is not an atom", () => {
+      const stacktrace = Type.list([
+        Type.tuple([
+          Type.tuple([Type.atom("erlang")]),
+          Type.atom("atom_to_list"),
+          Type.list([Type.integer(1)]),
+          errorInfo,
+        ]),
+      ]);
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("returns an empty map when the function is not an atom", () => {
+      const stacktrace = Type.list([
+        Type.tuple([
+          Type.atom("erlang"),
+          Type.integer(1),
+          Type.list([Type.integer(1)]),
+          errorInfo,
+        ]),
+      ]);
 
       const result = format_error(Type.atom("badarg"), stacktrace);
 

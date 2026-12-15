@@ -63,7 +63,10 @@ const Erlang_Erl_Erts_Errors = {
   // text.
   // Start _format_erlang_error/3
   "_format_erlang_error/3": (fun, argsOrArity, _cause) => {
-    const args = Type.isList(argsOrArity) ? argsOrArity.data : null;
+    const args = Type.isList(argsOrArity)
+      ? Type.listToArray(argsOrArity)
+      : null;
+    const funName = Type.isAtom(fun) ? Type.atomToString(fun) : null;
 
     const mustBeBinary = (term, error = "") =>
       Type.isBinary(term) ? error : "not_binary";
@@ -76,10 +79,15 @@ const Erlang_Erl_Erts_Errors = {
       return Type.isProperList(term) ? error : "not_proper_list";
     };
 
-    const mustBeBase = (term) =>
-      Type.isInteger(term) && term.value >= 2n && term.value <= 36n
-        ? ""
-        : "bad_base";
+    const mustBeBase = (term) => {
+      if (!Type.isInteger(term)) {
+        return "bad_base";
+      }
+
+      const base = Type.integerToBigInt(term);
+
+      return base >= 2n && base <= 36n ? "" : "bad_base";
+    };
 
     // Mirrors OTP's list_to_something/2, which probes the term with
     // length/1.
@@ -88,15 +96,29 @@ const Erlang_Erl_Erts_Errors = {
 
     // Mirrors OTP's is_flat_char_list/1: a proper list of encodable
     // codepoints.
-    const isFlatCharList = (term) =>
-      Type.isProperList(term) &&
-      term.data.every(
-        (elem) =>
-          Type.isInteger(elem) &&
-          elem.value >= 0n &&
-          elem.value <= 0x10ffffn &&
-          !(elem.value >= 0xd800n && elem.value <= 0xdfffn),
-      );
+    const isFlatCharList = (term) => {
+      if (!Type.isProperList(term)) {
+        return false;
+      }
+
+      for (const elem of Type.listItems(term)) {
+        if (!Type.isInteger(elem)) {
+          return false;
+        }
+
+        const codepoint = Type.integerToBigInt(elem);
+
+        if (
+          codepoint < 0n ||
+          codepoint > 0x10ffffn ||
+          (codepoint >= 0xd800n && codepoint <= 0xdfffn)
+        ) {
+          return false;
+        }
+      }
+
+      return true;
+    };
 
     const mustBeAtom = (term) => (Type.isAtom(term) ? "" : "not_atom");
 
@@ -107,7 +129,7 @@ const Erlang_Erl_Erts_Errors = {
         return "not_integer";
       }
 
-      return term.value >= 0n ? "" : "range";
+      return Type.integerToBigInt(term) >= 0n ? "" : "range";
     };
 
     // Mirrors OTP's must_be_time_unit/1, which probes the term with a
@@ -123,11 +145,15 @@ const Erlang_Erl_Erts_Errors = {
 
       if (!Type.isInteger(index)) {
         indexError = "not_integer";
-      } else if (
-        index.value <= 0n ||
-        (Type.isTuple(tuple) && index.value > BigInt(tuple.data.length))
-      ) {
-        indexError = "range";
+      } else {
+        const indexValue = Type.integerToBigInt(index);
+
+        if (
+          indexValue <= 0n ||
+          (Type.isTuple(tuple) && indexValue > BigInt(Type.tupleSize(tuple)))
+        ) {
+          indexError = "range";
+        }
       }
 
       return [indexError, Type.isTuple(tuple) ? "" : "not_tuple"];
@@ -136,7 +162,9 @@ const Erlang_Erl_Erts_Errors = {
     // Mirrors OTP's do_binary_to_atom/3. The unicode validity probe checks
     // whether the binary decodes as UTF-8.
     const doBinaryToAtom = (bin, encoding, defaultError) => {
-      const encodingName = Type.isAtom(encoding) ? encoding.value : "invalid";
+      const encodingName = Type.isAtom(encoding)
+        ? Type.atomToString(encoding)
+        : "invalid";
 
       if (encodingName === "latin1") {
         return [mustBeBinary(bin, defaultError)];
@@ -155,7 +183,7 @@ const Erlang_Erl_Erts_Errors = {
       return [mustBeBinary(bin), "bad_encode_option"];
     };
 
-    switch (fun.value) {
+    switch (funName) {
       case "abs":
       case "float":
       case "round":
@@ -184,17 +212,21 @@ const Erlang_Erl_Erts_Errors = {
 
         const [atom, encoding] = args;
 
+        const encodingName = Type.isAtom(encoding)
+          ? Type.atomToString(encoding)
+          : null;
+
         let atomError = "";
 
         if (!Type.isAtom(atom)) {
           atomError = "not_atom";
-        } else if (Type.isAtom(encoding) && encoding.value === "latin1") {
+        } else if (encodingName === "latin1") {
           atomError = "contains a character not expressible in latin1";
         }
 
-        const isKnownEncoding =
-          Type.isAtom(encoding) &&
-          ["latin1", "unicode", "utf8"].includes(encoding.value);
+        const isKnownEncoding = ["latin1", "unicode", "utf8"].includes(
+          encodingName,
+        );
 
         return [
           atomError,
@@ -276,9 +308,7 @@ const Erlang_Erl_Erts_Errors = {
           return errors;
         }
 
-        Bitstring.maybeSetBytesFromText(bin);
-
-        if (pos.value > BigInt(bin.bytes.length)) {
+        if (Type.integerToBigInt(pos) > BigInt(Bitstring.toBytes(bin).length)) {
           return ["", "range"];
         }
 
@@ -507,9 +537,9 @@ const Erlang_Erl_Erts_Errors = {
           return errors;
         }
 
-        Bitstring.maybeSetBytesFromText(bin);
-
-        return pos.value > BigInt(bin.bytes.length) ? ["", "range"] : [];
+        return Type.integerToBigInt(pos) > BigInt(Bitstring.toBytes(bin).length)
+          ? ["", "range"]
+          : [];
       }
 
       case "system_info":
@@ -583,48 +613,49 @@ const Erlang_Erl_Erts_Errors = {
     const errorInfoMap = frame.errorInfo;
 
     const cause =
-      errorInfoMap?.data[Type.encodeMapKey(Type.atom("cause"))]?.[1];
+      errorInfoMap === null
+        ? undefined
+        : Type.mapGet(errorInfoMap, Type.atom("cause"));
 
     if (
       cause === undefined ||
       !Type.isTuple(cause) ||
-      cause.data.length !== 4
+      Type.tupleSize(cause) !== 4
     ) {
       return Type.map();
     }
 
-    const [segment, type, errorTag, value] = cause.data;
+    const [segment, type, errorTag, value] = Type.tupleToArray(cause);
 
-    const overrideEntry =
-      errorInfoMap.data[
-        Type.encodeMapKey(Type.atom("override_segment_position"))
-      ];
+    const segmentPosition =
+      Type.mapGet(errorInfoMap, Type.atom("override_segment_position")) ??
+      segment;
 
-    const segmentPosition = overrideEntry ? overrideEntry[1] : segment;
-
-    const prettyPrinterEntry =
-      errorInfoMap.data[Type.encodeMapKey(Type.atom("pretty_printer"))];
+    const prettyPrinter = Type.mapGet(
+      errorInfoMap,
+      Type.atom("pretty_printer"),
+    );
 
     const prettyPrint = (term) => {
-      if (prettyPrinterEntry === undefined) {
+      if (prettyPrinter === undefined) {
         return Interpreter.inspect(term);
       }
 
       return Bitstring.toText(
-        Interpreter.callAnonymousFunction(prettyPrinterEntry[1], [term]),
+        Interpreter.callAnonymousFunction(prettyPrinter, [term]),
       );
     };
 
-    const formatDetail = () => {
-      const typeName = type.value;
-      const tag = errorTag.value;
+    const typeName = Type.atomToString(type);
+    const tag = Type.atomToString(errorTag);
 
-      if (Type.isAtom(reason) && reason.value === "system_limit") {
+    const formatDetail = () => {
+      if (Type.isAtom(reason) && Type.atomToString(reason) === "system_limit") {
         if (
           typeName === "binary" &&
           tag === "binary" &&
           Type.isAtom(value) &&
-          value.value === "size"
+          Type.atomToString(value) === "size"
         ) {
           return "the size of the binary/bitstring is too large (exceeding 2147483647 bits)";
         }
@@ -662,7 +693,7 @@ const Erlang_Erl_Erts_Errors = {
       return `expected ${expected} but got: ${prettyPrint(value)}`;
     };
 
-    const general = `segment ${segmentPosition.value} of type '${type.value}': ${formatDetail()}`;
+    const general = `segment ${Type.integerToBigInt(segmentPosition)} of type '${typeName}': ${formatDetail()}`;
 
     return Type.map([
       [Type.atom("general"), Type.bitstring(general)],
@@ -688,19 +719,22 @@ const Erlang_Erl_Erts_Errors = {
     // Mirrors OTP's cause lookup: the frame's error_info map may carry a
     // cause entry that refines the formatter's diagnosis, defaulting to
     // :none.
-    const causeEntry =
-      frame.errorInfo?.data[Type.encodeMapKey(Type.atom("cause"))];
+    const cause =
+      (frame.errorInfo && Type.mapGet(frame.errorInfo, Type.atom("cause"))) ??
+      Type.atom("none");
 
-    const cause = causeEntry ? causeEntry[1] : Type.atom("none");
+    const moduleName = Type.isAtom(frame.module)
+      ? Type.atomToString(frame.module)
+      : null;
 
     let fragments = [];
 
     // Mirrors OTP's system_limit clause: the reason's explanation is clear
     // enough, so the arguments get no detailed fragments.
     const isSystemLimit =
-      Type.isAtom(reason) && reason.value === "system_limit";
+      Type.isAtom(reason) && Type.atomToString(reason) === "system_limit";
 
-    if (!isSystemLimit && frame.module.value === "erlang") {
+    if (!isSystemLimit && moduleName === "erlang") {
       fragments = Erlang_Erl_Erts_Errors["_format_erlang_error/3"](
         frame.function,
         frame.arityOrArgs,

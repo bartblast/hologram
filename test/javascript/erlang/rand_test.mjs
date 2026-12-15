@@ -24,8 +24,8 @@ describe("Erlang_Rand", () => {
       const result = uniform();
 
       assert.isTrue(Type.isFloat(result));
-      assert.isAtLeast(result.value, 0.0);
-      assert.isBelow(result.value, 1.0);
+      assert.isAtLeast(Type.floatToNumber(result), 0.0);
+      assert.isBelow(Type.floatToNumber(result), 1.0);
     });
   });
 
@@ -36,8 +36,8 @@ describe("Erlang_Rand", () => {
       const result = uniform(Type.integer(10));
 
       assert.isTrue(Type.isInteger(result));
-      assert.isAtLeast(result.value, 1);
-      assert.isAtMost(result.value, 10);
+      assert.isAtLeast(Type.integerToNumber(result), 1);
+      assert.isAtMost(Type.integerToNumber(result), 10);
     });
 
     it("argument 1 returns 1", () => {
@@ -54,8 +54,8 @@ describe("Erlang_Rand", () => {
         const result = uniform(Type.integer(max));
 
         assert.isTrue(Type.isInteger(result));
-        assert.isTrue(result.value >= 1n);
-        assert.isTrue(result.value <= max);
+        assert.isTrue(Type.integerToBigInt(result) >= 1n);
+        assert.isTrue(Type.integerToBigInt(result) <= max);
       }
     });
 

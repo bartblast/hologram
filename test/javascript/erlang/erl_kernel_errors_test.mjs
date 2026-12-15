@@ -61,6 +61,36 @@ describe("Erlang_Erl_Kernel_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
+    it("returns an empty map when the module is not an atom", () => {
+      const stacktrace = Type.list([
+        Type.tuple([
+          Type.tuple([Type.atom("os")]),
+          Type.atom("system_time"),
+          Type.list([Type.atom("bad")]),
+          errorInfo,
+        ]),
+      ]);
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("returns an empty map when the function is not an atom", () => {
+      const stacktrace = Type.list([
+        Type.tuple([
+          Type.atom("os"),
+          Type.integer(1),
+          Type.list([Type.atom("bad")]),
+          errorInfo,
+        ]),
+      ]);
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
     it("returns an empty map when the frame carries an arity", () => {
       const stacktrace = osStacktrace("system_time", Type.integer(1));
 

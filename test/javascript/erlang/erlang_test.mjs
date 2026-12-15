@@ -1992,7 +1992,7 @@ describe("Erlang", () => {
       assertBoxedError(
         () => apply(funMultipleArgs, args),
         "BadArityError",
-        buildBadArityErrorMsg(funMultipleArgs, args.data),
+        buildBadArityErrorMsg(funMultipleArgs, Type.listToArray(args)),
       );
     });
 
@@ -2051,7 +2051,7 @@ describe("Erlang", () => {
       await assertBoxedErrorAsync(
         () => apply(fun, oneArg),
         "BadArityError",
-        buildBadArityErrorMsg(fun, oneArg.data),
+        buildBadArityErrorMsg(fun, Type.listToArray(oneArg)),
       );
     });
   });
@@ -3936,10 +3936,10 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(Type.isTuple(result), true);
-        assert.strictEqual(result.data.length, arity);
-        assertBoxedStrictEqual(result.data[0], Type.integer(1));
-        assertBoxedStrictEqual(result.data[255], Type.integer(256)); // Verify no wraparound
-        assertBoxedStrictEqual(result.data[299], Type.integer(300)); // Verify last element
+        assert.strictEqual(Type.tupleSize(result), arity);
+        assertBoxedStrictEqual(Type.tupleGet(result, 0), Type.integer(1));
+        assertBoxedStrictEqual(Type.tupleGet(result, 255), Type.integer(256)); // Verify no wraparound
+        assertBoxedStrictEqual(Type.tupleGet(result, 299), Type.integer(300)); // Verify last element
       });
 
       it("decodes empty tuple", async () => {
@@ -4391,7 +4391,7 @@ describe("Erlang", () => {
 
         const result = await binary_to_term(binary);
 
-        assert.strictEqual(result.type, "reference");
+        assert.strictEqual(Type.typeOf(result), "reference");
         assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
         assert.strictEqual(result.creation, 1);
         assert.deepStrictEqual(result.idWords, [42]);
@@ -4416,7 +4416,7 @@ describe("Erlang", () => {
 
         const result = await binary_to_term(binary);
 
-        assert.strictEqual(result.type, "reference");
+        assert.strictEqual(Type.typeOf(result), "reference");
         assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
         assert.strictEqual(result.creation, 3);
         assert.deepStrictEqual(result.idWords, [456]);
@@ -4439,7 +4439,7 @@ describe("Erlang", () => {
 
         const result = await binary_to_term(binary);
 
-        assert.strictEqual(result.type, "reference");
+        assert.strictEqual(Type.typeOf(result), "reference");
         assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
         assert.strictEqual(result.creation, 0);
         assert.deepStrictEqual(result.idWords, [1, 2, 3]);
@@ -4464,7 +4464,7 @@ describe("Erlang", () => {
 
         const result = await binary_to_term(binary);
 
-        assert.strictEqual(result.type, "reference");
+        assert.strictEqual(Type.typeOf(result), "reference");
         assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
         assert.strictEqual(result.creation, 1);
         assert.deepStrictEqual(result.idWords, [1, 2, 3]);
@@ -4487,7 +4487,7 @@ describe("Erlang", () => {
 
         const result = await binary_to_term(binary);
 
-        assert.strictEqual(result.type, "reference");
+        assert.strictEqual(Type.typeOf(result), "reference");
         assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
         assert.strictEqual(result.creation, 0);
         assert.deepStrictEqual(result.idWords, [1, 2, 3]);
@@ -4510,7 +4510,7 @@ describe("Erlang", () => {
 
         const result = await binary_to_term(binary);
 
-        assert.strictEqual(result.type, "reference");
+        assert.strictEqual(Type.typeOf(result), "reference");
         assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
         assert.strictEqual(result.creation, 0);
         assert.deepStrictEqual(result.idWords, [1, 2, 3]);
@@ -4576,7 +4576,7 @@ describe("Erlang", () => {
 
         const result = await binary_to_term(binary);
 
-        assert.strictEqual(result.type, "pid");
+        assert.strictEqual(Type.typeOf(result), "pid");
         assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
         assert.deepStrictEqual(result.segments, [100, 50, 0]);
       });
@@ -4596,7 +4596,7 @@ describe("Erlang", () => {
 
         const result = await binary_to_term(binary);
 
-        assert.strictEqual(result.type, "pid");
+        assert.strictEqual(Type.typeOf(result), "pid");
         assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
         assert.deepStrictEqual(result.segments, [100, 50, 0]);
       });
@@ -4618,7 +4618,7 @@ describe("Erlang", () => {
 
         const result = await binary_to_term(binary);
 
-        assert.strictEqual(result.type, "port");
+        assert.strictEqual(Type.typeOf(result), "port");
         assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
         assert.deepStrictEqual(result.segments, [5, 0]);
       });
@@ -4638,7 +4638,7 @@ describe("Erlang", () => {
 
         const result = await binary_to_term(binary);
 
-        assert.strictEqual(result.type, "port");
+        assert.strictEqual(Type.typeOf(result), "port");
         assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
         assert.deepStrictEqual(result.segments, [5, 0]);
       });
@@ -4658,7 +4658,7 @@ describe("Erlang", () => {
 
         const result = await binary_to_term(binary);
 
-        assert.strictEqual(result.type, "port");
+        assert.strictEqual(Type.typeOf(result), "port");
         assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
         assert.deepStrictEqual(result.segments, [5n, 0]);
       });
@@ -4676,7 +4676,7 @@ describe("Erlang", () => {
 
         const result = await binary_to_term(binary);
 
-        assert.strictEqual(result.type, "anonymous_function");
+        assert.strictEqual(Type.typeOf(result), "anonymous_function");
         assert.strictEqual(result.capturedModule, "Elixir.Enum");
         assert.strictEqual(result.capturedFunction, "map");
         assert.strictEqual(result.arity, 2);
@@ -6302,6 +6302,7 @@ describe("Erlang", () => {
       }
 
       assert.instanceOf(caught, HologramBoxedError);
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(caught.value, reason);
       assert.isTrue(Type.isStruct(caught.struct));
     });
@@ -6618,6 +6619,7 @@ describe("Erlang", () => {
 
       assert.instanceOf(error, HologramBoxedError);
       assert.deepStrictEqual(error.kind, Type.atom("exit"));
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(error.value, reason);
     });
   });
@@ -6744,7 +6746,7 @@ describe("Erlang", () => {
       });
 
       it("input is negative", () => {
-        const input = Type.float(-inputBetween1And10.value);
+        const input = Type.float(-Type.floatToNumber(inputBetween1And10));
         const result = float_to_binary(input, opts);
         const expected = Type.bitstring("-3.33333333333333348136e+00");
 
@@ -6821,7 +6823,7 @@ describe("Erlang", () => {
       });
 
       it("input is negative", () => {
-        const input = Type.float(-inputBetween1And10.value);
+        const input = Type.float(-Type.floatToNumber(inputBetween1And10));
         const result = float_to_binary(input, opts);
         const expected = Type.bitstring("-3.3333");
 
@@ -6968,7 +6970,7 @@ describe("Erlang", () => {
       });
 
       it("positive option value, input is negative", () => {
-        const input = Type.float(-inputBetween1And10.value);
+        const input = Type.float(-Type.floatToNumber(inputBetween1And10));
         const result = float_to_binary(input, optsPositive);
         const expected = Type.bitstring("-3.3333e+00");
 
@@ -7060,7 +7062,7 @@ describe("Erlang", () => {
       });
 
       it("negative option value, input is negative", () => {
-        const input = Type.float(-inputBetween1And10.value);
+        const input = Type.float(-Type.floatToNumber(inputBetween1And10));
         const result = float_to_binary(input, optsNegative);
         const expected = Type.bitstring("-3.333333e+00");
 
@@ -7178,7 +7180,7 @@ describe("Erlang", () => {
       });
 
       it("input is negative", () => {
-        const input = Type.float(-inputBetween1And10.value);
+        const input = Type.float(-Type.floatToNumber(inputBetween1And10));
         const result = float_to_binary(input, opts);
         const expected = Type.bitstring("-3.3333333333333335");
 
@@ -7578,8 +7580,8 @@ describe("Erlang", () => {
 
       const result = float_to_binary(Type.float(1.0), opts);
 
-      assert.strictEqual(result.text.length, 255);
-      assert.strictEqual(result.text, "1." + "0".repeat(253));
+      assert.strictEqual(Bitstring.toText(result).length, 255);
+      assert.strictEqual(Bitstring.toText(result), "1." + "0".repeat(253));
     });
 
     it("raises ArgumentError if result exceeds 255-byte buffer limit", () => {
@@ -9355,7 +9357,7 @@ describe("Erlang", () => {
     it("binary that isn't valid UTF-8, text already read, and text binary", () => {
       const bin = Bitstring.fromBytes([255, 254]);
       Bitstring.maybeSetTextFromBytes(bin);
-      assert.isFalse(bin.text);
+      assert.isFalse(Bitstring.toText(bin));
 
       const result = list_to_binary(Type.list([bin, Type.bitstring("a")]));
 
@@ -10815,39 +10817,39 @@ describe("Erlang", () => {
 
       const result = localtime();
       assert.isTrue(Type.isTuple(result));
-      assert.strictEqual(result.data.length, 2);
+      assert.strictEqual(Type.tupleSize(result), 2);
 
-      const date = result.data[0];
+      const date = Type.tupleGet(result, 0);
       assert.isTrue(Type.isTuple(date));
-      assert.strictEqual(date.data.length, 3);
+      assert.strictEqual(Type.tupleSize(date), 3);
 
-      const [year, month, day] = date.data;
+      const [year, month, day] = Type.tupleToArray(date);
       assert.isTrue(Type.isInteger(year));
       assert.isTrue(Type.isInteger(month));
       assert.isTrue(Type.isInteger(day));
 
-      const time = result.data[1];
+      const time = Type.tupleGet(result, 1);
       assert.isTrue(Type.isTuple(time));
-      assert.strictEqual(time.data.length, 3);
+      assert.strictEqual(Type.tupleSize(time), 3);
 
-      const [hour, minute, second] = time.data;
+      const [hour, minute, second] = Type.tupleToArray(time);
       assert.isTrue(Type.isInteger(hour));
       assert.isTrue(Type.isInteger(minute));
       assert.isTrue(Type.isInteger(second));
 
       // Range checks
-      assert.isAtLeast(year.value, 1970n);
-      assert.isAtMost(year.value, 2100n);
-      assert.isAtLeast(month.value, 1n);
-      assert.isAtMost(month.value, 12n);
-      assert.isAtLeast(day.value, 1n);
-      assert.isAtMost(day.value, 31n);
-      assert.isAtLeast(hour.value, 0n);
-      assert.isAtMost(hour.value, 23n);
-      assert.isAtLeast(minute.value, 0n);
-      assert.isAtMost(minute.value, 59n);
-      assert.isAtLeast(second.value, 0n);
-      assert.isAtMost(second.value, 59n);
+      assert.isAtLeast(Type.integerToBigInt(year), 1970n);
+      assert.isAtMost(Type.integerToBigInt(year), 2100n);
+      assert.isAtLeast(Type.integerToBigInt(month), 1n);
+      assert.isAtMost(Type.integerToBigInt(month), 12n);
+      assert.isAtLeast(Type.integerToBigInt(day), 1n);
+      assert.isAtMost(Type.integerToBigInt(day), 31n);
+      assert.isAtLeast(Type.integerToBigInt(hour), 0n);
+      assert.isAtMost(Type.integerToBigInt(hour), 23n);
+      assert.isAtLeast(Type.integerToBigInt(minute), 0n);
+      assert.isAtMost(Type.integerToBigInt(minute), 59n);
+      assert.isAtLeast(Type.integerToBigInt(second), 0n);
+      assert.isAtMost(Type.integerToBigInt(second), 59n);
     });
   });
 
@@ -11143,8 +11145,8 @@ describe("Erlang", () => {
     });
 
     it("is monotonic non-decreasing", () => {
-      const t1 = monotonic_time().value;
-      const t2 = monotonic_time().value;
+      const t1 = Type.integerToBigInt(monotonic_time());
+      const t2 = Type.integerToBigInt(monotonic_time());
 
       assert.isTrue(t2 >= t1);
     });
@@ -11203,8 +11205,12 @@ describe("Erlang", () => {
     });
 
     it("applies time unit conversion", () => {
-      const micro = monotonic_time(Type.atom("microsecond")).value;
-      const nano = monotonic_time(Type.atom("nanosecond")).value;
+      const micro = Type.integerToBigInt(
+        monotonic_time(Type.atom("microsecond")),
+      );
+      const nano = Type.integerToBigInt(
+        monotonic_time(Type.atom("nanosecond")),
+      );
 
       // Use absolute values since monotonic_time can be negative
       const absMicro = micro >= 0n ? micro : -micro;
@@ -11384,6 +11390,7 @@ describe("Erlang", () => {
 
       assert.instanceOf(error, HologramBoxedError);
       assert.deepStrictEqual(error.kind, Type.atom("throw"));
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(error.value, reason);
     });
 
@@ -11400,6 +11407,7 @@ describe("Erlang", () => {
 
       assert.instanceOf(caught, HologramBoxedError);
       assert.deepStrictEqual(caught.kind, Type.atom("error"));
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(caught.value, reason);
       assert.isTrue(Type.isStruct(caught.struct));
     });
@@ -12183,8 +12191,14 @@ describe("Erlang", () => {
       const afterNs = Erlang_Os["system_time/0"]();
 
       assert.isTrue(Type.isInteger(result));
-      assert.isAtLeast(result.value, beforeNs.value);
-      assert.isAtMost(result.value, afterNs.value);
+      assert.isAtLeast(
+        Type.integerToBigInt(result),
+        Type.integerToBigInt(beforeNs),
+      );
+      assert.isAtMost(
+        Type.integerToBigInt(result),
+        Type.integerToBigInt(afterNs),
+      );
     });
   });
 
@@ -12200,8 +12214,14 @@ describe("Erlang", () => {
       const afterUs = Erlang_Os["system_time/1"](unit);
 
       assert.isTrue(Type.isInteger(result));
-      assert.isAtLeast(result.value, beforeUs.value);
-      assert.isAtMost(result.value, afterUs.value);
+      assert.isAtLeast(
+        Type.integerToBigInt(result),
+        Type.integerToBigInt(beforeUs),
+      );
+      assert.isAtMost(
+        Type.integerToBigInt(result),
+        Type.integerToBigInt(afterUs),
+      );
     });
   });
 
@@ -12221,6 +12241,7 @@ describe("Erlang", () => {
 
       assert.instanceOf(error, HologramBoxedError);
       assert.deepStrictEqual(error.kind, Type.atom("throw"));
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(error.value, value);
     });
   });
@@ -12235,9 +12256,9 @@ describe("Erlang", () => {
     });
 
     it("returns difference between system time and monotonic time", () => {
-      const systemTime = Erlang_Os["system_time/0"]().value;
-      const monotonicTime = Erlang["monotonic_time/0"]().value;
-      const offset = time_offset().value;
+      const systemTime = Type.integerToBigInt(Erlang_Os["system_time/0"]());
+      const monotonicTime = Type.integerToBigInt(Erlang["monotonic_time/0"]());
+      const offset = Type.integerToBigInt(time_offset());
 
       // The offset should be close to system_time - monotonic_time
       // Allow small timing drift between calls (10 ms = 10_000_000 ns)
@@ -12265,8 +12286,8 @@ describe("Erlang", () => {
     });
 
     it("applies time unit conversion", () => {
-      const micro = time_offset(Type.atom("microsecond")).value;
-      const nano = time_offset(Type.atom("nanosecond")).value;
+      const micro = Type.integerToBigInt(time_offset(Type.atom("microsecond")));
+      const nano = Type.integerToBigInt(time_offset(Type.atom("nanosecond")));
 
       // Use absolute values since time_offset can be negative
       const absMicro = micro >= 0n ? micro : -micro;

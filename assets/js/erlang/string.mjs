@@ -63,7 +63,7 @@ const Erlang_String = {
 
     if (
       !Type.isAtom(direction) ||
-      !["leading", "trailing"].includes(direction.value)
+      !["leading", "trailing"].includes(Type.atomToString(direction))
     ) {
       Interpreter.raiseFunctionClauseError("string", "find", 3, [
         string,
@@ -72,7 +72,7 @@ const Erlang_String = {
       ]);
     }
 
-    const directionValue = direction.value;
+    const directionValue = Type.atomToString(direction);
 
     const stringText = Bitstring.toText(stringBinary);
     const patternText = Bitstring.toText(patternBinary);
@@ -108,10 +108,15 @@ const Erlang_String = {
     // Each grapheme is reduced to a comparable key (a single codepoint, or the
     // joined codepoints of a multi-codepoint cluster).
     const toGraphemeKeys = (str) =>
-      Erlang_String["to_graphemes/1"](str).data.map((grapheme) =>
-        Type.isInteger(grapheme)
-          ? "c" + grapheme.value.toString()
-          : "g" + grapheme.data.map((codepoint) => codepoint.value).join(","),
+      Array.from(
+        Type.listItems(Erlang_String["to_graphemes/1"](str)),
+        (grapheme) =>
+          Type.isInteger(grapheme)
+            ? "c" + Type.integerToBigInt(grapheme).toString()
+            : "g" +
+              Array.from(Type.listItems(grapheme), (codepoint) =>
+                Type.integerToBigInt(codepoint),
+              ).join(","),
       );
 
     const graphemes1 = toGraphemeKeys(string1);
@@ -186,13 +191,13 @@ const Erlang_String = {
       ]);
     }
 
+    const items = Type.listToArray(list);
+
     if (!Type.isProperList(list)) {
-      Erlang["error/1"](
-        Type.tuple([Type.atom("bad_generator"), list.data.at(-1)]),
-      );
+      Erlang["error/1"](Type.tuple([Type.atom("bad_generator"), items.at(-1)]));
     }
 
-    if (list.data.length === 0) {
+    if (items.length === 0) {
       if (!Type.isProperList(separator)) {
         Interpreter.raiseFunctionClauseError("string", "join", 2, [
           list,
@@ -204,8 +209,8 @@ const Erlang_String = {
     }
 
     // Single element case - return element as-is (separator not used, no validation needed)
-    if (list.data.length === 1) {
-      const element = list.data[0];
+    if (items.length === 1) {
+      const element = items[0];
 
       if (!Type.isList(element)) {
         // The server fails concatenating the element with the joined rest,
@@ -223,7 +228,7 @@ const Erlang_String = {
     // separator or an element that isn't a list fails inside one of those
     // concatenations rather than in join/2 itself - which is the identity and
     // the arguments its badarg reports.
-    const [head, ...tail] = list.data;
+    const [head, ...tail] = items;
 
     if (!Type.isList(separator)) {
       // The first concatenation the comprehension makes is Sep ++ hd(T).
@@ -241,12 +246,15 @@ const Erlang_String = {
         return Type.improperList([...leftData, right]);
       }
 
-      const data = [...leftData, ...right.data];
+      const data = [...leftData, ...Type.listToArray(right)];
 
-      return right.isProper ? Type.list(data) : Type.improperList(data);
+      return Type.isProperList(right)
+        ? Type.list(data)
+        : Type.improperList(data);
     };
 
-    const pieces = tail.map((element) => concat(separator.data, element));
+    const separatorData = Type.listToArray(separator);
+    const pieces = tail.map((element) => concat(separatorData, element));
 
     // lists:append/1 concatenates from the right, so a piece ending in a term
     // instead of an empty list fails the concatenation that follows it - and
@@ -261,14 +269,14 @@ const Erlang_String = {
         Interpreter.raiseBifError("badarg", "erlang", "++", [piece, appended]);
       }
 
-      appended = concat(piece.data, appended);
+      appended = concat(Type.listToArray(piece), appended);
     }
 
     if (!Type.isList(head)) {
       Interpreter.raiseBifError("badarg", "erlang", "++", [head, appended]);
     }
 
-    return concat(head.data, appended);
+    return concat(Type.listToArray(head), appended);
   },
   // End join/2
   // Deps: [:erlang.error/1]
@@ -298,7 +306,7 @@ const Erlang_String = {
     } else {
       // List fast path
 
-      if (string.data.length === 0) return Type.integer(0);
+      if (Type.isEmptyList(string)) return Type.integer(0);
 
       let stringBinary;
       let isBinaryObtained = false;
@@ -331,21 +339,19 @@ const Erlang_String = {
     while (true) {
       const gcResult = Erlang_Unicode_Util["gc/1"](current);
 
-      if (Type.isList(gcResult) && gcResult.data.length === 0) {
+      if (Type.isEmptyList(gcResult)) {
         return Type.integer(count);
       }
 
       if (Type.isTuple(gcResult)) {
-        Erlang["error/1"](Type.tuple([Type.atom("badarg"), gcResult.data[1]]));
+        Erlang["error/1"](
+          Type.tuple([Type.atom("badarg"), Type.tupleGet(gcResult, 1)]),
+        );
       }
 
       count++;
 
-      if (Type.isImproperList(gcResult)) {
-        current = gcResult.data[gcResult.data.length - 1];
-      } else {
-        current = Type.list(gcResult.data.slice(1));
-      }
+      current = Type.listTail(gcResult);
     }
   },
   // End length/1
@@ -418,7 +424,7 @@ const Erlang_String = {
 
     let resultList, index;
 
-    switch (direction.value) {
+    switch (Type.atomToString(direction)) {
       case "all":
         resultList = stringText.split(patternText).flatMap((elem, idx) => {
           return idx === 0
@@ -505,7 +511,7 @@ const Erlang_String = {
       Interpreter.raiseCaseClauseError(direction);
     }
 
-    const directionValue = direction.value;
+    const directionValue = Type.atomToString(direction);
 
     if (!["all", "leading", "trailing"].includes(directionValue)) {
       Interpreter.raiseCaseClauseError(direction);
@@ -633,21 +639,21 @@ const Erlang_String = {
       // Check if unicode_util.cp/1 returned an error tuple
       if (Type.isTuple(cpResult)) {
         // Extract the binary from the error tuple {:error, binary}
-        const errorBinary = cpResult.data[1];
+        const errorBinary = Type.tupleGet(cpResult, 1);
         Erlang["error/1"](Type.tuple([Type.atom("badarg"), errorBinary]));
       }
 
       // Return null for empty results
-      if (cpResult.data.length === 0) {
+      if (Type.isEmptyList(cpResult)) {
         return null;
       }
 
       // Extract codepoint number and rest
-      const firstCodepoint = cpResult.data[0];
-      const codepointNum = Number(firstCodepoint.value);
-      const rest = cpResult.data.slice(1);
+      const codepointNum = Type.integerToNumber(Type.listHead(cpResult));
+      const rest = Type.listToArray(cpResult).slice(1);
+      const isImproper = Type.isImproperList(cpResult);
 
-      return {codepointNum, rest};
+      return {codepointNum, rest, isImproper};
     };
 
     // Helper: Uppercase a single codepoint and return array of uppercased codepoints
@@ -694,7 +700,7 @@ const Erlang_String = {
         return Type.list();
       }
 
-      const {codepointNum, rest} = extraction;
+      const {codepointNum, rest, isImproper} = extraction;
       const uppercasedCodepoints = uppercaseCodepoint(codepointNum).map((cp) =>
         Type.integer(cp),
       );
@@ -702,14 +708,16 @@ const Erlang_String = {
       const firstRest = rest.length > 0 ? rest[0] : null;
 
       // Check for ligature grouping: ligatures (64256-64262) that expand to multiple
-      // codepoints should be grouped when followed by a non-empty binary
+      // codepoints should be grouped when followed by a non-empty binary improper tail,
+      // not when the binary is an element of a proper list
       const isLigature = codepointNum >= 64_256 && codepointNum <= 64_262;
       if (
         isLigature &&
         uppercasedCodepoints.length > 1 &&
-        firstRest &&
+        isImproper &&
+        rest.length === 1 &&
         Type.isBitstring(firstRest) &&
-        firstRest.text.length > 0
+        !Bitstring.isEmpty(firstRest)
       ) {
         return Type.list([Type.list(uppercasedCodepoints), ...rest]);
       }
@@ -718,7 +726,7 @@ const Erlang_String = {
       if (
         rest.length === 1 &&
         Type.isBitstring(firstRest) &&
-        firstRest.text.length === 0
+        Bitstring.isEmpty(firstRest)
       ) {
         return Type.list([...uppercasedCodepoints]);
       }
@@ -742,35 +750,32 @@ const Erlang_String = {
       const result = Erlang_Unicode_Util["gc/1"](current);
 
       // An empty list signals the end of the input.
-      if (Type.isList(result) && result.data.length === 0) {
+      if (Type.isEmptyList(result)) {
         break;
       }
 
       // gc/1 returns {:error, rest} for invalid character data.
-      if (Type.isTuple(result) && result.data.length === 2) {
-        const [tag, rest] = result.data;
+      if (Type.isTuple(result) && Type.tupleSize(result) === 2) {
+        const [tag, rest] = Type.tupleToArray(result);
 
-        if (Type.isAtom(tag) && tag.value === "error") {
+        if (Type.isAtom(tag) && Type.atomToString(tag) === "error") {
           Erlang["error/1"](Type.tuple([Type.atom("badarg"), rest]));
         }
       }
 
       // gc/1 returns [grapheme_cluster | rest].
-      graphemes.push(result.data[0]);
+      graphemes.push(Type.listHead(result));
 
       if (Type.isImproperList(result)) {
         // gc/1 may return a multi-element improper tail, e.g. [grapheme | [rest | tail]];
         // reconstruct it rather than dropping everything past the second element.
-        current =
-          result.data.length === 2
-            ? result.data[1]
-            : Type.improperList(result.data.slice(1));
+        current = Type.listTail(result);
 
         if (Type.isBitstring(current) && Bitstring.isEmpty(current)) {
           break;
         }
-      } else if (result.data.length > 1) {
-        current = Type.list(result.data.slice(1));
+      } else if (Type.listLength(result) > 1) {
+        current = Type.listTail(result);
       } else {
         break;
       }

@@ -137,8 +137,7 @@ describe("Elixir_Hologram_Query_Stage", () => {
 
   const ops = (struct) => field(field(struct, "__meta__"), "attribute_ops");
 
-  const field = (struct, name) =>
-    struct.data[Type.encodeMapKey(Type.atom(name))][1];
+  const field = (struct, name) => Type.mapGet(struct, Type.atom(name));
 
   const predicates = (pairs) =>
     Type.list(
@@ -1377,13 +1376,17 @@ describe("Elixir_Hologram_Query_Stage", () => {
     });
 
     it("keeps the rest of the metadata", () => {
-      const built = entity(TASK);
-      const metadata = field(built, "__meta__");
+      const base = entity(TASK);
 
-      metadata.data[Type.encodeMapKey(Type.atom("claim"))] = [
-        Type.atom("claim"),
-        Type.atom("trust"),
-      ];
+      const built = Type.mapPut(
+        base,
+        Type.atom("__meta__"),
+        Type.mapPut(
+          field(base, "__meta__"),
+          Type.atom("claim"),
+          Type.atom("trust"),
+        ),
+      );
 
       const result = putAttribute(
         built,
@@ -4600,7 +4603,7 @@ describe("Elixir_Hologram_Query_Stage", () => {
           search,
           Type.bitstring(fix),
         ]),
-        ...hints(["operand", 0, search, fix]).data,
+        ...Type.listToArray(hints(["operand", 0, search, fix])),
       ]);
 
       assertBoxedError(
@@ -4970,8 +4973,8 @@ describe("Elixir_Hologram_Query_Stage", () => {
           user,
           filters,
           Type.list(
-            spellingLists.flatMap(
-              (spellings) => spelled("key", 2, outerName, spellings).data,
+            spellingLists.flatMap((spellings) =>
+              Type.listToArray(spelled("key", 2, outerName, spellings)),
             ),
           ),
         );
@@ -5010,8 +5013,10 @@ describe("Elixir_Hologram_Query_Stage", () => {
               Type.alias(CHANNEL),
               quantified("messages", "name", Type.bitstring("x")),
               Type.list([
-                ...spelled("key", 1, name, ["message.name", "name"]).data,
-                ...spelled("key", 1, name, ["name.name"]).data,
+                ...Type.listToArray(
+                  spelled("key", 1, name, ["message.name", "name"]),
+                ),
+                ...Type.listToArray(spelled("key", 1, name, ["name.name"])),
               ]),
             ),
           "Hologram.MisuseError",

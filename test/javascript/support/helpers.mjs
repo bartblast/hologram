@@ -60,6 +60,7 @@ export const UUID_REGEX =
 // itself. Its message carries the whole report a browser prints for an error
 // nobody caught, so the two parts are put back together here.
 export function boxedErrorMessage(error) {
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
   return `(${error.type}) ${error.text}`;
 }
 
@@ -270,7 +271,9 @@ export function asyncFunFixture(paramNames, body, calls = []) {
           const first = context.vars[paramNames[0]];
           calls.push(["start", first]);
 
-          const delay = Type.isInteger(first) ? 4 - Number(first.value) : 0;
+          const delay = Type.isInteger(first)
+            ? 4 - Type.integerToNumber(first)
+            : 0;
           await new Promise((resolve) => setTimeout(resolve, delay));
 
           calls.push(["end", first]);
@@ -506,24 +509,28 @@ function defineElixirArithmeticErrorModule() {
 
   return {
     "blame/2": (struct, stacktrace) => {
-      const topFrame = Type.isList(stacktrace) ? stacktrace.data[0] : undefined;
+      const topFrame =
+        Type.isList(stacktrace) && !Type.isEmptyList(stacktrace)
+          ? Type.listHead(stacktrace)
+          : undefined;
 
       let operationText = "";
 
       if (
         topFrame !== undefined &&
-        Type.isAtom(topFrame.data[0]) &&
-        topFrame.data[0].value === "erlang" &&
-        Type.isList(topFrame.data[2])
+        Type.isAtom(Type.tupleGet(topFrame, 0)) &&
+        Type.atomToString(Type.tupleGet(topFrame, 0)) === "erlang" &&
+        Type.isList(Type.tupleGet(topFrame, 2))
       ) {
         operationText = buildOperationText(
-          topFrame.data[1].value,
-          topFrame.data[2].data,
+          Type.atomToString(Type.tupleGet(topFrame, 1)),
+          Type.listToArray(Type.tupleGet(topFrame, 2)),
         );
       }
 
       const message =
-        Bitstring.toText(struct.data["atom(message)"][1]) + operationText;
+        Bitstring.toText(Type.mapGet(struct, Type.atom("message"))) +
+        operationText;
 
       return Type.tuple([
         Type.errorStruct("ArithmeticError", message),
@@ -536,13 +543,17 @@ function defineElixirArithmeticErrorModule() {
 function defineElixirEnumModule() {
   return {
     "reverse/1": (term) => {
-      if (!Type.isList(term) && !Type.isTuple(term)) {
-        throw new HologramInterpreterError(
-          `not a list or tuple: ${inspectEx(term)}`,
-        );
+      if (Type.isTuple(term)) {
+        return Type.tuple(Type.tupleToArray(term).toReversed());
       }
 
-      return {...term, data: term.data.toReversed()};
+      if (Type.isProperList(term)) {
+        return Type.list(Type.listToArray(term).toReversed());
+      }
+
+      throw new HologramInterpreterError(
+        `not a proper list or tuple: ${inspectEx(term)}`,
+      );
     },
   };
 }
@@ -554,7 +565,7 @@ function defineElixirExceptionModule() {
     // result when the module defines one.
     "blame/3": (kind, reason, stacktrace) => {
       const struct = moduleObj["normalize/3"](kind, reason, stacktrace);
-      const structModule = struct.data["atom(__struct__)"][1];
+      const structModule = Type.mapGet(struct, Type.atom("__struct__"));
       const moduleProxy = Interpreter.moduleProxy(structModule);
 
       if (moduleProxy && "blame/2" in moduleProxy) {
@@ -567,15 +578,8 @@ function defineElixirExceptionModule() {
     // Mirrors Exception.format_mfa/3, which spells a call the way source
     // would.
     "format_mfa/3": (module, fun, arity) =>
-      Type.bitstring(formatMfa(module, fun.value, arity.value)),
-
-    // Mirrors Exception.format_stacktrace/1: one indented entry per frame,
-    // each naming where the call was made and then the call itself.
-    "format_stacktrace/1": (stacktrace) =>
       Type.bitstring(
-        stacktrace.data
-          .map((entry) => `    ${formatStacktraceEntry(entry)}\n`)
-          .join(""),
+        formatMfa(module, Type.atomToString(fun), Type.integerToNumber(arity)),
       ),
 
     // Mirrors Exception.message/1, which delegates to the exception module's
@@ -585,17 +589,17 @@ function defineElixirExceptionModule() {
     // inspected struct as a fallback for exceptions without a message field
     // whose modules are not defined.
     "message/1": (struct) => {
-      const structModule = struct.data["atom(__struct__)"][1];
+      const structModule = Type.mapGet(struct, Type.atom("__struct__"));
       const moduleProxy = Interpreter.moduleProxy(structModule);
 
       if (moduleProxy && "message/1" in moduleProxy) {
         return moduleProxy["message/1"](struct);
       }
 
-      const messageEntry = struct.data["atom(message)"];
+      const message = Type.mapGet(struct, Type.atom("message"));
 
-      if (messageEntry !== undefined) {
-        return messageEntry[1];
+      if (message !== undefined) {
+        return message;
       }
 
       return Type.bitstring(Interpreter.inspect(struct));
@@ -611,7 +615,7 @@ function defineElixirExceptionModule() {
         return reason;
       }
 
-      if (Type.isAtom(reason) && reason.value === "badarg") {
+      if (Type.isAtom(reason) && Type.atomToString(reason) === "badarg") {
         const applyMessage = deriveApplyErrorMessage(stacktrace);
 
         if (applyMessage !== null) {
@@ -623,7 +627,7 @@ function defineElixirExceptionModule() {
         return Type.errorStruct("ArgumentError", message ?? "argument error");
       }
 
-      if (Type.isAtom(reason) && reason.value === "badarith") {
+      if (Type.isAtom(reason) && Type.atomToString(reason) === "badarith") {
         return Type.errorStruct(
           "ArithmeticError",
           "bad argument in arithmetic expression",
@@ -632,21 +636,21 @@ function defineElixirExceptionModule() {
 
       const isTaggedTuple = (tag) =>
         Type.isTuple(reason) &&
-        reason.data.length === 2 &&
-        Type.isAtom(reason.data[0]) &&
-        reason.data[0].value === tag;
+        Type.tupleSize(reason) === 2 &&
+        Type.isAtom(Type.tupleGet(reason, 0)) &&
+        Type.atomToString(Type.tupleGet(reason, 0)) === tag;
 
       if (isTaggedTuple("badarg")) {
         return Type.errorStruct(
           "ArgumentError",
-          `argument error: ${Interpreter.inspect(reason.data[1])}`,
+          `argument error: ${Interpreter.inspect(Type.tupleGet(reason, 1))}`,
         );
       }
 
       if (isTaggedTuple("badmap")) {
         return Type.struct("BadMapError", [
           [Type.atom("__exception__"), Type.boolean(true)],
-          [Type.atom("term"), reason.data[1]],
+          [Type.atom("term"), Type.tupleGet(reason, 1)],
         ]);
       }
 
@@ -655,18 +659,18 @@ function defineElixirExceptionModule() {
         // only the :maps and :erlang.map_get ones are mirrored.
         let term = Type.nil();
 
-        if (Type.isList(stacktrace) && stacktrace.data.length > 0) {
-          const topFrame = stacktrace.data[0];
+        if (Type.isList(stacktrace) && !Type.isEmptyList(stacktrace)) {
+          const topFrame = Type.listHead(stacktrace);
 
           if (
             Type.isTuple(topFrame) &&
-            topFrame.data.length === 4 &&
-            Type.isAtom(topFrame.data[0]) &&
-            Type.isList(topFrame.data[2])
+            Type.tupleSize(topFrame) === 4 &&
+            Type.isAtom(Type.tupleGet(topFrame, 0)) &&
+            Type.isList(Type.tupleGet(topFrame, 2))
           ) {
-            const moduleName = topFrame.data[0].value;
-            const funName = topFrame.data[1].value;
-            const args = topFrame.data[2].data;
+            const moduleName = Type.atomToString(Type.tupleGet(topFrame, 0));
+            const funName = Type.atomToString(Type.tupleGet(topFrame, 1));
+            const args = Type.listToArray(Type.tupleGet(topFrame, 2));
 
             if (
               moduleName === "maps" &&
@@ -692,7 +696,7 @@ function defineElixirExceptionModule() {
 
         return Type.struct("KeyError", [
           [Type.atom("__exception__"), Type.boolean(true)],
-          [Type.atom("key"), reason.data[1]],
+          [Type.atom("key"), Type.tupleGet(reason, 1)],
           [Type.atom("message"), Type.nil()],
           [Type.atom("term"), term],
         ]);
@@ -715,7 +719,7 @@ function defineElixirHologramRouterHelpersModule() {
       const page_path_2 = Elixir_Hologram_Router_Helpers["page_path/2"];
 
       if (Type.isTuple(arg)) {
-        return page_path_2(arg.data[0], arg.data[1]);
+        return page_path_2(Type.tupleGet(arg, 0), Type.tupleGet(arg, 1));
       }
 
       return page_path_2(arg, Type.keywordList());
@@ -751,7 +755,7 @@ function defineElixirHologramRouterHelpersModule() {
         .map((segment) => segment.slice(1));
 
       const raiseMissingParam = (key, suffix) => {
-        const msg = `page "${Interpreter.inspect(pageModule)}" expects "${key.value}" param${suffix}`;
+        const msg = `page "${Interpreter.inspect(pageModule)}" expects "${Type.atomToString(key)}" param${suffix}`;
         Interpreter.raiseArgumentError(msg);
       };
 
@@ -784,11 +788,14 @@ function defineElixirHologramRouterHelpersModule() {
         );
 
       const isDefault = (value, opts) => {
-        const default_ = Erlang_Lists["keyfind/3"](
-          Type.atom("default"),
-          Type.integer(1),
-          opts,
-        ).data[1];
+        const default_ = Type.tupleGet(
+          Erlang_Lists["keyfind/3"](
+            Type.atom("default"),
+            Type.integer(1),
+            opts,
+          ),
+          1,
+        );
 
         return (
           Interpreter.isEqual(value, default_) ||
@@ -802,22 +809,22 @@ function defineElixirHologramRouterHelpersModule() {
       let path = routeText;
       const queryParams = [];
 
-      for (const declaredParam of declaredParams.data) {
-        const key = declaredParam.data[0];
-        const opts = declaredParam.data[2];
+      for (const declaredParam of Type.listItems(declaredParams)) {
+        const key = Type.tupleGet(declaredParam, 0);
+        const opts = Type.tupleGet(declaredParam, 2);
 
         const found = Erlang_Lists["keyfind/3"](key, Type.integer(1), params);
         const isGiven = !Type.isFalse(found);
-        const value = isGiven ? found.data[1] : Type.nil();
+        const value = isGiven ? Type.tupleGet(found, 1) : Type.nil();
 
-        if (routeParamNames.includes(key.value)) {
+        if (routeParamNames.includes(Type.atomToString(key))) {
           if (isBlank(value)) {
             raiseMissingParam(key, "");
           }
 
           ensureValueType(value);
 
-          const paramSegment = `:${key.value}`;
+          const paramSegment = `:${Type.atomToString(key)}`;
           const encodedValue = encode(value);
 
           path = path
@@ -859,19 +866,18 @@ function defineElixirHologramRouterHelpersModule() {
         queryParams.push([key, `${encode(key)}=${encode(value)}`]);
       }
 
-      const declaredNames = declaredParams.data.map(
-        (declaredParam) => declaredParam.data[0].value,
+      const declaredNames = Array.from(
+        Type.listItems(declaredParams),
+        (declaredParam) => Type.atomToString(Type.tupleGet(declaredParam, 0)),
       );
 
-      const extraParam = params.data.find(
-        (param) => !declaredNames.includes(param.data[0].value),
-      );
+      for (const param of Type.listItems(params)) {
+        const keyName = Type.atomToString(Type.tupleGet(param, 0));
 
-      if (extraParam) {
-        const key = extraParam.data[0];
-
-        const msg = `page "${Interpreter.inspect(pageModule)}" doesn't expect "${key.value}" param`;
-        Interpreter.raiseArgumentError(msg);
+        if (!declaredNames.includes(keyName)) {
+          const msg = `page "${Interpreter.inspect(pageModule)}" doesn't expect "${keyName}" param`;
+          Interpreter.raiseArgumentError(msg);
+        }
       }
 
       if (queryParams.length === 0) {
@@ -907,7 +913,7 @@ function defineElixirStringCharsModule() {
 function defineElixirTermErrorModule(messageLabel) {
   return {
     "message/1": (struct) => {
-      const term = struct.data["atom(term)"][1];
+      const term = Type.mapGet(struct, Type.atom("term"));
 
       return Type.bitstring(
         `${messageLabel}\n\n    ${Interpreter.inspect(term)}\n`,
@@ -979,8 +985,8 @@ export function defineRuntimeGlobals() {
     "message/1": (struct) =>
       Type.bitstring(
         buildBadArityErrorMsg(
-          struct.data["atom(function)"][1],
-          struct.data["atom(args)"][1].data,
+          Type.mapGet(struct, Type.atom("function")),
+          Type.listToArray(Type.mapGet(struct, Type.atom("args"))),
         ),
       ),
   });
@@ -989,7 +995,7 @@ export function defineRuntimeGlobals() {
     // Mirrors BadFunctionError.message/1 (single-line, unlike the other
     // term-bearing exceptions).
     "message/1": (struct) => {
-      const term = struct.data["atom(term)"][1];
+      const term = Type.mapGet(struct, Type.atom("term"));
 
       return Type.bitstring(
         `expected a function, got: ${Interpreter.inspect(term)}`,
@@ -1021,13 +1027,13 @@ export function defineRuntimeGlobals() {
     // Mirrors ErlangError.message/1: an eager message passes through,
     // otherwise the text derives from the inspected original reason.
     "message/1": (struct) => {
-      const messageEntry = struct.data["atom(message)"];
+      const message = Type.mapGet(struct, Type.atom("message"));
 
-      if (messageEntry !== undefined) {
-        return messageEntry[1];
+      if (message !== undefined) {
+        return message;
       }
 
-      const original = struct.data["atom(original)"][1];
+      const original = Type.mapGet(struct, Type.atom("original"));
 
       return Type.bitstring(`Erlang error: ${Interpreter.inspect(original)}`);
     },
@@ -1053,14 +1059,14 @@ export function defineRuntimeGlobals() {
     // Mirrors KeyError.message/1: an eager message passes through, otherwise
     // the text derives from the key and term fields.
     "message/1": (struct) => {
-      const message = struct.data["atom(message)"][1];
+      const message = Type.mapGet(struct, Type.atom("message"));
 
       if (!Type.isNil(message)) {
         return message;
       }
 
-      const key = Interpreter.inspect(struct.data["atom(key)"][1]);
-      const term = struct.data["atom(term)"][1];
+      const key = Interpreter.inspect(Type.mapGet(struct, Type.atom("key")));
+      const term = Type.mapGet(struct, Type.atom("term"));
 
       if (Type.isNil(term)) {
         return Type.bitstring(`key ${key} not found`);
@@ -1087,9 +1093,9 @@ export function defineRuntimeGlobals() {
     // classified against tables this stand-in doesn't carry, so the Elixir
     // consistency tests are what pin them.
     "inspect_atom/3": (sourceFormat, atom, _opts) => {
-      const quoted = `"${atom.value}"`;
+      const quoted = `"${Type.atomToString(atom)}"`;
 
-      switch (sourceFormat.value) {
+      switch (Type.atomToString(sourceFormat)) {
         case "key":
           return Type.bitstring(`${quoted}:`);
 
@@ -1119,21 +1125,25 @@ export function defineRuntimeGlobals() {
     // through, otherwise the text names the missing function and states why
     // the call couldn't be made.
     "message/1": (struct) => {
-      const messageEntry = struct.data["atom(message)"];
+      const message = Type.mapGet(struct, Type.atom("message"));
 
-      if (messageEntry !== undefined && !Type.isNil(messageEntry[1])) {
-        return messageEntry[1];
+      if (message !== undefined && !Type.isNil(message)) {
+        return message;
       }
 
-      const module = struct.data["atom(module)"][1];
-      const functionName = struct.data["atom(function)"][1].value;
-      const arity = struct.data["atom(arity)"][1].value;
-      const reason = struct.data["atom(reason)"][1];
+      const module = Type.mapGet(struct, Type.atom("module"));
+      const functionName = Type.atomToString(
+        Type.mapGet(struct, Type.atom("function")),
+      );
+      const arity = Type.integerToNumber(
+        Type.mapGet(struct, Type.atom("arity")),
+      );
+      const reason = Type.mapGet(struct, Type.atom("reason"));
 
       const moduleName = Interpreter.inspect(module);
       const mfa = `${moduleName}.${functionName}/${arity}`;
 
-      if (reason.value !== "module could not be loaded") {
+      if (Type.atomToString(reason) !== "module could not be loaded") {
         return Type.bitstring(`function ${mfa} is undefined or private`);
       }
 
@@ -1163,30 +1173,30 @@ export function defineRuntimeGlobals() {
 // term turns out to be. Returns null when the raising frame is not such a
 // call, leaving the message to the error_info path.
 function deriveApplyErrorMessage(stacktrace) {
-  if (!Type.isList(stacktrace) || stacktrace.data.length === 0) {
+  if (!Type.isList(stacktrace) || Type.isEmptyList(stacktrace)) {
     return null;
   }
 
-  const topFrame = stacktrace.data[0];
+  const topFrame = Type.listHead(stacktrace);
 
-  if (!Type.isTuple(topFrame) || topFrame.data.length !== 4) {
+  if (!Type.isTuple(topFrame) || Type.tupleSize(topFrame) !== 4) {
     return null;
   }
 
-  const [frameModule, frameFun, frameArgs] = topFrame.data;
+  const [frameModule, frameFun, frameArgs] = Type.tupleToArray(topFrame);
 
   if (
     !Type.isAtom(frameModule) ||
-    frameModule.value !== "erlang" ||
+    Type.atomToString(frameModule) !== "erlang" ||
     !Type.isAtom(frameFun) ||
-    frameFun.value !== "apply" ||
+    Type.atomToString(frameFun) !== "apply" ||
     !Type.isList(frameArgs) ||
-    frameArgs.data.length !== 3
+    Type.listLength(frameArgs) !== 3
   ) {
     return null;
   }
 
-  const [module, functionName, args] = frameArgs.data;
+  const [module, functionName, args] = Type.listToArray(frameArgs);
 
   if (Type.isAtom(module)) {
     return null;
@@ -1199,22 +1209,20 @@ function deriveApplyErrorMessage(stacktrace) {
     "If you are using the dot syntax, such as module.function(), make sure the left-hand side of the dot is an atom representing a module";
 
   if (Type.isMap(module) && Type.isAtom(functionName)) {
-    const entry = module.data[Type.encodeMapKey(functionName)];
+    const value = Type.mapGet(module, functionName);
 
-    if (entry !== undefined) {
-      const mapHint = Type.isAnonymousFunction(entry[1])
-        ? `If you are trying to invoke an anonymous function in a map/struct, add a dot between the function name and the parenthesis: map.${functionName.value}.()`
-        : `If you are using the dot syntax, ensure there are no parentheses after the field name, such as map.${functionName.value}`;
+    if (value !== undefined) {
+      const name = Type.atomToString(functionName);
+
+      const mapHint = Type.isAnonymousFunction(value)
+        ? `If you are trying to invoke an anonymous function in a map/struct, add a dot between the function name and the parenthesis: map.${name}.()`
+        : `If you are using the dot syntax, ensure there are no parentheses after the field name, such as map.${name}`;
 
       return `you attempted to apply a function named ${Interpreter.inspect(functionName)} on a map/struct. ${applyHint}${mapHint}`;
     }
   }
 
-  if (
-    Type.isAtom(functionName) &&
-    Type.isList(args) &&
-    args.data.length === 0
-  ) {
+  if (Type.isAtom(functionName) && Type.isEmptyList(args)) {
     return `you attempted to apply a function named ${Interpreter.inspect(functionName)} on ${Interpreter.inspect(module)}. ${applyHint}${dotSyntaxHint}`;
   }
 
@@ -1228,40 +1236,39 @@ function deriveApplyErrorMessage(stacktrace) {
 // reason-prefixed one-liner. Returns null when no message can be derived (no
 // error_info, no format module, or no fragments).
 function deriveErrorInfoMessage(reason, stacktrace) {
-  if (!Type.isList(stacktrace) || stacktrace.data.length === 0) {
+  if (!Type.isList(stacktrace) || Type.isEmptyList(stacktrace)) {
     return null;
   }
 
-  const topFrame = stacktrace.data[0];
+  const topFrame = Type.listHead(stacktrace);
 
-  if (!Type.isTuple(topFrame) || topFrame.data.length !== 4) {
+  if (!Type.isTuple(topFrame) || Type.tupleSize(topFrame) !== 4) {
     return null;
   }
 
-  const [frameModule, _frameFun, argsOrArity, opts] = topFrame.data;
+  const [frameModule, _frameFun, argsOrArity, opts] =
+    Type.tupleToArray(topFrame);
 
   if (!Type.isList(opts)) {
     return null;
   }
 
-  const errorInfoEntry = opts.data.find(
-    (opt) =>
-      Type.isTuple(opt) &&
-      opt.data.length === 2 &&
-      Type.isAtom(opt.data[0]) &&
-      opt.data[0].value === "error_info",
-  );
+  const errorInfoMap = findErrorInfoMap(opts);
 
-  if (errorInfoEntry === undefined || !Type.isMap(errorInfoEntry.data[1])) {
+  if (errorInfoMap === undefined) {
     return null;
   }
 
-  const errorInfoMap = errorInfoEntry.data[1];
-  const errorModule = errorInfoMap.data["atom(module)"]?.[1] ?? frameModule;
+  const errorModule =
+    Type.mapGet(errorInfoMap, Type.atom("module")) ?? frameModule;
   const errorModuleProxy = Interpreter.moduleProxy(errorModule);
 
+  const errorFunAtom = Type.mapGet(errorInfoMap, Type.atom("function"));
+
   const errorFun =
-    errorInfoMap.data["atom(function)"]?.[1].value ?? "format_error";
+    errorFunAtom === undefined
+      ? "format_error"
+      : Type.atomToString(errorFunAtom);
   const errorFunKey = `${errorFun}/2`;
 
   if (!errorModuleProxy || !(errorFunKey in errorModuleProxy)) {
@@ -1271,38 +1278,58 @@ function deriveErrorInfoMessage(reason, stacktrace) {
   const fragments = errorModuleProxy[errorFunKey](reason, stacktrace);
 
   const arity = Type.isInteger(argsOrArity)
-    ? Number(argsOrArity.value)
-    : argsOrArity.data.length;
+    ? Type.integerToNumber(argsOrArity)
+    : Type.listLength(argsOrArity);
 
   const flattenChardata = (term) =>
     Type.isList(term)
-      ? term.data.map(flattenChardata).join("")
+      ? Array.from(Type.listItems(term), flattenChardata).join("")
       : Bitstring.toText(term);
 
-  const entries = Object.values(fragments.data)
+  const entries = Type.mapEntries(fragments)
     .filter(
-      ([key, _value]) => Type.isInteger(key) && Number(key.value) <= arity,
+      ([key, _value]) =>
+        Type.isInteger(key) && Type.integerToNumber(key) <= arity,
     )
-    .map(([key, value]) => [Number(key.value), flattenChardata(value)])
-    .sort(([n1, _msg1], [n2, _msg2]) => n1 - n2);
+    .map(([key, value]) => [Type.integerToNumber(key), flattenChardata(value)])
+    .toSorted(([n1, _msg1], [n2, _msg2]) => n1 - n2);
 
   if (entries.length > 0) {
     return buildMultiArgumentErrorMsg(entries);
   }
 
-  const general = fragments.data["atom(general)"]?.[1];
+  const general = Type.mapGet(fragments, Type.atom("general"));
 
   if (general === undefined) {
     return null;
   }
 
-  const reasonFragment = fragments.data["atom(reason)"]?.[1];
+  const reasonFragment = Type.mapGet(fragments, Type.atom("reason"));
 
   const reasonText = reasonFragment
     ? flattenChardata(reasonFragment)
     : "errors were found at the given arguments";
 
   return `${reasonText}: ${flattenChardata(general)}`;
+}
+
+// Returns the map of the error_info option in a stacktrace frame's options, or
+// undefined when there's no such option or it isn't a map.
+function findErrorInfoMap(opts) {
+  for (const opt of Type.listItems(opts)) {
+    if (
+      Type.isTuple(opt) &&
+      Type.tupleSize(opt) === 2 &&
+      Type.isAtom(Type.tupleGet(opt, 0)) &&
+      Type.atomToString(Type.tupleGet(opt, 0)) === "error_info"
+    ) {
+      const value = Type.tupleGet(opt, 1);
+
+      return Type.isMap(value) ? value : undefined;
+    }
+  }
+
+  return undefined;
 }
 
 export function encodedSubscriptionReceiptKey(channel, cid) {
@@ -1343,30 +1370,6 @@ function formatMfa(module, functionName, arity) {
     : `"${functionName}"`;
 
   return `${moduleName}.${inspectedName}/${arity}`;
-}
-
-// Mirrors Exception.format_stacktrace_entry/1 for the frames the tests build:
-// the file and line the call was made from, then the call. A frame carrying
-// args spells them out in place of the arity, as the server does.
-function formatStacktraceEntry(entry) {
-  const [module, fun, arityOrArgs, location] = entry.data;
-
-  const locationValue = (key) =>
-    location.data.find((item) => item.data[0].value === key)?.data[1];
-
-  const file = locationValue("file").data.map((byte) =>
-    String.fromCharCode(Number(byte.value)),
-  );
-
-  const line = locationValue("line").value;
-
-  const call = Type.isList(arityOrArgs)
-    ? `${Interpreter.inspect(module)}.${fun.value}(${arityOrArgs.data
-        .map((arg) => Interpreter.inspect(arg))
-        .join(", ")})`
-    : formatMfa(module, fun.value, arityOrArgs.value);
-
-  return `${file.join("")}:${line}: ${call}`;
 }
 
 // Calls the callable with queueMicrotask holding what it is given, then runs what it was given,

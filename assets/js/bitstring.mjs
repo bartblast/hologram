@@ -22,6 +22,10 @@ export default class Bitstring {
 
   static #encoder = new TextEncoder("utf-8");
 
+  // The smallest code point a UTF-8 sequence of each byte count may encode; a smaller one is an
+  // overlong encoding.
+  static #utf8MinCodePoints = [null, 0, 0x80, 0x800, 0x10000];
+
   // The number of bytes toBytes() returns: the bit count divided by 8, rounded up. Builds no bytes.
   static byteCount(bitstring) {
     if (bitstring.bytes !== null) {
@@ -574,6 +578,16 @@ export default class Bitstring {
     };
   }
 
+  // Builds a binary from runs given by toUtf8Runs(): a string is encoded as UTF-8, a Uint8Array is
+  // taken byte for byte. No runs give an empty binary.
+  static fromUtf8Runs(runs) {
+    return $.concat(
+      runs.map((run) =>
+        typeof run === "string" ? $.fromText(run) : $.fromBytes(run),
+      ),
+    );
+  }
+
   // Determines the expected UTF-8 sequence length from the leader byte.
   // Returns false for invalid leader bytes (e.g., 0xC0, 0xC1, 0xF5+).
   static getUtf8SequenceLength(leaderByte) {
@@ -597,6 +611,31 @@ export default class Bitstring {
 
     // Invalid leader byte
     return false;
+  }
+
+  // Returns the first byte index at or after fromByte where the pattern's bytes occur in the
+  // bitstring's bytes, or -1 when they don't. Both are binaries and the pattern isn't empty.
+  static indexOfBytes(bitstring, pattern, fromByte) {
+    $.maybeSetBytesFromText(bitstring);
+    $.maybeSetBytesFromText(pattern);
+
+    const bytes = bitstring.bytes;
+    const patternBytes = pattern.bytes;
+    const lastStart = bytes.length - patternBytes.length;
+
+    for (let i = fromByte; i <= lastStart; i++) {
+      let j = 0;
+
+      while (j < patternBytes.length && bytes[i + j] === patternBytes[j]) {
+        j++;
+      }
+
+      if (j === patternBytes.length) {
+        return i;
+      }
+    }
+
+    return -1;
   }
 
   static isEmpty(bitstring) {
@@ -935,6 +974,67 @@ export default class Bitstring {
     $.maybeSetTextFromBytes(bitstring);
 
     return bitstring.text;
+  }
+
+  // Splits a binary into runs, in order: a string for each maximal run of valid UTF-8 characters
+  // and a Uint8Array for each maximal run of bytes where no valid sequence starts. Invalid bytes are
+  // skipped one at a time, the way the BEAM's String functions walk a binary. The text is built
+  // from code points rather than with the shared decoder, which strips a leading byte order mark
+  // that a run after an invalid byte may start with.
+  //
+  // swallowPrefixes is an optional Set of lowercase hex strings of 1-3 bytes. At an invalid
+  // position, a prefix from the set followed by at least one more byte goes into the byte run
+  // together with that byte, the way Elixir's casing tables pass such pairs through.
+  static toUtf8Runs(bitstring, swallowPrefixes = null) {
+    $.maybeSetBytesFromText(bitstring);
+
+    const bytes = bitstring.bytes;
+    const runs = [];
+
+    let text = "";
+    let invalidBytes = [];
+    let i = 0;
+
+    const flushText = () => {
+      if (text !== "") {
+        runs.push(text);
+        text = "";
+      }
+    };
+
+    const flushInvalidBytes = () => {
+      if (invalidBytes.length > 0) {
+        runs.push(new Uint8Array(invalidBytes));
+        invalidBytes = [];
+      }
+    };
+
+    while (i < bytes.length) {
+      const byteCount = $.#utf8SequenceByteCount(bytes, i);
+
+      if (byteCount > 0) {
+        flushInvalidBytes();
+        text += String.fromCodePoint(
+          $.decodeUtf8CodePoint(bytes, i, byteCount),
+        );
+        i += byteCount;
+      } else {
+        flushText();
+
+        const skipCount = $.#invalidUtf8SkipCount(bytes, i, swallowPrefixes);
+
+        for (let j = i; j < i + skipCount; j++) {
+          invalidBytes.push(bytes[j]);
+        }
+
+        i += skipCount;
+      }
+    }
+
+    flushText();
+    flushInvalidBytes();
+
+    return runs;
   }
 
   // Returns how many bits the UTF-8 sequence starting at the given bit offset
@@ -1394,6 +1494,28 @@ export default class Bitstring {
     return code <= 0x39 ? code - 0x30 : (code | 0x20) - 0x57;
   }
 
+  // How many bytes to skip at a position where no valid UTF-8 sequence starts: a prefix from
+  // swallowPrefixes (see toUtf8Runs()) plus the byte after it, or else one byte.
+  static #invalidUtf8SkipCount(bytes, start, swallowPrefixes) {
+    if (swallowPrefixes !== null) {
+      let hex = "";
+
+      for (
+        let length = 1;
+        length <= 3 && start + length < bytes.length;
+        length++
+      ) {
+        hex += bytes[start + length - 1].toString(16).padStart(2, "0");
+
+        if (swallowPrefixes.has(hex)) {
+          return length + 1;
+        }
+      }
+    }
+
+    return 1;
+  }
+
   static #isLittleEndian(segment) {
     return segment.endianness === "little";
   }
@@ -1594,6 +1716,35 @@ export default class Bitstring {
     }
 
     return Type.integer(result);
+  }
+
+  // Returns how many bytes (1-4) the valid UTF-8 sequence starting at the given byte index
+  // occupies, or 0 when no valid sequence starts there - too few bytes left, a byte that leads no
+  // sequence, a broken continuation, an overlong encoding, a surrogate, or a code point beyond
+  // Unicode.
+  static #utf8SequenceByteCount(bytes, start) {
+    const byteCount = $.getUtf8SequenceLength(bytes[start]);
+
+    if (byteCount === false || start + byteCount > bytes.length) {
+      return 0;
+    }
+
+    for (let i = start + 1; i < start + byteCount; i++) {
+      if ((bytes[i] & 0xc0) !== 0x80) {
+        return 0;
+      }
+    }
+
+    const codePoint = $.decodeUtf8CodePoint(bytes, start, byteCount);
+    if (
+      codePoint < $.#utf8MinCodePoints[byteCount] ||
+      (codePoint >= 0xd800 && codePoint <= 0xdfff) ||
+      codePoint > 0x10ffff
+    ) {
+      return 0;
+    }
+
+    return byteCount;
   }
 
   static #validateSegmentWithBinaryType(segment, index) {

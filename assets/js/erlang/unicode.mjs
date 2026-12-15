@@ -33,27 +33,27 @@ const Erlang_Unicode = {
 
     const chunks = [];
 
-    for (let i = 0; i < flatInput.data.length; ++i) {
-      const elem = flatInput.data[i];
+    let i = 0;
 
+    for (const elem of Type.listItems(flatInput)) {
       if (Type.isBinary(elem)) {
         chunks.push(elem);
       } else if (Type.isInteger(elem)) {
-        if (Bitstring.isUnicodeScalarValue(elem.value)) {
+        if (Bitstring.isUnicodeScalarValue(Type.integerToBigInt(elem))) {
           const segment = Type.bitstringSegment(elem, {type: "utf8"});
           chunks.push(Bitstring.fromSegments([segment]));
         } else {
-          const remainingElems = flatInput.data.slice(i);
-
           return Type.tuple([
             Type.atom("error"),
             Bitstring.concat(chunks),
-            Type.list(remainingElems),
+            Type.listDrop(flatInput, i),
           ]);
         }
       } else {
         return null;
       }
+
+      ++i;
     }
 
     return Bitstring.concat(chunks);
@@ -70,7 +70,11 @@ const Erlang_Unicode = {
     const elems = [];
 
     const collect = (list) => {
-      for (const elem of list.data) {
+      let last;
+
+      for (const elem of Type.listItems(list)) {
+        last = elem;
+
         if (Type.isList(elem)) {
           if (!collect(elem)) {
             return false;
@@ -82,7 +86,7 @@ const Erlang_Unicode = {
 
       // The tail of an improper list is its last element, so it has already
       // been collected by the time its type is what decides the answer.
-      return list.isProper || Type.isBinary(list.data.at(-1));
+      return Type.isProperList(list) || Type.isBinary(last);
     };
 
     return collect(chardata) ? Type.list(elems) : null;
@@ -110,24 +114,25 @@ const Erlang_Unicode = {
     // characters_to_list/1 walks the same chardata and breaks in the same
     // place, so what it read and what it left are what this answers too - as a
     // binary rather than as code points.
-    const [tag, codePoints, rest] =
-      Erlang_Unicode["characters_to_list/1"](input).data;
+    const [tag, codePoints, rest] = Type.tupleToArray(
+      Erlang_Unicode["characters_to_list/1"](input),
+    );
 
-    const text = codePoints.data
-      .map(({value}) => String.fromCodePoint(Number(value)))
-      .join("");
+    const text = Array.from(Type.listItems(codePoints), (codePoint) =>
+      String.fromCodePoint(Type.integerToNumber(codePoint)),
+    ).join("");
 
     // A rest holding nothing but the bytes that broke is answered as those
     // bytes, where a longer one keeps its list form.
     const unwrapsRest =
       Type.isList(rest) &&
-      rest.data.length === 1 &&
-      Type.isBinary(rest.data[0]);
+      Type.listLength(rest) === 1 &&
+      Type.isBinary(Type.listHead(rest));
 
     return Type.tuple([
       tag,
       Bitstring.fromText(text),
-      unwrapsRest ? rest.data[0] : rest,
+      unwrapsRest ? Type.listHead(rest) : rest,
     ]);
   },
   // End characters_to_binary/1
@@ -171,24 +176,25 @@ const Erlang_Unicode = {
     // characters_to_list/1 walks the same chardata and breaks in the same
     // place, so what it read and what it left are what this answers too - as a
     // binary rather than as code points.
-    const [tag, codePoints, rest] =
-      Erlang_Unicode["characters_to_list/1"](input).data;
+    const [tag, codePoints, rest] = Type.tupleToArray(
+      Erlang_Unicode["characters_to_list/1"](input),
+    );
 
-    const text = codePoints.data
-      .map(({value}) => String.fromCodePoint(Number(value)))
-      .join("");
+    const text = Array.from(Type.listItems(codePoints), (codePoint) =>
+      String.fromCodePoint(Type.integerToNumber(codePoint)),
+    ).join("");
 
     // A rest holding nothing but the bytes that broke is answered as those
     // bytes, where a longer one keeps its list form.
     const unwrapsRest =
       Type.isList(rest) &&
-      rest.data.length === 1 &&
-      Type.isBinary(rest.data[0]);
+      Type.listLength(rest) === 1 &&
+      Type.isBinary(Type.listHead(rest));
 
     return Type.tuple([
       tag,
       Bitstring.fromText(text),
-      unwrapsRest ? rest.data[0] : rest,
+      unwrapsRest ? Type.listHead(rest) : rest,
     ]);
   },
   // End characters_to_binary/3
@@ -299,8 +305,7 @@ const Erlang_Unicode = {
     // Handles invalid UTF-8 errors from binary input (not wrapped in list).
     // Returns error or incomplete tuple with binary rest.
     const handleInvalidUtf8FromBinary = (invalidBinary) => {
-      Bitstring.maybeSetBytesFromText(invalidBinary);
-      const bytes = invalidBinary.bytes ?? new Uint8Array(0);
+      const bytes = Bitstring.toBytes(invalidBinary);
       const {validLength, isTruncated} = findValidUtf8Length(bytes);
 
       const validPrefix = Bitstring.fromBytes(bytes.slice(0, validLength));
@@ -323,8 +328,7 @@ const Erlang_Unicode = {
       invalidBinary,
       remainingElems,
     ) => {
-      Bitstring.maybeSetBytesFromText(invalidBinary);
-      const bytes = invalidBinary.bytes ?? new Uint8Array(0);
+      const bytes = Bitstring.toBytes(invalidBinary);
       const {validLength, isTruncated} = findValidUtf8Length(bytes);
 
       // The element breaks partway through, so the bytes before the break were
@@ -397,7 +401,9 @@ const Erlang_Unicode = {
       }
 
       // Process integer elements (guaranteed integer at this point)
-      const isValidCodepoint = Bitstring.isUnicodeScalarValue(elem.value);
+      const isValidCodepoint = Bitstring.isUnicodeScalarValue(
+        Type.integerToBigInt(elem),
+      );
       if (!isValidCodepoint) {
         return {
           type: "codepointerror",
@@ -444,7 +450,7 @@ const Erlang_Unicode = {
       raiseInvalidChardataError();
     }
 
-    const flatData = flatInput.data;
+    const flatData = Type.listToArray(flatInput);
     const chunks = [];
 
     // Process elements: concatenate all valid data first, then convert to codepoints.
@@ -452,15 +458,23 @@ const Erlang_Unicode = {
       const remainingElems = flatData.slice(i + 1);
       const result = processElement(flatData[i], chunks, remainingElems);
 
-      if (result.type === "utf8error" || result.type === "codepointerror") {
+      if (
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        result.type === "utf8error" ||
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        result.type === "codepointerror"
+      ) {
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         return result.data;
       }
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       if (result.type === "invalid") {
         raiseInvalidChardataError();
       }
 
       // result.type === "valid" - accumulate
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       chunks.push(result.data);
     }
 
@@ -539,7 +553,7 @@ const Erlang_Unicode = {
     // Validates that rest is a list containing a binary (from invalid UTF-8).
     // Raises ArgumentError if it's a list of invalid codepoints instead.
     const validateListRest = (rest) => {
-      if (rest.data.length === 0 || !Type.isBinary(rest.data[0])) {
+      if (Type.isEmptyList(rest) || !Type.isBinary(Type.listHead(rest))) {
         Interpreter.raiseBifError(
           "badarg",
           "unicode",
@@ -563,8 +577,8 @@ const Erlang_Unicode = {
       if (Type.isList(rest)) {
         validateListRest(rest);
 
-        // rest.data[0] is the binary with invalid UTF-8
-        return Type.tuple([tag, normalizedPrefix, rest.data[0]]);
+        // The head of rest is the binary with invalid UTF-8
+        return Type.tuple([tag, normalizedPrefix, Type.listHead(rest)]);
       }
 
       return Type.tuple([tag, normalizedPrefix, rest]);
@@ -599,9 +613,9 @@ const Erlang_Unicode = {
     // The conversion returns either a binary (success) or an error tuple
     if (Type.isTuple(converted)) {
       return handleConversionError(
-        converted.data[0],
-        converted.data[1],
-        converted.data[2],
+        Type.tupleGet(converted, 0),
+        Type.tupleGet(converted, 1),
+        Type.tupleGet(converted, 2),
       );
     }
 
@@ -609,7 +623,7 @@ const Erlang_Unicode = {
     const text = Bitstring.toText(converted);
 
     if (text === false) {
-      const bytes = converted.bytes ?? new Uint8Array(0);
+      const bytes = Bitstring.toBytes(converted);
       return handleInvalidUtf8(bytes);
     }
 
@@ -689,7 +703,9 @@ const Erlang_Unicode = {
       }
 
       // Process integer elements (guaranteed integer at this point)
-      const isValidCodepoint = Bitstring.validateCodePoint(elem.value);
+      const isValidCodepoint = Bitstring.validateCodePoint(
+        Type.integerToBigInt(elem),
+      );
       if (!isValidCodepoint) {
         raiseInvalidChardataError();
       }
@@ -718,8 +734,8 @@ const Erlang_Unicode = {
       const result = Erlang_Unicode["characters_to_nfc_binary/1"](chardata);
 
       if (Type.isTuple(result)) {
-        const prefixBin = result.data[1];
-        const rest = result.data[2];
+        const prefixBin = Type.tupleGet(result, 1);
+        const rest = Type.tupleGet(result, 2);
         const prefixText = Bitstring.toText(prefixBin);
 
         const prefixCodepoints =
@@ -742,23 +758,26 @@ const Erlang_Unicode = {
       raiseInvalidChardataError();
     }
 
-    const flatData = flatInput.data;
     const chunks = [];
 
     // Process elements: concatenate all valid data first (combining characters
     // may span multiple elements), then normalize. O(n) single pass.
-    for (let i = 0; i < flatData.length; ++i) {
-      const result = processElement(flatData[i], chunks);
+    for (const elem of Type.listItems(flatInput)) {
+      const result = processElement(elem, chunks);
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       if (result.type === "error") {
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         return result.data;
       }
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       if (result.type === "invalid") {
         raiseInvalidChardataError();
       }
 
       // result.type === "valid" - accumulate
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       chunks.push(result.data);
     }
 
@@ -832,7 +851,7 @@ const Erlang_Unicode = {
     // Validates that rest is a list containing a binary (from invalid UTF-8).
     // Raises ArgumentError if it's a list of invalid codepoints instead.
     const validateListRest = (rest) => {
-      if (rest.data.length === 0 || !Type.isBinary(rest.data[0])) {
+      if (Type.isEmptyList(rest) || !Type.isBinary(Type.listHead(rest))) {
         Interpreter.raiseBifError(
           "badarg",
           "unicode",
@@ -856,8 +875,8 @@ const Erlang_Unicode = {
       if (Type.isList(rest)) {
         validateListRest(rest);
 
-        // rest.data[0] is the binary with invalid UTF-8
-        return Type.tuple([tag, normalizedPrefix, rest.data[0]]);
+        // The head of rest is the binary with invalid UTF-8
+        return Type.tuple([tag, normalizedPrefix, Type.listHead(rest)]);
       }
 
       return Type.tuple([tag, normalizedPrefix, rest]);
@@ -893,9 +912,9 @@ const Erlang_Unicode = {
     // The conversion returns either a binary (success) or an error tuple
     if (Type.isTuple(converted)) {
       return handleConversionError(
-        converted.data[0],
-        converted.data[1],
-        converted.data[2],
+        Type.tupleGet(converted, 0),
+        Type.tupleGet(converted, 1),
+        Type.tupleGet(converted, 2),
       );
     }
 
@@ -903,7 +922,7 @@ const Erlang_Unicode = {
     const text = Bitstring.toText(converted);
 
     if (text === false) {
-      const bytes = converted.bytes ?? new Uint8Array(0);
+      const bytes = Bitstring.toBytes(converted);
       return handleInvalidUtf8(bytes);
     }
 
@@ -974,7 +993,7 @@ const Erlang_Unicode = {
     // Validates that rest is a list containing a binary (from invalid UTF-8).
     // Raises ArgumentError if it's a list of invalid codepoints instead.
     const validateListRest = (rest) => {
-      if (rest.data.length === 0 || !Type.isBinary(rest.data[0])) {
+      if (Type.isEmptyList(rest) || !Type.isBinary(Type.listHead(rest))) {
         Interpreter.raiseBifError(
           "badarg",
           "unicode",
@@ -998,8 +1017,8 @@ const Erlang_Unicode = {
       if (Type.isList(rest)) {
         validateListRest(rest);
 
-        // rest.data[0] is the binary with invalid UTF-8
-        return Type.tuple([tag, normalizedPrefix, rest.data[0]]);
+        // The head of rest is the binary with invalid UTF-8
+        return Type.tuple([tag, normalizedPrefix, Type.listHead(rest)]);
       }
 
       return Type.tuple([tag, normalizedPrefix, rest]);
@@ -1034,9 +1053,9 @@ const Erlang_Unicode = {
     // The conversion returns either a binary (success) or an error tuple
     if (Type.isTuple(converted)) {
       return handleConversionError(
-        converted.data[0],
-        converted.data[1],
-        converted.data[2],
+        Type.tupleGet(converted, 0),
+        Type.tupleGet(converted, 1),
+        Type.tupleGet(converted, 2),
       );
     }
 
@@ -1044,7 +1063,7 @@ const Erlang_Unicode = {
 
     // Valid binary - check for UTF-8 validity then normalize
     if (text === false) {
-      const bytes = converted.bytes ?? new Uint8Array(0);
+      const bytes = Bitstring.toBytes(converted);
       return handleInvalidUtf8(bytes);
     }
 
@@ -1118,7 +1137,7 @@ const Erlang_Unicode = {
     // Validates that rest is a list containing a binary (from invalid UTF-8).
     // Raises ArgumentError if it's a list of invalid codepoints instead.
     const validateListRest = (rest) => {
-      if (rest.data.length === 0 || !Type.isBinary(rest.data[0])) {
+      if (Type.isEmptyList(rest) || !Type.isBinary(Type.listHead(rest))) {
         Interpreter.raiseBifError(
           "badarg",
           "unicode",
@@ -1142,8 +1161,8 @@ const Erlang_Unicode = {
       if (Type.isList(rest)) {
         validateListRest(rest);
 
-        // rest.data[0] is the binary with invalid UTF-8
-        return Type.tuple([tag, normalizedPrefix, rest.data[0]]);
+        // The head of rest is the binary with invalid UTF-8
+        return Type.tuple([tag, normalizedPrefix, Type.listHead(rest)]);
       }
 
       return Type.tuple([tag, normalizedPrefix, rest]);
@@ -1178,16 +1197,16 @@ const Erlang_Unicode = {
     // The conversion returns either a binary (success) or an error tuple
     if (Type.isTuple(converted)) {
       return handleConversionError(
-        converted.data[0],
-        converted.data[1],
-        converted.data[2],
+        Type.tupleGet(converted, 0),
+        Type.tupleGet(converted, 1),
+        Type.tupleGet(converted, 2),
       );
     }
 
     // Valid binary - check for UTF-8 validity then normalize
     const text = Bitstring.toText(converted);
     if (text === false) {
-      const bytes = converted.bytes ?? new Uint8Array(0);
+      const bytes = Bitstring.toBytes(converted);
       return handleInvalidUtf8(bytes);
     }
 
