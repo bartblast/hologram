@@ -171,6 +171,19 @@ defmodule Hologram.Test.BytecodeRunnerTest do
       end
     end
 
+    test "run_js/4 decodes a native record in the error_info", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@errors_source)
+
+      definition_js =
+        ~s/Type.nativeRecordDefinition(Type.atom("m"), Type.atom("r"), false, [Type.atom("a")])/
+
+      record_js = "Type.nativeRecord(#{definition_js}, [Type.integer(1)])"
+
+      assert run_js(binary, [{:fail_with_cause, [{:js, record_js}]}], tmp_dir) == [
+               {:error, :error, :badarg}
+             ]
+    end
+
     test "fails for a different error_info on JS", %{tmp_dir: tmp_dir} do
       setup_js = """
       Interpreter.defineErlangFunction("bytecode_runner_test_errors", "fail", 1, (x0) =>

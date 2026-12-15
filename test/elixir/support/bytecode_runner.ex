@@ -17,6 +17,7 @@ defmodule Hologram.Test.BytecodeRunner do
 
   @js_term_types %{
     "anonymous_function" => :anonymous_function,
+    "native_record" => :native_record,
     "pid" => :pid,
     "port" => :port,
     "reference" => :reference
