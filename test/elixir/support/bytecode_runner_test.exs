@@ -131,7 +131,8 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     # Written synchronously, since the loop blocks node's event loop before a buffered write. The
     # timeout leaves node time to start and print it.
     setup_js = """
-    process.getBuiltinModule("node:fs").writeSync(1, `node pid ${process.pid}\\n`);
+    import {writeSync} from "node:fs";
+    writeSync(1, `node pid ${process.pid}\\n`);
     """
 
     error =
