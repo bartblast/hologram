@@ -21,9 +21,10 @@ export default class KeyOrder {
     port: 5,
     pid: 6,
     tuple: 7,
-    map: 8,
-    list: 9,
-    bitstring: 10,
+    native_record: 8,
+    map: 9,
+    list: 10,
+    bitstring: 11,
   };
 
   // Returns -1, 0 or 1.
@@ -80,6 +81,9 @@ export default class KeyOrder {
 
       case "map":
         return KeyOrder.#compareMaps(term1, term2);
+
+      case "native_record":
+        return KeyOrder.#compareNativeRecords(term1, term2);
 
       case "pid":
       case "port":
@@ -230,6 +234,40 @@ export default class KeyOrder {
     return 0;
   }
 
+  // Native records compare by module, then name, then export (not exported first), then field
+  // count, then field names and then values, both in declaration order, as in the BEAM's order.
+  static #compareNativeRecords(record1, record2) {
+    const fieldNames1 = Type.nativeRecordFieldNames(record1);
+    const fieldNames2 = Type.nativeRecordFieldNames(record2);
+
+    const order =
+      KeyOrder.compareNested(
+        Type.nativeRecordModule(record1),
+        Type.nativeRecordModule(record2),
+      ) ||
+      KeyOrder.compareNested(
+        Type.nativeRecordName(record1),
+        Type.nativeRecordName(record2),
+      ) ||
+      KeyOrder.#compareValues(
+        Type.nativeRecordIsExported(record1),
+        Type.nativeRecordIsExported(record2),
+      ) ||
+      KeyOrder.#compareValues(fieldNames1.length, fieldNames2.length);
+
+    if (order !== 0) {
+      return order;
+    }
+
+    return (
+      KeyOrder.#compareTermArrays(fieldNames1, fieldNames2) ||
+      KeyOrder.#compareTermArrays(
+        Type.nativeRecordValues(record1),
+        Type.nativeRecordValues(record2),
+      )
+    );
+  }
+
   static #comparePidsOrPorts(term1, term2) {
     return (
       KeyOrder.#compareArraysFromLast(term1.segments, term2.segments) ||
@@ -246,14 +284,8 @@ export default class KeyOrder {
     );
   }
 
-  static #compareTuples(tuple1, tuple2) {
-    const items1 = Type.tupleToArray(tuple1);
-    const items2 = Type.tupleToArray(tuple2);
-
-    if (items1.length !== items2.length) {
-      return items1.length < items2.length ? -1 : 1;
-    }
-
+  // Compares two arrays of terms of the same length item by item.
+  static #compareTermArrays(items1, items2) {
     for (let i = 0; i < items1.length; ++i) {
       const itemOrder = KeyOrder.compareNested(items1[i], items2[i]);
 
@@ -263,6 +295,17 @@ export default class KeyOrder {
     }
 
     return 0;
+  }
+
+  static #compareTuples(tuple1, tuple2) {
+    const items1 = Type.tupleToArray(tuple1);
+    const items2 = Type.tupleToArray(tuple2);
+
+    if (items1.length !== items2.length) {
+      return items1.length < items2.length ? -1 : 1;
+    }
+
+    return KeyOrder.#compareTermArrays(items1, items2);
   }
 
   static #compareValues(value1, value2) {
