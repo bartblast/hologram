@@ -220,7 +220,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
       source = """
       -module(binaries_test_unaligned).
       -export([u/2]).
-      u(X, Y) -> <<X:3, Y:5, X:1, Y/bits>>.
+      u(X, Y) -> <<X:3, X:5, X:1, Y/bits>>.
       """
 
       assert_runs_like_beam(
