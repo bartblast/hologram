@@ -164,8 +164,7 @@ describe("ERTS", () => {
         Type.integer(3),
       ]);
 
-      const refKey = Type.encodeMapKey(Type.atom("ref"));
-      const ref = task.data[refKey][1];
+      const ref = Type.mapGet(task, Type.atom("ref"));
 
       const expected = Type.taskStruct(mfa, ERTS.INIT_PID, ref);
 
@@ -176,9 +175,8 @@ describe("ERTS", () => {
       const task1 = ERTS.registerPromise(Promise.resolve(1));
       const task2 = ERTS.registerPromise(Promise.resolve(2));
 
-      const refKey = Type.encodeMapKey(Type.atom("ref"));
-      const ref1 = task1.data[refKey][1];
-      const ref2 = task2.data[refKey][1];
+      const ref1 = Type.mapGet(task1, Type.atom("ref"));
+      const ref2 = Type.mapGet(task2, Type.atom("ref"));
 
       assert.isFalse(Interpreter.isEqual(ref1, ref2));
     });

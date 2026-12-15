@@ -295,6 +295,7 @@ describe("OldDatabases", () => {
     const channel = new BroadcastChannel(group);
     const heard = [];
 
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     channel.onmessage = ({data}) => heard.push(data);
     channels.push(channel);
 

@@ -560,6 +560,7 @@ describe("Tabs", () => {
       await Tabs.join(group, stubs());
       await waitForLead(group);
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       sinon.stub(navigator.locks, "query").value(undefined);
 
       assert.isFalse(await Tabs.someoneWaitsToLead());
@@ -570,6 +571,7 @@ describe("Tabs", () => {
   describe("storeLost()", () => {
     const heardBy = (channel) =>
       new Promise((resolve) => {
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         channel.onmessage = (event) => resolve(event.data);
       });
 
@@ -5707,7 +5709,9 @@ describe("Tabs", () => {
       const heard = [];
 
       channel.onmessage = (event) => {
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         if (kinds.includes(event.data.kind)) {
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           heard.push(event.data);
         }
       };
@@ -7679,6 +7683,7 @@ describe("Tabs", () => {
         received = resolve;
       });
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       sibling(group).onmessage = (event) => received(event.data);
 
       Tabs.postNow({kind: "sealed"});
@@ -7722,6 +7727,7 @@ describe("Tabs", () => {
         received = resolve;
       });
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       sibling(group).onmessage = (event) => received(event.data);
 
       Tabs.post({kind: "joined"});
@@ -7740,6 +7746,7 @@ describe("Tabs", () => {
         received = resolve;
       });
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       sibling(group).onmessage = (event) => received(event.data);
 
       Tabs.post({
@@ -7781,6 +7788,7 @@ describe("Tabs", () => {
 
         const hasHeard = new Promise((resolve) => {
           sibling(group).onmessage = (event) => {
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             heard.push(event.data);
 
             if (heard.length === count) {

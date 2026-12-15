@@ -294,8 +294,10 @@ describe("ComponentRegistry", () => {
     });
 
     it("gets an empty map for a struct saved by a build that had no metadata struct", () => {
-      const componentStruct = Type.componentStruct();
-      delete componentStruct.data["atom(__meta__)"];
+      const componentStruct = Type.mapDelete(
+        Type.componentStruct(),
+        Type.atom("__meta__"),
+      );
 
       assert.deepStrictEqual(
         ComponentRegistry.getUnready(componentStruct),
@@ -555,8 +557,10 @@ describe("ComponentRegistry", () => {
 
     it("puts the metadata struct in a struct saved by a build that had none", () => {
       const unready = Type.map([[Type.atom("double"), Type.boolean(true)]]);
-      const componentStruct = Type.componentStruct({state: state3});
-      delete componentStruct.data["atom(__meta__)"];
+      const componentStruct = Type.mapDelete(
+        Type.componentStruct({state: state3}),
+        Type.atom("__meta__"),
+      );
 
       ComponentRegistry.entries = Type.map([
         [
@@ -712,8 +716,16 @@ describe("ComponentRegistry", () => {
     });
 
     it("puts the metadata struct in a struct saved by a build that had none", () => {
-      const entry = buildEntry(module3, emittedContext3, state3);
-      delete entry.data["atom(struct)"][1].data["atom(__meta__)"];
+      const builtEntry = buildEntry(module3, emittedContext3, state3);
+
+      const entry = Type.mapPut(
+        builtEntry,
+        Type.atom("struct"),
+        Type.mapDelete(
+          Type.mapGet(builtEntry, Type.atom("struct")),
+          Type.atom("__meta__"),
+        ),
+      );
 
       ComponentRegistry.entries = Type.map([[cid3, entry]]);
       ComponentRegistry.putComponentProps(cid3, newProps);

@@ -977,8 +977,7 @@ describe("Deserializer", () => {
 
         assert.isTrue(Type.isStruct(regex, "Regex"));
 
-        const rePattern =
-          regex.data[Type.encodeMapKey(Type.atom("re_pattern"))][1];
+        const rePattern = Type.mapGet(regex, Type.atom("re_pattern"));
 
         assert.isNotNull(ERTS.regexPatternRegistry.lookupByTerm(rePattern));
 

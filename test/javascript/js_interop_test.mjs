@@ -120,8 +120,7 @@ describe("JsInterop", () => {
         const fn = () => 42;
         const result = JsInterop.boxActionParam(fn);
 
-        const valueKey = Type.encodeMapKey(Type.atom("value"));
-        const ref = result.data[valueKey][1];
+        const ref = Type.mapGet(result, Type.atom("value"));
 
         assert.isTrue(Type.isReference(ref));
         assert.strictEqual(ERTS.nativeObjectRegistry.get(ref), fn);
@@ -136,8 +135,7 @@ describe("JsInterop", () => {
         const instance = new MyClass();
         const result = JsInterop.boxActionParam(instance);
 
-        const valueKey = Type.encodeMapKey(Type.atom("value"));
-        const ref = result.data[valueKey][1];
+        const ref = Type.mapGet(result, Type.atom("value"));
 
         assert.isTrue(Type.isReference(ref));
         assert.strictEqual(ERTS.nativeObjectRegistry.get(ref), instance);
