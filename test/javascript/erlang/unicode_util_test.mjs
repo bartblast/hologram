@@ -806,6 +806,55 @@ describe("Erlang_Unicode_Util", () => {
           buildFunctionClauseErrorMsg(":unicode_util.cp/1", [Type.float(3.14)]),
         );
       });
+
+      it("raises FunctionClauseError for improper list with negative integer head", () => {
+        const input = Type.improperList([
+          Type.integer(-1),
+          Type.bitstring("x"),
+        ]);
+
+        assertBoxedError(
+          () => cp(input),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg(":unicode_util.cpl/2", [
+            Type.integer(-1),
+            Type.bitstring("x"),
+          ]),
+        );
+      });
+
+      it("raises FunctionClauseError for improper list with out-of-range integer head", () => {
+        const input = Type.improperList([
+          Type.integer(0x110000),
+          Type.bitstring("x"),
+        ]);
+
+        assertBoxedError(
+          () => cp(input),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg(":unicode_util.cpl/2", [
+            Type.integer(1114112),
+            Type.bitstring("x"),
+          ]),
+        );
+      });
+
+      it("raises FunctionClauseError for improper list of 3 elements with negative integer head", () => {
+        const input = Type.improperList([
+          Type.integer(-1),
+          Type.integer(97),
+          Type.bitstring("x"),
+        ]);
+
+        assertBoxedError(
+          () => cp(input),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg(":unicode_util.cpl/2", [
+            Type.integer(-1),
+            Type.improperList([Type.integer(97), Type.bitstring("x")]),
+          ]),
+        );
+      });
     });
 
     it("error frame carries args", () => {

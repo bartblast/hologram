@@ -523,6 +523,22 @@ defmodule Hologram.ExJsConsistency.Erlang.StringTest do
       end
     end
 
+    test "raises FunctionClauseError for improper list with negative codepoint before the tail" do
+      expected_msg = build_function_clause_error_msg(":unicode_util.cpl/2", [-1, "x"])
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        :string.length([97, 98, -1 | "x"])
+      end
+    end
+
+    test "raises FunctionClauseError for improper list with out-of-range codepoint before the tail" do
+      expected_msg = build_function_clause_error_msg(":unicode_util.cpl/2", [0x110000, "x"])
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        :string.length([97, 0x110000 | "x"])
+      end
+    end
+
     test "raises ArgumentError for invalid bytes in binary" do
       assert_error ArgumentError, "argument error: <<255, 255>>", fn ->
         :string.length(<<255, 255>>)

@@ -342,7 +342,10 @@ const Erlang_String = {
       count++;
 
       if (Type.isImproperList(gcResult)) {
-        current = gcResult.data[gcResult.data.length - 1];
+        current =
+          gcResult.data.length === 2
+            ? gcResult.data[1]
+            : Type.improperList(gcResult.data.slice(1));
       } else {
         current = Type.list(gcResult.data.slice(1));
       }

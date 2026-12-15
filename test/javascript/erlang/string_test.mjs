@@ -949,6 +949,41 @@ describe("Erlang_String", () => {
         );
       });
 
+      it("raises FunctionClauseError for improper list with negative codepoint before the tail", () => {
+        const list = Type.improperList([
+          Type.integer(97),
+          Type.integer(98),
+          Type.integer(-1),
+          Type.bitstring("x"),
+        ]);
+
+        assertBoxedError(
+          () => length(list),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg(":unicode_util.cpl/2", [
+            Type.integer(-1),
+            Type.bitstring("x"),
+          ]),
+        );
+      });
+
+      it("raises FunctionClauseError for improper list with out-of-range codepoint before the tail", () => {
+        const list = Type.improperList([
+          Type.integer(97),
+          Type.integer(0x110000),
+          Type.bitstring("x"),
+        ]);
+
+        assertBoxedError(
+          () => length(list),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg(":unicode_util.cpl/2", [
+            Type.integer(1114112),
+            Type.bitstring("x"),
+          ]),
+        );
+      });
+
       it("raises ArgumentError for invalid bytes in binary", () => {
         assertBoxedError(
           () => length(Bitstring.fromBytes([255, 255])),

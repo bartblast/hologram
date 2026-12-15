@@ -600,6 +600,26 @@ const Erlang_Unicode_Util = {
       return Erlang_Unicode_Util["_cpl/2"](string.data[0], restList);
     }
 
+    // [List|R] - improper list whose head is neither a code point, a list nor
+    // a binary: the server's cpl/2 has no clause for such a head
+    if (
+      Type.isList(string) &&
+      !string.isProper &&
+      string.data.length > 1 &&
+      !Type.isList(string.data[0]) &&
+      !Type.isBinary(string.data[0])
+    ) {
+      const rest =
+        string.data.length === 2
+          ? string.data[1]
+          : Type.improperList(string.data.slice(1));
+
+      Interpreter.raiseFunctionClauseError("unicode_util", "cpl", 2, [
+        string.data[0],
+        rest,
+      ]);
+    }
+
     // [List|Tail] - improper list (tail is not a list)
     if (Type.isList(string) && !string.isProper && string.data.length === 2) {
       const head = string.data[0];

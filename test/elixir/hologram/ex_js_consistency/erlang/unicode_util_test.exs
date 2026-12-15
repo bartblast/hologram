@@ -398,6 +398,30 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeUtilTest do
       end
     end
 
+    test "raises FunctionClauseError for improper list with negative integer head" do
+      expected_msg = build_function_clause_error_msg(":unicode_util.cpl/2", [-1, "x"])
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        :unicode_util.cp([-1 | "x"])
+      end
+    end
+
+    test "raises FunctionClauseError for improper list with out-of-range integer head" do
+      expected_msg = build_function_clause_error_msg(":unicode_util.cpl/2", [0x110000, "x"])
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        :unicode_util.cp([0x110000 | "x"])
+      end
+    end
+
+    test "raises FunctionClauseError for improper list of 3 elements with negative integer head" do
+      expected_msg = build_function_clause_error_msg(":unicode_util.cpl/2", [-1, [97 | "x"]])
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        :unicode_util.cp([-1, 97 | "x"])
+      end
+    end
+
     test "error frame carries args" do
       arg = wrap_term(:abc)
 
