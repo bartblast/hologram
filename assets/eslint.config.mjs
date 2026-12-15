@@ -117,13 +117,6 @@ export default [
       "test/javascript/tabs_test.mjs",
       "test/javascript/vdom_test.mjs",
       "test/javascript/writes_test.mjs",
-      // #2263 elixir
-      "assets/js/elixir/exception.mjs",
-      "assets/js/elixir/function_clause_error.mjs",
-      "assets/js/elixir/io.mjs",
-      "assets/js/elixir/string.mjs",
-      "assets/js/elixir/string/tokenizer.mjs",
-      "assets/js/elixir/uri.mjs",
       // No issue yet: persistent map
       "assets/js/persistent_map/hash_map.mjs",
       "assets/js/persistent_map/key_hash.mjs",
