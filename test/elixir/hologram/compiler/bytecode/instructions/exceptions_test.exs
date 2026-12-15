@@ -202,6 +202,27 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
                  ~s/caught = undefined;}\n/
     end
 
+    test "bif raise" do
+      js = compile([{:bif, :raise, {:f, 0}, [{:x, 2}, {:x, 1}], {:x, 0}}], 0)
+
+      assert js =~ ~s/\nlet x0, x1, x2;\n/
+      assert js =~ ~s/\nInterpreter.reraise(x2, x1);\n/
+    end
+
+    test "bif raise with y registers writes no location" do
+      js = compile([{:bif, :raise, {:f, 0}, [{:y, 0}, {:y, 1}], {:x, 0}}], 1, {~c"m.erl", 4})
+
+      assert js =~ ~s/\nInterpreter.reraise(y0, y1);\n/
+      refute js =~ "setFrameLocation"
+    end
+
+    test "raw_raise" do
+      js = compile([:raw_raise])
+
+      assert js =~ ~s/\nlet x1, x2;\n/
+      assert js =~ ~s/\nx0 = Interpreter.rawRaise(x0, x1, x2);\n/
+    end
+
     test "a raise writes the location of the last line instruction" do
       assert compile(
                [{:line, [{:location, ~c"m.erl", 7}]}, {:badmatch, {:x, 0}}],
@@ -425,6 +446,145 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
 
       assert_keys(compile_erlang(source), [:try, :catch, :catch_end])
       assert_runs_like_beam(source, [{:c, [:ok]}, {:c, [:bad]}], tmp_dir)
+    end
+
+    test "a try whose catch clauses don't match rethrows", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(exceptions_test_rethrow).
+      -export([t/1]).
+      t(X) -> try g(X) catch throw:T -> {thrown, T} end.
+      g(ok) -> ok;
+      g({throw, R}) -> throw(R);
+      g({exit, R}) -> exit(R);
+      g(R) -> error(R).
+      """
+
+      assert_keys(compile_erlang(source), [{:bif, :raise}])
+
+      assert_runs_like_beam(
+        source,
+        [{:t, [:ok]}, {:t, [{:throw, :a}]}, {:t, [{:exit, :b}]}, {:t, [:c]}],
+        tmp_dir
+      )
+    end
+
+    test "try after rethrows after the after body", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(exceptions_test_after).
+      -export([a/1]).
+      a(X) -> try try g(X) after h(X) end catch C:R -> {C, R} end.
+      g(ok) -> ok;
+      g(X) -> throw(X).
+      h(after_fails) -> error(from_after);
+      h(_) -> ok.
+      """
+
+      assert_keys(compile_erlang(source), [{:bif, :raise}])
+
+      assert_runs_like_beam(
+        source,
+        [{:a, [:ok]}, {:a, [:bad]}, {:a, [:after_fails]}],
+        tmp_dir
+      )
+    end
+
+    test "a rethrow after an after body keeps the line of the caught trace", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(exceptions_test_rethrow_trace).
+      -export([t/1]).
+      t(X) ->
+          try
+              try
+                  g(X)
+              after
+                  h()
+              end
+          catch
+              _:_:St -> [L || {exceptions_test_rethrow_trace, t, 1, Loc} <- St, {line, L} <- Loc]
+          end.
+      g(X) -> throw(X).
+      h() -> ok.
+      """
+
+      assert_keys(compile_erlang(source), [{:bif, :raise}])
+
+      assert_runs_like_beam(source, [{:t, [:a]}], tmp_dir,
+        setup_js: "globalThis.Hologram.config.stacktraces = true;"
+      )
+    end
+
+    test "erlang:raise/3 with the caught stacktrace", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(exceptions_test_raw_raise).
+      -export([same/1, reason/1, class/1, invalid/2, trace/1]).
+      same(X) -> try g(X) catch C:R:St -> erlang:raise(C, R, St) end.
+      reason(X) -> try g(X) catch C:_:St -> erlang:raise(C, other, St) end.
+      class(X) -> try g(X) catch _:R:St -> erlang:raise(error, R, St) end.
+      invalid(C, X) -> try g(X) catch _:R:St -> erlang:raise(C, R, St) end.
+      trace(X) -> try reason(X) catch _:_:St -> St end.
+      g(ok) -> ok;
+      g({throw, R}) -> throw(R);
+      g({exit, R}) -> exit(R);
+      g({raised, R}) -> erlang:raise(error, R, [{m, f, 1, [{line, 42}]}]);
+      g(R) -> error(R).
+      """
+
+      assert_keys(compile_erlang(source), [:raw_raise])
+
+      args = [:ok, {:throw, :a}, {:exit, :b}, {:raised, :d}, :c]
+
+      calls =
+        for(name <- [:same, :reason, :class], arg <- args, do: {name, [arg]}) ++
+          [
+            {:invalid, [:other, {:throw, :a}]},
+            {:invalid, [1, :c]},
+            {:invalid, [:exit, :c]},
+            {:trace, [{:raised, :d}]}
+          ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "a rethrow out of a nested try is caught by the outer one", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(exceptions_test_nested_rethrow).
+      -export([n/1]).
+      n(X) ->
+          try
+              try g(X) catch throw:T -> {inner, T} end
+          catch
+              C:R -> {outer, C, R}
+          end.
+      g(ok) -> ok;
+      g({throw, R}) -> throw(R);
+      g(R) -> exit(R).
+      """
+
+      assert_keys(compile_erlang(source), [{:bif, :raise}])
+      assert_runs_like_beam(source, [{:n, [:ok]}, {:n, [{:throw, :a}]}, {:n, [:b]}], tmp_dir)
+    end
+
+    test "a rethrow from a try in a handler", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(exceptions_test_handler_rethrow).
+      -export([h/1]).
+      h(X) ->
+          try
+              try g(X) catch throw:T -> try g(T) catch throw:T2 -> {inner, T2} end end
+          catch
+              C:R -> {outer, C, R}
+          end.
+      g(ok) -> ok;
+      g({throw, R}) -> throw(R);
+      g(R) -> exit(R).
+      """
+
+      assert_keys(compile_erlang(source), [{:bif, :raise}])
+
+      calls =
+        for arg <- [:ok, {:throw, :ok}, {:throw, {:throw, :a}}, {:throw, :b}, :c], do: {:h, [arg]}
+
+      assert_runs_like_beam(source, calls, tmp_dir)
     end
   end
 end

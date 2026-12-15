@@ -3138,8 +3138,11 @@ const Erlang = {
     const error = new HologramBoxedError(reason, kind);
 
     // The given boxed trace replaces the construction-time snapshot verbatim,
-    // matching the BEAM - this is what makes reraise preserve traces.
+    // matching the BEAM - this is what makes reraise preserve traces. The
+    // struct and message re-derive against it, since they may read its top
+    // frame and the message shows it.
     error.stacktrace = stacktrace;
+    error.rederive(stacktrace);
 
     throw error;
   },

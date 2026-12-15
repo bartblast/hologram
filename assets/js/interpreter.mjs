@@ -202,6 +202,48 @@ export default class Interpreter {
     return Type.tuple([Type.atom("EXIT"), reason]);
   }
 
+  // Raises the given reason with the given class and the stacktrace of the
+  // error a compiled handler caught, as the raw_raise instruction does. The
+  // caught error itself is raised again when neither the class nor the reason
+  // changed, which keeps its derived struct and message. With a class other
+  // than error, exit or throw nothing is raised and badarg is returned, as
+  // :erlang.raise/3 does.
+  static rawRaise(kind, value, error) {
+    if (
+      !Type.isAtom(kind) ||
+      !["error", "exit", "throw"].includes(Type.atomToString(kind))
+    ) {
+      return Type.atom("badarg");
+    }
+
+    if (
+      Type.atomToString(kind) === Type.atomToString(error.kind) &&
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      value === error.value
+    ) {
+      throw error;
+    }
+
+    const newError = new HologramBoxedError(value, kind);
+    const stacktrace = error.stacktrace;
+
+    newError.stacktrace = Array.isArray(stacktrace)
+      ? stacktrace.slice()
+      : stacktrace;
+
+    // The struct and message may read the raising frame, and the message shows
+    // the stacktrace, so they re-derive against the one it now carries.
+    newError.rederive(Interpreter.boxStacktrace(newError));
+
+    throw newError;
+  }
+
+  // Raises the given reason again with the class and stacktrace of the error a
+  // compiled handler caught, as the bif raise instruction does.
+  static reraise(error, value) {
+    Interpreter.rawRaise(error.kind, value, error);
+  }
+
   static buildContext(data = {}) {
     const {module, stacktrace, vars} = data;
     const context = {module: null, stacktrace: null, vars: {}};

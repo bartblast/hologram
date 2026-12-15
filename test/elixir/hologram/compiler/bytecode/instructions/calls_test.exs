@@ -307,14 +307,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert compile(body) =~ ~s/\nx0 = Erlang["=:=\/2"](x0, c0);\n/
     end
 
-    test "bif raise isn't compiled yet" do
-      body = [{:bif, :raise, {:f, 0}, [{:x, 1}, {:x, 0}], {:x, 0}}]
-
-      assert_raise Hologram.CompileError,
-                   "the bytecode compiler can't compile the bif raise instruction yet, in :m.f/1",
-                   fn -> compile(body) end
-    end
-
     test "fmove from an fr register to an x register boxes the number" do
       body = [{:fmove, {:fr, 0}, {:x, 0}}, :return]
       assert compile(body) =~ ~s/(x0) => {\nlet fr0;\nx0 = Type.float(fr0);\nreturn x0;\n/

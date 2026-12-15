@@ -13915,6 +13915,173 @@ describe("Interpreter", () => {
     );
   });
 
+  describe("rawRaise()", () => {
+    const frame = {
+      module: "my_module",
+      function: "my_fun",
+      arityOrArgs: 1,
+      file: "my_module.erl",
+      line: 2,
+      errorInfo: null,
+    };
+
+    let error;
+
+    beforeEach(() => {
+      CallStack.reset();
+      CallStack.push(frame);
+      error = new HologramBoxedError(
+        Type.atom("my_reason"),
+        Type.atom("throw"),
+      );
+      CallStack.reset();
+    });
+
+    const raised = (fun) => {
+      try {
+        fun();
+      } catch (thrown) {
+        return thrown;
+      }
+
+      assert.fail("nothing was raised");
+    };
+
+    it("raises the caught error itself when the class and reason are the same", () => {
+      const value = error.value;
+      const stacktrace = error.stacktrace;
+
+      const thrown = raised(() =>
+        Interpreter.rawRaise(Type.atom("throw"), value, error),
+      );
+
+      assert.strictEqual(thrown, error);
+      assert.strictEqual(thrown.stacktrace, stacktrace);
+    });
+
+    it("raises a new error with the caught stacktrace when the reason changed", () => {
+      const thrown = raised(() =>
+        Interpreter.rawRaise(Type.atom("throw"), Type.atom("other"), error),
+      );
+
+      assert.notStrictEqual(thrown, error);
+      assert.instanceOf(thrown, HologramBoxedError);
+      assert.deepStrictEqual(thrown.kind, Type.atom("throw"));
+      assert.deepStrictEqual(thrown.value, Type.atom("other"));
+      assert.notStrictEqual(thrown.stacktrace, error.stacktrace);
+      assert.deepStrictEqual(thrown.stacktrace, [frame]);
+      assert.strictEqual(thrown.stacktrace[0], error.stacktrace[0]);
+    });
+
+    it("raises a new error when the class changed", () => {
+      const thrown = raised(() =>
+        Interpreter.rawRaise(Type.atom("exit"), error.value, error),
+      );
+
+      assert.notStrictEqual(thrown, error);
+      assert.deepStrictEqual(thrown.kind, Type.atom("exit"));
+      assert.deepStrictEqual(thrown.value, Type.atom("my_reason"));
+      assert.deepStrictEqual(thrown.stacktrace, [frame]);
+    });
+
+    it("renders the message of a new error with the caught stacktrace", () => {
+      const thrown = raised(() =>
+        Interpreter.rawRaise(Type.atom("exit"), Type.atom("other"), error),
+      );
+
+      assert.include(thrown.message, "my_module.erl:2:");
+    });
+
+    it("raises a new error for an equal reason that isn't the same term", () => {
+      const thrown = raised(() =>
+        Interpreter.rawRaise(Type.atom("throw"), Type.atom("my_reason"), error),
+      );
+
+      assert.notStrictEqual(thrown, error);
+      assert.deepStrictEqual(thrown.kind, error.kind);
+      assert.deepStrictEqual(thrown.value, error.value);
+      assert.deepStrictEqual(thrown.stacktrace, error.stacktrace);
+    });
+
+    it("derives an error's struct against the caught stacktrace", () => {
+      const map = Type.map([[Type.atom("a"), Type.integer(1)]]);
+
+      error.stacktrace = [
+        {
+          ...frame,
+          module: "maps",
+          function: "get",
+          arityOrArgs: Type.list([Type.atom("b"), map]),
+        },
+      ];
+
+      const thrown = raised(() =>
+        Interpreter.rawRaise(
+          Type.atom("error"),
+          Type.tuple([Type.atom("badkey"), Type.atom("b")]),
+          error,
+        ),
+      );
+
+      assert.deepStrictEqual(thrown.kind, Type.atom("error"));
+      assert.deepStrictEqual(
+        Type.mapGet(thrown.struct, Type.atom("term")),
+        map,
+      );
+    });
+
+    it("keeps a boxed stacktrace", () => {
+      const stacktrace = Type.list([CallStack.boxFrame(frame)]);
+      error.stacktrace = stacktrace;
+
+      const thrown = raised(() =>
+        Interpreter.rawRaise(Type.atom("exit"), Type.atom("other"), error),
+      );
+
+      assert.strictEqual(thrown.stacktrace, stacktrace);
+    });
+
+    it("derives an error's struct against a boxed stacktrace", () => {
+      const map = Type.map([[Type.atom("a"), Type.integer(1)]]);
+
+      error.stacktrace = Type.list([
+        CallStack.boxFrame({
+          ...frame,
+          module: "maps",
+          function: "get",
+          arityOrArgs: Type.list([Type.atom("b"), map]),
+        }),
+      ]);
+
+      const thrown = raised(() =>
+        Interpreter.rawRaise(
+          Type.atom("error"),
+          Type.tuple([Type.atom("badkey"), Type.atom("b")]),
+          error,
+        ),
+      );
+
+      assert.deepStrictEqual(
+        Type.mapGet(thrown.struct, Type.atom("term")),
+        map,
+      );
+    });
+
+    it("returns badarg for a class other than error, exit or throw", () => {
+      assert.deepStrictEqual(
+        Interpreter.rawRaise(Type.atom("other"), Type.atom("other"), error),
+        Type.atom("badarg"),
+      );
+    });
+
+    it("returns badarg for a class that isn't an atom", () => {
+      assert.deepStrictEqual(
+        Interpreter.rawRaise(Type.integer(1), Type.atom("other"), error),
+        Type.atom("badarg"),
+      );
+    });
+  });
+
   describe("registerJsBindings()", () => {
     const $1 = {name: "import_1"};
     const $2 = {name: "import_2"};
@@ -13976,6 +14143,55 @@ describe("Interpreter", () => {
       );
 
       assert.isDefined(globalThis.Elixir_Aaa_Bbb["my_fun/0"]);
+    });
+  });
+
+  describe("reraise()", () => {
+    const frame = {
+      module: "my_module",
+      function: "my_fun",
+      arityOrArgs: 1,
+      file: "my_module.erl",
+      line: 2,
+      errorInfo: null,
+    };
+
+    let error;
+
+    beforeEach(() => {
+      CallStack.reset();
+      CallStack.push(frame);
+      error = new HologramBoxedError(Type.atom("my_reason"), Type.atom("exit"));
+      CallStack.reset();
+    });
+
+    const raised = (fun) => {
+      try {
+        fun();
+      } catch (thrown) {
+        return thrown;
+      }
+
+      assert.fail("nothing was raised");
+    };
+
+    it("raises the caught error itself when the reason is the same", () => {
+      const stacktrace = error.stacktrace;
+      const thrown = raised(() => Interpreter.reraise(error, error.value));
+
+      assert.strictEqual(thrown, error);
+      assert.strictEqual(thrown.stacktrace, stacktrace);
+    });
+
+    it("raises the reason with the caught class and stacktrace when it changed", () => {
+      const thrown = raised(() =>
+        Interpreter.reraise(error, Type.atom("other")),
+      );
+
+      assert.notStrictEqual(thrown, error);
+      assert.deepStrictEqual(thrown.kind, Type.atom("exit"));
+      assert.deepStrictEqual(thrown.value, Type.atom("other"));
+      assert.deepStrictEqual(thrown.stacktrace, [frame]);
     });
   });
 

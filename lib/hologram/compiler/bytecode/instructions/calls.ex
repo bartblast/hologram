@@ -134,14 +134,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     {"#{dst} = -#{src};", new_context}
   end
 
-  # The raise instruction isn't an erlang function (#2282).
-  def encode({:bif, :raise, _fail, _args, _dst}, context) do
-    raise Hologram.CompileError,
-      message:
-        "the bytecode compiler can't compile the bif raise instruction yet, " <>
-          "in #{Exception.format_mfa(context.module, context.function, context.arity)}"
-  end
-
   # A bif0 can't fail, so it needs no location.
   def encode({:bif, name, :nofail, args, dst}, context) do
     {args, args_context} = operands(context, args)

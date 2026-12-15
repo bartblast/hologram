@@ -15,6 +15,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Exceptions do
   # Catch expressions use the same chain. A catch's label is its catch_end, which both the normal
   # flow (x0 holds the value) and the catch block (caught holds the error) reach, so catch_end
   # turns a caught error into the catch's value only when there is one.
+  #
+  # Rethrows. A handler's raw stacktrace is the caught error itself, so bif raise and raw_raise
+  # raise again with it: the error as it was when its class and reason are unchanged, else a new
+  # error carrying its stacktrace.
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
@@ -42,10 +46,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Exceptions do
   @spec instructions() :: [atom | {atom, atom}]
   def instructions,
     do: [
+      {:bif, :raise},
       :build_stacktrace,
       :catch,
       :catch_end,
       :if_end,
+      :raw_raise,
       :try,
       :try_case,
       :try_end
@@ -57,6 +63,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Exceptions do
   """
   @spec encode(BeamFile.instruction(), Context.t()) :: {iodata, Context.t()}
   def encode(instruction, context)
+
+  # Re-raises the reason with the class and stacktrace of the raw stacktrace, which carries its
+  # location, so no location is written. It always raises, so dst is never written.
+  def encode({:bif, :raise, _fail, [trace, value], _dst}, context) do
+    {trace, trace_context} = Context.operand(context, trace)
+    {value, new_context} = Context.operand(trace_context, value)
+    {"Interpreter.reraise(#{trace}, #{value});", new_context}
+  end
 
   # x0 holds the raw stacktrace try_case put there: the caught error.
   def encode(:build_stacktrace, context) do
@@ -108,6 +122,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Exceptions do
   def encode(:if_end, context) do
     {reason, new_context} = Context.constant(context, :if_clause)
     {[Context.location_js(context), ~s/Erlang["error\/1"](#{reason});/], new_context}
+  end
+
+  # Raises x0:x1 with the raw stacktrace in x2. With a class other than error, exit or throw it
+  # doesn't raise, and x0 becomes badarg, as erlang:raise/3 returns.
+  def encode(:raw_raise, context) do
+    {registers, new_context} = Enum.map_reduce(0..2, context, &Context.register(&2, {:x, &1}))
+    [x0, x1, x2] = registers
+    {"#{x0} = Interpreter.rawRaise(#{x0}, #{x1}, #{x2});", new_context}
   end
 
   def encode({opcode, src}, context) when is_map_key(@raise_tags, opcode) do

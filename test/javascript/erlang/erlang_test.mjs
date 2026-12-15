@@ -11436,6 +11436,60 @@ describe("Erlang", () => {
       assert.equal(caught.stacktrace, stacktrace);
     });
 
+    it("renders the message of a throw with the given stacktrace", () => {
+      const stacktrace = Type.list([
+        Type.tuple([
+          Type.atom("my_mod"),
+          Type.atom("my_fun"),
+          Type.integer(2),
+          Type.list([
+            Type.tuple([Type.atom("file"), Type.charlist("my_file.ex")]),
+            Type.tuple([Type.atom("line"), Type.integer(7)]),
+          ]),
+        ]),
+      ]);
+
+      let caught;
+
+      try {
+        raise(Type.atom("throw"), Type.atom("my_reason"), stacktrace);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.include(caught.message, "my_file.ex:7:");
+    });
+
+    it("derives an error's struct against the given stacktrace", () => {
+      const map = Type.map([[Type.atom("a"), Type.integer(1)]]);
+
+      const stacktrace = Type.list([
+        Type.tuple([
+          Type.atom("maps"),
+          Type.atom("get"),
+          Type.list([Type.atom("b"), map]),
+          Type.list(),
+        ]),
+      ]);
+
+      let caught;
+
+      try {
+        raise(
+          Type.atom("error"),
+          Type.tuple([Type.atom("badkey"), Type.atom("b")]),
+          stacktrace,
+        );
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(
+        Type.mapGet(caught.struct, Type.atom("term")),
+        map,
+      );
+    });
+
     it("preserves a stacktrace entry with args in place of arity", () => {
       const stacktrace = Type.list([
         Type.tuple([
