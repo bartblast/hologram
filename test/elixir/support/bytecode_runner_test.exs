@@ -37,6 +37,18 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     }
   end
 
+  defp os_process_alive?(os_pid) do
+    case :os.type() do
+      {:win32, _name} ->
+        {output, 0} = System.cmd("tasklist", ["/FI", "PID eq #{os_pid}", "/NH"])
+        output =~ ~r/\b#{os_pid}\b/
+
+      _unix ->
+        {_output, status} = System.cmd("kill", ["-0", os_pid], stderr_to_stdout: true)
+        status == 0
+    end
+  end
+
   test "terms round-trip through a compiled identity function", %{tmp_dir: tmp_dir} do
     values = [
       0,
@@ -116,11 +128,24 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     loop() -> loop().
     """
 
-    assert_raise RuntimeError,
-                 ~r/didn't finish running :bytecode_runner_test_loop in 500 ms/,
-                 fn ->
-                   run_js(compile_erlang(source), [{:loop, []}], tmp_dir, timeout: 500)
-                 end
+    # Written synchronously, since the loop blocks node's event loop before a buffered write. The
+    # timeout leaves node time to start and print it.
+    setup_js = """
+    process.getBuiltinModule("node:fs").writeSync(1, `node pid ${process.pid}\\n`);
+    """
+
+    error =
+      assert_raise RuntimeError,
+                   ~r/didn't finish running :bytecode_runner_test_loop in 3000 ms/,
+                   fn ->
+                     run_js(compile_erlang(source), [{:loop, []}], tmp_dir,
+                       setup_js: setup_js,
+                       timeout: 3000
+                     )
+                   end
+
+    [_match, os_pid] = Regex.run(~r/node pid (\d+)/, error.message)
+    refute os_process_alive?(os_pid)
   end
 
   test "run_beam/2 gives values and caught errors" do
