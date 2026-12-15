@@ -7523,7 +7523,12 @@ describe("Interpreter", () => {
 
       it("not captures", () => {
         const function1 = Type.anonymousFunction(3, dummyClauses, context);
-        const function2 = Type.anonymousFunction(3, dummyClauses, context);
+
+        // A distinct object with the same uniq, keeping the fun's prototype
+        const function2 = Object.assign(
+          Object.create(Object.getPrototypeOf(function1)),
+          function1,
+        );
 
         assert.isFalse(isStrictlyEqual(function1, function2));
       });
