@@ -4,6 +4,7 @@ import {
   assert,
   contextFixture,
   defineRuntimeGlobals,
+  freshAtomName,
   nativeRecordFixture,
 } from "../support/helpers.mjs";
 
@@ -60,10 +61,6 @@ function closure(arity) {
 }
 
 describe("KeyOrder", () => {
-  beforeEach(() => {
-    AtomOrder.reset();
-  });
-
   describe("compare()", () => {
     it("orders the types by rank", () => {
       assertInOrder([
@@ -106,9 +103,9 @@ describe("KeyOrder", () => {
     });
 
     it("orders top-level atoms by when they're first seen", () => {
-      const c = atom("c");
-      const a = atom("a");
-      const b = atom("b");
+      const a = atom(freshAtomName("a"));
+      const b = atom(freshAtomName("b"));
+      const c = atom(freshAtomName("c"));
 
       assert.equal(KeyOrder.compare(c, a), -1);
       assert.equal(KeyOrder.compare(a, b), -1);
@@ -118,39 +115,42 @@ describe("KeyOrder", () => {
     });
 
     it("orders atoms nested in a key by name", () => {
-      KeyOrder.compare(atom("b"), atom("a"));
+      const a = atom(freshAtomName("a"));
+      const b = atom(freshAtomName("b"));
 
-      assertBefore(tuple([atom("a")]), tuple([atom("b")]));
-      assertBefore(list([atom("a")]), list([atom("b")]));
+      KeyOrder.compare(b, a);
 
-      assertBefore(
-        Type.map([[atom("a"), integer(1)]]),
-        Type.map([[atom("b"), integer(1)]]),
-      );
+      assertBefore(tuple([a]), tuple([b]));
+      assertBefore(list([a]), list([b]));
+
+      assertBefore(Type.map([[a, integer(1)]]), Type.map([[b, integer(1)]]));
     });
 
     it("orders atoms nested in a map value by name", () => {
-      KeyOrder.compare(atom("b"), atom("a"));
+      const a = atom(freshAtomName("a"));
+      const b = atom(freshAtomName("b"));
 
-      assertBefore(
-        Type.map([[integer(1), atom("a")]]),
-        Type.map([[integer(1), atom("b")]]),
-      );
+      KeyOrder.compare(b, a);
+
+      assertBefore(Type.map([[integer(1), a]]), Type.map([[integer(1), b]]));
     });
 
     // Probed on OTP 29: with :zz created before :aa,
     // %{zz: 1, aa: 2} > %{zz: 2, aa: 1}
     it("compares a nested map's atom keys in name order", () => {
-      KeyOrder.compare(atom("zz"), atom("aa"));
+      const zz = atom(freshAtomName("zz"));
+      const aa = atom(freshAtomName("aa"));
+
+      KeyOrder.compare(zz, aa);
 
       assertBefore(
         Type.map([
-          [atom("zz"), integer(2)],
-          [atom("aa"), integer(1)],
+          [zz, integer(2)],
+          [aa, integer(1)],
         ]),
         Type.map([
-          [atom("zz"), integer(1)],
-          [atom("aa"), integer(2)],
+          [zz, integer(1)],
+          [aa, integer(2)],
         ]),
       );
     });
@@ -225,15 +225,20 @@ describe("KeyOrder", () => {
 
     // Probed on OTP 29
     it("orders native records by module, then name, then export", () => {
+      const a = freshAtomName("a");
+      const b = freshAtomName("b");
+      const z = freshAtomName("z");
+
       // Numbers the atoms against their name order, so ordering by number would fail
-      AtomOrder.number("b");
-      AtomOrder.number("a");
+      AtomOrder.number(z);
+      AtomOrder.number(b);
+      AtomOrder.number(a);
 
       assertInOrder([
-        record(undefined, {module: "a", name: "z"}),
-        record(undefined, {module: "b", name: "a"}),
-        record(undefined, {module: "b", name: "b", isExported: false}),
-        record(undefined, {module: "b", name: "b", isExported: true}),
+        record(undefined, {module: a, name: z}),
+        record(undefined, {module: b, name: a}),
+        record(undefined, {module: b, name: b, isExported: false}),
+        record(undefined, {module: b, name: b, isExported: true}),
       ]);
     });
 
@@ -340,11 +345,14 @@ describe("KeyOrder", () => {
     });
 
     it("orders atoms in a compiled fun's env by name", () => {
-      AtomOrder.number("b");
-      AtomOrder.number("a");
+      const a = freshAtomName("a");
+      const b = freshAtomName("b");
 
-      const funB = compiled("Elixir.MyModule", 0, 123, [atom("b")]);
-      const funA = compiled("Elixir.MyModule", 0, 123, [atom("a")]);
+      AtomOrder.number(b);
+      AtomOrder.number(a);
+
+      const funB = compiled("Elixir.MyModule", 0, 123, [atom(b)]);
+      const funA = compiled("Elixir.MyModule", 0, 123, [atom(a)]);
 
       assertBefore(funA, funB);
     });
@@ -519,10 +527,13 @@ describe("KeyOrder", () => {
 
   describe("compareNested()", () => {
     it("orders atoms by name", () => {
-      KeyOrder.compare(atom("b"), atom("a"));
+      const a = atom(freshAtomName("a"));
+      const b = atom(freshAtomName("b"));
 
-      assert.equal(KeyOrder.compareNested(atom("a"), atom("b")), -1);
-      assert.equal(KeyOrder.compareNested(atom("b"), atom("a")), 1);
+      KeyOrder.compare(b, a);
+
+      assert.equal(KeyOrder.compareNested(a, b), -1);
+      assert.equal(KeyOrder.compareNested(b, a), 1);
     });
 
     it("compares other types the way compare() does", () => {

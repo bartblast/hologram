@@ -4,6 +4,7 @@ import {
   assert,
   contextFixture,
   defineRuntimeGlobals,
+  freshAtomName,
   nativeRecordFixture,
 } from "../support/helpers.mjs";
 
@@ -48,10 +49,6 @@ function compiled(module, index, oldUniq, env, arity = 1) {
 }
 
 describe("KeyHash", () => {
-  beforeEach(() => {
-    AtomOrder.reset();
-  });
-
   describe("hash()", () => {
     it("returns an unsigned 32-bit integer", () => {
       const terms = [
@@ -240,13 +237,13 @@ describe("KeyHash", () => {
       });
     });
 
-    it("hashes nested atoms by their AtomOrder number", () => {
-      const hash = KeyHash.hash(tuple([atom("a")]));
+    it("hashes nested atoms through AtomOrder, numbering them", () => {
+      const a = freshAtomName("a");
+      const b = freshAtomName("b");
 
-      AtomOrder.reset();
-      AtomOrder.number("b");
+      KeyHash.hash(tuple([atom(b)]));
 
-      assert.notEqual(KeyHash.hash(tuple([atom("a")])), hash);
+      assert.isBelow(AtomOrder.number(b), AtomOrder.number(a));
     });
 
     describe("hashes different terms differently", () => {

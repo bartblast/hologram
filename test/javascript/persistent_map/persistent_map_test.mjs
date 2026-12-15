@@ -6,7 +6,6 @@ import {
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
-import AtomOrder from "../../../assets/js/persistent_map/atom_order.mjs";
 import FlatMap from "../../../assets/js/persistent_map/flat_map.mjs";
 import HashMap from "../../../assets/js/persistent_map/hash_map.mjs";
 import PersistentMap from "../../../assets/js/persistent_map/persistent_map.mjs";
@@ -63,10 +62,6 @@ function assertHasIntegers(map, count) {
 }
 
 describe("PersistentMap", () => {
-  beforeEach(() => {
-    AtomOrder.reset();
-  });
-
   describe("delete()", () => {
     it("removes a key from a flat map", () => {
       const map = PersistentMap.delete(fromIntegers(5), integer(2));
