@@ -17,6 +17,7 @@ defmodule Hologram.Test.BytecodeRunner do
 
   @js_term_types %{
     "anonymous_function" => :anonymous_function,
+    "native_record" => :native_record,
     "pid" => :pid,
     "port" => :port,
     "reference" => :reference
@@ -66,15 +67,53 @@ defmodule Hologram.Test.BytecodeRunner do
   Compiles the module with the bytecode compiler, runs the calls on the JS runtime under node
   and returns one result per call: `{:ok, term}` or `{:error, kind, value}` for a raised term.
 
-  An arg is any term `Hologram.Compiler.Bytecode.Constant.encode/1` takes, or `{:js, expression}`
-  for pids, ports, refs and funs, which come back as `{:js_term, type, inspect_text}`. Any other
-  JS exception or a failed run raises with node's output. Options:
+  An arg is any term `Hologram.Compiler.Bytecode.Constant.encode/1` takes, external funs
+  included, or `{:js, expression}` for pids, ports, refs and local funs, which come back as
+  `{:js_term, type, inspect_text}`. Any other JS exception or a failed run raises with node's
+  output. Options:
 
     * `:families` - the instruction families to compile with (default: the real ones)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
   """
   @spec run_js(binary | BeamFile.t(), [call], Path.t(), keyword) :: [result]
   def run_js(binary_or_beam_file, calls, tmp_dir, opts \\ []) do
+    binary_or_beam_file
+    |> run_js_with_error_info(calls, tmp_dir, opts)
+    |> Enum.map(&elem(&1, 0))
+  end
+
+  @doc """
+  Loads the BEAM binary and applies each call, returning one result per call: `{:ok, term}` or
+  `{:error, kind, reason}`.
+  """
+  @spec run_beam(binary, [{atom, [term]}]) :: [result]
+  def run_beam(binary, calls) do
+    binary
+    |> run_beam_with_error_info(calls)
+    |> Enum.map(&elem(&1, 0))
+  end
+
+  @doc """
+  Compiles the Erlang source once, runs the calls on the BEAM and on the JS runtime, and asserts
+  each call gives the same result: equal values (`===`), or errors with the same kind, reason and
+  error_info map of the top stacktrace frame (nil when it has none).
+  """
+  @spec assert_runs_like_beam(String.t(), [{atom, [term]}], Path.t(), keyword) :: :ok
+  def assert_runs_like_beam(source, calls, tmp_dir, opts \\ []) do
+    binary = compile_erlang(source)
+    beam_results = run_beam_with_error_info(binary, calls)
+    js_results = run_js_with_error_info(binary, calls, tmp_dir, opts)
+
+    [calls, beam_results, js_results]
+    |> Enum.zip()
+    |> Enum.each(fn {call, beam_result, js_result} ->
+      assert_same_result(call, beam_result, js_result)
+    end)
+  end
+
+  # Like run_js/4, with each result paired with the error_info map of the top stacktrace frame
+  # (nil for a value or an error without one).
+  defp run_js_with_error_info(binary_or_beam_file, calls, tmp_dir, opts) do
     beam_file = without_module_info(beam_file(binary_or_beam_file))
     module_js = Bytecode.compile(beam_file, Keyword.get(opts, :families, @families))
 
@@ -114,50 +153,39 @@ defmodule Hologram.Test.BytecodeRunner do
     results
   end
 
-  @doc """
-  Loads the BEAM binary and applies each call, returning one result per call: `{:ok, term}` or
-  `{:error, kind, reason}`.
-  """
-  @spec run_beam(binary, [{atom, [term]}]) :: [result]
-  def run_beam(binary, calls) do
+  # Like run_beam/2, with each result paired with the error_info map of the top stacktrace frame
+  # (nil for a value or an error without one).
+  defp run_beam_with_error_info(binary, calls) do
     {:ok, {module, _chunks}} = :beam_lib.chunks(binary, [])
     {:module, ^module} = :code.load_binary(module, ~c"nofile", binary)
 
     Enum.map(calls, fn {name, args} ->
       try do
-        {:ok, apply(module, name, args)}
+        {{:ok, apply(module, name, args)}, nil}
       catch
-        kind, reason -> {:error, kind, reason}
+        kind, reason -> {{:error, kind, reason}, top_frame_error_info(__STACKTRACE__)}
       end
     end)
   end
 
-  @doc """
-  Compiles the Erlang source once, runs the calls on the BEAM and on the JS runtime, and asserts
-  each call gives the same result: equal values (`===`) or errors of the same kind with equal
-  reasons (`===`).
-  """
-  @spec assert_runs_like_beam(String.t(), [{atom, [term]}], Path.t(), keyword) :: :ok
-  def assert_runs_like_beam(source, calls, tmp_dir, opts \\ []) do
-    binary = compile_erlang(source)
-    beam_results = run_beam(binary, calls)
-    js_results = run_js(binary, calls, tmp_dir, opts)
+  defp top_frame_error_info([{_module, _function, _arity_or_args, location} | _frames]),
+    do: Keyword.get(location, :error_info)
 
-    [calls, beam_results, js_results]
-    |> Enum.zip()
-    |> Enum.each(fn {call, beam_result, js_result} ->
-      assert_same_result(call, beam_result, js_result)
-    end)
-  end
+  defp top_frame_error_info(_stacktrace), do: nil
 
-  defp assert_same_result(call, {:ok, beam_value} = beam_result, js_result) do
+  defp assert_same_result(
+         call,
+         {{:ok, beam_value} = beam_result, nil},
+         {js_result, _js_error_info}
+       ) do
     assert match?({:ok, js_value} when js_value === beam_value, js_result),
            "#{inspect(call)} gave #{inspect(js_result)} on JS and #{inspect(beam_result)} on the BEAM"
   end
 
-  defp assert_same_result(call, {:error, kind, reason} = beam_result, js_result) do
-    assert match?({:error, ^kind, js_value} when js_value === reason, js_result),
-           "#{inspect(call)} gave #{inspect(js_result)} on JS and #{inspect(beam_result)} on the BEAM"
+  defp assert_same_result(call, beam_result_with_error_info, js_result_with_error_info) do
+    assert js_result_with_error_info === beam_result_with_error_info,
+           "#{inspect(call)} gave #{inspect(js_result_with_error_info)} on JS and " <>
+             "#{inspect(beam_result_with_error_info)} on the BEAM (result, error_info)"
   end
 
   defp beam_file(%BeamFile{} = beam_file), do: beam_file
@@ -233,12 +261,16 @@ defmodule Hologram.Test.BytecodeRunner do
   defp decode_result(json) do
     case Jason.decode!(json) do
       %{"ok" => term} ->
-        {:ok, decode_term(term)}
+        {{:ok, decode_term(term)}, nil}
 
-      %{"error" => %{"kind" => kind, "value" => value}} ->
-        {:error, decode_term(kind), decode_term(value)}
+      %{"error" => %{"kind" => kind, "value" => value, "errorInfo" => error_info}} ->
+        {{:error, decode_term(kind), decode_term(value)}, decode_error_info(error_info)}
     end
   end
+
+  defp decode_error_info(nil), do: nil
+
+  defp decode_error_info(error_info), do: decode_term(error_info)
 
   # Test-only: atoms come from our own test modules.
   # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom

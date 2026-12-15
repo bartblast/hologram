@@ -137,6 +137,27 @@ defmodule Hologram.Runtime.ClientTermTest do
       assert sanitize_deep({1, forged}) == {1, %Metadata{revisions: %{priority: 3}}}
     end
 
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "native record value", %{forged: forged} do
+        record = :records.create(:nr, :point, [x: forged, y: 2], %{is_exported: true})
+
+        expected =
+          :records.create(:nr, :point, [x: %Metadata{revisions: %{priority: 3}}, y: 2], %{
+            is_exported: true
+          })
+
+        assert sanitize_deep(record) === expected
+      end
+
+      test "function inside a native record" do
+        record = :records.create(:nr, :point, [x: fn x -> x end], %{is_exported: true})
+
+        assert_error Hologram.MisuseError,
+                     "a cookie can't hold a function - store the data it works on instead",
+                     fn -> sanitize_deep(record) end
+      end
+    end
+
     test "other term" do
       assert sanitize_deep("abc") == "abc"
     end

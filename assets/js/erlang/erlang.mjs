@@ -2142,11 +2142,41 @@ const Erlang = {
       ]);
     }
 
-    // Local fun
+    const pid = ERTS.INIT_PID;
+    const type = Type.atom("local");
+
+    if (fun.lambda !== null) {
+      const index = Type.integer(fun.index);
+      const oldUniq = Type.integer(fun.oldUniq);
+
+      // The BEAM's new_uniq is an MD5 of the module's code, which can't be
+      // matched here, so it's derived from the fun's identity instead.
+      const newUniq = Type.bitstring([
+        Type.bitstringSegment(index, {type: "integer", size: Type.integer(64)}),
+        Type.bitstringSegment(oldUniq, {
+          type: "integer",
+          size: Type.integer(64),
+        }),
+      ]);
+
+      return Type.list([
+        Type.tuple([Type.atom("pid"), pid]),
+        Type.tuple([Type.atom("module"), fun.context.module]),
+        Type.tuple([Type.atom("new_index"), index]),
+        Type.tuple([Type.atom("new_uniq"), newUniq]),
+        Type.tuple([Type.atom("index"), index]),
+        Type.tuple([Type.atom("uniq"), oldUniq]),
+        Type.tuple([Type.atom("name"), Type.atom(fun.name)]),
+        Type.tuple([Type.atom("arity"), arity]),
+        Type.tuple([Type.atom("env"), Type.list(fun.env)]),
+        Type.tuple([Type.atom("type"), type]),
+      ]);
+    }
+
+    // Interpreted local fun
 
     const env = Type.list(Object.values(fun.context.vars));
     const module = fun.context.module;
-    const type = Type.atom("local");
 
     // fun.uniq is a unique integer for this fun (from ERTS.funSequence).
     // We derive index, new_index, uniq, and new_uniq from it.
@@ -2168,7 +2198,6 @@ const Erlang = {
 
     // A fun defined outside of any function definition carries no name.
     const name = Type.atom(fun.name ?? "");
-    const pid = ERTS.INIT_PID;
 
     return Type.list([
       Type.tuple([Type.atom("pid"), pid]),

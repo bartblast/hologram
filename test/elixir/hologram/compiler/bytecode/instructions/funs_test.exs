@@ -1,0 +1,302 @@
+defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
+  use Hologram.Test.BasicCase, async: true
+  import Hologram.Test.BytecodeRunner
+
+  alias Hologram.Compiler.Bytecode
+  alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.Instructions.Calls
+  alias Hologram.Compiler.Bytecode.Instructions.Funs
+  alias Hologram.Compiler.Bytecode.Instructions.Moves
+
+  @families [Moves, Calls, Funs]
+
+  defp beam_file(module, functions) do
+    %BeamFile{
+      module: module,
+      exports: MapSet.new(functions, &{&1.name, &1.arity}),
+      functions: functions
+    }
+  end
+
+  defp function(name, arity, entry, body, location \\ nil) do
+    %{name: name, arity: arity, entry: entry, fail: entry - 1, location: location, body: body}
+  end
+
+  # f/1 with the given body, and g/3, which returns its first arg.
+  defp compile(body, location \\ nil) do
+    :m
+    |> beam_file([function(:f, 1, 2, body, location), function(:g, 3, 4, [:return])])
+    |> Bytecode.compile(@families)
+  end
+
+  defp assert_keys(binary, keys) do
+    used = instruction_keys(binary)
+    assert Enum.all?(keys, &(&1 in used)), "#{inspect(keys)} not all in #{inspect(used)}"
+  end
+
+  describe "encoding" do
+    test "make_fun3 with no env" do
+      body = [{:make_fun3, {:m, :g, 3}, 0, 123, {:x, 0}, {:list, []}}, :return]
+
+      assert compile(body, {~c"m.erl", 3}) =~
+               ~s/const c0 = Type.atom("m");\n/ <>
+                 ~s/const f0 = Interpreter.defineErlangFunction("m", "f", 1, (x0) => {\n/ <>
+                 ~s/x0 = Type.compiledFunction(c0, "g", 3, 0, 123, [], f1);\nreturn x0;\n});\n/
+    end
+
+    test "make_fun3 with env from x and y registers and a constant" do
+      body = [
+        {:make_fun3, {:m, :g, 3}, 2, 456, {:y, 0}, {:list, [{:x, 1}, {:y, 2}, {:atom, :a}]}},
+        :return
+      ]
+
+      assert compile(body) =~
+               ~s/(x0) => {\nlet x1, y0, y2;\n/ <>
+                 ~s/y0 = Type.compiledFunction(c0, "g", 0, 2, 456, [x1, y2, c1], f1);\n/
+    end
+
+    test "make_fun3 of a lambda whose name needs escaping" do
+      js =
+        :m
+        |> beam_file([
+          function(:f, 0, 2, [
+            {:make_fun3, {:m, :"-f/0-fun-0-", 1}, 0, 7, {:x, 0}, {:list, []}},
+            :return
+          ]),
+          function(:"-f/0-fun-0-", 1, 4, [:return])
+        ])
+        |> Bytecode.compile(@families)
+
+      assert js =~ ~s/\nx0 = Type.compiledFunction(c0, "-f\/0-fun-0-", 1, 0, 7, [], f1);\n/
+    end
+
+    # erlang:is_builtin/3 holds for erts_debug:copy_shared/2, so it has no JS name.
+    test "make_fun3 of a function the BEAM implements in C reads the module proxy at call time" do
+      js =
+        :erts_debug
+        |> beam_file([
+          function(:f, 0, 2, [
+            {:make_fun3, {:erts_debug, :copy_shared, 2}, 0, 7, {:x, 0}, {:list, []}},
+            :return
+          ]),
+          function(:copy_shared, 2, 4, [:return])
+        ])
+        |> Bytecode.compile(@families)
+
+      assert js =~
+               ~s/\nx0 = Type.compiledFunction(c0, "copy_shared", 2, 0, 7, [], / <>
+                 ~s/(...args) => Erlang_Erts_Debug["copy_shared\/2"](...args));\n/
+    end
+
+    test "call_fun takes the fun from the register after the args" do
+      assert compile([{:call_fun, 2}, :return]) =~
+               ~s/(x0) => {\nlet x1, x2;\nx0 = Interpreter.callFun(x2, [x0, x1]);\nreturn x0;\n/
+    end
+
+    test "call_fun of arity 0 records x0" do
+      js =
+        :m
+        |> beam_file([function(:f, 0, 2, [{:call_fun, 0}, :return])])
+        |> Bytecode.compile(@families)
+
+      assert js =~ ~s/"f", 0, () => {\nlet x0;\nx0 = Interpreter.callFun(x0, []);\n/
+    end
+
+    test "call_fun2 with each tag kind" do
+      for tag <- [{:atom, :safe}, {:atom, :unsafe}, {:f, 4}] do
+        body = [{:call_fun2, tag, 1, {:tr, {:x, 1}, {:t_fun, 1, :any, :any}}}, :return]
+
+        assert compile(body) =~
+                 ~s/(x0) => {\nlet x1;\nx0 = Interpreter.callFun(x1, [x0]);\nreturn x0;\n/
+      end
+    end
+
+    test "call_fun2 with the fun in a y register" do
+      assert compile([{:call_fun2, {:atom, :safe}, 1, {:y, 0}}, :return]) =~
+               ~s/\nx0 = Interpreter.callFun(y0, [x0]);\n/
+    end
+
+    test "a fun call writes the location first when it is set" do
+      body = [{:call_fun, 1}, {:call_fun2, {:atom, :safe}, 1, {:x, 1}}, :return]
+
+      assert compile(body, {~c"m.erl", 8}) =~
+               ~s/\nInterpreter.setFrameLocation("m.erl", 8);\n/ <>
+                 ~s/x0 = Interpreter.callFun(x1, [x0]);\n/ <>
+                 ~s/Interpreter.setFrameLocation("m.erl", 8);\n/ <>
+                 ~s/x0 = Interpreter.callFun(x1, [x0]);\n/
+    end
+  end
+
+  describe "running" do
+    @moduletag :tmp_dir
+
+    test "call_fun", %{tmp_dir: tmp_dir} do
+      # Funs can't be call args, so run/1 passes call/2 a fun from inc/0. Both are exported, so
+      # the compiler knows nothing about the fun call/2 gets.
+      source = """
+      -module(funs_test_call_fun).
+      -export([run/1, call/2, inc/0]).
+      run(X) -> call(inc(), X).
+      call(F, X) -> F(X).
+      inc() -> fun(X) -> X + 1 end.
+      """
+
+      assert_keys(compile_erlang(source), [:make_fun3, :call_fun])
+
+      assert_runs_like_beam(source, [{:run, [1]}, {:run, [1.5]}], tmp_dir)
+    end
+
+    test "call_fun2 with a safe tag, on a local fun and a literal external fun",
+         %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_safe).
+      -export([s/2]).
+      s(X, L) -> F = case X of 1 -> fun(A) -> A end; _ -> fun lists:reverse/1 end, F(L).
+      """
+
+      binary = compile_erlang(source)
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+      assert Enum.any?(bodies.s, &match?({:call_fun2, {:atom, :safe}, 1, _fun}, &1))
+      assert {:move, {:literal, &:lists.reverse/1}, {:x, 0}} in bodies.s
+
+      assert_runs_like_beam(source, [{:s, [1, [1, 2]]}, {:s, [2, [1, 2]]}], tmp_dir)
+    end
+
+    test "call_fun2 with a label tag", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_label).
+      -export([t/2]).
+      t(L, X) -> F = fun(Y) -> {L, Y} end, G = id(F), {F(X), G(X)}.
+      id(X) -> X.
+      """
+
+      binary = compile_erlang(source)
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+      assert Enum.any?(bodies.t, &match?({:call_fun2, {:f, _label}, 1, _fun}, &1))
+
+      assert_runs_like_beam(source, [{:t, [:l, :x]}], tmp_dir)
+    end
+
+    test "closures, a nested closure, a local function and a named recursive fun",
+         %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_closures).
+      -export([one/2, several/4, nested/3, local/1, fact/1]).
+      one(X, Y) -> call(fun(A) -> {X, A} end, Y).
+      several(X, Y, Z, W) -> call(fun(A) -> {X, Y, Z, A} end, W).
+      nested(X, Y, Z) -> call(call(fun(A) -> fun(B) -> {X, A, B} end end, Y), Z).
+      local(X) -> call(fun h/1, X).
+      fact(N) -> call(fact(), N).
+      call(F, X) -> F(X).
+      h(X) -> {h, X}.
+      fact() -> fun Fact(0) -> 1; Fact(N) -> N * Fact(N - 1) end.
+      """
+
+      binary = compile_erlang(source)
+      assert_keys(binary, [:make_fun3, :call_fun])
+
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+
+      assert Enum.any?(
+               bodies.local,
+               &match?({:make_fun3, {:funs_test_closures, :h, 1}, _, _, _, {:list, []}}, &1)
+             )
+
+      calls = [
+        {:one, [:x, :y]},
+        {:several, [1, 2.5, "z", :w]},
+        {:nested, [:x, :y, :z]},
+        {:local, [:a]},
+        {:fact, [5]},
+        {:fact, [30]}
+      ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "compiled funs passed to hand-written functions", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_lists).
+      -export([map/2, fold/2]).
+      map(K, L) -> lists:map(fun(X) -> {K, X} end, L).
+      fold(K, L) -> lists:foldl(fun(X, Acc) -> [{K, X} | Acc] end, [], L).
+      """
+
+      assert_keys(compile_erlang(source), [:make_fun3])
+
+      assert_runs_like_beam(source, [{:map, [:k, [1, 2, 3]]}, {:fold, [:k, [1, 2]]}], tmp_dir)
+    end
+
+    test "a fun of a variable module made with erlang:make_fun/3", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_make_fun).
+      -export([mf/2, id/1]).
+      mf(M, X) -> F = fun M:id/1, F(X).
+      id(X) -> {id, X}.
+      """
+
+      binary = compile_erlang(source)
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+      assert {:call_ext, 3, {:extfunc, :erlang, :make_fun, 3}} in bodies.mf
+
+      assert_runs_like_beam(source, [{:mf, [:funs_test_make_fun, :a]}], tmp_dir)
+    end
+
+    test "equality of compiled funs and a compiled fun as a map key", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_equality).
+      -export([same/1, eqx/2, eq/2, key/2]).
+      same(X) -> F = a(X), F =:= F.
+      eqx(X, Y) -> a(X) =:= a(Y).
+      eq(X, Y) -> a(X) == a(Y).
+      key(X, Y) -> maps:find(a(Y), \#{a(X) => found}).
+      a(X) -> fun(Y) -> {X, Y} end.
+      """
+
+      calls = [
+        {:same, [1]},
+        {:eqx, [1, 1]},
+        {:eqx, [1, 2]},
+        {:eqx, [1, 1.0]},
+        {:eq, [1, 1.0]},
+        {:eq, [1, 2]},
+        {:key, [1, 1]},
+        {:key, [1, 2]}
+      ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "calling a term that isn't a fun", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_badfun).
+      -export([call/2]).
+      call(F, X) -> F(X).
+      """
+
+      binary = compile_erlang(source)
+      calls = [{:call, [:foo, 1]}]
+
+      assert run_beam(binary, calls) == [{:error, :error, {:badfun, :foo}}]
+      assert run_js(binary, calls, tmp_dir) == [{:error, :error, %BadFunctionError{term: :foo}}]
+    end
+
+    test "calling a fun with the wrong number of args", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_badarity).
+      -export([run/1]).
+      run(X) -> call(two(), X).
+      call(F, X) -> F(X).
+      two() -> fun(A, B) -> {A, B} end.
+      """
+
+      binary = compile_erlang(source)
+      calls = [{:run, [1]}]
+
+      assert [{:error, :error, {:badarity, {fun, [1]}}}] = run_beam(binary, calls)
+      assert is_function(fun, 2)
+
+      assert [{:error, :error, %BadArityError{args: [1]}}] = run_js(binary, calls, tmp_dir)
+    end
+  end
+end

@@ -7,6 +7,7 @@ import {
   assertBoxedStrictEqual,
   boxedErrorMessage,
   buildBadArityErrorMsg,
+  buildBadFunctionErrorMsg,
   buildCantWaitErrorMsg,
   buildCaseClauseErrorMsg,
   buildFunctionClauseErrorMsg,
@@ -36,6 +37,19 @@ import Type from "../../assets/js/type.mjs";
 defineRuntimeGlobals();
 defineInterpreterModule1Fixture();
 defineMatchOperatorModule1Fixture();
+
+// A compiled fun of arity 1 whose lambda returns its arg and env values in a tuple.
+function compiledFunFixture(env = [Type.atom("a"), Type.atom("b")]) {
+  return Type.compiledFunction(
+    Type.atom("my_module"),
+    "-my_fun/0-fun-0-",
+    1,
+    0,
+    12345,
+    env,
+    (...args) => Type.tuple(args),
+  );
+}
 
 describe("Interpreter", () => {
   describe("accessKeywordListElement()", () => {
@@ -259,6 +273,30 @@ describe("Interpreter", () => {
         asyncClausesReturning("waiting"),
       );
 
+      const args = [Type.integer(1), Type.integer(2)];
+
+      assertBoxedError(
+        () => Interpreter.asyncCallAnonymousFunction(fun, args),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, args),
+      );
+    });
+
+    it("calls a compiled fun's lambda with the args followed by the env", () => {
+      const fun = compiledFunFixture();
+
+      const result = Interpreter.asyncCallAnonymousFunction(fun, [
+        Type.integer(1),
+      ]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.integer(1), Type.atom("a"), Type.atom("b")]),
+      );
+    });
+
+    it("raises BadArityError when a compiled fun gets the wrong number of args", () => {
+      const fun = compiledFunFixture();
       const args = [Type.integer(1), Type.integer(2)];
 
       assertBoxedError(
@@ -1786,6 +1824,38 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("callAnonymousFunction()", () => {
+    it("calls a compiled fun's lambda with the args followed by the env", () => {
+      const fun = compiledFunFixture();
+
+      const result = Interpreter.callAnonymousFunction(fun, [Type.integer(1)]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.integer(1), Type.atom("a"), Type.atom("b")]),
+      );
+    });
+
+    it("calls a compiled fun's lambda without env", () => {
+      const fun = compiledFunFixture([]);
+
+      const result = Interpreter.callAnonymousFunction(fun, [Type.integer(1)]);
+
+      assert.deepStrictEqual(result, Type.tuple([Type.integer(1)]));
+    });
+
+    it("raises BadArityError when a compiled fun gets the wrong number of args", () => {
+      const fun = compiledFunFixture();
+      const args = [Type.integer(1), Type.integer(2)];
+
+      assertBoxedError(
+        () => Interpreter.callAnonymousFunction(fun, args),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, args),
+      );
+    });
+  });
+
   // Only frame tracking is unit-tested here - clause dispatch behavior is
   // covered by feature and consistency tests, because its unit tests would
   // need updating each time Hologram.Compiler.Encoder's implementation
@@ -2131,6 +2201,27 @@ describe("Interpreter", () => {
       );
     });
 
+    it("raises for a compiled fun that waits, naming where it was defined", () => {
+      const fun = Type.compiledFunction(
+        Type.alias("Aaa.Bbb"),
+        "-my_fun/0-fun-0-",
+        1,
+        0,
+        12345,
+        [],
+        async (x) => x,
+      );
+
+      assertBoxedError(
+        () => Interpreter.callAnonymousFunctionSync(fun, [Type.integer(1)]),
+        "Hologram.MisuseError",
+        buildCantWaitErrorMsg(
+          "the anonymous function in Aaa.Bbb.my_fun/0",
+          "it was called from code that can't wait for it",
+        ),
+      );
+    });
+
     it("raises for a capture of a function that waits", () => {
       // &Aaa.Bbb.my_fun/1
       const fun = Type.functionCapture(
@@ -2253,6 +2344,110 @@ describe("Interpreter", () => {
       }
 
       assert.deepStrictEqual(unhandledRejections, []);
+    });
+
+    it("calls a compiled fun's lambda with the args followed by the env", () => {
+      const fun = compiledFunFixture();
+
+      const result = Interpreter.callAnonymousFunctionSync(fun, [
+        Type.integer(1),
+      ]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.integer(1), Type.atom("a"), Type.atom("b")]),
+      );
+    });
+  });
+
+  describe("callFun()", () => {
+    it("calls a compiled fun", () => {
+      const fun = compiledFunFixture();
+
+      const result = Interpreter.callFun(fun, [Type.integer(1)]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.integer(1), Type.atom("a"), Type.atom("b")]),
+      );
+    });
+
+    it("calls an interpreted closure", () => {
+      const fun = Type.anonymousFunction(
+        1,
+        [
+          {
+            params: (_context) => [Type.variablePattern("x")],
+            guards: [],
+            body: (context) => Type.tuple([context.vars.x, context.vars.y]),
+          },
+        ],
+        contextFixture({vars: {y: Type.integer(2)}}),
+      );
+
+      const result = Interpreter.callFun(fun, [Type.integer(1)]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.integer(1), Type.integer(2)]),
+      );
+    });
+
+    it("calls a capture", () => {
+      const fun = Interpreter.buildFunctionCapture(
+        Type.atom("erlang"),
+        Type.atom("+"),
+        2,
+      );
+
+      const result = Interpreter.callFun(fun, [
+        Type.integer(2),
+        Type.integer(3),
+      ]);
+
+      assert.deepStrictEqual(result, Type.integer(5));
+    });
+
+    it("raises BadFunctionError for a term that isn't a fun", () => {
+      const term = Type.atom("foo");
+
+      assertBoxedError(
+        () => Interpreter.callFun(term, [Type.integer(1)]),
+        "BadFunctionError",
+        buildBadFunctionErrorMsg(term),
+      );
+    });
+
+    it("raises BadArityError when a compiled fun gets the wrong number of args", () => {
+      const fun = compiledFunFixture();
+      const args = [Type.integer(1), Type.integer(2)];
+
+      assertBoxedError(
+        () => Interpreter.callFun(fun, args),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, args),
+      );
+    });
+
+    it("raises for a compiled fun whose lambda waits", () => {
+      const fun = Type.compiledFunction(
+        Type.atom("my_module"),
+        "-my_fun/0-fun-0-",
+        1,
+        0,
+        12345,
+        [],
+        async (x) => x,
+      );
+
+      assertBoxedError(
+        () => Interpreter.callFun(fun, [Type.integer(1)]),
+        "Hologram.MisuseError",
+        buildCantWaitErrorMsg(
+          "the anonymous function in :my_module.my_fun/0",
+          "it was called from code that can't wait for it",
+        ),
+      );
     });
   });
 
@@ -3733,6 +3928,7 @@ describe("Interpreter", () => {
         }
 
         assert.deepStrictEqual(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           caught.value,
           Type.tuple([
             Type.atom("bad_generator"),
@@ -6558,6 +6754,76 @@ describe("Interpreter", () => {
         );
       });
 
+      describe("compiled fun", () => {
+        const compiledFun = (module, name) =>
+          Type.compiledFunction(module, name, 1, 3, 111932525, [], (x) => x);
+
+        it("defined in a function definition of an Erlang module", () => {
+          const fun = compiledFun(Type.atom("u"), "-a/1-fun-0-");
+
+          assert.equal(
+            Interpreter.inspect(fun),
+            "#Function<3.111932525/1 in :u.a/1>",
+          );
+        });
+
+        it("defined in a function definition of an Elixir module", () => {
+          const fun = compiledFun(Type.alias("MyModule"), "-my_fun/2-fun-0-");
+
+          assert.equal(
+            Interpreter.inspect(fun),
+            "#Function<3.111932525/1 in MyModule.my_fun/2>",
+          );
+        });
+
+        it("defined in a function definition whose name needs quoting", () => {
+          const fun = compiledFun(Type.atom("u"), "-my fun/1-fun-0-");
+
+          assert.equal(
+            Interpreter.inspect(fun),
+            '#Function<3.111932525/1 in :u."my fun"/1>',
+          );
+        });
+
+        it("defined in a function definition whose name holds a slash", () => {
+          const fun = compiledFun(Type.atom("u"), "-a/b/1-fun-0-");
+
+          assert.equal(
+            Interpreter.inspect(fun),
+            '#Function<3.111932525/1 in :u."a/b"/1>',
+          );
+        });
+
+        it("in a module whose name needs quoting", () => {
+          const fun = compiledFun(Type.atom("my mod"), "-a/1-fun-0-");
+
+          assert.equal(
+            Interpreter.inspect(fun),
+            '#Function<3.111932525/1 in :"my mod".a/1>',
+          );
+        });
+
+        // fun a/1 of a local function
+        it("whose lambda is a function of the module", () => {
+          const fun = compiledFun(Type.atom("u"), "a");
+
+          assert.equal(
+            Interpreter.inspect(fun),
+            "#Function<3.111932525/1 in :u.a>",
+          );
+        });
+
+        // fun Fact(0) -> 1; Fact(N) -> N * Fact(N - 1) end in named/1
+        it("named fun", () => {
+          const fun = compiledFun(Type.atom("u"), "-named/1-Fact/1-0-");
+
+          assert.equal(
+            Interpreter.inspect(fun),
+            '#Function<3.111932525/1 in :u."-named/1-Fact/1-0-">',
+          );
+        });
+      });
+
       // Case not possible on the client - function captures are always encoded as remote function captures.
       // it("local function capture")
 
@@ -7160,6 +7426,33 @@ describe("Interpreter", () => {
       );
     });
 
+    it("largest integer below 2^1024 rounds up to infinity", () => {
+      assert.strictEqual(
+        Interpreter.integerToDouble(2n ** 1024n - 1n),
+        Infinity,
+      );
+    });
+
+    it("largest double as an integer", () => {
+      const largest = 2n ** 1024n - 2n ** 971n;
+
+      assert.strictEqual(
+        Interpreter.integerToDouble(largest),
+        Number.MAX_VALUE,
+      );
+    });
+
+    it("2^1024", () => {
+      assert.strictEqual(Interpreter.integerToDouble(2n ** 1024n), Infinity);
+    });
+
+    it("huge integer", () => {
+      assert.strictEqual(
+        Interpreter.integerToDouble(-(1n << 2097152n)),
+        -Infinity,
+      );
+    });
+
     it("positive integer too big for a double", () => {
       assert.strictEqual(Interpreter.integerToDouble(1n << 1100n), Infinity);
     });
@@ -7416,6 +7709,32 @@ describe("Interpreter", () => {
 
       assert.isFalse(Interpreter.isEqual(left, right));
     });
+
+    describe("compiled functions", () => {
+      it("equal when made from the same definition with an equal env", () => {
+        assert.isTrue(
+          Interpreter.isEqual(compiledFunFixture(), compiledFunFixture()),
+        );
+      });
+
+      it("equal when env items are equal but not strictly equal", () => {
+        assert.isTrue(
+          Interpreter.isEqual(
+            compiledFunFixture([Type.integer(1)]),
+            compiledFunFixture([Type.float(1.0)]),
+          ),
+        );
+      });
+
+      it("not equal when env items are not equal", () => {
+        assert.isFalse(
+          Interpreter.isEqual(
+            compiledFunFixture([Type.integer(1)]),
+            compiledFunFixture([Type.integer(2)]),
+          ),
+        );
+      });
+    });
   });
 
   describe("isMatched()", () => {
@@ -7589,11 +7908,8 @@ describe("Interpreter", () => {
         });
 
         it("leftover bits count is different", () => {
-          const left = Bitstring.fromBytes([97, 98, 99]);
-          left.leftoverBitCount = 2;
-
-          const right = Bitstring.fromBytes([97, 98, 99]);
-          right.leftoverBitCount = 3;
+          const left = Bitstring.fromBytes([97, 98, 99], 2);
+          const right = Bitstring.fromBytes([97, 98, 99], 3);
 
           assert.isFalse(Interpreter.isStrictlyEqual(left, right));
         });
@@ -7704,9 +8020,110 @@ describe("Interpreter", () => {
         });
       });
 
+      describe("compiled functions", () => {
+        const buildFun = ({
+          module = "my_module",
+          index = 0,
+          oldUniq = 12345,
+          env = [Type.atom("a")],
+        } = {}) =>
+          Type.compiledFunction(
+            Type.atom(module),
+            "-my_fun/0-fun-0-",
+            1,
+            index,
+            oldUniq,
+            env,
+            (...args) => Type.tuple(args),
+          );
+
+        it("equal when made from the same definition with the same env", () => {
+          assert.isTrue(isStrictlyEqual(buildFun(), buildFun()));
+        });
+
+        it("equal to itself", () => {
+          const fun = buildFun();
+
+          assert.isTrue(isStrictlyEqual(fun, fun));
+        });
+
+        describe("not equal", () => {
+          it("different env", () => {
+            assert.isFalse(
+              isStrictlyEqual(buildFun(), buildFun({env: [Type.atom("b")]})),
+            );
+          });
+
+          it("env items equal but not strictly equal", () => {
+            assert.isFalse(
+              isStrictlyEqual(
+                buildFun({env: [Type.integer(1)]}),
+                buildFun({env: [Type.float(1.0)]}),
+              ),
+            );
+          });
+
+          it("different env length", () => {
+            assert.isFalse(
+              isStrictlyEqual(
+                buildFun(),
+                buildFun({env: [Type.atom("a"), Type.atom("a")]}),
+              ),
+            );
+          });
+
+          it("different index", () => {
+            assert.isFalse(isStrictlyEqual(buildFun(), buildFun({index: 1})));
+          });
+
+          it("same index with a different oldUniq", () => {
+            assert.isFalse(
+              isStrictlyEqual(buildFun(), buildFun({oldUniq: 54321})),
+            );
+          });
+
+          it("different module", () => {
+            assert.isFalse(
+              isStrictlyEqual(buildFun(), buildFun({module: "other_module"})),
+            );
+          });
+
+          it("compiled function vs capture", () => {
+            const capture = Type.functionCapture(
+              "my_module",
+              "my_fun",
+              1,
+              dummyClauses,
+              context,
+            );
+
+            assert.isFalse(isStrictlyEqual(buildFun(), capture));
+            assert.isFalse(isStrictlyEqual(capture, buildFun()));
+          });
+
+          it("compiled function vs closure", () => {
+            const closure = Type.anonymousFunction(1, dummyClauses, context);
+
+            assert.isFalse(isStrictlyEqual(buildFun(), closure));
+            assert.isFalse(isStrictlyEqual(closure, buildFun()));
+          });
+        });
+      });
+
+      it("a closure is equal to itself", () => {
+        const fun = Type.anonymousFunction(3, dummyClauses, context);
+
+        assert.isTrue(isStrictlyEqual(fun, fun));
+      });
+
       it("not captures", () => {
         const function1 = Type.anonymousFunction(3, dummyClauses, context);
-        const function2 = structuredClone(function1);
+
+        // A distinct object with the same uniq, keeping the fun's prototype
+        const function2 = Object.assign(
+          Object.create(Object.getPrototypeOf(function1)),
+          function1,
+        );
 
         assert.isFalse(isStrictlyEqual(function1, function2));
       });
@@ -8208,6 +8625,7 @@ describe("Interpreter", () => {
       );
 
       assert.deepStrictEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         caught.value,
         Type.tuple([Type.atom("badkey"), Type.atom("x")]),
       );
@@ -8242,6 +8660,7 @@ describe("Interpreter", () => {
       );
 
       assert.deepStrictEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         caught.value,
         Type.tuple([Type.atom("badmap"), Type.integer(1)]),
       );
@@ -8725,7 +9144,7 @@ describe("Interpreter", () => {
       it("binary segment without size before the last segment, value that isn't valid UTF-8, text already read", () => {
         const segmentValue = Bitstring.fromBytes([255, 254]);
         Bitstring.maybeSetTextFromBytes(segmentValue);
-        assert.isFalse(segmentValue.text);
+        assert.isFalse(Bitstring.toText(segmentValue));
 
         const myBitstring = Bitstring.fromBytes([255, 254, 1]);
 
@@ -10909,7 +11328,12 @@ describe("Interpreter", () => {
       // %{x: 1, y: 2} = %{x: 1, y: 2}
       it("left and right maps have the same items", () => {
         const left = map;
-        const right = structuredClone(map);
+
+        const right = Type.map([
+          [Type.atom("x"), Type.integer(1)],
+          [Type.atom("y"), Type.integer(2)],
+        ]);
+
         const result = Interpreter.matchOperator(right, left, context);
 
         assert.deepStrictEqual(result, right);
@@ -12836,6 +13260,7 @@ describe("Interpreter", () => {
     }
 
     assert.deepStrictEqual(
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       caught.value,
       Type.struct("BadFunctionError", [
         [Type.atom("__exception__"), Type.boolean(true)],
@@ -12861,6 +13286,7 @@ describe("Interpreter", () => {
     }
 
     assert.deepStrictEqual(
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       caught.value,
       Type.struct("BadMapError", [
         [Type.atom("__exception__"), Type.boolean(true)],
@@ -13213,6 +13639,7 @@ describe("Interpreter", () => {
         caught = e;
       }
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(caught.value, Type.atom("badarg"));
 
       assert.equal(
@@ -13234,6 +13661,7 @@ describe("Interpreter", () => {
     }
 
     assert.deepStrictEqual(
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       caught.value,
       Type.struct("CaseClauseError", [
         [Type.atom("__exception__"), Type.boolean(true)],
@@ -13530,6 +13958,7 @@ describe("Interpreter", () => {
       ]);
 
       assert.deepStrictEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         caught.value,
         Type.struct("FunctionClauseError", [
           [Type.atom("__exception__"), Type.boolean(true)],
@@ -13569,6 +13998,7 @@ describe("Interpreter", () => {
       ]);
 
       assert.deepStrictEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         caught.value,
         Type.struct("FunctionClauseError", [
           [Type.atom("__exception__"), Type.boolean(true)],
@@ -13646,9 +14076,11 @@ describe("Interpreter", () => {
 
       // The blamed guards of def my_fun(x) with the given guards, called with the given x
       const blamedGuards = (guards, x) => {
-        const clauses = raisedError(guards, x).value.data["atom(clauses)"][1];
+        const error = raisedError(guards, x);
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        const clauses = Type.mapGet(error.value, Type.atom("clauses"));
 
-        return clauses.data[0].data[1];
+        return Type.tupleGet(Type.listHead(clauses), 1);
       };
 
       // The error def my_fun(x) with the given guards raises when called with the given x
@@ -13769,7 +14201,8 @@ describe("Interpreter", () => {
           caught = e;
         }
 
-        const clauses = caught.value.data["atom(clauses)"][1];
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        const clauses = Type.mapGet(caught.value, Type.atom("clauses"));
 
         assert.deepStrictEqual(
           clauses,
@@ -13790,7 +14223,8 @@ describe("Interpreter", () => {
         );
 
         assert.deepStrictEqual(
-          caught.value.data["atom(kind)"][1],
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          Type.mapGet(caught.value, Type.atom("kind")),
           Type.atom("def"),
         );
       });
@@ -13828,8 +14262,9 @@ describe("Interpreter", () => {
           caught = e;
         }
 
-        const clauses = caught.value.data["atom(clauses)"][1];
-        const guard = clauses.data[0].data[1].data[0];
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        const clauses = Type.mapGet(caught.value, Type.atom("clauses"));
+        const guard = Type.listHead(Type.tupleGet(Type.listHead(clauses), 1));
 
         assert.deepStrictEqual(
           guard,
@@ -13881,7 +14316,8 @@ describe("Interpreter", () => {
           }
 
           assert.deepStrictEqual(
-            caught.value.data["atom(clauses)"][1],
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            Type.mapGet(caught.value, Type.atom("clauses")),
             Type.nil(),
           );
         }
@@ -13902,11 +14338,16 @@ describe("Interpreter", () => {
         }
 
         assert.deepStrictEqual(
-          caught.value.data["atom(clauses)"][1],
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          Type.mapGet(caught.value, Type.atom("clauses")),
           Type.nil(),
         );
 
-        assert.deepStrictEqual(caught.value.data["atom(kind)"][1], Type.nil());
+        assert.deepStrictEqual(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          Type.mapGet(caught.value, Type.atom("kind")),
+          Type.nil(),
+        );
       });
     });
   });
@@ -13931,6 +14372,7 @@ describe("Interpreter", () => {
     }
 
     assert.deepStrictEqual(
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       caught.value,
       Type.struct("MatchError", [
         [Type.atom("__exception__"), Type.boolean(true)],
@@ -13970,6 +14412,7 @@ describe("Interpreter", () => {
       "String.Chars.Aaa.Bbb.to_string/1 calls Hologram.DB.sql!/2, which runs only on the server, so the browser can't run it. Call it from a command or a job instead, and send the client what it needs through an action.";
 
     assert.deepStrictEqual(
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       caught.value,
       Type.struct("UndefinedFunctionError", [
         [Type.atom("__exception__"), Type.boolean(true)],
@@ -13999,6 +14442,7 @@ describe("Interpreter", () => {
     }
 
     assert.deepStrictEqual(
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       caught.value,
       Type.struct("TryClauseError", [
         [Type.atom("__exception__"), Type.boolean(true)],
@@ -14054,6 +14498,7 @@ describe("Interpreter", () => {
       }
 
       assert.deepStrictEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         caught.value,
         Type.struct("UndefinedFunctionError", [
           [Type.atom("__exception__"), Type.boolean(true)],
@@ -14132,6 +14577,7 @@ describe("Interpreter", () => {
     }
 
     assert.deepStrictEqual(
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       caught.value,
       Type.struct("WithClauseError", [
         [Type.atom("__exception__"), Type.boolean(true)],
@@ -14436,7 +14882,7 @@ describe("Interpreter", () => {
     it("derives the message through the exception module's message/1 callback", () => {
       globalThis.Elixir_MyDerivedError = {
         "message/1": (struct) => {
-          const reason = struct.data["atom(reason)"][1];
+          const reason = Type.mapGet(struct, Type.atom("reason"));
           return Type.bitstring(`derived: ${Interpreter.inspect(reason)}`);
         },
       };

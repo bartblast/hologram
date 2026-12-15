@@ -269,8 +269,7 @@ describe("Model", () => {
       overrides,
     );
 
-  const field = (boxed, name) =>
-    boxed.data[Type.encodeMapKey(Type.atom(name))][1];
+  const field = (boxed, name) => Type.mapGet(boxed, Type.atom(name));
 
   const datetime = (amount, precision) =>
     Type.map([
@@ -836,7 +835,9 @@ describe("Model", () => {
       const boxed = Model.box(PROJECT, {id: "p1", name: "Launch"});
 
       assert.isFalse(
-        Object.values(boxed.data).some(([key]) => key.value === "tasks_id"),
+        Type.mapKeys(boxed).some(
+          (key) => Type.atomToString(key) === "tasks_id",
+        ),
       );
     });
   });
@@ -857,8 +858,11 @@ describe("Model", () => {
     it("boxes a set as a list of structs", () => {
       const boxed = Model.boxResult(term(), [node(), node({id: "t2"})]);
 
-      assert.equal(boxed.data.length, 2);
-      assert.deepStrictEqual(field(boxed.data[1], "id"), Type.bitstring("t2"));
+      assert.equal(Type.listLength(boxed), 2);
+      assert.deepStrictEqual(
+        field(Type.listToArray(boxed)[1], "id"),
+        Type.bitstring("t2"),
+      );
     });
 
     it("boxes a single result as one struct", () => {
@@ -895,7 +899,7 @@ describe("Model", () => {
       );
 
       assert.deepStrictEqual(
-        field(field(boxed.data[0], "project"), "name"),
+        field(field(Type.listHead(boxed), "project"), "name"),
         Type.bitstring("Website"),
       );
     });
@@ -913,7 +917,10 @@ describe("Model", () => {
         [included],
       );
 
-      assert.deepStrictEqual(field(boxed.data[0], "project"), Type.nil());
+      assert.deepStrictEqual(
+        field(Type.listHead(boxed), "project"),
+        Type.nil(),
+      );
     });
 
     it("boxes an included to-many as a list of structs", () => {
@@ -931,7 +938,7 @@ describe("Model", () => {
         [included],
       );
 
-      assert.equal(field(boxed.data[0], "tags").data.length, 1);
+      assert.equal(Type.listLength(field(Type.listHead(boxed), "tags")), 1);
     });
 
     it("boxes an included derived value by its declared type", () => {
@@ -995,11 +1002,14 @@ describe("Model", () => {
       ]);
 
       assert.deepStrictEqual(
-        field(field(boxed.data[0], "first_task"), "title"),
+        field(field(Type.listHead(boxed), "first_task"), "title"),
         Type.bitstring("Draft copy"),
       );
 
-      assert.deepStrictEqual(field(boxed.data[1], "first_task"), Type.nil());
+      assert.deepStrictEqual(
+        field(Type.listToArray(boxed)[1], "first_task"),
+        Type.nil(),
+      );
     });
 
     it("boxes an included derived set with what its definition includes", () => {
@@ -1020,7 +1030,7 @@ describe("Model", () => {
         {includes: {picked_tasks: [task]}, row: {id: "p1", name: "Blog"}},
       );
 
-      const [boxedTask] = field(boxed, "picked_tasks").data;
+      const boxedTask = Type.listHead(field(boxed, "picked_tasks"));
 
       assert.deepStrictEqual(
         field(field(boxedTask, "project"), "name"),
@@ -1597,9 +1607,7 @@ describe("Model", () => {
       const metadata = Model.emptyMetadata();
 
       assert.deepEqual(
-        Object.values(metadata.data)
-          .map(([key]) => key.value)
-          .sort(),
+        Type.mapKeys(metadata).map(Type.atomToString).toSorted(),
         [
           "__struct__",
           "attribute_ops",
@@ -1985,6 +1993,7 @@ describe("Model", () => {
 
     it("reads a derived field's literal as a BigInt", () => {
       assert.strictEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         Model.derivedField(TYPE, "cap").definition.value,
         9007199254740993n,
       );
@@ -2001,6 +2010,7 @@ describe("Model", () => {
 
       assert.doesNotThrow(() => JSON.stringify(Model.serializedEntries()));
       assert.deepEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         Model.serializedEntries()[TYPE].derived.cap.definition.value,
         literal,
       );

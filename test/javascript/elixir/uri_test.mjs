@@ -9,6 +9,7 @@ import {
   waitingFunFixture,
 } from "../support/helpers.mjs";
 
+import Bitstring from "../../../assets/js/bitstring.mjs";
 import Elixir_URI from "../../../assets/js/elixir/uri.mjs";
 import Type from "../../../assets/js/type.mjs";
 
@@ -109,6 +110,14 @@ describe("Elixir_URI", () => {
 
         assert.deepStrictEqual(result, expected);
       });
+
+      it("encodes a binary that isn't valid UTF-8", () => {
+        const string = Bitstring.fromBytes([0xff, 0x41]);
+        const result = encode(string, predicate);
+        const expected = Type.bitstring("%FFA");
+
+        assert.deepStrictEqual(result, expected);
+      });
     });
 
     describe("with custom predicate", () => {
@@ -175,6 +184,30 @@ describe("Elixir_URI", () => {
         const result = encode(string, predicate);
 
         assertBoxedStrictEqual(result, string);
+      });
+
+      it("encodes a binary that isn't valid UTF-8", () => {
+        // Custom predicate that only allows uppercase letters A-Z
+        const predicate = Type.anonymousFunction(
+          1,
+          [
+            {
+              params: (_context) => [Type.variablePattern("char")],
+              guards: [],
+              body: (context) => {
+                const value = Type.integerToNumber(context.vars.char);
+                return Type.boolean(value >= 65 && value <= 90); // A-Z
+              },
+            },
+          ],
+          contextFixture(),
+        );
+
+        const string = Bitstring.fromBytes([0xff, 0x41]);
+        const result = encode(string, predicate);
+        const expected = Type.bitstring("%FFA");
+
+        assert.deepStrictEqual(result, expected);
       });
     });
 

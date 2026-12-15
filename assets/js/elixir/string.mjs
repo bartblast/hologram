@@ -131,11 +131,14 @@ const UPCASE_PREFIXES = new Set([
   "f09ea5",
 ]);
 
+// The modes String.downcase/2 and String.upcase/2 accept.
+const CASE_MODES = new Set(["default", "ascii", "greek", "turkic"]);
+
 // Whether the subject binary contains the pattern binary. Compares text when both are valid UTF-8,
 // bytes otherwise.
 function includes(subject, pattern) {
   if (Bitstring.isText(subject) && Bitstring.isText(pattern)) {
-    return subject.text.includes(pattern.text);
+    return Bitstring.toText(subject).includes(Bitstring.toText(pattern));
   }
 
   if (Bitstring.isEmpty(pattern)) {
@@ -154,8 +157,8 @@ function replaceBytes(subject, pattern, replacement) {
     return subject;
   }
 
-  const bytes = subject.bytes;
-  const patternLength = pattern.bytes.length;
+  const bytes = Bitstring.toBytes(subject);
+  const patternLength = Bitstring.toBytes(pattern).length;
   const parts = [];
   let from = 0;
 
@@ -185,12 +188,9 @@ const Elixir_String = {
     }
 
     if (Type.isList(patternOrPatterns)) {
-      const patternCount = patternOrPatterns.data.length;
       let result = false;
 
-      for (let i = 0; i < patternCount; i++) {
-        const pattern = patternOrPatterns.data[i];
-
+      for (const pattern of Type.listItems(patternOrPatterns)) {
         // The server sizes each pattern element first, so a non-bitstring
         // fails in the byte_size BIF.
         if (!Type.isBitstring(pattern)) {
@@ -235,21 +235,18 @@ const Elixir_String = {
 
   // TODO: support mode param (see: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/String/toLocaleLowerCase)
   "downcase/2": function (string, mode) {
-    const modeValue = mode.value;
-
     if (
       !Type.isBinary(string) ||
       !Type.isAtom(mode) ||
-      (modeValue !== "default" &&
-        modeValue !== "ascii" &&
-        modeValue !== "greek" &&
-        modeValue !== "turkic")
+      !CASE_MODES.has(Type.atomToString(mode))
     ) {
       Interpreter.raiseFunctionClauseError("String", "downcase", 2, [
         string,
         mode,
       ]);
     }
+
+    const modeValue = Type.atomToString(mode);
 
     if (modeValue !== "default") {
       throw new HologramInterpreterError(
@@ -258,7 +255,7 @@ const Elixir_String = {
     }
 
     if (Bitstring.isText(string)) {
-      return Type.bitstring(string.text.toLowerCase());
+      return Type.bitstring(Bitstring.toText(string).toLowerCase());
     }
 
     const runs = Bitstring.toUtf8Runs(string, DOWNCASE_PREFIXES);
@@ -297,7 +294,9 @@ const Elixir_String = {
     ) {
       // A function replacement keeps $&, $$ and the like literal, as on the server.
       return Type.bitstring(
-        subject.text.replaceAll(pattern.text, () => replacement.text),
+        Bitstring.toText(subject).replaceAll(Bitstring.toText(pattern), () =>
+          Bitstring.toText(replacement),
+        ),
       );
     }
 
@@ -310,7 +309,7 @@ const Elixir_String = {
     }
 
     if (Bitstring.isText(string)) {
-      return Type.bitstring(string.text.trim());
+      return Type.bitstring(Bitstring.toText(string).trim());
     }
 
     // A binary that isn't valid UTF-8 always has a byte run, which stops trimming at its end.
@@ -335,21 +334,18 @@ const Elixir_String = {
 
   // TODO: support mode param (see: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/String/toLocaleUpperCase)
   "upcase/2": function (string, mode) {
-    const modeValue = mode.value;
-
     if (
       !Type.isBinary(string) ||
       !Type.isAtom(mode) ||
-      (modeValue !== "default" &&
-        modeValue !== "ascii" &&
-        modeValue !== "greek" &&
-        modeValue !== "turkic")
+      !CASE_MODES.has(Type.atomToString(mode))
     ) {
       Interpreter.raiseFunctionClauseError("String", "upcase", 2, [
         string,
         mode,
       ]);
     }
+
+    const modeValue = Type.atomToString(mode);
 
     if (modeValue !== "default") {
       throw new HologramInterpreterError(
@@ -358,7 +354,7 @@ const Elixir_String = {
     }
 
     if (Bitstring.isText(string)) {
-      return Type.bitstring(string.text.toUpperCase());
+      return Type.bitstring(Bitstring.toText(string).toUpperCase());
     }
 
     const runs = Bitstring.toUtf8Runs(string, UPCASE_PREFIXES);

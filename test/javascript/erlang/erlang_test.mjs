@@ -8409,6 +8409,51 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("compiled fun", () => {
+      // fun(X) -> {X, A, B} end in a(A, B) of the Erlang module u
+      const fun = Type.compiledFunction(
+        Type.atom("u"),
+        "-a/2-fun-0-",
+        1,
+        3,
+        111932525,
+        [Type.integer(1), Type.atom("b")],
+        (...args) => Type.tuple(args),
+      );
+
+      const result = fun_info(fun);
+
+      const expected = Type.list([
+        Type.tuple([Type.atom("pid"), ERTS.INIT_PID]),
+        Type.tuple([Type.atom("module"), Type.atom("u")]),
+        Type.tuple([Type.atom("new_index"), Type.integer(3)]),
+        Type.tuple([
+          Type.atom("new_uniq"),
+          Type.bitstring([
+            Type.bitstringSegment(Type.integer(3), {
+              type: "integer",
+              size: Type.integer(64),
+            }),
+            Type.bitstringSegment(Type.integer(111932525), {
+              type: "integer",
+              size: Type.integer(64),
+            }),
+          ]),
+        ]),
+        Type.tuple([Type.atom("index"), Type.integer(3)]),
+        Type.tuple([Type.atom("uniq"), Type.integer(111932525)]),
+        Type.tuple([Type.atom("name"), Type.atom("-a/2-fun-0-")]),
+        Type.tuple([Type.atom("arity"), Type.integer(1)]),
+        Type.tuple([
+          Type.atom("env"),
+          Type.list([Type.integer(1), Type.atom("b")]),
+        ]),
+        Type.tuple([Type.atom("type"), Type.atom("local")]),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
     it("raises ArgumentError if the argument is not a fun", () => {
       assertBoxedError(
         () => fun_info(Type.atom("abc")),
@@ -8484,6 +8529,23 @@ describe("Erlang", () => {
 
       const result = fun_info(fun, Type.atom("arity"));
       const expected = Type.tuple([Type.atom("arity"), Type.integer(1)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("compiled fun, item present", () => {
+      const fun = Type.compiledFunction(
+        Type.atom("u"),
+        "-a/2-fun-0-",
+        1,
+        3,
+        111932525,
+        [Type.integer(1)],
+        (...args) => Type.tuple(args),
+      );
+
+      const result = fun_info(fun, Type.atom("uniq"));
+      const expected = Type.tuple([Type.atom("uniq"), Type.integer(111932525)]);
 
       assert.deepStrictEqual(result, expected);
     });
