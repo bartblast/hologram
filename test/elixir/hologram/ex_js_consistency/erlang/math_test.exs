@@ -61,6 +61,58 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
     end
   end
 
+  describe "acosh/1" do
+    test "float" do
+      number = wrap_term(1.5)
+      assert :math.acosh(number) == 0.9624236501192069
+    end
+
+    test "integer" do
+      number = wrap_term(5)
+      assert :math.acosh(number) == 2.2924316695611777
+    end
+
+    test "float below 1" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :acosh, [0.5]}
+    end
+
+    test "integer too big for a float" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :acosh, [Integer.pow(2, 1100)]}
+    end
+
+    test "non-number argument" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a number"),
+                   {:math, :acosh, [:abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :math.acosh(:abc)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :acosh, [:abc], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+
+    test "error frame carries args and error_info for an integer below 1" do
+      top_frame =
+        try do
+          :math.acosh(0)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :acosh, [0], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+  end
+
   describe "asin/1" do
     test "float" do
       number = wrap_term(0.25)
@@ -115,6 +167,59 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
         end
 
       assert top_frame == {:math, :asin, [2], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+  end
+
+  describe "asinh/1" do
+    test "float" do
+      number = wrap_term(0.5)
+      assert :math.asinh(number) == 0.48121182505960347
+    end
+
+    test "integer" do
+      number = wrap_term(1)
+      assert :math.asinh(number) == 0.881373587019543
+    end
+
+    test "negative zero float" do
+      number = wrap_term(-0.0)
+      assert :math.asinh(number) === -0.0
+    end
+
+    test "integer too big for a float" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :asinh, [Integer.pow(2, 1100)]}
+    end
+
+    test "non-number argument" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a number"),
+                   {:math, :asinh, [:abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :math.asinh(:abc)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :asinh, [:abc], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+
+    test "error frame carries args and error_info for an integer too big for a float" do
+      number = Integer.pow(2, 1100)
+
+      top_frame =
+        try do
+          :math.asinh(number)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :asinh, [number], [error_info: %{module: :erl_stdlib_errors}]}
     end
   end
 
@@ -250,6 +355,75 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
 
       assert top_frame ==
                {:math, :atan2, [1, number], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+  end
+
+  describe "atanh/1" do
+    test "float" do
+      number = wrap_term(0.75)
+      assert :math.atanh(number) == 0.9729550745276566
+    end
+
+    test "integer" do
+      number = wrap_term(0)
+      assert :math.atanh(number) == 0.0
+    end
+
+    test "negative zero float" do
+      number = wrap_term(-0.0)
+      assert :math.atanh(number) === -0.0
+    end
+
+    test "float outside [-1, 1]" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :atanh, [1.5]}
+    end
+
+    test "float 1.0" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :atanh, [1.0]}
+    end
+
+    test "float -1.0" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :atanh, [-1.0]}
+    end
+
+    test "integer too big for a float" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :atanh, [Integer.pow(2, 1100)]}
+    end
+
+    test "non-number argument" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a number"),
+                   {:math, :atanh, [:abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :math.atanh(:abc)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :atanh, [:abc], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+
+    test "error frame carries args and error_info for integer 1" do
+      top_frame =
+        try do
+          :math.atanh(1)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :atanh, [1], [error_info: %{module: :erl_stdlib_errors}]}
     end
   end
 

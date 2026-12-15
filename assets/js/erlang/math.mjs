@@ -34,6 +34,27 @@ const Erlang_Math = {
   // End acos/1
   // Deps: []
 
+  // Start acosh/1
+  "acosh/1": (number) => {
+    if (!Type.isNumber(number)) {
+      Interpreter.raiseBifError("badarg", "math", "acosh", [number]);
+    }
+
+    const value = Type.isInteger(number)
+      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      : Type.floatToNumber(number);
+
+    const result = Number.isFinite(value) ? Math.acosh(value) : NaN;
+
+    if (!Number.isFinite(result)) {
+      Interpreter.raiseBifError("badarith", "math", "acosh", [number]);
+    }
+
+    return Type.float(result);
+  },
+  // End acosh/1
+  // Deps: []
+
   // Start asin/1
   "asin/1": (number) => {
     if (!Type.isNumber(number)) {
@@ -53,6 +74,27 @@ const Erlang_Math = {
     return Type.float(result);
   },
   // End asin/1
+  // Deps: []
+
+  // Start asinh/1
+  "asinh/1": (number) => {
+    if (!Type.isNumber(number)) {
+      Interpreter.raiseBifError("badarg", "math", "asinh", [number]);
+    }
+
+    const value = Type.isInteger(number)
+      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      : Type.floatToNumber(number);
+
+    const result = Number.isFinite(value) ? Math.asinh(value) : NaN;
+
+    if (!Number.isFinite(result)) {
+      Interpreter.raiseBifError("badarith", "math", "asinh", [number]);
+    }
+
+    return Type.float(result);
+  },
+  // End asinh/1
   // Deps: []
 
   // Start atan/1
@@ -111,6 +153,27 @@ const Erlang_Math = {
     return Type.float(result);
   },
   // End atan2/2
+  // Deps: []
+
+  // Start atanh/1
+  "atanh/1": (number) => {
+    if (!Type.isNumber(number)) {
+      Interpreter.raiseBifError("badarg", "math", "atanh", [number]);
+    }
+
+    const value = Type.isInteger(number)
+      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      : Type.floatToNumber(number);
+
+    const result = Number.isFinite(value) ? Math.atanh(value) : NaN;
+
+    if (!Number.isFinite(result)) {
+      Interpreter.raiseBifError("badarith", "math", "atanh", [number]);
+    }
+
+    return Type.float(result);
+  },
+  // End atanh/1
   // Deps: []
 
   // Start ceil/1
