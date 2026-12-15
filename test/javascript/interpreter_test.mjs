@@ -6979,6 +6979,33 @@ describe("Interpreter", () => {
       );
     });
 
+    it("largest integer below 2^1024 rounds up to infinity", () => {
+      assert.strictEqual(
+        Interpreter.integerToDouble(2n ** 1024n - 1n),
+        Infinity,
+      );
+    });
+
+    it("largest double as an integer", () => {
+      const largest = 2n ** 1024n - 2n ** 971n;
+
+      assert.strictEqual(
+        Interpreter.integerToDouble(largest),
+        Number.MAX_VALUE,
+      );
+    });
+
+    it("2^1024", () => {
+      assert.strictEqual(Interpreter.integerToDouble(2n ** 1024n), Infinity);
+    });
+
+    it("huge integer", () => {
+      assert.strictEqual(
+        Interpreter.integerToDouble(-(1n << 2097152n)),
+        -Infinity,
+      );
+    });
+
     it("positive integer too big for a double", () => {
       assert.strictEqual(Interpreter.integerToDouble(1n << 1100n), Infinity);
     });

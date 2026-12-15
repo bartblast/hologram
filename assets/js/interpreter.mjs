@@ -1075,6 +1075,11 @@ export default class Interpreter {
       return Number(integer);
     }
 
+    // Past the float range, which also keeps the loop below from running on huge integers.
+    if (abs >= 2n ** 1024n) {
+      return integer < 0n ? -Infinity : Infinity;
+    }
+
     const digits = [];
 
     for (let rest = abs; rest > 0n; rest >>= 64n) {
