@@ -377,6 +377,63 @@ describe("Elixir_String", () => {
 
         assert.deepStrictEqual(result, expected);
       });
+
+      const assertBytes = (bytes, expectedBytes, readAsText = false) => {
+        const bitstring = Bitstring.fromBytes(bytes);
+
+        if (readAsText) {
+          Bitstring.toText(bitstring);
+        }
+
+        const result = downcase(bitstring, mode);
+        Bitstring.maybeSetBytesFromText(result);
+
+        assert.deepStrictEqual(result.bytes, new Uint8Array(expectedBytes));
+      };
+
+      it("invalid bytes only, never read as text", () => {
+        assertBytes([255, 254], [255, 254]);
+      });
+
+      it("invalid bytes only, already read as text", () => {
+        assertBytes([255, 254], [255, 254], true);
+      });
+
+      it("invalid byte between text", () => {
+        // " AbÉ" <> <<255>> <> "Cd "
+        assertBytes(
+          [32, 65, 98, 0xc3, 0x89, 255, 67, 100, 32],
+          [32, 97, 98, 0xc3, 0xa9, 255, 99, 100, 32],
+        );
+      });
+
+      it("invalid 1-byte casing prefix swallows the next byte", () => {
+        assertBytes([0xc3, 65, 66], [0xc3, 65, 98]);
+      });
+
+      it("invalid 1-byte casing prefix swallows a lead byte", () => {
+        assertBytes([0xc3, 0xc3, 0x89], [0xc3, 0xc3, 0x89]);
+      });
+
+      it("invalid 2-byte casing prefix swallows the next byte", () => {
+        assertBytes([0xe1, 0xb8, 65], [0xe1, 0xb8, 65]);
+      });
+
+      it("invalid 3-byte casing prefix swallows the next byte", () => {
+        assertBytes([0xf0, 0x90, 0x90, 65], [0xf0, 0x90, 0x90, 65]);
+      });
+
+      it("invalid lead byte that isn't a casing prefix", () => {
+        assertBytes([0xdc, 65], [0xdc, 97]);
+      });
+
+      it("invalid casing prefix at the end", () => {
+        assertBytes([65, 0xc3], [97, 0xc3]);
+      });
+
+      it("invalid upcase-only casing prefix", () => {
+        assertBytes([0xca, 65, 66], [0xca, 97, 98]);
+      });
     });
 
     // The attempted function clauses come from the clause heads the runtime script
@@ -724,6 +781,43 @@ describe("Elixir_String", () => {
         const expected = Type.bitstring("ŹRÓDŁO");
 
         assert.deepStrictEqual(result, expected);
+      });
+
+      const assertBytes = (bytes, expectedBytes, readAsText = false) => {
+        const bitstring = Bitstring.fromBytes(bytes);
+
+        if (readAsText) {
+          Bitstring.toText(bitstring);
+        }
+
+        const result = upcase(bitstring, mode);
+        Bitstring.maybeSetBytesFromText(result);
+
+        assert.deepStrictEqual(result.bytes, new Uint8Array(expectedBytes));
+      };
+
+      it("invalid bytes only, never read as text", () => {
+        assertBytes([255, 254], [255, 254]);
+      });
+
+      it("invalid bytes only, already read as text", () => {
+        assertBytes([255, 254], [255, 254], true);
+      });
+
+      it("invalid byte between text", () => {
+        // " AbÉ" <> <<255>> <> "Cd "
+        assertBytes(
+          [32, 65, 98, 0xc3, 0x89, 255, 67, 100, 32],
+          [32, 65, 66, 0xc3, 0x89, 255, 67, 68, 32],
+        );
+      });
+
+      it("invalid casing prefix swallows the next byte", () => {
+        assertBytes([0xc3, 97, 98], [0xc3, 97, 66]);
+      });
+
+      it("invalid upcase-only casing prefix swallows the next byte", () => {
+        assertBytes([0xca, 97, 98], [0xca, 97, 66]);
       });
     });
 

@@ -5,6 +5,132 @@ import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
+// UTF-8 prefixes (as lowercase hex) shared by two or more characters in Elixir's
+// String.Unicode casing tables. At a byte that starts no valid UTF-8 sequence, the server
+// passes such a prefix and the byte after it through unchanged. Regenerate the downcase set
+// with (upcase: String.upcase and "a"):
+// elixir -e 'IO.inspect(for(cp <- Enum.concat(0..0xD7FF, 0xE000..0x10FFFF), b = <<cp::utf8>>, n <- 1..3//1, n < byte_size(b), p = binary_part(b, 0, n), String.downcase(p <> "A") == p <> "A", uniq: true, do: Base.encode16(p, case: :lower)) |> Enum.sort(), limit: :infinity)'
+const DOWNCASE_PREFIXES = new Set([
+  "c3",
+  "c4",
+  "c5",
+  "c6",
+  "c7",
+  "c8",
+  "c9",
+  "cd",
+  "ce",
+  "cf",
+  "d0",
+  "d1",
+  "d2",
+  "d3",
+  "d4",
+  "d5",
+  "e182",
+  "e183",
+  "e18e",
+  "e18f",
+  "e1b2",
+  "e1b8",
+  "e1b9",
+  "e1ba",
+  "e1bb",
+  "e1bc",
+  "e1bd",
+  "e1be",
+  "e1bf",
+  "e284",
+  "e285",
+  "e292",
+  "e293",
+  "e2b0",
+  "e2b1",
+  "e2b2",
+  "e2b3",
+  "ea99",
+  "ea9a",
+  "ea9c",
+  "ea9d",
+  "ea9e",
+  "ea9f",
+  "efbc",
+  "f09090",
+  "f09092",
+  "f09093",
+  "f09095",
+  "f09096",
+  "f090b2",
+  "f090b5",
+  "f091a2",
+  "f096b9",
+  "f096ba",
+  "f09ea4",
+]);
+
+const UPCASE_PREFIXES = new Set([
+  "c3",
+  "c4",
+  "c5",
+  "c6",
+  "c7",
+  "c8",
+  "c9",
+  "ca",
+  "cd",
+  "ce",
+  "cf",
+  "d0",
+  "d1",
+  "d2",
+  "d3",
+  "d4",
+  "d5",
+  "d6",
+  "e183",
+  "e18f",
+  "e1b2",
+  "e1b5",
+  "e1b8",
+  "e1b9",
+  "e1ba",
+  "e1bb",
+  "e1bc",
+  "e1bd",
+  "e1be",
+  "e1bf",
+  "e285",
+  "e293",
+  "e2b0",
+  "e2b1",
+  "e2b2",
+  "e2b3",
+  "e2b4",
+  "ea99",
+  "ea9a",
+  "ea9c",
+  "ea9d",
+  "ea9e",
+  "ea9f",
+  "eaad",
+  "eaae",
+  "efac",
+  "efbd",
+  "f09090",
+  "f09091",
+  "f09093",
+  "f09096",
+  "f090b3",
+  "f090b5",
+  "f090b6",
+  "f091a3",
+  "f096b9",
+  "f096ba",
+  "f096bb",
+  "f09ea4",
+  "f09ea5",
+]);
+
 const Elixir_String = {
   "contains?/2": (subject, patternOrPatterns) => {
     if (!Type.isBinary(subject)) {
@@ -96,7 +222,15 @@ const Elixir_String = {
       );
     }
 
-    return Type.bitstring(Bitstring.toText(string).toLowerCase());
+    if (Bitstring.isText(string)) {
+      return Type.bitstring(string.text.toLowerCase());
+    }
+
+    const runs = Bitstring.toUtf8Runs(string, DOWNCASE_PREFIXES);
+
+    return Bitstring.fromUtf8Runs(
+      runs.map((run) => (typeof run === "string" ? run.toLowerCase() : run)),
+    );
   },
 
   "replace/3": function (subject, pattern, replacement) {
@@ -181,7 +315,15 @@ const Elixir_String = {
       );
     }
 
-    return Type.bitstring(Bitstring.toText(string).toUpperCase());
+    if (Bitstring.isText(string)) {
+      return Type.bitstring(string.text.toUpperCase());
+    }
+
+    const runs = Bitstring.toUtf8Runs(string, UPCASE_PREFIXES);
+
+    return Bitstring.fromUtf8Runs(
+      runs.map((run) => (typeof run === "string" ? run.toUpperCase() : run)),
+    );
   },
 };
 
