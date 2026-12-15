@@ -9,6 +9,168 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
 
   @moduletag :consistency
 
+  describe "acos/1" do
+    test "float" do
+      number = wrap_term(0.25)
+      assert :math.acos(number) == 1.318116071652818
+    end
+
+    test "integer" do
+      number = wrap_term(-1)
+      assert :math.acos(number) == 3.141592653589793
+    end
+
+    test "float outside [-1, 1]" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :acos, [1.5]}
+    end
+
+    test "integer too big for a float" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :acos, [Integer.pow(2, 1100)]}
+    end
+
+    test "non-number argument" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a number"),
+                   {:math, :acos, [:abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :math.acos(:abc)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :acos, [:abc], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+
+    test "error frame carries args and error_info for an integer outside [-1, 1]" do
+      top_frame =
+        try do
+          :math.acos(2)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :acos, [2], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+  end
+
+  describe "asin/1" do
+    test "float" do
+      number = wrap_term(0.25)
+      assert :math.asin(number) == 0.25268025514207865
+    end
+
+    test "integer" do
+      number = wrap_term(1)
+      assert :math.asin(number) == 1.5707963267948966
+    end
+
+    test "negative zero float" do
+      number = wrap_term(-0.0)
+      assert :math.asin(number) === -0.0
+    end
+
+    test "float outside [-1, 1]" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :asin, [1.5]}
+    end
+
+    test "integer too big for a float" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :asin, [Integer.pow(2, 1100)]}
+    end
+
+    test "non-number argument" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a number"),
+                   {:math, :asin, [:abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :math.asin(:abc)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :asin, [:abc], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+
+    test "error frame carries args and error_info for an integer outside [-1, 1]" do
+      top_frame =
+        try do
+          :math.asin(2)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :asin, [2], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+  end
+
+  describe "atan/1" do
+    test "float" do
+      number = wrap_term(0.25)
+      assert :math.atan(number) == 0.24497866312686414
+    end
+
+    test "integer" do
+      number = wrap_term(3)
+      assert :math.atan(number) == 1.2490457723982544
+    end
+
+    test "negative zero float" do
+      number = wrap_term(-0.0)
+      assert :math.atan(number) === -0.0
+    end
+
+    test "integer too big for a float" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :atan, [Integer.pow(2, 1100)]}
+    end
+
+    test "non-number argument" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a number"),
+                   {:math, :atan, [:abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :math.atan(:abc)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :atan, [:abc], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+
+    test "error frame carries args and error_info for an integer too big for a float" do
+      number = Integer.pow(2, 1100)
+
+      top_frame =
+        try do
+          :math.atan(number)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :atan, [number], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+  end
+
   describe "ceil/1" do
     test "rounds positive float with fractional part up" do
       assert :math.ceil(1.23) == 2.0

@@ -13,6 +13,69 @@ import Type from "../type.mjs";
 // and an integer too big for a double raises badarith, as on the BEAM.
 
 const Erlang_Math = {
+  // Start acos/1
+  "acos/1": (number) => {
+    if (!Type.isNumber(number)) {
+      Interpreter.raiseBifError("badarg", "math", "acos", [number]);
+    }
+
+    const value = Type.isInteger(number)
+      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      : Type.floatToNumber(number);
+
+    const result = Number.isFinite(value) ? Math.acos(value) : NaN;
+
+    if (!Number.isFinite(result)) {
+      Interpreter.raiseBifError("badarith", "math", "acos", [number]);
+    }
+
+    return Type.float(result);
+  },
+  // End acos/1
+  // Deps: []
+
+  // Start asin/1
+  "asin/1": (number) => {
+    if (!Type.isNumber(number)) {
+      Interpreter.raiseBifError("badarg", "math", "asin", [number]);
+    }
+
+    const value = Type.isInteger(number)
+      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      : Type.floatToNumber(number);
+
+    const result = Number.isFinite(value) ? Math.asin(value) : NaN;
+
+    if (!Number.isFinite(result)) {
+      Interpreter.raiseBifError("badarith", "math", "asin", [number]);
+    }
+
+    return Type.float(result);
+  },
+  // End asin/1
+  // Deps: []
+
+  // Start atan/1
+  "atan/1": (number) => {
+    if (!Type.isNumber(number)) {
+      Interpreter.raiseBifError("badarg", "math", "atan", [number]);
+    }
+
+    const value = Type.isInteger(number)
+      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      : Type.floatToNumber(number);
+
+    const result = Number.isFinite(value) ? Math.atan(value) : NaN;
+
+    if (!Number.isFinite(result)) {
+      Interpreter.raiseBifError("badarith", "math", "atan", [number]);
+    }
+
+    return Type.float(result);
+  },
+  // End atan/1
+  // Deps: []
+
   // Start ceil/1
   "ceil/1": (number) => {
     if (!Type.isNumber(number)) {
