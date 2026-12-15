@@ -2017,7 +2017,7 @@ function validateMembershipRange(range, name, entityType) {
     );
   }
 
-  if (Type.integerToNumber(field(range, "step")) !== 1) {
+  if (Type.integerToBigInt(field(range, "step")) !== 1n) {
     Interpreter.raiseMisuseError(
       `stepped range ${Interpreter.inspect(range)} for attribute ${inspectName(name)} is not supported - membership ranges use step 1`,
     );
