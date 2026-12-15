@@ -275,15 +275,21 @@ export default class Type {
     return {type: "cons_pattern", head: head, tail: tail};
   }
 
+  // The string a term keys by in JS objects, Maps and Sets: two terms get the same string exactly
+  // when they are the same map key on the BEAM.
   static encodeMapKey(term) {
     switch (term.type) {
       case "anonymous_function":
         return Type.#encodeAnonymousFunctionTypeMapKey(term);
 
       case "atom":
+        return Type.#encodeAtomTypeMapKey(term);
+
       case "float":
+        return Type.#encodeFloatTypeMapKey(term);
+
       case "integer":
-        return Type.#encodePrimitiveTypeMapKey(term);
+        return Type.#encodeIntegerTypeMapKey(term);
 
       case "bitstring":
         return Bitstring.encodeMapKey(term);
@@ -930,6 +936,13 @@ export default class Type {
     return "anonymous_function(" + anonymousFunction.uniq + ")";
   }
 
+  // The name carries its length, like a bitstring's text (see Bitstring.encodeMapKey()), so a name
+  // holding a comma or a parenthesis can't run into the next item of a list or tuple key: {:a, :b}
+  // and {:"a),atom(b"} are two keys.
+  static #encodeAtomTypeMapKey(term) {
+    return `a${term.value.length}:${term.value}`;
+  }
+
   // An improper list holds its tail as the last item of its data, so it is labelled apart from the
   // proper list holding the same items: [1, 2 | 3] and [1, 2, 3] are two keys.
   static #encodeEnumTypeMapKey(term) {
@@ -939,9 +952,18 @@ export default class Type {
     return label + "(" + itemsStr + ")";
   }
 
+  // -0.0 and 0.0 are two keys on the BEAM, but both print as "0".
+  static #encodeFloatTypeMapKey(term) {
+    return `float(${Object.is(term.value, -0) ? "-0" : term.value})`;
+  }
+
   // The node goes last, so whatever characters it holds can't shift the origin or the segments.
   static #encodeIdentifierTypeMapKey(term) {
     return `${term.type}(${term.origin},${term.segments.join(".")},${term.node})`;
+  }
+
+  static #encodeIntegerTypeMapKey(term) {
+    return `integer(${term.value})`;
   }
 
   static #encodeMapTypeMapKey(map) {
@@ -970,10 +992,6 @@ export default class Type {
       .join(",");
 
     return "native_record(" + definitionStr + "," + valuesStr + ")";
-  }
-
-  static #encodePrimitiveTypeMapKey(term) {
-    return `${term.type}(${term.value})`;
   }
 
   static #encodeReferenceTypeMapKey(term) {

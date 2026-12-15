@@ -499,7 +499,7 @@ describe("Type", () => {
 
     it("shares no default map between two structs", () => {
       const [unready1, unready2] = [1, 2].map(
-        () => Type.componentMetadataStruct().data["atom(unready)"][1],
+        () => Type.componentMetadataStruct().data["a7:unready"][1],
       );
 
       assert.notStrictEqual(unready1, unready2);
@@ -676,7 +676,7 @@ describe("Type", () => {
       const atom = Type.atom("abc");
       const result = Type.encodeMapKey(atom);
 
-      assert.equal(result, "atom(abc)");
+      assert.equal(result, "a3:abc");
     });
 
     it("encodes boxed bitstring value as map key", () => {
@@ -710,7 +710,7 @@ describe("Type", () => {
       const list = Type.list([Type.integer(1), Type.atom("b")]);
       const result = Type.encodeMapKey(list);
 
-      assert.equal(result, "list(integer(1),atom(b))");
+      assert.equal(result, "list(integer(1),a1:b)");
     });
 
     // A string holding a comma must not read as two strings, or the two lists below would share a
@@ -756,7 +756,7 @@ describe("Type", () => {
 
       const result = Type.encodeMapKey(map);
 
-      assert.equal(result, "map(atom(a):integer(1),atom(b):integer(2))");
+      assert.equal(result, "map(a1:a:integer(1),a1:b:integer(2))");
     });
 
     it("encodes boxed pid value as map key", () => {
@@ -843,7 +843,7 @@ describe("Type", () => {
       const tuple = Type.tuple([Type.integer(1), Type.atom("b")]);
       const result = Type.encodeMapKey(tuple);
 
-      assert.equal(result, "tuple(integer(1),atom(b))");
+      assert.equal(result, "tuple(integer(1),a1:b)");
     });
 
     it("encodes boxed tuple values whose strings would join the same way as different map keys", () => {
@@ -860,11 +860,29 @@ describe("Type", () => {
         Type.bitstring("c"),
       ]);
 
-      assert.equal(Type.encodeMapKey(tuple1), "tuple(atom(room),s4:a,sb,s1:c)");
-      assert.equal(
-        Type.encodeMapKey(tuple2),
-        "tuple(atom(room),s1:a,s1:b,s1:c)",
-      );
+      assert.equal(Type.encodeMapKey(tuple1), "tuple(a4:room,s4:a,sb,s1:c)");
+      assert.equal(Type.encodeMapKey(tuple2), "tuple(a4:room,s1:a,s1:b,s1:c)");
+    });
+
+    // An atom name holding a comma or a parenthesis must not run into the next item, or {:a, :b}
+    // and {:"a),atom(b"} would share a key and a map holding both would keep one entry.
+    it("encodes boxed tuple values whose atom names would join the same way as different map keys", () => {
+      const tuple1 = Type.tuple([Type.atom("a"), Type.atom("b")]);
+      const tuple2 = Type.tuple([Type.atom("a),atom(b")]);
+
+      assert.notEqual(Type.encodeMapKey(tuple1), Type.encodeMapKey(tuple2));
+    });
+
+    it("encodes boxed list values whose atom names would join the same way as different map keys", () => {
+      const list1 = Type.list([Type.atom("a"), Type.atom("b")]);
+      const list2 = Type.list([Type.atom("a),atom(b")]);
+
+      assert.notEqual(Type.encodeMapKey(list1), Type.encodeMapKey(list2));
+    });
+
+    it("encodes boxed 0.0 and -0.0 values as different map keys", () => {
+      assert.equal(Type.encodeMapKey(Type.float(0.0)), "float(0)");
+      assert.equal(Type.encodeMapKey(Type.float(-0.0)), "float(-0)");
     });
 
     describe("native record", () => {
@@ -1057,9 +1075,9 @@ describe("Type", () => {
     const expected = {
       type: "map",
       data: {
-        "atom(__exception__)": [Type.atom("__exception__"), Type.boolean(true)],
-        "atom(__struct__)": [Type.atom("__struct__"), Type.alias("Aaa.Bbb")],
-        "atom(message)": [Type.atom("message"), Type.bitstring("abc")],
+        "a13:__exception__": [Type.atom("__exception__"), Type.boolean(true)],
+        "a10:__struct__": [Type.atom("__struct__"), Type.alias("Aaa.Bbb")],
+        "a7:message": [Type.atom("message"), Type.bitstring("abc")],
       },
     };
 
@@ -2240,8 +2258,8 @@ describe("Type", () => {
       ];
 
       const expectedData = {
-        "atom(a)": [Type.atom("a"), Type.integer(1)],
-        "atom(b)": [Type.atom("b"), Type.integer(2)],
+        "a1:a": [Type.atom("a"), Type.integer(1)],
+        "a1:b": [Type.atom("b"), Type.integer(2)],
       };
 
       const expected = {type: "map", data: expectedData};
@@ -2260,8 +2278,8 @@ describe("Type", () => {
       ];
 
       const expectedData = {
-        "atom(a)": [Type.atom("a"), Type.integer(5)],
-        "atom(b)": [Type.atom("b"), Type.integer(6)],
+        "a1:a": [Type.atom("a"), Type.integer(5)],
+        "a1:b": [Type.atom("b"), Type.integer(6)],
       };
 
       const expected = {type: "map", data: expectedData};
@@ -2895,12 +2913,9 @@ describe("Type", () => {
     const result = Type.struct("Aaa.Bbb", data);
 
     const expectedData = {
-      "atom(__struct__)": [
-        Type.atom("__struct__"),
-        Type.atom("Elixir.Aaa.Bbb"),
-      ],
-      "atom(a)": [Type.atom("a"), Type.integer(1)],
-      "atom(b)": [Type.atom("b"), Type.integer(2)],
+      "a10:__struct__": [Type.atom("__struct__"), Type.atom("Elixir.Aaa.Bbb")],
+      "a1:a": [Type.atom("a"), Type.integer(1)],
+      "a1:b": [Type.atom("b"), Type.integer(2)],
     };
 
     const expected = {type: "map", data: expectedData};
