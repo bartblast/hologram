@@ -1096,6 +1096,11 @@ export default class Interpreter {
       return Number(integer);
     }
 
+    // Past the float range, which also keeps the loop below from running on huge integers.
+    if (abs >= 2n ** 1024n) {
+      return integer < 0n ? -Infinity : Infinity;
+    }
+
     const digits = [];
 
     for (let rest = abs; rest > 0n; rest >>= 64n) {
@@ -1494,8 +1499,15 @@ export default class Interpreter {
   // gains an error_info entry naming :erl_erts_errors.format_bs_fail/2 and
   // carrying the {segment, type, error, value} cause tuple the formatter
   // diagnoses. When frame tracking is disabled the error_info stands on a
-  // frame of its own, so the message still derives.
-  static raiseBitstringConstructionError(index, segmentType, errorTag, value) {
+  // frame of its own, so the message still derives. The reason is badarg
+  // unless given, which only a too large size does, with system_limit.
+  static raiseBitstringConstructionError(
+    index,
+    segmentType,
+    errorTag,
+    value,
+    reason = "badarg",
+  ) {
     const errorInfo = Type.map([
       [
         Type.atom("cause"),
@@ -1510,7 +1522,7 @@ export default class Interpreter {
       [Type.atom("module"), Type.atom("erl_erts_errors")],
     ]);
 
-    const error = new HologramBoxedError(Type.atom("badarg"));
+    const error = new HologramBoxedError(Type.atom(reason));
     const [enclosingFrame, ...outerFrames] = error.stacktrace;
 
     // The captured frames are shared with the live call stack, so the

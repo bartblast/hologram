@@ -139,6 +139,75 @@ defmodule Hologram.Test.BytecodeRunnerTest do
            } = error
   end
 
+  describe "assert_runs_like_beam/4 with a BEAM error" do
+    @errors_source """
+    -module(bytecode_runner_test_errors).
+    -export([fail/1, fail_with_cause/1]).
+    fail(Reason) -> erlang:error(Reason).
+    fail_with_cause(Cause) -> erlang:error(badarg, [Cause], [{error_info, \#{cause => Cause}}]).
+    """
+
+    test "passes for the same badarg", %{tmp_dir: tmp_dir} do
+      assert_runs_like_beam(@errors_source, [{:fail, [:badarg]}], tmp_dir)
+    end
+
+    test "passes for the same custom reason", %{tmp_dir: tmp_dir} do
+      assert_runs_like_beam(@errors_source, [{:fail, [{:my_reason, [1, 2.0]}]}], tmp_dir)
+    end
+
+    test "passes for the same error_info", %{tmp_dir: tmp_dir} do
+      assert_runs_like_beam(@errors_source, [{:fail_with_cause, [:my_cause]}], tmp_dir)
+    end
+
+    test "fails for a different reason on JS", %{tmp_dir: tmp_dir} do
+      setup_js = """
+      Interpreter.defineErlangFunction("bytecode_runner_test_errors", "fail", 1, (x0) => {
+        throw new HologramBoxedError(Type.atom("other_reason"));
+      });
+      """
+
+      assert_raise ExUnit.AssertionError, ~r/other_reason/, fn ->
+        assert_runs_like_beam(@errors_source, [{:fail, [:badarg]}], tmp_dir, setup_js: setup_js)
+      end
+    end
+
+    test "decodes a native record in the error_info on JS", %{tmp_dir: tmp_dir} do
+      definition_js =
+        ~s/Type.nativeRecordDefinition(Type.atom("m"), Type.atom("r"), false, [Type.atom("a")])/
+
+      setup_js = """
+      Interpreter.defineErlangFunction("bytecode_runner_test_errors", "fail", 1, (x0) =>
+        Interpreter.raiseBitstringConstructionError(
+          1,
+          "integer",
+          "type",
+          Type.nativeRecord(#{definition_js}, [Type.integer(1)]),
+        ),
+      );
+      """
+
+      assert_raise ExUnit.AssertionError,
+                   ~r/cause: \{1, :integer, :type, \{:js_term, :native_record, "#m:r\{a = 1\}"\}\}/,
+                   fn ->
+                     assert_runs_like_beam(@errors_source, [{:fail, [:badarg]}], tmp_dir,
+                       setup_js: setup_js
+                     )
+                   end
+    end
+
+    test "fails for a different error_info on JS", %{tmp_dir: tmp_dir} do
+      setup_js = """
+      Interpreter.defineErlangFunction("bytecode_runner_test_errors", "fail", 1, (x0) =>
+        Interpreter.raiseBitstringConstructionError(1, "integer", "type", x0),
+      );
+      """
+
+      assert_raise ExUnit.AssertionError, ~r/format_bs_fail/, fn ->
+        assert_runs_like_beam(@errors_source, [{:fail, [:badarg]}], tmp_dir, setup_js: setup_js)
+      end
+    end
+  end
+
   test "a JS exception that isn't a raised error fails the run", %{tmp_dir: tmp_dir} do
     assert_raise RuntimeError, ~r/compiled code broke/, fn ->
       run_js(ending_beam_file(:js_throw), [{:f, [7]}], tmp_dir, families: [Ending])

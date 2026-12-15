@@ -5,6 +5,7 @@
 // so this one only exports functions.
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
+import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
@@ -74,7 +75,8 @@ export function encodeTerm(term) {
 }
 
 // Calls each [name, args] function of the module and prints one result line per call.
-// A boxed error becomes an error result; any other exception propagates and fails the run.
+// A boxed error becomes an error result, with the error_info map of its top stacktrace frame
+// (null when there is none); any other exception propagates and fails the run.
 export function runCalls(module, calls) {
   const moduleProxy = globalThis[Interpreter.moduleJsName(module)];
 
@@ -88,11 +90,18 @@ export function runCalls(module, calls) {
         throw error;
       }
 
+      const topFrame = CallStack.unboxTopFrame(
+        Interpreter.boxStacktrace(error),
+      );
+
+      const errorInfo = topFrame?.errorInfo ?? null;
+
       result = {
         error: {
           kind: encodeTerm(error.kind),
           // eslint-disable-next-line hologram/no-term-field-access -- not a term
           value: encodeTerm(error.value),
+          errorInfo: errorInfo === null ? null : encodeTerm(errorInfo),
         },
       };
     }
