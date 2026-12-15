@@ -2578,20 +2578,37 @@ export default class Interpreter {
     );
   }
 
-  // As on the BEAM: the node name, then the creation, then the number of id
-  // words, then the id words from the most significant (the last) to the least.
+  // As on the BEAM: the node name, then the creation, then the id words from
+  // the most significant (the last) to the least. A missing word counts as 0,
+  // so [5] and [5, 0, 0] are the same id.
   static #compareReferences(ref1, ref2) {
-    return (
-      StringOrder.compare(
-        Interpreter.#nodeName(ref1),
-        Interpreter.#nodeName(ref2),
-      ) ||
-      Interpreter.#compareNumberValues(ref1.creation, ref2.creation) ||
-      Interpreter.#compareNumberValues(
-        ref1.idWords.length,
-        ref2.idWords.length,
-      ) ||
-      Interpreter.#compareIntegerArraysFromLast(ref1.idWords, ref2.idWords)
+    const nodeOrder = StringOrder.compare(
+      Interpreter.#nodeName(ref1),
+      Interpreter.#nodeName(ref2),
+    );
+
+    if (nodeOrder !== 0) {
+      return nodeOrder;
+    }
+
+    const creationOrder = Interpreter.#compareNumberValues(
+      ref1.creation,
+      ref2.creation,
+    );
+
+    if (creationOrder !== 0) {
+      return creationOrder;
+    }
+
+    const length = Math.max(ref1.idWords.length, ref2.idWords.length);
+    const padWords = (words) => [
+      ...words,
+      ...Array(length - words.length).fill(0),
+    ];
+
+    return Interpreter.#compareIntegerArraysFromLast(
+      padWords(ref1.idWords),
+      padWords(ref2.idWords),
     );
   }
 

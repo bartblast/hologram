@@ -3363,13 +3363,31 @@ describe("Interpreter", () => {
         assert.equal(result, -1);
       });
 
-      it("fewer id words first", () => {
+      it("a missing high word counts as 0", () => {
         const result = Interpreter.compareTerms(
           Type.reference("my_node@my_host", 1, [9, 9, 9]),
           Type.reference("my_node@my_host", 1, [1, 1, 1, 1]),
         );
 
         assert.equal(result, -1);
+      });
+
+      it("a missing high word counts as 0, so lower words decide", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("my_node@my_host", 1, [9, 9, 9]),
+          Type.reference("my_node@my_host", 1, [1, 1, 1, 0]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("zero-padded id words == the same id words", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("my_node@my_host", 1, [5]),
+          Type.reference("my_node@my_host", 1, [5, 0, 0]),
+        );
+
+        assert.equal(result, 0);
       });
 
       it("most significant word decides over lower ones", () => {
