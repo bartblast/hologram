@@ -1,7 +1,9 @@
 defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
   @moduledoc false
 
-  # Binary construction (#2281).
+  # Binary construction (#2281) and matching (#2425). A match context is a mutable runtime object
+  # that lives only in registers and local call args, and a match position is a plain JS number,
+  # so neither is a term.
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
@@ -10,7 +12,17 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
   Returns the instruction keys this family encodes.
   """
   @spec instructions() :: [atom | {atom, atom}]
-  def instructions, do: [:bs_create_bin, :bs_init_writable]
+  def instructions do
+    [
+      :bs_create_bin,
+      :bs_get_position,
+      :bs_get_tail,
+      :bs_init_writable,
+      :bs_set_position,
+      {:test, :bs_start_match3},
+      :bs_start_match4
+    ]
+  end
 
   @doc """
   Returns the JS of the given instruction.
@@ -37,6 +49,59 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
     build = "#{dst} = Bitstring.build([#{Enum.join(segments, ", ")}]);"
 
     construction(dst_context, fail, build)
+  end
+
+  # Matching never raises, so no matching instruction writes the location.
+  def encode({:test, :bs_start_match3, fail, _live, [src], dst}, context) do
+    start_match(context, fail, src, dst)
+  end
+
+  # The no_fail and resume modes get a bitstring or a match context, so they never fail.
+  def encode({:bs_start_match4, {:atom, mode}, _live, src, dst}, context)
+      when mode in [:no_fail, :resume] do
+    {src, src_context} = Context.operand(context, src)
+    {dst, new_context} = Context.operand(src_context, dst)
+    {"#{dst} = Bitstring.startMatch(#{src});", new_context}
+  end
+
+  def encode({:bs_start_match4, {:f, _label} = fail, _live, src, dst}, context) do
+    start_match(context, fail, src, dst)
+  end
+
+  def encode({:bs_get_position, match_context, dst, _live}, context) do
+    {match_context, match_context_context} = Context.operand(context, match_context)
+    {dst, new_context} = Context.operand(match_context_context, dst)
+    {"#{dst} = #{match_context}.offset;", new_context}
+  end
+
+  # The position always comes from a register a bs_get_position wrote.
+  def encode({:bs_set_position, match_context, {kind, _n} = position}, context)
+      when kind in [:x, :y] do
+    {match_context, match_context_context} = Context.operand(context, match_context)
+    {position, new_context} = Context.operand(match_context_context, position)
+    {"#{match_context}.offset = #{position};", new_context}
+  end
+
+  def encode({:bs_get_tail, match_context, dst, _live}, context) do
+    {match_context, match_context_context} = Context.operand(context, match_context)
+    {dst, new_context} = Context.operand(match_context_context, dst)
+    {"#{dst} = Bitstring.matchTail(#{match_context});", new_context}
+  end
+
+  def encode(instruction, context) do
+    raise Hologram.CompileError,
+      message:
+        "the bytecode compiler can't compile #{inspect(instruction)}, " <>
+          "in #{Exception.format_mfa(context.module, context.function, context.arity)}"
+  end
+
+  # Dst is written only on success: Src and Dst can be the same register, and the fail label can
+  # be the func_info label, whose FunctionClauseError reads the argument registers.
+  defp start_match(context, {:f, label}, src, dst) do
+    {src, src_context} = Context.operand(context, src)
+    {dst, dst_context} = Context.operand(src_context, dst)
+    {jump, new_context} = Context.jump(dst_context, label)
+    {"{const c = Bitstring.startMatch(#{src}); if (c === null) #{jump} #{dst} = c;}", new_context}
   end
 
   defp construction(context, {:f, 0}, build), do: {[Context.location_js(context), build], context}

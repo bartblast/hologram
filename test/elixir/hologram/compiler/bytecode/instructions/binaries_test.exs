@@ -177,6 +177,57 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
                  "catch (error) { if (!(error instanceof HologramBoxedError)) throw error; " <>
                  ~s/return Interpreter.raiseFunctionClauseError("m", "f", 1, [x0]); }\n/
     end
+
+    test "bs_start_match3 with a local fail label" do
+      assert compile([{:test, :bs_start_match3, {:f, 3}, 1, [x: 0], {:x, 1}}]) =~
+               "\n{const c = Bitstring.startMatch(x0); " <>
+                 "if (c === null) {label = 3; continue body;} x1 = c;}\n"
+    end
+
+    test "bs_start_match3 failing to the func_info label writes Dst only on success" do
+      assert compile([{:test, :bs_start_match3, {:f, 1}, 1, [x: 0], {:x, 0}}]) =~
+               "\n{const c = Bitstring.startMatch(x0); " <>
+                 ~s/if (c === null) return Interpreter.raiseFunctionClauseError("m", "f", 1, [x0]); / <>
+                 "x0 = c;}\n"
+    end
+
+    test "bs_start_match4 with no_fail and resume" do
+      for mode <- [:no_fail, :resume] do
+        body = [{:bs_start_match4, {:atom, mode}, 1, {:tr, {:x, 0}, :any}, {:y, 0}}]
+        assert compile(body) =~ "\ny0 = Bitstring.startMatch(x0);\n"
+      end
+    end
+
+    test "bs_start_match4 with a fail label" do
+      assert compile([{:bs_start_match4, {:f, 3}, 1, {:x, 0}, {:x, 0}}]) =~
+               "\n{const c = Bitstring.startMatch(x0); " <>
+                 "if (c === null) {label = 3; continue body;} x0 = c;}\n"
+    end
+
+    test "bs_get_position and bs_set_position" do
+      js =
+        compile([
+          {:bs_get_position, {:x, 0}, {:y, 0}, 1},
+          {:bs_get_position, {:tr, {:y, 1}, :any}, {:x, 1}, 1},
+          {:bs_set_position, {:tr, {:x, 0}, :any}, {:y, 0}},
+          {:bs_set_position, {:y, 1}, {:x, 1}}
+        ])
+
+      assert js =~
+               "\ny0 = x0.offset;\nx1 = y1.offset;\nx0.offset = y0;\ny1.offset = x1;\n"
+    end
+
+    test "bs_set_position with a literal position raises CompileError" do
+      assert_raise Hologram.CompileError,
+                   "the bytecode compiler can't compile " <>
+                     "{:bs_set_position, {:x, 0}, {:integer, 0}}, in :m.f/1",
+                   fn -> compile([{:bs_set_position, {:x, 0}, {:integer, 0}}]) end
+    end
+
+    test "bs_get_tail" do
+      assert compile([{:bs_get_tail, {:tr, {:x, 0}, :any}, {:y, 0}, 1}]) =~
+               "\ny0 = Bitstring.matchTail(x0);\n"
+    end
   end
 
   describe "running" do
@@ -380,6 +431,77 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
       """
 
       assert_runs_like_beam(source, [{:f, [1]}, {:f, [2]}, {:f, [:a]}], tmp_dir)
+    end
+
+    test "a bitstring pattern taking the whole argument", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(binaries_test_whole).
+      -export([g0/1]).
+      g0(<<R/bits>>) -> R; g0(_) -> no.
+      """
+
+      binary = compile_erlang(source)
+
+      assert_keys(binary, [{:test, :bs_start_match3}, :bs_get_tail])
+
+      assert_runs_like_beam(
+        source,
+        [{:g0, [<<1, 2, 3>>]}, {:g0, [<<1, 2::3>>]}, {:g0, ["żółw"]}, {:g0, [:a]}],
+        tmp_dir
+      )
+    end
+
+    # No module in OTP 28 or 29 has bs_start_match4 with a fail label, so the code is written by
+    # hand: f returns the tail of a bitstring and no for anything else.
+    test "bs_start_match4 with a fail label", %{tmp_dir: tmp_dir} do
+      body = [
+        {:bs_start_match4, {:f, 3}, 1, {:x, 0}, {:x, 1}},
+        {:bs_get_tail, {:x, 1}, {:x, 0}, 1},
+        :return,
+        {:label, 3},
+        {:move, {:atom, :no}, {:x, 0}},
+        :return
+      ]
+
+      beam_file =
+        beam_file(:binaries_test_start_match4, [
+          %{name: :f, arity: 1, entry: 2, fail: 1, location: nil, body: body}
+        ])
+
+      assert run_js(beam_file, [{:f, [<<1, 2::3>>]}, {:f, [:a]}], tmp_dir) == [
+               {:ok, <<1, 2::3>>},
+               {:ok, :no}
+             ]
+    end
+
+    # erlc emits bs_get_position and bs_set_position only beside bs_match, so the code is written
+    # by hand, with the position passed in as a JS number: f returns {the tail from that
+    # position, the tail from the saved position 0}.
+    test "bs_get_position and bs_set_position", %{tmp_dir: tmp_dir} do
+      body = [
+        {:test, :bs_start_match3, {:f, 1}, 2, [x: 0], {:x, 2}},
+        {:bs_get_position, {:x, 2}, {:x, 3}, 4},
+        {:bs_set_position, {:x, 2}, {:x, 1}},
+        {:bs_get_tail, {:x, 2}, {:x, 0}, 4},
+        {:bs_set_position, {:tr, {:x, 2}, :any}, {:x, 3}},
+        {:bs_get_tail, {:x, 2}, {:x, 1}, 4},
+        {:put_tuple2, {:x, 0}, {:list, [{:x, 0}, {:x, 1}]}},
+        :return
+      ]
+
+      beam_file =
+        beam_file(:binaries_test_position, [
+          %{name: :f, arity: 2, entry: 2, fail: 1, location: nil, body: body}
+        ])
+
+      assert run_js(
+               beam_file,
+               [{:f, [<<1, 2, 3>>, {:js, "3"}]}, {:f, ["żółw", {:js, "16"}]}],
+               tmp_dir
+             ) == [
+               {:ok, {<<8, 16, 3::5>>, <<1, 2, 3>>}},
+               {:ok, {"ółw", "żółw"}}
+             ]
     end
 
     test "a too-large size in a guard jumps", %{tmp_dir: tmp_dir} do

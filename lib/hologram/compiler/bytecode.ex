@@ -6,9 +6,11 @@ defmodule Hologram.Compiler.Bytecode do
   function with `Interpreter.defineErlangFunction`, local functions with `isExported` false, which
   leaves them off the module proxy, as compiled code calls them by their JS names. Each
   function takes its arguments as the registers `x0`, `x1`, ... and declares every other register
-  and local it uses at its top. A function without labels, jumps or a catch block is straight
-  code. Any other function runs a labeled loop around a switch on `label`, one case per label,
-  consecutive cases falling through like BEAM code, wrapped in `try` when it has a catch block.
+  and local it uses at its top. Registers hold terms, and also binary match contexts and match
+  positions, which aren't terms and never reach user code. A function without labels, jumps or a
+  catch block is straight code. Any other function runs a labeled loop around a switch on
+  `label`, one case per label, consecutive cases falling through like BEAM code, wrapped in `try`
+  when it has a catch block.
 
   The layout handles labels and line instructions itself and sends every other instruction to
   the instruction family that claims its key: the opcode, or `{opcode, name}` for instructions
@@ -30,7 +32,8 @@ defmodule Hologram.Compiler.Bytecode do
     6. never change a term in place: each constant is one JS object shared by every call, so
        neither compiled code nor the runtime functions it calls may mutate a term they get.
        The one exception is `set_tuple_element`, which changes the fresh tuple
-       `erlang:setelement/3` just returned, as the BEAM does.
+       `erlang:setelement/3` just returned, as the BEAM does. A match context isn't a term:
+       compiled code moves its position in place, as the BEAM does.
   """
 
   alias Hologram.Compiler.Bytecode.BeamFile
