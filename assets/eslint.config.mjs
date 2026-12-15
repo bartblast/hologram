@@ -134,7 +134,6 @@ export default [
       "assets/js/erlang/erl_erts_errors.mjs",
       "assets/js/erlang/erl_kernel_errors.mjs",
       "assets/js/erlang/erl_stdlib_errors.mjs",
-      "assets/js/erlang/filelib.mjs",
       // No issue yet: persistent map
       "assets/js/persistent_map/hash_map.mjs",
       "assets/js/persistent_map/key_hash.mjs",

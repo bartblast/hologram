@@ -30,11 +30,11 @@ const Erlang_Filelib = {
 
     const buildBinaryResult = (bytes) => {
       const resultBinary = Bitstring.fromBytes(bytes);
-      Bitstring.maybeSetTextFromBytes(resultBinary);
+      const text = Bitstring.toText(resultBinary);
 
-      if (resultBinary.text === false) return resultBinary;
+      if (text === false) return resultBinary;
 
-      return Type.bitstring(resultBinary.text);
+      return Type.bitstring(text);
     };
 
     const buildCharlistResult = (bytes) => {
@@ -47,32 +47,22 @@ const Erlang_Filelib = {
     };
 
     const extendArray = (arr, elem) => {
-      if (Type.isList(elem)) return [...arr, ...elem.data];
+      if (Type.isList(elem)) return [...arr, ...Type.listToArray(elem)];
       if (!Type.isBinary(elem)) return arr;
 
-      Bitstring.maybeSetBytesFromText(elem);
-      if (!elem.bytes) return arr;
-
-      return [...arr, ...elem.bytes];
+      return [...arr, ...Bitstring.toBytes(elem)];
     };
 
     const isAbsolutePath = (part) => partToString(part) === "/";
     const isCurrentDir = (part) => partToString(part) === ".";
     const isParentDir = (part) => partToString(part) === "..";
 
-    const toNumber = (elem) => {
-      if (typeof elem === "bigint") return Number(elem);
-      if (elem.value !== undefined) return Number(elem.value);
-
-      return Number(elem);
-    };
-
     const partToString = (part) => {
       if (Type.isList(part)) {
         try {
-          const codes = part.data.map((elem) => {
+          const codes = Type.listToArray(part).map((elem) => {
             if (!Type.isInteger(elem)) return null;
-            return toNumber(elem);
+            return Type.integerToNumber(elem);
           });
 
           if (codes.some((code) => code === null)) return null;
@@ -84,9 +74,7 @@ const Erlang_Filelib = {
 
       if (!Type.isBinary(part)) return null;
 
-      if (part.text === false) return null;
-
-      return part.text;
+      return Bitstring.cachedText(part);
     };
 
     // Main Logic
@@ -96,7 +84,7 @@ const Erlang_Filelib = {
     if (!Type.isList(pathParts)) return Type.atom("unsafe");
 
     // Process path components to build sanitized path
-    const sanitizedParts = pathParts.data.reduce(
+    const sanitizedParts = Type.listToArray(pathParts).reduce(
       (result, part) => {
         if (result.isUnsafe) return result;
 
