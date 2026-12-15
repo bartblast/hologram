@@ -287,6 +287,18 @@ defmodule Hologram.Test.DifferentialTest do
     assert run.passed == 0
   end
 
+  test "a module run skips a function with no passing call, with what its calls hit", %{
+    tmp_dir: tmp_dir
+  } do
+    run = run_module(run_binary(), tmp_dir, only: [{:id, 1}, {:anno, 1}])
+
+    assert %{{:anno, 1} => {:no_passing_call, %{{:missing, {:erl_anno, :new, 1}} => count}}} =
+             run.skipped_functions
+
+    assert map_size(run.skipped_functions) == 1
+    assert count == run.skipped_calls[{:missing, {:erl_anno, :new, 1}}]
+  end
+
   test "a module run reports a known difference as known", %{tmp_dir: tmp_dir} do
     run =
       run_module(run_binary(), tmp_dir,
@@ -297,6 +309,7 @@ defmodule Hologram.Test.DifferentialTest do
 
     assert run.different == []
     assert [{{:rev, [_list]}, {:ok, _beam}, {:ok, :planted}} | _known] = run.known
+    assert run.skipped_functions == %{}
   end
 
   # Under the 1 s time limit, so the heap limit dropped the call.
@@ -314,6 +327,7 @@ defmodule Hologram.Test.DifferentialTest do
     run = run_module(run_binary(), tmp_dir, only: [{:loop, 1}], calls: 1)
 
     assert run.skipped_calls == %{beam_limit: 1}
+    assert run.skipped_functions == %{{:loop, 1} => {:no_passing_call, %{beam_limit: 1}}}
     assert run.passed == 0
   end
 
@@ -378,6 +392,30 @@ defmodule Hologram.Test.DifferentialTest do
     end
   end
 
+  test "assert_module_runs_like_beam/3 flunks on a function with no passing call not in the list",
+       %{tmp_dir: tmp_dir} do
+    assert_raise ExUnit.AssertionError,
+                 ~r/anno\/1: {:no_passing_call, %{{:missing, {:erl_anno, :new, 1}} => \d+}}/,
+                 fn ->
+                   assert_module_runs_like_beam(run_binary(), tmp_dir,
+                     only: [{:id, 1}, {:anno, 1}]
+                   )
+                 end
+  end
+
+  test "assert_module_runs_like_beam/3 passes with a function with no passing call listed", %{
+    tmp_dir: tmp_dir
+  } do
+    run =
+      assert_module_runs_like_beam(run_binary(), tmp_dir,
+        only: [{:id, 1}, {:anno, 1}],
+        skipped: [anno: 1]
+      )
+
+    assert run.passed > 0
+  end
+
+  # A listed function with no passing call that gets one is stale like any other listed function.
   test "assert_module_runs_like_beam/3 flunks on a listed function that ran", %{
     tmp_dir: tmp_dir
   } do
@@ -388,7 +426,7 @@ defmodule Hologram.Test.DifferentialTest do
 
   test "assert_module_runs_like_beam/3 flunks when no call passed", %{tmp_dir: tmp_dir} do
     assert_raise ExUnit.AssertionError, ~r/no call passed/, fn ->
-      assert_module_runs_like_beam(run_binary(), tmp_dir, only: [{:anno, 1}])
+      assert_module_runs_like_beam(run_binary(), tmp_dir, only: [{:anno, 1}], skipped: [anno: 1])
     end
   end
 end

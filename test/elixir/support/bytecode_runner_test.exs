@@ -109,6 +109,20 @@ defmodule Hologram.Test.BytecodeRunnerTest do
              [{:ok, :replaced}]
   end
 
+  test "a node run past the timeout is killed and raises naming the module", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(bytecode_runner_test_loop).
+    -export([loop/0]).
+    loop() -> loop().
+    """
+
+    assert_raise RuntimeError,
+                 ~r/didn't finish running :bytecode_runner_test_loop in 500 ms/,
+                 fn ->
+                   run_js(compile_erlang(source), [{:loop, []}], tmp_dir, timeout: 500)
+                 end
+  end
+
   test "run_beam/2 gives values and caught errors" do
     binary = compile_erlang(@identity_source)
 
@@ -169,6 +183,28 @@ defmodule Hologram.Test.BytecodeRunnerTest do
              {:missing, {:lists, :usort, 1}},
              {:ok, :a}
            ]
+  end
+
+  # lists has no local call to a C function without a client port, so a handcrafted lists module
+  # makes one, to lists:keysearch/3.
+  test "a local call to a C function the client lacks gives missing", %{tmp_dir: tmp_dir} do
+    beam_file = %BeamFile{
+      module: :lists,
+      exports: MapSet.new([{:caller, 3}]),
+      functions: [
+        %{
+          name: :caller,
+          arity: 3,
+          entry: 2,
+          fail: 1,
+          location: nil,
+          body: [{:call_only, 3, {:lists, :keysearch, 3}}]
+        }
+      ]
+    }
+
+    assert run_js(beam_file, [{:caller, [:a, 1, []]}], tmp_dir, families: [Instructions.Calls]) ==
+             [{:missing, {:lists, :keysearch, 3}}]
   end
 
   test "a stub for a module the client lacks leaves its other functions raising undef", %{

@@ -5,75 +5,77 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   @moduletag :tmp_dir
 
   # Each module's :skipped list names the exported functions the run may skip, one per line and
-  # sorted, so that a PR making a function compile removes its line. C functions are always
-  # skipped and never listed.
+  # sorted, so that a PR making a function compile removes its line. A function with no passing
+  # call is skipped too, like one whose every call reaches a function the client lacks. C
+  # functions are always skipped and never listed. Each comment names everything the function
+  # waits on.
 
   test ":lists", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:lists, tmp_dir,
       skipped: [
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         all: 2,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         any: 2,
         # can't compile make_fun3 yet
         concat: 1,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         dropwhile: 2,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         filter: 2,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         filtermap: 2,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         flatmap: 2,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         foldl: 3,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         foldr: 3,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         foreach: 2,
-        # can't compile call_fun yet
+        # takes a fun (#2437) and can't compile call_fun yet
         keymap: 3,
         # can't compile case_end yet
         keysort: 2,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         map: 2,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         mapfoldl: 3,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         mapfoldr: 3,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         merge: 3,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         partition: 2,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         rmerge: 3,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         rumerge: 3,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         search: 2,
-        # can't compile call_fun yet
+        # takes a fun (#2437) and can't compile call_fun yet
         sort: 2,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         splitwith: 2,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         takewhile: 2,
         # can't compile case_end yet
         ukeysort: 2,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         umerge: 3,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         uniq: 2,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         usort: 2,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         zf: 2,
-        # can't compile call_fun yet
+        # takes a fun (#2437) and can't compile call_fun yet
         zipwith: 3,
-        # can't compile call_fun yet
+        # takes a fun (#2437) and can't compile call_fun yet
         zipwith: 4,
-        # can't compile call_fun yet
+        # takes a fun (#2437) and can't compile call_fun yet
         zipwith3: 4,
-        # can't compile call_fun yet
+        # takes a fun (#2437) and can't compile call_fun yet
         zipwith3: 5
       ]
     )
@@ -82,14 +84,18 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   test ":ordsets", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:ordsets, tmp_dir,
       skipped: [
-        # takes a fun
+        # takes a fun (#2437)
         filter: 2,
-        # takes a fun
+        # takes a fun (#2437)
         filtermap: 2,
-        # takes a fun
+        # takes a fun (#2437)
         fold: 3,
-        # takes a fun
-        map: 2
+        # every call reaches lists:usort/1, which the client lacks
+        from_list: 1,
+        # takes a fun (#2437)
+        map: 2,
+        # every call reaches lists:umerge/1, which the client lacks
+        union: 1
       ]
     )
   end
@@ -97,17 +103,17 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   test ":orddict", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:orddict, tmp_dir,
       skipped: [
-        # can't compile call_fun yet
+        # takes a fun (#2437) and can't compile call_fun yet
         filter: 2,
-        # can't compile call_fun yet
+        # takes a fun (#2437) and can't compile call_fun yet
         fold: 3,
-        # can't compile call_fun yet
+        # takes a fun (#2437) and can't compile call_fun yet
         map: 2,
-        # can't compile call_fun yet
+        # takes a fun (#2437) and can't compile call_fun yet
         merge: 3,
-        # can't compile call_fun yet
+        # takes a fun (#2437) and can't compile call_fun yet
         update: 3,
-        # can't compile call_fun yet
+        # takes a fun (#2437) and can't compile call_fun yet
         update: 4
       ]
     )
@@ -118,6 +124,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       # maps:to_list/1 lists a map's entries in insertion order on the client
       known: %{{:from_map, 1} => "#2269"},
       skipped: [
+        # every call reaches sets:new/0, which the client lacks
+        get_keys: 1,
         # can't compile make_fun3 yet
         to_map: 1,
         # can't compile make_fun3 yet
@@ -131,11 +139,11 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       skipped: [
         # can't compile case_end yet
         add_element: 2,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         filter: 2,
-        # can't compile make_fun3 yet
+        # takes a fun (#2437) and can't compile make_fun3 yet
         filtermap: 2,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         fold: 3,
         # can't compile make_fun3 yet
         from_list: 2,
@@ -149,7 +157,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         is_equal: 2,
         # can't compile make_fun3 yet
         is_subset: 2,
-        # can't compile make_fun3 yet
+        # takes a fun (#2437) and can't compile make_fun3 yet
         map: 2,
         # can't compile case_end yet
         new: 1,
@@ -168,39 +176,39 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   test ":maps", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:maps, tmp_dir,
       skipped: [
-        # can't compile try yet
+        # takes a fun (#2437) and can't compile try yet
         filter: 2,
-        # can't compile try yet
+        # takes a fun (#2437) and can't compile try yet
         filtermap: 2,
-        # can't compile try yet
+        # takes a fun (#2437) and can't compile try yet
         fold: 3,
-        # can't compile try yet
+        # takes a fun (#2437) and can't compile try yet
         foreach: 2,
-        # can't compile try yet
+        # takes a fun (#2437) and can't compile try yet
         groups_from_list: 2,
-        # can't compile try yet
+        # takes a fun (#2437) and can't compile try yet
         groups_from_list: 3,
         # can't compile make_fun3 yet
         intersect: 2,
-        # can't compile make_fun3 yet
+        # takes a fun (#2437) and can't compile make_fun3 yet
         intersect_with: 3,
         # can't compile try yet
         is_iterator_valid: 1,
         # can't compile make_fun3 yet
         iterator: 1,
-        # can't compile make_fun3 yet
+        # takes a fun as its order (#2437) and can't compile make_fun3 yet
         iterator: 2,
-        # can't compile try yet
+        # takes a fun (#2437) and can't compile try yet
         map: 2,
-        # can't compile make_fun3 yet
+        # takes a fun (#2437) and can't compile make_fun3 yet
         merge_with: 3,
         # can't compile try yet
         next: 1,
         # can't compile try yet
         to_list: 1,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         update_with: 3,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         update_with: 4,
         # can't compile a literal external fun yet
         without: 2
@@ -221,7 +229,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
           from_orddict: 1,
           # can't compile badmatch yet
           insert: 3,
-          # can't compile call_fun2 yet
+          # takes a fun (#2437) and can't compile call_fun2 yet
           map: 2
         ] ++
           otp_29_only(
@@ -243,11 +251,11 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         balance: 1,
         # can't compile badmatch yet
         difference: 2,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         filter: 2,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         filtermap: 2,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         fold: 3,
         # can't compile badmatch yet
         from_list: 1,
@@ -261,7 +269,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         intersection: 2,
         # can't compile try yet
         is_equal: 2,
-        # can't compile call_fun2 yet
+        # takes a fun (#2437) and can't compile call_fun2 yet
         map: 2,
         # can't compile badmatch yet
         subtract: 2,
@@ -276,27 +284,27 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   test ":queue", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:queue, tmp_dir,
       skipped: [
-        # takes a fun
+        # takes a fun (#2437)
         all: 2,
-        # takes a fun
+        # takes a fun (#2437)
         any: 2,
         # can't compile badmatch yet
         delete: 2,
         # can't compile badmatch yet
         delete_r: 2,
-        # can't compile badmatch yet
+        # takes a fun (#2437) and can't compile badmatch yet
         delete_with: 2,
-        # can't compile badmatch yet
+        # takes a fun (#2437) and can't compile badmatch yet
         delete_with_r: 2,
         # can't compile badmatch yet
         drop: 1,
         # can't compile badmatch yet
         drop_r: 1,
-        # can't compile badmatch yet
+        # takes a fun (#2437) and can't compile badmatch yet
         filter: 2,
-        # can't compile badmatch yet
+        # takes a fun (#2437) and can't compile badmatch yet
         filtermap: 2,
-        # takes a fun
+        # takes a fun (#2437)
         fold: 3,
         # can't compile badmatch yet
         from_list: 1,

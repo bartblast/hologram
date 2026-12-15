@@ -16,6 +16,8 @@ defmodule Hologram.Test.BytecodeRunner do
 
   @result_marker "BYTECODE_RUNNER_RESULT "
 
+  @default_js_timeout 30_000
+
   @js_term_types %{
     "anonymous_function" => :anonymous_function,
     "pid" => :pid,
@@ -80,17 +82,20 @@ defmodule Hologram.Test.BytecodeRunner do
 
     * `{:ok, term}`
     * `{:error, kind, value}` - a raised term
-    * `{:missing, {module, function, arity}}` - the call reached a function the module imports,
-      the BEAM has and the client lacks
+    * `{:missing, {module, function, arity}}` - the call reached a function the BEAM has and the
+      client lacks: one the module imports, or a local one the module doesn't define, like a
+      function the BEAM implements in C
     * `{:crash, "Name: message"}` - any other JS exception, which leaves the later calls running
 
   A function the module imports and the BEAM lacks isn't stubbed, so calling it raises undef like
   on the BEAM. An arg is any term `Hologram.Compiler.Bytecode.Constant.encode/1` takes, or
   `{:js, expression}` for pids, ports, refs and funs, which come back as
-  `{:js_term, type, inspect_text}`. A failed node run raises with node's output. Options:
+  `{:js_term, type, inspect_text}`. A failed node run raises with node's output, and a run past
+  the timeout kills node and raises. Options:
 
     * `:families` - the instruction families to compile with (default: the real ones)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
+    * `:timeout` - the milliseconds the node run may take (default: 30 000)
   """
   @spec run_js(binary | BeamFile.t(), [call], Path.t(), keyword) :: [js_result]
   def run_js(binary_or_beam_file, calls, tmp_dir, opts \\ []) do
@@ -105,22 +110,17 @@ defmodule Hologram.Test.BytecodeRunner do
         beam_file.module,
         module_js,
         Keyword.get(opts, :setup_js, ""),
-        Enum.filter(beam_file.imports, &beam_has_function?/1),
+        Enum.filter(beam_file.imports ++ absent_local_calls(beam_file), &beam_has_function?/1),
         calls
       )
     )
 
     {output, status} =
-      System.cmd(
-        node!(),
-        [
-          "--no-warnings",
-          "--require",
-          Path.join(@root, "assets/node_modules/jsdom-global/register.js"),
-          script_path
-        ],
-        cd: tmp_dir,
-        stderr_to_stdout: true
+      run_node(
+        script_path,
+        tmp_dir,
+        beam_file.module,
+        Keyword.get(opts, :timeout, @default_js_timeout)
       )
 
     if status != 0 do
@@ -223,6 +223,98 @@ defmodule Hologram.Test.BytecodeRunner do
     end
 
     module
+  end
+
+  # The local functions the module's instructions refer to and the module doesn't define, as
+  # {module, name, arity} anywhere in an instruction. The compiled code calls them through the
+  # module global, like the functions the BEAM implements in C.
+  defp absent_local_calls(%BeamFile{module: module, functions: functions}) do
+    defined = MapSet.new(functions, &{&1.name, &1.arity})
+
+    functions
+    |> Enum.flat_map(&local_refs(&1.body, module, []))
+    |> Enum.reject(fn {_module, name, arity} -> MapSet.member?(defined, {name, arity}) end)
+    |> Enum.uniq()
+  end
+
+  defp local_refs({module, name, arity} = ref, module, acc)
+       when is_atom(name) and is_integer(arity),
+       do: [ref | acc]
+
+  defp local_refs(term, module, acc) when is_tuple(term),
+    do: local_refs(Tuple.to_list(term), module, acc)
+
+  defp local_refs([head | tail], module, acc),
+    do: local_refs(tail, module, local_refs(head, module, acc))
+
+  defp local_refs(_term, _module, acc), do: acc
+
+  # Runs the script under node, killing it past the timeout, since a compiled loop that never ends
+  # would otherwise hang the test.
+  defp run_node(script_path, tmp_dir, module, timeout) do
+    port =
+      Port.open({:spawn_executable, node!()}, [
+        :binary,
+        :exit_status,
+        :stderr_to_stdout,
+        :hide,
+        args: [
+          "--no-warnings",
+          "--require",
+          Path.join(@root, "assets/node_modules/jsdom-global/register.js"),
+          script_path
+        ],
+        cd: tmp_dir
+      ])
+
+    deadline = System.monotonic_time(:millisecond) + timeout
+
+    case collect_port_output(port, deadline, []) do
+      {:exit, output, status} ->
+        {output, status}
+
+      {:timeout, output} ->
+        kill_port_process(port)
+
+        raise "node didn't finish running #{inspect(module)} in #{timeout} ms, so it was " <>
+                "killed. Output so far:\n#{output}"
+    end
+  end
+
+  defp collect_port_output(port, deadline, chunks) do
+    remaining = max(deadline - System.monotonic_time(:millisecond), 0)
+
+    receive do
+      {^port, {:data, data}} ->
+        collect_port_output(port, deadline, [chunks | data])
+
+      {^port, {:exit_status, status}} ->
+        {:exit, IO.iodata_to_binary(chunks), status}
+    after
+      remaining -> {:timeout, IO.iodata_to_binary(chunks)}
+    end
+  end
+
+  # Closing the port doesn't stop node, so its OS process is killed, and the port closes once it
+  # exits.
+  defp kill_port_process(port) do
+    with {:os_pid, os_pid} <- Port.info(port, :os_pid) do
+      case :os.type() do
+        {:win32, _name} -> System.cmd("taskkill", ["/F", "/PID", "#{os_pid}"])
+        _unix -> System.cmd("kill", ["-KILL", "#{os_pid}"])
+      end
+    end
+
+    await_port_exit(port)
+  end
+
+  defp await_port_exit(port) do
+    receive do
+      {^port, {:data, _data}} -> await_port_exit(port)
+      {^port, {:exit_status, _status}} -> :ok
+    after
+      5_000 -> Port.close(port)
+    end
   end
 
   defp beam_has_function?({module, name, arity}) do

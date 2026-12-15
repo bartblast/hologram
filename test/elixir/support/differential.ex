@@ -37,6 +37,9 @@ defmodule Hologram.Test.Differential do
           | {:cant_compile, String.t()}
           | {:calls, {atom, arity}}
           | {:unsupported_arg, atom}
+          | {:no_passing_call, %{call_outcome => pos_integer}}
+
+  @type call_outcome :: :beam_limit | :different | {:missing, mfa}
 
   @type difference :: {{atom, [term]}, BytecodeRunner.js_result(), BytecodeRunner.js_result()}
 
@@ -226,7 +229,10 @@ defmodule Hologram.Test.Differential do
   path, or a BEAM binary with debug info.
 
   Skips the functions `compilable/2` skips and those the generator can't build args for, and drops
-  the calls that run longer than 1 s or grow their heap past 10 M words on the BEAM. Options:
+  the calls that run longer than 1 s or grow their heap past 10 M words on the BEAM. A function
+  that ran with no call passing, outside `:known`, is skipped too, as
+  `{:no_passing_call, outcomes}`, with how many of its calls each outcome got: `:beam_limit`,
+  `:different` or `{:missing, mfa}`. Options:
 
     * `:calls` - the most calls generated per function, before deduplication (default: 50)
     * `:seed` - the generator's seed (default: 2284)
@@ -281,8 +287,20 @@ defmodule Hologram.Test.Differential do
       end)
       |> Map.merge(unsupported)
 
-    {beam_calls, beam_results, limit_hits} = run_beam_limited(module, calls)
+    {beam_calls, beam_results, limited_calls} = run_beam_limited(module, calls)
     js_results = run_js_calls(kept_beam_file, beam_calls, tmp_dir, opts)
+
+    compared =
+      Enum.zip_with([beam_calls, beam_results, js_results], fn [call, beam_result, js_result] ->
+        {call, beam_result, js_result, compare(beam_result, js_result)}
+      end)
+
+    ran_functions = for {function, {:ok, _calls}} <- generated, do: function
+
+    no_passing_call =
+      no_passing_call(ran_functions, compared, limited_calls, Map.keys(opts[:known]))
+
+    limit_hits = length(limited_calls)
 
     initial = %{
       module: module,
@@ -290,12 +308,11 @@ defmodule Hologram.Test.Differential do
       passed: 0,
       different: [],
       known: [],
-      skipped_functions: skipped_functions,
+      skipped_functions: Map.merge(skipped_functions, no_passing_call),
       skipped_calls: if(limit_hits > 0, do: %{beam_limit: limit_hits}, else: %{})
     }
 
-    [beam_calls, beam_results, js_results]
-    |> Enum.zip()
+    compared
     |> Enum.reduce(initial, &tally(&1, &2, opts[:known]))
     |> Map.update!(:different, &Enum.reverse/1)
     |> Map.update!(:known, &Enum.reverse/1)
@@ -305,7 +322,8 @@ defmodule Hologram.Test.Differential do
   Runs the module with `run_module/3` and flunks, printing the seed, when a call gives different
   results (showing the first 10), when a `:known` function gave no difference, when a function
   missing from `:skipped` is skipped or a listed one isn't (C functions are always skipped and
-  needn't be listed), or when no call passed. Takes the options of `run_module/3`.
+  needn't be listed), or when no call passed. A function with no passing call counts as skipped,
+  so it must be listed. Takes the options of `run_module/3`.
   """
   @spec assert_module_runs_like_beam(module | binary, Path.t(), keyword) :: run
   def assert_module_runs_like_beam(module_or_binary, tmp_dir, opts \\ []) do
@@ -393,8 +411,8 @@ defmodule Hologram.Test.Differential do
     do:
       BytecodeRunner.run_js(beam_file, calls, tmp_dir, Keyword.take(opts, [:families, :setup_js]))
 
-  defp tally({{name, args} = call, beam_result, js_result}, run, known) do
-    case compare(beam_result, js_result) do
+  defp tally({call, _beam_result, _js_result, comparison}, run, known) do
+    case comparison do
       :same ->
         %{run | passed: run.passed + 1}
 
@@ -402,10 +420,34 @@ defmodule Hologram.Test.Differential do
         %{run | skipped_calls: Map.update(run.skipped_calls, reason, 1, &(&1 + 1))}
 
       {:different, beam, js} ->
-        key = if Map.has_key?(known, {name, length(args)}), do: :known, else: :different
+        key = if Map.has_key?(known, function_of(call)), do: :known, else: :different
         Map.update!(run, key, &[{call, beam, js} | &1])
     end
   end
+
+  # The functions that ran with no call passing, outside the known ones, each with how many of its
+  # calls got each outcome.
+  defp no_passing_call(functions, compared, limited_calls, known_functions) do
+    outcomes =
+      Enum.map(compared, fn {call, _beam_result, _js_result, comparison} ->
+        {function_of(call), outcome(comparison)}
+      end) ++ Enum.map(limited_calls, &{function_of(&1), :beam_limit})
+
+    by_function = Enum.group_by(outcomes, &elem(&1, 0), &elem(&1, 1))
+
+    for function <- functions,
+        function not in known_functions,
+        function_outcomes = Map.get(by_function, function, []),
+        :passed not in function_outcomes,
+        into: %{},
+        do: {function, {:no_passing_call, Enum.frequencies(function_outcomes)}}
+  end
+
+  defp outcome(:same), do: :passed
+
+  defp outcome({:skipped, reason}), do: reason
+
+  defp outcome({:different, _beam, _js}), do: :different
 
   defp only_filter(nil), do: fn _function -> true end
 
@@ -480,13 +522,13 @@ defmodule Hologram.Test.Differential do
   end
 
   # Runs each call in its own process, killed past the time or heap limit. Returns the calls that
-  # finished, their results and the number of dropped calls.
+  # finished, their results and the dropped calls.
   defp run_beam_limited(module, calls) do
-    {finished, limit_hits} =
-      Enum.reduce(calls, {[], 0}, fn call, {finished, limit_hits} ->
+    {finished, limited} =
+      Enum.reduce(calls, {[], []}, fn call, {finished, limited} ->
         case run_beam_call(module, call) do
-          {:ok, result} -> {[{call, result} | finished], limit_hits}
-          :beam_limit -> {finished, limit_hits + 1}
+          {:ok, result} -> {[{call, result} | finished], limited}
+          :beam_limit -> {finished, [call | limited]}
         end
       end)
 
@@ -495,7 +537,7 @@ defmodule Hologram.Test.Differential do
       |> Enum.reverse()
       |> Enum.unzip()
 
-    {beam_calls, beam_results, limit_hits}
+    {beam_calls, beam_results, Enum.reverse(limited)}
   end
 
   defp run_beam_call(module, {name, args}) do
@@ -547,7 +589,9 @@ defmodule Hologram.Test.Differential do
     kind, reason -> {:error, kind, reason, __STACKTRACE__}
   end
 
-  defp call_function({{name, args}, _beam, _js}), do: {name, length(args)}
+  defp call_function({call, _beam, _js}), do: function_of(call)
+
+  defp function_of({name, args}), do: {name, length(args)}
 
   defp format_differences(differences) do
     differences
