@@ -238,6 +238,111 @@ describe("Erlang_Math", () => {
     });
   });
 
+  describe("atan2/2", () => {
+    const atan2 = Erlang_Math["atan2/2"];
+
+    it("floats", () => {
+      const result = atan2(Type.float(0.5), Type.float(0.25));
+
+      assert.deepStrictEqual(result, Type.float(1.1071487177940904));
+    });
+
+    it("integers", () => {
+      const result = atan2(Type.integer(3), Type.integer(2));
+
+      assert.deepStrictEqual(result, Type.float(0.982793723247329));
+    });
+
+    it("negative zero float", () => {
+      const result = atan2(Type.float(-0.0), Type.float(1.0));
+
+      assert.deepStrictEqual(result, Type.float(-0.0));
+    });
+
+    it("zero integers", () => {
+      const result = atan2(Type.integer(0), Type.integer(0));
+
+      assert.deepStrictEqual(result, Type.float(0.0));
+    });
+
+    it("negative zero float and negative integer", () => {
+      const result = atan2(Type.float(-0.0), Type.integer(-1));
+
+      assert.deepStrictEqual(result, Type.float(-3.141592653589793));
+    });
+
+    it("first argument is an integer too big for a float", () => {
+      assertBoxedError(
+        () => atan2(Type.integer(2n ** 1100n), Type.integer(1)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
+    });
+
+    it("second argument is an integer too big for a float", () => {
+      assertBoxedError(
+        () => atan2(Type.integer(1), Type.integer(2n ** 1100n)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
+    });
+
+    it("first argument is not a number", () => {
+      assertBoxedError(
+        () => atan2(Type.atom("abc"), Type.integer(1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a number"),
+      );
+    });
+
+    it("second argument is not a number", () => {
+      assertBoxedError(
+        () => atan2(Type.integer(1), Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a number"),
+      );
+    });
+
+    it("first argument is an integer too big for a float and the second is not a number", () => {
+      assertBoxedError(
+        () => atan2(Type.integer(2n ** 1100n), Type.atom("abc")),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        atan2(Type.atom("abc"), Type.integer(1));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        mathErrorFrame("atan2", Type.list([Type.atom("abc"), Type.integer(1)])),
+      ]);
+    });
+
+    it("error frame carries args and error_info for an integer too big for a float", () => {
+      let caught;
+
+      try {
+        atan2(Type.integer(1), Type.integer(2n ** 1100n));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        mathErrorFrame(
+          "atan2",
+          Type.list([Type.integer(1), Type.integer(2n ** 1100n)]),
+        ),
+      ]);
+    });
+  });
+
   describe("ceil/1", () => {
     const testedFun = Erlang_Math["ceil/1"];
 

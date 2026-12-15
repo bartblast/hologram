@@ -76,6 +76,43 @@ const Erlang_Math = {
   // End atan/1
   // Deps: []
 
+  // Start atan2/2
+  "atan2/2": (y, x) => {
+    if (!Type.isNumber(y)) {
+      Interpreter.raiseBifError("badarg", "math", "atan2", [y, x]);
+    }
+
+    const yValue = Type.isInteger(y)
+      ? Interpreter.integerToDouble(Type.integerToBigInt(y))
+      : Type.floatToNumber(y);
+
+    if (!Number.isFinite(yValue)) {
+      Interpreter.raiseBifError("badarith", "math", "atan2", [y, x]);
+    }
+
+    if (!Type.isNumber(x)) {
+      Interpreter.raiseBifError("badarg", "math", "atan2", [y, x]);
+    }
+
+    const xValue = Type.isInteger(x)
+      ? Interpreter.integerToDouble(Type.integerToBigInt(x))
+      : Type.floatToNumber(x);
+
+    if (!Number.isFinite(xValue)) {
+      Interpreter.raiseBifError("badarith", "math", "atan2", [y, x]);
+    }
+
+    const result = Math.atan2(yValue, xValue);
+
+    if (!Number.isFinite(result)) {
+      Interpreter.raiseBifError("badarith", "math", "atan2", [y, x]);
+    }
+
+    return Type.float(result);
+  },
+  // End atan2/2
+  // Deps: []
+
   // Start ceil/1
   "ceil/1": (number) => {
     if (!Type.isNumber(number)) {

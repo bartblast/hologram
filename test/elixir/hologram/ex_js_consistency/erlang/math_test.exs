@@ -171,6 +171,88 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
     end
   end
 
+  describe "atan2/2" do
+    test "floats" do
+      y = wrap_term(0.5)
+      assert :math.atan2(y, 0.25) == 1.1071487177940904
+    end
+
+    test "integers" do
+      y = wrap_term(3)
+      assert :math.atan2(y, 2) == 0.982793723247329
+    end
+
+    test "negative zero float" do
+      y = wrap_term(-0.0)
+      assert :math.atan2(y, 1.0) === -0.0
+    end
+
+    test "zero integers" do
+      y = wrap_term(0)
+      assert :math.atan2(y, 0) === 0.0
+    end
+
+    test "negative zero float and negative integer" do
+      y = wrap_term(-0.0)
+      assert :math.atan2(y, -1) == -3.141592653589793
+    end
+
+    test "first argument is an integer too big for a float" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :atan2, [Integer.pow(2, 1100), 1]}
+    end
+
+    test "second argument is an integer too big for a float" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :atan2, [1, Integer.pow(2, 1100)]}
+    end
+
+    test "first argument is not a number" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a number"),
+                   {:math, :atan2, [:abc, 1]}
+    end
+
+    test "second argument is not a number" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a number"),
+                   {:math, :atan2, [1, :abc]}
+    end
+
+    test "first argument is an integer too big for a float and the second is not a number" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :atan2, [Integer.pow(2, 1100), :abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :math.atan2(:abc, 1)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :atan2, [:abc, 1], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+
+    test "error frame carries args and error_info for an integer too big for a float" do
+      number = Integer.pow(2, 1100)
+
+      top_frame =
+        try do
+          :math.atan2(1, number)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:math, :atan2, [1, number], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+  end
+
   describe "ceil/1" do
     test "rounds positive float with fractional part up" do
       assert :math.ceil(1.23) == 2.0
