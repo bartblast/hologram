@@ -3411,7 +3411,7 @@ export default class Interpreter {
   }
 
   static #matchVariablePattern(right, left, context, raiseMatchError) {
-    if (context.vars.__matched__[left.name]) {
+    if (Object.hasOwn(context.vars.__matched__, left.name)) {
       if (
         !Interpreter.isStrictlyEqual(context.vars.__matched__[left.name], right)
       ) {

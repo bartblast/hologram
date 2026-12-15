@@ -12616,6 +12616,42 @@ describe("Interpreter", () => {
         );
       });
 
+      // [x, x] = [0, 1]
+      it("multiple variables with the same name being matched to zero and a different value", () => {
+        const left = Type.list([
+          Type.variablePattern("x"),
+          Type.variablePattern("x"),
+        ]);
+
+        const right = Type.list([Type.integer(0), Type.integer(1)]);
+
+        assertBoxedError(
+          () => Interpreter.matchOperator(right, left, context),
+          "MatchError",
+          buildMatchErrorMsg(right),
+        );
+      });
+
+      // [x, x] = [0, 0]
+      it("multiple variables with the same name being matched to zero twice", () => {
+        const left = Type.list([
+          Type.variablePattern("x"),
+          Type.variablePattern("x"),
+        ]);
+
+        const right = Type.list([Type.integer(0), Type.integer(0)]);
+
+        const result = Interpreter.matchOperator(right, left, context);
+        assert.deepStrictEqual(result, right);
+
+        assert.deepStrictEqual(context.vars, {
+          a: Type.integer(9),
+          __matched__: {
+            x: Type.integer(0),
+          },
+        });
+      });
+
       // [x, x] = [%{a: 1}, %{a: 1, b: 2}]
       it("multiple variables with the same name being matched to a map and its superset", () => {
         const left = Type.list([
