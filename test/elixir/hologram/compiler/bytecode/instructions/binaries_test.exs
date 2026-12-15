@@ -233,6 +233,22 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
                  "if (c === null) {label = 3; continue body;} x0 = c;}\n"
     end
 
+    test "bs_start_match3 without a fail label raises CompileError" do
+      instruction = {:test, :bs_start_match3, {:f, 0}, 1, [x: 0], {:x, 1}}
+
+      assert_raise Hologram.CompileError,
+                   "the bytecode compiler can't compile #{inspect(instruction)}, in :m.f/1",
+                   fn -> compile([instruction]) end
+    end
+
+    test "bs_start_match4 without a fail label raises CompileError" do
+      instruction = {:bs_start_match4, {:f, 0}, 1, {:x, 0}, {:x, 1}}
+
+      assert_raise Hologram.CompileError,
+                   "the bytecode compiler can't compile #{inspect(instruction)}, in :m.f/1",
+                   fn -> compile([instruction]) end
+    end
+
     test "bs_get_position and bs_set_position" do
       js =
         compile([

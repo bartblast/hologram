@@ -55,8 +55,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
     construction(dst_context, fail, build)
   end
 
-  # Matching never raises, so no matching instruction writes the location.
-  def encode({:test, :bs_start_match3, fail, _live, [src], dst}, context) do
+  # Matching never raises, so no matching instruction writes the location. erlc never emits a
+  # start match without a fail label, so label 0 is unsupported.
+  def encode({:test, :bs_start_match3, {:f, label} = fail, _live, [src], dst}, context)
+      when label != 0 do
     start_match(context, fail, src, dst)
   end
 
@@ -68,7 +70,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
     {"#{dst} = Bitstring.startMatch(#{src});", new_context}
   end
 
-  def encode({:bs_start_match4, {:f, _label} = fail, _live, src, dst}, context) do
+  def encode({:bs_start_match4, {:f, label} = fail, _live, src, dst}, context)
+      when label != 0 do
     start_match(context, fail, src, dst)
   end
 
