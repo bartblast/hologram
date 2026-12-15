@@ -18,7 +18,7 @@ const Erlang_Init = {
       return Type.atom("error");
     }
 
-    const flagValue = flag.value;
+    const flagValue = Type.atomToString(flag);
 
     if (flagValue === "home") {
       return Type.tuple([

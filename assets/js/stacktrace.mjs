@@ -15,7 +15,9 @@ import Type from "./type.mjs";
 
 // A location's file is a charlist, the way the BEAM writes one.
 function charlistToText(charlist) {
-  const codePoints = charlist.data.map(({value}) => Number(value));
+  const codePoints = Array.from(Type.listItems(charlist), (codePoint) =>
+    Type.integerToNumber(codePoint),
+  );
 
   return String.fromCodePoint(...codePoints);
 }
@@ -34,12 +36,14 @@ function extractAnonymousFunParent(name) {
 // arguments themselves when it kept those.
 function formatArity(arityOrArgs) {
   if (Type.isList(arityOrArgs)) {
-    const args = arityOrArgs.data.map((arg) => Interpreter.inspect(arg));
+    const args = Array.from(Type.listItems(arityOrArgs), (arg) =>
+      Interpreter.inspect(arg),
+    );
 
     return `(${args.join(", ")})`;
   }
 
-  return `/${arityOrArgs.value}`;
+  return `/${Type.integerToBigInt(arityOrArgs)}`;
 }
 
 // A file and where in it, each dropped once the one before it is missing - a
@@ -61,10 +65,18 @@ function formatFileLine(file, line, column) {
 }
 
 function formatLocation(location) {
-  const value = (key) =>
-    location.data.find(
-      (entry) => Type.isTuple(entry) && entry.data[0].value === key,
-    )?.data[1];
+  const value = (key) => {
+    for (const entry of Type.listItems(location)) {
+      if (
+        Type.isTuple(entry) &&
+        Type.atomToString(Type.tupleGet(entry, 0)) === key
+      ) {
+        return Type.tupleGet(entry, 1);
+      }
+    }
+
+    return undefined;
+  };
 
   const file = value("file");
   const line = value("line");
@@ -72,8 +84,8 @@ function formatLocation(location) {
 
   return formatFileLine(
     file === undefined ? null : charlistToText(file),
-    line === undefined ? null : line.value,
-    column === undefined ? null : column.value,
+    line === undefined ? null : Type.integerToBigInt(line),
+    column === undefined ? null : Type.integerToBigInt(column),
   );
 }
 
@@ -82,7 +94,7 @@ function formatLocation(location) {
 // and the arity it reports is its own, not that function's.
 function formatMfa(moduleTerm, functionTerm, arityOrArgs) {
   const moduleText = Interpreter.inspect(moduleTerm);
-  const parent = extractAnonymousFunParent(functionTerm.value);
+  const parent = extractAnonymousFunParent(Type.atomToString(functionTerm));
 
   if (parent !== null) {
     const parentName = Interpreter.inspectAtomAs("remote_call", parent.name);
@@ -93,7 +105,10 @@ function formatMfa(moduleTerm, functionTerm, arityOrArgs) {
     );
   }
 
-  const name = Interpreter.inspectAtomAs("remote_call", functionTerm.value);
+  const name = Interpreter.inspectAtomAs(
+    "remote_call",
+    Type.atomToString(functionTerm),
+  );
 
   return `${moduleText}.${name}${formatArity(arityOrArgs)}`;
 }
@@ -108,7 +123,7 @@ export default class Stacktrace {
     // emitted.
     const key = Type.isAlias(moduleTerm)
       ? Interpreter.moduleExName(moduleTerm)
-      : moduleTerm.value;
+      : Type.atomToString(moduleTerm);
 
     return ERTS.moduleMetadata[key]?.app ?? null;
   }
@@ -121,8 +136,8 @@ export default class Stacktrace {
   // generates, and the three-element one names a function value rather than a
   // module and a name. None of them names an application.
   static frameParts(frame) {
-    if (frame.data.length === 3) {
-      const [funTerm, arityOrArgs, location] = frame.data;
+    if (Type.tupleSize(frame) === 3) {
+      const [funTerm, arityOrArgs, location] = Type.tupleToArray(frame);
 
       return {
         app: "",
@@ -132,9 +147,13 @@ export default class Stacktrace {
       };
     }
 
-    const [moduleTerm, functionTerm, arityOrArgs, location] = frame.data;
-    const functionName = functionTerm.value;
-    const arity = arityOrArgs.value;
+    const [moduleTerm, functionTerm, arityOrArgs, location] =
+      Type.tupleToArray(frame);
+    const functionName = Type.atomToString(functionTerm);
+
+    const arity = Type.isInteger(arityOrArgs)
+      ? Type.integerToNumber(arityOrArgs)
+      : null;
 
     const generated = {
       app: "",
@@ -142,18 +161,18 @@ export default class Stacktrace {
       location: formatLocation(location),
     };
 
-    if (functionName === "__MODULE__" && arity === 0n) {
+    if (functionName === "__MODULE__" && arity === 0) {
       return {
         ...generated,
         running: `${Interpreter.inspect(moduleTerm)} (module)`,
       };
     }
 
-    if (functionName === "__MODULE__" && arity === 1n) {
+    if (functionName === "__MODULE__" && arity === 1) {
       return {...generated, running: "(module)"};
     }
 
-    if (functionName === "__FILE__" && arity === 1n) {
+    if (functionName === "__FILE__" && arity === 1) {
       return {...generated, running: "(file)"};
     }
 

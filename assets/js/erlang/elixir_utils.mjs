@@ -19,36 +19,33 @@ const Erlang_Elixir_Utils = {
       while (true) {
         const result = Erlang_Unicode_Util["cp/1"](current);
 
-        if (Type.isList(result) && result.data.length === 0) {
+        if (Type.isEmptyList(result)) {
           break;
         }
 
-        if (Type.isTuple(result) && result.data.length === 2) {
-          const [atom, value] = result.data;
+        if (Type.isTuple(result) && Type.tupleSize(result) === 2) {
+          const [atom, value] = Type.tupleToArray(result);
 
-          if (Type.isAtom(atom) && atom.value === "error") {
+          if (Type.isAtom(atom) && Type.atomToString(atom) === "error") {
             Interpreter.raiseArgumentError(
               `argument error: ${Interpreter.inspect(value)}`,
             );
           }
         }
 
-        const codepoint = result.data[0];
-        codePoints.push(Number(codepoint.value));
+        const codepoint = Type.listHead(result);
+        codePoints.push(Type.integerToNumber(codepoint));
 
         if (Type.isImproperList(result)) {
           // cp/1 may return a multi-element improper tail, e.g. [codepoint | [rest | tail]];
-          // reconstruct it rather than dropping everything past the second element.
-          current =
-            result.data.length === 2
-              ? result.data[1]
-              : Type.improperList(result.data.slice(1));
+          // keep it whole rather than dropping everything past the second element.
+          current = Type.listDrop(result, 1);
 
           if (Type.isBitstring(current) && Bitstring.isEmpty(current)) {
             break;
           }
-        } else if (result.data.length > 1) {
-          current = Type.list(result.data.slice(1));
+        } else if (Type.listLength(result) > 1) {
+          current = Type.listDrop(result, 1);
         } else {
           break;
         }

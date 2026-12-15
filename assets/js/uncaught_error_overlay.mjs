@@ -3,6 +3,7 @@
 import ErrorOverlay from "./error_overlay.mjs";
 import Interpreter from "./interpreter.mjs";
 import Stacktrace from "./stacktrace.mjs";
+import Type from "./type.mjs";
 
 const OVERLAY_ID = "hologram-uncaught-error-overlay";
 
@@ -68,11 +69,13 @@ export default class UncaughtErrorOverlay {
     // Built from the parts rather than read off the message, which carries the
     // whole report for the browser to print.
     const message = [
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       {text: `** (${error.type}) ${error.text}`, tone: "banner"},
     ];
 
-    const frames = Interpreter.boxStacktrace(error).data.map((frame) =>
-      $.#toFrameSegments(frame),
+    const frames = Array.from(
+      Type.listItems(Interpreter.boxStacktrace(error)),
+      (frame) => $.#toFrameSegments(frame),
     );
 
     return [message, ...frames];

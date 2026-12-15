@@ -166,7 +166,7 @@ export default class DataLayer {
       $.#shownQueries.set(lazyKey, {
         args,
         cids: cids.add(cid),
-        field: name.value,
+        field: Type.atomToString(name),
         module,
         term,
       });
@@ -1303,6 +1303,7 @@ export default class DataLayer {
     SyncStream.listen(eventSource);
 
     eventSource.addEventListener("sync_resync", (event) => {
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       if (JSON.parse(event.data).reason === "identity" && Replica.mintRefused) {
         Sse.askForReplica();
       }
@@ -1736,7 +1737,7 @@ export default class DataLayer {
   // The slot the last ready answer of the given derived field is kept under, for the component
   // under the given cid.
   static #answerSlot(cid, module, name) {
-    return `${Type.encodeMapKey(cid)}/${module}/${name.value}`;
+    return `${Type.encodeMapKey(cid)}/${module}/${Type.atomToString(name)}`;
   }
 
   // What a render that handed a page over counted, for as long as this client's own database cannot
@@ -1768,7 +1769,7 @@ export default class DataLayer {
       return null;
     }
 
-    const key = `${module}/${name.value}/${QuerySpelling.spell(term)}`;
+    const key = `${module}/${Type.atomToString(name)}/${QuerySpelling.spell(term)}`;
 
     if (LocalDatabase.countsLocally(key)) {
       return null;

@@ -1,3 +1,4 @@
+/* eslint-disable hologram/no-term-field-access -- DOM elements, not terms */
 "use strict";
 
 import Hologram from "./hologram.mjs";

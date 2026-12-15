@@ -1012,6 +1012,48 @@ describe("Hologram", () => {
       sinon.assert.notCalled(refreshStub);
     });
 
+    // A render can run while an async action waits, and write the props and derived fields it
+    // computes to the registry. The action's result changes only its state.
+    it("keeps the props and derived fields a render put while an async action waited", async () => {
+      registered(cid1);
+
+      let settle, started;
+
+      callNamedFunctionStub.callsFake((_module, _fun, args, _context) => {
+        started = Type.listToArray(args)[2];
+        return new Promise((resolve) => (settle = resolve));
+      });
+
+      const result = Hologram.executeAction(actionFor(cid1));
+
+      const newProps = Type.map([[Type.atom("prop_a"), Type.integer(1)]]);
+      const newDerived = Type.map([[Type.atom("double"), Type.integer(2)]]);
+      const newState = Type.map();
+
+      ComponentRegistry.putComponentProps(cid1, newProps);
+      ComponentRegistry.putComponentDerived(cid1, newDerived);
+
+      settle(Erlang_Maps["put/3"](Type.atom("state"), newState, started));
+      await result;
+
+      const componentStruct = ComponentRegistry.getComponentStruct(cid1);
+
+      assert.strictEqual(
+        Type.mapGet(componentStruct, Type.atom("state")),
+        newState,
+      );
+
+      assert.strictEqual(
+        Type.mapGet(componentStruct, Type.atom("props")),
+        newProps,
+      );
+
+      assert.strictEqual(
+        Type.mapGet(componentStruct, Type.atom("derived")),
+        newDerived,
+      );
+    });
+
     describe("after the tab moved to another user", () => {
       let refreshStub;
 
@@ -2758,7 +2800,7 @@ describe("Hologram", () => {
       it("writes no struct from a dropped result", async () => {
         await settleAfterNavigation();
 
-        assert.strictEqual(
+        assert.deepStrictEqual(
           ComponentRegistry.getComponentStruct(cid1),
           originalStruct,
         );
@@ -2807,7 +2849,7 @@ describe("Hologram", () => {
       it("drops the result while a navigation away from its page is still in flight", async () => {
         await settleAfterNavigation({registryEpoch: 0});
 
-        assert.strictEqual(
+        assert.deepStrictEqual(
           ComponentRegistry.getComponentStruct(cid1),
           originalStruct,
         );
@@ -2818,7 +2860,7 @@ describe("Hologram", () => {
       it("drops the result while a history restore away from its page is still in flight", async () => {
         await settleAfterNavigation({domEpoch: 0});
 
-        assert.strictEqual(
+        assert.deepStrictEqual(
           ComponentRegistry.getComponentStruct(cid1),
           originalStruct,
         );

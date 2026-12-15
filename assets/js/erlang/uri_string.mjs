@@ -58,12 +58,9 @@ const Erlang_Uri_String = {
 
       const listResult = [];
 
-      for (const encodedKey of Object.keys(result.data)) {
-        const [key, value] = result.data[encodedKey];
-
+      for (const [key, value] of Type.mapEntries(result)) {
         if (Type.isBinary(value)) {
-          Bitstring.maybeSetTextFromBytes(value);
-          listResult.push([key, Type.charlist(value.text)]);
+          listResult.push([key, Type.charlist(Bitstring.toText(value))]);
         } else {
           listResult.push([key, value]);
         }
@@ -87,16 +84,14 @@ const Erlang_Uri_String = {
         );
       }
 
-      Bitstring.maybeSetTextFromBytes(result);
-
-      return result.text;
+      return Bitstring.toText(result);
     };
 
     // Ensures a binary is valid UTF-8; otherwise raises FunctionClauseError.
     const ensureUtf8Binary = (binary) => {
-      Bitstring.maybeSetTextFromBytes(binary);
+      const text = Bitstring.toText(binary);
 
-      if (binary.text === false) {
+      if (text === false) {
         Interpreter.raiseFunctionClauseError(
           "uri_string",
           "parse_scheme_start",
@@ -105,7 +100,7 @@ const Erlang_Uri_String = {
         );
       }
 
-      return binary.text;
+      return text;
     };
 
     const isError = (value) => Type.isTuple(value);

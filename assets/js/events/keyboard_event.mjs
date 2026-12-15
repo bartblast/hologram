@@ -46,11 +46,15 @@ export default class KeyboardEvent {
 
     const eventKey = event.key.toLowerCase();
 
-    return filterValues.data.every((boxedValue) => {
+    for (const boxedValue of Type.listItems(filterValues)) {
       const value = Bitstring.toText(boxedValue);
       const flag = MODIFIER_FLAGS[value];
 
-      return flag ? event[flag] === true : value === eventKey;
-    });
+      if (flag ? event[flag] !== true : value !== eventKey) {
+        return false;
+      }
+    }
+
+    return true;
   }
 }

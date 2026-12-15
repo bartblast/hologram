@@ -140,6 +140,17 @@ import {
 
 defineRuntimeGlobals();
 
+// The entry with the given props put in its struct, as a render puts them.
+function entryWithProps(entry, props) {
+  const componentStruct = Type.mapGet(entry, Type.atom("struct"));
+
+  return Type.mapPut(
+    entry,
+    Type.atom("struct"),
+    Type.mapPut(componentStruct, Type.atom("props"), props),
+  );
+}
+
 defineLayoutFixture();
 defineModule1Fixture();
 defineModule10Fixture();
@@ -957,8 +968,8 @@ describe("Renderer", () => {
       assert.deepStrictEqual(
         ComponentRegistry.entries,
         Type.map([
-          [cid3, entry3],
-          [cid7, entry7],
+          [cid3, entryWithProps(entry3, Type.map([[Type.atom("cid"), cid3]]))],
+          [cid7, entryWithProps(entry7, Type.map([[Type.atom("cid"), cid7]]))],
         ]),
       );
     });
@@ -6309,8 +6320,8 @@ describe("Renderer", () => {
       assert.deepStrictEqual(
         ComponentRegistry.entries,
         Type.map([
-          [cid3, entry3],
-          [cid7, entry7],
+          [cid3, entryWithProps(entry3, Type.map([[Type.atom("cid"), cid3]]))],
+          [cid7, entryWithProps(entry7, Type.map([[Type.atom("cid"), cid7]]))],
         ]),
       );
     });
@@ -6386,8 +6397,14 @@ describe("Renderer", () => {
       assert.deepStrictEqual(
         ComponentRegistry.entries,
         Type.map([
-          [cid51, entry51],
-          [cid52, entry52],
+          [
+            cid51,
+            entryWithProps(entry51, Type.map([[Type.atom("cid"), cid51]])),
+          ],
+          [
+            cid52,
+            entryWithProps(entry52, Type.map([[Type.atom("cid"), cid52]])),
+          ],
         ]),
       );
     });
@@ -7526,7 +7543,9 @@ describe("Renderer", () => {
 
       assert.deepStrictEqual(
         ComponentRegistry.entries,
-        Type.map([[cid, entry]]),
+        Type.map([
+          [cid, entryWithProps(entry, Type.map([[Type.atom("cid"), cid]]))],
+        ]),
       );
     });
 
@@ -7822,7 +7841,19 @@ describe("Renderer", () => {
 
       assert.deepStrictEqual(
         ComponentRegistry.entries,
-        Type.map([[cid, entry]]),
+        Type.map([
+          [
+            cid,
+            entryWithProps(
+              entry,
+              Type.map([
+                [Type.atom("cid"), cid],
+                [Type.atom("b"), Type.bitstring("prop_b")],
+                [Type.atom("c"), Type.bitstring("prop_c")],
+              ]),
+            ),
+          ],
+        ]),
       );
     });
 
@@ -8150,7 +8181,9 @@ describe("Renderer", () => {
 
       assert.deepStrictEqual(
         ComponentRegistry.entries,
-        Type.map([[cid, entry]]),
+        Type.map([
+          [cid, entryWithProps(entry, Type.map([[Type.atom("cid"), cid]]))],
+        ]),
       );
     });
 
@@ -8396,9 +8429,18 @@ describe("Renderer", () => {
       assert.deepStrictEqual(
         ComponentRegistry.entries,
         Type.map([
-          [cid10, entry10],
-          [cid11, entry11],
-          [cid12, entry12],
+          [
+            cid10,
+            entryWithProps(entry10, Type.map([[Type.atom("cid"), cid10]])),
+          ],
+          [
+            cid11,
+            entryWithProps(entry11, Type.map([[Type.atom("cid"), cid11]])),
+          ],
+          [
+            cid12,
+            entryWithProps(entry12, Type.map([[Type.atom("cid"), cid12]])),
+          ],
         ]),
       );
     });
@@ -8487,9 +8529,36 @@ describe("Renderer", () => {
       assert.deepStrictEqual(
         ComponentRegistry.entries,
         Type.map([
-          [cid34, entry34],
-          [cid35, entry35],
-          [cid36, entry36],
+          [
+            cid34,
+            entryWithProps(
+              entry34,
+              Type.map([
+                [Type.atom("cid"), cid34],
+                [Type.atom("a"), Type.bitstring("34a_prop")],
+              ]),
+            ),
+          ],
+          [
+            cid35,
+            entryWithProps(
+              entry35,
+              Type.map([
+                [Type.atom("cid"), cid35],
+                [Type.atom("a"), Type.bitstring("35a_prop")],
+              ]),
+            ),
+          ],
+          [
+            cid36,
+            entryWithProps(
+              entry36,
+              Type.map([
+                [Type.atom("cid"), cid36],
+                [Type.atom("a"), Type.bitstring("36a_prop")],
+              ]),
+            ),
+          ],
         ]),
       );
     });

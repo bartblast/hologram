@@ -122,6 +122,7 @@ export default class RegexEngine {
 
       if (decoded.error) return decoded;
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       source = decoded.text;
     } else {
       source = $.textFromLatin1Bytes(bytes);
@@ -131,6 +132,7 @@ export default class RegexEngine {
 
         if (decoded.error) return decoded;
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         source = decoded.text;
         effectiveOpts = {...opts, unicode: true};
       }
@@ -362,12 +364,14 @@ export default class RegexEngine {
   // or "invalid".
   static parseCompileOption(option, acc) {
     if (Type.isAtom(option)) {
-      if (ENGINE_OPT_ATOMS.has(option.value)) {
-        acc.engineOpts[option.value] = true;
+      const name = Type.atomToString(option);
+
+      if (ENGINE_OPT_ATOMS.has(name)) {
+        acc.engineOpts[name] = true;
         return "compile";
       }
 
-      switch (option.value) {
+      switch (name) {
         case "anchored":
           acc.anchored = true;
           return "anchored";
@@ -398,14 +402,17 @@ export default class RegexEngine {
 
     if (
       Type.isTuple(option) &&
-      option.data.length === 2 &&
-      Type.isAtom(option.data[0]) &&
-      option.data[0].value === "newline" &&
-      Type.isAtom(option.data[1]) &&
-      NEWLINE_TYPES.has(option.data[1].value)
+      Type.tupleSize(option) === 2 &&
+      Type.isAtom(Type.tupleGet(option, 0)) &&
+      Type.atomToString(Type.tupleGet(option, 0)) === "newline" &&
+      Type.isAtom(Type.tupleGet(option, 1))
     ) {
-      acc.engineOpts.newline = option.data[1].value;
-      return "dual";
+      const newline = Type.atomToString(Type.tupleGet(option, 1));
+
+      if (NEWLINE_TYPES.has(newline)) {
+        acc.engineOpts.newline = newline;
+        return "dual";
+      }
     }
 
     return "invalid";
@@ -417,9 +424,7 @@ export default class RegexEngine {
   static subjectOffsetMap(subject, text) {
     if (!Type.isBinary(subject)) return new RegexOffsetMap(text, null);
 
-    Bitstring.maybeSetBytesFromText(subject);
-
-    const byteLength = subject.bytes.length;
+    const byteLength = Bitstring.toBytes(subject).length;
 
     if (byteLength < CACHED_SUBJECT_MIN_BYTE_SIZE) {
       return new RegexOffsetMap(text, byteLength);
@@ -441,10 +446,10 @@ export default class RegexEngine {
   // returns the kept text, for binaries of CACHED_SUBJECT_MIN_BYTE_SIZE
   // bytes and more.
   static subjectTextFromBinary(binary, unicode) {
-    Bitstring.maybeSetBytesFromText(binary);
+    const bytes = Bitstring.toBytes(binary);
 
-    if (binary.bytes.length < CACHED_SUBJECT_MIN_BYTE_SIZE) {
-      return $.#subjectTextFromBytes(binary.bytes, unicode);
+    if (bytes.length < CACHED_SUBJECT_MIN_BYTE_SIZE) {
+      return $.#subjectTextFromBytes(bytes, unicode);
     }
 
     const texts = unicode ? $.#utf8SubjectTexts : $.#latin1SubjectTexts;
@@ -453,7 +458,7 @@ export default class RegexEngine {
     // A text is a string or null, so undefined means none is kept yet
     if (keptText !== undefined) return keptText;
 
-    const text = $.#subjectTextFromBytes(binary.bytes, unicode);
+    const text = $.#subjectTextFromBytes(bytes, unicode);
     texts.set(binary, text);
 
     return text;
@@ -575,6 +580,7 @@ export default class RegexEngine {
 
     const decoded = $.decodeUtf8(bytes);
 
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     return decoded.error ? null : decoded.text;
   }
 
@@ -595,23 +601,21 @@ export default class RegexEngine {
       return null;
     }
 
-    Bitstring.maybeSetBytesFromText(binary);
+    const decoded = $.decodeUtf8(Bitstring.toBytes(binary));
 
-    const decoded = $.decodeUtf8(binary.bytes);
-
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     return decoded.error ? null : decoded.text;
   }
 
   static #textFromListCharData(list) {
-    const isProper = Type.isProperList(list);
-    const elementCount = isProper ? list.data.length : list.data.length - 1;
     let text = "";
+    let last;
 
-    for (let index = 0; index < elementCount; index++) {
-      const element = list.data[index];
+    for (const element of Type.listItems(list)) {
+      last = element;
 
       if (Type.isInteger(element)) {
-        const codePoint = Number(element.value);
+        const codePoint = Type.integerToNumber(element);
 
         if (
           codePoint < 0 ||
@@ -643,20 +647,10 @@ export default class RegexEngine {
       }
     }
 
-    if (!isProper) {
-      const tail = list.data[list.data.length - 1];
-
-      if (!Type.isBitstring(tail)) {
-        return null;
-      }
-
-      const tailText = $.#textFromBinaryCharData(tail);
-
-      if (tailText === null) {
-        return null;
-      }
-
-      text += tailText;
+    // The loop ran the element rules on an improper list's tail too, but a tail may only be a
+    // binary, so any other tail makes the whole chardata invalid.
+    if (!Type.isProperList(list) && !Type.isBitstring(last)) {
+      return null;
     }
 
     return text;

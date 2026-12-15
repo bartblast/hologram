@@ -1,3 +1,4 @@
+/* eslint-disable hologram/no-term-field-access -- Snabbdom vnodes, DOM nodes and attributes, and iterator results, not terms */
 "use strict";
 
 import App from "./app.mjs";

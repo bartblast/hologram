@@ -36,7 +36,7 @@ export default class RegexPatternRegistry {
   static lookupByTerm(term) {
     if (!Type.isRecordTuple(term, "re_pattern", 5)) return null;
 
-    return $.get(term.data[4]);
+    return $.get(Type.tupleGet(term, 4));
   }
 
   static put(ref, pattern) {

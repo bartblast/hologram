@@ -1,3 +1,4 @@
+/* eslint-disable hologram/no-term-field-access -- stored records, fact removals and IndexedDB cursors, not terms */
 "use strict";
 
 import Batch from "./batch.mjs";

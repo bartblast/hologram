@@ -1,3 +1,4 @@
+/* eslint-disable hologram/no-term-field-access -- BroadcastChannel message events, not terms */
 "use strict";
 
 import Client from "./client.mjs";

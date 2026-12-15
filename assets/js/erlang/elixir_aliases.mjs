@@ -18,14 +18,16 @@ const Erlang_Elixir_Aliases = {
       ]);
     }
 
-    const normalizedSegments = segments.data.reduce((acc, segment, index) => {
+    const segmentItems = Type.listToArray(segments);
+
+    const normalizedSegments = segmentItems.reduce((acc, segment, index) => {
       if (!Type.isAtom(segment) && !Type.isBinary(segment)) {
         if (acc.length === 0 || acc[0] !== "Elixir") {
           acc.unshift("Elixir");
         }
 
         Interpreter.raiseFunctionClauseError("elixir_aliases", "do_concat", 2, [
-          Type.list(segments.data.slice(index)),
+          Type.list(segmentItems.slice(index)),
           Type.bitstring(acc.join(".")),
         ]);
       }
@@ -35,7 +37,7 @@ const Erlang_Elixir_Aliases = {
       }
 
       let str = Type.isAtom(segment)
-        ? segment.value
+        ? Type.atomToString(segment)
         : Bitstring.toText(segment);
 
       if (str.startsWith("Elixir.")) {
