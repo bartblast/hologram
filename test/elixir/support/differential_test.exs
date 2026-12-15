@@ -4,6 +4,9 @@ defmodule Hologram.Test.DifferentialTest do
   import Hologram.Test.BytecodeRunner
   import Hologram.Test.Differential
 
+  alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.Instructions
+
   @moduletag :tmp_dir
 
   # Each function raises its reason on the BEAM. The setup JS replaces the ones the compiler can't
@@ -158,5 +161,234 @@ defmodule Hologram.Test.DifferentialTest do
   test "a crash is different" do
     assert compare({:ok, 1}, {:crash, "TypeError: x"}) ==
              {:different, {:ok, 1}, {:crash, "TypeError: x"}}
+  end
+
+  # Functions for module runs, each picked with :only.
+  @run_source """
+  -module(differential_test_run).
+  -export([id/1, ignore_pid/1, pair/1, anno/1, rev/1, grow/1, loop/1, die/1]).
+  -spec id(integer()) -> integer().
+  id(X) -> X.
+  -spec ignore_pid(pid()) -> ok.
+  ignore_pid(_P) -> ok.
+  -spec pair(integer()) -> [integer()].
+  pair(X) -> [X, X].
+  -spec anno(integer()) -> term().
+  anno(X) -> erl_anno:new(X).
+  -spec rev([integer()]) -> [integer()].
+  rev(L) -> lists:reverse(L).
+  -spec grow(ok) -> [integer()].
+  grow(_) -> lists:seq(1, 100000000).
+  -spec loop(ok) -> ok.
+  loop(X) -> loop(X).
+  -spec die(ok) -> ok.
+  die(_) -> exit(self(), boom).
+  """
+
+  @planted_setup_js """
+  Interpreter.defineErlangFunction("lists", "reverse", 1, (list) => Type.atom("planted"));
+  """
+
+  defp run_binary, do: compile_erlang(@run_source, [:debug_info])
+
+  defp handcrafted_function(name, body),
+    do: %{name: name, arity: 1, entry: 2, fail: 1, location: nil, body: body}
+
+  test "compilable/2 skips a function it can't compile and its local callers" do
+    module = :differential_test_handcrafted
+
+    beam_file = %BeamFile{
+      module: module,
+      exports: MapSet.new([{:f, 1}, {:g, 1}, {:h, 1}, {:k, 1}, {:module_info, 0}]),
+      functions: [
+        handcrafted_function(:f, [:made_up, :return]),
+        handcrafted_function(:g, [{:call_only, 1, {module, :f, 1}}]),
+        handcrafted_function(:h, [{:call_only, 1, {module, :g, 1}}]),
+        handcrafted_function(:k, [:return]),
+        %{handcrafted_function(:module_info, [:return]) | arity: 0}
+      ]
+    }
+
+    assert {kept, skipped} = compilable(beam_file, [Instructions.Calls])
+
+    assert %{
+             {:f, 1} => {:cant_compile, message},
+             {:g, 1} => {:calls, {:f, 1}},
+             {:h, 1} => {:calls, {:g, 1}}
+           } = skipped
+
+    assert map_size(skipped) == 3
+    assert message =~ "made_up"
+    assert Enum.map(kept.functions, & &1.name) == [:k]
+    assert kept.exports == MapSet.new([{:k, 1}])
+  end
+
+  test "compilable/2 skips C functions and keeps their callers" do
+    {:lists, binary, _file} = :code.get_object_code(:lists)
+
+    {kept, skipped} = compilable(BeamFile.read(binary), families())
+
+    assert skipped[{:keysearch, 3}] == :c_function
+    assert skipped[{:reverse, 2}] == :c_function
+    refute Map.has_key?(skipped, {:reverse, 1})
+    assert MapSet.member?(kept.exports, {:reverse, 1})
+    refute MapSet.member?(kept.exports, {:keysearch, 3})
+  end
+
+  test "a module run skips a function whose args need an unsupported type", %{tmp_dir: tmp_dir} do
+    run = run_module(run_binary(), tmp_dir, only: [{:id, 1}, {:ignore_pid, 1}])
+
+    assert run.skipped_functions == %{{:ignore_pid, 1} => {:unsupported_arg, :pid}}
+    assert run.passed > 0
+    assert run.different == []
+  end
+
+  # lists has no local call to a C function, so a handcrafted lists module makes one.
+  test "compilable/2 keeps a function calling a local C function" do
+    beam_file = %BeamFile{
+      module: :lists,
+      exports: MapSet.new([{:keysearch, 3}, {:caller, 3}]),
+      functions: [
+        %{handcrafted_function(:keysearch, [:made_up]) | arity: 3},
+        %{handcrafted_function(:caller, [{:call_only, 3, {:lists, :keysearch, 3}}]) | arity: 3}
+      ]
+    }
+
+    {kept, skipped} = compilable(beam_file, [Instructions.Calls])
+
+    assert skipped == %{{:keysearch, 3} => :c_function}
+    assert kept.exports == MapSet.new([{:caller, 3}])
+  end
+
+  test "a module run gives such a function only the hand-picked args", %{tmp_dir: tmp_dir} do
+    run =
+      run_module(run_binary(), tmp_dir,
+        only: [{:ignore_pid, 1}],
+        args: %{{:ignore_pid, 1} => [[:a], [:a], [1]]}
+      )
+
+    assert run.skipped_functions == %{}
+    assert run.passed == 2
+  end
+
+  test "a module run skips a function it can't compile", %{tmp_dir: tmp_dir} do
+    families = families() -- [Instructions.Collections]
+    run = run_module(run_binary(), tmp_dir, only: [{:id, 1}, {:pair, 1}], families: families)
+
+    assert %{{:pair, 1} => {:cant_compile, _message}} = run.skipped_functions
+    assert run.passed > 0
+  end
+
+  test "a module run counts the calls reaching a missing function", %{tmp_dir: tmp_dir} do
+    run = run_module(run_binary(), tmp_dir, only: [{:anno, 1}])
+
+    assert %{{:missing, {:erl_anno, :new, 1}} => count} = run.skipped_calls
+    assert count > 0
+    assert run.passed == 0
+  end
+
+  test "a module run reports a known difference as known", %{tmp_dir: tmp_dir} do
+    run =
+      run_module(run_binary(), tmp_dir,
+        only: [{:rev, 1}],
+        known: %{{:rev, 1} => "#0"},
+        setup_js: @planted_setup_js
+      )
+
+    assert run.different == []
+    assert [{{:rev, [_list]}, {:ok, _beam}, {:ok, :planted}} | _known] = run.known
+  end
+
+  # Under the 1 s time limit, so the heap limit dropped the call.
+  test "a module run drops a BEAM call past the heap limit", %{tmp_dir: tmp_dir} do
+    {microseconds, run} =
+      :timer.tc(fn -> run_module(run_binary(), tmp_dir, only: [{:grow, 1}], calls: 1) end)
+
+    assert microseconds < 1_000_000
+
+    assert run.skipped_calls == %{beam_limit: 1}
+    assert run.passed == 0
+  end
+
+  test "a module run drops a BEAM call past the time limit", %{tmp_dir: tmp_dir} do
+    run = run_module(run_binary(), tmp_dir, only: [{:loop, 1}], calls: 1)
+
+    assert run.skipped_calls == %{beam_limit: 1}
+    assert run.passed == 0
+  end
+
+  test "a module run gives a BEAM call killed by an exit signal an exit result", %{
+    tmp_dir: tmp_dir
+  } do
+    # The client has no erlang:self/0, so the JS side returns ok to show the BEAM's result.
+    setup_js = """
+    Interpreter.defineErlangFunction("differential_test_run", "die", 1, (x) => Type.atom("ok"));
+    """
+
+    run = run_module(run_binary(), tmp_dir, only: [{:die, 1}], calls: 1, setup_js: setup_js)
+
+    assert [{{:die, [_arg]}, {:error, :exit, :boom}, {:ok, :ok}}] = run.different
+  end
+
+  test "assert_module_runs_like_beam/3 passes with the skipped functions listed", %{
+    tmp_dir: tmp_dir
+  } do
+    run =
+      assert_module_runs_like_beam(run_binary(), tmp_dir,
+        only: [{:id, 1}, {:ignore_pid, 1}],
+        skipped: [ignore_pid: 1]
+      )
+
+    assert run.passed > 0
+  end
+
+  test "assert_module_runs_like_beam/3 flunks on a difference, with the seed", %{
+    tmp_dir: tmp_dir
+  } do
+    error =
+      assert_raise ExUnit.AssertionError, fn ->
+        assert_module_runs_like_beam(run_binary(), tmp_dir,
+          only: [{:id, 1}, {:rev, 1}],
+          seed: 7,
+          setup_js: @planted_setup_js
+        )
+      end
+
+    assert error.message =~ ":differential_test_run with seed 7"
+    assert error.message =~ "rev(["
+    assert error.message =~ "JS:   {:ok, :planted}"
+  end
+
+  test "assert_module_runs_like_beam/3 flunks on a known entry with no difference", %{
+    tmp_dir: tmp_dir
+  } do
+    assert_raise ExUnit.AssertionError, ~r/known differences gave none, remove them: id\/1/, fn ->
+      assert_module_runs_like_beam(run_binary(), tmp_dir,
+        only: [{:id, 1}],
+        known: %{{:id, 1} => "#0"}
+      )
+    end
+  end
+
+  test "assert_module_runs_like_beam/3 flunks on a skipped function not in the list", %{
+    tmp_dir: tmp_dir
+  } do
+    assert_raise ExUnit.AssertionError, ~r/ignore_pid\/1: {:unsupported_arg, :pid}/, fn ->
+      assert_module_runs_like_beam(run_binary(), tmp_dir, only: [{:id, 1}, {:ignore_pid, 1}])
+    end
+  end
+
+  test "assert_module_runs_like_beam/3 flunks on a listed function that ran", %{
+    tmp_dir: tmp_dir
+  } do
+    assert_raise ExUnit.AssertionError, ~r/listed in :skipped ran, remove them: id\/1/, fn ->
+      assert_module_runs_like_beam(run_binary(), tmp_dir, only: [{:id, 1}], skipped: [id: 1])
+    end
+  end
+
+  test "assert_module_runs_like_beam/3 flunks when no call passed", %{tmp_dir: tmp_dir} do
+    assert_raise ExUnit.AssertionError, ~r/no call passed/, fn ->
+      assert_module_runs_like_beam(run_binary(), tmp_dir, only: [{:anno, 1}])
+    end
   end
 end

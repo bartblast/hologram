@@ -41,6 +41,12 @@ defmodule Hologram.Test.BytecodeRunner do
   ]
 
   @doc """
+  Returns the instruction families the bytecode compiler compiles with.
+  """
+  @spec families() :: [module]
+  def families, do: @families
+
+  @doc """
   Compiles Erlang module source, with its own -module and -export, to a BEAM binary, with extra
   `:compile` options like `:debug_info`.
   """
@@ -153,7 +159,7 @@ defmodule Hologram.Test.BytecodeRunner do
   """
   @spec run_beam_with_stacktrace(binary, [{atom, [term]}]) :: [result_with_stacktrace]
   def run_beam_with_stacktrace(binary, calls) do
-    module = load_binary(binary)
+    module = load_beam(binary)
 
     Enum.map(calls, fn {name, args} ->
       try do
@@ -191,11 +197,17 @@ defmodule Hologram.Test.BytecodeRunner do
     end)
   end
 
-  # Reloading a sticky module, like an OTP one, fails, so a sticky module whose code on the code
-  # path is this binary is only loaded from there, and other code for it can't be run at all. The
-  # VM reports a module as sticky only once it's loaded, so it's loaded from the code path first.
-  defp load_binary(binary) do
+  @doc """
+  Loads the BEAM binary and returns its module. Reloading a sticky module, like an OTP one, fails,
+  so a sticky module whose code on the code path is this binary is only loaded from there, and
+  raises for other code.
+  """
+  @spec load_beam(binary) :: module
+  def load_beam(binary) do
     {:ok, {module, _chunks}} = :beam_lib.chunks(binary, [])
+
+    # The VM reports a module as sticky only once it's loaded, so it's loaded from the code path
+    # first.
     Code.ensure_loaded(module)
     sticky? = :code.is_sticky(module)
 

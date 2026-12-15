@@ -4,7 +4,23 @@ defmodule Hologram.Test.Differential do
   # Compares the results of functions compiled by the bytecode compiler, run on the JS runtime,
   # with the results of the same functions run on the BEAM.
 
+  import ExUnit.Assertions
+
+  alias Hologram.Compiler.Bytecode
+  alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Test.BytecodeRunner
+  alias Hologram.Test.TermGenerator
+
+  @default_calls 50
+
+  @default_seed 2284
+
+  # A BEAM call running longer, or growing its heap past this many words, is dropped.
+  @beam_timeout 1_000
+
+  @beam_max_heap_words 10_000_000
+
+  @max_reported_differences 10
 
   # Stands in for a pid, port, ref or fun on both sides, whose text isn't compared.
   @opaque_marker __MODULE__.Opaque
@@ -15,6 +31,24 @@ defmodule Hologram.Test.Differential do
           :same
           | {:skipped, {:missing, mfa}}
           | {:different, BytecodeRunner.js_result(), BytecodeRunner.js_result()}
+
+  @type skip_reason ::
+          :c_function
+          | {:cant_compile, String.t()}
+          | {:calls, {atom, arity}}
+          | {:unsupported_arg, atom}
+
+  @type difference :: {{atom, [term]}, BytecodeRunner.js_result(), BytecodeRunner.js_result()}
+
+  @type run :: %{
+          module: module,
+          seed: integer,
+          passed: non_neg_integer,
+          different: [difference],
+          known: [difference],
+          skipped_functions: %{{atom, arity} => skip_reason},
+          skipped_calls: %{(:beam_limit | {:missing, mfa}) => pos_integer}
+        }
 
   @doc """
   Compares a `BytecodeRunner.run_beam_with_stacktrace/2` result with a `BytecodeRunner.run_js/4`
@@ -142,4 +176,389 @@ defmodule Hologram.Test.Differential do
   defp walk_tail(tail, fun) when is_list(tail), do: walk(tail, fun)
 
   defp walk_tail(tail, fun), do: fun.(tail)
+
+  @doc """
+  Splits the BEAM file's functions, without module_info/0,1, into the ones the bytecode compiler
+  can compile with the families and the skipped ones. Returns the BEAM file with the kept
+  functions, its exports shrunk to theirs, and a map of each skipped function to its reason:
+
+    * `:c_function` - the BEAM implements it in C, so it stays hand-written. Its callers are kept,
+      since they reach the hand-written function
+    * `{:cant_compile, message}` - compiling the function alone raised `Hologram.CompileError`
+    * `{:calls, {name, arity}}` - the function refers to a skipped local function
+  """
+  @spec compilable(BeamFile.t(), [module]) :: {BeamFile.t(), %{{atom, arity} => skip_reason}}
+  def compilable(%BeamFile{module: module} = beam_file, families) do
+    functions =
+      Enum.reject(beam_file.functions, &({&1.name, &1.arity} in [module_info: 0, module_info: 1]))
+
+    {c_functions, others} =
+      Enum.split_with(functions, &:erlang.is_builtin(module, &1.name, &1.arity))
+
+    cant_compile =
+      for function <- others,
+          reason = compile_error(beam_file, function, families),
+          into: %{},
+          do: {{function.name, function.arity}, reason}
+
+    own = MapSet.new(others, &{&1.name, &1.arity})
+    deps = Map.new(others, &{{&1.name, &1.arity}, local_refs(&1.body, module, own)})
+    skipped = close_skipped(cant_compile, deps)
+
+    kept = Enum.reject(others, &Map.has_key?(skipped, {&1.name, &1.arity}))
+    kept_keys = MapSet.new(kept, &{&1.name, &1.arity})
+
+    kept_beam_file = %{
+      beam_file
+      | functions: kept,
+        exports: MapSet.intersection(beam_file.exports, kept_keys)
+    }
+
+    c_skipped = Map.new(c_functions, &{{&1.name, &1.arity}, :c_function})
+
+    {kept_beam_file, Map.merge(skipped, c_skipped)}
+  end
+
+  @doc """
+  Runs the module's exported functions on the BEAM and, compiled by the bytecode compiler, on the
+  JS runtime, with args generated from their specs by `Hologram.Test.TermGenerator`, and compares
+  each call's results with `compare/2`. Takes a module, whose BEAM file is read from the code
+  path, or a BEAM binary with debug info.
+
+  Skips the functions `compilable/2` skips and those the generator can't build args for, and drops
+  the calls that run longer than 1 s or grow their heap past 10 M words on the BEAM. Options:
+
+    * `:calls` - the most calls generated per function, before deduplication (default: 50)
+    * `:seed` - the generator's seed (default: 2284)
+    * `:families` - the instruction families to compile with (default: the real ones)
+    * `:only` - the `{name, arity}` functions to run (default: every export)
+    * `:args` - a map of `{name, arity}` to arg lists added to the generated ones. A function the
+      generator can't build args for runs only these
+    * `:known` - a map of `{name, arity}` to the issue of a known difference, like `"#1821"`. The
+      function's differences are reported as known
+    * `:skipped` - the `name: arity` functions the run may skip, checked by
+      `assert_module_runs_like_beam/3` and ignored here
+    * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
+  """
+  @spec run_module(module | binary, Path.t(), keyword) :: run
+  def run_module(module_or_binary, tmp_dir, opts \\ []) do
+    opts =
+      Keyword.validate!(opts,
+        calls: @default_calls,
+        seed: @default_seed,
+        families: BytecodeRunner.families(),
+        only: nil,
+        args: %{},
+        known: %{},
+        skipped: [],
+        setup_js: ""
+      )
+
+    binary = object_code!(module_or_binary)
+    module = BytecodeRunner.load_beam(binary)
+    beam_file = BeamFile.read(binary)
+    only = only_filter(opts[:only])
+
+    {kept_beam_file, compile_skipped} = compilable(beam_file, opts[:families])
+
+    generated =
+      kept_beam_file.exports
+      |> Enum.sort()
+      |> Enum.filter(only)
+      |> Enum.map(&{&1, function_calls(binary, &1, opts)})
+
+    calls = for {_function, {:ok, function_calls}} <- generated, call <- function_calls, do: call
+
+    unsupported =
+      for {function, {:unsupported, form}} <- generated,
+          into: %{},
+          do: {function, {:unsupported_arg, form}}
+
+    skipped_functions =
+      compile_skipped
+      |> Map.filter(fn {function, _reason} ->
+        MapSet.member?(beam_file.exports, function) and only.(function)
+      end)
+      |> Map.merge(unsupported)
+
+    {beam_calls, beam_results, limit_hits} = run_beam_limited(module, calls)
+    js_results = run_js_calls(kept_beam_file, beam_calls, tmp_dir, opts)
+
+    initial = %{
+      module: module,
+      seed: opts[:seed],
+      passed: 0,
+      different: [],
+      known: [],
+      skipped_functions: skipped_functions,
+      skipped_calls: if(limit_hits > 0, do: %{beam_limit: limit_hits}, else: %{})
+    }
+
+    [beam_calls, beam_results, js_results]
+    |> Enum.zip()
+    |> Enum.reduce(initial, &tally(&1, &2, opts[:known]))
+    |> Map.update!(:different, &Enum.reverse/1)
+    |> Map.update!(:known, &Enum.reverse/1)
+  end
+
+  @doc """
+  Runs the module with `run_module/3` and flunks, printing the seed, when a call gives different
+  results (showing the first 10), when a `:known` function gave no difference, when a function
+  missing from `:skipped` is skipped or a listed one isn't (C functions are always skipped and
+  needn't be listed), or when no call passed. Takes the options of `run_module/3`.
+  """
+  @spec assert_module_runs_like_beam(module | binary, Path.t(), keyword) :: run
+  def assert_module_runs_like_beam(module_or_binary, tmp_dir, opts \\ []) do
+    run = run_module(module_or_binary, tmp_dir, opts)
+    only = only_filter(Keyword.get(opts, :only))
+    header = "#{inspect(run.module)} with seed #{run.seed}"
+
+    if run.different != [] do
+      flunk(
+        "#{header}: #{length(run.different)} calls gave different results on the BEAM and on JS" <>
+          format_differences(run.different)
+      )
+    end
+
+    stale_known =
+      opts
+      |> Keyword.get(:known, %{})
+      |> Map.keys()
+      |> Enum.filter(fn function ->
+        only.(function) and not Enum.any?(run.known, &(call_function(&1) == function))
+      end)
+      |> Enum.sort()
+
+    if stale_known != [] do
+      flunk(
+        "#{header}: known differences gave none, remove them: #{format_functions(stale_known)}"
+      )
+    end
+
+    check_skipped(run, header, Keyword.get(opts, :skipped, []), only)
+
+    if run.passed == 0 do
+      flunk("#{header}: no call passed")
+    end
+
+    run
+  end
+
+  defp check_skipped(run, header, skipped_opt, only) do
+    listed =
+      skipped_opt
+      |> MapSet.new()
+      |> MapSet.filter(only)
+
+    skipped = Map.reject(run.skipped_functions, &match?({_function, :c_function}, &1))
+
+    unlisted =
+      skipped
+      |> Map.reject(fn {function, _reason} -> MapSet.member?(listed, function) end)
+      |> Enum.sort()
+
+    if unlisted != [] do
+      lines =
+        Enum.map_join(unlisted, "\n", fn {function, reason} ->
+          "  #{format_function(function)}: #{inspect(reason)}"
+        end)
+
+      flunk("#{header}: functions skipped without being listed in :skipped:\n#{lines}")
+    end
+
+    stale =
+      listed
+      |> Enum.reject(&Map.has_key?(run.skipped_functions, &1))
+      |> Enum.sort()
+
+    if stale != [] do
+      flunk(
+        "#{header}: functions listed in :skipped ran, remove them: #{format_functions(stale)}"
+      )
+    end
+  end
+
+  defp object_code!(binary) when is_binary(binary), do: binary
+
+  defp object_code!(module) when is_atom(module) do
+    case :code.get_object_code(module) do
+      {^module, binary, _file} -> binary
+      :error -> raise ArgumentError, "can't find the BEAM file of #{inspect(module)}"
+    end
+  end
+
+  defp run_js_calls(_beam_file, [], _tmp_dir, _opts), do: []
+
+  defp run_js_calls(beam_file, calls, tmp_dir, opts),
+    do:
+      BytecodeRunner.run_js(beam_file, calls, tmp_dir, Keyword.take(opts, [:families, :setup_js]))
+
+  defp tally({{name, args} = call, beam_result, js_result}, run, known) do
+    case compare(beam_result, js_result) do
+      :same ->
+        %{run | passed: run.passed + 1}
+
+      {:skipped, reason} ->
+        %{run | skipped_calls: Map.update(run.skipped_calls, reason, 1, &(&1 + 1))}
+
+      {:different, beam, js} ->
+        key = if Map.has_key?(known, {name, length(args)}), do: :known, else: :different
+        Map.update!(run, key, &[{call, beam, js} | &1])
+    end
+  end
+
+  defp only_filter(nil), do: fn _function -> true end
+
+  defp only_filter(only), do: &(&1 in only)
+
+  # The returned message when compiling the function alone raises Hologram.CompileError, else nil.
+  # A local call to an absent function goes through the module global, so the function compiles
+  # alone.
+  defp compile_error(beam_file, function, families) do
+    Bytecode.compile(%{beam_file | functions: [function]}, families)
+    nil
+  rescue
+    error in Hologram.CompileError -> {:cant_compile, Exception.message(error)}
+  end
+
+  # The local functions an instruction refers to, as a {module, name, arity} tuple anywhere in it:
+  # local calls, and later local funs. External calls are {:extfunc, module, name, arity}.
+  defp local_refs(term, module, own) do
+    term
+    |> collect_local_refs(module, own, [])
+    |> Enum.reverse()
+    |> Enum.uniq()
+  end
+
+  defp collect_local_refs({module, name, arity}, module, own, acc)
+       when is_atom(name) and is_integer(arity) do
+    if MapSet.member?(own, {name, arity}), do: [{name, arity} | acc], else: acc
+  end
+
+  defp collect_local_refs(term, module, own, acc) when is_tuple(term),
+    do: collect_local_refs(Tuple.to_list(term), module, own, acc)
+
+  defp collect_local_refs([head | tail], module, own, acc),
+    do: collect_local_refs(tail, module, own, collect_local_refs(head, module, own, acc))
+
+  defp collect_local_refs(_term, _module, _own, acc), do: acc
+
+  # Skips every function that refers to a skipped one, until no more get skipped.
+  defp close_skipped(skipped, deps) do
+    newly_skipped =
+      for {function, refs} <- deps,
+          not Map.has_key?(skipped, function),
+          ref = Enum.find(refs, &Map.has_key?(skipped, &1)),
+          into: %{},
+          do: {function, {:calls, ref}}
+
+    if newly_skipped == %{},
+      do: skipped,
+      else: close_skipped(Map.merge(skipped, newly_skipped), deps)
+  end
+
+  defp function_calls(binary, {name, _arity} = function, opts) do
+    extra_args = Map.get(opts[:args], function, [])
+    generated = TermGenerator.generate_args(binary, function, opts[:calls], opts[:seed])
+
+    case {generated, extra_args} do
+      {{:ok, args}, _extra_args} ->
+        {:ok, calls_of(name, args ++ extra_args)}
+
+      {{:unsupported, _form}, [_arg | _args]} ->
+        {:ok, calls_of(name, extra_args)}
+
+      {{:unsupported, form}, []} ->
+        {:unsupported, form}
+    end
+  end
+
+  defp calls_of(name, args_lists) do
+    args_lists
+    |> Enum.uniq()
+    |> Enum.map(&{name, &1})
+  end
+
+  # Runs each call in its own process, killed past the time or heap limit. Returns the calls that
+  # finished, their results and the number of dropped calls.
+  defp run_beam_limited(module, calls) do
+    {finished, limit_hits} =
+      Enum.reduce(calls, {[], 0}, fn call, {finished, limit_hits} ->
+        case run_beam_call(module, call) do
+          {:ok, result} -> {[{call, result} | finished], limit_hits}
+          :beam_limit -> {finished, limit_hits + 1}
+        end
+      end)
+
+    {beam_calls, beam_results} =
+      finished
+      |> Enum.reverse()
+      |> Enum.unzip()
+
+    {beam_calls, beam_results, limit_hits}
+  end
+
+  defp run_beam_call(module, {name, args}) do
+    parent = self()
+    ref = make_ref()
+
+    {pid, monitor} =
+      :erlang.spawn_opt(
+        fn -> send(parent, {ref, apply_call(module, name, args)}) end,
+        [
+          :monitor,
+          max_heap_size: %{size: @beam_max_heap_words, kill: true, error_logger: false}
+        ]
+      )
+
+    receive do
+      {^ref, result} ->
+        Process.demonitor(monitor, [:flush])
+        {:ok, result}
+
+      {:DOWN, ^monitor, :process, ^pid, :killed} ->
+        :beam_limit
+
+      # An exit signal, like from exit(self(), reason), which the call can't catch.
+      {:DOWN, ^monitor, :process, ^pid, reason} ->
+        {:ok, {:error, :exit, reason, []}}
+    after
+      @beam_timeout ->
+        Process.exit(pid, :kill)
+
+        receive do
+          {:DOWN, ^monitor, :process, ^pid, _reason} -> :ok
+        end
+
+        # The result can arrive between the timeout and the kill.
+        receive do
+          {^ref, _result} -> :ok
+        after
+          0 -> :ok
+        end
+
+        :beam_limit
+    end
+  end
+
+  defp apply_call(module, name, args) do
+    {:ok, apply(module, name, args)}
+  catch
+    kind, reason -> {:error, kind, reason, __STACKTRACE__}
+  end
+
+  defp call_function({{name, args}, _beam, _js}), do: {name, length(args)}
+
+  defp format_differences(differences) do
+    differences
+    |> Enum.take(@max_reported_differences)
+    |> Enum.map_join(fn {{name, args}, beam, js} ->
+      "\n\n  #{name}(#{Enum.map_join(args, ", ", &inspect/1)})" <>
+        "\n    BEAM: #{inspect(beam)}\n    JS:   #{inspect(js)}"
+    end)
+  end
+
+  defp format_functions(functions), do: Enum.map_join(functions, ", ", &format_function/1)
+
+  defp format_function({name, arity}), do: "#{name}/#{arity}"
 end
