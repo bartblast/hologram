@@ -1106,6 +1106,16 @@ defmodule Hologram.ExJsConsistency.Erlang.StringTest do
       assert :string.titlecase([64_256 | <<>>]) == ~c"Ff"
     end
 
+    # Section: with proper list whose element after a ligature is a binary
+
+    test "doesn't group a ligature before a binary that isn't valid UTF-8" do
+      assert :string.titlecase([64_256, <<255>>]) == [70, 102, <<255>>]
+    end
+
+    test "doesn't group a ligature before a valid binary" do
+      assert :string.titlecase([64_256, "b"]) == [70, 102, "b"]
+    end
+
     # Section: with nested list
 
     test "processes nested list with single integer, rest is single integer" do

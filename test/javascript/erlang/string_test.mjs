@@ -2167,6 +2167,52 @@ describe("Erlang_String", () => {
       });
     });
 
+    describe("with proper list whose element after a ligature is a binary", () => {
+      it("doesn't group a ligature before a binary that isn't valid UTF-8, binary never read as text", () => {
+        const input = Type.list([
+          Type.integer(64_256),
+          Bitstring.fromBytes([255]),
+        ]);
+
+        const result = titlecase(input);
+
+        assert.deepStrictEqual(
+          result,
+          Type.list([
+            Type.integer(70),
+            Type.integer(102),
+            Bitstring.fromBytes([255]),
+          ]),
+        );
+      });
+
+      it("doesn't group a ligature before a binary that isn't valid UTF-8, binary already read as text", () => {
+        const element = Bitstring.fromBytes([255]);
+        Bitstring.toText(element);
+
+        const input = Type.list([Type.integer(64_256), element]);
+        const result = titlecase(input);
+
+        const expectedElement = Bitstring.fromBytes([255]);
+        Bitstring.toText(expectedElement);
+
+        assert.deepStrictEqual(
+          result,
+          Type.list([Type.integer(70), Type.integer(102), expectedElement]),
+        );
+      });
+
+      it("doesn't group a ligature before a valid binary", () => {
+        const input = Type.list([Type.integer(64_256), Type.bitstring("b")]);
+        const result = titlecase(input);
+
+        assert.deepStrictEqual(
+          result,
+          Type.list([Type.integer(70), Type.integer(102), Type.bitstring("b")]),
+        );
+      });
+    });
+
     describe("with nested list", () => {
       it("processes nested list with single integer, rest is single integer", () => {
         const input = Type.list([
