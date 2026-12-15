@@ -84,18 +84,23 @@ export class MissingFunction extends Error {
   }
 }
 
-// Puts a stub throwing MissingFunction in place of each [module, function, arity] import the
-// module global lacks, creating the global as a module proxy when there's none, so its other
-// functions still raise undef. Checked with `in`, since reading a missing function from a module
-// proxy raises UndefinedFunctionError. A stub is exported, so apply/3 reaches it too.
-export function installMissingImportStubs(imports) {
-  for (const [module, functionName, arity] of imports) {
-    const moduleJsName = Interpreter.moduleJsName(module);
+// Creates a module proxy for each imported module without a module global, so a call to a
+// function the client lacks raises undef rather than ReferenceError, then puts a stub throwing
+// MissingFunction in place of each [module, function, arity] import the module global lacks.
+// Checked with `in`, since reading a missing function from a module proxy raises
+// UndefinedFunctionError. A stub is exported, so apply/3 reaches it too.
+export function installMissingImportStubs(modules, stubbedImports) {
+  for (const module of modules) {
+    Interpreter.maybeInitModuleProxy(
+      module,
+      Interpreter.moduleJsName(module),
+      "erlang",
+    );
+  }
+
+  for (const [module, functionName, arity] of stubbedImports) {
     const key = `${functionName}/${arity}`;
-
-    Interpreter.maybeInitModuleProxy(module, moduleJsName, "erlang");
-
-    const moduleGlobal = globalThis[moduleJsName];
+    const moduleGlobal = globalThis[Interpreter.moduleJsName(module)];
 
     if (!(key in moduleGlobal)) {
       moduleGlobal[key] = () => {

@@ -241,6 +241,22 @@ defmodule Hologram.Test.BytecodeRunnerTest do
            ] = run_js(binary, [{:f, []}], tmp_dir)
   end
 
+  test "a call to a module the BEAM lacks raises undef", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(bytecode_runner_test_absent_module).
+    -export([f/0]).
+    f() -> bytecode_runner_test_nowhere:h().
+    """
+
+    binary = compile_erlang(source)
+    assert [{:error, :error, :undef}] = run_beam(binary, [{:f, []}])
+
+    assert [
+             {:error, :error,
+              %UndefinedFunctionError{module: :bytecode_runner_test_nowhere, function: :h}}
+           ] = run_js(binary, [{:f, []}], tmp_dir)
+  end
+
   test "run_beam/2 runs an OTP module without loading it again" do
     {:ordsets, binary, _file} = :code.get_object_code(:ordsets)
 

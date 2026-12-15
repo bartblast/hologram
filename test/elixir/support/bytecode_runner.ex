@@ -88,7 +88,7 @@ defmodule Hologram.Test.BytecodeRunner do
     * `{:crash, "Name: message"}` - any other JS exception, which leaves the later calls running
 
   A function the module imports and the BEAM lacks isn't stubbed, so calling it raises undef like
-  on the BEAM. An arg is any term `Hologram.Compiler.Bytecode.Constant.encode/1` takes, or
+  on the BEAM, also when the BEAM lacks its whole module. An arg is any term `Hologram.Compiler.Bytecode.Constant.encode/1` takes, or
   `{:js, expression}` for pids, ports, refs and funs, which come back as
   `{:js_term, type, inspect_text}`. A failed node run raises with node's output, and a run past
   the timeout kills node and raises. Options:
@@ -102,6 +102,13 @@ defmodule Hologram.Test.BytecodeRunner do
     beam_file = without_module_info(beam_file(binary_or_beam_file))
     module_js = Bytecode.compile(beam_file, Keyword.get(opts, :families, @families))
 
+    imports = beam_file.imports ++ absent_local_calls(beam_file)
+
+    import_modules =
+      imports
+      |> Enum.map(&elem(&1, 0))
+      |> Enum.uniq()
+
     script_path = Path.join(tmp_dir, "run.mjs")
 
     File.write!(
@@ -110,7 +117,8 @@ defmodule Hologram.Test.BytecodeRunner do
         beam_file.module,
         module_js,
         Keyword.get(opts, :setup_js, ""),
-        Enum.filter(beam_file.imports ++ absent_local_calls(beam_file), &beam_has_function?/1),
+        import_modules,
+        Enum.filter(imports, &beam_has_function?/1),
         calls
       )
     )
@@ -356,7 +364,7 @@ defmodule Hologram.Test.BytecodeRunner do
     System.find_executable("node") || raise "node is not on the PATH"
   end
 
-  defp script_js(module, module_js, setup_js, imports, calls) do
+  defp script_js(module, module_js, setup_js, import_modules, stubbed_imports, calls) do
     calls_js =
       Enum.map_join(calls, ",\n", fn {name, args} ->
         args_js = Enum.map_join(args, ", ", &arg_js/1)
@@ -375,7 +383,10 @@ defmodule Hologram.Test.BytecodeRunner do
 
     #{module_js}
     #{setup_js}
-    installMissingImportStubs(#{Jason.encode!(Enum.map(imports, &mfa_json/1))});
+    installMissingImportStubs(
+      #{Jason.encode!(Enum.map(import_modules, &Atom.to_string/1))},
+      #{Jason.encode!(Enum.map(stubbed_imports, &mfa_json/1))}
+    );
 
     runCalls(#{Jason.encode!(Atom.to_string(module))}, [
     #{calls_js}
