@@ -304,6 +304,48 @@ const Erlang_Math = {
   // End log/1
   // Deps: []
 
+  // Start log10/1
+  "log10/1": (number) => {
+    if (!Type.isNumber(number)) {
+      Interpreter.raiseBifError("badarg", "math", "log10", [number]);
+    }
+
+    const value = Type.isInteger(number)
+      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      : Type.floatToNumber(number);
+
+    const result = Number.isFinite(value) ? Math.log10(value) : NaN;
+
+    if (!Number.isFinite(result)) {
+      Interpreter.raiseBifError("badarith", "math", "log10", [number]);
+    }
+
+    return Type.float(result);
+  },
+  // End log10/1
+  // Deps: []
+
+  // Start log2/1
+  "log2/1": (number) => {
+    if (!Type.isNumber(number)) {
+      Interpreter.raiseBifError("badarg", "math", "log2", [number]);
+    }
+
+    const value = Type.isInteger(number)
+      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      : Type.floatToNumber(number);
+
+    const result = Number.isFinite(value) ? Math.log2(value) : NaN;
+
+    if (!Number.isFinite(result)) {
+      Interpreter.raiseBifError("badarith", "math", "log2", [number]);
+    }
+
+    return Type.float(result);
+  },
+  // End log2/1
+  // Deps: []
+
   // Start pi/0
   "pi/0": () => {
     return Type.float(Math.PI);

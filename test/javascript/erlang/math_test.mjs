@@ -1254,6 +1254,178 @@ describe("Erlang_Math", () => {
     });
   });
 
+  describe("log10/1", () => {
+    const log10 = Erlang_Math["log10/1"];
+
+    it("float", () => {
+      const result = log10(Type.float(100.0));
+
+      assert.deepStrictEqual(result, Type.float(2.0));
+    });
+
+    it("integer", () => {
+      const result = log10(Type.integer(1000));
+
+      assert.deepStrictEqual(result, Type.float(3.0));
+    });
+
+    it("zero", () => {
+      for (const zero of [Type.integer(0), Type.float(0.0), Type.float(-0.0)]) {
+        assertBoxedError(
+          () => log10(zero),
+          "ArithmeticError",
+          "bad argument in arithmetic expression",
+        );
+      }
+    });
+
+    it("negative float", () => {
+      assertBoxedError(
+        () => log10(Type.float(-2.5)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
+    });
+
+    it("negative integer", () => {
+      assertBoxedError(
+        () => log10(Type.integer(-8)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
+    });
+
+    it("integer too big for a float", () => {
+      assertBoxedError(
+        () => log10(Type.integer(2n ** 1100n)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
+    });
+
+    it("non-number argument", () => {
+      assertBoxedError(
+        () => log10(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a number"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        log10(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        mathErrorFrame("log10", Type.list([Type.atom("abc")])),
+      ]);
+    });
+
+    it("error frame carries args and error_info for zero", () => {
+      let caught;
+
+      try {
+        log10(Type.integer(0));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        mathErrorFrame("log10", Type.list([Type.integer(0)])),
+      ]);
+    });
+  });
+
+  describe("log2/1", () => {
+    const log2 = Erlang_Math["log2/1"];
+
+    it("float", () => {
+      const result = log2(Type.float(0.25));
+
+      assert.deepStrictEqual(result, Type.float(-2.0));
+    });
+
+    it("integer", () => {
+      const result = log2(Type.integer(8));
+
+      assert.deepStrictEqual(result, Type.float(3.0));
+    });
+
+    it("zero", () => {
+      for (const zero of [Type.integer(0), Type.float(0.0), Type.float(-0.0)]) {
+        assertBoxedError(
+          () => log2(zero),
+          "ArithmeticError",
+          "bad argument in arithmetic expression",
+        );
+      }
+    });
+
+    it("negative float", () => {
+      assertBoxedError(
+        () => log2(Type.float(-2.5)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
+    });
+
+    it("negative integer", () => {
+      assertBoxedError(
+        () => log2(Type.integer(-8)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
+    });
+
+    it("integer too big for a float", () => {
+      assertBoxedError(
+        () => log2(Type.integer(2n ** 1100n)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
+    });
+
+    it("non-number argument", () => {
+      assertBoxedError(
+        () => log2(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a number"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        log2(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        mathErrorFrame("log2", Type.list([Type.atom("abc")])),
+      ]);
+    });
+
+    it("error frame carries args and error_info for zero", () => {
+      let caught;
+
+      try {
+        log2(Type.integer(0));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        mathErrorFrame("log2", Type.list([Type.integer(0)])),
+      ]);
+    });
+  });
+
   describe("pi/0", () => {
     it("returns the ratio of a circle's circumference to its diameter", () => {
       const result = Erlang_Math["pi/0"]();

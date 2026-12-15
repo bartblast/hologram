@@ -979,6 +979,138 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
     end
   end
 
+  describe "log10/1" do
+    test "float" do
+      number = wrap_term(100.0)
+      assert :math.log10(number) == 2.0
+    end
+
+    test "integer" do
+      number = wrap_term(1000)
+      assert :math.log10(number) == 3.0
+    end
+
+    test "zero" do
+      for zero <- [0, 0.0, -0.0] do
+        assert_error ArithmeticError,
+                     "bad argument in arithmetic expression",
+                     {:math, :log10, [zero]}
+      end
+    end
+
+    test "negative float" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :log10, [-2.5]}
+    end
+
+    test "negative integer" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :log10, [-8]}
+    end
+
+    test "integer too big for a float" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :log10, [Integer.pow(2, 1100)]}
+    end
+
+    test "non-number argument" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a number"),
+                   {:math, :log10, [:abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :math.log10(:abc)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :log10, [:abc], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+
+    test "error frame carries args and error_info for zero" do
+      top_frame =
+        try do
+          :math.log10(0)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :log10, [0], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+  end
+
+  describe "log2/1" do
+    test "float" do
+      number = wrap_term(0.25)
+      assert :math.log2(number) == -2.0
+    end
+
+    test "integer" do
+      number = wrap_term(8)
+      assert :math.log2(number) == 3.0
+    end
+
+    test "zero" do
+      for zero <- [0, 0.0, -0.0] do
+        assert_error ArithmeticError,
+                     "bad argument in arithmetic expression",
+                     {:math, :log2, [zero]}
+      end
+    end
+
+    test "negative float" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :log2, [-2.5]}
+    end
+
+    test "negative integer" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :log2, [-8]}
+    end
+
+    test "integer too big for a float" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :log2, [Integer.pow(2, 1100)]}
+    end
+
+    test "non-number argument" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a number"),
+                   {:math, :log2, [:abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :math.log2(:abc)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :log2, [:abc], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+
+    test "error frame carries args and error_info for zero" do
+      top_frame =
+        try do
+          :math.log2(0)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :log2, [0], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+  end
+
   describe "pi/0" do
     test "returns the ratio of a circle's circumference to its diameter" do
       assert :math.pi() == 3.141592653589793
