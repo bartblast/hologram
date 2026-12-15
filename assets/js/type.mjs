@@ -22,6 +22,9 @@ const TERM_TYPES = new Set([
   "tuple",
 ]);
 
+const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+
 export default class Type {
   static actionStruct(data = {}) {
     let {name, params, target, delay} = data;
@@ -276,7 +279,7 @@ export default class Type {
   }
 
   static encodeMapKey(term) {
-    switch (term.type) {
+    switch (Type.typeOf(term)) {
       case "anonymous_function":
         return Type.#encodeAnonymousFunctionTypeMapKey(term);
 
@@ -362,22 +365,46 @@ export default class Type {
     return {type: "list", data: data, isProper: false};
   }
 
+  // An integer term is a JS number inside the safe integer range (never -0) and a BigInt
+  // outside it, so two equal integers are ===. Takes a number, a BigInt or a numeric string.
   static integer(value) {
+    if (typeof value === "number" && Number.isSafeInteger(value)) {
+      return value + 0;
+    }
+
     if (typeof value !== "bigint") {
       value = BigInt(value);
     }
 
-    return {type: "integer", value: value};
+    return Type.#integerFromBigInt(value);
   }
 
   // Returns the integer as a BigInt, for BigInt arithmetic.
+  // Also reads a float term's value as it is, for callers that pass one unchecked.
   static integerToBigInt(integer) {
+    if (typeof integer === "bigint") {
+      return integer;
+    }
+
+    if (typeof integer === "number") {
+      return BigInt(integer);
+    }
+
     return integer.value;
   }
 
   // Returns the integer as a JS number, for indexes, sizes and Math. Beyond 2^53 it loses
   // precision, but comparing against a small constant, e.g. integerToNumber(x) === 1, stays exact.
+  // Also reads a float term's value, for callers that pass one unchecked.
   static integerToNumber(integer) {
+    if (typeof integer === "number") {
+      return integer;
+    }
+
+    if (typeof integer === "bigint") {
+      return Number(integer);
+    }
+
     return Number(integer.value);
   }
 
@@ -417,7 +444,9 @@ export default class Type {
     }
 
     return term.data.every(
-      (elem) => Type.isInteger(elem) && Bitstring.validateCodePoint(elem.value),
+      (elem) =>
+        Type.isInteger(elem) &&
+        Bitstring.validateCodePoint(Type.integerToNumber(elem)),
     );
   }
 
@@ -461,8 +490,13 @@ export default class Type {
     return Type.isList(term) && term.isProper === false;
   }
 
+  // Only canonical integers: a non-integer number or a BigInt inside the safe range isn't a term.
   static isInteger(term) {
-    return term.type === "integer";
+    return (
+      (typeof term === "number" && Number.isSafeInteger(term)) ||
+      (typeof term === "bigint" &&
+        (term < MIN_SAFE_BIGINT || term > MAX_SAFE_BIGINT))
+    );
   }
 
   static isKeywordList(term) {
@@ -714,13 +748,13 @@ export default class Type {
     let value1, value2;
 
     if (type === "float" && Type.isInteger(term1)) {
-      value1 = Type.float(Number(term1.value));
+      value1 = Type.float(Type.integerToNumber(term1));
     } else {
       value1 = term1;
     }
 
     if (type === "float" && Type.isInteger(term2)) {
-      value2 = Type.float(Number(term2.value));
+      value2 = Type.float(Type.integerToNumber(term2));
     } else {
       value2 = term2;
     }
@@ -812,7 +846,7 @@ export default class Type {
   // and loose == between number terms (JS orders and loosely compares numbers and BigInts
   // exactly across both). Never use it for === or arithmetic, where the two kinds don't mix.
   static numberValue(term) {
-    return term.value;
+    return Type.isInteger(term) ? term : term.value;
   }
 
   static pid(node, segments, origin = "server") {
@@ -887,8 +921,13 @@ export default class Type {
   }
 
   // Returns the term's type name, e.g. "atom" or "tuple", for switch statements that dispatch
-  // on it, or undefined for anything that is not a term (null, JS values, pattern nodes).
+  // on it, or undefined for anything that is not a term (null, JS values that aren't canonical
+  // integers, pattern nodes). Integers are raw JS numbers and BigInts, see integer().
   static typeOf(value) {
+    if (Type.isInteger(value)) {
+      return "integer";
+    }
+
     const type = value?.type;
 
     return TERM_TYPES.has(type) ? type : undefined;
@@ -973,6 +1012,10 @@ export default class Type {
   }
 
   static #encodePrimitiveTypeMapKey(term) {
+    if (Type.isInteger(term)) {
+      return `integer(${term})`;
+    }
+
     return `${term.type}(${term.value})`;
   }
 
@@ -987,5 +1030,11 @@ export default class Type {
 
   static #getOption(options, key) {
     return typeof options[key] !== "undefined" ? options[key] : null;
+  }
+
+  static #integerFromBigInt(value) {
+    return value >= MIN_SAFE_BIGINT && value <= MAX_SAFE_BIGINT
+      ? Number(value)
+      : value;
   }
 }

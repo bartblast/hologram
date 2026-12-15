@@ -256,7 +256,7 @@ describe("Type", () => {
       });
 
       const expected = {
-        value: {type: "integer", value: 123n},
+        value: 123,
         type: "integer",
         size: null,
         unit: null,
@@ -277,7 +277,7 @@ describe("Type", () => {
       });
 
       const expected = {
-        value: {type: "integer", value: 123n},
+        value: 123,
         type: "integer",
         size: Type.integer(8),
         unit: 3n,
@@ -295,7 +295,7 @@ describe("Type", () => {
       });
 
       const expected = {
-        value: {type: "integer", value: 123n},
+        value: 123,
         type: "integer",
         size: null,
         unit: null,
@@ -698,6 +698,11 @@ describe("Type", () => {
       const result = Type.encodeMapKey(integer);
 
       assert.equal(result, "integer(123)");
+    });
+
+    it("encodes boxed integer value past 2^53 as map key", () => {
+      const result = Type.encodeMapKey(Type.integer(9007199254740993n));
+      assert.equal(result, "integer(9007199254740993)");
     });
 
     it("encodes empty boxed list value as map key", () => {
@@ -1154,18 +1159,61 @@ describe("Type", () => {
   });
 
   describe("integer()", () => {
-    it("returns boxed integer value given JavaScript integer", () => {
-      const result = Type.integer(1);
-      const expected = {type: "integer", value: 1n};
-
-      assert.deepStrictEqual(result, expected);
+    it("safe number stays a number", () => {
+      assert.strictEqual(Type.integer(1), 1);
     });
 
-    it("returns boxed integer value given JavaScript bigint", () => {
-      const result = Type.integer(1n);
-      const expected = {type: "integer", value: 1n};
+    it("max safe number", () => {
+      assert.strictEqual(Type.integer(2 ** 53 - 1), 2 ** 53 - 1);
+    });
 
-      assert.deepStrictEqual(result, expected);
+    it("min safe number", () => {
+      assert.strictEqual(Type.integer(-(2 ** 53 - 1)), -(2 ** 53 - 1));
+    });
+
+    it("number past 2^53 becomes a BigInt", () => {
+      assert.strictEqual(Type.integer(2 ** 53), 2n ** 53n);
+    });
+
+    it("negative zero becomes zero", () => {
+      assert.isTrue(Object.is(Type.integer(-0), 0));
+    });
+
+    it("non-integer number throws RangeError", () => {
+      assert.throws(() => Type.integer(1.5), RangeError);
+    });
+
+    it("BigInt inside the safe range becomes a number", () => {
+      assert.strictEqual(Type.integer(1n), 1);
+    });
+
+    it("max safe BigInt becomes a number", () => {
+      assert.strictEqual(Type.integer(2n ** 53n - 1n), 2 ** 53 - 1);
+    });
+
+    it("min safe BigInt becomes a number", () => {
+      assert.strictEqual(Type.integer(-(2n ** 53n - 1n)), -(2 ** 53 - 1));
+    });
+
+    it("BigInt past 2^53 stays a BigInt", () => {
+      assert.strictEqual(Type.integer(2n ** 53n), 2n ** 53n);
+    });
+
+    it("negative BigInt past -2^53 stays a BigInt", () => {
+      assert.strictEqual(Type.integer(-(2n ** 53n)), -(2n ** 53n));
+    });
+
+    it("numeric string", () => {
+      assert.strictEqual(Type.integer("123"), 123);
+    });
+
+    it("numeric string past 2^53", () => {
+      assert.strictEqual(Type.integer("9007199254740993"), 9007199254740993n);
+    });
+
+    it("equal integers are ===", () => {
+      assert.strictEqual(Type.integer(2n ** 60n), Type.integer(2n ** 60n));
+      assert.strictEqual(Type.integer(5n), Type.integer(5));
     });
   });
 
@@ -1181,6 +1229,14 @@ describe("Type", () => {
     it("integer beyond 2^53", () => {
       const value = 2n ** 60n + 1n;
       assert.equal(Type.integerToBigInt(Type.integer(value)), value);
+    });
+
+    it("returns a BigInt for a number-backed integer", () => {
+      assert.strictEqual(Type.integerToBigInt(Type.integer(7)), 7n);
+    });
+
+    it("reads a float term's value as it is", () => {
+      assert.strictEqual(Type.integerToBigInt(Type.float(1.5)), 1.5);
     });
   });
 
@@ -1198,6 +1254,17 @@ describe("Type", () => {
 
       assert.equal(result, Number(2n ** 60n + 1n));
       assert.equal(result, 2 ** 60);
+    });
+
+    it("returns a number for a BigInt-backed integer", () => {
+      assert.strictEqual(
+        Type.integerToNumber(Type.integer(2n ** 53n)),
+        2 ** 53,
+      );
+    });
+
+    it("reads a float term's value", () => {
+      assert.strictEqual(Type.integerToNumber(Type.float(1.5)), 1.5);
     });
   });
 
@@ -1536,6 +1603,38 @@ describe("Type", () => {
     it("returns false for values of types other than boxed integer", () => {
       const result = Type.isInteger(Type.atom("abc"));
       assert.isFalse(result);
+    });
+
+    it("returns true for an integer past 2^53", () => {
+      assert.isTrue(Type.isInteger(Type.integer(2n ** 60n)));
+    });
+
+    it("returns true for a negative integer past -2^53", () => {
+      assert.isTrue(Type.isInteger(Type.integer(-(2n ** 60n))));
+    });
+
+    it("returns false for a float term", () => {
+      assert.isFalse(Type.isInteger(Type.float(1.0)));
+    });
+
+    it("returns false for a non-integer JS number", () => {
+      assert.isFalse(Type.isInteger(1.5));
+    });
+
+    it("returns false for a JS number past 2^53", () => {
+      assert.isFalse(Type.isInteger(2 ** 60));
+    });
+
+    it("returns false for a BigInt inside the safe range", () => {
+      assert.isFalse(Type.isInteger(5n));
+    });
+
+    it("returns false for NaN", () => {
+      assert.isFalse(Type.isInteger(NaN));
+    });
+
+    it("returns false for Infinity", () => {
+      assert.isFalse(Type.isInteger(Infinity));
     });
   });
 
@@ -2825,6 +2924,18 @@ describe("Type", () => {
       assert.isTrue(integer > float);
       assert.isFalse(integer <= float);
     });
+
+    it("returns a number-backed integer itself", () => {
+      assert.strictEqual(Type.numberValue(Type.integer(5)), 5);
+    });
+
+    it("returns a BigInt-backed integer itself", () => {
+      assert.strictEqual(Type.numberValue(Type.integer(2n ** 60n)), 2n ** 60n);
+    });
+
+    it("returns a float's value", () => {
+      assert.strictEqual(Type.numberValue(Type.float(1.5)), 1.5);
+    });
   });
 
   it("pid()", () => {
@@ -3046,6 +3157,10 @@ describe("Type", () => {
       assert.equal(Type.typeOf(Type.integer(1)), "integer");
     });
 
+    it("integer past 2^53", () => {
+      assert.equal(Type.typeOf(Type.integer(2n ** 60n)), "integer");
+    });
+
     it("list", () => {
       assert.equal(Type.typeOf(Type.list([Type.integer(1)])), "list");
     });
@@ -3087,6 +3202,26 @@ describe("Type", () => {
 
     it("JS string", () => {
       assert.isUndefined(Type.typeOf("atom"));
+    });
+
+    it("non-integer JS number", () => {
+      assert.isUndefined(Type.typeOf(1.5));
+    });
+
+    it("JS number past 2^53", () => {
+      assert.isUndefined(Type.typeOf(2 ** 60));
+    });
+
+    it("BigInt inside the safe range", () => {
+      assert.isUndefined(Type.typeOf(5n));
+    });
+
+    it("NaN", () => {
+      assert.isUndefined(Type.typeOf(NaN));
+    });
+
+    it("Infinity", () => {
+      assert.isUndefined(Type.typeOf(Infinity));
     });
 
     it("JS array", () => {

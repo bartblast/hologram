@@ -404,7 +404,7 @@ export default class Bitstring {
 
   static fromSegments(segments) {
     const bitstrings = segments.map((segment) => {
-      switch (segment.value.type) {
+      switch ($.#segmentValueType(segment)) {
         case "bitstring":
           return $.fromSegmentWithBitstringValue(segment);
 
@@ -434,11 +434,11 @@ export default class Bitstring {
   static fromSegmentWithFloatValue(segment) {
     let value;
 
-    if (segment.value.type === "float") {
+    if (Type.isFloat(segment.value)) {
       value = segment.value.value;
     } else {
       // integer
-      value = Number(segment.value.value);
+      value = Number(Type.integerToBigInt(segment.value));
     }
 
     const isLittleEndian = $.#isLittleEndian(segment);
@@ -468,7 +468,7 @@ export default class Bitstring {
 
   // TODO: support utf16 and utf32 type modifiers
   static fromSegmentWithIntegerValue(segment) {
-    const value = segment.value.value;
+    const value = Type.integerToBigInt(segment.value);
 
     if (segment.type === "utf8") {
       return {
@@ -773,7 +773,7 @@ export default class Bitstring {
   // TODO: support utf8, utf16 and utf32 type modifiers
   static resolveSegmentSize(segment) {
     if (segment.size !== null) {
-      return Number(segment.size.value);
+      return Type.integerToNumber(segment.size);
     }
 
     switch (segment.type) {
@@ -1241,7 +1241,7 @@ export default class Bitstring {
   // Bitwise ops convert the value to 32 bits, keeping its low 32 bits,
   // and only the low bitCount bits end up in the segment, so the result is exact.
   static #fromSegmentWithIntegerValueUpTo32Bits(segment) {
-    const numberValue = Number(segment.value.value);
+    const numberValue = Type.integerToNumber(segment.value);
     const isLittleEndian = $.#isLittleEndian(segment);
 
     const bitCount = $.calculateSegmentBitCount(segment);
@@ -1336,7 +1336,7 @@ export default class Bitstring {
   }
 
   static #fromSegmentWithIntegerValueAsBigInt(segment) {
-    const value = segment.value.value;
+    const value = Type.integerToBigInt(segment.value);
     const isLittleEndian = $.#isLittleEndian(segment);
 
     const bitCount = $.calculateSegmentBitCount(segment);
@@ -1747,8 +1747,13 @@ export default class Bitstring {
     return byteCount;
   }
 
+  // The type of a segment's value: a term type, or the node type of a string or pattern value.
+  static #segmentValueType(segment) {
+    return Type.typeOf(segment.value) ?? segment.value.type;
+  }
+
   static #validateSegmentWithBinaryType(segment, index) {
-    const valueType = segment.value.type;
+    const valueType = $.#segmentValueType(segment);
 
     if (valueType !== "bitstring" && valueType !== "string") {
       Interpreter.raiseBitstringConstructionError(
@@ -1772,7 +1777,7 @@ export default class Bitstring {
   }
 
   static #validateSegmentWithBitstringType(segment, index) {
-    const valueType = segment.value.type;
+    const valueType = $.#segmentValueType(segment);
 
     if (valueType === "float" || valueType === "integer") {
       Interpreter.raiseBitstringConstructionError(
@@ -1796,7 +1801,7 @@ export default class Bitstring {
   }
 
   static #validateSegmentWithFloatType(segment, index) {
-    const valueType = segment.value.type;
+    const valueType = $.#segmentValueType(segment);
 
     if (
       valueType !== "float" &&
@@ -1832,7 +1837,7 @@ export default class Bitstring {
   }
 
   static #validateSegmentWithIntegerType(segment, index) {
-    const valueType = segment.value.type;
+    const valueType = $.#segmentValueType(segment);
 
     if (valueType !== "integer" && valueType !== "variable_pattern") {
       Interpreter.raiseBitstringConstructionError(
@@ -1847,7 +1852,7 @@ export default class Bitstring {
   }
 
   static #validateSegmentWithUtfType(segment, index) {
-    const valueType = segment.value.type;
+    const valueType = $.#segmentValueType(segment);
 
     if (valueType === "bitstring" || valueType === "float") {
       Interpreter.raiseBitstringConstructionError(
