@@ -1,3 +1,4 @@
+/* eslint-disable hologram/no-term-field-access -- WebSocket message events, not terms */
 "use strict";
 
 import GlobalRegistry from "./global_registry.mjs";

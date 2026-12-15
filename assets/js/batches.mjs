@@ -1084,7 +1084,7 @@ export default class Batches {
 
     const reason = Deserializer.deserialize(answer.rejection_reason);
 
-    return Type.isAtom(reason) ? reason.value : null;
+    return Type.isAtom(reason) ? Type.atomToString(reason) : null;
   }
 
   // Whether an answer is about the pair the batch went out under rather than about its writes: the
@@ -1572,6 +1572,7 @@ export default class Batches {
 
     return (
       relationship !== undefined &&
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       rowKeys.has(`${relationship.type} ${write.target_id}`)
     );
   }

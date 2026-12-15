@@ -1,3 +1,4 @@
+/* eslint-disable hologram/no-term-field-access -- SSE message events, not terms */
 "use strict";
 
 import Batches from "./batches.mjs";

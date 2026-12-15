@@ -3,6 +3,7 @@
 import AssetPathRegistry from "./asset_path_registry.mjs";
 import ErrorOverlay from "./error_overlay.mjs";
 import Interpreter from "./interpreter.mjs";
+import Type from "./type.mjs";
 
 const OVERLAY_ID = "hologram-live-reload-error-overlay";
 
@@ -40,7 +41,7 @@ export default class LiveReload {
   static #swapCount = 0;
 
   // The pages arrive as the server names them ("Elixir.MyApp.HomePage"), which is the
-  // value of the boxed page module atom. The tab reloads when its own page is among them,
+  // text of the page module atom. The tab reloads when its own page is among them,
   // or the page an error page was rendered in place of, or the page a navigation in flight is
   // loading, which would otherwise mount code the rebuild let go of, or when every tab must: the
   // runtime or chunk scripts were rebuilt, or an asset of the app other than CSS changed.
@@ -57,9 +58,11 @@ export default class LiveReload {
   ) {
     if (
       pages === "all" ||
-      pages.includes(currentPageModule.value) ||
-      pages.includes(requestedPageModule?.value) ||
-      pages.includes(loadingPageModule?.value)
+      pages.includes(Type.atomToString(currentPageModule)) ||
+      (requestedPageModule &&
+        pages.includes(Type.atomToString(requestedPageModule))) ||
+      (loadingPageModule &&
+        pages.includes(Type.atomToString(loadingPageModule)))
     ) {
       $.reload();
       return;
@@ -93,11 +96,13 @@ export default class LiveReload {
       return false;
     }
 
-    if ($.releasedPages.has(pageModule.value)) {
+    const pageModuleName = Type.atomToString(pageModule);
+
+    if ($.releasedPages.has(pageModuleName)) {
       return true;
     }
 
-    return [...$.#ranPageDigests(pageModule.value)].some(
+    return [...$.#ranPageDigests(pageModuleName)].some(
       (digest) => digest !== pageDigest,
     );
   }
@@ -108,17 +113,18 @@ export default class LiveReload {
       return null;
     }
 
-    return $.pageBundleDigests.get(pageModule.value) ?? null;
+    return $.pageBundleDigests.get(Type.atomToString(pageModule)) ?? null;
   }
 
   static recordPageBundle(pageModule, pageDigest) {
-    $.pageBundleDigests.set(pageModule.value, pageDigest);
+    $.pageBundleDigests.set(Type.atomToString(pageModule), pageDigest);
   }
 
   static recordPageBundleRequest(pageModule, pageDigest) {
-    const digests = $.requestedPageDigests.get(pageModule.value) ?? new Set();
+    const pageModuleName = Type.atomToString(pageModule);
+    const digests = $.requestedPageDigests.get(pageModuleName) ?? new Set();
     digests.add(pageDigest);
-    $.requestedPageDigests.set(pageModule.value, digests);
+    $.requestedPageDigests.set(pageModuleName, digests);
   }
 
   static reload() {

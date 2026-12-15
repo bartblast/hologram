@@ -1,3 +1,4 @@
+/* eslint-disable hologram/no-term-field-access -- BroadcastChannel message events and stored records, not terms */
 "use strict";
 
 import Batches from "./batches.mjs";

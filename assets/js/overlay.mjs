@@ -1,3 +1,4 @@
+/* eslint-disable hologram/no-term-field-access -- model entries and batch writes, not terms */
 "use strict";
 
 import Clock from "./clock.mjs";

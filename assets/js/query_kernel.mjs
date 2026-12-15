@@ -1,3 +1,4 @@
+/* eslint-disable hologram/no-term-field-access -- model entries and query definitions, not terms */
 "use strict";
 
 import HologramRuntimeError from "./errors/runtime_error.mjs";

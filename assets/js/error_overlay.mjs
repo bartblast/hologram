@@ -216,6 +216,7 @@ export default class ErrorOverlay {
 
     element.className = `${CLASS_PREFIX}__line ${CLASS_PREFIX}__line--${segments[0].tone}`;
 
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     segments.forEach(({text, tone}) => {
       const span = document.createElement("span");
       span.className = `${CLASS_PREFIX}__tone-${tone}`;

@@ -2,6 +2,7 @@
 
 import Bitstring from "./bitstring.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
+import Type from "./type.mjs";
 
 /*
 Serializer Format Changelog
@@ -24,32 +25,30 @@ export default class Serializer {
 
   static serialize(term, destination = "server") {
     const serialized = JSON.stringify(term, (key, value) => {
-      const boxedTermType = value?.type;
-
-      switch (boxedTermType) {
+      switch (Type.typeOf(value)) {
         case "anonymous_function":
           return $.#serializeBoxedFunction(value, destination);
 
         case "atom":
-          return `a${value.value}`;
+          return `a${Type.atomToString(value)}`;
 
         case "bitstring":
           return Bitstring.serialize(value);
 
         case "float":
-          return `f${value.value}`;
+          return `f${Type.floatToNumber(value)}`;
 
         case "integer":
-          return `i${value.value}`;
+          return `i${Type.integerToBigInt(value)}`;
 
         // An improper list holds its last tail as the last item of its data.
         case "list":
-          return value.isProper === false
-            ? {t: "il", d: value.data}
-            : {t: "l", d: value.data};
+          return Type.isImproperList(value)
+            ? {t: "il", d: Type.listToArray(value)}
+            : {t: "l", d: Type.listToArray(value)};
 
         case "map":
-          return {t: "m", d: Object.values(value.data)};
+          return {t: "m", d: Type.mapEntries(value)};
 
         case "pid":
           return $.#serializeBoxedIdentifier("PID", "p", value, destination);
@@ -61,7 +60,7 @@ export default class Serializer {
           return {t: "r", n: value.node, c: value.creation, i: value.idWords};
 
         case "tuple":
-          return {t: "t", d: value.data};
+          return {t: "t", d: Type.tupleToArray(value)};
       }
 
       const valueType = typeof value;
