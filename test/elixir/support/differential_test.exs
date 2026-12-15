@@ -312,6 +312,26 @@ defmodule Hologram.Test.DifferentialTest do
     assert run.skipped_functions == %{}
   end
 
+  test "a module run keeps a JS crash of a known function different", %{tmp_dir: tmp_dir} do
+    setup_js = """
+    Interpreter.defineErlangFunction("lists", "reverse", 1, (list) => {
+      throw new TypeError("planted");
+    });
+    """
+
+    run =
+      run_module(run_binary(), tmp_dir,
+        only: [{:rev, 1}],
+        known: %{{:rev, 1} => "#0"},
+        setup_js: setup_js
+      )
+
+    assert run.known == []
+
+    assert [{{:rev, [_list]}, {:ok, _beam}, {:crash, "TypeError: planted"}} | _different] =
+             run.different
+  end
+
   # Under the 1 s time limit, so the heap limit dropped the call.
   test "a module run drops a BEAM call past the heap limit", %{tmp_dir: tmp_dir} do
     {microseconds, run} =

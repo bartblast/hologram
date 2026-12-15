@@ -241,7 +241,7 @@ defmodule Hologram.Test.Differential do
     * `:args` - a map of `{name, arity}` to arg lists added to the generated ones. A function the
       generator can't build args for runs only these
     * `:known` - a map of `{name, arity}` to the issue of a known difference, like `"#1821"`. The
-      function's differences are reported as known
+      function's differences are reported as known, except JS crashes, which stay different
     * `:skipped` - the `name: arity` functions the run may skip, checked by
       `assert_module_runs_like_beam/3` and ignored here
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
@@ -418,6 +418,10 @@ defmodule Hologram.Test.Differential do
 
       {:skipped, reason} ->
         %{run | skipped_calls: Map.update(run.skipped_calls, reason, 1, &(&1 + 1))}
+
+      # A crash isn't the known difference, so it stays different.
+      {:different, beam, {:crash, _message} = js} ->
+        %{run | different: [{call, beam, js} | run.different]}
 
       {:different, beam, js} ->
         key = if Map.has_key?(known, function_of(call)), do: :known, else: :different
