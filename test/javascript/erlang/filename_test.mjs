@@ -848,7 +848,7 @@ describe("Erlang_Filename", () => {
       const filename = Bitstring.fromBytes(new Uint8Array([255, 47, 254]));
       const result = dirname(filename);
 
-      assert.deepStrictEqual(result.bytes, new Uint8Array([255]));
+      assert.deepStrictEqual(Bitstring.toBytes(result), new Uint8Array([255]));
     });
 
     it("handles invalid UTF-8 list", () => {
@@ -876,7 +876,7 @@ describe("Erlang_Filename", () => {
       const filename = Bitstring.fromBytes(new Uint8Array([255, 47, 47]));
       const result = dirname(filename);
 
-      assert.deepStrictEqual(result.bytes, new Uint8Array([255]));
+      assert.deepStrictEqual(Bitstring.toBytes(result), new Uint8Array([255]));
     });
 
     it("raises FunctionClauseError if the argument is not a bitstring or atom or list", () => {
@@ -1052,7 +1052,10 @@ describe("Erlang_Filename", () => {
       const filename = Bitstring.fromBytes(new Uint8Array([255, 46, 254]));
       const result = extension(filename);
 
-      assert.deepStrictEqual(result.bytes, new Uint8Array([46, 254]));
+      assert.deepStrictEqual(
+        Bitstring.toBytes(result),
+        new Uint8Array([46, 254]),
+      );
     });
 
     it("handles invalid UTF-8 iolist", () => {
@@ -2035,7 +2038,10 @@ describe("Erlang_Filename", () => {
       const result = rootname(invalidUtf8);
 
       // Should return unchanged since no extension
-      assert.deepStrictEqual(result.bytes, invalidUtf8.bytes);
+      assert.deepStrictEqual(
+        Bitstring.toBytes(result),
+        Bitstring.toBytes(invalidUtf8),
+      );
     });
 
     it("removes extension from invalid UTF-8 filename", () => {
@@ -2049,7 +2055,7 @@ describe("Erlang_Filename", () => {
       // Should remove ".253" (last dot and everything after)
       const expected = new Uint8Array([255, 254]);
 
-      assert.deepStrictEqual(result.bytes, expected);
+      assert.deepStrictEqual(Bitstring.toBytes(result), expected);
     });
 
     it("preserves invalid UTF-8 hidden file", () => {
@@ -2061,7 +2067,10 @@ describe("Erlang_Filename", () => {
       const result = rootname(invalidUtf8Hidden);
 
       // Should not remove extension after slash
-      assert.deepStrictEqual(result.bytes, invalidUtf8Hidden.bytes);
+      assert.deepStrictEqual(
+        Bitstring.toBytes(result),
+        Bitstring.toBytes(invalidUtf8Hidden),
+      );
     });
 
     it("filename with trailing slash", () => {
@@ -2293,7 +2302,7 @@ describe("Erlang_Filename", () => {
       // Should remove the last byte (253)
       const expected = new Uint8Array([255, 254]);
 
-      assert.deepStrictEqual(result.bytes, expected);
+      assert.deepStrictEqual(Bitstring.toBytes(result), expected);
     });
 
     it("handles invalid UTF-8 extension bytewise", () => {
@@ -2322,7 +2331,7 @@ describe("Erlang_Filename", () => {
       // Should remove the matching extension
       const expected = new Uint8Array([255, 254]);
 
-      assert.deepStrictEqual(result.bytes, expected);
+      assert.deepStrictEqual(Bitstring.toBytes(result), expected);
     });
 
     it("does not remove invalid UTF-8 extension after slash", () => {
@@ -2337,7 +2346,10 @@ describe("Erlang_Filename", () => {
       const result = rootname(invalidFilename, invalidExt);
 
       // Should not remove (extension is right after slash)
-      assert.deepStrictEqual(result.bytes, invalidFilename.bytes);
+      assert.deepStrictEqual(
+        Bitstring.toBytes(result),
+        Bitstring.toBytes(invalidFilename),
+      );
     });
 
     it("extension without leading dot", () => {

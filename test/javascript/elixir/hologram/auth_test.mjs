@@ -2835,8 +2835,6 @@ describe("Elixir_Hologram_Auth", () => {
     // A server-only attribute reaches a struct as its sentinel and a base row as nothing at all, so
     // the folder's secret says nothing about whether the struct is the row the verdict is about.
     describe("on a type with a server-only attribute", () => {
-      const SECRET_KEY = Type.encodeMapKey(Type.atom("secret"));
-
       const secretFolderReads = (entity) => {
         defineModel({}, {read: [rule({predicates: [noPublic]})]});
         putVerdicts(FOLDER, FOLDER_VERDICTS);
@@ -2859,12 +2857,8 @@ describe("Elixir_Hologram_Auth", () => {
       });
 
       it("grants nothing on a verdict asked about a struct holding a value in its place", () => {
-        const withSecret = () => {
-          const entity = folder();
-          entity.data[SECRET_KEY] = [Type.atom("secret"), Type.boolean(true)];
-
-          return entity;
-        };
+        const withSecret = () =>
+          Type.mapPut(folder(), Type.atom("secret"), Type.boolean(true));
 
         assert.deepStrictEqual(
           secretFolderReads(withSecret),
@@ -4961,13 +4955,7 @@ describe("Elixir_Hologram_Auth", () => {
         const key = Type.atom("opened_on");
         const entity = Model.box(FOLDER, folderRow());
 
-        const malformed = {
-          ...entity,
-          data: {
-            ...entity.data,
-            [Type.encodeMapKey(key)]: [key, Type.integer(5)],
-          },
-        };
+        const malformed = Type.mapPut(entity, key, Type.integer(5));
 
         assert.deepStrictEqual(archives(true, malformed), Type.boolean(true));
       });
@@ -5136,13 +5124,7 @@ describe("Elixir_Hologram_Auth", () => {
       const key = Type.atom("due_on");
       const entity = document();
 
-      const malformed = {
-        ...entity,
-        data: {
-          ...entity.data,
-          [Type.encodeMapKey(key)]: [key, Type.integer(1)],
-        },
-      };
+      const malformed = Type.mapPut(entity, key, Type.integer(1));
 
       assert.deepStrictEqual(
         asks(update, {status: enumValue("published")}, malformed),
@@ -5154,12 +5136,10 @@ describe("Elixir_Hologram_Auth", () => {
       defineUpdate("update:status", approving);
 
       const entity = document();
-      const data = {...entity.data};
-
-      delete data[Type.encodeMapKey(Type.atom("__meta__"))];
+      const withoutMetadata = Type.mapDelete(entity, Type.atom("__meta__"));
 
       assertBoxedError(
-        () => asks(update, {status: enumValue("published")}, {...entity, data}),
+        () => asks(update, {status: enumValue("published")}, withoutMetadata),
         "Hologram.MisuseError",
         `can? with values asks about a row as stored - ${DOCUMENT} "${DOC}" carries recorded changes, so its fields no longer hold the stored values`,
       );
@@ -5354,10 +5334,7 @@ describe("Elixir_Hologram_Auth", () => {
       const key = Type.atom("__meta__");
       const entity = document();
 
-      const changed = {
-        ...entity,
-        data: {...entity.data, [Type.encodeMapKey(key)]: [key, metadata]},
-      };
+      const changed = Type.mapPut(entity, key, metadata);
 
       assertBoxedError(
         () => asks(update, {status: enumValue("published")}, changed),
@@ -5820,11 +5797,7 @@ describe("Elixir_Hologram_Auth", () => {
 
           putFolder({$verdicts: {[KEY]: true}});
 
-          const entity = heldFolder();
-          entity.data[Type.encodeMapKey(Type.atom(name))] = [
-            Type.atom(name),
-            value,
-          ];
+          const entity = Type.mapPut(heldFolder(), Type.atom(name), value);
 
           return can(Type.nil(), Type.atom("read"), entity);
         };
@@ -8116,14 +8089,14 @@ describe("a creator's own grant", () => {
     LocalDatabase.actorEntityId = OWNER;
     Batches.open("notes");
 
-    const created = create(note()).data[1];
+    const created = Type.tupleGet(create(note()), 1);
 
     assert.deepStrictEqual(mayGrantMember(created), Type.boolean(true));
   });
 
   // No acting user, no grants - so the same row made by nobody gates the same check shut.
   it("leaves a row made with nobody signed in ungated", () => {
-    const created = create(note()).data[1];
+    const created = Type.tupleGet(create(note()), 1);
 
     assert.deepStrictEqual(mayGrantMember(created), Type.boolean(false));
   });

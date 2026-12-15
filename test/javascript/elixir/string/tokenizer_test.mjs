@@ -294,23 +294,25 @@ describe("Elixir_String_Tokenizer", () => {
 
     it("mixed scripts are rejected", () => {
       const result = tokenize(codePoints("a日"));
-      const [tag, reason] = result.data;
+      const [tag, reason] = Type.tupleToArray(result);
 
       assert.deepStrictEqual(tag, Type.atom("error"));
 
-      const [reasonTag, acc, message] = reason.data;
+      const [reasonTag, acc, message] = Type.tupleToArray(reason);
 
       assert.deepStrictEqual(reasonTag, Type.atom("mixed_script"));
       assert.deepStrictEqual(acc, charlist("a日"));
 
       // The prefix matches the server. The suffix explanation is simplified - it lists the
       // characters without their script names (see the module comment).
+      const [prefix, suffix] = Type.listToArray(message);
+
       assert.deepStrictEqual(
-        message.data[0],
+        prefix,
         charlist("invalid mixed-script identifier found: "),
       );
 
-      assert.isTrue(Type.isList(message.data[1]));
+      assert.isTrue(Type.isList(suffix));
     });
 
     it("raises FunctionClauseError if the argument is not a list", () => {

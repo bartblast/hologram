@@ -26,8 +26,8 @@ describe("Erlang_Os", () => {
       const afterNs = BigInt(Date.now()) * 1_000_000n;
 
       assert.isTrue(Type.isInteger(result));
-      assert.isAtLeast(result.value, beforeNs);
-      assert.isAtMost(result.value, afterNs);
+      assert.isAtLeast(Type.integerToBigInt(result), beforeNs);
+      assert.isAtMost(Type.integerToBigInt(result), afterNs);
     });
   });
 
@@ -47,8 +47,8 @@ describe("Erlang_Os", () => {
     });
 
     it("applies time unit conversion", () => {
-      const micro = systemTime(Type.atom("microsecond")).value;
-      const nano = systemTime(Type.atom("nanosecond")).value;
+      const micro = Type.integerToBigInt(systemTime(Type.atom("microsecond")));
+      const nano = Type.integerToBigInt(systemTime(Type.atom("nanosecond")));
 
       // Allow small timing drift between calls
       assert.isTrue(nano >= micro * 999n);

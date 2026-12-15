@@ -306,6 +306,7 @@ describe("RegexAnalyzer", () => {
     const visitedTypes = (source) => {
       const types = [];
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       walkAst(RegexParser.parse(source), (node) => types.push(node.type));
 
       return types;

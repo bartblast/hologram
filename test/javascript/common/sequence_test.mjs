@@ -21,6 +21,7 @@ describe("Sequence", () => {
     sequence.next();
     sequence.reset();
 
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     assert.equal(sequence.value, 0);
   });
 });

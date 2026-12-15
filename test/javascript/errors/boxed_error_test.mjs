@@ -47,6 +47,7 @@ describe("HologramBoxedError", () => {
       const struct = Type.errorStruct("MyType", "my message");
       const error = new HologramBoxedError(struct);
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(error.value, struct);
       assert.deepStrictEqual(error.struct, struct);
     });
@@ -56,6 +57,7 @@ describe("HologramBoxedError", () => {
       const error = new HologramBoxedError(reason);
 
       // value carries the raw reason; struct is its normalized exception form.
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(error.value, reason);
       assert.isTrue(Type.isStruct(error.struct));
     });
@@ -99,7 +101,9 @@ describe("HologramBoxedError", () => {
       const struct = Type.errorStruct("MyType", "my message");
       const error = new HologramBoxedError(struct);
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.equal(error.type, "MyType");
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.equal(error.text, "my message");
     });
 
@@ -197,6 +201,7 @@ describe("HologramBoxedError", () => {
       }
 
       assert.instanceOf(caught, HologramBoxedError);
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(caught.value, reason);
     });
 
@@ -248,7 +253,9 @@ describe("HologramBoxedError", () => {
         caught = error;
       }
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.equal(caught.type, "error");
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.equal(caught.text, ":badarg");
     });
 
@@ -296,6 +303,7 @@ describe("HologramBoxedError", () => {
       const struct = Type.errorStruct("MyType", "my message");
       const error = new HologramBoxedError(struct);
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(error.value, struct);
       assert.deepStrictEqual(error.struct, struct);
     });
@@ -321,9 +329,11 @@ describe("HologramBoxedError", () => {
         Type.errorStruct("MyType", "my message"),
       );
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.equal(error.type, "MyType");
 
       assert.equal(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         error.text,
         '%{__exception__: true, message: "my message", __struct__: MyType} ' +
           "(message derivation failed: my fault)",
@@ -351,6 +361,7 @@ describe("HologramBoxedError", () => {
       const error = new HologramBoxedError(value, Type.atom("throw"));
 
       assert.deepStrictEqual(error.kind, Type.atom("throw"));
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(error.value, value);
     });
 
@@ -378,7 +389,9 @@ describe("HologramBoxedError", () => {
         Type.atom("throw"),
       );
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.equal(error.type, "throw");
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.equal(error.text, "42");
     });
   });
@@ -389,6 +402,7 @@ describe("HologramBoxedError", () => {
       const error = new HologramBoxedError(value, Type.atom("exit"));
 
       assert.deepStrictEqual(error.kind, Type.atom("exit"));
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(error.value, value);
     });
 

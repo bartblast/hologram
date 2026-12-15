@@ -183,8 +183,7 @@ describe("box()", () => {
       const fn = () => 42;
       const result = box(fn);
 
-      const valueKey = Type.encodeMapKey(Type.atom("value"));
-      const ref = result.data[valueKey][1];
+      const ref = Type.mapGet(result, Type.atom("value"));
 
       assert.isTrue(Type.isReference(ref));
       assert.strictEqual(ERTS.nativeObjectRegistry.get(ref), fn);
@@ -199,8 +198,7 @@ describe("box()", () => {
       const instance = new MyClass();
       const result = box(instance);
 
-      const valueKey = Type.encodeMapKey(Type.atom("value"));
-      const ref = result.data[valueKey][1];
+      const ref = Type.mapGet(result, Type.atom("value"));
 
       assert.isTrue(Type.isReference(ref));
       assert.strictEqual(ERTS.nativeObjectRegistry.get(ref), instance);
@@ -649,6 +647,7 @@ describe("unbox()", () => {
       const result = unbox(term, callerModule);
 
       assert.strictEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         Object.getOwnPropertyDescriptor(result, "__proto__").value,
         "not a prototype",
       );
@@ -795,8 +794,7 @@ describe("Elixir_Hologram_JS", () => {
         Type.alias("CallTestModule"),
       );
 
-      const valueKey = Type.encodeMapKey(Type.atom("value"));
-      const ref = result.data[valueKey][1];
+      const ref = Type.mapGet(result, Type.atom("value"));
 
       assert.isTrue(Type.isReference(ref));
       assert.strictEqual(ERTS.nativeObjectRegistry.get(ref), container);
@@ -825,8 +823,7 @@ describe("Elixir_Hologram_JS", () => {
         Type.integer(3),
       ]);
 
-      const refKey = Type.encodeMapKey(Type.atom("ref"));
-      const ref = result.data[refKey][1];
+      const ref = Type.mapGet(result, Type.atom("ref"));
 
       const expected = Type.taskStruct(mfa, ERTS.INIT_PID, ref);
 
@@ -880,8 +877,7 @@ describe("Elixir_Hologram_JS", () => {
           Type.integer(3),
         ]);
 
-        const refKey = Type.encodeMapKey(Type.atom("ref"));
-        const ref = result.data[refKey][1];
+        const ref = Type.mapGet(result, Type.atom("ref"));
 
         const expected = Type.taskStruct(mfa, ERTS.INIT_PID, ref);
 
@@ -986,6 +982,7 @@ describe("Elixir_Hologram_JS", () => {
       );
 
       assert.instanceOf(dispatched, CustomEvent);
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.strictEqual(dispatched.type, "chart:update");
       assert.isNull(dispatched.detail);
     });
@@ -1053,6 +1050,7 @@ describe("Elixir_Hologram_JS", () => {
         Type.alias("DispatchEventTestModule"),
       );
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.strictEqual(dispatched.type, "app:ready");
     });
 
@@ -1097,7 +1095,7 @@ describe("Elixir_Hologram_JS", () => {
     // The native object a native value struct holds.
     const nativeObject = (nativeValue) =>
       ERTS.nativeObjectRegistry.get(
-        nativeValue.data[Type.encodeMapKey(Type.atom("value"))][1],
+        Type.mapGet(nativeValue, Type.atom("value")),
       );
 
     const putElement = (ref, domElement) =>
@@ -1364,8 +1362,7 @@ describe("Elixir_Hologram_JS", () => {
         Type.alias("NewTestModule"),
       );
 
-      const valueKey = Type.encodeMapKey(Type.atom("value"));
-      const ref = result.data[valueKey][1];
+      const ref = Type.mapGet(result, Type.atom("value"));
 
       assert.isTrue(Type.isReference(ref));
 
@@ -1409,8 +1406,7 @@ describe("Elixir_Hologram_JS", () => {
         Type.alias("NewTestModule"),
       );
 
-      const valueKey = Type.encodeMapKey(Type.atom("value"));
-      const ref = result.data[valueKey][1];
+      const ref = Type.mapGet(result, Type.atom("value"));
 
       assert.isTrue(Type.isReference(ref));
 

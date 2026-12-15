@@ -122,7 +122,7 @@ describe("Elixir_URI", () => {
               guards: [],
               body: (context) => {
                 const char = context.vars.char;
-                const value = char.value;
+                const value = Type.integerToNumber(char);
                 const matches = value >= 97 && value <= 122; // a-z
                 return Type.boolean(matches);
               },
