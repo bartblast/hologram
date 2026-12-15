@@ -278,6 +278,63 @@ describe("ErlangTermPrinter", () => {
             " y = <<>>}",
         );
       });
+
+      describe("100,000 items, without running out of stack", () => {
+        // The first two and last two lines, and the line count.
+        const assertLines = (result, first, last, count) => {
+          const lines = result.split("\n");
+
+          assert.deepStrictEqual(lines.slice(0, 2), first);
+          assert.deepStrictEqual(lines.slice(-2), last);
+          assert.equal(lines.length, count);
+        };
+
+        it("list", () => {
+          assertLines(
+            print([Type.list(ints(1, 100_000)), Type.integer(0)]),
+            [
+              "#nr:point{x = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,",
+              "               25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,",
+            ],
+            [
+              "               99994,99995,99996,99997,99998,99999,100000],",
+              "          y = 0}",
+            ],
+            9816,
+          );
+        });
+
+        it("tuple", () => {
+          assertLines(
+            print([Type.tuple(ints(1, 100_000)), Type.integer(0)]),
+            [
+              "#nr:point{x = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,",
+              "               25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,",
+            ],
+            [
+              "               99994,99995,99996,99997,99998,99999,100000},",
+              "          y = 0}",
+            ],
+            9816,
+          );
+        });
+
+        // A map this big prints in the BEAM's hash order, so these lines aren't checked against the
+        // BEAM's output. Its first 32 keys print the same as the BEAM prints a map of only those.
+        it("map", () => {
+          const map = Type.map(ints(1, 100_000).map((key) => [key, key]));
+
+          assertLines(
+            print([map, Type.integer(0)]),
+            [
+              "#nr:point{x = #{1 => 1,2 => 2,3 => 3,4 => 4,5 => 5,6 => 6,7 => 7,8 => 8,",
+              "                9 => 9,10 => 10,11 => 11,12 => 12,13 => 13,14 => 14,15 => 15,",
+            ],
+            ["                100000 => 100000},", "          y = 0}"],
+            24948,
+          );
+        });
+      });
     });
 
     describe("atom", () => {

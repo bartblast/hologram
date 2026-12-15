@@ -359,13 +359,9 @@ export default class ErlangTermPrinter {
     width,
     isRecord,
   ) {
-    if (index < items.length) {
-      const item = items[index];
-      const itemLastDepth = ErlangTermPrinter.#lastDepth(
-        items,
-        index,
-        lastDepth,
-      );
+    for (let i = index; i < items.length; i++) {
+      const item = items[i];
+      const itemLastDepth = ErlangTermPrinter.#lastDepth(items, i, lastDepth);
 
       if (
         ErlangTermPrinter.#fitsAfterComma(
@@ -376,38 +372,20 @@ export default class ErlangTermPrinter {
           width,
         )
       ) {
-        return ErlangTermPrinter.#checkTailIndent(
-          items,
-          index + 1,
-          tail,
+        column += 1 + item.length;
+        width += 1 + item.length;
+      } else {
+        const itemWidth = ErlangTermPrinter.#checkItemIndent(
+          item,
           startColumn,
-          column + 1 + item.length,
           layout,
-          lastDepth,
-          width + 1 + item.length,
-          isRecord,
+          itemLastDepth,
+          0,
         );
+
+        column = (isRecord ? column : startColumn) + itemWidth;
+        width = itemWidth;
       }
-
-      const itemWidth = ErlangTermPrinter.#checkItemIndent(
-        item,
-        startColumn,
-        layout,
-        itemLastDepth,
-        0,
-      );
-
-      return ErlangTermPrinter.#checkTailIndent(
-        items,
-        index + 1,
-        tail,
-        startColumn,
-        (isRecord ? column : startColumn) + itemWidth,
-        layout,
-        lastDepth,
-        itemWidth,
-        isRecord,
-      );
     }
 
     if (
@@ -1110,13 +1088,11 @@ export default class ErlangTermPrinter {
     lastDepth,
     width,
   ) {
-    if (index < items.length) {
-      const item = items[index];
-      const itemLastDepth = ErlangTermPrinter.#lastDepth(
-        items,
-        index,
-        lastDepth,
-      );
+    const parts = [];
+
+    for (let i = index; i < items.length; i++) {
+      const item = items[i];
+      const itemLastDepth = ErlangTermPrinter.#lastDepth(items, i, lastDepth);
 
       if (
         ErlangTermPrinter.#fitsAfterComma(
@@ -1127,65 +1103,49 @@ export default class ErlangTermPrinter {
           width,
         )
       ) {
-        return (
-          "," +
-          ErlangTermPrinter.#writeNode(item) +
-          ErlangTermPrinter.#ppTail(
-            items,
-            index + 1,
-            tail,
-            startColumn,
-            column + 1 + item.length,
-            layout,
-            indent,
-            lastDepth,
-            width + 1 + item.length,
-          )
-        );
-      }
-
-      const [text, itemWidth] = ErlangTermPrinter.#ppItem(
-        item,
-        startColumn,
-        layout,
-        indent,
-        itemLastDepth,
-        0,
-      );
-
-      return (
-        ",\n" +
-        indent +
-        text +
-        ErlangTermPrinter.#ppTail(
-          items,
-          index + 1,
-          tail,
+        parts.push(",", ErlangTermPrinter.#writeNode(item));
+        column += 1 + item.length;
+        width += 1 + item.length;
+      } else {
+        const [text, itemWidth] = ErlangTermPrinter.#ppItem(
+          item,
           startColumn,
-          startColumn + itemWidth,
           layout,
           indent,
-          lastDepth,
-          itemWidth,
-        )
-      );
+          itemLastDepth,
+          0,
+        );
+
+        parts.push(",\n", indent, text);
+        column = startColumn + itemWidth;
+        width = itemWidth;
+      }
     }
 
     if (tail === null) {
-      return "";
+      return parts.join("");
     }
 
     if (
       ErlangTermPrinter.#fitsAsListTail(tail, column, layout, lastDepth, width)
     ) {
-      return "|" + ErlangTermPrinter.#writeNode(tail);
+      parts.push("|", ErlangTermPrinter.#writeNode(tail));
+    } else {
+      parts.push(
+        "|\n",
+        indent,
+        ErlangTermPrinter.#pp(
+          tail,
+          startColumn,
+          layout,
+          indent,
+          lastDepth + 1,
+          0,
+        ),
+      );
     }
 
-    return (
-      "|\n" +
-      indent +
-      ErlangTermPrinter.#pp(tail, startColumn, layout, indent, lastDepth + 1, 0)
-    );
+    return parts.join("");
   }
 
   static #printableCodePoints(list) {

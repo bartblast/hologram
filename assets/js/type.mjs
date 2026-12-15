@@ -709,7 +709,7 @@ export default class Type {
   // and the record name as atom terms, whether it is exported as a JS boolean, and the field names
   // as atom terms in declaration order. Defaults aren't part of it, as they aren't part of a
   // record's identity on the BEAM. The result and its field names are frozen, so every record built
-  // from it can share it.
+  // from it can share it. Its name to index map can't be frozen, so callers must not mutate it.
   static nativeRecordDefinition(module, name, isExported, fieldNames) {
     const indexByName = new Map(
       fieldNames.map((fieldName, index) => [fieldName.value, index]),
