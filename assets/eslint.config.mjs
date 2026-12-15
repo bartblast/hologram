@@ -132,7 +132,6 @@ export default [
       "assets/js/elixir/uri.mjs",
       // #2400 unicode and string
       "assets/js/erlang/string.mjs",
-      "assets/js/erlang/unicode.mjs",
       // #2401 file names and error modules
       "assets/js/erlang/erl_erts_errors.mjs",
       "assets/js/erlang/erl_kernel_errors.mjs",
