@@ -2656,6 +2656,30 @@ export default class Interpreter {
     );
   }
 
+  // Where a compiled fun was defined, as Elixir's Inspect.Function writes it: the module
+  // inspected as an atom (":u" for an Erlang module, "Enum" for an Elixir one), then
+  // ".name/arity" of the function definition when the lambda's name follows the
+  // "-name/arity-fun-N-" form (see Code.Identifier.extract_anonymous_fun_parent/1), or
+  // ".name" of the lambda itself otherwise, like "a" of fun a/1.
+  // Deps: [Macro.inspect_atom/3]
+  static #compiledFunctionPlace(fun) {
+    const moduleName = Interpreter.#inspectAtom(fun.context.module);
+
+    if (fun.name.startsWith("-")) {
+      const segments = fun.name.slice(1).split("/");
+      const trailingParts = segments.at(-1).split("-");
+
+      if (trailingParts.length === 4 && trailingParts[3] === "") {
+        const parentName = segments.slice(0, -1).join("/");
+        const parentArity = trailingParts[0];
+
+        return `${moduleName}.${Interpreter.inspectAtomAs("remote_call", parentName)}/${parentArity}`;
+      }
+    }
+
+    return `${moduleName}.${Interpreter.inspectAtomAs("remote_call", fun.name)}`;
+  }
+
   // Gives a comprehension a copy of the caller's vars without the caller's
   // pending matches, so its per-item copies don't share them, and a match
   // inside the comprehension can't leave anything pending on the caller.
@@ -2688,6 +2712,10 @@ export default class Interpreter {
   static #describeCallback(fun) {
     if (fun.capturedModule !== null) {
       return `the function &${fun.capturedModule}.${fun.capturedFunction}/${fun.arity}`;
+    }
+
+    if (fun.lambda !== null) {
+      return `the anonymous function in ${Interpreter.#compiledFunctionPlace(fun)}`;
     }
 
     if (!fun.context.module) {
@@ -2830,6 +2858,11 @@ export default class Interpreter {
   static #inspectAnonymousFunction(term, _opts) {
     if (term.capturedModule) {
       return `&${term.capturedModule}.${term.capturedFunction}/${term.arity}`;
+    }
+
+    if (term.lambda !== null) {
+      const place = Interpreter.#compiledFunctionPlace(term);
+      return `#Function<${term.index}.${term.oldUniq}/${term.arity} in ${place}>`;
     }
 
     const moduleName = Interpreter.moduleExName(term.context.module);

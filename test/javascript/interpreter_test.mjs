@@ -2197,6 +2197,27 @@ describe("Interpreter", () => {
       );
     });
 
+    it("raises for a compiled fun that waits, naming where it was defined", () => {
+      const fun = Type.compiledFunction(
+        Type.alias("Aaa.Bbb"),
+        "-my_fun/0-fun-0-",
+        1,
+        0,
+        12345,
+        [],
+        async (x) => x,
+      );
+
+      assertBoxedError(
+        () => Interpreter.callAnonymousFunctionSync(fun, [Type.integer(1)]),
+        "Hologram.MisuseError",
+        buildCantWaitErrorMsg(
+          "the anonymous function in Aaa.Bbb.my_fun/0",
+          "it was called from code that can't wait for it",
+        ),
+      );
+    });
+
     it("raises for a capture of a function that waits", () => {
       // &Aaa.Bbb.my_fun/1
       const fun = Type.functionCapture(
@@ -2415,9 +2436,13 @@ describe("Interpreter", () => {
         async (x) => x,
       );
 
-      assert.throws(
+      assertBoxedError(
         () => Interpreter.callFun(fun, [Type.integer(1)]),
-        HologramBoxedError,
+        "Hologram.MisuseError",
+        buildCantWaitErrorMsg(
+          "the anonymous function in :my_module.my_fun/0",
+          "it was called from code that can't wait for it",
+        ),
       );
     });
   });
@@ -6545,6 +6570,76 @@ describe("Interpreter", () => {
           Interpreter.inspect(anonFun),
           `#Function<${anonFun.uniq}.${anonFun.uniq}/2 in MyModule>`,
         );
+      });
+
+      describe("compiled fun", () => {
+        const compiledFun = (module, name) =>
+          Type.compiledFunction(module, name, 1, 3, 111932525, [], (x) => x);
+
+        it("defined in a function definition of an Erlang module", () => {
+          const fun = compiledFun(Type.atom("u"), "-a/1-fun-0-");
+
+          assert.equal(
+            Interpreter.inspect(fun),
+            "#Function<3.111932525/1 in :u.a/1>",
+          );
+        });
+
+        it("defined in a function definition of an Elixir module", () => {
+          const fun = compiledFun(Type.alias("MyModule"), "-my_fun/2-fun-0-");
+
+          assert.equal(
+            Interpreter.inspect(fun),
+            "#Function<3.111932525/1 in MyModule.my_fun/2>",
+          );
+        });
+
+        it("defined in a function definition whose name needs quoting", () => {
+          const fun = compiledFun(Type.atom("u"), "-my fun/1-fun-0-");
+
+          assert.equal(
+            Interpreter.inspect(fun),
+            '#Function<3.111932525/1 in :u."my fun"/1>',
+          );
+        });
+
+        it("defined in a function definition whose name holds a slash", () => {
+          const fun = compiledFun(Type.atom("u"), "-a/b/1-fun-0-");
+
+          assert.equal(
+            Interpreter.inspect(fun),
+            '#Function<3.111932525/1 in :u."a/b"/1>',
+          );
+        });
+
+        it("in a module whose name needs quoting", () => {
+          const fun = compiledFun(Type.atom("my mod"), "-a/1-fun-0-");
+
+          assert.equal(
+            Interpreter.inspect(fun),
+            '#Function<3.111932525/1 in :"my mod".a/1>',
+          );
+        });
+
+        // fun a/1 of a local function
+        it("whose lambda is a function of the module", () => {
+          const fun = compiledFun(Type.atom("u"), "a");
+
+          assert.equal(
+            Interpreter.inspect(fun),
+            "#Function<3.111932525/1 in :u.a>",
+          );
+        });
+
+        // fun Fact(0) -> 1; Fact(N) -> N * Fact(N - 1) end in named/1
+        it("named fun", () => {
+          const fun = compiledFun(Type.atom("u"), "-named/1-Fact/1-0-");
+
+          assert.equal(
+            Interpreter.inspect(fun),
+            '#Function<3.111932525/1 in :u."-named/1-Fact/1-0-">',
+          );
+        });
       });
 
       // Case not possible on the client - function captures are always encoded as remote function captures.
