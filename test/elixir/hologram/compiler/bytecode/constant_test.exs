@@ -74,9 +74,31 @@ defmodule Hologram.Compiler.Bytecode.ConstantTest do
                ~s/Type.tuple([Type.atom("ok"), Type.list([Type.map([[Type.atom("a"), Type.tuple([])]]), Type.bitstring("x")])])/
     end
 
-    test "fun" do
-      assert_raise ArgumentError, ~r/^can't encode &:erlang.abs\/1 as a bytecode constant$/, fn ->
-        encode(&:erlang.abs/1)
+    test "external fun of an Erlang module" do
+      assert encode(&:erlang.abs/1) ==
+               ~s/Interpreter.buildFunctionCapture(Type.atom("erlang"), Type.atom("abs"), 1)/
+    end
+
+    test "external fun of an Elixir module" do
+      assert encode(&Enum.map/2) ==
+               ~s/Interpreter.buildFunctionCapture(Type.atom("Elixir.Enum"), Type.atom("map"), 2)/
+    end
+
+    test "external fun with a name that needs escaping" do
+      fun = Function.capture(:my_mod, :"a\"b", 0)
+
+      assert encode(fun) ==
+               ~s/Interpreter.buildFunctionCapture(Type.atom("my_mod"), Type.atom("a\\"b"), 0)/
+    end
+
+    test "external fun inside a list" do
+      assert encode([&:lists.reverse/1]) ==
+               ~s/Type.list([Interpreter.buildFunctionCapture(Type.atom("lists"), Type.atom("reverse"), 1)])/
+    end
+
+    test "local fun" do
+      assert_raise ArgumentError, ~r/^can't encode #Function<.+> as a bytecode constant$/, fn ->
+        encode(fn x -> x end)
       end
     end
 

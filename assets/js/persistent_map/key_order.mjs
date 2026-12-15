@@ -195,11 +195,10 @@ export default class KeyOrder {
   }
 
   // Maps compare by size, then by their keys in ascending order, then by the
-  // values in that key order. Today's maps can hold two keys that key order
-  // calls equal (separately evaluated captures of one function get different
-  // uniqs), so the sort breaks key ties by value, to keep the result
-  // independent of the stored entry order. It sorts copies, as the entries
-  // array may be the map's own storage.
+  // values in that key order. The sort breaks key ties by value, to keep the
+  // result independent of the stored entry order should a map hold two keys
+  // that key order calls equal. It sorts copies, as the entries array may be
+  // the map's own storage.
   static #compareMaps(map1, map2) {
     const entries1 = Type.mapEntries(map1).slice();
     const entries2 = Type.mapEntries(map2).slice();

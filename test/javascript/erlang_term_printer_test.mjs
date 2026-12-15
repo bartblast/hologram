@@ -615,6 +615,34 @@ describe("ErlangTermPrinter", () => {
         );
       });
 
+      it("compiled fun", () => {
+        const fun = Type.compiledFunction(
+          Type.atom("u"),
+          "-a/1-fun-0-",
+          1,
+          0,
+          111932525,
+          [],
+          (x) => x,
+        );
+
+        assert.equal(printValue(fun), "#Fun<u.0.111932525>");
+      });
+
+      it("compiled fun in an Elixir module", () => {
+        const fun = Type.compiledFunction(
+          Type.alias("MyModule"),
+          "-my_fun/1-fun-2-",
+          1,
+          2,
+          123,
+          [],
+          (x) => x,
+        );
+
+        assert.equal(printValue(fun), "#Fun<Elixir.MyModule.2.123>");
+      });
+
       it("anonymous function with no module", () => {
         const fun = Type.anonymousFunction(
           1,
