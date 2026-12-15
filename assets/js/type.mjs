@@ -76,6 +76,10 @@ export default class Type {
       context: Interpreter.cloneContext(context),
       name: name,
       uniq: ERTS.funSequence.next(),
+      env: null,
+      index: null,
+      lambda: null,
+      oldUniq: null,
     };
   }
 
@@ -154,6 +158,31 @@ export default class Type {
       [Type.atom("params"), params],
       [Type.atom("target"), target],
     ]);
+  }
+
+  // A fun made by bytecode-compiled code (the BEAM's make_fun3). module is the module atom, name
+  // the name of the function the fun runs (the lambda), arity the fun's arity, index and oldUniq
+  // the BEAM's identity of the fun within its module, env the captured values and lambda the JS
+  // function, called with the fun's args followed by env. env is never mutated.
+  // The context is built directly, since Interpreter.buildContext() turns any module into an
+  // Elixir alias.
+  static compiledFunction(module, name, arity, index, oldUniq, env, lambda) {
+    return {
+      type: "anonymous_function",
+      arity: arity,
+      asyncClauses: null,
+      capturedFunction: null,
+      capturedModule: null,
+      clauses: null,
+      context: {module: module, stacktrace: null, vars: {}},
+      name: name,
+      // Kept so code that doesn't know compiled funs yet keeps working.
+      uniq: ERTS.funSequence.next(),
+      env: env,
+      index: index,
+      lambda: lambda,
+      oldUniq: oldUniq,
+    };
   }
 
   static componentMetadataStruct(data = {}) {
@@ -315,6 +344,10 @@ export default class Type {
       // A capture is named by what it captures, so it needs no fun name.
       name: null,
       uniq: ERTS.funSequence.next(),
+      env: null,
+      index: null,
+      lambda: null,
+      oldUniq: null,
     };
   }
 
@@ -865,7 +898,35 @@ export default class Type {
     return {type: "variable_pattern", name: name};
   }
 
+  // A fun's key follows its identity: a compiled fun's is its module, index, oldUniq, arity and env, a
+  // capture's what it captures, and any other fun's is its own. The JSON parts keep whatever
+  // characters the names hold from shifting one part into another.
   static #encodeAnonymousFunctionTypeMapKey(anonymousFunction) {
+    if (anonymousFunction.lambda !== null) {
+      const definitionStr = JSON.stringify([
+        Type.atomToString(anonymousFunction.context.module),
+        anonymousFunction.index,
+        anonymousFunction.oldUniq,
+        anonymousFunction.arity,
+      ]);
+
+      const envStr = anonymousFunction.env
+        .map((value) => Type.encodeMapKey(value))
+        .join(",");
+
+      return "compiled_function(" + definitionStr + "," + envStr + ")";
+    }
+
+    if (anonymousFunction.capturedModule !== null) {
+      const captureStr = JSON.stringify([
+        anonymousFunction.capturedModule,
+        anonymousFunction.capturedFunction,
+        anonymousFunction.arity,
+      ]);
+
+      return "function_capture(" + captureStr + ")";
+    }
+
     return "anonymous_function(" + anonymousFunction.uniq + ")";
   }
 
