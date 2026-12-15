@@ -1,3 +1,4 @@
+/* eslint-disable hologram/no-term-field-access -- fetch responses, not terms */
 "use strict";
 
 import App from "./app.mjs";

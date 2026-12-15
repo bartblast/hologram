@@ -1,3 +1,4 @@
+/* eslint-disable hologram/no-term-field-access -- DOM events and elements, not terms */
 "use strict";
 
 // The dev database notice: a full-screen screen saying the dev database doesn't match the data

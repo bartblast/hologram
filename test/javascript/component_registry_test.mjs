@@ -193,6 +193,30 @@ describe("ComponentRegistry", () => {
         Type.nil(),
       );
     });
+
+    it("leaves a struct taken from the registry before with its old fields", () => {
+      const action = Type.actionStruct({
+        name: Type.atom("my_action"),
+        params: Type.map(),
+        target: Type.bitstring("my_target"),
+      });
+
+      const struct = Type.componentStruct({nextAction: action});
+
+      ComponentRegistry.entries = Type.map([
+        [
+          cid3,
+          Type.map([
+            [Type.atom("module"), module3],
+            [Type.atom("struct"), struct],
+          ]),
+        ],
+      ]);
+
+      ComponentRegistry.clearNextAction(cid3);
+
+      assert.strictEqual(Type.mapGet(struct, Type.atom("next_action")), action);
+    });
   });
 
   describe("getComponentEmittedContext()", () => {
@@ -291,7 +315,7 @@ describe("ComponentRegistry", () => {
   });
 
   describe("isDerivedCurrent()", () => {
-    // A fresh entry rather than a module-level one: putComponentStruct writes in place.
+    // A fresh entry rather than a module-level one, since the tests put structs under the cid.
     beforeEach(() => {
       initComponentRegistryEntry(cid4);
     });
@@ -507,15 +531,9 @@ describe("ComponentRegistry", () => {
       assert.deepStrictEqual(meta, Type.componentMetadataStruct());
     });
 
-    it("puts the derived fields and the names that aren't ready in a copy of the struct together", () => {
+    it("leaves a struct taken from the registry before with its old fields", () => {
       const unready = Type.map([[Type.atom("double"), Type.boolean(true)]]);
       const componentStruct = Type.componentStruct({state: state3});
-
-      const copy = Erlang_Maps["put/3"](
-        Type.atom("state"),
-        Type.map(),
-        componentStruct,
-      );
 
       ComponentRegistry.entries = Type.map([
         [
@@ -530,11 +548,8 @@ describe("ComponentRegistry", () => {
       ComponentRegistry.putComponentDerived(cid3, newDerived, unready);
 
       assert.deepStrictEqual(
-        copy,
-        Type.componentStruct({
-          derived: newDerived,
-          meta: Type.componentMetadataStruct({unready}),
-        }),
+        componentStruct,
+        Type.componentStruct({state: state3}),
       );
     });
 
@@ -571,8 +586,6 @@ describe("ComponentRegistry", () => {
       [Type.atom("context_b"), Type.integer(2)],
     ]);
 
-    // Built fresh in each test rather than reused from the module-level fixtures: the write is
-    // in-place, so a shared struct would carry it into the tests that run after.
     function buildEntry(module, emittedContext, state) {
       return Type.map([
         [Type.atom("module"), module],
@@ -609,14 +622,27 @@ describe("ComponentRegistry", () => {
         buildEntry(module1, emittedContext1, state1),
       );
     });
+
+    it("leaves a struct taken from the registry before with its old fields", () => {
+      ComponentRegistry.entries = Type.map([
+        [cid3, buildEntry(module3, emittedContext3, state3)],
+      ]);
+
+      const componentStruct = ComponentRegistry.getComponentStruct(cid3);
+
+      ComponentRegistry.putComponentEmittedContext(cid3, newEmittedContext);
+
+      assert.strictEqual(
+        Type.mapGet(componentStruct, Type.atom("emitted_context")),
+        emittedContext3,
+      );
+    });
   });
 
   describe("putComponentProps()", () => {
     const oldProps = Type.map([[Type.atom("prop_a"), Type.integer(1)]]);
     const newProps = Type.map([[Type.atom("prop_b"), Type.integer(2)]]);
 
-    // Built fresh in each test rather than reused from the module-level fixtures: the write is
-    // in-place, so a shared struct would carry it into the tests that run after.
     function buildEntry(module, emittedContext, state) {
       return Type.map([
         [Type.atom("module"), module],
@@ -755,6 +781,29 @@ describe("ComponentRegistry", () => {
         buildEntry(module1, emittedContext1, state1),
       );
     });
+
+    it("leaves a struct taken from the registry before with its old fields", () => {
+      ComponentRegistry.entries = Type.map([
+        [cid3, buildEntry(module3, emittedContext3, state3)],
+      ]);
+
+      const componentStruct = ComponentRegistry.getComponentStruct(cid3);
+
+      ComponentRegistry.putComponentProps(
+        cid3,
+        newProps,
+        Type.map([[Type.atom("prop_b"), Type.boolean(true)]]),
+      );
+
+      assert.deepStrictEqual(
+        componentStruct,
+        Type.componentStruct({
+          emittedContext: emittedContext3,
+          props: oldProps,
+          state: state3,
+        }),
+      );
+    });
   });
 
   it("resetCurrentDerived()", () => {
@@ -765,12 +814,80 @@ describe("ComponentRegistry", () => {
     assert.isFalse(ComponentRegistry.isDerivedCurrent(cid4));
   });
 
-  it("putComponentStruct()", () => {
-    initComponentRegistryEntry(cid4);
+  describe("putComponentStruct()", () => {
+    beforeEach(() => {
+      initComponentRegistryEntry(cid4);
+    });
 
-    const componentStruct = Type.componentStruct();
-    ComponentRegistry.putComponentStruct(cid4, componentStruct);
+    it("puts the given struct itself", () => {
+      const componentStruct = Type.componentStruct();
+      ComponentRegistry.putComponentStruct(cid4, componentStruct);
 
-    assert.equal(ComponentRegistry.getComponentStruct(cid4), componentStruct);
+      assert.equal(ComponentRegistry.getComponentStruct(cid4), componentStruct);
+    });
+
+    it("puts the given struct itself when the registry still holds the struct the action started with", () => {
+      const started = ComponentRegistry.getComponentStruct(cid4);
+      const componentStruct = Type.componentStruct({state: state3});
+
+      ComponentRegistry.putComponentStruct(cid4, componentStruct, started);
+
+      assert.equal(ComponentRegistry.getComponentStruct(cid4), componentStruct);
+    });
+
+    it("puts only the fields the action changed when the registry's struct changed since it started", () => {
+      const started = ComponentRegistry.getComponentStruct(cid4);
+
+      const result = Erlang_Maps["put/3"](Type.atom("state"), state3, started);
+
+      const newProps = Type.map([[Type.atom("prop_a"), Type.integer(1)]]);
+      const newDerived = Type.map([[Type.atom("double"), Type.integer(2)]]);
+
+      ComponentRegistry.putComponentProps(cid4, newProps);
+      ComponentRegistry.putComponentDerived(cid4, newDerived);
+      ComponentRegistry.putComponentStruct(cid4, result, started);
+
+      const componentStruct = ComponentRegistry.getComponentStruct(cid4);
+
+      assert.strictEqual(
+        Type.mapGet(componentStruct, Type.atom("state")),
+        state3,
+      );
+
+      assert.strictEqual(
+        Type.mapGet(componentStruct, Type.atom("props")),
+        newProps,
+      );
+
+      assert.strictEqual(
+        Type.mapGet(componentStruct, Type.atom("derived")),
+        newDerived,
+      );
+    });
+
+    it("removes the fields the action removed when the registry's struct changed since it started", () => {
+      const started = ComponentRegistry.getComponentStruct(cid4);
+
+      const result = Erlang_Maps["remove/2"](
+        Type.atom("emitted_context"),
+        started,
+      );
+
+      const newProps = Type.map([[Type.atom("prop_a"), Type.integer(1)]]);
+
+      ComponentRegistry.putComponentProps(cid4, newProps);
+      ComponentRegistry.putComponentStruct(cid4, result, started);
+
+      const componentStruct = ComponentRegistry.getComponentStruct(cid4);
+
+      assert.isFalse(
+        Type.mapHas(componentStruct, Type.atom("emitted_context")),
+      );
+
+      assert.strictEqual(
+        Type.mapGet(componentStruct, Type.atom("props")),
+        newProps,
+      );
+    });
   });
 });

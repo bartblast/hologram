@@ -1553,26 +1553,33 @@ describe("Renderer derived fields", () => {
     it("names the fields that aren't ready in a struct saved by a build that had no metadata struct", () => {
       defineRipeWithDependent("MyApp.LazyRipeSaved");
 
-      render(statefulNode("MyApp.LazyRipeSaved"));
+      const putStructWithoutMeta = () =>
+        ComponentRegistry.putComponentStruct(
+          CID,
+          Type.mapDelete(
+            ComponentRegistry.getComponentStruct(CID),
+            Type.atom("__meta__"),
+          ),
+        );
 
-      const componentStruct = ComponentRegistry.getComponentStruct(CID);
-      delete componentStruct.data["atom(__meta__)"];
+      render(statefulNode("MyApp.LazyRipeSaved"));
+      putStructWithoutMeta();
 
       Renderer.refreshDerived(CID);
 
-      assert.deepStrictEqual(structUnreadyNames(componentStruct), [
-        "ripe",
-        "ripe_count",
-      ]);
+      assert.deepStrictEqual(
+        structUnreadyNames(ComponentRegistry.getComponentStruct(CID)),
+        ["ripe", "ripe_count"],
+      );
 
-      delete componentStruct.data["atom(__meta__)"];
+      putStructWithoutMeta();
 
       render(statefulNode("MyApp.LazyRipeSaved"));
 
-      assert.deepStrictEqual(structUnreadyNames(componentStruct), [
-        "ripe",
-        "ripe_count",
-      ]);
+      assert.deepStrictEqual(
+        structUnreadyNames(ComponentRegistry.getComponentStruct(CID)),
+        ["ripe", "ripe_count"],
+      );
     });
 
     it("names nothing in the struct of another component", () => {

@@ -57,8 +57,8 @@ export default class SubscriptionReceiptRegistry {
     for (const claim of $.claims) {
       const claimedKeys = $.#claimedKeys.get(claim);
 
-      const claimedAdds = adds.data.filter((triple) => {
-        const [channel, cid] = triple.data;
+      const claimedAdds = Type.listToArray(adds).filter((triple) => {
+        const [channel, cid] = Type.tupleToArray(triple);
         return claimedKeys.has(Type.encodeMapKey(Type.tuple([channel, cid])));
       });
 
@@ -85,8 +85,8 @@ export default class SubscriptionReceiptRegistry {
     $.merge(refreshed, Type.list());
 
     for (const claim of $.claims) {
-      for (const triple of refreshed.data) {
-        const [channel, cid] = triple.data;
+      for (const triple of Type.listItems(refreshed)) {
+        const [channel, cid] = Type.tupleToArray(triple);
         const encodedKey = Type.encodeMapKey(Type.tuple([channel, cid]));
 
         if (claim.has(encodedKey)) {
@@ -110,7 +110,7 @@ export default class SubscriptionReceiptRegistry {
     $.entries = new Map();
 
     for (const [_encodedKey, triple] of entries) {
-      const [channel, cid] = triple.data;
+      const [channel, cid] = Type.tupleToArray(triple);
       const encodedKey = Type.encodeMapKey(Type.tuple([channel, cid]));
       $.entries.set(encodedKey, triple);
     }
@@ -126,12 +126,12 @@ export default class SubscriptionReceiptRegistry {
   }
 
   static #mergeInto(entries, adds, drops) {
-    for (const drop of drops.data) {
+    for (const drop of Type.listItems(drops)) {
       entries.delete(Type.encodeMapKey(drop));
     }
 
-    for (const triple of adds.data) {
-      const [channel, cid] = triple.data;
+    for (const triple of Type.listItems(adds)) {
+      const [channel, cid] = Type.tupleToArray(triple);
       const encodedKey = Type.encodeMapKey(Type.tuple([channel, cid]));
       entries.set(encodedKey, triple);
     }

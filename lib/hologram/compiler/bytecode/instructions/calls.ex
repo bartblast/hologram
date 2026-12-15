@@ -1,11 +1,293 @@
 defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   @moduledoc false
 
-  # Calls, returns and BIFs (#2279).
+  # Calls, returns, BIFs and float registers (#2279).
+
+  alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Encoder
+
+  # Registers are JS locals of the function, so a frame needs no setup, and no GC accounting is
+  # kept.
+  @no_ops [
+    :allocate,
+    :allocate_heap,
+    :allocate_heap_zero,
+    :allocate_zero,
+    :deallocate,
+    :init_yregs,
+    :test_heap
+  ]
+
+  # The float register ops, which aren't erlang functions, and their JS operators.
+  @float_ops %{fadd: "+", fdiv: "/", fmul: "*", fsub: "-"}
 
   @doc """
   Returns the instruction keys this family encodes.
   """
   @spec instructions() :: [atom | {atom, atom}]
-  def instructions, do: []
+  def instructions do
+    [
+      :return,
+      :call,
+      :call_last,
+      :call_only,
+      :call_ext,
+      :call_ext_last,
+      :call_ext_only,
+      :apply,
+      :apply_last,
+      :bif,
+      :gc_bif,
+      {:bif, :fadd},
+      {:bif, :fdiv},
+      {:bif, :fmul},
+      {:bif, :fnegate},
+      {:bif, :fsub},
+      :fconv,
+      :fmove,
+      :trim | @no_ops
+    ]
+  end
+
+  @doc """
+  Returns the JS of the given instruction.
+  """
+  @spec encode(BeamFile.instruction(), Context.t()) :: {iodata, Context.t()}
+  def encode(instruction, context)
+
+  def encode(:return, context) do
+    {x0, new_context} = Context.register(context, {:x, 0})
+    {"return #{x0};", new_context}
+  end
+
+  def encode({:call, _arity, mfa}, context) do
+    {target, target_context} = local_target(context, mfa)
+    {x0, new_context} = Context.register(target_context, {:x, 0})
+    {[location_js(context), x0, " = ", target, ";"], new_context}
+  end
+
+  def encode({:call_last, arity, mfa, _dealloc}, context),
+    do: encode({:call_only, arity, mfa}, context)
+
+  # The args are already in x0..x(a-1), so a tail call to the function itself jumps back to its
+  # entry, which keeps self-recursive loops from growing the JS stack.
+  def encode(
+        {:call_only, _arity, {module, name, arity}},
+        %Context{
+          module: module,
+          function: name,
+          arity: arity,
+          entry: entry
+        } = context
+      ),
+      do: Context.jump(context, entry)
+
+  def encode({:call_only, _arity, mfa}, context) do
+    {target, new_context} = local_target(context, mfa)
+    {[location_js(context), "return ", target, ";"], new_context}
+  end
+
+  def encode({:call_ext, _arity, {:extfunc, module, name, arity}}, context) do
+    {args, args_context} = args(context, arity)
+    {x0, new_context} = Context.register(args_context, {:x, 0})
+
+    {[location_js(context), x0, " = ", external_target(module, name, arity, args), ";"],
+     new_context}
+  end
+
+  def encode({:call_ext_last, arity, mfa, _dealloc}, context),
+    do: encode({:call_ext_only, arity, mfa}, context)
+
+  def encode({:call_ext_only, _arity, {:extfunc, module, name, arity}}, context) do
+    {args, new_context} = args(context, arity)
+
+    {[location_js(context), "return ", external_target(module, name, arity, args), ";"],
+     new_context}
+  end
+
+  # The hand-written apply/3 gives the BEAM's badarg and undef errors and checks exports.
+  def encode({:apply, arity}, context) do
+    {target, target_context} = apply_target(context, arity)
+    {x0, new_context} = Context.register(target_context, {:x, 0})
+    {[location_js(context), x0, " = ", target, ";"], new_context}
+  end
+
+  def encode({:apply_last, arity, _dealloc}, context) do
+    {target, new_context} = apply_target(context, arity)
+    {[location_js(context), "return ", target, ";"], new_context}
+  end
+
+  def encode({:bif, name, _fail, [left, right], dst}, context)
+      when is_map_key(@float_ops, name) do
+    {left, left_context} = Context.operand(context, left)
+    {right, right_context} = Context.operand(left_context, right)
+    {dst, dst_context} = Context.operand(right_context, dst)
+    {check, new_context} = badarith_check(dst_context, dst)
+    {["#{dst} = #{left} #{@float_ops[name]} #{right};\n", check], new_context}
+  end
+
+  # Negating a finite number can't overflow, so no badarith check is needed.
+  def encode({:bif, :fnegate, _fail, [src], dst}, context) do
+    {src, src_context} = Context.operand(context, src)
+    {dst, new_context} = Context.operand(src_context, dst)
+    {"#{dst} = -#{src};", new_context}
+  end
+
+  # The raise instruction isn't an erlang function (#2282).
+  def encode({:bif, :raise, _fail, _args, _dst}, context) do
+    raise Hologram.CompileError,
+      message:
+        "the bytecode compiler can't compile the bif raise instruction yet, " <>
+          "in #{Exception.format_mfa(context.module, context.function, context.arity)}"
+  end
+
+  # A bif0 can't fail, so it needs no location.
+  def encode({:bif, name, :nofail, args, dst}, context) do
+    {args, args_context} = operands(context, args)
+    {dst, new_context} = Context.operand(args_context, dst)
+    {"#{dst} = #{bif_target(name, args)};", new_context}
+  end
+
+  def encode({:bif, name, fail, args, dst}, context),
+    do: encode_bif(name, fail, args, dst, context)
+
+  def encode({:gc_bif, name, fail, _live, args, dst}, context),
+    do: encode_bif(name, fail, args, dst, context)
+
+  # An fr register holds a raw JS number, unboxed as on the BEAM. A non-number becomes NaN, so the
+  # badarith check raises for it as for an integer too big for a double.
+  def encode({:fconv, src, {:fr, _n} = dst}, context) do
+    {src, src_context} = Context.operand(context, src)
+    {dst, dst_context} = Context.register(src_context, dst)
+    {check, new_context} = badarith_check(dst_context, dst)
+
+    {[
+       "#{dst} = Type.isFloat(#{src}) ? Type.floatToNumber(#{src}) : ",
+       "Type.isInteger(#{src}) ? Interpreter.integerToDouble(Type.integerToBigInt(#{src})) : NaN;\n",
+       check
+     ], new_context}
+  end
+
+  # Never in OTP's own code.
+  def encode({:fmove, {:fr, _a} = src, {:fr, _b} = dst}, context) do
+    {src, src_context} = Context.register(context, src)
+    {dst, new_context} = Context.register(src_context, dst)
+    {"#{dst} = #{src};", new_context}
+  end
+
+  def encode({:fmove, {:fr, _n} = src, dst}, context) do
+    {src, src_context} = Context.register(context, src)
+    {dst, new_context} = Context.operand(src_context, dst)
+    {"#{dst} = Type.float(#{src});", new_context}
+  end
+
+  # The literal is written as Constant.encode/1 writes floats, which keeps -0.0.
+  def encode({:fmove, {:float, value}, {:fr, _n} = dst}, context) do
+    {dst, new_context} = Context.register(context, dst)
+    {"#{dst} = #{:erlang.float_to_binary(value, [:short])};", new_context}
+  end
+
+  # The validator guarantees the source holds a float.
+  def encode({:fmove, src, {:fr, _n} = dst}, context) do
+    {src, src_context} = Context.operand(context, src)
+    {dst, new_context} = Context.register(src_context, dst)
+    {"#{dst} = Type.floatToNumber(#{src});", new_context}
+  end
+
+  # Every source index is above its target, so copying in ascending order is safe.
+  def encode({:trim, n, remaining}, context) do
+    {statements, new_context} =
+      Enum.map_reduce(0..(remaining - 1)//1, context, fn i, acc ->
+        {dst, dst_context} = Context.register(acc, {:y, i})
+        {src, new_acc} = Context.register(dst_context, {:y, n + i})
+        {"#{dst} = #{src};", new_acc}
+      end)
+
+    {Enum.intersperse(statements, " "), new_context}
+  end
+
+  def encode(instruction, context)
+      when is_tuple(instruction) and elem(instruction, 0) in @no_ops,
+      do: {[], context}
+
+  defp encode_bif(name, {:f, 0}, args, dst, context) do
+    {args, args_context} = operands(context, args)
+    {dst, new_context} = Context.operand(args_context, dst)
+    {[location_js(context), dst, " = ", bif_target(name, args), ";"], new_context}
+  end
+
+  # A boxed error means the guard failed. Any other JS error is a bug or a function that isn't
+  # ported yet and keeps propagating. Nothing escapes, so no location is written.
+  defp encode_bif(name, {:f, label}, args, dst, context) do
+    {args, args_context} = operands(context, args)
+    {dst, dst_context} = Context.operand(args_context, dst)
+    {jump, new_context} = Context.jump(dst_context, label)
+
+    {"try { #{dst} = #{bif_target(name, args)}; } catch (error) { " <>
+       "if (!(error instanceof HologramBoxedError)) throw error; #{jump} }", new_context}
+  end
+
+  # error/1 always throws, so nothing follows the raise. It's called from the function itself, so
+  # the error is attributed to it, as on the BEAM.
+  defp badarith_check(context, fr) do
+    {reason, new_context} = Context.constant(context, :badarith)
+
+    {[
+       "if (!Number.isFinite(#{fr})) {\n",
+       location_js(context),
+       ~s/Erlang["error\/1"](#{reason});\n}/
+     ], new_context}
+  end
+
+  defp bif_target(name, args) do
+    key = Encoder.encode_as_string("#{name}/#{length(args)}")
+    "Erlang[#{key}](#{Enum.join(args, ", ")})"
+  end
+
+  defp operands(context, operands),
+    do: Enum.map_reduce(operands, context, &Context.operand(&2, &1))
+
+  # A local function the BEAM implements in C has no JS name, so it's called through the module
+  # proxy, like an external function.
+  defp local_target(context, {module, name, arity}) do
+    {args, new_context} = args(context, arity)
+
+    if Map.has_key?(context.functions, {name, arity}) do
+      {"#{Context.local_function(context, {module, name, arity})}(#{args})", new_context}
+    else
+      {external_target(module, name, arity, args), new_context}
+    end
+  end
+
+  # The args are in x0..x(n-1), the module in x(n) and the function in x(n+1).
+  defp apply_target(context, arity) do
+    {args, args_context} = args(context, arity)
+    {module, module_context} = Context.register(args_context, {:x, arity})
+    {name, new_context} = Context.register(module_context, {:x, arity + 1})
+
+    {~s/Erlang["apply\/3"](#{module}, #{name}, Type.list([#{args}]))/, new_context}
+  end
+
+  defp external_target(module, name, arity, args) do
+    "#{Encoder.encode_as_class_name(module)}[#{Encoder.encode_as_string("#{name}/#{arity}")}](#{args})"
+  end
+
+  defp args(context, arity) do
+    {names, new_context} =
+      Enum.map_reduce(0..(arity - 1)//1, context, &Context.register(&2, {:x, &1}))
+
+    {Enum.join(names, ", "), new_context}
+  end
+
+  defp location_js(%Context{location: nil}), do: []
+
+  defp location_js(%Context{location: {file, line}}) do
+    file_js =
+      file
+      |> List.to_string()
+      |> Encoder.encode_as_string()
+
+    "Interpreter.setFrameLocation(#{file_js}, #{line});\n"
+  end
 end

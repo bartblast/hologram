@@ -234,22 +234,23 @@ export default class Model {
       return null;
     }
 
-    const entry = value.data[Type.encodeMapKey(Type.atom("__struct__"))];
+    const module = Type.mapGet(value, Type.atom("__struct__"));
 
-    return entry === undefined || !Type.isAlias(entry[1])
+    return module === undefined || !Type.isAlias(module)
       ? null
-      : entry[1].value.replace(/^Elixir\./, "");
+      : Type.atomToString(module).replace(/^Elixir\./, "");
   }
 
   // The client's Hologram.Entity.describe_inverse/2: where the fact behind a declared inverse
   // lives, as a refusal names it - the reference column of the related type for an inverse of a
   // to-one, the related type's relationship for an inverse of a to-many.
   static describeInverse(type, name) {
-    const inverse = Model.inverses(type)[name];
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    const {forward, reference, type: related} = Model.inverses(type)[name];
 
-    return inverse.reference
-      ? `the ${inverse.forward}_id reference of ${inverse.type}`
-      : `the ${inverse.forward} relationship of ${inverse.type}`;
+    return reference
+      ? `the ${forward}_id reference of ${related}`
+      : `the ${forward} relationship of ${related}`;
   }
 
   // The type's derived fields by name, each with what it holds - kind "scalar" with its declared
@@ -381,14 +382,14 @@ export default class Model {
   // attribute of. A relationship leads to the type its rows are, so the chain may pass through a
   // to-many or an inverse as well as a to-one.
   static pathTarget(type, relationshipNames) {
-    return relationshipNames.reduce(
-      (current, name) =>
-        (
-          Model.own(Model.relationships(current), name) ??
-          Model.own(Model.inverses(current), name)
-        ).type,
-      type,
-    );
+    return relationshipNames.reduce((current, name) => {
+      const relationship =
+        Model.own(Model.relationships(current), name) ??
+        Model.own(Model.inverses(current), name);
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      return relationship.type;
+    }, type);
   }
 
   // Who a job of the given type runs as when the given actor enqueues it, as a row spells the two
@@ -501,7 +502,7 @@ export default class Model {
     const operations = baked?.operations ?? [];
 
     if (Type.isAtom(operation)) {
-      const name = operation.value;
+      const name = Type.atomToString(operation);
       const frameworkOperations = Model.#frameworkOperationsOf(baked);
 
       if (
@@ -531,17 +532,18 @@ export default class Model {
       );
     }
 
-    const [name, role] = operation.data;
+    const [name, role] = Type.tupleToArray(operation);
+    const nameText = Type.isAtom(name) ? Type.atomToString(name) : null;
 
     if (
-      name.value === "update" &&
+      nameText === "update" &&
       (Type.isAtom(role) || Type.isProperList(role))
     ) {
       Model.#validateUpdateFields(type, baked, operation);
       return;
     }
 
-    if (!["grant_role", "revoke_role"].includes(name.value)) {
+    if (!["grant_role", "revoke_role"].includes(nameText)) {
       Interpreter.raiseMisuseError(
         `unknown operation ${Interpreter.inspect(operation)} for ${type} - the operation tuples are {:grant_role, role}, {:revoke_role, role}, {:update, field} and {:update, fields}`,
       );
@@ -549,7 +551,7 @@ export default class Model {
 
     const roles = baked?.roles ?? [];
 
-    if (!roles.includes(role.value)) {
+    if (!Type.isAtom(role) || !roles.includes(Type.atomToString(role))) {
       const declared =
         roles.length === 0
           ? "it declares no role"
@@ -584,14 +586,14 @@ export default class Model {
         return Model.#unboxEnum(value);
 
       case "float":
-        return Number(value.value);
+        return Model.#numberOf(value);
 
       // Only a boxed integer takes the exact path: a struct edited in an action can hold anything
       // in an integer field until it's validated, and a permission check reads it before that.
       case "integer":
-        return typeof value.value === "bigint"
-          ? Model.#heldInteger(value.value)
-          : Number(value.value);
+        return Type.isInteger(value)
+          ? Model.#heldInteger(Type.integerToBigInt(value))
+          : Model.#numberOf(value);
 
       // A lone surrogate, half of a pair, is spelled the way the server will store it, so the row
       // on this screen and the row the server holds are one value. A struct edited in an action can
@@ -775,6 +777,20 @@ export default class Model {
       : value;
   }
 
+  // A number term's value as a JS number, the way Number() reads what the term holds: an atom
+  // spelling a number gives that number, and any other term NaN.
+  static #numberOf(term) {
+    if (Type.isFloat(term)) {
+      return Type.floatToNumber(term);
+    }
+
+    if (Type.isInteger(term)) {
+      return Number(Type.integerToBigInt(term));
+    }
+
+    return Type.isAtom(term) ? Number(Type.atomToString(term)) : NaN;
+  }
+
   static #isInt8BigInt(value) {
     return (
       typeof value === "bigint" &&
@@ -952,7 +968,8 @@ export default class Model {
 
       includes[name] =
         derived?.kind === "scalar"
-          ? Model.boxValue(node.includes[name], derived.type)
+          ? // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            Model.boxValue(node.includes[name], derived.type)
           : Model.#boxIncluded(
               Model.rowsTerm(term.entity, name, subTerm),
               node.includes[name],
@@ -1072,7 +1089,7 @@ export default class Model {
 
     return Type.struct("Regex", [
       [Type.atom("opts"), opts],
-      [Type.atom("re_pattern"), compiled.data[1]],
+      [Type.atom("re_pattern"), Type.tupleGet(compiled, 1)],
       [Type.atom("source"), boxedSource],
     ]);
   }
@@ -1173,7 +1190,7 @@ export default class Model {
   }
 
   static #field(struct, name) {
-    return struct.data[Type.encodeMapKey(Type.atom(name))][1];
+    return Type.mapGet(struct, Type.atom(name));
   }
 
   // The names of update lines this tab's code can still ask about that the current rules no longer
@@ -1276,9 +1293,9 @@ export default class Model {
 
   static #unboxDate(value) {
     return Model.#spellDate(
-      Model.#field(value, "year").value,
-      Model.#field(value, "month").value,
-      Model.#field(value, "day").value,
+      Type.integerToBigInt(Model.#field(value, "year")),
+      Type.integerToBigInt(Model.#field(value, "month")),
+      Type.integerToBigInt(Model.#field(value, "day")),
     );
   }
 
@@ -1289,14 +1306,16 @@ export default class Model {
   // reaches past every year the server can hold a datetime in. Offsets are whole seconds, so the
   // microseconds never move.
   static #unboxDateTime(value) {
-    const part = (name) => Number(Model.#field(value, name).value);
+    const part = (name) => Type.integerToNumber(Model.#field(value, name));
     const offset = part("utc_offset") + part("std_offset");
 
     const instant = new Date(0);
     instant.setUTCFullYear(part("year"), part("month") - 1, part("day"));
     instant.setUTCHours(part("hour"), part("minute"), part("second") - offset);
 
-    const microsecond = Model.#field(value, "microsecond").data[0].value;
+    const microsecond = Type.integerToBigInt(
+      Type.tupleGet(Model.#field(value, "microsecond"), 0),
+    );
 
     const date = Model.#spellDate(
       instant.getUTCFullYear(),
@@ -1317,9 +1336,9 @@ export default class Model {
   // A module travels as its name without the prefix every module atom carries, a plain atom as
   // it is spelled - the same two cases the label reader tells apart coming the other way.
   static #unboxEnum(value) {
-    return Type.isAlias(value)
-      ? value.value.replace(/^Elixir\./, "")
-      : value.value;
+    const name = Type.atomToString(value);
+
+    return Type.isAlias(value) ? name.replace(/^Elixir\./, "") : name;
   }
 
   // Always six fractional digits, whatever precision the value was written at: the wire carries
@@ -1330,10 +1349,12 @@ export default class Model {
   // {500000, 1} - so the precision only says how many of the digits were written.
   static #unboxTime(value) {
     return Model.#spellClock(
-      Model.#field(value, "hour").value,
-      Model.#field(value, "minute").value,
-      Model.#field(value, "second").value,
-      Model.#field(value, "microsecond").data[0].value,
+      Type.integerToBigInt(Model.#field(value, "hour")),
+      Type.integerToBigInt(Model.#field(value, "minute")),
+      Type.integerToBigInt(Model.#field(value, "second")),
+      Type.integerToBigInt(
+        Type.tupleGet(Model.#field(value, "microsecond"), 0),
+      ),
     );
   }
 
@@ -1354,19 +1375,20 @@ export default class Model {
   }
 
   static #validateUpdateFields(type, baked, operation) {
-    const fields = operation.data[1];
+    const fields = Type.tupleGet(operation, 1);
 
-    if (Type.isList(fields) && fields.data.length === 0) {
+    if (Type.isEmptyList(fields)) {
       Interpreter.raiseMisuseError(
         `unknown operation ${Interpreter.inspect(operation)} for ${type} - {:update, fields} names at least one field`,
       );
     }
 
     const updateFields = Model.#updateFields(baked);
-    const asked = Type.isList(fields) ? fields.data : [fields];
+    const asked = Type.isList(fields) ? Type.listToArray(fields) : [fields];
 
     const unknown = asked.find(
-      (field) => !Type.isAtom(field) || !updateFields.includes(field.value),
+      (field) =>
+        !Type.isAtom(field) || !updateFields.includes(Type.atomToString(field)),
     );
 
     if (unknown !== undefined) {

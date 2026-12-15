@@ -3,7 +3,8 @@ defmodule Hologram.Compiler.Bytecode do
   Compiles a module's BEAM bytecode to JavaScript.
 
   The output is an IIFE that declares the module's constants once, then registers every compiled
-  function with `Interpreter.defineErlangFunction`, local functions with `isExported` false. Each
+  function with `Interpreter.defineErlangFunction`, local functions with `isExported` false, which
+  leaves them off the module proxy, as compiled code calls them by their JS names. Each
   function takes its arguments as the registers `x0`, `x1`, ... and declares every other register
   and local it uses at its top. A function without labels, jumps or a catch block is straight
   code. Any other function runs a labeled loop around a switch on `label`, one case per label,
@@ -128,7 +129,9 @@ defmodule Hologram.Compiler.Bytecode do
 
   defp compile_instruction(instruction, context, table) do
     {js, context} = family!(instruction, context, table).encode(instruction, context)
-    {[js, "\n"], context}
+
+    # An instruction with no JS, like allocate, leaves no blank line.
+    if IO.iodata_length(js) == 0, do: {[], context}, else: {[js, "\n"], context}
   end
 
   defp family!(instruction, context, table) do

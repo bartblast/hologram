@@ -4,7 +4,7 @@ defmodule Hologram.Test.BytecodeRunnerTest do
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
-  alias Hologram.Test.BytecodeRunner
+  alias Hologram.Compiler.Bytecode.Instructions
 
   @moduletag :tmp_dir
 
@@ -100,6 +100,15 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     end
   end
 
+  test "setup JS runs after the module's JS and before the calls", %{tmp_dir: tmp_dir} do
+    setup_js = """
+    Interpreter.defineErlangFunction("bytecode_runner_test_identity", "id", 1, (x0) => Type.atom("replaced"));
+    """
+
+    assert run_js(compile_erlang(@identity_source), [{:id, [:a]}], tmp_dir, setup_js: setup_js) ==
+             [{:ok, :replaced}]
+  end
+
   test "run_beam/2 gives values and caught errors" do
     binary = compile_erlang(@identity_source)
 
@@ -117,7 +126,7 @@ defmodule Hologram.Test.BytecodeRunnerTest do
   end
 
   test "a raised error comes back as its kind and value", %{tmp_dir: tmp_dir} do
-    families = [Ending, BytecodeRunner.Return]
+    families = [Ending, Instructions.Calls]
 
     assert [{:error, :error, error}] =
              run_js(ending_beam_file(:clause_fail), [{:f, [7]}], tmp_dir, families: families)
