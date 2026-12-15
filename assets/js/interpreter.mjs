@@ -1657,6 +1657,33 @@ export default class Interpreter {
     throw error;
   }
 
+  // Raises function_clause from a function compiled from BEAM bytecode, as the
+  // BEAM does: the raw reason is the atom and the raising frame carries the
+  // args with the file and line of the function head. That frame stands in
+  // place of the function's own, which its wrapper pushed (with stacktraces off
+  // there is no frame, and the trace holds only the raising one). The module is
+  // the atom text the wrapper registers, like "lists" or "Elixir.Foo".
+  static raiseFunctionClause(module, functionName, args, file, line) {
+    const error = new HologramBoxedError(Type.atom("function_clause"));
+
+    const raisingFrame = {
+      module,
+      function: functionName,
+      arityOrArgs: Type.list(args),
+      file,
+      line,
+      errorInfo: null,
+    };
+
+    error.stacktrace = [raisingFrame, ...error.stacktrace.slice(1)];
+
+    // The FunctionClauseError the struct normalizes to is built from the
+    // raising frame, which the constructor didn't have yet.
+    error.rederive(Interpreter.boxStacktrace(error));
+
+    throw error;
+  }
+
   // Raises a FunctionClauseError attributed the way the BEAM reports a
   // clause mismatch in a ported stdlib function: the raising frame carries
   // the given identity with the args (the BEAM puts the failed call's args

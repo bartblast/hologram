@@ -586,5 +586,54 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
 
       assert_runs_like_beam(source, calls, tmp_dir)
     end
+
+    # Both frames come whole: module, function, arity or args, file and line. A module compiled
+    # from forms has no source file, which the BEAM names exceptions_test_frames.erl.
+    test "stacktrace frames name the function, file and line", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(exceptions_test_frames).
+      -export([t/2]).
+      t(F, X) ->
+          try
+              R =
+                  case F of
+                      match -> match(X);
+                      clause -> clause(X);
+                      error -> err(X)
+                  end,
+              {ok, R}
+          catch
+              error:Reason:St ->
+                  [F1, F2 | _] = St,
+                  {Reason, F1, F2}
+          end.
+      match(X) ->
+          {ok, Y} = X,
+          Y.
+      clause(X)
+          when is_integer(X) -> X;
+      clause(X)
+          when is_atom(X) -> X.
+      err(X) ->
+          erlang:error({foo, X}).
+      """
+
+      calls = for {kind, arg} <- [match: :a, clause: "b", error: :c], do: {:t, [kind, arg]}
+
+      assert_runs_like_beam(source, calls, tmp_dir,
+        setup_js: "globalThis.Hologram.config.stacktraces = true;"
+      )
+    end
+
+    test "compiled code catches function_clause by its atom", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(exceptions_test_clause_catch).
+      -export([t/1]).
+      t(X) -> try f(X) catch error:function_clause -> clause end.
+      f(X) when is_integer(X) -> X.
+      """
+
+      assert_runs_like_beam(source, [{:t, [1]}, {:t, [:a]}], tmp_dir)
+    end
   end
 end

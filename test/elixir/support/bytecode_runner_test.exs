@@ -128,15 +128,9 @@ defmodule Hologram.Test.BytecodeRunnerTest do
   test "a raised error comes back as its kind and value", %{tmp_dir: tmp_dir} do
     families = [Ending, Instructions.Calls]
 
-    assert [{:error, :error, error}] =
-             run_js(ending_beam_file(:clause_fail), [{:f, [7]}], tmp_dir, families: families)
-
-    assert %FunctionClauseError{
-             module: :bytecode_runner_test_ending,
-             function: :f,
-             arity: 1,
-             args: [7]
-           } = error
+    assert run_js(ending_beam_file(:clause_fail), [{:f, [7]}], tmp_dir, families: families) == [
+             {:error, :error, :function_clause}
+           ]
   end
 
   test "assert_runs_like_beam/4 matches errors by kind and reason", %{tmp_dir: tmp_dir} do

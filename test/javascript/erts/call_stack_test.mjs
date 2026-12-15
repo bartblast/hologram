@@ -46,6 +46,25 @@ describe("CallStack", () => {
       );
     });
 
+    it("converts a frame naming an Elixir module by its full atom text", () => {
+      const frame = {...myModuleFrame, module: "Elixir.MyModule"};
+
+      const result = CallStack.boxFrame(frame);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([
+          Type.alias("MyModule"),
+          Type.atom("my_fun"),
+          Type.integer(1),
+          Type.list([
+            Type.tuple([Type.atom("file"), Type.charlist("lib/my_module.ex")]),
+            Type.tuple([Type.atom("line"), Type.integer(11)]),
+          ]),
+        ]),
+      );
+    });
+
     it("converts an Erlang module frame", () => {
       const frame = {...enumFrame, module: "maps", function: "get"};
 

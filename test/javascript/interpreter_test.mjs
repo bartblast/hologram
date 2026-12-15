@@ -13250,6 +13250,87 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("raiseFunctionClause()", () => {
+    const args = [Type.atom("a"), Type.atom("b")];
+
+    const raisingFrame = {
+      module: "Elixir.MyModule",
+      function: "my_fun",
+      arityOrArgs: Type.list(args),
+      file: "lib/my_module.ex",
+      line: 7,
+      errorInfo: null,
+    };
+
+    beforeEach(() => {
+      CallStack.reset();
+    });
+
+    afterEach(() => {
+      CallStack.reset();
+    });
+
+    it("replaces the function's own frame with one holding the args and the head line", () => {
+      const callerFrame = {
+        module: "lists",
+        function: "map",
+        arityOrArgs: 2,
+        file: "lists.erl",
+        line: 11,
+        errorInfo: null,
+      };
+
+      const ownFrame = {
+        module: "Elixir.MyModule",
+        function: "my_fun",
+        arityOrArgs: 2,
+        file: "lib/my_module.ex",
+        line: 9,
+        errorInfo: null,
+      };
+
+      CallStack.push(callerFrame);
+      CallStack.push(ownFrame);
+
+      let caught;
+
+      try {
+        Interpreter.raiseFunctionClause(
+          "Elixir.MyModule",
+          "my_fun",
+          args,
+          "lib/my_module.ex",
+          7,
+        );
+      } catch (error) {
+        caught = error;
+      }
+
+      assert.deepStrictEqual(caught.kind, Type.atom("error"));
+      assert.deepStrictEqual(caught.value, Type.atom("function_clause"));
+      assert.deepStrictEqual(caught.stacktrace, [raisingFrame, callerFrame]);
+    });
+
+    it("gives a trace of the raising frame alone when no frame is tracked", () => {
+      let caught;
+
+      try {
+        Interpreter.raiseFunctionClause(
+          "Elixir.MyModule",
+          "my_fun",
+          args,
+          "lib/my_module.ex",
+          7,
+        );
+      } catch (error) {
+        caught = error;
+      }
+
+      assert.deepStrictEqual(caught.value, Type.atom("function_clause"));
+      assert.deepStrictEqual(caught.stacktrace, [raisingFrame]);
+    });
+  });
+
   describe("raiseFunctionClauseError()", () => {
     beforeEach(() => {
       CallStack.reset();

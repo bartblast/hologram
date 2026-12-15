@@ -48,6 +48,7 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
                entry: 2,
                fail: 1,
                location: {~c"m.erl", 3},
+               head_location: {~c"m.erl", 3},
                catch: nil
              } = context
 
@@ -148,19 +149,27 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
   end
 
   describe "jump/2" do
-    test "to the fail label raises a clause error with the arguments", %{context: context} do
-      assert {~s/return Interpreter.raiseFunctionClauseError("m\\"n", "a'b", 2, [x0, x1]);/,
-              %{jumps?: false}} = jump(context, 1)
+    test "to the fail label raises function_clause with the arguments and the head line",
+         %{context: context} do
+      assert {~s/return Interpreter.raiseFunctionClause("m\\"n", "a'b", [x0, x1], "m.erl", 3);/,
+              %{jumps?: false}} = jump(%{context | location: {~c"m.erl", 9}}, 1)
     end
 
-    test "to the fail label of a function with arity 0", %{context: context} do
-      assert {~s/return Interpreter.raiseFunctionClauseError("m\\"n", "g", 0, []);/, _context} =
+    test "to the fail label of a function with arity 0 and no head location",
+         %{context: context} do
+      assert {~s/return Interpreter.raiseFunctionClause("m\\"n", "g", [], null, null);/, _context} =
                jump(for_function(context, @other_function), 5)
     end
 
-    test "to the fail label of an Elixir module drops the prefix", %{context: context} do
-      assert {~s/return Interpreter.raiseFunctionClauseError("A.B", "a'b", 2, [x0, x1]);/,
+    test "to the fail label of an Elixir module names it by its full atom text",
+         %{context: context} do
+      assert {~s/return Interpreter.raiseFunctionClause("Elixir.A.B", "a'b", [x0, x1], "m.erl", 3);/,
               _context} = jump(%{context | module: A.B}, 1)
+    end
+
+    test "to the fail label of a module without a source file", %{context: context} do
+      assert {~s/return Interpreter.raiseFunctionClause("m\\"n", "a'b", [x0, x1], "m\\"n.erl", 3);/,
+              _context} = jump(%{context | head_location: {[], 3}}, 1)
     end
 
     test "to a body label or the entry", %{context: context} do
@@ -188,6 +197,11 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
 
     test "with a location", %{context: context} do
       assert location_js(context) == ~s/Interpreter.setFrameLocation("m.erl", 3);\n/
+    end
+
+    test "with a module without a source file", %{context: context} do
+      assert location_js(%{context | location: {[], 3}}) ==
+               ~s/Interpreter.setFrameLocation("m\\"n.erl", 3);\n/
     end
   end
 

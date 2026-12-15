@@ -293,13 +293,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                  "{label = 3; continue body;} }\n"
     end
 
-    test "bif with a fail label at the func_info label raises FunctionClauseError" do
+    test "bif with a fail label at the func_info label raises function_clause" do
       body = [{:bif, :length, {:f, 1}, [{:x, 0}], {:x, 0}}, :return]
 
       assert compile(body) =~
                ~s/try { x0 = Erlang["length\/1"](x0); } catch (error) { / <>
                  "if (!(error instanceof HologramBoxedError)) throw error; " <>
-                 ~s/return Interpreter.raiseFunctionClauseError("m", "f", 1, [x0]); }\n/
+                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0], null, null); }\n/
     end
 
     test "bif whose name needs escaping" do

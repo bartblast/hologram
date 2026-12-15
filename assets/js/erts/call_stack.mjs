@@ -22,8 +22,13 @@ export default class CallStack {
   static boxFrame(frame) {
     let moduleTerm;
 
+    // A module named by its full atom text, like "Elixir.Foo" for the frames of
+    // code compiled from BEAM bytecode, is an atom as it stands. Any other
+    // capitalized name is an Elixir module named without its prefix.
     if (frame.module === null) {
       moduleTerm = Type.nil();
+    } else if (frame.module.startsWith("Elixir.")) {
+      moduleTerm = Type.atom(frame.module);
     } else if (/^[A-Z]/.test(frame.module)) {
       moduleTerm = Type.alias(frame.module);
     } else {
