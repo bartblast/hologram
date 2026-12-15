@@ -747,8 +747,10 @@ export default class Interpreter {
     Interpreter.#releasedScripts.add(scriptDigest);
   }
 
-  // Returns the registered wrapper. Local functions (isExported false) are
-  // callable through the module proxy but stay out of __exports__.
+  // Returns the frame-tracking wrapper. Only exported functions go on the module
+  // proxy: a local function (isExported false) is called through the returned
+  // wrapper, so a remote call to it raises UndefinedFunctionError, as the BEAM
+  // raises undef.
   static defineErlangFunction(
     moduleExName,
     functionName,
@@ -769,9 +771,8 @@ export default class Interpreter {
       jsFunction,
     );
 
-    globalThis[moduleJsName][functionArityStr] = wrapper;
-
     if (isExported) {
+      globalThis[moduleJsName][functionArityStr] = wrapper;
       globalThis[moduleJsName].__exports__.add(functionArityStr);
     }
 
@@ -1049,6 +1050,32 @@ export default class Interpreter {
 
     // Starts with "Erlang_"
     return ":" + moduleJsName.slice(7).toLowerCase();
+  }
+
+  // Converts an integer (a BigInt) to a JS number the way the BEAM converts an integer to a
+  // float: below 2^64 with one rounding, above it by folding its 64-bit digits from the most
+  // significant one, rounding at each step, as erts big_to_double does. That can differ from
+  // Number() in the last bit. An integer too big for a double gives Infinity or -Infinity.
+  static integerToDouble(integer) {
+    const abs = integer < 0n ? -integer : integer;
+
+    if (abs < 2n ** 64n) {
+      return Number(integer);
+    }
+
+    const digits = [];
+
+    for (let rest = abs; rest > 0n; rest >>= 64n) {
+      digits.push(rest & 0xffffffffffffffffn);
+    }
+
+    let result = 0;
+
+    for (let i = digits.length - 1; i >= 0; i--) {
+      result = result * 2 ** 64 + Number(digits[i]);
+    }
+
+    return integer < 0n ? -result : result;
   }
 
   static isEqual(left, right) {

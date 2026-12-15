@@ -5654,8 +5654,8 @@ describe("Interpreter", () => {
       assert.isTrue(globalThis.Erlang_Aaa_Bbb.__exports__.has("my_fun_a/2"));
     });
 
-    it("registers a local function outside the exports", () => {
-      Interpreter.defineErlangFunction(
+    it("returns a local function's wrapper without putting it on the module proxy", () => {
+      const wrapper = Interpreter.defineErlangFunction(
         "aaa_bbb",
         "my_fun_c",
         0,
@@ -5663,12 +5663,23 @@ describe("Interpreter", () => {
         false,
       );
 
-      assert.deepStrictEqual(
-        globalThis.Erlang_Aaa_Bbb["my_fun_c/0"](),
-        Type.atom("expr_c"),
-      );
-
+      assert.deepStrictEqual(wrapper(), Type.atom("expr_c"));
       assert.isFalse(globalThis.Erlang_Aaa_Bbb.__exports__.has("my_fun_c/0"));
+
+      assertBoxedError(
+        () => globalThis.Erlang_Aaa_Bbb["my_fun_c/0"],
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(Type.atom("aaa_bbb"), "my_fun_c", 0),
+      );
+    });
+
+    it("initiates the module global var for a local function", () => {
+      Interpreter.defineErlangFunction("fff", "my_fun_f", 0, () => null, false);
+
+      assert.isDefined(globalThis.Erlang_Fff);
+
+      // cleanup
+      delete globalThis.Erlang_Fff;
     });
 
     describe("frame tracking", () => {
@@ -5699,6 +5710,36 @@ describe("Interpreter", () => {
             module: "aaa_bbb",
             function: "my_fun_b",
             arityOrArgs: 2,
+            file: null,
+            line: null,
+            errorInfo: null,
+          },
+        ]);
+
+        assert.deepStrictEqual(CallStack.snapshot(), []);
+      });
+
+      it("tracks the frame of a local function's wrapper", () => {
+        let framesDuringCall;
+
+        const wrapper = Interpreter.defineErlangFunction(
+          "aaa_bbb",
+          "my_fun_h",
+          0,
+          () => {
+            framesDuringCall = CallStack.snapshot();
+            return Type.atom("ok");
+          },
+          false,
+        );
+
+        wrapper();
+
+        assert.deepStrictEqual(framesDuringCall, [
+          {
+            module: "aaa_bbb",
+            function: "my_fun_h",
+            arityOrArgs: 0,
             file: null,
             line: null,
             errorInfo: null,
@@ -6710,6 +6751,72 @@ describe("Interpreter", () => {
     it("inspects Erlang standard lib module name", () => {
       const result = Interpreter.inspectModuleJsName("Erlang_Uri_String");
       assert.deepStrictEqual(result, ":uri_string");
+    });
+  });
+
+  describe("integerToDouble()", () => {
+    it("small positive integer", () => {
+      assert.strictEqual(Interpreter.integerToDouble(123n), 123);
+    });
+
+    it("small negative integer", () => {
+      assert.strictEqual(Interpreter.integerToDouble(-123n), -123);
+    });
+
+    it("zero", () => {
+      assert.ok(Object.is(Interpreter.integerToDouble(0n), 0));
+    });
+
+    it("largest integer below 2^64 rounds once", () => {
+      assert.strictEqual(Interpreter.integerToDouble(2n ** 64n - 1n), 2 ** 64);
+    });
+
+    it("2^64", () => {
+      assert.strictEqual(Interpreter.integerToDouble(2n ** 64n), 2 ** 64);
+    });
+
+    it("-(2^64)", () => {
+      assert.strictEqual(Interpreter.integerToDouble(-(2n ** 64n)), -(2 ** 64));
+    });
+
+    // Number() gives 1.3292279957849162e36
+    it("two digits round at each step, like the BEAM", () => {
+      const integer = (1n << 120n) + (1n << 67n) + 1n;
+
+      assert.strictEqual(
+        Interpreter.integerToDouble(integer),
+        1.329227995784916e36,
+      );
+    });
+
+    // Number() gives 1.6069380442589906e60
+    it("four digits round at each step, like the BEAM", () => {
+      const integer = (1n << 200n) + (1n << 147n) + 1n;
+
+      assert.strictEqual(
+        Interpreter.integerToDouble(integer),
+        1.6069380442589903e60,
+      );
+    });
+
+    it("negative integer with several digits", () => {
+      const integer = -((1n << 120n) + (1n << 67n) + 1n);
+
+      assert.strictEqual(
+        Interpreter.integerToDouble(integer),
+        -1.329227995784916e36,
+      );
+    });
+
+    it("positive integer too big for a double", () => {
+      assert.strictEqual(Interpreter.integerToDouble(1n << 1100n), Infinity);
+    });
+
+    it("negative integer too big for a double", () => {
+      assert.strictEqual(
+        Interpreter.integerToDouble(-(1n << 1100n)),
+        -Infinity,
+      );
     });
   });
 
