@@ -5766,6 +5766,51 @@ describe("Bitstring", () => {
     });
   });
 
+  describe("indexOfBytes()", () => {
+    const subject = Bitstring.fromBytes([97, 255, 98, 255, 98]);
+
+    it("found at the start", () => {
+      const pattern = Bitstring.fromBytes([97, 255]);
+
+      assert.equal(Bitstring.indexOfBytes(subject, pattern, 0), 0);
+    });
+
+    it("found later", () => {
+      const pattern = Bitstring.fromBytes([255, 98]);
+
+      assert.equal(Bitstring.indexOfBytes(subject, pattern, 0), 1);
+    });
+
+    it("not found", () => {
+      const pattern = Bitstring.fromBytes([98, 97]);
+
+      assert.equal(Bitstring.indexOfBytes(subject, pattern, 0), -1);
+    });
+
+    it("fromByte skips an earlier match", () => {
+      const pattern = Bitstring.fromBytes([255, 98]);
+
+      assert.equal(Bitstring.indexOfBytes(subject, pattern, 2), 3);
+    });
+
+    it("pattern longer than the subject", () => {
+      const shortSubject = Bitstring.fromBytes([97, 255]);
+      const pattern = Bitstring.fromBytes([97, 255, 98]);
+
+      assert.equal(Bitstring.indexOfBytes(shortSubject, pattern, 0), -1);
+    });
+
+    it("text-only inputs", () => {
+      const textSubject = Type.bitstring("aÉbÉ");
+      textSubject.bytes = null;
+
+      const pattern = Type.bitstring("bÉ");
+      pattern.bytes = null;
+
+      assert.equal(Bitstring.indexOfBytes(textSubject, pattern, 0), 3);
+    });
+  });
+
   describe("isEmpty()", () => {
     describe("empty", () => {
       it("with text field", () => {

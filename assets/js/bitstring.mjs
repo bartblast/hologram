@@ -595,6 +595,31 @@ export default class Bitstring {
     return false;
   }
 
+  // Returns the first byte index at or after fromByte where the pattern's bytes occur in the
+  // bitstring's bytes, or -1 when they don't. Both are binaries and the pattern isn't empty.
+  static indexOfBytes(bitstring, pattern, fromByte) {
+    $.maybeSetBytesFromText(bitstring);
+    $.maybeSetBytesFromText(pattern);
+
+    const bytes = bitstring.bytes;
+    const patternBytes = pattern.bytes;
+    const lastStart = bytes.length - patternBytes.length;
+
+    for (let i = fromByte; i <= lastStart; i++) {
+      let j = 0;
+
+      while (j < patternBytes.length && bytes[i + j] === patternBytes[j]) {
+        j++;
+      }
+
+      if (j === patternBytes.length) {
+        return i;
+      }
+    }
+
+    return -1;
+  }
+
   static isEmpty(bitstring) {
     return bitstring.text === "" || bitstring.bytes?.length === 0;
   }

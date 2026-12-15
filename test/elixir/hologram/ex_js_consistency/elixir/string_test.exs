@@ -37,6 +37,30 @@ defmodule Hologram.ExJsConsistency.Elixir.StringTest do
     test "is case sensitive" do
       refute String.contains?("Hello World", "hello")
     end
+
+    test "invalid bytes subject, never read as text" do
+      refute String.contains?(<<255, 254>>, "a")
+    end
+
+    test "invalid bytes subject, already read as text" do
+      refute String.contains?(<<255, 254>>, "a")
+    end
+
+    test "text pattern found in a subject with an invalid byte" do
+      assert String.contains?(<<"a", 255, "b">>, "b")
+    end
+
+    test "invalid byte pattern found in a subject with an invalid byte" do
+      assert String.contains?(<<"a", 255, "b">>, <<255>>)
+    end
+
+    test "invalid byte pattern not found in a text subject" do
+      refute String.contains?("false", <<255>>)
+    end
+
+    test "empty pattern in an invalid bytes subject" do
+      assert String.contains?(<<255, 254>>, "")
+    end
   end
 
   describe "contains?/2, with multiple patterns" do
@@ -62,6 +86,14 @@ defmodule Hologram.ExJsConsistency.Elixir.StringTest do
 
     test "works with Unicode patterns" do
       assert String.contains?("全息图测试", ["ąćł", "测试"])
+    end
+
+    test "invalid byte pattern found in a subject with an invalid byte" do
+      assert String.contains?(<<"a", 255>>, ["x", <<255>>])
+    end
+
+    test "invalid byte pattern not found in a text subject" do
+      refute String.contains?("false", ["x", <<255>>])
     end
   end
 
@@ -346,6 +378,38 @@ defmodule Hologram.ExJsConsistency.Elixir.StringTest do
 
     test "grapheme 'é' which is represented by the single character 'e with acute' accent (no replacing at all)" do
       assert String.replace("é", "e", "o") == "é"
+    end
+
+    test "replacement with $& is inserted literally" do
+      assert String.replace("aXb", "X", "$&") == "a$&b"
+    end
+
+    test "replacement with $$ is inserted literally" do
+      assert String.replace("aXb", "X", "$$") == "a$$b"
+    end
+
+    test "invalid bytes subject without a match, never read as text" do
+      assert String.replace(<<255, 254>>, "a", "b") == <<255, 254>>
+    end
+
+    test "invalid bytes subject without a match, already read as text" do
+      assert String.replace(<<255, 254>>, "a", "b") == <<255, 254>>
+    end
+
+    test "text pattern in a subject with an invalid byte" do
+      assert String.replace(<<"ab", 255, "b">>, "b", "x") == <<"ax", 255, "x">>
+    end
+
+    test "invalid byte pattern in a subject with an invalid byte" do
+      assert String.replace(<<" AbÉ", 255, "Cd ">>, <<255>>, "x") == " AbÉxCd "
+    end
+
+    test "invalid byte pattern in a text subject" do
+      assert String.replace("false", <<255>>, "x") == "false"
+    end
+
+    test "invalid byte replacement" do
+      assert String.replace("aXb", "X", <<255>>) == <<"a", 255, "b">>
     end
 
     # The attempted function clauses come from the clause heads the runtime script

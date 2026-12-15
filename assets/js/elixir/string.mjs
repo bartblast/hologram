@@ -131,6 +131,46 @@ const UPCASE_PREFIXES = new Set([
   "f09ea5",
 ]);
 
+// Whether the subject binary contains the pattern binary. Compares text when both are valid UTF-8,
+// bytes otherwise.
+function includes(subject, pattern) {
+  if (Bitstring.isText(subject) && Bitstring.isText(pattern)) {
+    return subject.text.includes(pattern.text);
+  }
+
+  if (Bitstring.isEmpty(pattern)) {
+    return true;
+  }
+
+  return Bitstring.indexOfBytes(subject, pattern, 0) !== -1;
+}
+
+// Replaces every non-overlapping occurrence of the non-empty pattern in the subject, left to right,
+// comparing bytes. Used when one of the binaries isn't valid UTF-8.
+function replaceBytes(subject, pattern, replacement) {
+  let matchIndex = Bitstring.indexOfBytes(subject, pattern, 0);
+
+  if (matchIndex === -1) {
+    return subject;
+  }
+
+  const bytes = subject.bytes;
+  const patternLength = pattern.bytes.length;
+  const parts = [];
+  let from = 0;
+
+  while (matchIndex !== -1) {
+    parts.push(Bitstring.fromBytes(bytes.subarray(from, matchIndex)));
+    parts.push(replacement);
+    from = matchIndex + patternLength;
+    matchIndex = Bitstring.indexOfBytes(subject, pattern, from);
+  }
+
+  parts.push(Bitstring.fromBytes(bytes.subarray(from)));
+
+  return Bitstring.concat(parts);
+}
+
 const Elixir_String = {
   "contains?/2": (subject, patternOrPatterns) => {
     if (!Type.isBinary(subject)) {
@@ -140,11 +180,8 @@ const Elixir_String = {
       ]);
     }
 
-    const subjectText = Bitstring.toText(subject);
-
     if (Type.isBinary(patternOrPatterns)) {
-      const patternText = Bitstring.toText(patternOrPatterns);
-      return Type.boolean(subjectText.includes(patternText));
+      return Type.boolean(includes(subject, patternOrPatterns));
     }
 
     if (Type.isList(patternOrPatterns)) {
@@ -169,9 +206,7 @@ const Elixir_String = {
           ]);
         }
 
-        const patternText = Bitstring.toText(pattern);
-
-        if (subjectText.includes(patternText)) {
+        if (includes(subject, pattern)) {
           result = true;
         }
       }
@@ -255,11 +290,18 @@ const Elixir_String = {
       );
     }
 
-    const subjectStr = Bitstring.toText(subject);
-    const patternStr = Bitstring.toText(pattern);
-    const replacementStr = Bitstring.toText(replacement);
+    if (
+      Bitstring.isText(subject) &&
+      Bitstring.isText(pattern) &&
+      Bitstring.isText(replacement)
+    ) {
+      // A function replacement keeps $&, $$ and the like literal, as on the server.
+      return Type.bitstring(
+        subject.text.replaceAll(pattern.text, () => replacement.text),
+      );
+    }
 
-    return Type.bitstring(subjectStr.replaceAll(patternStr, replacementStr));
+    return replaceBytes(subject, pattern, replacement);
   },
 
   "trim/1": function (string) {
