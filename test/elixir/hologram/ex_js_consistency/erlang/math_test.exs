@@ -845,6 +845,95 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
     end
   end
 
+  describe "fmod/2" do
+    test "floats" do
+      dividend = wrap_term(5.5)
+      assert :math.fmod(dividend, 2.0) == 1.5
+    end
+
+    test "integers" do
+      dividend = wrap_term(7)
+      assert :math.fmod(dividend, 3) == 1.0
+    end
+
+    test "negative dividend" do
+      dividend = wrap_term(-5.5)
+      assert :math.fmod(dividend, 2) == -1.5
+    end
+
+    test "zero integer dividend" do
+      dividend = wrap_term(0)
+      assert :math.fmod(dividend, 3) === 0.0
+    end
+
+    test "negative zero float dividend" do
+      dividend = wrap_term(-0.0)
+      assert :math.fmod(dividend, 3) === -0.0
+    end
+
+    test "zero divisor" do
+      for zero <- [0, 0.0, -0.0] do
+        assert_error ArithmeticError,
+                     "bad argument in arithmetic expression",
+                     {:math, :fmod, [5, zero]}
+      end
+    end
+
+    test "first argument is an integer too big for a float" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :fmod, [Integer.pow(2, 1100), 3]}
+    end
+
+    test "second argument is an integer too big for a float" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :fmod, [3, Integer.pow(2, 1100)]}
+    end
+
+    test "first argument is not a number" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a number"),
+                   {:math, :fmod, [:abc, 3]}
+    end
+
+    test "second argument is not a number" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a number"),
+                   {:math, :fmod, [5, :abc]}
+    end
+
+    test "first argument is an integer too big for a float and the second is not a number" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression",
+                   {:math, :fmod, [Integer.pow(2, 1100), :abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :math.fmod(:abc, 3)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :fmod, [:abc, 3], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+
+    test "error frame carries args and error_info for a zero divisor" do
+      divisor = wrap_term(0)
+
+      top_frame =
+        try do
+          :math.fmod(5, divisor)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:math, :fmod, [5, 0], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+  end
+
   describe "log/1" do
     test "positive float" do
       number = 2.0

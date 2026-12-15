@@ -285,6 +285,53 @@ const Erlang_Math = {
   // End floor/1
   // Deps: []
 
+  // Start fmod/2
+  "fmod/2": (dividend, divisor) => {
+    if (!Type.isNumber(dividend)) {
+      Interpreter.raiseBifError("badarg", "math", "fmod", [dividend, divisor]);
+    }
+
+    const dividendValue = Type.isInteger(dividend)
+      ? Interpreter.integerToDouble(Type.integerToBigInt(dividend))
+      : Type.floatToNumber(dividend);
+
+    if (!Number.isFinite(dividendValue)) {
+      Interpreter.raiseBifError("badarith", "math", "fmod", [
+        dividend,
+        divisor,
+      ]);
+    }
+
+    if (!Type.isNumber(divisor)) {
+      Interpreter.raiseBifError("badarg", "math", "fmod", [dividend, divisor]);
+    }
+
+    const divisorValue = Type.isInteger(divisor)
+      ? Interpreter.integerToDouble(Type.integerToBigInt(divisor))
+      : Type.floatToNumber(divisor);
+
+    if (!Number.isFinite(divisorValue)) {
+      Interpreter.raiseBifError("badarith", "math", "fmod", [
+        dividend,
+        divisor,
+      ]);
+    }
+
+    // JavaScript's % on doubles is IEEE fmod: truncated, with the dividend's sign.
+    const result = dividendValue % divisorValue;
+
+    if (!Number.isFinite(result)) {
+      Interpreter.raiseBifError("badarith", "math", "fmod", [
+        dividend,
+        divisor,
+      ]);
+    }
+
+    return Type.float(result);
+  },
+  // End fmod/2
+  // Deps: []
+
   // Start log/1
   "log/1": (number) => {
     if (!Type.isNumber(number)) {

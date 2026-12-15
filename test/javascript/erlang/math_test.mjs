@@ -1094,6 +1094,118 @@ describe("Erlang_Math", () => {
     });
   });
 
+  describe("fmod/2", () => {
+    const fmod = Erlang_Math["fmod/2"];
+
+    it("floats", () => {
+      const result = fmod(Type.float(5.5), Type.float(2.0));
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+    });
+
+    it("integers", () => {
+      const result = fmod(Type.integer(7), Type.integer(3));
+
+      assert.deepStrictEqual(result, Type.float(1.0));
+    });
+
+    it("negative dividend", () => {
+      const result = fmod(Type.float(-5.5), Type.integer(2));
+
+      assert.deepStrictEqual(result, Type.float(-1.5));
+    });
+
+    it("zero integer dividend", () => {
+      const result = fmod(Type.integer(0), Type.integer(3));
+
+      assert.deepStrictEqual(result, Type.float(0.0));
+    });
+
+    it("negative zero float dividend", () => {
+      const result = fmod(Type.float(-0.0), Type.integer(3));
+
+      assert.deepStrictEqual(result, Type.float(-0.0));
+    });
+
+    it("zero divisor", () => {
+      for (const zero of [Type.integer(0), Type.float(0.0), Type.float(-0.0)]) {
+        assertBoxedError(
+          () => fmod(Type.integer(5), zero),
+          "ArithmeticError",
+          "bad argument in arithmetic expression",
+        );
+      }
+    });
+
+    it("first argument is an integer too big for a float", () => {
+      assertBoxedError(
+        () => fmod(Type.integer(2n ** 1100n), Type.integer(3)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
+    });
+
+    it("second argument is an integer too big for a float", () => {
+      assertBoxedError(
+        () => fmod(Type.integer(3), Type.integer(2n ** 1100n)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
+    });
+
+    it("first argument is not a number", () => {
+      assertBoxedError(
+        () => fmod(Type.atom("abc"), Type.integer(3)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a number"),
+      );
+    });
+
+    it("second argument is not a number", () => {
+      assertBoxedError(
+        () => fmod(Type.integer(5), Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a number"),
+      );
+    });
+
+    it("first argument is an integer too big for a float and the second is not a number", () => {
+      assertBoxedError(
+        () => fmod(Type.integer(2n ** 1100n), Type.atom("abc")),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        fmod(Type.atom("abc"), Type.integer(3));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        mathErrorFrame("fmod", Type.list([Type.atom("abc"), Type.integer(3)])),
+      ]);
+    });
+
+    it("error frame carries args and error_info for a zero divisor", () => {
+      let caught;
+
+      try {
+        fmod(Type.integer(5), Type.integer(0));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        mathErrorFrame("fmod", Type.list([Type.integer(5), Type.integer(0)])),
+      ]);
+    });
+  });
+
   describe("log/1", () => {
     const log = Erlang_Math["log/1"];
 
