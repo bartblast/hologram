@@ -121,6 +121,20 @@ defmodule Hologram.Test.BytecodeRunnerTest do
              [{:ok, :replaced}]
   end
 
+  test "a timeout that isn't a positive number of milliseconds raises before node starts", %{
+    tmp_dir: tmp_dir
+  } do
+    assert_raise ArgumentError,
+                 ~r/:timeout must be a positive number of milliseconds, got: :infinity/,
+                 fn ->
+                   run_js(compile_erlang(@identity_source), [{:id, [:a]}], tmp_dir,
+                     timeout: :infinity
+                   )
+                 end
+
+    refute File.exists?(Path.join(tmp_dir, "run.mjs"))
+  end
+
   test "a node run past the timeout is killed and raises naming the module", %{tmp_dir: tmp_dir} do
     source = """
     -module(bytecode_runner_test_loop).
