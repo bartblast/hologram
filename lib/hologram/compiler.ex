@@ -605,8 +605,7 @@ defmodule Hologram.Compiler do
   @doc """
   Builds the call graph of all modules in the given IR PLT, reading its module facts from a module info
   PLT built on the spot. That PLT stays up for as long as the call graph is used (it is linked to the
-  calling process, like every PLT); the compile task builds its own instead and passes it to
-  `build_call_graph/2`.
+  calling process, like every PLT).
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_call_graph_1/README.md
   """
