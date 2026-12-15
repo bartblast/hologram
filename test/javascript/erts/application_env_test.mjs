@@ -1,7 +1,5 @@
 "use strict";
 
-/* eslint-disable hologram/no-term-field-access -- ApplicationEnv.data and NodeTable.data are JS Maps, not terms */
-
 import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
 
 import ApplicationEnv from "../../../assets/js/erts/application_env.mjs";
@@ -21,10 +19,12 @@ describe("ApplicationEnv", () => {
       Type.integer(1),
     );
 
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     assert.equal(ApplicationEnv.data.size, 1);
 
     ApplicationEnv.clear();
 
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     assert.equal(ApplicationEnv.data.size, 0);
   });
 

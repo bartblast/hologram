@@ -1,6 +1,6 @@
 "use strict";
 
-/* eslint-disable hologram/no-term-field-access -- ApplicationEnv.data and NodeTable.data are JS Maps, not terms */
+/* eslint-disable hologram/no-term-field-access -- NodeTable.data is a JS Map, not a term */
 
 import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
 
