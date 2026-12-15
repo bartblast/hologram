@@ -92,8 +92,6 @@ export default [
       "test/javascript/type_test.mjs",
 
       // Skip list
-      // #2256 query stage
-      "assets/js/elixir/hologram/query/stage.mjs",
       // #2257 data layer
       "assets/js/elixir/hologram/auth.mjs",
       "assets/js/elixir/hologram/db.mjs",

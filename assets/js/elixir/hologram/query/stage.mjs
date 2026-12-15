@@ -117,7 +117,7 @@ function attributeOperand(value) {
       ...EQUALITY_OPERATORS,
       ...ORDERING_OPERATORS,
       ...SEARCH_OPERATORS,
-    ].includes(Type.tupleGet(value, 0).value) &&
+    ].includes(Type.atomToString(Type.tupleGet(value, 0))) &&
     isAttributeOperand(Type.tupleGet(value, 1))
   ) {
     return Type.tupleGet(Type.tupleGet(value, 1), 1);
@@ -174,6 +174,7 @@ function attributeTriple(
 // or else a to-one reference field, which carries an entity id - the fallback both tiers make.
 function attributeType(entityType, name) {
   const derived = Model.derivedField(entityType, name);
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
   const derivedType = derived?.kind === "scalar" ? derived.type : null;
 
   return (
@@ -246,7 +247,7 @@ function derivedRowsSpelled(derived) {
 // The element type of the derived set of the given name, refusing a derived field that holds no
 // set with the given reason, null for a name that is no derived field.
 function derivedSetTarget(name, entityType, reason) {
-  const derived = Model.derivedField(entityType, name.value);
+  const derived = Model.derivedField(entityType, Type.atomToString(name));
 
   if (!derived) {
     return null;
@@ -256,10 +257,13 @@ function derivedSetTarget(name, entityType, reason) {
     return derived.entity;
   }
 
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
+  const declaredType = derived.type;
+
   const held =
     derived.kind === "one"
       ? derivedRowsSpelled(derived)
-      : `a :${derived.type} value`;
+      : `a :${declaredType} value`;
 
   Interpreter.raiseMisuseError(
     `${Interpreter.inspect(name)} is a derived field holding ${held} in ${entityType} - ${reason}`,
@@ -271,6 +275,7 @@ function derivedValueTypes(entityType) {
   return Object.fromEntries(
     Object.entries(Model.derived(entityType))
       .filter(([_name, derived]) => derived.kind === "scalar")
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       .map(([name, derived]) => [name, derived.type]),
   );
 }
@@ -310,8 +315,10 @@ function edgeTargetId(target, relationshipName, entityType, stage) {
   }
 
   const givenType = Model.structTypeName(target);
-  const targetType =
-    Model.relationships(entityType)[relationshipName.value].type;
+  const relationship =
+    Model.relationships(entityType)[Type.atomToString(relationshipName)];
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
+  const targetType = relationship.type;
 
   if (givenType === targetType) {
     const id = field(target, "id");
@@ -367,7 +374,7 @@ function entryClauses(pair, scope, hints) {
 
   if (
     Type.isAtom(name) &&
-    name.value === "or" &&
+    Type.atomToString(name) === "or" &&
     Type.isList(value) &&
     everyItem(value, Type.isList)
   ) {
@@ -376,10 +383,10 @@ function entryClauses(pair, scope, hints) {
 
   if (
     Type.isAtom(name) &&
-    QUANTIFIERS.includes(name.value) &&
+    QUANTIFIERS.includes(Type.atomToString(name)) &&
     isQuantifierValue(value)
   ) {
-    return [quantifierClause(scope, name.value, value, hints)];
+    return [quantifierClause(scope, Type.atomToString(name), value, hints)];
   }
 
   const entityType = nameTypeOf(scope, name);
@@ -420,7 +427,7 @@ function entryClauses(pair, scope, hints) {
   if (operandRowHint) {
     const operator = isAttributeOperand(value)
       ? "=="
-      : Type.tupleGet(value, 0).value;
+      : Type.atomToString(Type.tupleGet(value, 0));
 
     return [
       attributeTriple(name, operator, other, entityType, scope, operandRowHint),
@@ -451,10 +458,10 @@ function integerNames(entityType) {
 // different answer: the sentinel is not a number this client is missing but one it is not for, so
 // no read produces it and the refusal must not send anyone looking.
 function movedValue(entity, name, entityType, delta, stage) {
-  const value = field(entity, name.value);
+  const value = field(entity, Type.atomToString(name));
 
   if (Type.isInteger(value)) {
-    return Type.integer(value.value + delta);
+    return Type.integer(Type.integerToBigInt(value) + delta);
   }
 
   if (Model.structTypeName(value) === "Hologram.Entity.ServerOnly") {
@@ -490,7 +497,7 @@ function orderEntry(entry, entityType, hints) {
   if (Type.isAtom(entry)) {
     validateAttributeName(entry, entityType, "ordered", sortHint(hints, entry));
 
-    return [entry.value, "asc"];
+    return [Type.atomToString(entry), "asc"];
   }
 
   if (
@@ -502,13 +509,16 @@ function orderEntry(entry, entityType, hints) {
 
     validateAttributeName(name, entityType, "ordered", sortHint(hints, name));
 
-    if (!Type.isAtom(direction) || !["asc", "desc"].includes(direction.value)) {
+    if (
+      !Type.isAtom(direction) ||
+      !["asc", "desc"].includes(Type.atomToString(direction))
+    ) {
       Interpreter.raiseMisuseError(
         `invalid direction ${Interpreter.inspect(direction)} for attribute ${Interpreter.inspect(name)} - use :asc or :desc`,
       );
     }
 
-    return [name.value, direction.value];
+    return [Type.atomToString(name), Type.atomToString(direction)];
   }
 
   Interpreter.raiseMisuseError(
@@ -517,7 +527,7 @@ function orderEntry(entry, entityType, hints) {
 }
 
 function field(struct, name) {
-  return struct.data[Type.encodeMapKey(Type.atom(name))][1];
+  return Type.mapGet(struct, Type.atom(name));
 }
 
 // The names a predicate may read: the attributes plus the reference field of every to-one
@@ -558,8 +568,8 @@ function includeHint(hints, name) {
     const [position, depth, hintName, fix] = Type.tupleToArray(hint);
 
     return (
-      position.value === "include" &&
-      Number(depth.value) === 0 &&
+      Type.atomToString(position) === "include" &&
+      Type.integerToNumber(depth) === 0 &&
       Interpreter.isStrictlyEqual(hintName, name) &&
       Type.isBinary(fix)
     );
@@ -587,7 +597,10 @@ function includeOne(query, name, nestedSpec, hints) {
       );
     }
 
-    return {...term, include: putIncluded(term.include, name.value, null)};
+    return {
+      ...term,
+      include: putIncluded(term.include, Type.atomToString(name), null),
+    };
   }
 
   const relatedBaseTerm = toTerm(Type.alias(target));
@@ -597,7 +610,10 @@ function includeOne(query, name, nestedSpec, hints) {
       ? relatedBaseTerm
       : Elixir_Hologram_Query_Stage["include/2"](relatedBaseTerm, nestedSpec);
 
-  return {...term, include: putIncluded(term.include, name.value, subTerm)};
+  return {
+    ...term,
+    include: putIncluded(term.include, Type.atomToString(name), subTerm),
+  };
 }
 
 // A spec entry is a relationship name or a {name, nested spec} pair. A function would narrow the
@@ -644,7 +660,9 @@ function inspectName(name) {
   }
 
   return isPath(name)
-    ? Array.from(Type.listItems(name), (atom) => atom.value).join(".")
+    ? Array.from(Type.listItems(name), (atom) => Type.atomToString(atom)).join(
+        ".",
+      )
     : Interpreter.inspect(name);
 }
 
@@ -655,8 +673,8 @@ function isActorLeaf(value) {
     Type.isTuple(value) &&
     Type.tupleSize(value) === 1 &&
     Type.isAtom(Type.tupleGet(value, 0)) &&
-    (Type.tupleGet(value, 0).value === "actor" ||
-      Type.tupleGet(value, 0).value === "logged_in")
+    (Type.atomToString(Type.tupleGet(value, 0)) === "actor" ||
+      Type.atomToString(Type.tupleGet(value, 0)) === "logged_in")
   );
 }
 
@@ -667,7 +685,7 @@ function isAttributeOperand(value) {
     Type.isTuple(value) &&
     Type.tupleSize(value) === 2 &&
     Type.isAtom(Type.tupleGet(value, 0)) &&
-    Type.tupleGet(value, 0).value === "attribute" &&
+    Type.atomToString(Type.tupleGet(value, 0)) === "attribute" &&
     (Type.isAtom(Type.tupleGet(value, 1)) ||
       Type.isList(Type.tupleGet(value, 1)) ||
       isOuterTuple(Type.tupleGet(value, 1)))
@@ -690,6 +708,7 @@ function isDerivedString(entityType, name) {
   const declared = subject(entityType, name);
   const derived = Model.derivedField(declared.entityType, declared.name);
 
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
   return derived?.kind === "scalar" && derived.type === "string";
 }
 
@@ -702,7 +721,7 @@ function isEntityStruct(value) {
     return false;
   }
 
-  const metadata = value.data[Type.encodeMapKey(Type.atom("__meta__"))]?.[1];
+  const metadata = Type.mapGet(value, Type.atom("__meta__"));
 
   return (
     Model.isEntityType(type) ||
@@ -737,7 +756,7 @@ function isOuterTuple(value) {
     Type.isTuple(value) &&
     Type.tupleSize(value) === 3 &&
     Type.isAtom(Type.tupleGet(value, 0)) &&
-    Type.tupleGet(value, 0).value === "outer"
+    Type.atomToString(Type.tupleGet(value, 0)) === "outer"
   );
 }
 
@@ -797,7 +816,7 @@ function isSearchWithOptions(value) {
     Type.isTuple(value) &&
     Type.tupleSize(value) === 3 &&
     Type.isAtom(Type.tupleGet(value, 0)) &&
-    SEARCH_OPERATORS.includes(Type.tupleGet(value, 0).value)
+    SEARCH_OPERATORS.includes(Type.atomToString(Type.tupleGet(value, 0)))
   );
 }
 
@@ -806,9 +825,11 @@ function isStruct(value, name) {
     return false;
   }
 
-  const entry = value.data[Type.encodeMapKey(Type.atom("__struct__"))];
+  const struct = Type.mapGet(value, Type.atom("__struct__"));
 
-  return !!entry && Type.isAlias(entry[1]) && structName(value) === name;
+  return (
+    struct !== undefined && Type.isAlias(struct) && structName(value) === name
+  );
 }
 
 // A list is either a membership shorthand or a conjunction of operator tuples - never a mix,
@@ -886,8 +907,8 @@ function nameHint(hints, position, name, scope) {
     const [hintPosition, hintDepth, hintName, fix] = Type.tupleToArray(hint);
 
     return (
-      hintPosition.value === position &&
-      Number(hintDepth.value) === depth &&
+      Type.atomToString(hintPosition) === position &&
+      Type.integerToNumber(hintDepth) === depth &&
       Interpreter.isStrictlyEqual(hintName, name) &&
       Type.isBinary(fix)
     );
@@ -913,7 +934,9 @@ function nameTypeOf(scope, name) {
   const levelsTerm = Type.tupleGet(name, 1);
   const rowsAbove = scope.length - 1;
 
-  const levels = Type.isInteger(levelsTerm) ? Number(levelsTerm.value) : null;
+  const levels = Type.isInteger(levelsTerm)
+    ? Type.integerToNumber(levelsTerm)
+    : null;
 
   if (levels === null || levels < 1 || levels > rowsAbove) {
     Interpreter.raiseMisuseError(
@@ -929,14 +952,14 @@ function nameTypeOf(scope, name) {
 function nameValue(name) {
   if (isOuterTuple(name)) {
     return {
-      outer: Number(Type.tupleGet(name, 1).value),
+      outer: Type.integerToNumber(Type.tupleGet(name, 1)),
       name: nameValue(Type.tupleGet(name, 2)),
     };
   }
 
   return isPath(name)
-    ? Array.from(Type.listItems(name), (atom) => atom.value)
-    : name.value;
+    ? Array.from(Type.listItems(name), (atom) => Type.atomToString(atom))
+    : Type.atomToString(name);
 }
 
 // A to-one embeds one row, and a derived field's rows are the ones its definition states, so
@@ -982,7 +1005,7 @@ function normalizedTerm(term) {
 
 function operatorTriples(name, tuple, entityType, scope) {
   const [operatorAtom, operand] = Type.tupleToArray(tuple);
-  const operator = operatorAtom.value;
+  const operator = Type.atomToString(operatorAtom);
 
   if (isStruct(operand, "Range") && operator === "in") {
     return rangeTriples(name, operand, entityType);
@@ -1074,7 +1097,11 @@ function predicateTriples(name, value, entityType, scope) {
   // written, and only the triple holds the exact operator.
   if (isSearchWithOptions(value)) {
     const [operator, operand, opts] = Type.tupleToArray(value);
-    const tripleOperator = searchOperator(name, operator.value, opts);
+    const tripleOperator = searchOperator(
+      name,
+      Type.atomToString(operator),
+      opts,
+    );
 
     const [[tripleName, , tripleOperand]] = operatorTriples(
       name,
@@ -1141,7 +1168,7 @@ function raiseUnknownOperator(operator, name) {
 
 // The known relationships are every relationship of the type - a source takes any of them.
 function raiseUnknownSourceName(name, entityType) {
-  if (attributeNames(entityType).includes(name.value)) {
+  if (attributeNames(entityType).includes(Type.atomToString(name))) {
     Interpreter.raiseMisuseError(
       `${Interpreter.inspect(name)} is an attribute in ${entityType} - a quantifier's source names relationships`,
     );
@@ -1181,7 +1208,7 @@ function rowHint(hints, position, name, rowType, scope) {
   if (
     Type.listLength(hints) === 0 ||
     !Type.isAtom(local) ||
-    filterableNames(rowType).includes(local.value)
+    filterableNames(rowType).includes(Type.atomToString(local))
   ) {
     return null;
   }
@@ -1193,8 +1220,8 @@ function rowHint(hints, position, name, rowType, scope) {
   for (const hint of Type.listItems(hints)) {
     if (
       isHintTuple(hint) &&
-      Type.tupleGet(hint, 0).value === position &&
-      Number(Type.tupleGet(hint, 1).value) === depth &&
+      Type.atomToString(Type.tupleGet(hint, 0)) === position &&
+      Type.integerToNumber(Type.tupleGet(hint, 1)) === depth &&
       Interpreter.isStrictlyEqual(Type.tupleGet(hint, 2), name) &&
       Type.isList(Type.tupleGet(hint, 4)) &&
       !Type.isEmptyList(Type.tupleGet(hint, 4))
@@ -1208,14 +1235,14 @@ function rowHint(hints, position, name, rowType, scope) {
   }
 
   const ownLevel = isOuterTuple(name)
-    ? Number(Type.tupleGet(name, 1).value)
+    ? Type.integerToNumber(Type.tupleGet(name, 1))
     : 0;
   const levels = Math.max(...spellingLists.map((list) => list.length));
 
   for (let level = 0; level < levels; level++) {
     if (
       level !== ownLevel &&
-      filterableNames(scope[level]).includes(local.value)
+      filterableNames(scope[level]).includes(Type.atomToString(local))
     ) {
       const spellings = new Set(
         spellingLists.map((list) =>
@@ -1227,7 +1254,7 @@ function rowHint(hints, position, name, rowType, scope) {
         return null;
       }
 
-      return `${scope[level]} declares ${local.value}, read as ${[...spellings][0]}`;
+      return `${scope[level]} declares ${Type.atomToString(local)}, read as ${[...spellings][0]}`;
     }
   }
 
@@ -1255,7 +1282,7 @@ function settableNames(entityType) {
 }
 
 function structName(value) {
-  return field(value, "__struct__").value.replace(/^Elixir\./, "");
+  return Type.atomToString(field(value, "__struct__")).replace(/^Elixir\./, "");
 }
 
 // nameTypeOf without the refusal - null for a row out of the scope's reach.
@@ -1265,7 +1292,9 @@ function reachedNameType(scope, name) {
   }
 
   const levelsTerm = Type.tupleGet(name, 1);
-  const levels = Type.isInteger(levelsTerm) ? Number(levelsTerm.value) : null;
+  const levels = Type.isInteger(levelsTerm)
+    ? Type.integerToNumber(levelsTerm)
+    : null;
 
   return levels !== null && levels >= 1 && levels < scope.length
     ? scope[levels]
@@ -1279,6 +1308,7 @@ function referenceFieldNames(entityType) {
 // Where the write an inverse reads goes instead - Hologram.Query.Stage's inverse_write_fix/3.
 function inverseWriteFix(entityType, name, stage) {
   const inverse = Model.inverses(entityType)[name];
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
   const row = `the ${inverse.type} row`;
 
   return inverse.reference
@@ -1347,7 +1377,7 @@ function setCardinality(query, cardinality) {
 function setViewBound(query, field, value) {
   const term = toTerm(query);
 
-  if (!Type.isInteger(value) || value.value < 0n) {
+  if (!Type.isInteger(value) || Type.integerToNumber(value) < 0) {
     Interpreter.raiseMisuseError(
       `${field} must be a non-negative integer, got: ${Interpreter.inspect(value)}`,
     );
@@ -1365,8 +1395,8 @@ function sortHint(hints, name) {
     const [position, depth, hintName, fix] = Type.tupleToArray(hint);
 
     return (
-      position.value === "sort" &&
-      Number(depth.value) === 0 &&
+      Type.atomToString(position) === "sort" &&
+      Type.integerToNumber(depth) === 0 &&
       Interpreter.isStrictlyEqual(hintName, name) &&
       Type.isBinary(fix)
     );
@@ -1433,15 +1463,14 @@ function sourceStart(scope, source) {
 function sourceValue(source) {
   if (isOuterTuple(source)) {
     return {
-      outer: Number(Type.tupleGet(source, 1).value),
-      name: Array.from(
-        Type.listItems(Type.tupleGet(source, 2)),
-        (atom) => atom.value,
+      outer: Type.integerToNumber(Type.tupleGet(source, 1)),
+      name: Array.from(Type.listItems(Type.tupleGet(source, 2)), (atom) =>
+        Type.atomToString(atom),
       ),
     };
   }
 
-  return Array.from(Type.listItems(source), (atom) => atom.value);
+  return Array.from(Type.listItems(source), (atom) => Type.atomToString(atom));
 }
 
 // Where a name is declared: an attribute on the queried type, a path's last name on the type its
@@ -1452,10 +1481,12 @@ function subject(entityType, name) {
   }
 
   if (!isPath(name)) {
-    return {entityType, name: name.value};
+    return {entityType, name: Type.atomToString(name)};
   }
 
-  const names = Array.from(Type.listItems(name), (atom) => atom.value);
+  const names = Array.from(Type.listItems(name), (atom) =>
+    Type.atomToString(atom),
+  );
 
   return {
     entityType: Model.pathTarget(entityType, names.slice(0, -1)),
@@ -1536,7 +1567,7 @@ function termFromStruct(struct) {
     }
   }
 
-  const cardinality = structField("cardinality").value;
+  const cardinality = Type.atomToString(structField("cardinality"));
 
   return cardinality === "set" ? term : setCardinality(term, cardinality);
 }
@@ -1549,7 +1580,8 @@ function structClause(clause) {
     const [name, operator, value] = Type.tupleToArray(clause);
 
     const writtenOperator = SEARCH_OPERATORS.find(
-      (candidate) => EXACT_SEARCH_OPERATORS[candidate] === operator.value,
+      (candidate) =>
+        EXACT_SEARCH_OPERATORS[candidate] === Type.atomToString(operator),
     );
 
     if (writtenOperator) {
@@ -1564,7 +1596,7 @@ function structClause(clause) {
 
   const [kind, body] = Type.tupleToArray(clause);
 
-  if (kind.value === "or") {
+  if (Type.atomToString(kind) === "or") {
     return Type.tuple([
       kind,
       Type.list(
@@ -1590,7 +1622,7 @@ function structClause(clause) {
 // A derived field holding a value is included with nothing under it.
 function structIncludeSpec(include) {
   return Type.list(
-    Object.values(include.data).map(([name, subStruct]) => {
+    Type.mapEntries(include).map(([name, subStruct]) => {
       if (Type.isNil(subStruct)) {
         return name;
       }
@@ -1640,11 +1672,14 @@ function putDelta(entity, name, amount, sign, stage) {
 
   const metadata = field(entity, "__meta__");
   const ops = field(metadata, "attribute_ops");
-  const recorded = ops.data[Type.encodeMapKey(name)]?.[1] ?? null;
-  const moved = BigInt(sign) * amount.value;
+  const recorded = Type.mapGet(ops, name) ?? null;
+  const moved = BigInt(sign) * Type.integerToBigInt(amount);
 
   // Stages apply in order: a move after a put folds into the value, so the attribute keeps one op.
-  if (recorded !== null && Type.tupleGet(recorded, 0).value === "put") {
+  if (
+    recorded !== null &&
+    Type.atomToString(Type.tupleGet(recorded, 0)) === "put"
+  ) {
     const value = Type.tupleGet(recorded, 1);
 
     if (!Type.isInteger(value)) {
@@ -1656,23 +1691,22 @@ function putDelta(entity, name, amount, sign, stage) {
     return Elixir_Hologram_Query_Stage["put_attribute/3"](
       entity,
       name,
-      Type.integer(value.value + moved),
+      Type.integer(Type.integerToBigInt(value) + moved),
     );
   }
 
   const delta =
-    (recorded === null ? 0n : Type.tupleGet(recorded, 1).value) + moved;
-  const updatedOps = Type.cloneMap(ops);
-  const key = Type.encodeMapKey(name);
-
-  if (delta === 0n) {
-    delete updatedOps.data[key];
-  } else {
-    updatedOps.data[key] = [
-      name,
-      Type.tuple([Type.atom("increment"), Type.integer(delta)]),
-    ];
-  }
+    (recorded === null
+      ? 0n
+      : Type.integerToBigInt(Type.tupleGet(recorded, 1))) + moved;
+  const updatedOps =
+    delta === 0n
+      ? Type.mapDelete(ops, name)
+      : Type.mapPut(
+          ops,
+          name,
+          Type.tuple([Type.atom("increment"), Type.integer(delta)]),
+        );
 
   const moved_entity = putField(
     entity,
@@ -1707,10 +1741,13 @@ function putRelationshipOp(entity, relationshipName, target, op, stage) {
   const targetId = edgeTargetId(target, relationshipName, entityType, stage);
 
   const metadata = field(entity, "__meta__");
-  const ops = Type.cloneMap(field(metadata, "relationship_ops"));
   const key = Type.tuple([relationshipName, targetId]);
 
-  ops.data[Type.encodeMapKey(key)] = [key, Type.atom(op)];
+  const ops = Type.mapPut(
+    field(metadata, "relationship_ops"),
+    key,
+    Type.atom(op),
+  );
 
   return putField(
     entity,
@@ -1723,14 +1760,11 @@ function putRelationshipOp(entity, relationshipName, target, op, stage) {
 // earlier put or an increment alike, since stages apply in order.
 function putAttributes(entity, pairs) {
   const metadata = field(entity, "__meta__");
-  const ops = Type.cloneMap(field(metadata, "attribute_ops"));
+  let ops = field(metadata, "attribute_ops");
   let updated = entity;
 
   for (const [name, value] of pairs) {
-    ops.data[Type.encodeMapKey(name)] = [
-      name,
-      Type.tuple([Type.atom("put"), value]),
-    ];
+    ops = Type.mapPut(ops, name, Type.tuple([Type.atom("put"), value]));
 
     updated = putField(updated, name, value);
   }
@@ -1743,11 +1777,7 @@ function putAttributes(entity, pairs) {
 }
 
 function putField(struct, key, value) {
-  const updated = Type.cloneMap(struct);
-
-  updated.data[Type.encodeMapKey(key)] = [key, value];
-
-  return updated;
+  return Type.mapPut(struct, key, value);
 }
 
 // The pairs a put was given, a keyword list and a map alike. A name repeated in one list is left
@@ -1757,7 +1787,7 @@ function putPairs(values, stage) {
   const entries = Type.isList(values)
     ? Type.isKeywordList(values) &&
       Array.from(Type.listItems(values), (pair) => Type.tupleToArray(pair))
-    : Type.isMap(values) && Object.values(values.data);
+    : Type.isMap(values) && Type.mapEntries(values);
 
   if (!entries) {
     Interpreter.raiseMisuseError(
@@ -1784,17 +1814,17 @@ function validateAttributeName(name, entityType, usage, hint) {
     );
   }
 
-  if (names.includes(name.value)) {
+  if (names.includes(Type.atomToString(name))) {
     return;
   }
 
-  if (relationshipNames(entityType).includes(name.value)) {
+  if (relationshipNames(entityType).includes(Type.atomToString(name))) {
     Interpreter.raiseMisuseError(
       `${Interpreter.inspect(name)} is a relationship in ${entityType} - only attributes can be ${usage}${hintSuffix(hint)}`,
     );
   }
 
-  const derived = derivedRows(entityType, name.value);
+  const derived = derivedRows(entityType, Type.atomToString(name));
 
   if (derived) {
     Interpreter.raiseMisuseError(
@@ -1869,29 +1899,30 @@ function validateComparableAttributes(
 // A hint is added where the name is no attribute at all - unknown, or a relationship's.
 function validateFilteredName(name, entityType, hint = null) {
   const names = filterableNames(entityType);
+  const nameString = Type.atomToString(name);
 
-  if (names.includes(name.value)) {
+  if (names.includes(nameString)) {
     return;
   }
 
   const relationship = Model.own(
     Model.entry(entityType).relationships,
-    name.value,
+    nameString,
   );
 
   if (relationship && !relationship.toMany) {
     Interpreter.raiseMisuseError(
-      `${Interpreter.inspect(name)} is a relationship in ${entityType} - only attributes can be filtered - filter its reference via :${name.value}_id${hintSuffix(hint)}`,
+      `${Interpreter.inspect(name)} is a relationship in ${entityType} - only attributes can be filtered - filter its reference via :${nameString}_id${hintSuffix(hint)}`,
     );
   }
 
-  if (relationship || Object.hasOwn(Model.inverses(entityType), name.value)) {
+  if (relationship || Object.hasOwn(Model.inverses(entityType), nameString)) {
     Interpreter.raiseMisuseError(
       `${Interpreter.inspect(name)} is a relationship in ${entityType} - only attributes can be filtered${hintSuffix(hint)}`,
     );
   }
 
-  const derived = derivedRows(entityType, name.value);
+  const derived = derivedRows(entityType, nameString);
 
   if (derived) {
     Interpreter.raiseMisuseError(
@@ -1910,30 +1941,35 @@ function validateFilteredName(name, entityType, hint = null) {
 // inverse as a to-one - or a derived field: one holding rows is included as its rows' type, one
 // holding a value as its type.
 function validateIncludedName(name, entityType, hint = null) {
+  const nameString = Type.atomToString(name);
   const entry = Model.entry(entityType);
 
-  const relationship = Object.hasOwn(entry.relationships, name.value)
-    ? entry.relationships[name.value]
-    : Object.hasOwn(entry.inverses, name.value)
-      ? entry.inverses[name.value]
+  const relationship = Object.hasOwn(entry.relationships, nameString)
+    ? entry.relationships[nameString]
+    : Object.hasOwn(entry.inverses, nameString)
+      ? entry.inverses[nameString]
       : null;
 
   if (relationship) {
     return {
       kind: relationship.toMany ? "to_many" : "to_one",
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       target: relationship.type,
     };
   }
 
-  const derived = Model.derivedField(entityType, name.value);
+  const derived = Model.derivedField(entityType, nameString);
 
   if (derived) {
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    const declaredType = derived.type;
+
     return derived.kind === "scalar"
-      ? {kind: "derived_value", target: derived.type}
+      ? {kind: "derived_value", target: declaredType}
       : {kind: "derived_rows", target: derived.entity};
   }
 
-  if (attributeNames(entityType).includes(name.value)) {
+  if (attributeNames(entityType).includes(nameString)) {
     Interpreter.raiseMisuseError(
       `${Interpreter.inspect(name)} is an attribute in ${entityType} - only relationships and derived fields can be included${hintSuffix(hint)}`,
     );
@@ -1981,13 +2017,16 @@ function validateMembershipRange(range, name, entityType) {
     );
   }
 
-  if (field(range, "step").value !== 1n) {
+  if (Type.integerToNumber(field(range, "step")) !== 1) {
     Interpreter.raiseMisuseError(
       `stepped range ${Interpreter.inspect(range)} for attribute ${inspectName(name)} is not supported - membership ranges use step 1`,
     );
   }
 
-  if (field(range, "last").value < field(range, "first").value) {
+  if (
+    Type.integerToBigInt(field(range, "last")) <
+    Type.integerToBigInt(field(range, "first"))
+  ) {
     Interpreter.raiseMisuseError(
       `range ${Interpreter.inspect(range)} for attribute ${inspectName(name)} is empty - it would match nothing`,
     );
@@ -2000,7 +2039,7 @@ function validateMembershipRange(range, name, entityType) {
 // A derived field holds no reference, so no relationship goes through it - a related row it holds
 // is read through the relationships its definition reads.
 function validateNotDerivedHop(hop, entityType, reason) {
-  if (Object.hasOwn(Model.derived(entityType), hop.value)) {
+  if (Object.hasOwn(Model.derived(entityType), Type.atomToString(hop))) {
     Interpreter.raiseMisuseError(
       `${Interpreter.inspect(hop)} is a derived field in ${entityType} - ${reason}`,
     );
@@ -2047,7 +2086,11 @@ function validateOperandValue(name, value, entityType) {
     // atom :"Status.Done" alike.
     const declaredValue =
       Type.isAtom(value) &&
-      values.some((label) => Model.boxEnumValue(label).value === value.value);
+      values.some(
+        (label) =>
+          Type.atomToString(Model.boxEnumValue(label)) ===
+          Type.atomToString(value),
+      );
 
     if (!declaredValue) {
       Interpreter.raiseMisuseError(
@@ -2109,7 +2152,7 @@ function validatePath(path, entityType, hint = null) {
 
 // A hint - a forgotten pin the hop's name could also be - follows whichever refusal the hop meets.
 function validatePathHop(hop, entityType, hint = null) {
-  if (Object.hasOwn(Model.inverses(entityType), hop.value)) {
+  if (Object.hasOwn(Model.inverses(entityType), Type.atomToString(hop))) {
     Interpreter.raiseMisuseError(
       `${Interpreter.inspect(hop)} is an inverse relationship in ${entityType} - a path in a condition goes through to-one relationships that hold their reference${hintSuffix(hint)}`,
     );
@@ -2117,7 +2160,7 @@ function validatePathHop(hop, entityType, hint = null) {
 
   const relationship = Model.own(
     Model.entry(entityType).relationships,
-    hop.value,
+    Type.atomToString(hop),
   );
 
   if (relationship && relationship.toMany) {
@@ -2127,10 +2170,11 @@ function validatePathHop(hop, entityType, hint = null) {
   }
 
   if (relationship) {
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     return relationship.type;
   }
 
-  if (attributeNames(entityType).includes(hop.value)) {
+  if (attributeNames(entityType).includes(Type.atomToString(hop))) {
     Interpreter.raiseMisuseError(
       `${Interpreter.inspect(hop)} is an attribute in ${entityType} - a path goes through relationships, and only its last name is an attribute${hintSuffix(hint)}`,
     );
@@ -2196,15 +2240,18 @@ function validateSource(hops, entityType) {
 // A source follows any relationship to its set - a to-one, a to-many or an inverse of either kind.
 // A set before the last link reads as the rows every path reaches.
 function validateSourceHop(hop, entityType) {
+  const hopString = Type.atomToString(hop);
   const inverses = Model.inverses(entityType);
   const relationships = Model.relationships(entityType);
 
-  if (Object.hasOwn(inverses, hop.value)) {
-    return inverses[hop.value].type;
+  if (Object.hasOwn(inverses, hopString)) {
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    return inverses[hopString].type;
   }
 
-  if (Object.hasOwn(relationships, hop.value)) {
-    return relationships[hop.value].type;
+  if (Object.hasOwn(relationships, hopString)) {
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    return relationships[hopString].type;
   }
 
   validateNotDerivedHop(
@@ -2217,11 +2264,13 @@ function validateSourceHop(hop, entityType) {
 }
 
 function validateSourceSet(name, entityType) {
+  const nameString = Type.atomToString(name);
   const inverses = Model.inverses(entityType);
 
-  if (Object.hasOwn(inverses, name.value)) {
-    if (inverses[name.value].toMany) {
-      return inverses[name.value].type;
+  if (Object.hasOwn(inverses, nameString)) {
+    if (inverses[nameString].toMany) {
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      return inverses[nameString].type;
     }
 
     Interpreter.raiseMisuseError(
@@ -2229,15 +2278,16 @@ function validateSourceSet(name, entityType) {
     );
   }
 
-  const relationship = Model.own(Model.relationships(entityType), name.value);
+  const relationship = Model.own(Model.relationships(entityType), nameString);
 
   if (relationship && relationship.toMany) {
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     return relationship.type;
   }
 
   if (relationship) {
     Interpreter.raiseMisuseError(
-      `${Interpreter.inspect(name)} is a to-one relationship in ${entityType} - any, none and all ask about the rows of a to-many relationship - compare the related row through a path: ${name.value}.<attribute>`,
+      `${Interpreter.inspect(name)} is a to-one relationship in ${entityType} - any, none and all ask about the rows of a to-many relationship - compare the related row through a path: ${nameString}.<attribute>`,
     );
   }
 
@@ -2255,7 +2305,10 @@ function validateSourceSet(name, entityType) {
 }
 
 function validateAmount(amount, stage) {
-  if (Type.isInteger(amount) && (stage === "increment" || amount.value > 0n)) {
+  if (
+    Type.isInteger(amount) &&
+    (stage === "increment" || Type.integerToNumber(amount) > 0)
+  ) {
     return;
   }
 
@@ -2268,7 +2321,7 @@ function validateAmount(amount, stage) {
 
 function validateDeltaName(name, entityType, stage) {
   const counters = counterAttributeNames(entityType);
-  const named = Type.isAtom(name) ? name.value : null;
+  const named = Type.isAtom(name) ? Type.atomToString(name) : null;
 
   if (named !== null && counters.includes(named)) {
     return;
@@ -2315,7 +2368,7 @@ function validateDeltaName(name, entityType, stage) {
 
 function validateEdgeRelationshipName(name, entityType, stage) {
   const toManyNames = toManyRelationshipNames(entityType);
-  const named = Type.isAtom(name) ? name.value : null;
+  const named = Type.isAtom(name) ? Type.atomToString(name) : null;
 
   if (named !== null && toManyNames.includes(named)) {
     return;
@@ -2367,7 +2420,7 @@ function validateEdgeRelationshipName(name, entityType, stage) {
 
 function validatePutName(name, entityType) {
   const settable = settableNames(entityType);
-  const named = Type.isAtom(name) ? name.value : null;
+  const named = Type.isAtom(name) ? Type.atomToString(name) : null;
 
   if (named !== null && settable.includes(named)) {
     return;
