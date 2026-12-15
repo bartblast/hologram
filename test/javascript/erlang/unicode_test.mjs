@@ -497,6 +497,20 @@ describe("Erlang_Unicode", () => {
       );
     });
 
+    it("raises ArgumentError for invalid chardata in a deeply nested list", () => {
+      let input = Type.list([Type.atom("x")]);
+
+      for (let i = 0; i < 100_000; ++i) {
+        input = Type.list([input]);
+      }
+
+      assertBoxedError(
+        () => characters_to_binary(input, utf8),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not valid character data (an iodata term)"),
+      );
+    });
+
     it("raises ArgumentError for an element that isn't chardata after a small integer", () => {
       const input = Type.list([int(2n ** 59n - 1n), Type.atom("foo")]);
 

@@ -362,27 +362,43 @@ const Erlang_Unicode = {
   "_flatten_chardata/1": (chardata) => {
     const elems = [];
 
-    const collect = (list) => {
-      let last;
+    // Nested lists go on a stack, not JS recursion, so deeply nested
+    // chardata can't overflow the call stack.
+    const frames = [];
 
-      for (const elem of Type.listItems(list)) {
-        last = elem;
-
-        if (Type.isList(elem)) {
-          if (!collect(elem)) {
-            return false;
-          }
-        } else {
-          elems.push(elem);
-        }
-      }
-
-      // The tail of an improper list is its last element, so it has already
-      // been collected by the time its type is what decides the answer.
-      return Type.isProperList(list) || Type.isBinary(last);
+    const pushFrame = (list) => {
+      frames.push({items: Type.listToArray(list), list, index: 0});
     };
 
-    return collect(chardata) ? Type.list(elems) : null;
+    pushFrame(chardata);
+
+    while (frames.length > 0) {
+      const frame = frames[frames.length - 1];
+
+      if (frame.index === frame.items.length) {
+        // The tail of an improper list is its last item, so it has already
+        // been collected by the time its type decides the answer.
+        if (
+          !Type.isProperList(frame.list) &&
+          !Type.isBinary(frame.items[frame.items.length - 1])
+        ) {
+          return null;
+        }
+
+        frames.pop();
+        continue;
+      }
+
+      const item = frame.items[frame.index++];
+
+      if (Type.isList(item)) {
+        pushFrame(item);
+      } else {
+        elems.push(item);
+      }
+    }
+
+    return Type.list(elems);
   },
   // End _flatten_chardata/1
   // Deps: []

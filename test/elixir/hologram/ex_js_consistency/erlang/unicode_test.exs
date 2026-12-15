@@ -237,6 +237,15 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeTest do
       end
     end
 
+    test "raises ArgumentError for invalid chardata in a deeply nested list" do
+      input = Enum.reduce(1..100_000, [wrap_term(:x)], fn _i, acc -> [acc] end)
+      expected_msg = build_argument_error_msg(1, "not valid character data (an iodata term)")
+
+      assert_error ArgumentError, expected_msg, fn ->
+        :unicode.characters_to_binary(input, :utf8)
+      end
+    end
+
     test "raises ArgumentError for an element that isn't chardata after a small integer" do
       expected_msg = build_argument_error_msg(1, "not valid character data (an iodata term)")
 
