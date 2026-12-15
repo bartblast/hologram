@@ -20,10 +20,11 @@ export default class KeyHash {
     integer: 5,
     list: 6,
     map: 7,
-    pid: 8,
-    port: 9,
-    reference: 10,
-    tuple: 11,
+    native_record: 8,
+    pid: 9,
+    port: 10,
+    reference: 11,
+    tuple: 12,
   };
 
   static #MIN_INT32 = -2147483648n;
@@ -139,6 +140,25 @@ export default class KeyHash {
     return KeyHash.#mix(state, entriesHash);
   }
 
+  // The definition feeds in before the values, so records that differ only in their module, name,
+  // export or field names hash apart.
+  static #feedNativeRecord(state, record) {
+    const fieldNames = Type.nativeRecordFieldNames(record);
+    const values = Type.nativeRecordValues(record);
+
+    state = KeyHash.#feedTerm(state, Type.nativeRecordModule(record));
+    state = KeyHash.#feedTerm(state, Type.nativeRecordName(record));
+    state = KeyHash.#mix(state, Type.nativeRecordIsExported(record) ? 1 : 0);
+    state = KeyHash.#mix(state, fieldNames.length);
+
+    for (let i = 0; i < fieldNames.length; ++i) {
+      state = KeyHash.#feedTerm(state, fieldNames[i]);
+      state = KeyHash.#feedTerm(state, values[i]);
+    }
+
+    return state;
+  }
+
   static #feedPidOrPort(state, term) {
     state = KeyHash.#feedString(state, term.node);
     state = KeyHash.#feedString(state, term.origin);
@@ -187,6 +207,9 @@ export default class KeyHash {
 
       case "map":
         return KeyHash.#feedMap(state, term);
+
+      case "native_record":
+        return KeyHash.#feedNativeRecord(state, term);
 
       case "pid":
       case "port":

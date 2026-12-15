@@ -15,6 +15,7 @@ const TERM_TYPES = new Set([
   "integer",
   "list",
   "map",
+  "native_record",
   "pid",
   "port",
   "reference",
@@ -265,6 +266,9 @@ export default class Type {
       case "map":
         return Type.#encodeMapTypeMapKey(term);
 
+      case "native_record":
+        return Type.#encodeNativeRecordTypeMapKey(term);
+
       case "pid":
       case "port":
         return Type.#encodeIdentifierTypeMapKey(term);
@@ -455,6 +459,10 @@ export default class Type {
 
   static isMatchPlaceholder(term) {
     return term.type === "match_placeholder";
+  }
+
+  static isNativeRecord(term) {
+    return term.type === "native_record";
   }
 
   static isNativeValueStruct(term) {
@@ -687,6 +695,75 @@ export default class Type {
     return [type, value1, value2];
   }
 
+  // Builds a native record from a definition made by nativeRecordDefinition and its values in the
+  // definition's field order. Records built from the same definition share it.
+  static nativeRecord(definition, values) {
+    return {
+      type: "native_record",
+      recordDefinition: definition,
+      fieldValues: values,
+    };
+  }
+
+  // Builds the part of a native record that identifies it besides its values: the defining module
+  // and the record name as atom terms, whether it is exported as a JS boolean, and the field names
+  // as atom terms in declaration order. Defaults aren't part of it, as they aren't part of a
+  // record's identity on the BEAM. The result and its field names are frozen, so every record built
+  // from it can share it.
+  static nativeRecordDefinition(module, name, isExported, fieldNames) {
+    const indexByName = new Map(
+      fieldNames.map((fieldName, index) => [fieldName.value, index]),
+    );
+
+    return Object.freeze({
+      module: module,
+      name: name,
+      isExported: isExported,
+      fieldNames: Object.freeze([...fieldNames]),
+      indexByName: indexByName,
+    });
+  }
+
+  // Returns the record's definition, to build a record with the same one and new values.
+  static nativeRecordDefinitionOf(record) {
+    return record.recordDefinition;
+  }
+
+  // Returns the field names as atom terms in declaration order.
+  // The array is the definition's own storage, so callers must not mutate it.
+  static nativeRecordFieldNames(record) {
+    return record.recordDefinition.fieldNames;
+  }
+
+  // Returns the value of the field with the given name (a JS string), or undefined when the record
+  // has no such field.
+  static nativeRecordGet(record, fieldName) {
+    const index = record.recordDefinition.indexByName.get(fieldName);
+
+    return index === undefined ? undefined : record.fieldValues[index];
+  }
+
+  // Returns whether the record is exported, as a JS boolean.
+  static nativeRecordIsExported(record) {
+    return record.recordDefinition.isExported;
+  }
+
+  // Returns the defining module as an atom term.
+  static nativeRecordModule(record) {
+    return record.recordDefinition.module;
+  }
+
+  // Returns the record name as an atom term.
+  static nativeRecordName(record) {
+    return record.recordDefinition.name;
+  }
+
+  // Returns the values in declaration order.
+  // The array may be the record's own storage, so callers must not mutate it.
+  static nativeRecordValues(record) {
+    return record.fieldValues;
+  }
+
   static nativeValueStruct(jsType, boxedValue) {
     return Type.struct("Hologram.JS.NativeValue", [
       [Type.atom("type"), Type.atom(jsType)],
@@ -813,6 +890,25 @@ export default class Type {
       .join(",");
 
     return "map(" + itemsStr + ")";
+  }
+
+  // The definition goes in as JSON, so whatever characters its atoms hold can't shift one part of
+  // it into another. The values join like a tuple's items.
+  static #encodeNativeRecordTypeMapKey(record) {
+    const definition = record.recordDefinition;
+
+    const definitionStr = JSON.stringify([
+      definition.module.value,
+      definition.name.value,
+      definition.isExported,
+      definition.fieldNames.map((fieldName) => fieldName.value),
+    ]);
+
+    const valuesStr = record.fieldValues
+      .map((value) => Type.encodeMapKey(value))
+      .join(",");
+
+    return "native_record(" + definitionStr + "," + valuesStr + ")";
   }
 
   static #encodePrimitiveTypeMapKey(term) {

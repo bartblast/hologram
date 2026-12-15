@@ -943,7 +943,7 @@ describe("Erlang", () => {
 
     it("throws a not yet implemented error when the left argument type is not yet supported", () => {
       const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: %{a: 1, b: 2}";
+        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: %{a: 1, b: 2}";
 
       assert.throw(
         () => testedFun(mapA1B2, integer1),
@@ -954,7 +954,7 @@ describe("Erlang", () => {
 
     it("throws a not yet implemented error when the right argument type is not yet supported", () => {
       const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: %{a: 1, b: 2}";
+        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: %{a: 1, b: 2}";
 
       assert.throw(
         () => testedFun(integer1, mapA1B2),
@@ -1323,7 +1323,7 @@ describe("Erlang", () => {
 
     it("throws a not yet implemented error when the left argument type is not yet supported", () => {
       const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: %{a: 1, b: 2}";
+        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: %{a: 1, b: 2}";
 
       assert.throw(
         () => testedFun(mapA1B2, integer1),
@@ -1334,7 +1334,7 @@ describe("Erlang", () => {
 
     it("throws a not yet implemented error when the right argument type is not yet supported", () => {
       const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: %{a: 1, b: 2}";
+        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: %{a: 1, b: 2}";
 
       assert.throw(
         () => testedFun(integer1, mapA1B2),
@@ -1609,7 +1609,7 @@ describe("Erlang", () => {
 
     it("throws a not yet implemented error when the left argument type is not yet supported", () => {
       const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: %{a: 1, b: 2}";
+        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: %{a: 1, b: 2}";
 
       assert.throw(
         () => testedFun(mapA1B2, integer1),
@@ -1620,7 +1620,7 @@ describe("Erlang", () => {
 
     it("throws a not yet implemented error when the right argument type is not yet supported", () => {
       const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: %{a: 1, b: 2}";
+        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: %{a: 1, b: 2}";
 
       assert.throw(
         () => testedFun(integer1, mapA1B2),
@@ -1745,7 +1745,7 @@ describe("Erlang", () => {
 
     it("throws a not yet implemented error when the left argument type is not yet supported", () => {
       const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: %{a: 1, b: 2}";
+        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: %{a: 1, b: 2}";
 
       assert.throw(
         () => testedFun(mapA1B2, integer1),
@@ -1756,7 +1756,7 @@ describe("Erlang", () => {
 
     it("throws a not yet implemented error when the right argument type is not yet supported", () => {
       const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: %{a: 1, b: 2}";
+        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: %{a: 1, b: 2}";
 
       assert.throw(
         () => testedFun(integer1, mapA1B2),
