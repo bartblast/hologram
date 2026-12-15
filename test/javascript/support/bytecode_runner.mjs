@@ -19,7 +19,7 @@ function bytesToHex(bytes) {
 }
 
 // Turns a term into tagged JSON that keeps what the Serializer loses: improper list
-// tails, -0.0 and leftover bits. Pids, ports, refs and funs come as their inspect text.
+// tails, -0.0 and leftover bits. Native records carry their definition besides the values. Pids, ports, refs and funs come as their inspect text.
 export function encodeTerm(term) {
   switch (Type.typeOf(term)) {
     case "atom":
@@ -64,6 +64,23 @@ export function encodeTerm(term) {
           encodeTerm(value),
         ]),
       };
+
+    case "native_record": {
+      const fieldNames = Type.nativeRecordFieldNames(term);
+      const values = Type.nativeRecordValues(term);
+
+      return {
+        native_record: {
+          module: encodeTerm(Type.nativeRecordModule(term)),
+          name: encodeTerm(Type.nativeRecordName(term)),
+          isExported: Type.nativeRecordIsExported(term),
+          fields: fieldNames.map((fieldName, index) => [
+            encodeTerm(fieldName),
+            encodeTerm(values[index]),
+          ]),
+        },
+      };
+    }
 
     case undefined:
       throw new Error(`not a term: ${String(term)}`);

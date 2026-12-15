@@ -139,6 +139,62 @@ defmodule Hologram.Test.BytecodeRunnerTest do
            } = error
   end
 
+  if String.to_integer(System.otp_release()) >= 29 do
+    describe "native records" do
+      test "round-trip through a compiled identity function", %{tmp_dir: tmp_dir} do
+        module = :bytecode_runner_test_records
+        point = :records.create(module, :point, [x: 1, y: -2.5], %{is_exported: true})
+        hidden = :records.create(module, :hidden, [a: "abc"], %{is_exported: false})
+        empty = :records.create(module, :empty, [], %{is_exported: true})
+        outer = :records.create(module, :outer, [inner: point, tag: :t], %{is_exported: false})
+
+        values = [point, hidden, empty, [point, 1, hidden], %{key: point, other: [empty]}, outer]
+
+        assert_runs_like_beam(@identity_source, Enum.map(values, &{:id, [&1]}), tmp_dir)
+      end
+
+      # erlc and Elixir never make a record a BEAM literal, Core Erlang does.
+      test "a record literal gives the same record on the BEAM and on JS", %{tmp_dir: tmp_dir} do
+        module = :bytecode_runner_test_record_literal
+        point = :records.create(module, :point, [x: 1, y: {2, :a}], %{is_exported: true})
+
+        fun_name = :cerl.c_fname(:f, 0)
+        body = :cerl.abstract(point)
+        fun = :cerl.c_fun([], body)
+        module_name = :cerl.c_atom(module)
+        core_module = :cerl.c_module(module_name, [fun_name], [], [{fun_name, fun}])
+
+        {:ok, ^module, binary} = :compile.forms(core_module, [:from_core, :binary])
+
+        assert run_beam(binary, [{:f, []}]) == [{:ok, point}]
+        assert run_js(binary, [{:f, []}], tmp_dir) == [{:ok, point}]
+      end
+
+      test "a record built from the registered definition and defaults", %{tmp_dir: tmp_dir} do
+        module = :bytecode_runner_test_record_entry
+
+        source = """
+        -module(bytecode_runner_test_record_entry).
+        -export([id/1]).
+        -export_record([point]).
+        -record #point{x = 0, y}.
+        id(X) -> X.
+        """
+
+        record_js = """
+        (() => {
+          const entry = Interpreter.nativeRecordEntry("bytecode_runner_test_record_entry", "point");
+          return Type.nativeRecord(entry.definition, [entry.defaults[0], Type.integer(5n)]);
+        })()\
+        """
+
+        assert run_js(compile_erlang(source), [{:id, [{:js, record_js}]}], tmp_dir) == [
+                 {:ok, :records.create(module, :point, [x: 0, y: 5], %{is_exported: true})}
+               ]
+      end
+    end
+  end
+
   test "a JS exception that isn't a raised error fails the run", %{tmp_dir: tmp_dir} do
     assert_raise RuntimeError, ~r/compiled code broke/, fn ->
       run_js(ending_beam_file(:js_throw), [{:f, [7]}], tmp_dir, families: [Ending])

@@ -6,10 +6,13 @@ defmodule Hologram.Test.BytecodeRunner do
 
   import ExUnit.Assertions
 
+  require Hologram.NativeRecord
+
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Instructions
+  alias Hologram.NativeRecord
 
   @root Path.expand("../../..", __DIR__)
 
@@ -294,6 +297,21 @@ defmodule Hologram.Test.BytecodeRunner do
 
   defp decode_term(%{"map" => entries}),
     do: Map.new(entries, fn [key, value] -> {decode_term(key), decode_term(value)} end)
+
+  if NativeRecord.supported?() do
+    defp decode_term(%{"native_record" => record}) do
+      %{"module" => encoded_module, "name" => encoded_name} = record
+      module = decode_term(encoded_module)
+      name = decode_term(encoded_name)
+
+      pairs =
+        Enum.map(record["fields"], fn [field, value] ->
+          {decode_term(field), decode_term(value)}
+        end)
+
+      NativeRecord.from_parts(module, name, record["isExported"], pairs)
+    end
+  end
 
   defp decode_term(%{"js_term" => type, "text" => text}),
     do: {:js_term, Map.fetch!(@js_term_types, type), text}
