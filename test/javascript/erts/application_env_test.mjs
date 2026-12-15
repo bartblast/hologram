@@ -19,10 +19,12 @@ describe("ApplicationEnv", () => {
       Type.integer(1),
     );
 
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     assert.equal(ApplicationEnv.data.size, 1);
 
     ApplicationEnv.clear();
 
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     assert.equal(ApplicationEnv.data.size, 0);
   });
 

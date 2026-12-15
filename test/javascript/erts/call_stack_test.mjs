@@ -71,7 +71,7 @@ describe("CallStack", () => {
 
       const result = CallStack.boxFrame(frame);
 
-      assert.deepStrictEqual(result.data[2], args);
+      assert.deepStrictEqual(Type.tupleGet(result, 2), args);
     });
 
     it("appends error_info to the location", () => {
@@ -84,7 +84,7 @@ describe("CallStack", () => {
       const result = CallStack.boxFrame(frame);
 
       assert.deepStrictEqual(
-        result.data[3],
+        Type.tupleGet(result, 3),
         Type.list([
           Type.tuple([Type.atom("file"), Type.charlist("lib/my_module.ex")]),
           Type.tuple([Type.atom("line"), Type.integer(11)]),
@@ -99,7 +99,7 @@ describe("CallStack", () => {
       const result = CallStack.boxFrame(frame);
 
       assert.deepStrictEqual(
-        result.data[3],
+        Type.tupleGet(result, 3),
         Type.list([Type.tuple([Type.atom("line"), Type.integer(11)])]),
       );
     });
@@ -110,7 +110,7 @@ describe("CallStack", () => {
       const result = CallStack.boxFrame(frame);
 
       assert.deepStrictEqual(
-        result.data[3],
+        Type.tupleGet(result, 3),
         Type.list([
           Type.tuple([Type.atom("file"), Type.charlist("lib/my_module.ex")]),
         ]),

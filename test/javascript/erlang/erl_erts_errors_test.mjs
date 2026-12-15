@@ -67,6 +67,7 @@ describe("Erlang_Erl_Erts_Errors", () => {
             params: (_context) => [Type.variablePattern("value")],
             guards: [],
             body: (context) =>
+              // eslint-disable-next-line hologram/no-term-field-access -- not a term
               Type.bitstring(Interpreter.inspect(context.vars.value)),
           },
         ],

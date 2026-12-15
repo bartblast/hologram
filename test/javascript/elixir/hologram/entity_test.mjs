@@ -288,8 +288,7 @@ describe("Elixir_Hologram_Entity", () => {
     globalThis.Hologram.sync = originalSync;
   });
 
-  const field = (struct, name) =>
-    struct.data[Type.encodeMapKey(Type.atom(name))][1];
+  const field = (struct, name) => Type.mapGet(struct, Type.atom(name));
 
   const structField = field;
 
@@ -358,7 +357,9 @@ describe("Elixir_Hologram_Entity", () => {
         "to_list/1": (term) =>
           Type.isMap(term)
             ? Type.list(
-                Object.values(term.data).map((pair) => Type.tuple(pair)),
+                Type.mapEntries(term).map(([key, value]) =>
+                  Type.tuple([key, value]),
+                ),
               )
             : term,
       };
@@ -786,9 +787,7 @@ describe("Elixir_Hologram_Entity", () => {
         Model.notIncluded("messages"),
       );
 
-      assert.isFalse(
-        Object.values(entity.data).some(([key]) => key.value === "messages_id"),
-      );
+      assert.isFalse(Type.mapHas(entity, Type.atom("messages_id")));
     });
 
     it("raises on a derived field", () => {
@@ -1002,22 +1001,10 @@ describe("Elixir_Hologram_Entity", () => {
   });
 
   describe("datetimeServerMayAccept()", () => {
-    const withField = (struct, name, value) => {
-      const key = Type.encodeMapKey(Type.atom(name));
+    const withField = (struct, name, value) =>
+      Type.mapPut(struct, Type.atom(name), value);
 
-      return {
-        ...struct,
-        data: {...struct.data, [key]: [Type.atom(name), value]},
-      };
-    };
-
-    const without = (struct, name) => {
-      const data = {...struct.data};
-
-      delete data[Type.encodeMapKey(Type.atom(name))];
-
-      return {...struct, data};
-    };
+    const without = (struct, name) => Type.mapDelete(struct, Type.atom(name));
 
     const datetime = boxedDateTime(2026, 7, 17);
 
@@ -1105,14 +1092,8 @@ describe("Elixir_Hologram_Entity", () => {
   // string of the wrong length, several reasons accumulating on one field - land with the next
   // commit, which is what turns valueErrors from a type check into the full fold.
   describe("typeValid() - what the server can store", () => {
-    const withField = (struct, name, value) => {
-      const key = Type.encodeMapKey(Type.atom(name));
-
-      return {
-        ...struct,
-        data: {...struct.data, [key]: [Type.atom(name), value]},
-      };
-    };
+    const withField = (struct, name, value) =>
+      Type.mapPut(struct, Type.atom(name), value);
 
     it("refuses a string holding a NUL", () => {
       assert.isTrue(typeValid(Type.bitstring("ab"), "string"));
@@ -1232,13 +1213,7 @@ describe("Elixir_Hologram_Entity", () => {
     });
 
     it("answers false for a struct with a field dropped, rather than throwing", () => {
-      const without = (struct, name) => {
-        const data = {...struct.data};
-
-        delete data[Type.encodeMapKey(Type.atom(name))];
-
-        return {...struct, data};
-      };
+      const without = (struct, name) => Type.mapDelete(struct, Type.atom(name));
 
       for (const name of ["calendar", "day", "month", "year"]) {
         assert.isFalse(typeValid(without(boxedDate(2026, 1, 1), name), "date"));
@@ -1413,11 +1388,11 @@ describe("Elixir_Hologram_Entity", () => {
         ],
       ]);
 
-      const withSentinel = Type.map([
-        ...Object.values(entity.data).map(([key, value]) =>
-          key.value === "api_token" ? [key, sentinel] : [key, value],
-        ),
-      ]);
+      const withSentinel = Type.mapPut(
+        entity,
+        Type.atom("api_token"),
+        sentinel,
+      );
 
       assert.deepEqual(validate(withSentinel), Type.atom("ok"));
     });
@@ -1443,9 +1418,7 @@ describe("Elixir_Hologram_Entity", () => {
     });
 
     it("passes over a server-only attribute the struct doesn't have", () => {
-      const withoutToken = Type.map(
-        Object.values(doc().data).filter(([key]) => key.value !== "api_token"),
-      );
+      const withoutToken = Type.mapDelete(doc(), Type.atom("api_token"));
 
       assert.deepEqual(validate(withoutToken), Type.atom("ok"));
     });
@@ -1572,9 +1545,7 @@ describe("Elixir_Hologram_Entity", () => {
         Type.map([[Type.atom("handle"), Type.bitstring("bart")]]),
       );
 
-      const withoutHandle = Type.map(
-        Object.values(entity.data).filter(([key]) => key.value !== "handle"),
-      );
+      const withoutHandle = Type.mapDelete(entity, Type.atom("handle"));
 
       assert.deepEqual(
         validate(withoutHandle),
@@ -2250,13 +2221,15 @@ describe("Elixir_Hologram_Entity", () => {
       assert.deepEqual(item({email: Type.bitstring("a@b")}), Type.atom("ok"));
 
       const answer = item({email: Type.bitstring("nope")});
-      const [name, reasons] = Object.values(answer.data[1].data)[0];
+      const [name, reasons] = Type.mapEntries(Type.tupleGet(answer, 1))[0];
+
+      const reason = Type.listHead(reasons);
 
       assert.deepEqual(name, Type.atom("email"));
-      assert.deepEqual(reasons.data[0].data[0], Type.atom("format"));
+      assert.deepEqual(Type.tupleGet(reason, 0), Type.atom("format"));
 
       assertBoxedStrictEqual(
-        structField(reasons.data[0].data[1], "source"),
+        structField(Type.tupleGet(reason, 1), "source"),
         Type.bitstring("@"),
       );
     });
@@ -2335,14 +2308,17 @@ describe("Elixir_Hologram_Entity", () => {
     // before the min_length one - the port sorts the boxed tuples rather than spelling the rule.
     it("accumulates multiple reasons per field, in Elixir's own order", () => {
       const answer = item({handle: Type.bitstring("A?")});
-      const [name, reasons] = Object.values(answer.data[1].data)[0];
+      const [name, reasons] = Type.mapEntries(Type.tupleGet(answer, 1))[0];
 
       assert.deepEqual(name, Type.atom("handle"));
-      assert.equal(reasons.data.length, 2);
-      assert.deepEqual(reasons.data[0].data[0], Type.atom("format"));
+      assert.equal(Type.listLength(reasons), 2);
+
+      const [first, second] = Type.listToArray(reasons);
+
+      assert.deepEqual(Type.tupleGet(first, 0), Type.atom("format"));
 
       assert.deepEqual(
-        reasons.data[1],
+        second,
         Type.tuple([Type.atom("min_length"), Type.integer(3)]),
       );
     });

@@ -14,6 +14,7 @@ defineRuntimeGlobals();
 
 describe("Erlang_Persistent_Term", () => {
   beforeEach(() => {
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     MemoryStorage.data = {};
   });
 

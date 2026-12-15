@@ -82,8 +82,7 @@ describe("Elixir_Hologram_DB", () => {
   const outsideAction = (verb) =>
     `${verb} was called outside an action - a client write happens inside an action, whose writes ship together when it returns`;
 
-  const field = (struct, name) =>
-    struct.data[Type.encodeMapKey(Type.atom(name))][1];
+  const field = (struct, name) => Type.mapGet(struct, Type.atom(name));
 
   const predicates = (pairs) =>
     Type.list(
@@ -420,9 +419,9 @@ describe("Elixir_Hologram_DB", () => {
     it("answers the row as it now stands", () => {
       const result = create(struct(TASK, {done: false, title: "alpha"}));
 
-      assert.deepStrictEqual(result.data[0], Type.atom("ok"));
+      assert.deepStrictEqual(Type.tupleGet(result, 0), Type.atom("ok"));
 
-      const stored = result.data[1];
+      const stored = Type.tupleGet(result, 1);
 
       assert.deepStrictEqual(field(stored, "title"), Type.bitstring("alpha"));
 
@@ -445,7 +444,7 @@ describe("Elixir_Hologram_DB", () => {
       );
 
       assert.deepStrictEqual(
-        field(result.data[1], "created_at"),
+        field(Type.tupleGet(result, 1), "created_at"),
         Model.boxValue("2025-08-25T05:33:20.123001Z", "datetime"),
       );
     });
@@ -453,7 +452,7 @@ describe("Elixir_Hologram_DB", () => {
     // The server stamps its pair when the row reaches it, so a browser's create has none yet.
     it("answers a row with no server times", () => {
       const result = create(struct(TASK, {done: false, title: "alpha"}));
-      const stored = result.data[1];
+      const stored = Type.tupleGet(result, 1);
 
       assert.deepStrictEqual(field(stored, "server_created_at"), Type.nil());
       assert.deepStrictEqual(field(stored, "server_updated_at"), Type.nil());
@@ -461,7 +460,7 @@ describe("Elixir_Hologram_DB", () => {
 
     it("answers a row whose every settable field takes the write's stamp", () => {
       const result = create(struct(TASK, {done: false, title: "alpha"}));
-      const metadata = field(result.data[1], "__meta__");
+      const metadata = field(Type.tupleGet(result, 1), "__meta__");
 
       assert.deepStrictEqual(
         field(metadata, "revisions"),
@@ -474,7 +473,7 @@ describe("Elixir_Hologram_DB", () => {
 
     it("answers a row carrying nothing of what it was asked to do", () => {
       const created = create(struct(TASK, {done: false, title: "alpha"}));
-      const metadata = field(created.data[1], "__meta__");
+      const metadata = field(Type.tupleGet(created, 1), "__meta__");
 
       assert.deepStrictEqual(field(metadata, "claim"), Type.nil());
       assert.deepStrictEqual(field(metadata, "attribute_ops"), Type.map([]));
@@ -484,7 +483,7 @@ describe("Elixir_Hologram_DB", () => {
     it("answers a refusal from the declarations and appends nothing", () => {
       const result = create(struct(TASK, {done: false, title: Type.nil()}));
 
-      assert.deepStrictEqual(result.data[0], Type.atom("error"));
+      assert.deepStrictEqual(Type.tupleGet(result, 0), Type.atom("error"));
       assert.deepStrictEqual(Batches.current().writes, []);
     });
 
@@ -493,11 +492,12 @@ describe("Elixir_Hologram_DB", () => {
     // constructing it, which is what Entity.new does and what a form would hand the verb.
     const withServerOnlyValue = () => {
       const held = struct(DOC, {title: "x"});
-      const key = Type.encodeMapKey(Type.atom("api_token"));
 
-      held.data[key] = [Type.atom("api_token"), Type.bitstring("secret")];
-
-      return held;
+      return Type.mapPut(
+        held,
+        Type.atom("api_token"),
+        Type.bitstring("secret"),
+      );
     };
 
     it("raises for an id that isn't an entity id, and appends nothing", () => {
@@ -538,7 +538,7 @@ describe("Elixir_Hologram_DB", () => {
 
       const result = create(entity);
 
-      assert.deepStrictEqual(result.data[0], Type.atom("ok"));
+      assert.deepStrictEqual(Type.tupleGet(result, 0), Type.atom("ok"));
       assert.deepStrictEqual(Batches.current().writes[0].new_data, {
         title: "x",
       });
@@ -655,10 +655,10 @@ describe("Elixir_Hologram_DB", () => {
 
       const result = read(task);
 
-      assert.equal(result.data.length, 1);
+      assert.equal(Type.listLength(result), 1);
 
       assert.deepStrictEqual(
-        field(result.data[0], "title"),
+        field(Type.listHead(result), "title"),
         Type.bitstring("alpha"),
       );
     });
@@ -771,9 +771,9 @@ describe("Elixir_Hologram_DB", () => {
         putAttribute(held(), pairs([["title", Type.bitstring("x")]])),
       );
 
-      assert.deepStrictEqual(result.data[0], Type.atom("ok"));
+      assert.deepStrictEqual(Type.tupleGet(result, 0), Type.atom("ok"));
 
-      const entity = result.data[1];
+      const entity = Type.tupleGet(result, 1);
 
       assert.deepStrictEqual(entity, held());
       assert.deepStrictEqual(field(entity, "title"), Type.bitstring("x"));
@@ -793,19 +793,14 @@ describe("Elixir_Hologram_DB", () => {
     });
 
     it("answers an entity with no relationship loaded, though the struct it was given had one", () => {
-      const given = Type.cloneMap(held());
-
-      given.data[Type.encodeMapKey(Type.atom("tags"))] = [
-        Type.atom("tags"),
-        Type.list([]),
-      ];
+      const given = Type.mapPut(held(), Type.atom("tags"), Type.list([]));
 
       const result = update(
         putAttribute(given, pairs([["title", Type.bitstring("x")]])),
       );
 
       assert.deepStrictEqual(
-        field(result.data[1], "tags"),
+        field(Type.tupleGet(result, 1), "tags"),
         Model.notIncluded("tags"),
       );
     });
@@ -1020,7 +1015,7 @@ describe("Elixir_Hologram_DB", () => {
         putAttribute(held(), pairs([["title", Type.nil()]])),
       );
 
-      assert.deepStrictEqual(result.data[0], Type.atom("error"));
+      assert.deepStrictEqual(Type.tupleGet(result, 0), Type.atom("error"));
       assert.deepStrictEqual(Batches.current().writes, []);
     });
 
@@ -1223,8 +1218,11 @@ describe("Elixir_Hologram_DB", () => {
         decrement(item, Type.atom("stock"), Type.integer(1)),
       );
 
-      assert.deepStrictEqual(result.data[0], Type.atom("ok"));
-      assert.deepStrictEqual(field(result.data[1], "stock"), Type.integer(-1));
+      assert.deepStrictEqual(Type.tupleGet(result, 0), Type.atom("ok"));
+      assert.deepStrictEqual(
+        field(Type.tupleGet(result, 1), "stock"),
+        Type.integer(-1),
+      );
       assert.deepStrictEqual(Batches.current().writes[0].attribute_ops, {
         stock: {increment: -1},
       });
@@ -1244,7 +1242,7 @@ describe("Elixir_Hologram_DB", () => {
         increment(item, Type.atom("stock"), Type.integer(1)),
       );
 
-      assert.deepStrictEqual(result.data[0], Type.atom("ok"));
+      assert.deepStrictEqual(Type.tupleGet(result, 0), Type.atom("ok"));
       assert.deepStrictEqual(Batches.current().writes[0].attribute_ops, {
         stock: {increment: 1},
       });
@@ -1598,7 +1596,7 @@ describe("Elixir_Hologram_DB", () => {
         putAttribute(held(), pairs([["title", Type.bitstring("y")]])),
       );
 
-      assert.deepStrictEqual(result.data[0], Type.atom("ok"));
+      assert.deepStrictEqual(Type.tupleGet(result, 0), Type.atom("ok"));
     });
 
     it("raises the batch error outside an action, for a row this client does not hold", () => {
@@ -1648,10 +1646,11 @@ describe("Elixir_Hologram_DB", () => {
     it("raises for a move naming a counter the client was never shown", () => {
       LocalDatabase.putRow(VAULT, {id: ID_2});
 
-      const vault = Model.box(VAULT, LocalDatabase.getRow(VAULT, ID_2));
-      const key = Type.encodeMapKey(Type.atom("balance"));
-
-      vault.data[key] = [Type.atom("balance"), Type.integer(7)];
+      const vault = Type.mapPut(
+        Model.box(VAULT, LocalDatabase.getRow(VAULT, ID_2)),
+        Type.atom("balance"),
+        Type.integer(7),
+      );
 
       assertBoxedError(
         () => update(increment(vault, Type.atom("balance"), Type.integer(1))),
@@ -1681,8 +1680,10 @@ describe("Elixir_Hologram_DB", () => {
       const doc = Model.box(DOC, LocalDatabase.getRow(DOC, ID_2));
 
       assert.deepStrictEqual(
-        update(putAttribute(doc, pairs([["title", Type.bitstring("y")]])))
-          .data[0],
+        Type.tupleGet(
+          update(putAttribute(doc, pairs([["title", Type.bitstring("y")]]))),
+          0,
+        ),
         Type.atom("ok"),
       );
     });
@@ -1898,7 +1899,7 @@ describe("Elixir_Hologram_DB", () => {
       );
 
     const assertSent = (entity) => {
-      assert.deepStrictEqual(update(entity).data[0], ok);
+      assert.deepStrictEqual(Type.tupleGet(update(entity), 0), ok);
       assert.equal(Batches.current().writes.length, 1);
     };
 
@@ -1999,7 +2000,7 @@ describe("Elixir_Hologram_DB", () => {
         assertDenied(status("pending"), ":status");
 
         assert.deepStrictEqual(
-          update(put(status("approved"))).data[0],
+          Type.tupleGet(update(put(status("approved"))), 0),
           Type.atom("ok"),
         );
       });
@@ -2109,39 +2110,19 @@ describe("Elixir_Hologram_DB", () => {
 
         // A move carrying a float, which only a hand-edited struct can.
         const withFloatAmount = (entity) => {
-          const metaKey = Type.encodeMapKey(Type.atom("__meta__"));
-          const opsKey = Type.encodeMapKey(Type.atom("attribute_ops"));
-          const countKey = Type.encodeMapKey(Type.atom("count"));
-          const meta = entity.data[metaKey][1];
-          const ops = meta.data[opsKey][1];
-
+          const meta = field(entity, "__meta__");
+          const ops = field(meta, "attribute_ops");
           const floatOp = Type.tuple([Type.atom("increment"), Type.float(1.5)]);
 
-          return {
-            ...entity,
-            data: {
-              ...entity.data,
-              [metaKey]: [
-                Type.atom("__meta__"),
-                {
-                  ...meta,
-                  data: {
-                    ...meta.data,
-                    [opsKey]: [
-                      Type.atom("attribute_ops"),
-                      {
-                        ...ops,
-                        data: {
-                          ...ops.data,
-                          [countKey]: [Type.atom("count"), floatOp],
-                        },
-                      },
-                    ],
-                  },
-                },
-              ],
-            },
-          };
+          return Type.mapPut(
+            entity,
+            Type.atom("__meta__"),
+            Type.mapPut(
+              meta,
+              Type.atom("attribute_ops"),
+              Type.mapPut(ops, Type.atom("count"), floatOp),
+            ),
+          );
         };
 
         it("answers an amount that isn't an integer with its violation", () => {
@@ -2441,7 +2422,7 @@ describe("Elixir_Hologram_DB", () => {
           put({held_at: datetimeInYear(300000), ...note("y")}),
         );
 
-        assert.deepStrictEqual(result.data[0], Type.atom("error"));
+        assert.deepStrictEqual(Type.tupleGet(result, 0), Type.atom("error"));
       });
 
       it("leaves a write with an open field beside a refused one", () => {
@@ -2458,7 +2439,7 @@ describe("Elixir_Hologram_DB", () => {
 
         const result = update(put(status("bogus")));
 
-        assert.deepStrictEqual(result.data[0], Type.atom("error"));
+        assert.deepStrictEqual(Type.tupleGet(result, 0), Type.atom("error"));
         assert.equal(Batches.current().writes.length, 0);
       });
     });
@@ -2511,15 +2492,15 @@ describe("Elixir_Hologram_DB", () => {
         changes([["title", Type.bitstring("Ship it")]]),
       );
 
-      assert.deepStrictEqual(result.data[0], Type.atom("ok"));
+      assert.deepStrictEqual(Type.tupleGet(result, 0), Type.atom("ok"));
 
       assert.deepStrictEqual(
-        result.data[1],
+        Type.tupleGet(result, 1),
         Model.box(TASK, LocalDatabase.getRow(TASK, ID_1)),
       );
 
       assert.deepStrictEqual(
-        field(result.data[1], "title"),
+        field(Type.tupleGet(result, 1), "title"),
         Type.bitstring("Ship it"),
       );
 
@@ -2848,7 +2829,7 @@ describe("Elixir_Hologram_DB", () => {
         changes([["title", Type.nil()]]),
       );
 
-      assert.deepStrictEqual(result.data[0], Type.atom("error"));
+      assert.deepStrictEqual(Type.tupleGet(result, 0), Type.atom("error"));
       assert.deepStrictEqual(Batches.current().writes, []);
     });
 
@@ -3799,21 +3780,34 @@ describe("Elixir_Hologram_DB", () => {
 
     // More edges than the engine can spread into one call.
     it("raises the error for an update of any number of edges", () => {
-      const entity = addRelationship(
+      const added = addRelationship(
         held(),
         Type.atom("tags"),
         Type.bitstring(TAG_1),
       );
 
-      const ops = field(field(entity, "__meta__"), "relationship_ops");
+      const meta = field(added, "__meta__");
+      const ops = field(meta, "relationship_ops");
 
-      // Filled directly, since each stage call copies the struct.
+      // Filled in one map, since each stage call copies the struct.
+      const pairs = [];
+
       for (let index = 0; index < 150_000; index += 1) {
         const id = Type.bitstring(`02w${String(index).padStart(19, "0")}`);
         const key = Type.tuple([Type.atom("tags"), id]);
 
-        ops.data[Type.encodeMapKey(key)] = [key, Type.atom("add")];
+        pairs.push([key, Type.atom("add")]);
       }
+
+      const entity = Type.mapPut(
+        added,
+        Type.atom("__meta__"),
+        Type.mapPut(
+          meta,
+          Type.atom("relationship_ops"),
+          Type.map([...Type.mapEntries(ops), ...pairs]),
+        ),
+      );
 
       const before = [...Batches.current().writes];
 
@@ -4303,7 +4297,8 @@ describe("Elixir_Hologram_DB", () => {
   });
 
   describe("big integers, written and read", () => {
-    const ids = (rows) => rows.data.map((item) => field(item, "id"));
+    const ids = (rows) =>
+      Array.from(Type.listItems(rows), (item) => field(item, "id"));
 
     beforeEach(() => {
       Deltas.apply({
@@ -4319,7 +4314,10 @@ describe("Elixir_Hologram_DB", () => {
     it("reads a row's big integer exactly", () => {
       const item = Model.box(ITEM, LocalDatabase.getRow(ITEM, ID_2));
 
-      assert.strictEqual(field(item, "stock").value, 9007199254740993n);
+      assert.strictEqual(
+        Type.integerToBigInt(field(item, "stock")),
+        9007199254740993n,
+      );
     });
 
     it("tells two neighbours apart in a filter", () => {
@@ -4357,7 +4355,7 @@ describe("Elixir_Hologram_DB", () => {
 
       const result = read(task);
 
-      assert.equal(result.data.length, 2);
+      assert.equal(Type.listLength(result), 2);
     });
 
     it("answers an empty list when the type holds nothing", () => {
@@ -4413,7 +4411,7 @@ describe("Elixir_Hologram_DB", () => {
 
       LocalDatabase.putRow(TASK, row(ID_1));
 
-      assert.equal(read(task).data.length, 1);
+      assert.equal(Type.listLength(read(task)), 1);
     });
 
     it("answers the rows a filter admits", () => {
@@ -4424,8 +4422,11 @@ describe("Elixir_Hologram_DB", () => {
         filter(task, predicates([["done", Type.boolean(true)]])),
       );
 
-      assert.equal(result.data.length, 1);
-      assert.deepStrictEqual(field(result.data[0], "id"), Type.bitstring(ID_2));
+      assert.equal(Type.listLength(result), 1);
+      assert.deepStrictEqual(
+        field(Type.listHead(result), "id"),
+        Type.bitstring(ID_2),
+      );
     });
 
     it("answers one struct for a single-result query", () => {

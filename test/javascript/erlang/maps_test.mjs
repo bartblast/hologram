@@ -133,6 +133,7 @@ describe("Erlang_Maps", () => {
             body: (context) =>
               Erlang["+/2"](
                 context.vars.acc,
+                // eslint-disable-next-line hologram/no-term-field-access -- not a term
                 Erlang["*/2"](context.vars.key, context.vars.value),
               ),
           },
@@ -246,6 +247,7 @@ describe("Erlang_Maps", () => {
     const body = (context) =>
       Erlang["+/2"](
         context.vars.acc,
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         Erlang["*/2"](context.vars.key, context.vars.value),
       );
 
@@ -1249,6 +1251,7 @@ describe("Erlang_Maps", () => {
           ],
           guards: [],
           body: (context) => {
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             return Erlang["*/2"](context.vars.value, Type.integer(10));
           },
         },
@@ -1366,6 +1369,7 @@ describe("Erlang_Maps", () => {
     const map = Erlang_Maps["map@async/2"];
 
     const body = (context) =>
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       Erlang["*/2"](context.vars.value, Type.integer(10));
 
     const input = Type.map([

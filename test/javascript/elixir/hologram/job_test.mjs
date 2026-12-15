@@ -48,8 +48,7 @@ describe("Elixir_Hologram_Job", () => {
 
   let timers;
 
-  const field = (struct, name) =>
-    struct.data[Type.encodeMapKey(Type.atom(name))][1];
+  const field = (struct, name) => Type.mapGet(struct, Type.atom(name));
 
   const values = (pairs) =>
     Type.map(pairs.map(([name, value]) => [Type.atom(name), value]));
@@ -301,8 +300,10 @@ describe("Elixir_Hologram_Job", () => {
     }
 
     it("cancels a job enqueued earlier in the action", () => {
-      const job = create(notify, values([["reason", Type.bitstring("x")]]))
-        .data[1];
+      const job = Type.tupleGet(
+        create(notify, values([["reason", Type.bitstring("x")]])),
+        1,
+      );
 
       const id = Bitstring.toText(field(job, "id"));
 
@@ -371,7 +372,7 @@ describe("Elixir_Hologram_Job", () => {
     it("appends an ordinary create of the job's row", () => {
       const result = create(notify, values([["reason", Type.bitstring("x")]]));
 
-      assert.deepStrictEqual(result.data[0], Type.atom("ok"));
+      assert.deepStrictEqual(Type.tupleGet(result, 0), Type.atom("ok"));
 
       const [write] = Batches.current().writes;
 
@@ -404,8 +405,10 @@ describe("Elixir_Hologram_Job", () => {
     });
 
     it("answers the job as it now stands", () => {
-      const job = create(notify, values([["reason", Type.bitstring("x")]]))
-        .data[1];
+      const job = Type.tupleGet(
+        create(notify, values([["reason", Type.bitstring("x")]])),
+        1,
+      );
 
       assert.deepStrictEqual(field(job, "reason"), Type.bitstring("x"));
       assert.match(Bitstring.toText(field(job, "id")), /^[0-9A-Za-z]{22}$/);
@@ -414,8 +417,10 @@ describe("Elixir_Hologram_Job", () => {
     it("answers the job of a signed-in user stamped with that user", () => {
       LocalDatabase.actorEntityId = USER_ID;
 
-      const job = create(notify, values([["reason", Type.bitstring("x")]]))
-        .data[1];
+      const job = Type.tupleGet(
+        create(notify, values([["reason", Type.bitstring("x")]])),
+        1,
+      );
 
       assert.deepStrictEqual(field(job, "actor_id"), Type.bitstring(USER_ID));
       assert.deepStrictEqual(field(job, "actor_kind"), Type.atom("user"));
@@ -423,8 +428,10 @@ describe("Elixir_Hologram_Job", () => {
     });
 
     it("answers a visitor's job with no actor", () => {
-      const job = create(notify, values([["reason", Type.bitstring("x")]]))
-        .data[1];
+      const job = Type.tupleGet(
+        create(notify, values([["reason", Type.bitstring("x")]])),
+        1,
+      );
 
       assert.deepStrictEqual(field(job, "actor_id"), Type.nil());
       assert.deepStrictEqual(field(job, "actor_kind"), Type.atom("visitor"));
@@ -436,8 +443,10 @@ describe("Elixir_Hologram_Job", () => {
 
       LocalDatabase.actorEntityId = USER_ID;
 
-      const job = create(notify, values([["reason", Type.bitstring("x")]]))
-        .data[1];
+      const job = Type.tupleGet(
+        create(notify, values([["reason", Type.bitstring("x")]])),
+        1,
+      );
 
       assert.deepStrictEqual(field(job, "actor_id"), Type.nil());
       assert.deepStrictEqual(field(job, "actor_kind"), Type.atom("visitor"));
@@ -447,8 +456,10 @@ describe("Elixir_Hologram_Job", () => {
     it("answers the same actor as the row it enqueued reads with", () => {
       LocalDatabase.actorEntityId = USER_ID;
 
-      const job = create(notify, values([["reason", Type.bitstring("x")]]))
-        .data[1];
+      const job = Type.tupleGet(
+        create(notify, values([["reason", Type.bitstring("x")]])),
+        1,
+      );
 
       const row = LocalDatabase.getRow(
         NOTIFY,
@@ -493,7 +504,7 @@ describe("Elixir_Hologram_Job", () => {
     it("answers a refusal from the declarations and appends nothing", () => {
       const result = create(notify, values([["reason", Type.nil()]]));
 
-      assert.deepStrictEqual(result.data[0], Type.atom("error"));
+      assert.deepStrictEqual(Type.tupleGet(result, 0), Type.atom("error"));
       assert.deepStrictEqual(Batches.current().writes, []);
     });
 
