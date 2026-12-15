@@ -3,8 +3,11 @@ defmodule Hologram.Runtime.Serializer do
 
   # TODO: consider moving to Hologram.Transport (transport/adapter layer) when splitting up Hologram.Runtime
 
+  require Hologram.NativeRecord
+
   alias Hologram.Compiler.Encoder
   alias Hologram.Entity
+  alias Hologram.NativeRecord
   alias Hologram.Reflection
   alias Hologram.Runtime.Deserializer
 
@@ -286,6 +289,30 @@ defmodule Hologram.Runtime.Serializer do
 
   defp serialize_term(term, _target) when is_port(term) do
     serialize_identifier("o", term, Encoder.port_segments(term))
+  end
+
+  if NativeRecord.supported?() do
+    # Pairs keep the declaration order, which is part of a record's identity.
+    defp serialize_term(term, target) when :erlang.is_record(term) do
+      {module, name, exported?, pairs} = NativeRecord.to_parts(term)
+
+      serialized_pairs =
+        Enum.map_intersperse(pairs, ",", fn {field, value} ->
+          ["[", serialize_term(field, target), ",", serialize_term(value, target), "]"]
+        end)
+
+      [
+        ~s'{"t":"nr","m":',
+        serialize_term(module, target),
+        ~s',"n":',
+        serialize_term(name, target),
+        ~s',"e":',
+        serialize_term(exported?, target),
+        ~s',"d":[',
+        serialized_pairs,
+        "]}"
+      ]
+    end
   end
 
   defp serialize_term(term, _target) when is_reference(term) do

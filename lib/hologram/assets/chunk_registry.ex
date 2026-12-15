@@ -3,7 +3,10 @@ defmodule Hologram.Assets.ChunkRegistry do
 
   use GenServer
 
+  require Hologram.NativeRecord
+
   alias Hologram.Commons.PLT
+  alias Hologram.NativeRecord
   alias Hologram.Reflection
 
   @doc """
@@ -104,10 +107,11 @@ defmodule Hologram.Assets.ChunkRegistry do
   @doc """
   Returns the modules the given term names, at any depth: every atom in it that has the form of a
   module's name (see `Hologram.Reflection.alias?/1`), among the keys and values of maps and of
-  structs' fields, and the elements of lists (improper ones included) and tuples. The module of a
-  struct the term holds is one of them, and so is a module the term holds as a value. What an
-  anonymous function captures is not looked at. An atom among them that is no struct type has no
-  chunk to look up (see `lookup_type/1`).
+  structs' fields, the elements of lists (improper ones included) and tuples, and the values of
+  native records, whose defining module counts as one more atom. The module of a struct the term
+  holds is one of them, and so is a module the term holds as a value. What an anonymous function
+  captures is not looked at. An atom among them that is no struct type has no chunk to look up
+  (see `lookup_type/1`).
   """
   @spec named_modules(term) :: MapSet.t(module)
   def named_modules(term) do
@@ -149,6 +153,17 @@ defmodule Hologram.Assets.ChunkRegistry do
     term
     |> Tuple.to_list()
     |> collect_named_modules(acc)
+  end
+
+  # A record's module is met like any atom, and its field names are atoms that name no module.
+  if NativeRecord.supported?() do
+    defp collect_named_modules(term, acc) when :erlang.is_record(term) do
+      {module, _name, _exported?, pairs} = NativeRecord.to_parts(term)
+
+      Enum.reduce(pairs, collect_named_modules(module, acc), fn {_field, value}, value_acc ->
+        collect_named_modules(value, value_acc)
+      end)
+    end
   end
 
   defp collect_named_modules(_term, acc), do: acc

@@ -175,6 +175,18 @@ defmodule Hologram.Assets.ChunkRegistryTest do
       assert named_modules(term) == MapSet.new([MapSet, Range])
     end
 
+    # OTP 28 has no native records.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "native record" do
+        record =
+          :records.create(Date, :span, [from: 1..2, calendar: Calendar.ISO], %{
+            is_exported: true
+          })
+
+        assert named_modules(record) == MapSet.new([Calendar.ISO, Date, Range])
+      end
+    end
+
     test "the same module more than once" do
       assert named_modules({1..2, [3..4], Range}) == MapSet.new([Range])
     end
