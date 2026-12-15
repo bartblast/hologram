@@ -300,7 +300,7 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
         {{:default, fetch_record_atom(atom_table, index)}, rest}
 
       {@tag_z, @z_literal, rest} ->
-        {@tag_u, index, rest} = decode_compact(rest)
+        {index, rest} = decode_record_unsigned(rest)
         {{:default, elem(literals, index)}, rest}
 
       {tag, value, _rest} ->
@@ -317,10 +317,22 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
 
   # An extended list of field and default pairs.
   defp decode_record_fields(bin, atom_table, literals) do
-    {@tag_z, @z_list, after_list_tag} = decode_compact(bin)
-    {@tag_u, length, pairs} = decode_compact(after_list_tag)
+    after_list_tag =
+      case decode_compact(bin) do
+        {@tag_z, @z_list, rest} -> rest
+        {tag, value, _rest} -> raise_unexpected_record_term(tag, value)
+      end
+
+    {length, pairs} = decode_record_unsigned(after_list_tag)
 
     decode_repeated(pairs, div(length, 2), &decode_record_field(&1, atom_table, literals), [])
+  end
+
+  defp decode_record_unsigned(bin) do
+    case decode_compact(bin) do
+      {@tag_u, value, rest} -> {value, rest}
+      {tag, value, _rest} -> raise_unexpected_record_term(tag, value)
+    end
   end
 
   defp decode_repeated(bin, 0, _decode, acc), do: {Enum.reverse(acc), bin}

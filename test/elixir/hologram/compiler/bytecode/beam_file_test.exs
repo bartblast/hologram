@@ -502,5 +502,35 @@ defmodule Hologram.Compiler.Bytecode.BeamFileTest do
                      decode_records(chunk, @atoms, {})
                    end
     end
+
+    test "unexpected field list" do
+      chunk = <<0::32, 1::32, 0::32, 5, 114, 130, 0>>
+
+      assert_raise ArgumentError,
+                   "unexpected compact term in the Recs chunk: tag 0, value 0",
+                   fn ->
+                     decode_records(chunk, @atoms, {})
+                   end
+    end
+
+    test "unexpected field list length" do
+      chunk = <<0::32, 1::32, 0::32, 5, 114, 130, 23, 3>>
+
+      assert_raise ArgumentError,
+                   "unexpected compact term in the Recs chunk: tag 3, value 0",
+                   fn ->
+                     decode_records(chunk, @atoms, {})
+                   end
+    end
+
+    test "unexpected literal index" do
+      chunk = <<0::32, 1::32, 1::32, 5, 114, 130, 23, 32, 146, 71, 3>>
+
+      assert_raise ArgumentError,
+                   "unexpected compact term in the Recs chunk: tag 3, value 0",
+                   fn ->
+                     decode_records(chunk, @atoms, {1.5})
+                   end
+    end
   end
 end
