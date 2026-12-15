@@ -7,6 +7,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Bytecode.Instructions.Calls
 
   @doc """
   Returns the instruction keys this family encodes.
@@ -21,7 +22,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
       :bs_match,
       :bs_set_position,
       {:test, :bs_start_match3},
-      :bs_start_match4
+      :bs_start_match4,
+      {:gc_bif, :bit_size},
+      {:gc_bif, :byte_size}
     ]
   end
 
@@ -106,6 +109,23 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
       end)
 
     {Enum.intersperse(js, "\n"), new_context}
+  end
+
+  # byte_size and bit_size are the only BIFs that can take a match context, and they give its
+  # remaining size. Any other term goes through Calls, with the BIF's errors, location and fail
+  # label. A match context can't make them fail, so its branch needs no location or jump.
+  def encode({:gc_bif, name, _fail, _live, [src], dst} = instruction, context)
+      when name in [:bit_size, :byte_size] do
+    {src, src_context} = Context.operand(context, src)
+    {dst, dst_context} = Context.operand(src_context, dst)
+    {calls_js, new_context} = Calls.encode(instruction, dst_context)
+    method = if name == :bit_size, do: "matchContextBitSize", else: "matchContextByteSize"
+
+    {[
+       "if (Bitstring.isMatchContext(#{src})) { #{dst} = Bitstring.#{method}(#{src}); } else { ",
+       calls_js,
+       " }"
+     ], new_context}
   end
 
   def encode(instruction, context), do: unsupported!(instruction, context)

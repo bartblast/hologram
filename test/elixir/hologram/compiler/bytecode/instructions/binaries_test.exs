@@ -353,6 +353,33 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
                    "the bytecode compiler can't compile #{inspect(instruction)}, in :m.f/2",
                    fn -> compile([instruction], 2) end
     end
+
+    test "byte_size and bit_size give a match context's remaining size" do
+      for {name, method} <- [byte_size: "matchContextByteSize", bit_size: "matchContextBitSize"] do
+        js =
+          compile(
+            [{:gc_bif, name, {:f, 0}, 2, [{:tr, {:x, 0}, :any}], {:x, 1}}],
+            1,
+            {~c"m.erl", 7}
+          )
+
+        assert js =~
+                 "\nif (Bitstring.isMatchContext(x0)) { x1 = Bitstring.#{method}(x0); } else { " <>
+                   ~s/Interpreter.setFrameLocation("m.erl", 7);\nx1 = Erlang["#{name}\/1"](x0); }\n/
+      end
+    end
+
+    test "byte_size and bit_size with a fail label jump only for a term" do
+      for {name, method} <- [byte_size: "matchContextByteSize", bit_size: "matchContextBitSize"] do
+        js = compile([{:gc_bif, name, {:f, 3}, 2, [{:x, 0}], {:x, 1}}], 1, {~c"m.erl", 7})
+
+        assert js =~
+                 "\nif (Bitstring.isMatchContext(x0)) { x1 = Bitstring.#{method}(x0); } else { " <>
+                   ~s/try { x1 = Erlang["#{name}\/1"](x0); } / <>
+                   "catch (error) { if (!(error instanceof HologramBoxedError)) throw error; " <>
+                   "{label = 3; continue body;} } }\n"
+      end
+    end
   end
 
   describe "running" do
@@ -796,6 +823,43 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
       assert_runs_like_beam(
         source,
         [{:u, [<<1, 2, 3>>]}, {:u, [<<1>>]}, {:u, ["żółw"]}, {:u, [<<1, 2::3>>]}, {:u, [:a]}],
+        tmp_dir
+      )
+    end
+
+    test "byte_size and bit_size of a match context and of a term", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(binaries_test_match_size).
+      -export([a/1, h/1, v/1, b/1]).
+      a(<<H:8, T/bits>>) -> {H, byte_size(T), T}.
+      h(<<A:8, B/binary>>) when byte_size(B) > 2 -> {A, bit_size(B)};
+      h(_) -> no.
+      v(<<1:1, R/bits>>) -> {one, bit_size(R), byte_size(R)};
+      v(<<0:1, R/bits>>) -> {zero, byte_size(R), bit_size(R)};
+      v(_) -> empty.
+      b(X) -> byte_size(X).
+      """
+
+      binary = compile_erlang(source)
+      assert_keys(binary, [{:gc_bif, :byte_size}, {:gc_bif, :bit_size}])
+
+      assert_runs_like_beam(
+        source,
+        [
+          {:a, [<<1, 2, 3::4>>]},
+          {:a, [<<1>>]},
+          {:a, [:a]},
+          {:h, [<<1, 2, 3, 4>>]},
+          {:h, [<<1, 2, 3>>]},
+          {:h, [<<1, 2, 3, 4::4>>]},
+          {:h, [:a]},
+          {:v, [<<0b1010_0000, 1, 2::3>>]},
+          {:v, [<<0b0110_0000>>]},
+          {:v, [<<1::1>>]},
+          {:v, [<<>>]},
+          {:b, [<<1, 2, 3::4>>]},
+          {:b, [:a]}
+        ],
         tmp_dir
       )
     end
