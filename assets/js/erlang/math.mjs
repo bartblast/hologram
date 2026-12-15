@@ -34,6 +34,27 @@ const Erlang_Math = {
   // End ceil/1
   // Deps: []
 
+  // Start cos/1
+  "cos/1": (number) => {
+    if (!Type.isNumber(number)) {
+      Interpreter.raiseBifError("badarg", "math", "cos", [number]);
+    }
+
+    const value = Type.isInteger(number)
+      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      : Type.floatToNumber(number);
+
+    const result = Number.isFinite(value) ? Math.cos(value) : NaN;
+
+    if (!Number.isFinite(result)) {
+      Interpreter.raiseBifError("badarith", "math", "cos", [number]);
+    }
+
+    return Type.float(result);
+  },
+  // End cos/1
+  // Deps: []
+
   // Start exp/1
   "exp/1": (number) => {
     if (!Type.isNumber(number)) {
@@ -143,6 +164,27 @@ const Erlang_Math = {
   // End pow/2
   // Deps: []
 
+  // Start sin/1
+  "sin/1": (number) => {
+    if (!Type.isNumber(number)) {
+      Interpreter.raiseBifError("badarg", "math", "sin", [number]);
+    }
+
+    const value = Type.isInteger(number)
+      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      : Type.floatToNumber(number);
+
+    const result = Number.isFinite(value) ? Math.sin(value) : NaN;
+
+    if (!Number.isFinite(result)) {
+      Interpreter.raiseBifError("badarith", "math", "sin", [number]);
+    }
+
+    return Type.float(result);
+  },
+  // End sin/1
+  // Deps: []
+
   // Start sqrt/1
   "sqrt/1": (number) => {
     if (!Type.isNumber(number)) {
@@ -162,6 +204,27 @@ const Erlang_Math = {
     return Type.float(result);
   },
   // End sqrt/1
+  // Deps: []
+
+  // Start tan/1
+  "tan/1": (number) => {
+    if (!Type.isNumber(number)) {
+      Interpreter.raiseBifError("badarg", "math", "tan", [number]);
+    }
+
+    const value = Type.isInteger(number)
+      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      : Type.floatToNumber(number);
+
+    const result = Number.isFinite(value) ? Math.tan(value) : NaN;
+
+    if (!Number.isFinite(result)) {
+      Interpreter.raiseBifError("badarith", "math", "tan", [number]);
+    }
+
+    return Type.float(result);
+  },
+  // End tan/1
   // Deps: []
 
   // Start tau/0
