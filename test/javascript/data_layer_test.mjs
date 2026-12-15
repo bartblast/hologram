@@ -16,6 +16,7 @@ import {
 import App from "../../assets/js/app.mjs";
 import Batch from "../../assets/js/batch.mjs";
 import Batches from "../../assets/js/batches.mjs";
+import Bitstring from "../../assets/js/bitstring.mjs";
 import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import DataLayer from "../../assets/js/data_layer.mjs";
@@ -139,6 +140,7 @@ describe("DataLayer", () => {
           Type.atom("total"),
           [],
           term,
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
         ).value,
         Type.integer(2),
       );
@@ -162,6 +164,7 @@ describe("DataLayer", () => {
           Type.atom("total"),
           [],
           term,
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
         ).value,
         Type.integer(42),
       );
@@ -177,6 +180,7 @@ describe("DataLayer", () => {
           Type.atom("total"),
           [],
           term,
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
         ).value;
 
       const visitPages = (term) => {
@@ -246,9 +250,9 @@ describe("DataLayer", () => {
 
     // The struct type and the title of each boxed task, in the order the result holds them.
     const boxedTasks = (result) =>
-      result.data.map((task) => [
-        task.data[Type.encodeMapKey(Type.atom("__struct__"))][1],
-        task.data[Type.encodeMapKey(Type.atom("title"))][1].text,
+      Array.from(Type.listItems(result), (task) => [
+        Type.mapGet(task, Type.atom("__struct__")),
+        Bitstring.toText(Type.mapGet(task, Type.atom("title"))),
       ]);
 
     const allTasks = () => [
@@ -263,6 +267,7 @@ describe("DataLayer", () => {
         Type.atom("tasks"),
         [],
         sortedByTitle(),
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
       ).value;
 
       assert.deepStrictEqual(boxedTasks(result), allTasks());
@@ -280,6 +285,7 @@ describe("DataLayer", () => {
         Type.atom("count"),
         [],
         notDoneCount(),
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
       ).value;
 
       assert.deepStrictEqual(result, Type.integer(1));
@@ -323,6 +329,7 @@ describe("DataLayer", () => {
           Type.atom("count"),
           [],
           inProjectCount(),
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
         ).value;
 
       const carryCount = (module) => {
@@ -414,6 +421,7 @@ describe("DataLayer", () => {
             Type.atom("count"),
             [Type.boolean(isDone)],
             term,
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
           ).value;
 
         assert.deepStrictEqual(answer(true, doneCount(true)), Type.integer(1));
@@ -438,6 +446,7 @@ describe("DataLayer", () => {
         Type.atom("count"),
         [],
         notDoneCount(),
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
       ).value;
 
       assert.deepStrictEqual(result, Type.integer(42));
@@ -457,6 +466,7 @@ describe("DataLayer", () => {
         Type.atom("count"),
         [Type.boolean(true)],
         doneCount(true),
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
       ).value;
 
       assert.deepStrictEqual(result, Type.integer(7));
@@ -482,6 +492,7 @@ describe("DataLayer", () => {
           Type.atom("count"),
           [],
           notDoneCount(),
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
         ).value;
 
         assert.deepStrictEqual(result, Type.integer(42));
@@ -500,6 +511,7 @@ describe("DataLayer", () => {
           Type.atom("count"),
           [],
           notDoneCount(),
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
         ).value;
 
         assert.deepStrictEqual(result, Type.integer(42));
@@ -520,6 +532,7 @@ describe("DataLayer", () => {
           Type.atom("count"),
           [],
           notDoneCount(),
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
         ).value;
 
         assert.deepStrictEqual(result, Type.integer(1));
@@ -537,6 +550,7 @@ describe("DataLayer", () => {
         Type.atom("tasks"),
         [],
         sortedByTitle(),
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
       ).value;
 
       assert.deepStrictEqual(boxedTasks(result), allTasks());
@@ -622,6 +636,7 @@ describe("DataLayer", () => {
         const result = answer(CID, sortedByTitle());
 
         assert.isTrue(result.ready);
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.deepStrictEqual(titles(result.value), ["Call Ann", "Buy milk"]);
       });
 
@@ -652,6 +667,7 @@ describe("DataLayer", () => {
         const ready = (term, rootIds, appliedSeq = null) =>
           LocalDatabase.readyQuery(KEY(term), rootIds, appliedSeq);
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         const shown = (term) => titles(answer(CID, term).value);
 
         beforeEach(() => {
@@ -795,6 +811,7 @@ describe("DataLayer", () => {
 
             assert.isTrue(result.ready);
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.deepStrictEqual(titles(result.value), [
               "Buy milk",
               "Buy tea",
@@ -1002,7 +1019,8 @@ describe("DataLayer", () => {
         assert.isTrue(result.ready);
 
         assert.deepStrictEqual(
-          result.value.data[Type.encodeMapKey(Type.atom("title"))][1],
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          Type.mapGet(result.value, Type.atom("title")),
           Type.bitstring("Ask Bob"),
         );
       });
@@ -1027,7 +1045,8 @@ describe("DataLayer", () => {
         assert.isTrue(result.ready);
 
         assert.deepStrictEqual(
-          result.value.data[Type.encodeMapKey(Type.atom("title"))][1],
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          Type.mapGet(result.value, Type.atom("title")),
           Type.bitstring("Ask Bob"),
         );
       });
@@ -1072,6 +1091,7 @@ describe("DataLayer", () => {
         const result = answer(CID, doneTasks(true));
 
         assert.isFalse(result.ready);
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.deepStrictEqual(titles(result.value), ["Buy milk"]);
       });
 
@@ -1085,6 +1105,7 @@ describe("DataLayer", () => {
         const result = answer(CID, doneTasks(true));
 
         assert.isTrue(result.ready);
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.deepStrictEqual(titles(result.value), ["Call Ann"]);
       });
 
@@ -1097,6 +1118,7 @@ describe("DataLayer", () => {
         const result = answer(CID, doneTasks(true));
 
         assert.isFalse(result.ready);
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.deepStrictEqual(titles(result.value), ["Call Ann"]);
       });
 
@@ -1138,6 +1160,7 @@ describe("DataLayer", () => {
         const result = answer(CID, doneTasks(false));
 
         assert.isFalse(result.ready);
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.deepStrictEqual(titles(result.value), ["Buy milk"]);
       });
 
@@ -1318,6 +1341,7 @@ describe("DataLayer", () => {
             await new Promise((resolve) => setTimeout(resolve));
 
             assert.isTrue(result.ready);
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.deepStrictEqual(titles(result.value), ["Buy milk"]);
             sinon.assert.notCalled(posting);
           });
@@ -1429,6 +1453,7 @@ describe("DataLayer", () => {
           const [result] = renderAnswering([CID, doneTasks(true)]);
 
           assert.isFalse(result.ready);
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.deepStrictEqual(titles(result.value), ["Buy milk"]);
         });
 
@@ -1448,6 +1473,7 @@ describe("DataLayer", () => {
 
           const [result] = renderAnswering([CID, doneTasks(true)]);
 
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.deepStrictEqual(titles(result.value), ["Buy milk"]);
         });
 
@@ -1520,6 +1546,7 @@ describe("DataLayer", () => {
 
           assert.isFalse(result.ready);
 
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.deepStrictEqual(titles(result.value), [
             "Call Ann",
             "Buy milk",
@@ -1536,6 +1563,7 @@ describe("DataLayer", () => {
           LocalDatabase.deleteRow(TASK, "t2");
           restore(entries);
 
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.deepStrictEqual(titles(answer(CID, sortedByTitle()).value), [
             "Buy milk",
           ]);
@@ -1625,6 +1653,7 @@ describe("DataLayer", () => {
 
           const result = answer(CID, doneTasks(true));
 
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.deepStrictEqual(titles(result.value), ["Buy milk"]);
         });
 
@@ -1693,6 +1722,7 @@ describe("DataLayer", () => {
         const result = answer(CID, sortedByTitle());
 
         assert.isTrue(result.ready);
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.deepStrictEqual(boxedTasks(result.value), allTasks());
       });
     });
@@ -5174,6 +5204,7 @@ describe("DataLayer", () => {
         Type.atom("total"),
         [],
         term,
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
       ).value;
 
     beforeEach(() => {
@@ -5960,8 +5991,7 @@ describe("DataLayer", () => {
   describe("sessionUser()", () => {
     const USER = "MyApp.User";
 
-    const field = (boxed, name) =>
-      boxed.data[Type.encodeMapKey(Type.atom(name))][1];
+    const field = (boxed, name) => Type.mapGet(boxed, Type.atom(name));
 
     beforeEach(() => {
       globalThis.Hologram.sync = {

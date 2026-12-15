@@ -148,7 +148,7 @@ describe("LiteralSet", () => {
 
       set.has(term);
 
-      assert.equal(term.text, "abc");
+      assert.equal(Bitstring.cachedText(term), "abc");
     });
 
     it("tells a float from an integer of the same value", () => {

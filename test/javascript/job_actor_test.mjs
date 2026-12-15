@@ -162,10 +162,9 @@ describe("Job actors", () => {
     );
 
   const create = (type) =>
-    Elixir_Hologram_Job["create/1"](Type.alias(type)).data[1];
+    Type.tupleGet(Elixir_Hologram_Job["create/1"](Type.alias(type)), 1);
 
-  const field = (struct, name) =>
-    struct.data[Type.encodeMapKey(Type.atom(name))][1];
+  const field = (struct, name) => Type.mapGet(struct, Type.atom(name));
 
   // A batch belongs to the user it opened for, so each sign-in opens its own.
   const signIn = (userId) => {
@@ -342,7 +341,7 @@ describe("Job actors", () => {
         include(Type.alias(OWN), Type.list([Type.atom("actor")])),
       );
 
-      const actor = field(jobs.data[0], "actor");
+      const actor = field(Type.listHead(jobs), "actor");
 
       assert.deepStrictEqual(field(actor, "__struct__"), Type.alias(USER));
       assert.equal(

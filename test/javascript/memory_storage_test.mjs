@@ -1,3 +1,4 @@
+/* eslint-disable hologram/no-term-field-access -- the MemoryStorage module object, not terms */
 "use strict";
 
 import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
