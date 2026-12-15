@@ -37,9 +37,9 @@ export default class Bitstring {
   //   size: the size term, or null for a binary or append segment taking the whole value and for
   //     a utf segment
   //
-  // A string segment holds a binary constant, taken whole whatever its size. An append segment holds the bitstring the others
-  // are appended to, which the BEAM may grow in place - here it is copied, since terms are never
-  // mutated.
+  // A string segment holds a binary constant, taken whole whatever its size. An append segment
+  // holds the bitstring the others are appended to, which the BEAM may grow in place - here it is
+  // copied, since terms are never mutated (growing in place is #2432).
   //
   // The BEAM checks the segments in three passes and raises on the first failed check: the sizes,
   // whole binaries' types and utf8 and utf32 code points first, then the append segment, then the
