@@ -201,8 +201,14 @@ export default class Bitstring {
 
     // Fast path: if all bitstrings hold decoded text join them
     // (text is false once the bytes failed to decode, so only a string takes it)
+    // A bitstring starting with a byte order mark is left out, since the decoder drops the mark
+    // from the text it takes from the bytes.
     // Notice: this also covers the case when an empty array is given (an empty bitstring is returned)
-    if (bitstrings.every((bs) => typeof bs.text === "string")) {
+    if (
+      bitstrings.every(
+        (bs) => typeof bs.text === "string" && !$.#hasByteOrderMark(bs),
+      )
+    ) {
       const text = bitstrings.map((bs) => bs.text).join("");
       return $.fromText(text);
     }
@@ -438,7 +444,7 @@ export default class Bitstring {
       value = segment.value.value;
     } else {
       // integer
-      value = Number(segment.value.value);
+      value = Interpreter.integerToDouble(segment.value.value);
     }
 
     const isLittleEndian = $.#isLittleEndian(segment);
@@ -1520,51 +1526,60 @@ export default class Bitstring {
     return segment.endianness === "little";
   }
 
+  // Rounds to the nearest 16-bit float, ties to even, the way the BEAM writes one: a value past
+  // the largest finite one becomes infinity and a value below the smallest normal one a subnormal.
   static #setFloat16(dataView, value, isLittleEndian) {
-    // Handle zeros
-    if (value === 0) {
-      const highByte = Object.is(value, -0) ? 0x80 : 0;
-      const lowByte = 0;
+    let bits;
 
-      if (isLittleEndian) {
-        dataView.setUint8(0, lowByte);
-        dataView.setUint8(1, highByte);
-      } else {
-        dataView.setUint8(0, highByte);
-        dataView.setUint8(1, lowByte);
-      }
-
-      return;
-    }
-
-    // Extract sign and absolute value
-    const absValue = Math.abs(value);
-    const signByte = value < 0 ? 0x80 : 0;
-
-    // Calculate exponent
-    const exp = Math.floor(Math.log2(absValue));
-    const biasedExp = exp + 15;
-
-    // Calculate normalized fraction (remove hidden bit and scale to 10 bits)
-    // Use precise multiplication to avoid rounding errors
-    const significand = absValue * Math.pow(2, -exp);
-    const fraction = Math.round((significand - 1) * 0x400);
-
-    // Combine high byte: sign + 5 bits of exponent + top 2 bits of fraction
-    const highByte =
-      signByte | ((biasedExp & 0x1f) << 2) | ((fraction >> 8) & 0x03);
-
-    // Low byte: bottom 8 bits of fraction
-    const lowByte = fraction & 0xff;
-
-    // Set bytes in proper order
-    if (isLittleEndian) {
-      dataView.setUint8(0, lowByte);
-      dataView.setUint8(1, highByte);
+    if (Number.isNaN(value)) {
+      bits = 0x7e00;
     } else {
-      dataView.setUint8(0, highByte);
-      dataView.setUint8(1, lowByte);
+      const sign = value < 0 || Object.is(value, -0) ? 0x8000 : 0;
+      const absValue = Math.abs(value);
+
+      if (absValue < 2 ** -14) {
+        // Subnormal (or zero): a count of 2^-24 steps, where 0x400 is the smallest normal number
+        bits = sign | $.#roundHalfToEven(absValue * 2 ** 24);
+      } else {
+        let exp = Math.floor(Math.log2(absValue));
+
+        // Math.log2() can be off by one next to a power of two
+        if (2 ** exp > absValue) {
+          exp--;
+        } else if (2 ** (exp + 1) <= absValue) {
+          exp++;
+        }
+
+        // Both steps are exact: scaling by a power of two and taking 1 off a value in [1, 2)
+        let fraction = $.#roundHalfToEven((absValue / 2 ** exp - 1) * 0x400);
+
+        // Rounding up the largest fraction carries into the exponent
+        if (fraction === 0x400) {
+          fraction = 0;
+          exp++;
+        }
+
+        const biasedExp = exp + 15;
+
+        bits =
+          biasedExp >= 0x1f
+            ? sign | 0x7c00
+            : sign | (biasedExp << 10) | fraction;
+      }
     }
+
+    dataView.setUint16(0, bits, isLittleEndian);
+  }
+
+  static #roundHalfToEven(value) {
+    const floor = Math.floor(value);
+    const rest = value - floor;
+
+    if (rest > 0.5 || (rest === 0.5 && floor % 2 === 1)) {
+      return floor + 1;
+    }
+
+    return floor;
   }
 
   // The text a bitstring is written as, or null when it is written as hex.

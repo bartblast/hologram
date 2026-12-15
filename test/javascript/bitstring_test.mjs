@@ -473,6 +473,22 @@ describe("Bitstring", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("keeps the byte order mark of a bitstring whose text was decoded from its bytes", () => {
+      // The decoder drops a leading byte order mark from the text, e.g. when the bitstring
+      // was decoded once as a map key
+      const bs1 = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 97]);
+      Bitstring.maybeSetTextFromBytes(bs1);
+
+      const bs2 = Bitstring.fromText("b");
+
+      const result = Bitstring.concat([bs1, bs2]);
+
+      assert.deepStrictEqual(
+        result.bytes,
+        new Uint8Array([0xef, 0xbb, 0xbf, 97, 98]),
+      );
+    });
+
     it("skips empty bitstrings with no bits", () => {
       const bs1 = Bitstring.fromBytes([1, 2]);
       const bs2 = Bitstring.fromBytes([]);
@@ -2782,6 +2798,82 @@ describe("Bitstring", () => {
           });
         });
       });
+
+      describe("rounding to the BEAM's bits", () => {
+        const encode = (value) => {
+          const segment = Type.bitstringSegment(Type.float(value), {
+            type: "float",
+            size: Type.integer(16),
+            unit: 1n,
+            endianness: "big",
+          });
+
+          return Bitstring.fromSegmentWithFloatValue(segment).bytes;
+        };
+
+        it("overflows a too large value to infinity", () => {
+          assert.deepStrictEqual(encode(1.0e300), new Uint8Array([0x7c, 0x00]));
+        });
+
+        it("overflows a value rounding past the largest finite one to infinity", () => {
+          assert.deepStrictEqual(encode(65520.0), new Uint8Array([0x7c, 0x00]));
+        });
+
+        it("overflows a negative value to negative infinity", () => {
+          assert.deepStrictEqual(
+            encode(-1.0e300),
+            new Uint8Array([0xfc, 0x00]),
+          );
+        });
+
+        it("writes the largest finite value", () => {
+          assert.deepStrictEqual(encode(65504.0), new Uint8Array([0x7b, 0xff]));
+        });
+
+        it("writes a subnormal value", () => {
+          assert.deepStrictEqual(encode(1.0e-7), new Uint8Array([0x00, 0x02]));
+        });
+
+        it("writes the smallest subnormal value", () => {
+          assert.deepStrictEqual(
+            encode(2 ** -24),
+            new Uint8Array([0x00, 0x01]),
+          );
+        });
+
+        it("carries a rounded up fraction into the exponent", () => {
+          assert.deepStrictEqual(encode(1.9999), new Uint8Array([0x40, 0x00]));
+        });
+
+        it("rounds a tie to even", () => {
+          assert.deepStrictEqual(
+            encode(1.00048828125),
+            new Uint8Array([0x3c, 0x00]),
+          );
+        });
+
+        it("writes -0.0", () => {
+          assert.deepStrictEqual(encode(-0.0), new Uint8Array([0x80, 0x00]));
+        });
+
+        it("writes NaN", () => {
+          assert.deepStrictEqual(encode(NaN), new Uint8Array([0x7e, 0x00]));
+        });
+      });
+    });
+
+    it("converts an integer the way the BEAM does", () => {
+      const segment = Type.bitstringSegment(
+        Type.integer(630918205588208619497209109652036999327n),
+        {type: "float", size: Type.integer(64), unit: 1n, endianness: "big"},
+      );
+
+      const result = Bitstring.fromSegmentWithFloatValue(segment);
+
+      assert.deepStrictEqual(
+        result.bytes,
+        new Uint8Array([0x47, 0xfd, 0xaa, 0x66, 0xd2, 0xc7, 0xdd, 0xf8]),
+      );
     });
   });
 
