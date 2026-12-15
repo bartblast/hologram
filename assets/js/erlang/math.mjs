@@ -155,6 +155,27 @@ const Erlang_Math = {
   // End cos/1
   // Deps: []
 
+  // Start cosh/1
+  "cosh/1": (number) => {
+    if (!Type.isNumber(number)) {
+      Interpreter.raiseBifError("badarg", "math", "cosh", [number]);
+    }
+
+    const value = Type.isInteger(number)
+      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      : Type.floatToNumber(number);
+
+    const result = Number.isFinite(value) ? Math.cosh(value) : NaN;
+
+    if (!Number.isFinite(result)) {
+      Interpreter.raiseBifError("badarith", "math", "cosh", [number]);
+    }
+
+    return Type.float(result);
+  },
+  // End cosh/1
+  // Deps: []
+
   // Start exp/1
   "exp/1": (number) => {
     if (!Type.isNumber(number)) {
@@ -285,6 +306,27 @@ const Erlang_Math = {
   // End sin/1
   // Deps: []
 
+  // Start sinh/1
+  "sinh/1": (number) => {
+    if (!Type.isNumber(number)) {
+      Interpreter.raiseBifError("badarg", "math", "sinh", [number]);
+    }
+
+    const value = Type.isInteger(number)
+      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      : Type.floatToNumber(number);
+
+    const result = Number.isFinite(value) ? Math.sinh(value) : NaN;
+
+    if (!Number.isFinite(result)) {
+      Interpreter.raiseBifError("badarith", "math", "sinh", [number]);
+    }
+
+    return Type.float(result);
+  },
+  // End sinh/1
+  // Deps: []
+
   // Start sqrt/1
   "sqrt/1": (number) => {
     if (!Type.isNumber(number)) {
@@ -325,6 +367,27 @@ const Erlang_Math = {
     return Type.float(result);
   },
   // End tan/1
+  // Deps: []
+
+  // Start tanh/1
+  "tanh/1": (number) => {
+    if (!Type.isNumber(number)) {
+      Interpreter.raiseBifError("badarg", "math", "tanh", [number]);
+    }
+
+    const value = Type.isInteger(number)
+      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      : Type.floatToNumber(number);
+
+    const result = Number.isFinite(value) ? Math.tanh(value) : NaN;
+
+    if (!Number.isFinite(result)) {
+      Interpreter.raiseBifError("badarith", "math", "tanh", [number]);
+    }
+
+    return Type.float(result);
+  },
+  // End tanh/1
   // Deps: []
 
   // Start tau/0

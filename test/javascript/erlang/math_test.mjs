@@ -519,6 +519,74 @@ describe("Erlang_Math", () => {
     });
   });
 
+  describe("cosh/1", () => {
+    const cosh = Erlang_Math["cosh/1"];
+
+    it("float", () => {
+      const result = cosh(Type.float(0.5));
+
+      assert.deepStrictEqual(result, Type.float(1.1276259652063807));
+    });
+
+    it("integer", () => {
+      const result = cosh(Type.integer(1));
+
+      assert.deepStrictEqual(result, Type.float(1.5430806348152437));
+    });
+
+    it("result too big for a float", () => {
+      assertBoxedError(
+        () => cosh(Type.float(1000.0)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
+    });
+
+    it("integer too big for a float", () => {
+      assertBoxedError(
+        () => cosh(Type.integer(2n ** 1100n)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
+    });
+
+    it("non-number argument", () => {
+      assertBoxedError(
+        () => cosh(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a number"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        cosh(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        mathErrorFrame("cosh", Type.list([Type.atom("abc")])),
+      ]);
+    });
+
+    it("error frame carries args and error_info for a result too big for a float", () => {
+      let caught;
+
+      try {
+        cosh(Type.integer(1000));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        mathErrorFrame("cosh", Type.list([Type.integer(1000)])),
+      ]);
+    });
+  });
+
   describe("exp/1", () => {
     const exp = Erlang_Math["exp/1"];
 
@@ -1227,6 +1295,80 @@ describe("Erlang_Math", () => {
     });
   });
 
+  describe("sinh/1", () => {
+    const sinh = Erlang_Math["sinh/1"];
+
+    it("float", () => {
+      const result = sinh(Type.float(0.5));
+
+      assert.deepStrictEqual(result, Type.float(0.5210953054937474));
+    });
+
+    it("integer", () => {
+      const result = sinh(Type.integer(1));
+
+      assert.deepStrictEqual(result, Type.float(1.1752011936438014));
+    });
+
+    it("negative zero float", () => {
+      const result = sinh(Type.float(-0.0));
+
+      assert.deepStrictEqual(result, Type.float(-0.0));
+    });
+
+    it("result too big for a float", () => {
+      assertBoxedError(
+        () => sinh(Type.float(1000.0)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
+    });
+
+    it("integer too big for a float", () => {
+      assertBoxedError(
+        () => sinh(Type.integer(2n ** 1100n)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
+    });
+
+    it("non-number argument", () => {
+      assertBoxedError(
+        () => sinh(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a number"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        sinh(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        mathErrorFrame("sinh", Type.list([Type.atom("abc")])),
+      ]);
+    });
+
+    it("error frame carries args and error_info for a result too big for a float", () => {
+      let caught;
+
+      try {
+        sinh(Type.integer(1000));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        mathErrorFrame("sinh", Type.list([Type.integer(1000)])),
+      ]);
+    });
+  });
+
   describe("sqrt/1", () => {
     const sqrt = Erlang_Math["sqrt/1"];
 
@@ -1371,6 +1513,72 @@ describe("Erlang_Math", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         mathErrorFrame("tan", Type.list([Type.integer(2n ** 1100n)])),
+      ]);
+    });
+  });
+
+  describe("tanh/1", () => {
+    const tanh = Erlang_Math["tanh/1"];
+
+    it("float", () => {
+      const result = tanh(Type.float(0.5));
+
+      assert.deepStrictEqual(result, Type.float(0.46211715726000974));
+    });
+
+    it("integer", () => {
+      const result = tanh(Type.integer(1));
+
+      assert.deepStrictEqual(result, Type.float(0.7615941559557649));
+    });
+
+    it("negative zero float", () => {
+      const result = tanh(Type.float(-0.0));
+
+      assert.deepStrictEqual(result, Type.float(-0.0));
+    });
+
+    it("integer too big for a float", () => {
+      assertBoxedError(
+        () => tanh(Type.integer(2n ** 1100n)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression",
+      );
+    });
+
+    it("non-number argument", () => {
+      assertBoxedError(
+        () => tanh(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a number"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        tanh(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        mathErrorFrame("tanh", Type.list([Type.atom("abc")])),
+      ]);
+    });
+
+    it("error frame carries args and error_info for an integer too big for a float", () => {
+      let caught;
+
+      try {
+        tanh(Type.integer(2n ** 1100n));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        mathErrorFrame("tanh", Type.list([Type.integer(2n ** 1100n)])),
       ]);
     });
   });
