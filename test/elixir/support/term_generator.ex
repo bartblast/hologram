@@ -696,9 +696,17 @@ defmodule Hologram.Test.TermGenerator do
   defp draw_tail({:improper, gen}, length, depth, state),
     do: draw_improper_tail(gen, length, depth, state, @max_tail_draws)
 
+  # A list tail would add its elements to the list, which the element type may not admit, so the
+  # list ends with [] instead, which a tail type holding lists admits.
   defp draw_tail({:maybe, gen}, length, depth, state) do
     {roll, state} = uniform(4, state)
-    if roll == 1, do: draw_tail({:always, gen}, length, depth, state), else: {[], state}
+
+    if roll == 1 do
+      {tail, tail_state} = draw_tail({:always, gen}, length, depth, state)
+      if is_list(tail), do: {[], tail_state}, else: {tail, tail_state}
+    else
+      {[], state}
+    end
   end
 
   # A list tail would make the list proper, so the tail is drawn again, up to `draws` times. A tail
