@@ -137,7 +137,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
 
     test "try lays out the function in a try with the catch block" do
       assert compile([{:try, {:y, 0}, {:f, 3}}]) ==
-               """
+               normalize_newlines("""
                (() => {
                const f0 = Interpreter.defineErlangFunction("m", "f", 1, (x0) => {
                let y0, caught, handler;
@@ -157,7 +157,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
                }
                });
                })();
-               """
+               """)
     end
 
     test "try_end" do

@@ -20,6 +20,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Exceptions do
   # raise again with it: the error as it was when its class and reason are unchanged, else a new
   # error carrying its stacktrace.
 
+  alias Hologram.Commons.StringUtils
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
 
@@ -32,13 +33,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Exceptions do
   }
 
   # The catch block of a function with a try. Only boxed errors are caught, as in Elixir's try: a
-  # JS error or an interpreter error is a bug, not an Erlang exception, and propagates.
-  @catch_js """
-  if (handler === undefined || !(error instanceof HologramBoxedError)) throw error;
-  caught = Interpreter.catchError(error);
-  label = handler;
-  continue body;\
-  """
+  # JS error or an interpreter error is a bug, not an Erlang exception, and propagates. The newlines
+  # are normalized so a Windows checkout compiles the same JS.
+  @catch_js StringUtils.normalize_newlines("""
+            if (handler === undefined || !(error instanceof HologramBoxedError)) throw error;
+            caught = Interpreter.catchError(error);
+            label = handler;
+            continue body;\
+            """)
 
   @doc """
   Returns the instruction keys this family encodes.
