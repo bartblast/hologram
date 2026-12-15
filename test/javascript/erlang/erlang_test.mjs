@@ -97,6 +97,7 @@ const tupleWithInteger = Type.tuple([integer1]);
 function buildCallerFrame() {
   return {
     module: "MyModule",
+    moduleIsAtom: false,
     function: "my_fun",
     arityOrArgs: 2,
     file: "lib/my_module.ex",
@@ -2418,6 +2419,62 @@ describe("Erlang", () => {
           error.stacktrace.map((frame) => frame.function),
           ["apply", "my_fun"],
         );
+      });
+
+      it("keeps the caller a tail call hid when it calls exit/1, throw/1 or error/1,2,3", () => {
+        const reason = Type.atom("my_reason");
+
+        const calls = [
+          ["exit", [reason]],
+          ["throw", [reason]],
+          ["error", [reason]],
+          ["error", [reason, Type.atom("none")]],
+          ["error", [reason, Type.atom("none"), Type.list()]],
+        ];
+
+        for (const [name, args] of calls) {
+          CallStack.reset();
+
+          const callerFrame = buildFrame("my_module", "my_fun", true);
+
+          const error = raiseWithFrames(() => {
+            CallStack.push(callerFrame);
+
+            wrapPort("apply", 3)(
+              Type.atom("erlang"),
+              Type.atom(name),
+              Type.list(args),
+            );
+          });
+
+          assert.isFalse(callerFrame.hidden);
+          assert.equal(error.stacktrace.at(-1).function, "my_fun");
+        }
+      });
+
+      it("leaves the caller a tail call hid hidden when it calls another function", () => {
+        const calls = [
+          ["atom_to_list", [Type.integer(1)]],
+          ["error", [1, 2, 3, 4].map(Type.integer)],
+        ];
+
+        for (const [name, args] of calls) {
+          CallStack.reset();
+
+          const callerFrame = buildFrame("my_module", "my_fun", true);
+
+          raiseWithFrames(() => {
+            CallStack.push(callerFrame);
+
+            wrapPort("apply", 3)(
+              Type.atom("erlang"),
+              Type.atom(name),
+              Type.list(args),
+            );
+          });
+
+          assert.isTrue(callerFrame.hidden);
+        }
       });
     });
   });
@@ -6785,6 +6842,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         {
           module: null,
+          moduleIsAtom: false,
           function: null,
           arityOrArgs: null,
           file: null,
@@ -6794,21 +6852,31 @@ describe("Erlang", () => {
       ]);
     });
 
-    it("keeps a caller that reached it through a tail call to apply", () => {
+    it("leaves a caller that a tail call hid out of the trace", () => {
       const callerFrame = buildFrame("my_module", "my_fun", true);
 
       const error = raiseWithFrames(() => {
         CallStack.push(buildFrame("my_module", "my_outer_fun"));
         CallStack.push(callerFrame);
-        CallStack.push(buildFrame("erlang", "apply", true));
 
         wrapPort("error", 3)(Type.atom("my_reason"), noArgs, emptyOptions);
       });
 
       assert.deepStrictEqual(
         error.stacktrace.map((frame) => frame.function),
-        ["my_fun", "my_outer_fun"],
+        ["my_outer_fun"],
       );
+
+      assert.isTrue(callerFrame.hidden);
+    });
+
+    it("copies whether the caller's module is named by its atom text", () => {
+      const caught = raiseWithFrames(() => {
+        CallStack.push({...buildCallerFrame(), moduleIsAtom: true});
+        error(Type.atom("my_reason"), noArgs, emptyOptions);
+      });
+
+      assert.isTrue(caught.stacktrace[0].moduleIsAtom);
     });
   });
 
@@ -6843,19 +6911,19 @@ describe("Erlang", () => {
       assert.deepStrictEqual(error.stacktrace, [callerFrame]);
     });
 
-    it("keeps a caller that reached it through a tail call to apply", () => {
+    it("leaves a caller that a tail call hid out of the trace", () => {
       const callerFrame = buildFrame("my_module", "my_fun", true);
       const outerFrame = buildFrame("my_module", "my_outer_fun");
 
       const error = raiseWithFrames(() => {
         CallStack.push(outerFrame);
         CallStack.push(callerFrame);
-        CallStack.push(buildFrame("erlang", "apply", true));
 
         wrapPort("exit", 1)(Type.atom("my_reason"));
       });
 
-      assert.deepStrictEqual(error.stacktrace, [callerFrame, outerFrame]);
+      assert.deepStrictEqual(error.stacktrace, [outerFrame]);
+      assert.isTrue(callerFrame.hidden);
     });
   });
 
@@ -12545,19 +12613,19 @@ describe("Erlang", () => {
       assert.deepStrictEqual(error.stacktrace, [callerFrame]);
     });
 
-    it("keeps a caller that reached it through a tail call to apply", () => {
+    it("leaves a caller that a tail call hid out of the trace", () => {
       const callerFrame = buildFrame("my_module", "my_fun", true);
       const outerFrame = buildFrame("my_module", "my_outer_fun");
 
       const error = raiseWithFrames(() => {
         CallStack.push(outerFrame);
         CallStack.push(callerFrame);
-        CallStack.push(buildFrame("erlang", "apply", true));
 
         wrapPort("throw", 1)(Type.atom("my_value"));
       });
 
-      assert.deepStrictEqual(error.stacktrace, [callerFrame, outerFrame]);
+      assert.deepStrictEqual(error.stacktrace, [outerFrame]);
+      assert.isTrue(callerFrame.hidden);
     });
   });
 

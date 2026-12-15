@@ -350,6 +350,7 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(framesAfterAwait, [
           {
             module: "Aaa.Bbb",
+            moduleIsAtom: false,
             function: "-my_fun/0-fun-0-",
             arityOrArgs: 1,
             file: null,
@@ -1827,6 +1828,7 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(framesDuringCall, [
         {
           module: "Aaa.Bbb",
+          moduleIsAtom: false,
           function: null,
           arityOrArgs: 1,
           file: null,
@@ -4963,6 +4965,7 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(framesDuringCall, [
           {
             module: "aaa_bbb",
+            moduleIsAtom: true,
             function: "my_fun_b",
             arityOrArgs: 2,
             file: null,
@@ -5346,6 +5349,7 @@ describe("Interpreter", () => {
     describe("frame tracking", () => {
       const myFunGFrame = {
         module: "Aaa.Bbb",
+        moduleIsAtom: false,
         function: "my_fun_g",
         arityOrArgs: 0,
         file: null,
@@ -5841,6 +5845,7 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(framesDuringCall, [
           {
             module: "Aaa.Bbb",
+            moduleIsAtom: false,
             function: "my_fun_c",
             arityOrArgs: 0,
             file: "lib/aaa/bbb.ex",
@@ -5971,6 +5976,7 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(framesDuringCall, [
           {
             module: "aaa_bbb",
+            moduleIsAtom: true,
             function: "my_fun_b",
             arityOrArgs: 2,
             file: null,
@@ -6002,6 +6008,7 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(framesDuringCall, [
           {
             module: "aaa_bbb",
+            moduleIsAtom: true,
             function: "my_fun_h",
             arityOrArgs: 0,
             file: null,
@@ -6208,6 +6215,7 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(framesDuringCall, [
           {
             module: "MyModuleExName",
+            moduleIsAtom: false,
             function: "my_defined_fun",
             arityOrArgs: 3,
             file: null,
@@ -13368,19 +13376,18 @@ describe("Interpreter", () => {
       assert.notInclude(error.message, "erlang.exit/1");
     });
 
-    it("keeps a caller that reached it through a tail call to apply", () => {
+    it("leaves a caller that a tail call hid out of the trace", () => {
       const outerFrame = buildFrame("my_module", "my_outer_fun");
       const callerFrame = buildFrame("my_module", "my_fun", true);
 
       CallStack.push(outerFrame);
       CallStack.push(callerFrame);
-      CallStack.push(buildFrame("erlang", "apply", true));
       CallStack.push(buildFrame("erlang", "throw"));
 
       const error = raise("throw", Type.atom("my_value"));
 
-      assert.deepStrictEqual(error.stacktrace, [callerFrame, outerFrame]);
-      assert.isFalse(callerFrame.hidden);
+      assert.deepStrictEqual(error.stacktrace, [outerFrame]);
+      assert.isTrue(callerFrame.hidden);
     });
 
     it("raises with an empty trace when no frame is being tracked", () => {
@@ -13396,6 +13403,7 @@ describe("Interpreter", () => {
 
     const raisingFrame = {
       module: "Elixir.MyModule",
+      moduleIsAtom: true,
       function: "my_fun",
       arityOrArgs: Type.list(args),
       file: "lib/my_module.ex",

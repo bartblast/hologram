@@ -329,12 +329,12 @@ const Erlang = {
     // The BEAM shows no frame of apply's own once it has called the fun, but
     // keeps the caller's when apply fails, even after a tail call.
     if (!Type.isAnonymousFunction(fun)) {
-      ERTS.callStack.revealCaller("apply");
+      ERTS.callStack.revealApplyCaller();
       Interpreter.raiseBadFunctionError(fun);
     }
 
     if (!Type.isProperList(args)) {
-      ERTS.callStack.revealCaller("apply");
+      ERTS.callStack.revealApplyCaller();
       Interpreter.raiseBifError("badarg", "erlang", "apply", [fun, args]);
     }
 
@@ -348,12 +348,12 @@ const Erlang = {
   // Start async apply/2
   "apply@async/2": async (fun, args) => {
     if (!Type.isAnonymousFunction(fun)) {
-      ERTS.callStack.revealCaller("apply");
+      ERTS.callStack.revealApplyCaller();
       Interpreter.raiseBadFunctionError(fun);
     }
 
     if (!Type.isProperList(args)) {
-      ERTS.callStack.revealCaller("apply");
+      ERTS.callStack.revealApplyCaller();
       Interpreter.raiseBifError("badarg", "erlang", "apply", [fun, args]);
     }
 
@@ -373,13 +373,27 @@ const Erlang = {
     // The BEAM shows no frame of apply's own once it has called the function,
     // but keeps the caller's when apply fails, even after a tail call.
     if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
-      ERTS.callStack.revealCaller("apply");
+      ERTS.callStack.revealApplyCaller();
 
       Interpreter.raiseBifError("badarg", "erlang", "apply", [
         module,
         fun,
         args,
       ]);
+    }
+
+    // The BEAM also keeps the caller when apply/3 calls exit/1, throw/1 or
+    // error/1,2,3 (apply/2 calling them as funs doesn't).
+    if (Type.atomToString(module) === "erlang") {
+      const name = Type.atomToString(fun);
+      const arity = Type.listLength(args);
+
+      if (
+        ((name === "exit" || name === "throw") && arity === 1) ||
+        (name === "error" && arity >= 1 && arity <= 3)
+      ) {
+        ERTS.callStack.revealApplyCaller();
+      }
     }
 
     ERTS.callStack.hideErlangFrame("apply");
@@ -1801,10 +1815,6 @@ const Erlang = {
       }
     }
 
-    // A caller that reached error through a tail call to apply is kept, as on
-    // the BEAM.
-    ERTS.callStack.revealCaller("error");
-
     const error = new HologramBoxedError(reason);
 
     // The constructor snapshot still contains the dispatch frames of
@@ -1829,6 +1839,7 @@ const Erlang = {
     // rescue this error and keep executing.
     const raisingFrame = {
       module: callerFrame?.module ?? null,
+      moduleIsAtom: callerFrame?.moduleIsAtom ?? false,
       function: callerFrame?.function ?? null,
       // A list (proper or improper) replaces the caller's arity, any other
       // term (including :none) keeps it, mirroring the BEAM.

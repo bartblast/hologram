@@ -928,5 +928,51 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         setup_js: setup_js
       )
     end
+
+    # The raising frame of undef differs from the BEAM's (#2433), so only the frames of the test
+    # module are compared.
+    test "stacktraces leave out a caller whose tail call through apply raised undef", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(calls_test_tail_undef).
+      -export([t/3]).
+      t(Kind, M, F) ->
+          try
+              R =
+                  case Kind of
+                      apply_last -> apl(M, F, a);
+                      erlang_apply -> eapl(M, F, [a])
+                  end,
+              {ok, R}
+          catch
+              error:_:St ->
+                  [{F1, A, L} || {calls_test_tail_undef, F1, A, [_, {line, L}]} <- St]
+          end.
+      apl(M, F, X) ->
+          id(X),
+          M:F(X).
+      eapl(M, F, A) ->
+          id(A),
+          erlang:apply(M, F, A).
+      id(X) ->
+          X.
+      """
+
+      assert_keys(compile_erlang(source), [:apply_last, :call_ext_only])
+
+      setup_js = """
+      globalThis.Hologram.config.stacktraces = true;
+
+      for (const key of ["apply/3", "error/1", "error/3"]) {
+        const [name, arity] = key.split("/");
+        Interpreter.defineErlangFunction("erlang", name, Number(arity), Erlang[key]);
+      }
+      """
+
+      calls = for kind <- [:apply_last, :erlang_apply], do: {:t, [kind, :lists, :nofun]}
+
+      assert_runs_like_beam(source, calls, tmp_dir, setup_js: setup_js)
+    end
   end
 end

@@ -7,8 +7,11 @@ import Type from "../type.mjs";
 // across awaits - so the interpreter maintains its own stack, pushing a frame when it dispatches a
 // function and popping it in a finally block so raises unwind the stack correctly.
 //
-// Frames are cheap plain objects {module, function, arityOrArgs, file, line, errorInfo, hidden},
-// converted to boxed Erlang terms only when a trace is captured or formatted, never on the hot path.
+// Frames are cheap plain objects
+// {module, moduleIsAtom, function, arityOrArgs, file, line, errorInfo, hidden}, converted to boxed
+// Erlang terms only when a trace is captured or formatted, never on the hot path. moduleIsAtom says
+// the module is named by its full atom text, like "lists", "Foo" or "Elixir.Foo" for the frames of
+// Erlang functions, rather than by an Elixir module's name without its prefix, like "Foo".
 // A hidden frame stays on the stack until its function returns but is left out of every trace, as
 // the BEAM shows no frame for it: a function that made a tail call, or apply/2,3 once it has called
 // its target.
@@ -25,12 +28,11 @@ export default class CallStack {
   static boxFrame(frame) {
     let moduleTerm;
 
-    // A module named by its full atom text, like "Elixir.Foo" for the frames of
-    // code compiled from BEAM bytecode, is an atom as it stands. Any other
-    // capitalized name is an Elixir module named without its prefix.
+    // Without moduleIsAtom, a capitalized name is an Elixir module named
+    // without its prefix.
     if (frame.module === null) {
       moduleTerm = Type.nil();
-    } else if (frame.module.startsWith("Elixir.")) {
+    } else if (frame.moduleIsAtom) {
       moduleTerm = Type.atom(frame.module);
     } else if (/^[A-Z]/.test(frame.module)) {
       moduleTerm = Type.alias(frame.module);
@@ -98,23 +100,14 @@ export default class CallStack {
     $.#frames.push(frame);
   }
 
-  // Unhides the frame that called erlang:<functionName> when it is hidden,
-  // looking past the innermost frames of that function and the hidden
-  // erlang:apply frames below them. A tail call hid it, but the BEAM keeps it,
-  // at the line of the call, when it reached exit/1, throw/1 or error/1,2,3
-  // through apply, or when apply itself fails.
-  static revealCaller(functionName) {
+  // Unhides the frame below the innermost erlang:apply frames, the one that
+  // called apply. A tail call hid it, but the BEAM keeps it, at the line of the
+  // call, when apply/3 calls exit/1, throw/1 or error/1,2,3, or when apply
+  // itself fails.
+  static revealApplyCaller() {
     let index = $.#frames.length - 1;
 
-    while (index >= 0 && $.#isErlangFrame($.#frames[index], functionName)) {
-      --index;
-    }
-
-    while (
-      index >= 0 &&
-      $.#frames[index].hidden &&
-      $.#isErlangFrame($.#frames[index], "apply")
-    ) {
+    while (index >= 0 && $.#isErlangFrame($.#frames[index], "apply")) {
       --index;
     }
 

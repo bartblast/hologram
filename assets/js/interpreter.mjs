@@ -405,6 +405,7 @@ export default class Interpreter {
 
       frame = {
         module: definingModule,
+        moduleIsAtom: false,
         function: fun.name,
         arityOrArgs: fun.arity,
         file: ERTS.moduleMetadata[definingModule]?.file ?? null,
@@ -743,6 +744,7 @@ export default class Interpreter {
     globalThis[moduleJsName][`${functionName}@async/${arity}`] =
       Interpreter.#buildFrameTrackingWrapper(
         moduleExName,
+        true,
         functionName,
         arity,
         null,
@@ -853,6 +855,7 @@ export default class Interpreter {
 
     const wrapper = Interpreter.#buildFrameTrackingWrapper(
       moduleExName,
+      true,
       functionName,
       arity,
       null,
@@ -901,6 +904,7 @@ export default class Interpreter {
 
     const wrapper = Interpreter.#buildFrameTrackingWrapper(
       moduleExName,
+      false,
       functionName,
       arity,
       null,
@@ -1647,10 +1651,8 @@ export default class Interpreter {
 
   // Raises a throw or an exit from throw/1 or exit/1, whose kind is also the
   // function's name. The BEAM shows no frame of theirs, so the trace starts at
-  // their caller, kept even when it reached them through a tail call to apply.
+  // their caller.
   static raiseFromCaller(kind, value) {
-    CallStack.revealCaller(kind);
-
     const error = new HologramBoxedError(value, Type.atom(kind));
     const frames = error.stacktrace;
 
@@ -1696,6 +1698,7 @@ export default class Interpreter {
 
     const raisingFrame = {
       module,
+      moduleIsAtom: true,
       function: functionName,
       arityOrArgs: Type.list(args),
       file,
@@ -2503,6 +2506,7 @@ export default class Interpreter {
   ) {
     return Interpreter.#buildFrameTrackingWrapper(
       moduleExName,
+      false,
       functionName,
       arity,
       file,
@@ -2570,9 +2574,12 @@ export default class Interpreter {
 
   // Wraps a function so each invocation pushes its frame onto the shadow call
   // stack and pops it when the invocation exits, on every exit path - return,
-  // raise, or async settlement.
+  // raise, or async settlement. moduleIsAtom is true when module is the full
+  // atom text, as for Erlang functions, and false for an Elixir module's name
+  // without its prefix.
   static #buildFrameTrackingWrapper(
     module,
+    moduleIsAtom,
     functionName,
     arityOrArgs,
     file,
@@ -2588,6 +2595,7 @@ export default class Interpreter {
       if (popsFrameOnExit) {
         CallStack.push({
           module,
+          moduleIsAtom,
           function: functionName,
           arityOrArgs,
           file,
