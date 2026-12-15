@@ -212,6 +212,22 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeUtilTest do
       assert :unicode_util.cp([[97, 98] | <<"cd">>]) == [97, 98 | <<"cd">>]
     end
 
+    test "handles improper list of 3+ items with binary head" do
+      assert :unicode_util.cp(["bc", "d" | "e"]) == [98, "c", "d" | "e"]
+    end
+
+    test "handles improper list of 3+ items with list head" do
+      assert :unicode_util.cp([[98], "d" | "e"]) == [98, "d" | "e"]
+    end
+
+    test "returns error tuple with the whole list for improper list with invalid binary head" do
+      assert :unicode_util.cp([<<255>> | "e"]) == {:error, [<<255>> | "e"]}
+    end
+
+    test "returns error tuple with the whole list for improper list of 3+ items with invalid binary head" do
+      assert :unicode_util.cp([<<255>>, "d" | "e"]) == {:error, [<<255>>, "d" | "e"]}
+    end
+
     test "raises FunctionClauseError for nested improper list with empty list and integer tail" do
       expected_msg = build_function_clause_error_msg(":unicode_util.cp/1", [97])
 

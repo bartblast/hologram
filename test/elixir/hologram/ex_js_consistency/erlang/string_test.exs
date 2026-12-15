@@ -539,6 +539,18 @@ defmodule Hologram.ExJsConsistency.Erlang.StringTest do
       end
     end
 
+    test "raises ArgumentError for improper list of 3+ items with invalid binary tail" do
+      assert_error ArgumentError, "argument error: <<255>>", fn ->
+        :string.length([97, "bc", "d" | <<255>>])
+      end
+    end
+
+    test "raises ArgumentError for improper list of 3+ items with invalid binary item" do
+      assert_error ArgumentError, ~s'argument error: [<<255>>, "d" | "e"]', fn ->
+        :string.length([97, <<255>>, "d" | "e"])
+      end
+    end
+
     test "raises ArgumentError for invalid bytes in binary" do
       assert_error ArgumentError, "argument error: <<255, 255>>", fn ->
         :string.length(<<255, 255>>)

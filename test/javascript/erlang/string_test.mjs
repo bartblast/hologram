@@ -984,6 +984,36 @@ describe("Erlang_String", () => {
         );
       });
 
+      it("raises ArgumentError for improper list of 3+ items with invalid binary tail", () => {
+        const list = Type.improperList([
+          Type.integer(97),
+          Type.bitstring("bc"),
+          Type.bitstring("d"),
+          Bitstring.fromBytes([255]),
+        ]);
+
+        assertBoxedError(
+          () => length(list),
+          "ArgumentError",
+          "argument error: <<255>>",
+        );
+      });
+
+      it("raises ArgumentError for improper list of 3+ items with invalid binary item", () => {
+        const list = Type.improperList([
+          Type.integer(97),
+          Bitstring.fromBytes([255]),
+          Type.bitstring("d"),
+          Type.bitstring("e"),
+        ]);
+
+        assertBoxedError(
+          () => length(list),
+          "ArgumentError",
+          'argument error: [<<255>>, "d" | "e"]',
+        );
+      });
+
       it("raises ArgumentError for invalid bytes in binary", () => {
         assertBoxedError(
           () => length(Bitstring.fromBytes([255, 255])),
