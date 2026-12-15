@@ -404,7 +404,12 @@ export default class ErlangTermPrinter {
       return bytes;
     }
 
-    ErlangTermPrinter.#utf8Decoder ??= new TextDecoder("utf-8", {fatal: true});
+    // Each sequence is decoded on its own, so without ignoreBOM a U+FEFF anywhere would count as a
+    // leading byte order mark and be dropped.
+    ErlangTermPrinter.#utf8Decoder ??= new TextDecoder("utf-8", {
+      fatal: true,
+      ignoreBOM: true,
+    });
 
     let result = "";
     let index = 0;

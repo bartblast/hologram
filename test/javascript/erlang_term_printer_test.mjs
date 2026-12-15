@@ -383,6 +383,7 @@ describe("ErlangTermPrinter", () => {
         ["escapes", Type.bitstring('a\nb\t"\\'), '<<"a\\nb\\t\\"\\\\">>'],
         ["more escapes", Type.bitstring("\v\f\b\x1b"), '<<"\\v\\f\\b\\e">>'],
         ["UTF-8 text", Type.bitstring("é"), '<<"é">>'],
+        ["U+FEFF inside text", Type.bitstring("a\uFEFFb"), '<<"a\uFEFFb">>'],
         [
           "latin1 bytes that are UTF-8",
           Bitstring.fromBytes([200, 160]),
