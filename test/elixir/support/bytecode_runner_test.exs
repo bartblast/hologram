@@ -139,9 +139,120 @@ defmodule Hologram.Test.BytecodeRunnerTest do
            } = error
   end
 
-  test "a JS exception that isn't a raised error fails the run", %{tmp_dir: tmp_dir} do
-    assert_raise RuntimeError, ~r/compiled code broke/, fn ->
-      run_js(ending_beam_file(:js_throw), [{:f, [7]}], tmp_dir, families: [Ending])
+  test "a JS exception that isn't a raised error crashes its call only", %{tmp_dir: tmp_dir} do
+    beam_file = %{
+      ending_beam_file(:js_throw)
+      | exports: MapSet.new([{:f, 1}, {:g, 1}]),
+        functions: [
+          hd(ending_beam_file(:js_throw).functions),
+          %{name: :g, arity: 1, entry: 2, fail: 1, location: nil, body: [:return]}
+        ]
+    }
+
+    assert run_js(beam_file, [{:f, [7]}, {:g, [8]}], tmp_dir,
+             families: [Ending, Instructions.Calls]
+           ) == [
+             {:crash, "Error: compiled code broke"},
+             {:ok, 8}
+           ]
+  end
+
+  test "a call reaching an import the client lacks gives missing", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(bytecode_runner_test_missing).
+    -export([usort/1, id/1]).
+    usort(X) -> lists:usort(X).
+    id(X) -> X.
+    """
+
+    assert run_js(compile_erlang(source), [{:usort, [[2, 1]]}, {:id, [:a]}], tmp_dir) == [
+             {:missing, {:lists, :usort, 1}},
+             {:ok, :a}
+           ]
+  end
+
+  test "a stub for a module the client lacks leaves its other functions raising undef", %{
+    tmp_dir: tmp_dir
+  } do
+    source = """
+    -module(bytecode_runner_test_no_module).
+    -export([new/0, other/0]).
+    new() -> queue:new().
+    other() -> apply(queue, bytecode_runner_test_nowhere, []).
+    """
+
+    assert [
+             {:missing, {:queue, :new, 0}},
+             {:error, :error,
+              %UndefinedFunctionError{module: :queue, function: :bytecode_runner_test_nowhere}}
+           ] = run_js(compile_erlang(source), [{:new, []}, {:other, []}], tmp_dir)
+  end
+
+  test "an import the BEAM lacks isn't stubbed and raises undef", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(bytecode_runner_test_undef).
+    -export([f/0]).
+    f() -> bytecode_runner_test_undef:h().
+    h() -> a.
+    """
+
+    binary = compile_erlang(source)
+    assert [{:error, :error, :undef}] = run_beam(binary, [{:f, []}])
+
+    assert [
+             {:error, :error,
+              %UndefinedFunctionError{module: :bytecode_runner_test_undef, function: :h}}
+           ] = run_js(binary, [{:f, []}], tmp_dir)
+  end
+
+  test "run_beam/2 runs an OTP module without loading it again" do
+    {:ordsets, binary, _file} = :code.get_object_code(:ordsets)
+
+    assert run_beam(binary, [{:from_list, [[2, 1, 2]]}]) == [{:ok, [1, 2]}]
+  end
+
+  test "run_beam/2 refuses other code for a sticky module" do
+    binary = compile_erlang("-module(ordsets).\n-export([f/0]).\nf() -> a.\n")
+
+    assert_raise ArgumentError, ~r/sticky module :ordsets/, fn -> run_beam(binary, [{:f, []}]) end
+  end
+
+  # Nothing else in the suite loads win32reg, and the VM reports a module as sticky only once
+  # it's loaded.
+  test "run_beam/2 refuses other code for a sticky module that isn't loaded yet" do
+    binary = compile_erlang("-module(win32reg).\n-export([f/0]).\nf() -> a.\n")
+
+    assert_raise ArgumentError, ~r/sticky module :win32reg/, fn ->
+      run_beam(binary, [{:f, []}])
     end
+
+    assert {:file, path} = :code.is_loaded(:win32reg)
+    assert is_list(path)
+  end
+
+  test "run_beam_with_stacktrace/2 gives the stacktrace of an error" do
+    binary = compile_erlang(@identity_source)
+
+    assert [
+             {:ok, :a},
+             {:error, :error, :undef,
+              [{:bytecode_runner_test_identity, :id, [], _location} | _frames]}
+           ] =
+             run_beam_with_stacktrace(binary, [{:id, [:a]}, {:id, []}])
+  end
+
+  test "compile_erlang/2 passes compile options" do
+    source = """
+    -module(bytecode_runner_test_spec).
+    -export([id/1]).
+    -spec id(atom()) -> atom().
+    id(X) -> X.
+    """
+
+    without_debug_info = compile_erlang(source)
+    with_debug_info = compile_erlang(source, [:debug_info])
+
+    assert Code.Typespec.fetch_specs(without_debug_info) == :error
+    assert {:ok, [{{:id, 1}, _spec}]} = Code.Typespec.fetch_specs(with_debug_info)
   end
 end

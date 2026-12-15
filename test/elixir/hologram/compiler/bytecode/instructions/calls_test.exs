@@ -692,12 +692,11 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
       setup_js = ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "node", 1);/
 
-      assert_raise RuntimeError, ~r/is not yet ported/, fn ->
-        run_js(binary, [{:p, [:a]}], tmp_dir, setup_js: setup_js)
-      end
+      assert [{:crash, message}] = run_js(binary, [{:p, [:a]}], tmp_dir, setup_js: setup_js)
+      assert message =~ "is not yet ported"
     end
 
-    test "a call to a function that isn't ported yet fails the run", %{tmp_dir: tmp_dir} do
+    test "a call to a function that isn't ported yet crashes", %{tmp_dir: tmp_dir} do
       source = """
       -module(calls_test_not_ported).
       -export([h/1]).
@@ -706,9 +705,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
       setup_js = ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "md5", 1);/
 
-      assert_raise RuntimeError, ~r/is not yet ported/, fn ->
-        run_js(compile_erlang(source), [{:h, ["a"]}], tmp_dir, setup_js: setup_js)
-      end
+      assert [{:crash, message}] =
+               run_js(compile_erlang(source), [{:h, ["a"]}], tmp_dir, setup_js: setup_js)
+
+      assert message =~ "is not yet ported"
     end
 
     test "fconv and fdiv", %{tmp_dir: tmp_dir} do

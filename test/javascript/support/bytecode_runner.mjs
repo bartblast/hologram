@@ -73,22 +73,46 @@ export function encodeTerm(term) {
   }
 }
 
-// Calls each [name, args] function of the module and prints one result line per call.
-// A boxed error becomes an error result; any other exception propagates and fails the run.
-export function runCalls(module, calls) {
-  const moduleProxy = globalThis[Interpreter.moduleJsName(module)];
+// Thrown by the stubs installMissingImportStubs puts in place of imported functions the client
+// lacks, so a call reaching one is reported as missing rather than as a crash.
+export class MissingFunction extends Error {
+  constructor(module, functionName, arity) {
+    super(`${module}:${functionName}/${arity} is missing on the client`);
 
-  for (const [name, args] of calls) {
-    let result;
+    this.name = "MissingFunction";
+    this.mfa = [module, functionName, arity];
+  }
+}
 
-    try {
-      result = {ok: encodeTerm(moduleProxy[`${name}/${args.length}`](...args))};
-    } catch (error) {
-      if (!(error instanceof HologramBoxedError)) {
-        throw error;
-      }
+// Puts a stub throwing MissingFunction in place of each [module, function, arity] import the
+// module global lacks, creating the global as a module proxy when there's none, so its other
+// functions still raise undef. Checked with `in`, since reading a missing function from a module
+// proxy raises UndefinedFunctionError. A stub is exported, so apply/3 reaches it too.
+export function installMissingImportStubs(imports) {
+  for (const [module, functionName, arity] of imports) {
+    const moduleJsName = Interpreter.moduleJsName(module);
+    const key = `${functionName}/${arity}`;
 
-      result = {
+    Interpreter.maybeInitModuleProxy(module, moduleJsName, "erlang");
+
+    const moduleGlobal = globalThis[moduleJsName];
+
+    if (!(key in moduleGlobal)) {
+      moduleGlobal[key] = () => {
+        throw new MissingFunction(module, functionName, arity);
+      };
+
+      moduleGlobal.__exports__?.add(key);
+    }
+  }
+}
+
+function callResult(moduleProxy, name, args) {
+  try {
+    return {ok: encodeTerm(moduleProxy[`${name}/${args.length}`](...args))};
+  } catch (error) {
+    if (error instanceof HologramBoxedError) {
+      return {
         error: {
           kind: encodeTerm(error.kind),
           // eslint-disable-next-line hologram/no-term-field-access -- not a term
@@ -97,6 +121,28 @@ export function runCalls(module, calls) {
       };
     }
 
-    console.log(RESULT_MARKER + JSON.stringify(result));
+    if (error instanceof MissingFunction) {
+      return {missing: error.mfa};
+    }
+
+    return {
+      crash:
+        error instanceof Error
+          ? `${error.name}: ${error.message}`
+          : String(error),
+    };
+  }
+}
+
+// Calls each [name, args] function of the module and prints one result line per call: a value,
+// a raised boxed error, a missing function the call reached, or a crash for any other exception,
+// which leaves the later calls running.
+export function runCalls(module, calls) {
+  const moduleProxy = globalThis[Interpreter.moduleJsName(module)];
+
+  for (const [name, args] of calls) {
+    console.log(
+      RESULT_MARKER + JSON.stringify(callResult(moduleProxy, name, args)),
+    );
   }
 }
