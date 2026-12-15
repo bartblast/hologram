@@ -41,9 +41,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
 
   defp construction(context, {:f, 0}, build), do: {[Context.location_js(context), build], context}
 
-  # A boxed error means the guard failed. Any other JS error keeps propagating: a bug, or a size
-  # too large for a JS allocation but under the system_limit one. Nothing escapes, so no location
-  # is written.
+  # A boxed error means the guard failed, a too-large segment's system_limit included. Any other
+  # JS error keeps propagating: a bug, or segments that each fit but together need more memory
+  # than the browser allocates. Nothing escapes, so no location is written.
   defp construction(context, {:f, label}, build) do
     {jump, new_context} = Context.jump(context, label)
 

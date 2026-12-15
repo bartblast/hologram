@@ -329,7 +329,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
     test "errors, in the BEAM's check order", %{tmp_dir: tmp_dir} do
       source = """
       -module(binaries_test_errors).
-      -export([e1/2, e2/2, e3/2, e4/2, e5/2, e6/2, e7/2, e8/1, e9/2, e10/1, e11/1]).
+      -export([e1/2, e2/2, e3/2, e4/2, e5/2, e6/2, e7/2, e8/1, e9/2, e10/1, e11/1, e12/2, e13/1]).
       e1(A, B) -> <<A:8, B/binary>>.
       e2(X, S) -> <<1, X:2/binary, 1:S>>.
       e3(Y, S) -> <<Y/binary, 1:S>>.
@@ -341,6 +341,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
       e9(B, N) -> <<B:N/binary>>.
       e10(B) -> <<1, B/binary>>.
       e11(X) -> <<X:64/float>>.
+      e12(B, N) -> <<B:N/bits>>.
+      e13(N) -> <<1:N/unit:256>>.
       """
 
       assert_runs_like_beam(
@@ -358,7 +360,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
           {:e8, [-1]},
           {:e9, [<<1, 2>>, 3]},
           {:e10, [<<1::3>>]},
-          {:e11, [1 <<< 1024]}
+          {:e11, [1 <<< 1024]},
+          {:e9, [<<1>>, 1 <<< 59]},
+          {:e12, [<<1>>, 1 <<< 59]},
+          {:e13, [1 <<< 56]}
         ],
         tmp_dir
       )
@@ -372,6 +377,16 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
       """
 
       assert_runs_like_beam(source, [{:f, [1]}, {:f, [2]}, {:f, [:a]}], tmp_dir)
+    end
+
+    test "a too-large size in a guard jumps", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(binaries_test_guard_size).
+      -export([f/1]).
+      f(N) when <<1:N>> =:= <<1>> -> yes; f(_) -> no.
+      """
+
+      assert_runs_like_beam(source, [{:f, [1]}, {:f, [1 <<< 59]}], tmp_dir)
     end
   end
 end

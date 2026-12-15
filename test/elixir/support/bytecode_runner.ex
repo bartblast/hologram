@@ -111,8 +111,8 @@ defmodule Hologram.Test.BytecodeRunner do
     end)
   end
 
-  # Like run_js/4, with each result paired with the error_info map of the top stacktrace frame (nil for
-  # a value or an error without one).
+  # Like run_js/4, with each result paired with the error_info map of the top stacktrace frame
+  # (nil for a value or an error without one).
   defp run_js_with_error_info(binary_or_beam_file, calls, tmp_dir, opts) do
     beam_file = without_module_info(beam_file(binary_or_beam_file))
     module_js = Bytecode.compile(beam_file, Keyword.get(opts, :families, @families))

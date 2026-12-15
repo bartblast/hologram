@@ -1340,8 +1340,12 @@ export default class Bitstring {
         Interpreter.raiseBitstringConstructionError(index, type, "size", size);
       }
 
-      // The BEAM's own limit depends on the unit; no bitstring this large fits in a browser anyway.
-      if ($.#buildSegmentBitCount(unit, size) >= 2n ** 59n) {
+      // The BEAM raises system_limit for a size of 2^59 or more, and with a unit above 1 for a size
+      // of 2^52 or more (on ARM) or one whose bit count overflows 64 bits (on x86). It tries to
+      // allocate anything smaller, which crashes it long before then. No browser allocates more than
+      // 2^32 bytes, so any segment over that raises system_limit here, which also covers every size
+      // the BEAM rejects, and the encoders never start on a size they couldn't finish.
+      if ($.#buildSegmentBitCount(unit, size) > 2n ** 35n) {
         Interpreter.raiseBitstringConstructionError(
           index,
           type,

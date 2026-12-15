@@ -423,6 +423,48 @@ describe("Bitstring", () => {
         ]);
       });
 
+      it("<<B:N/binary>>, N = 1 bsl 52, the BEAM's limit with a unit above 1 on ARM", () => {
+        const size = Type.integer(2n ** 52n);
+
+        assertBuildError(
+          [binary(1, Type.bitstring("a"), size)],
+          "system_limit",
+          [1, "binary", "size", size],
+        );
+      });
+
+      it("segment over 2^32 bytes, which the BEAM tries to allocate", () => {
+        const size = Type.integer(2n ** 40n);
+
+        assertBuildError([integer(1, Type.integer(1), size)], "system_limit", [
+          1,
+          "integer",
+          "size",
+          size,
+        ]);
+      });
+
+      it("segment of 2^32 + 1 bytes", () => {
+        const size = Type.integer(2n ** 32n + 1n);
+
+        assertBuildError(
+          [binary(1, Type.bitstring("a"), size)],
+          "system_limit",
+          [1, "binary", "size", size],
+        );
+      });
+
+      // A short value fails after the size checks, before anything is allocated.
+      it("segment of 2^32 bytes passes the size check", () => {
+        const value = Type.bitstring("a");
+
+        assertBuildError(
+          [binary(1, value, Type.integer(2n ** 32n))],
+          "badarg",
+          [1, "binary", "short", value],
+        );
+      });
+
       it("negative size", () => {
         assertBuildError(
           [integer(1, Type.integer(1), Type.integer(-1))],
