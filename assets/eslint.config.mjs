@@ -94,11 +94,6 @@ export default [
       // Skip list
       // #2256 query stage
       "assets/js/elixir/hologram/query/stage.mjs",
-      // #2262 tests
-      "test/javascript/data_layer_test.mjs",
-      "test/javascript/job_actor_test.mjs",
-      "test/javascript/model_test.mjs",
-      "test/javascript/renderer_derived_test.mjs",
       // #2263 elixir
       "assets/js/elixir/exception.mjs",
       "assets/js/elixir/function_clause_error.mjs",
