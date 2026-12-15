@@ -289,13 +289,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
       )
     end
 
-    test "accumulator loop", %{tmp_dir: tmp_dir} do
+    # OTP 28.5.0.6 and later compile a hand-written accumulator loop with a plain append,
+    # while a binary comprehension still gets bs_init_writable and private_append.
+    test "binary comprehension", %{tmp_dir: tmp_dir} do
       source = """
       -module(binaries_test_acc).
       -export([acc/1]).
-      acc(L) -> acc(L, <<>>).
-      acc([], Acc) -> Acc;
-      acc([H | T], Acc) -> acc(T, <<Acc/binary, H:8>>).
+      acc(L) -> << <<H:8>> || H <- L >>.
       """
 
       binary = compile_erlang(source)
