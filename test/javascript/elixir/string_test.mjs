@@ -6,6 +6,7 @@ import {
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
+import Bitstring from "../../../assets/js/bitstring.mjs";
 import Elixir_String from "../../../assets/js/elixir/string.mjs";
 import Type from "../../../assets/js/type.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
@@ -606,6 +607,43 @@ describe("Elixir_String", () => {
       const result = trim(bitstring);
 
       assert.deepStrictEqual(result, Type.bitstring("abc"));
+    });
+
+    const assertTrim = (bytes, expectedBytes, readAsText = false) => {
+      const bitstring = Bitstring.fromBytes(bytes);
+
+      if (readAsText) {
+        Bitstring.toText(bitstring);
+      }
+
+      const result = trim(bitstring);
+      Bitstring.maybeSetBytesFromText(result);
+
+      assert.deepStrictEqual(result.bytes, new Uint8Array(expectedBytes));
+    };
+
+    it("invalid bytes only, never read as text", () => {
+      assertTrim([255, 254], [255, 254]);
+    });
+
+    it("invalid bytes only, already read as text", () => {
+      assertTrim([255, 254], [255, 254], true);
+    });
+
+    it("invalid byte before trailing whitespace", () => {
+      assertTrim([255, 32], [255]);
+    });
+
+    it("invalid byte after leading whitespace", () => {
+      assertTrim([32, 255], [255]);
+    });
+
+    it("invalid byte between text", () => {
+      // " AbÉ" <> <<255>> <> "Cd "
+      assertTrim(
+        [32, 65, 98, 0xc3, 0x89, 255, 67, 100, 32],
+        [65, 98, 0xc3, 0x89, 255, 67, 100],
+      );
     });
 
     // The attempted function clauses come from the clause heads the runtime script

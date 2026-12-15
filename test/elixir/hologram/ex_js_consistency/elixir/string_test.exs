@@ -350,6 +350,26 @@ defmodule Hologram.ExJsConsistency.Elixir.StringTest do
       assert String.trim("  \n\tabc\t\n  ") == "abc"
     end
 
+    test "invalid bytes only, never read as text" do
+      assert String.trim(<<255, 254>>) == <<255, 254>>
+    end
+
+    test "invalid bytes only, already read as text" do
+      assert String.trim(<<255, 254>>) == <<255, 254>>
+    end
+
+    test "invalid byte before trailing whitespace" do
+      assert String.trim(<<255, " ">>) == <<255>>
+    end
+
+    test "invalid byte after leading whitespace" do
+      assert String.trim(<<" ", 255>>) == <<255>>
+    end
+
+    test "invalid byte between text" do
+      assert String.trim(<<" AbÉ", 255, "Cd ">>) == <<"AbÉ", 255, "Cd">>
+    end
+
     # The attempted function clauses come from the clause heads the runtime script
     # registers at bundle load, which unit tests don't run, so the JavaScript twin
     # asserts the message without them.

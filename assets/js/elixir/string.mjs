@@ -133,8 +133,23 @@ const Elixir_String = {
       Interpreter.raiseFunctionClauseError("String", "trim", 1, [string]);
     }
 
-    // TODO: handle non-textual binary data (text is null)
-    return Type.bitstring(Bitstring.toText(string).trim());
+    if (Bitstring.isText(string)) {
+      return Type.bitstring(string.text.trim());
+    }
+
+    // A binary that isn't valid UTF-8 always has a byte run, which stops trimming at its end.
+    const runs = Bitstring.toUtf8Runs(string);
+    const lastIndex = runs.length - 1;
+
+    if (typeof runs[0] === "string") {
+      runs[0] = runs[0].trimStart();
+    }
+
+    if (typeof runs[lastIndex] === "string") {
+      runs[lastIndex] = runs[lastIndex].trimEnd();
+    }
+
+    return Bitstring.fromUtf8Runs(runs);
   },
 
   // Deps: [String.upcase/2]
