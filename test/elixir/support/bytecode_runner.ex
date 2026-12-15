@@ -207,12 +207,11 @@ defmodule Hologram.Test.BytecodeRunner do
 
   @doc """
   Loads the BEAM binary and returns its module. Reloading a sticky module, like an OTP one, fails,
-  so a sticky module whose code on the code path is this binary is only loaded from there, and
-  raises for other code.
+  so a sticky module whose loaded code is this binary is left as it is, and raises for other code.
   """
   @spec load_beam(binary) :: module
   def load_beam(binary) do
-    {:ok, {module, _chunks}} = :beam_lib.chunks(binary, [])
+    {:ok, {module, md5}} = :beam_lib.md5(binary)
 
     # The VM reports a module as sticky only once it's loaded, so it's loaded from the code path
     # first.
@@ -220,7 +219,7 @@ defmodule Hologram.Test.BytecodeRunner do
     sticky? = :code.is_sticky(module)
 
     cond do
-      sticky? and match?({^module, ^binary, _file}, :code.get_object_code(module)) ->
+      sticky? and module.module_info(:md5) == md5 ->
         :ok
 
       sticky? ->

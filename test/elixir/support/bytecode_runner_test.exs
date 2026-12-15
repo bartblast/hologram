@@ -307,6 +307,24 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     assert_raise ArgumentError, ~r/sticky module :ordsets/, fn -> run_beam(binary, [{:f, []}]) end
   end
 
+  # Nothing else in the suite reads pool's code from the code path, which this test changes.
+  test "run_beam/2 refuses other code for a sticky module that is that code on the code path", %{
+    tmp_dir: tmp_dir
+  } do
+    Code.ensure_loaded!(:pool)
+    binary = compile_erlang("-module(pool).\n-export([f/0]).\nf() -> a.\n")
+    beam_path = Path.join(tmp_dir, "pool.beam")
+    File.write!(beam_path, binary)
+    code_dir = String.to_charlist(tmp_dir)
+    :code.add_patha(code_dir)
+
+    try do
+      assert_raise ArgumentError, ~r/sticky module :pool/, fn -> run_beam(binary, [{:f, []}]) end
+    after
+      :code.del_path(code_dir)
+    end
+  end
+
   # Nothing else in the suite loads win32reg, and the VM reports a module as sticky only once
   # it's loaded.
   test "run_beam/2 refuses other code for a sticky module that isn't loaded yet" do
