@@ -101,7 +101,6 @@ export default [
       "test/javascript/job_actor_test.mjs",
       "test/javascript/model_test.mjs",
       "test/javascript/renderer_derived_test.mjs",
-      "test/javascript/renderer_test.mjs",
       // #2263 elixir
       "assets/js/elixir/exception.mjs",
       "assets/js/elixir/function_clause_error.mjs",
