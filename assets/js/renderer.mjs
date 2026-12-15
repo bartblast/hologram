@@ -3165,6 +3165,10 @@ export default class Renderer {
       return Type.tupleToArray(value).some((item) => $.#holdsQuery(item));
     }
 
+    if (Type.isNativeRecord(value)) {
+      return Type.nativeRecordValues(value).some((item) => $.#holdsQuery(item));
+    }
+
     if (Type.isList(value)) {
       for (const item of Type.listItems(value)) {
         if ($.#holdsQuery(item)) {
@@ -4111,7 +4115,7 @@ export default class Renderer {
   // Based on Hologram.Component.Derived's placeholders_in/2
   //
   // Adds to the given array the placeholders the given term holds, itself or anywhere inside a map,
-  // a list or a tuple (an improper list's tail too), and returns it.
+  // a list, a tuple or a native record (an improper list's tail too), and returns it.
   static #placeholdersIn(term, acc = []) {
     if (Type.isStruct(term, "Hologram.Component.NotComputed")) {
       acc.push(term);
@@ -4126,6 +4130,10 @@ export default class Renderer {
       }
     } else if (Type.isTuple(term)) {
       for (const item of Type.tupleToArray(term)) {
+        Renderer.#placeholdersIn(item, acc);
+      }
+    } else if (Type.isNativeRecord(term)) {
+      for (const item of Type.nativeRecordValues(term)) {
         Renderer.#placeholdersIn(item, acc);
       }
     }

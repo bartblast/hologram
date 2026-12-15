@@ -92,8 +92,6 @@ export default [
       "test/javascript/type_test.mjs",
 
       // Skip list
-      // #2256 query stage
-      "assets/js/elixir/hologram/query/stage.mjs",
       // #2263 elixir
       "assets/js/elixir/exception.mjs",
       "assets/js/elixir/function_clause_error.mjs",

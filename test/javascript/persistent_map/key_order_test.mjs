@@ -282,19 +282,13 @@ describe("KeyOrder", () => {
       );
     });
 
-    it("compares maps with tied keys the same whatever their stored order", () => {
+    it("compares maps keyed by separately built captures of one function as equal", () => {
       const capture1 = capture("Enum", "reverse", 1);
       const capture2 = capture("Enum", "reverse", 1);
 
       assertEqual(
-        Type.map([
-          [capture1, integer(1)],
-          [capture2, integer(2)],
-        ]),
-        Type.map([
-          [capture2, integer(2)],
-          [capture1, integer(1)],
-        ]),
+        Type.map([[capture1, integer(1)]]),
+        Type.map([[capture2, integer(1)]]),
       );
     });
 

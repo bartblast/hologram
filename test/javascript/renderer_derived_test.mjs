@@ -6,6 +6,7 @@ import {
   buildCantWaitErrorMsg,
   contextFixture,
   defineRuntimeGlobals,
+  nativeRecordFixture,
   setDataLayer,
   sinon,
 } from "./support/helpers.mjs";
@@ -629,6 +630,18 @@ describe("Renderer derived fields", () => {
         () => render(statefulNode("MyApp.StoredInTuple")),
         "Hologram.StateError",
         storedMessage("MyApp.StoredInTuple", "double", "copy"),
+      );
+    });
+
+    it("raises when init stores a derived field inside a native record before it is computed", () => {
+      defineStoring("MyApp.StoredInRecord", (double, _triple) => [
+        ["copy", nativeRecordFixture([Type.integer(1), double])],
+      ]);
+
+      assertBoxedError(
+        () => render(statefulNode("MyApp.StoredInRecord")),
+        "Hologram.StateError",
+        storedMessage("MyApp.StoredInRecord", "double", "copy"),
       );
     });
 
@@ -1452,9 +1465,14 @@ describe("Renderer derived fields", () => {
         );
       });
 
-      it("refuses a query inside a list, a tuple or a map", () => {
+      it("refuses a query inside a list, a tuple, a native record or a map", () => {
         assertRefused("MyApp.LazyArgList", Type.list([ripeRows()]));
         assertRefused("MyApp.LazyArgTuple", Type.tuple([ripeRows()]));
+
+        assertRefused(
+          "MyApp.LazyArgRecord",
+          nativeRecordFixture([Type.integer(1), ripeRows()]),
+        );
 
         assertRefused(
           "MyApp.LazyArgMap",
