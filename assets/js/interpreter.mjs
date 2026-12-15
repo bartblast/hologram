@@ -4,6 +4,7 @@ import ActionLock from "./action_lock.mjs";
 import Bitstring from "./bitstring.mjs";
 import CallStack from "./erts/call_stack.mjs";
 import ERTS from "./erts.mjs";
+import ErlangTermPrinter from "./erlang_term_printer.mjs";
 import HologramBoxedError from "./errors/boxed_error.mjs";
 import HologramInterpreterError from "./errors/interpreter_error.mjs";
 import LiteralSet from "./literal_set.mjs";
@@ -1016,6 +1017,10 @@ export default class Interpreter {
 
       case "port":
         return `#Port<${term.segments.join(".")}>`;
+
+      // Elixir prints a native record in Erlang syntax, with :io_lib.format("~p", [record]).
+      case "native_record":
+        return ErlangTermPrinter.print(term);
 
       default:
         return Interpreter.#inspectUnboxed(term);

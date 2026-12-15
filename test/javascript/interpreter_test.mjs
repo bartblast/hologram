@@ -6790,6 +6790,33 @@ describe("Interpreter", () => {
       assert.equal(result, "#Port<0.11>");
     });
 
+    // The expected strings are what Elixir 1.20 on OTP 29 prints for the same terms.
+    describe("native record", () => {
+      it("on its own", () => {
+        const term = nativeRecordFixture([
+          Type.integer(1),
+          Type.bitstring("a"),
+        ]);
+        const result = Interpreter.inspect(term);
+
+        assert.equal(result, '#nr:point{x = 1,y = <<"a">>}');
+      });
+
+      it("inside a list", () => {
+        const term = Type.list([nativeRecordFixture(), Type.integer(3)]);
+        const result = Interpreter.inspect(term);
+
+        assert.equal(result, "[#nr:point{x = 1,y = 2}, 3]");
+      });
+
+      it("inside a map", () => {
+        const term = Type.map([[Type.atom("a"), nativeRecordFixture()]]);
+        const result = Interpreter.inspect(term);
+
+        assert.equal(result, "%{a: #nr:point{x = 1,y = 2}}");
+      });
+    });
+
     describe("reference", () => {
       it("client node", () => {
         const term = Type.reference(NodeTable.CLIENT_NODE, 4, [3, 2, 1]);

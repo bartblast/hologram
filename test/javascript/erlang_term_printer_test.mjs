@@ -1,0 +1,401 @@
+"use strict";
+
+import {
+  assert,
+  contextFixture,
+  defineRuntimeGlobals,
+  nativeRecordFixture,
+} from "./support/helpers.mjs";
+
+import Bitstring from "../../assets/js/bitstring.mjs";
+import ErlangTermPrinter from "../../assets/js/erlang_term_printer.mjs";
+import HologramInterpreterError from "../../assets/js/errors/interpreter_error.mjs";
+import NodeTable from "../../assets/js/erts/node_table.mjs";
+import Type from "../../assets/js/type.mjs";
+
+defineRuntimeGlobals();
+
+// Unless a test says otherwise, every expected string is what Elixir 1.20 on OTP 29 prints for the
+// same term: inspect(record), which is :io_lib.format("~p", [record]).
+describe("ErlangTermPrinter", () => {
+  describe("print()", () => {
+    // Prints #nr:point{x = <value>,y = 0} and returns what it prints for the value.
+    const printValue = (value) => {
+      const result = ErlangTermPrinter.print(
+        nativeRecordFixture([value, Type.integer(0)]),
+      );
+
+      assert.isTrue(result.startsWith("#nr:point{x = "), result);
+      assert.isTrue(result.endsWith(",y = 0}"), result);
+
+      return result.slice("#nr:point{x = ".length, -",y = 0}".length);
+    };
+
+    describe("native record", () => {
+      it("field values", () => {
+        const record = nativeRecordFixture([
+          Type.integer(1),
+          Type.bitstring("a"),
+        ]);
+
+        assert.equal(
+          ErlangTermPrinter.print(record),
+          '#nr:point{x = 1,y = <<"a">>}',
+        );
+      });
+
+      it("module, name and field names that need quotes", () => {
+        const record = nativeRecordFixture([Type.integer(1)], {
+          module: "Elixir.Foo",
+          name: "my rec",
+          fieldNames: ["a b"],
+        });
+
+        assert.equal(
+          ErlangTermPrinter.print(record),
+          "#'Elixir.Foo':'my rec'{'a b' = 1}",
+        );
+      });
+
+      it("no fields", () => {
+        const record = nativeRecordFixture([], {
+          module: "Elixir.Foo",
+          name: "bar",
+          fieldNames: [],
+        });
+
+        assert.equal(ErlangTermPrinter.print(record), "#'Elixir.Foo':bar{}");
+      });
+
+      it("nested", () => {
+        const record = nativeRecordFixture([
+          nativeRecordFixture([Type.integer(1), Type.integer(2)]),
+          Type.keywordList([[Type.atom("a"), Type.integer(1)]]),
+        ]);
+
+        assert.equal(
+          ErlangTermPrinter.print(record),
+          "#nr:point{x = #nr:point{x = 1,y = 2},y = [{a,1}]}",
+        );
+      });
+
+      it("a tuple of mixed terms", () => {
+        const record = nativeRecordFixture([
+          Type.bitstring("ab"),
+          Type.tuple([
+            Type.atom("a"),
+            Type.bitstring("b"),
+            Type.float(1.5e20),
+            Type.float(-0.0),
+            Type.alias("Foo"),
+            Type.improperList([Type.integer(1), Type.integer(2)]),
+            Bitstring.fromBytes([0x20], 3),
+            Type.map([[Type.atom("b"), Type.list([Type.integer(1)])]]),
+          ]),
+        ]);
+
+        // On the BEAM this one goes past 80 columns, so its y field goes on the next line there.
+        assert.equal(
+          ErlangTermPrinter.print(record),
+          '#nr:point{x = <<"ab">>,y = {a,<<"b">>,1.5e20,-0.0,\'Elixir.Foo\',[1|2],<<1:3>>,#{b => [1]}}}',
+        );
+      });
+    });
+
+    describe("atom", () => {
+      const cases = [
+        ["aB", "aB"],
+        ["a@b_1", "a@b_1"],
+        ["true", "true"],
+        ["nil", "nil"],
+        ["Elixir.Foo", "'Elixir.Foo'"],
+        ["a b", "'a b'"],
+        ["A", "'A'"],
+        ["_", "'_'"],
+        ["1a", "'1a'"],
+        ["", "''"],
+        ["andalso", "'andalso'"],
+        ["maybe", "'maybe'"],
+        ["else", "'else'"],
+        ["a\nb", "'a\\nb'"],
+        ["a\tb", "'a\\tb'"],
+        ["a\x7fb", "'a\\db'"],
+        ["a\x01b", "'a\\001b'"],
+        ["it's", "'it\\'s'"],
+        ["a\\b", "'a\\\\b'"],
+        ["ł", "'\\x{142}'"],
+        ["😀a", "'\\x{1F600}a'"],
+      ];
+
+      for (const [name, expected] of cases) {
+        it(JSON.stringify(name), () => {
+          assert.equal(printValue(Type.atom(name)), expected);
+        });
+      }
+
+      // The BEAM writes these chars as single bytes, which aren't valid UTF-8 there.
+      it("latin1 letters, not checked against the BEAM's output", () => {
+        assert.equal(printValue(Type.atom("ßa")), "ßa");
+        assert.equal(printValue(Type.atom("aÀ")), "aÀ");
+        assert.equal(printValue(Type.atom("a÷")), "'a÷'");
+        assert.equal(printValue(Type.atom("a×b")), "'a×b'");
+      });
+    });
+
+    describe("bitstring", () => {
+      const cases = [
+        ["empty", Bitstring.fromBytes([]), "<<>>"],
+        ["escapes", Type.bitstring('a\nb\t"\\'), '<<"a\\nb\\t\\"\\\\">>'],
+        ["more escapes", Type.bitstring("\v\f\b\x1b"), '<<"\\v\\f\\b\\e">>'],
+        ["UTF-8 text", Type.bitstring("é"), '<<"é">>'],
+        [
+          "latin1 bytes that are UTF-8",
+          Bitstring.fromBytes([200, 160]),
+          '<<"Ƞ">>',
+        ],
+        ["byte 127", Bitstring.fromBytes([127]), "<<127>>"],
+        ["control byte", Bitstring.fromBytes([1]), "<<1>>"],
+        ["bell byte", Bitstring.fromBytes([7]), "<<7>>"],
+        ["zero byte after text", Bitstring.fromBytes([97, 0]), "<<97,0>>"],
+        ["bytes 128 and 159", Bitstring.fromBytes([128, 159]), "<<128,159>>"],
+        ["one bit", Bitstring.fromBytes([0x80], 1), "<<1:1>>"],
+        ["bytes and bits", Bitstring.fromBytes([1, 2, 0x30], 4), "<<1,2,3:4>>"],
+        [
+          "text and bits",
+          Bitstring.fromBytes([97, 98, 0x30], 4),
+          "<<97,98,3:4>>",
+        ],
+      ];
+
+      for (const [label, value, expected] of cases) {
+        it(label, () => {
+          assert.equal(printValue(value), expected);
+        });
+      }
+    });
+
+    describe("float", () => {
+      const cases = [
+        [1.0, "1.0"],
+        [1.5e20, "1.5e20"],
+        [-0.0, "-0.0"],
+        [0.1, "0.1"],
+        [1.0e15, "1.0e15"],
+        [1.0e16, "1.0e16"],
+        [123456789.0, "123456789.0"],
+        [1.0e-10, "1.0e-10"],
+        [2.5e-5, "2.5e-5"],
+        [-1.0e-5, "-1.0e-5"],
+        [1.0e300, "1.0e300"],
+        [Number.MIN_VALUE, "5.0e-324"],
+      ];
+
+      for (const [value, expected] of cases) {
+        it(expected, () => {
+          assert.equal(printValue(Type.float(value)), expected);
+        });
+      }
+    });
+
+    describe("integer", () => {
+      it("negative", () => {
+        assert.equal(printValue(Type.integer(-1)), "-1");
+      });
+
+      it("big", () => {
+        assert.equal(
+          printValue(Type.integer(123456789012345678901234567890n)),
+          "123456789012345678901234567890",
+        );
+      });
+    });
+
+    describe("list", () => {
+      const ints = (...values) => values.map((value) => Type.integer(value));
+
+      const cases = [
+        ["empty", Type.list(), "[]"],
+        ["char list", Type.charlist("a\nb"), '"a\\nb"'],
+        [
+          "escapes",
+          Type.charlist("\t\n\v\f\r\b\x1b"),
+          '"\\t\\n\\v\\f\\r\\b\\e"',
+        ],
+        ["bell", Type.list(ints(7)), "[7]"],
+        ["127", Type.list(ints(127)), "[127]"],
+        ["128", Type.list(ints(128)), "[128]"],
+        ["256", Type.list(ints(256)), "[256]"],
+        ["zero", Type.list(ints(0)), "[0]"],
+        ["zero after a char", Type.list(ints(97, 0)), "[97,0]"],
+        ["improper", Type.improperList(ints(1, 2)), "[1|2]"],
+        [
+          "improper with an atom tail",
+          Type.improperList([...ints(1, 2), Type.atom("a")]),
+          "[1,2|a]",
+        ],
+        [
+          "chars with an atom tail",
+          Type.improperList([...ints(97), Type.atom("b")]),
+          "[97|b]",
+        ],
+        [
+          "improper with a binary tail",
+          Type.improperList([...ints(1, 2), Type.bitstring("ab")]),
+          '[1,2|<<"ab">>]',
+        ],
+        [
+          "char lists",
+          Type.list([Type.charlist("ab"), Type.charlist("cd")]),
+          '["ab","cd"]',
+        ],
+        [
+          "char list head with an integer",
+          Type.list([Type.charlist("a"), Type.integer(98)]),
+          '["a",98]',
+        ],
+      ];
+
+      for (const [label, value, expected] of cases) {
+        it(label, () => {
+          assert.equal(printValue(value), expected);
+        });
+      }
+    });
+
+    describe("map", () => {
+      it("empty", () => {
+        assert.equal(printValue(Type.map()), "#{}");
+      });
+
+      it("keys of different types", () => {
+        const map = Type.map([
+          [Type.bitstring("a"), Type.atom("b")],
+          [Type.tuple([Type.integer(1)]), Type.list([Type.integer(1)])],
+          [Type.integer(1), Type.integer(2)],
+        ]);
+
+        assert.equal(printValue(map), '#{1 => 2,{1} => [1],<<"a">> => b}');
+      });
+
+      it("integer key before float key", () => {
+        const map = Type.map([
+          [Type.float(2.0), Type.integer(1)],
+          [Type.integer(1), Type.integer(2)],
+        ]);
+
+        assert.equal(printValue(map), "#{1 => 2,2.0 => 1}");
+      });
+    });
+
+    describe("tuple", () => {
+      it("empty", () => {
+        assert.equal(printValue(Type.tuple()), "{}");
+      });
+
+      it("one item", () => {
+        assert.equal(printValue(Type.tuple([Type.integer(1)])), "{1}");
+      });
+    });
+
+    // The BEAM prints these from parts the client doesn't all have, so these check the form only.
+    describe("pid, port, reference and fun, not checked against the BEAM's output", () => {
+      it("pid", () => {
+        assert.equal(
+          printValue(Type.pid("my_node@my_host", [0, 94, 0])),
+          "<0.94.0>",
+        );
+      });
+
+      it("port", () => {
+        assert.equal(
+          printValue(Type.port("my_node@my_host", [0, 5])),
+          "#Port<0.5>",
+        );
+      });
+
+      it("reference", () => {
+        assert.equal(
+          printValue(Type.reference(NodeTable.CLIENT_NODE, 4, [3, 2, 1])),
+          "#Ref<0.1.2.3>",
+        );
+      });
+
+      it("capture of an Elixir function", () => {
+        const fun = Type.functionCapture(
+          "Enum",
+          "map",
+          2,
+          [],
+          contextFixture(),
+        );
+
+        assert.equal(printValue(fun), "fun 'Elixir.Enum':map/2");
+      });
+
+      it("capture of an Erlang function", () => {
+        const fun = Type.functionCapture(
+          ":lists",
+          "map",
+          2,
+          [],
+          contextFixture(),
+        );
+
+        assert.equal(printValue(fun), "fun lists:map/2");
+      });
+
+      it("capture of an operator", () => {
+        const fun = Type.functionCapture(
+          ":erlang",
+          "+",
+          2,
+          [],
+          contextFixture(),
+        );
+
+        assert.equal(printValue(fun), "fun erlang:'+'/2");
+      });
+
+      it("anonymous function", () => {
+        const fun = Type.anonymousFunction(1, [], contextFixture());
+
+        assert.equal(
+          printValue(fun),
+          `#Fun<Elixir.MyModule.${fun.uniq}.${fun.uniq}>`,
+        );
+      });
+
+      // Written byte by byte, "Ã©" would be the UTF-8 for "é".
+      it("anonymous function in a module whose name has latin1 letters", () => {
+        const fun = Type.anonymousFunction(
+          1,
+          [],
+          contextFixture({module: "Ã©"}),
+        );
+
+        assert.equal(
+          printValue(fun),
+          `#Fun<Elixir.Ã©.${fun.uniq}.${fun.uniq}>`,
+        );
+      });
+
+      it("anonymous function with no module", () => {
+        const fun = Type.anonymousFunction(
+          1,
+          [],
+          contextFixture({module: null}),
+        );
+
+        assert.equal(printValue(fun), `#Fun<erl_eval.${fun.uniq}.${fun.uniq}>`);
+      });
+    });
+
+    it("a value that isn't a term", () => {
+      assert.throws(
+        () => printValue({}),
+        HologramInterpreterError,
+        "can't print a value that isn't a term in Erlang syntax: [object Object]",
+      );
+    });
+  });
+});
