@@ -2106,6 +2106,21 @@ describe("Erlang", () => {
           ["apply", "my_fun"],
         );
       });
+
+      it("keeps the caller a tail call hid when the fun's arity doesn't match", () => {
+        const callerFrame = buildFrame("my_module", "my_fun", true);
+        const fun = syncFunFixture(["a", "b"], (_context) => Type.atom("ok"));
+
+        const error = raiseWithFrames(() => {
+          CallStack.push(callerFrame);
+          wrapPort("apply", 2)(fun, Type.list([Type.integer(1)]));
+        });
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => frame.function),
+          ["my_fun"],
+        );
+      });
     });
   });
 
@@ -2191,6 +2206,41 @@ describe("Erlang", () => {
       );
 
       assert.equal(framesDuringCall.at(-1), callerFrame);
+    });
+
+    it("keeps the caller a tail call hid when the fun's arity doesn't match", async () => {
+      const callerFrame = buildFrame("my_module", "my_fun", true);
+      const fun = asyncFunFixture(["a", "b"], body);
+
+      CallStack.push(callerFrame);
+      globalThis.Hologram.config.stacktraces = true;
+
+      let error;
+
+      try {
+        Interpreter.defineAsyncErlangFunction(
+          "erlang",
+          "apply",
+          2,
+          Erlang["apply@async/2"],
+        );
+
+        await globalThis.Erlang["apply@async/2"](
+          fun,
+          Type.list([Type.integer(1)]),
+        );
+      } catch (caught) {
+        error = caught;
+      } finally {
+        globalThis.Erlang["apply@async/2"] = apply;
+        globalThis.Hologram.config.stacktraces = false;
+        CallStack.reset();
+      }
+
+      assert.deepStrictEqual(
+        error.stacktrace.map((frame) => frame.function),
+        ["my_fun"],
+      );
     });
   });
 

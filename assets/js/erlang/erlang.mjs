@@ -338,9 +338,17 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "apply", [fun, args]);
     }
 
+    const argsArray = Type.listToArray(args);
+
+    if (argsArray.length !== fun.arity) {
+      ERTS.callStack.revealApplyCaller();
+      ERTS.callStack.hideErlangFrame("apply");
+      Interpreter.raiseBadArityError(fun, argsArray);
+    }
+
     ERTS.callStack.hideErlangFrame("apply");
 
-    return Interpreter.callAnonymousFunctionSync(fun, Type.listToArray(args));
+    return Interpreter.callAnonymousFunctionSync(fun, argsArray);
   },
   // End apply/2
   // Deps: []
@@ -357,12 +365,17 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "apply", [fun, args]);
     }
 
+    const argsArray = Type.listToArray(args);
+
+    if (argsArray.length !== fun.arity) {
+      ERTS.callStack.revealApplyCaller();
+      ERTS.callStack.hideErlangFrame("apply");
+      Interpreter.raiseBadArityError(fun, argsArray);
+    }
+
     ERTS.callStack.hideErlangFrame("apply");
 
-    return await Interpreter.asyncCallAnonymousFunction(
-      fun,
-      Type.listToArray(args),
-    );
+    return await Interpreter.asyncCallAnonymousFunction(fun, argsArray);
   },
   // End async apply/2
 
