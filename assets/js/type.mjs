@@ -404,6 +404,86 @@ export default class Type {
     return Type.#integerFromBigInt(BigInt(left) + BigInt(right));
   }
 
+  // JS number bitwise operators work on 32-bit signed integers, so two numbers take them only
+  // when both fit in 32 bits. Everything else goes through BigInt.
+  static integerBand(left, right) {
+    if (Type.#isInt32(left) && Type.#isInt32(right)) {
+      return left & right;
+    }
+
+    return Type.#integerFromBigInt(BigInt(left) & BigInt(right));
+  }
+
+  static integerBnot(integer) {
+    if (typeof integer === "number") {
+      // -integer - 1 is ~integer for any integer, not only 32-bit ones
+      const result = -integer - 1;
+
+      if (Number.isSafeInteger(result)) {
+        return result;
+      }
+    }
+
+    return Type.#integerFromBigInt(~BigInt(integer));
+  }
+
+  static integerBor(left, right) {
+    if (Type.#isInt32(left) && Type.#isInt32(right)) {
+      return left | right;
+    }
+
+    return Type.#integerFromBigInt(BigInt(left) | BigInt(right));
+  }
+
+  // Shifts left by shift bits, or right when shift is negative, like Erlang's bsl.
+  static integerBsl(integer, shift) {
+    if (typeof shift === "number") {
+      if (shift < 0) {
+        return Type.integerBsr(integer, -shift);
+      }
+
+      if (typeof integer === "number" && shift <= 53) {
+        // Multiplying by a power of 2 is exact, so a safe result is the true one
+        const result = integer * 2 ** shift;
+
+        if (Number.isSafeInteger(result)) {
+          return result + 0;
+        }
+      }
+    }
+
+    return Type.#integerShiftAsBigInt(integer, shift);
+  }
+
+  // Shifts right by shift bits, rounding toward negative infinity, or left when shift is negative,
+  // like Erlang's bsr.
+  static integerBsr(integer, shift) {
+    if (typeof shift === "number") {
+      if (shift < 0) {
+        return Type.integerBsl(integer, -shift);
+      }
+
+      if (typeof integer === "number") {
+        // Dividing by a power of 2 is exact. Past 53 bits every safe integer shifts out entirely.
+        if (shift <= 53) {
+          return Math.floor(integer / 2 ** shift) + 0;
+        }
+
+        return integer < 0 ? -1 : 0;
+      }
+    }
+
+    return Type.#integerShiftAsBigInt(integer, -shift);
+  }
+
+  static integerBxor(left, right) {
+    if (Type.#isInt32(left) && Type.#isInt32(right)) {
+      return left ^ right;
+    }
+
+    return Type.#integerFromBigInt(BigInt(left) ^ BigInt(right));
+  }
+
   // Truncates toward zero, like Erlang's div. The divisor must not be zero (callers check).
   static integerDiv(dividend, divisor) {
     if (typeof dividend === "number" && typeof divisor === "number") {
@@ -1113,5 +1193,21 @@ export default class Type {
     return value >= MIN_SAFE_BIGINT && value <= MAX_SAFE_BIGINT
       ? Number(value)
       : value;
+  }
+
+  // Shifts left by shift bits, or right when shift is negative, on BigInts.
+  static #integerShiftAsBigInt(integer, shift) {
+    const integerValue = BigInt(integer);
+    const shiftValue = BigInt(shift);
+
+    return Type.#integerFromBigInt(
+      shiftValue < 0n
+        ? integerValue >> -shiftValue
+        : integerValue << shiftValue,
+    );
+  }
+
+  static #isInt32(integer) {
+    return typeof integer === "number" && (integer | 0) === integer;
   }
 }

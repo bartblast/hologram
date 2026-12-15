@@ -431,9 +431,7 @@ const Erlang = {
       ]);
     }
 
-    return Type.integer(
-      Type.integerToBigInt(integer1) & Type.integerToBigInt(integer2),
-    );
+    return Type.integerBand(integer1, integer2);
   },
   // End band/2
   // Deps: []
@@ -1504,7 +1502,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarith", "erlang", "bnot", [integer]);
     }
 
-    return Type.integer(~Type.integerToBigInt(integer));
+    return Type.integerBnot(integer);
   },
   // End bnot/1
   // Deps: []
@@ -1518,9 +1516,7 @@ const Erlang = {
       ]);
     }
 
-    return Type.integer(
-      Type.integerToBigInt(integer1) | Type.integerToBigInt(integer2),
-    );
+    return Type.integerBor(integer1, integer2);
   },
   // End bor/2
   // Deps: []
@@ -1531,15 +1527,8 @@ const Erlang = {
       Interpreter.raiseBifError("badarith", "erlang", "bsl", [integer, shift]);
     }
 
-    const integerValue = Type.integerToBigInt(integer);
-    const shiftValue = Type.integerToBigInt(shift);
-
-    if (shiftValue < 0n) {
-      // Erlang's bsl with negative shift is equivalent to bsr with positive shift
-      return Type.integer(integerValue >> -shiftValue);
-    } else {
-      return Type.integer(integerValue << shiftValue);
-    }
+    // A negative shift shifts the other way, like bsr/2 with the positive shift
+    return Type.integerBsl(integer, shift);
   },
   // End bsl/2
   // Deps: []
@@ -1550,15 +1539,8 @@ const Erlang = {
       Interpreter.raiseBifError("badarith", "erlang", "bsr", [integer, shift]);
     }
 
-    const integerValue = Type.integerToBigInt(integer);
-    const shiftValue = Type.integerToBigInt(shift);
-
-    if (shiftValue < 0n) {
-      // Erlang's bsr with negative shift is equivalent to bsl with positive shift
-      return Type.integer(integerValue << -shiftValue);
-    } else {
-      return Type.integer(integerValue >> shiftValue);
-    }
+    // A negative shift shifts the other way, like bsl/2 with the positive shift
+    return Type.integerBsr(integer, shift);
   },
   // End bsr/2
   // Deps: []
@@ -1572,9 +1554,7 @@ const Erlang = {
       ]);
     }
 
-    return Type.integer(
-      Type.integerToBigInt(integer1) ^ Type.integerToBigInt(integer2),
-    );
+    return Type.integerBxor(integer1, integer2);
   },
   // End bxor/2
   // Deps: []

@@ -1296,6 +1296,335 @@ describe("Type", () => {
     });
   });
 
+  describe("integerBand()", () => {
+    it("32-bit numbers", () => {
+      assert.strictEqual(Type.integerBand(5, 3), 1);
+    });
+
+    it("negative 32-bit numbers", () => {
+      assert.strictEqual(Type.integerBand(-5, 15), 11);
+    });
+
+    it("numbers past 32 bits", () => {
+      assert.strictEqual(
+        Type.integerBand(2 ** 40 + 5, 2 ** 40 + 3),
+        2 ** 40 + 1,
+      );
+    });
+
+    it("negative numbers past 32 bits", () => {
+      assert.strictEqual(Type.integerBand(-(2 ** 40), 2 ** 41 + 7), 2 ** 41);
+    });
+
+    it("max safe number and min safe number", () => {
+      assert.strictEqual(
+        Type.integerBand(2 ** 53 - 1, -(2 ** 53 - 1)),
+        Number((2n ** 53n - 1n) & -(2n ** 53n - 1n)),
+      );
+    });
+
+    it("BigInts landing in the safe range", () => {
+      assert.strictEqual(Type.integerBand(2n ** 60n + 5n, 2n ** 61n + 3n), 1);
+    });
+
+    it("BigInts staying past 2^53", () => {
+      assert.strictEqual(
+        Type.integerBand(2n ** 60n + 5n, 2n ** 60n + 3n),
+        2n ** 60n + 1n,
+      );
+    });
+
+    it("negative number and BigInt", () => {
+      assert.strictEqual(Type.integerBand(-1, 2n ** 60n), 2n ** 60n);
+    });
+  });
+
+  describe("integerBnot()", () => {
+    it("32-bit number", () => {
+      assert.strictEqual(Type.integerBnot(5), -6);
+    });
+
+    it("minus one", () => {
+      assert.isTrue(Object.is(Type.integerBnot(-1), 0));
+    });
+
+    it("number past 32 bits", () => {
+      assert.strictEqual(Type.integerBnot(2 ** 40), -(2 ** 40) - 1);
+    });
+
+    it("max safe number", () => {
+      assert.strictEqual(Type.integerBnot(2 ** 53 - 1), -(2n ** 53n));
+    });
+
+    it("min safe number", () => {
+      assert.strictEqual(Type.integerBnot(-(2 ** 53 - 1)), 2 ** 53 - 2);
+    });
+
+    it("BigInt landing in the safe range", () => {
+      assert.strictEqual(Type.integerBnot(-(2n ** 53n)), 2 ** 53 - 1);
+    });
+
+    it("BigInt staying past 2^53", () => {
+      assert.strictEqual(Type.integerBnot(2n ** 60n), -(2n ** 60n) - 1n);
+    });
+  });
+
+  describe("integerBor()", () => {
+    it("32-bit numbers", () => {
+      assert.strictEqual(Type.integerBor(5, 3), 7);
+    });
+
+    it("negative 32-bit numbers", () => {
+      assert.strictEqual(Type.integerBor(-16, 5), -11);
+    });
+
+    it("numbers past 32 bits", () => {
+      assert.strictEqual(
+        Type.integerBor(2 ** 40, 2 ** 41 + 1),
+        3 * 2 ** 40 + 1,
+      );
+    });
+
+    it("negative numbers past 32 bits", () => {
+      assert.strictEqual(Type.integerBor(-(2 ** 40), 1), -(2 ** 40) + 1);
+    });
+
+    it("numbers crossing 2^53", () => {
+      assert.strictEqual(Type.integerBor(2 ** 52, 2 ** 52 - 1), 2 ** 53 - 1);
+    });
+
+    it("number and BigInt", () => {
+      assert.strictEqual(Type.integerBor(1, 2n ** 60n), 2n ** 60n + 1n);
+    });
+
+    it("BigInt and negative number landing in the safe range", () => {
+      assert.strictEqual(Type.integerBor(2n ** 60n, -1), -1);
+    });
+  });
+
+  describe("integerBsl()", () => {
+    it("shift of 0", () => {
+      assert.strictEqual(Type.integerBsl(5, 0), 5);
+    });
+
+    it("shift of 1", () => {
+      assert.strictEqual(Type.integerBsl(5, 1), 10);
+    });
+
+    it("shift of 31", () => {
+      assert.strictEqual(Type.integerBsl(1, 31), 2 ** 31);
+    });
+
+    it("shift of 32", () => {
+      assert.strictEqual(Type.integerBsl(1, 32), 2 ** 32);
+    });
+
+    it("shift of 52", () => {
+      assert.strictEqual(Type.integerBsl(1, 52), 2 ** 52);
+    });
+
+    it("shift of 53", () => {
+      assert.strictEqual(Type.integerBsl(1, 53), 2n ** 53n);
+    });
+
+    it("shift of 54", () => {
+      assert.strictEqual(Type.integerBsl(1, 54), 2n ** 54n);
+    });
+
+    it("shift of 64", () => {
+      assert.strictEqual(Type.integerBsl(-1, 64), -(2n ** 64n));
+    });
+
+    it("negative number", () => {
+      assert.strictEqual(Type.integerBsl(-3, 40), -3 * 2 ** 40);
+    });
+
+    it("crosses 2^53 up", () => {
+      assert.strictEqual(Type.integerBsl(2 ** 52 + 1, 1), 2n ** 53n + 2n);
+    });
+
+    it("crosses -2^53 down", () => {
+      assert.strictEqual(Type.integerBsl(-(2 ** 52), 1), -(2n ** 53n));
+    });
+
+    it("zero", () => {
+      assert.isTrue(Object.is(Type.integerBsl(0, 10), 0));
+    });
+
+    it("negative shift", () => {
+      assert.strictEqual(Type.integerBsl(16, -2), 4);
+    });
+
+    it("negative shift of a negative number", () => {
+      assert.strictEqual(Type.integerBsl(-5, -1), -3);
+    });
+
+    it("negative shift of 100", () => {
+      assert.strictEqual(Type.integerBsl(-1, -100), -1);
+    });
+
+    it("BigInt", () => {
+      assert.strictEqual(Type.integerBsl(2n ** 60n, 2), 2n ** 62n);
+    });
+
+    it("BigInt with negative shift landing in the safe range", () => {
+      assert.strictEqual(Type.integerBsl(2n ** 60n, -10), 2 ** 50);
+    });
+
+    it("BigInt shift", () => {
+      assert.strictEqual(Type.integerBsl(5, -(2n ** 60n)), 0);
+    });
+  });
+
+  describe("integerBsr()", () => {
+    it("shift of 0", () => {
+      assert.strictEqual(Type.integerBsr(5, 0), 5);
+    });
+
+    it("shift of 1", () => {
+      assert.strictEqual(Type.integerBsr(5, 1), 2);
+    });
+
+    it("shift of 31", () => {
+      assert.strictEqual(Type.integerBsr(2 ** 40, 31), 2 ** 9);
+    });
+
+    it("shift of 32", () => {
+      assert.strictEqual(Type.integerBsr(2 ** 40, 32), 2 ** 8);
+    });
+
+    it("shift of 52", () => {
+      assert.strictEqual(Type.integerBsr(2 ** 53 - 1, 52), 1);
+    });
+
+    it("shift of 53", () => {
+      assert.strictEqual(Type.integerBsr(2 ** 53 - 1, 53), 0);
+    });
+
+    it("shift of 54", () => {
+      assert.strictEqual(Type.integerBsr(-(2 ** 53 - 1), 54), -1);
+    });
+
+    it("shift of 64", () => {
+      assert.strictEqual(Type.integerBsr(2 ** 53 - 1, 64), 0);
+    });
+
+    it("negative number rounds toward negative infinity", () => {
+      assert.strictEqual(Type.integerBsr(-5, 1), -3);
+    });
+
+    it("negative number past 32 bits", () => {
+      assert.strictEqual(Type.integerBsr(-(2 ** 40) - 1, 8), -(2 ** 32) - 1);
+    });
+
+    it("small negative number shifted out", () => {
+      assert.strictEqual(Type.integerBsr(-1, 10), -1);
+    });
+
+    it("small positive number shifted out", () => {
+      assert.isTrue(Object.is(Type.integerBsr(1, 10), 0));
+    });
+
+    it("negative number by 100", () => {
+      assert.strictEqual(Type.integerBsr(-1, 100), -1);
+    });
+
+    it("positive number by 100", () => {
+      assert.strictEqual(Type.integerBsr(5, 100), 0);
+    });
+
+    it("negative shift", () => {
+      assert.strictEqual(Type.integerBsr(5, -2), 20);
+    });
+
+    it("negative shift crossing 2^53", () => {
+      assert.strictEqual(Type.integerBsr(1, -53), 2n ** 53n);
+    });
+
+    it("BigInt crossing 2^53 down", () => {
+      assert.strictEqual(Type.integerBsr(2n ** 53n, 1), 2 ** 52);
+    });
+
+    it("negative BigInt crossing -2^53 up", () => {
+      assert.strictEqual(
+        Type.integerBsr(-(2n ** 60n) - 1n, 10),
+        -(2 ** 50) - 1,
+      );
+    });
+
+    it("BigInt staying past 2^53", () => {
+      assert.strictEqual(Type.integerBsr(2n ** 64n, 1), 2n ** 63n);
+    });
+
+    it("BigInt shift", () => {
+      assert.strictEqual(Type.integerBsr(-5, 2n ** 60n), -1);
+    });
+
+    it("matches BigInt shifts across the safe range", () => {
+      const integers = [
+        0,
+        1,
+        -1,
+        5,
+        -5,
+        2 ** 31 - 1,
+        -(2 ** 31),
+        2 ** 32 + 7,
+        -(2 ** 40) - 3,
+        2 ** 53 - 1,
+        -(2 ** 53 - 1),
+      ];
+
+      const shifts = [0, 1, 31, 32, 52, 53, 54, 64];
+
+      for (const integer of integers) {
+        for (const shift of shifts) {
+          assert.strictEqual(
+            Type.integerBsr(integer, shift),
+            Type.integer(BigInt(integer) >> BigInt(shift)),
+            `${integer} bsr ${shift}`,
+          );
+
+          assert.strictEqual(
+            Type.integerBsl(integer, shift),
+            Type.integer(BigInt(integer) << BigInt(shift)),
+            `${integer} bsl ${shift}`,
+          );
+        }
+      }
+    });
+  });
+
+  describe("integerBxor()", () => {
+    it("32-bit numbers", () => {
+      assert.strictEqual(Type.integerBxor(5, 3), 6);
+    });
+
+    it("equal numbers", () => {
+      assert.isTrue(Object.is(Type.integerBxor(-7, -7), 0));
+    });
+
+    it("numbers past 32 bits", () => {
+      assert.strictEqual(Type.integerBxor(2 ** 40 + 5, 3), 2 ** 40 + 6);
+    });
+
+    it("negative numbers past 32 bits", () => {
+      assert.strictEqual(Type.integerBxor(-(2 ** 40), -1), 2 ** 40 - 1);
+    });
+
+    it("numbers crossing -2^53 down", () => {
+      assert.strictEqual(Type.integerBxor(2 ** 53 - 1, -1), -(2n ** 53n));
+    });
+
+    it("BigInts landing in the safe range", () => {
+      assert.strictEqual(Type.integerBxor(2n ** 60n + 5n, 2n ** 60n), 5);
+    });
+
+    it("number and BigInt", () => {
+      assert.strictEqual(Type.integerBxor(5, 2n ** 60n), 2n ** 60n + 5n);
+    });
+  });
+
   describe("integerDiv()", () => {
     it("positive by positive", () => {
       assert.strictEqual(Type.integerDiv(7, 2), 3);

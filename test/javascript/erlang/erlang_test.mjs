@@ -2461,6 +2461,16 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("result crossing JS Number.MAX_SAFE_INTEGER", () => {
+      // (2 ** 60 + 5) band (2 ** 61 + 3) == 1
+      const result = testedFun(
+        Type.integer(2n ** 60n + 5n),
+        Type.integer(2n ** 61n + 3n),
+      );
+
+      assert.deepStrictEqual(result, integer1);
+    });
+
     it("raises ArithmeticError if the first argument is not an integer", () => {
       assertBoxedError(
         () => testedFun(float5, integer3),
@@ -5107,6 +5117,13 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.integer(9_007_199_254_740_991n));
     });
 
+    it("result crossing JS Number.MIN_SAFE_INTEGER", () => {
+      // bnot Number.MAX_SAFE_INTEGER == -(2 ** 53)
+      const result = testedFun(Type.integer(2 ** 53 - 1));
+
+      assert.deepStrictEqual(result, Type.integer(-(2n ** 53n)));
+    });
+
     it("raises ArithmeticError if the argument is not an integer", () => {
       assertBoxedError(
         () => testedFun(float2),
@@ -5215,6 +5232,19 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("arguments crossing JS Number.MAX_SAFE_INTEGER", () => {
+      // 2 ** 52 bor (2 ** 52 - 1) == Number.MAX_SAFE_INTEGER, 2 ** 53 bor -1 == -1
+      assert.deepStrictEqual(
+        bor(Type.integer(2 ** 52), Type.integer(2 ** 52 - 1)),
+        Type.integer(2 ** 53 - 1),
+      );
+
+      assert.deepStrictEqual(
+        bor(Type.integer(2n ** 53n), Type.integer(-1)),
+        Type.integer(-1),
+      );
+    });
+
     it("raises ArithmeticError if the first argument is not an integer", () => {
       assertBoxedError(
         () => bor(float1, integer2),
@@ -5317,6 +5347,13 @@ describe("Erlang", () => {
       );
     });
 
+    it("result crossing JS Number.MAX_SAFE_INTEGER", () => {
+      // 2 ** 52 + 1 bsl 1 == 2 ** 53 + 2
+      const result = testedFun(Type.integer(2 ** 52 + 1), Type.integer(1));
+
+      assert.deepStrictEqual(result, Type.integer(2n ** 53n + 2n));
+    });
+
     it("raises ArithmeticError if the first argument is not an integer", () => {
       assertBoxedError(
         () => testedFun(Type.float(1.0), Type.integer(2)),
@@ -5417,6 +5454,13 @@ describe("Erlang", () => {
         testedFun(Type.integer(-18_014_398_509_481_984n), Type.integer(1)),
         Type.integer(-9_007_199_254_740_992n),
       );
+    });
+
+    it("result crossing JS Number.MAX_SAFE_INTEGER", () => {
+      // 2 ** 53 bsr 1 == 2 ** 52
+      const result = testedFun(Type.integer(2n ** 53n), Type.integer(1));
+
+      assert.deepStrictEqual(result, Type.integer(2 ** 52));
     });
 
     it("raises ArithmeticError if the first argument is not an integer", () => {
@@ -5537,6 +5581,13 @@ describe("Erlang", () => {
       const result = testedFun(left, right);
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("arguments crossing JS Number.MIN_SAFE_INTEGER", () => {
+      // Number.MAX_SAFE_INTEGER bxor -1 == -(2 ** 53)
+      const result = testedFun(Type.integer(2 ** 53 - 1), Type.integer(-1));
+
+      assert.deepStrictEqual(result, Type.integer(-(2n ** 53n)));
     });
 
     it("raises ArithmeticError if the first argument is not an integer", () => {
