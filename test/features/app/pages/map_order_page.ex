@@ -11,7 +11,7 @@ defmodule HologramFeatureTests.MapOrderPage do
   state :result, :string
 
   def init(_params, component, _server) do
-    pairs = [{"b", 1}, {2.0, 2}, {1, 3}, {"a", 4}, {{1}, 5}]
+    pairs = [{"b", 1}, {2.0, 2}, {3, 6}, {1, 3}, {"a", 4}, {{1}, 5}]
 
     put_state(component, pairs: pairs, result: "server " <> list_map(pairs))
   end
