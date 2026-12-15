@@ -1,5 +1,6 @@
 "use strict";
 
+import ActionLock from "./action_lock.mjs";
 import Bitstring from "./bitstring.mjs";
 import CallStack from "./erts/call_stack.mjs";
 import ERTS from "./erts.mjs";
@@ -67,8 +68,23 @@ const TEXT_ESCAPE_REGEX =
   /#\{|[\x07-\x0D\x1B"\\\x7F\u00A0\u034F\u061C\u2000-\u200F\u2028-\u202E\u205F-\u2064\u2066-\u2069\uFEFF\uFFF9-\uFFFC]/g;
 
 export default class Interpreter {
+  // The digest of the script whose functions are being defined, null outside one (see
+  // ScriptRegistry.defineLoaded()). A waiting copy remembers the script it came from.
+  static definingScriptDigest = null;
+
   // Clause heads of manually ported functions, keyed by "Module.function/arity".
   static #functionClauseHeads = {};
+
+  // For each module proxy, the digests of the scripts that defined a waiting copy of each of its
+  // functions, by the copy's key, with null for a copy defined outside a script, like the
+  // runtime's. A page script holds only the copies its own waiting code reaches, so another page's
+  // plain definition of a function must not take the copy a page loaded earlier still calls, and
+  // every script that defined a copy still holds a page that may call it (see #setWaitingVersion()).
+  static #copyScripts = new WeakMap();
+
+  // The digests of the scripts whose copies a plain definition replaces again: a live reload
+  // rebuilt their pages, so their copies can be stale (see releaseScriptCopies()).
+  static #releasedScripts = new Set();
 
   // The reflection functions, which a missing one gets a hint for in raiseUndefinedFunctionError().
   // Keep in sync with Hologram.Compiler.DynamicCallSites.reflection_functions/0.
@@ -226,6 +242,70 @@ export default class Interpreter {
       Interpreter.raiseBadArityError(fun, argsArray);
     }
 
+    return Interpreter.#callAnonymousFunctionClauses(
+      fun,
+      fun.clauses,
+      argsArray,
+    );
+  }
+
+  // The callAnonymousFunction() waiting code makes. A closure built in waiting code runs its
+  // waiting body (asyncClauses), one built elsewhere its only body. A capture of a named function
+  // calls that function's waiting version, so it needs no waiting body of its own. The caller
+  // awaits the result.
+  static asyncCallAnonymousFunction(fun, argsArray) {
+    if (argsArray.length !== fun.arity) {
+      Interpreter.raiseBadArityError(fun, argsArray);
+    }
+
+    // A capture of a function the client doesn't have, like a server-only one, runs its own body,
+    // which raises what the capture raises outside waiting code.
+    if (fun.capturedModule !== null) {
+      const module = fun.capturedModule.startsWith(":")
+        ? Type.atom(fun.capturedModule.slice(1))
+        : Type.alias(fun.capturedModule);
+
+      const moduleProxy = Interpreter.moduleProxy(module);
+
+      if (
+        typeof moduleProxy !== "undefined" &&
+        `${fun.capturedFunction}/${fun.arity}` in moduleProxy
+      ) {
+        return Interpreter.asyncCallNamedFunction(
+          module,
+          Type.atom(fun.capturedFunction),
+          Type.list(argsArray),
+          fun.context,
+        );
+      }
+    }
+
+    return Interpreter.#callAnonymousFunctionClauses(
+      fun,
+      fun.asyncClauses ?? fun.clauses,
+      argsArray,
+    );
+  }
+
+  // The callAnonymousFunction() code that can't wait makes: compiled code outside waiting code,
+  // the sync versions of the ports and the manually ported functions that call a callback. A
+  // callback that awaits a task returns a promise, which such code would carry on as a value, so
+  // it raises an error that says so instead. The caller, when given, is the text that names the
+  // function making the call.
+  static callAnonymousFunctionSync(fun, argsArray, caller = null) {
+    const mark = ActionLock.mark();
+    const result = Interpreter.callAnonymousFunction(fun, argsArray);
+
+    if (result instanceof Promise) {
+      Interpreter.raiseCallbackCantWaitError(result, fun, caller, mark);
+    }
+
+    return result;
+  }
+
+  // Runs the first of the given clauses of the anonymous function that matches the args, which
+  // callAnonymousFunction() and asyncCallAnonymousFunction() have checked the arity of.
+  static #callAnonymousFunctionClauses(fun, clauses, argsArray) {
     // A capture of a named function pushes no frame of its own - the call
     // delegates to the named function, whose own dispatch wrapper pushes the
     // frame, matching the BEAM where such a capture IS the named function.
@@ -254,7 +334,7 @@ export default class Interpreter {
     try {
       const args = Type.list(argsArray);
 
-      for (const clause of fun.clauses) {
+      for (const clause of clauses) {
         const contextClone = Interpreter.cloneContext(fun.context);
         const pattern = Type.list(clause.params(contextClone));
 
@@ -287,7 +367,7 @@ export default class Interpreter {
       // No clause matched, so the loop above never recorded a line. The BEAM
       // reports the first clause, which is where the function starts.
       if (frame) {
-        frame.line = fun.clauses[0]?.line ?? null;
+        frame.line = clauses[0]?.line ?? null;
       }
 
       Interpreter.raiseFunctionClauseError(
@@ -313,32 +393,45 @@ export default class Interpreter {
   // Unit test maintenance in interpreter_test.mjs would be problematic because tests would need to be updated
   // each time Hologram.Compiler.Encoder's implementation changes.
   static callNamedFunction(module, functionName, args, context) {
-    const moduleProxy = Interpreter.moduleProxy(module);
     const functionNameStr = Type.atomToString(functionName);
     const argsArray = Type.listToArray(args);
     const arity = argsArray.length;
     const functionArityStr = `${functionNameStr}/${arity}`;
 
-    if (typeof moduleProxy === "undefined") {
-      Interpreter.raiseUndefinedFunctionError(
-        module,
-        functionNameStr,
-        arity,
-        false,
-      );
-    }
-
-    // A context with no module, like a function capture's, is no module's own code, so no private
-    // function is local to it.
-    if (
-      moduleProxy.__exports__ &&
-      !moduleProxy.__exports__.has(functionArityStr) &&
-      (context.module === null || !Interpreter.isEqual(module, context.module))
-    ) {
-      Interpreter.raiseUndefinedFunctionError(module, functionNameStr, arity);
-    }
+    const moduleProxy = Interpreter.#namedFunctionModuleProxy(
+      module,
+      functionNameStr,
+      arity,
+      functionArityStr,
+      context,
+    );
 
     return moduleProxy[functionArityStr](...argsArray);
+  }
+
+  // The callNamedFunction() waiting code makes: the same checks, then the function's waiting
+  // version is called - its waiting copy, an alias of the function itself, or an Erlang function's
+  // async version - and the function itself when it has none, like a manually ported function or
+  // an Erlang function that calls no callbacks. The caller awaits the result.
+  static asyncCallNamedFunction(module, functionName, args, context) {
+    const functionNameStr = Type.atomToString(functionName);
+    const argsArray = Type.listToArray(args);
+    const arity = argsArray.length;
+    const functionArityStr = `${functionNameStr}/${arity}`;
+
+    const moduleProxy = Interpreter.#namedFunctionModuleProxy(
+      module,
+      functionNameStr,
+      arity,
+      functionArityStr,
+      context,
+    );
+
+    const asyncFunctionArityStr = `${functionNameStr}@async/${arity}`;
+
+    return asyncFunctionArityStr in moduleProxy
+      ? moduleProxy[asyncFunctionArityStr](...argsArray)
+      : moduleProxy[functionArityStr](...argsArray);
   }
 
   // SYNC/ASYNC PAIR: When modifying this function, also update asyncCase().
@@ -544,6 +637,31 @@ export default class Interpreter {
     return Type.cons(head, tail);
   }
 
+  // Registers the async version of a ported Erlang function that calls
+  // callbacks, which waiting code calls so that a callback awaiting a task is
+  // waited for. It's keyed "<fun>@async/<arity>" next to the port, frames name
+  // the port itself, and it isn't exported, so apply/3 and
+  // function_exported?/3 see only the port, as on the server.
+  static defineAsyncErlangFunction(
+    moduleExName,
+    functionName,
+    arity,
+    jsFunction,
+  ) {
+    const moduleJsName = Interpreter.moduleJsName(moduleExName);
+
+    Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName, "erlang");
+
+    globalThis[moduleJsName][`${functionName}@async/${arity}`] =
+      Interpreter.#buildFrameTrackingWrapper(
+        moduleExName,
+        functionName,
+        arity,
+        null,
+        jsFunction,
+      );
+  }
+
   static defineElixirFunction(
     moduleExName,
     functionName,
@@ -555,23 +673,84 @@ export default class Interpreter {
 
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName);
 
-    globalThis[moduleJsName][`${functionName}/${arity}`] =
-      Interpreter.#buildElixirFunction(
-        moduleExName,
-        functionName,
-        arity,
-        visibility,
-        clauses,
-        ERTS.moduleMetadata[moduleExName]?.file ?? null,
-      );
+    const moduleProxy = globalThis[moduleJsName];
+
+    const fun = Interpreter.#buildElixirFunction(
+      moduleExName,
+      functionName,
+      arity,
+      visibility,
+      clauses,
+      ERTS.moduleMetadata[moduleExName]?.file ?? null,
+    );
+
+    moduleProxy[`${functionName}/${arity}`] = fun;
+
+    // Waiting code calls every Elixir function but the manually ported ones through
+    // "<fun>@async/<arity>", so the function is registered there too. A function in the copy set
+    // has its waiting copy defined right after it, which replaces this alias.
+    Interpreter.#setWaitingVersion(moduleProxy, functionName, arity, fun);
 
     if (visibility === "public") {
-      globalThis[moduleJsName].__exports__.add(`${functionName}/${arity}`);
+      moduleProxy.__exports__.add(`${functionName}/${arity}`);
     }
   }
 
-  // Returns the registered wrapper. Local functions (isExported false) are
-  // callable through the module proxy but stay out of __exports__.
+  // Registers the waiting copy of an Elixir function, the one waiting code calls, whose calls
+  // wait for what they call (see Hologram.Compiler.CallGraph.list_async_copy_mfas/2). It's keyed
+  // "<fun>@async/<arity>" next to the function, frames and errors name the function itself, and
+  // it isn't exported, so apply/3 and function_exported?/3 see only the function, as on the
+  // server.
+  static defineElixirFunctionCopy(
+    moduleExName,
+    functionName,
+    arity,
+    visibility,
+    clauses,
+  ) {
+    const moduleJsName = Interpreter.moduleJsName("Elixir." + moduleExName);
+
+    Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName);
+
+    const copy = Interpreter.#buildElixirFunction(
+      moduleExName,
+      functionName,
+      arity,
+      visibility,
+      clauses,
+      ERTS.moduleMetadata[moduleExName]?.file ?? null,
+    );
+
+    const moduleProxy = globalThis[moduleJsName];
+    const key = `${functionName}@async/${arity}`;
+
+    moduleProxy[key] = copy;
+
+    if (!Interpreter.#copyScripts.has(moduleProxy)) {
+      Interpreter.#copyScripts.set(moduleProxy, new Map());
+    }
+
+    const scriptsByKey = Interpreter.#copyScripts.get(moduleProxy);
+
+    if (!scriptsByKey.has(key)) {
+      scriptsByKey.set(key, new Set());
+    }
+
+    scriptsByKey.get(key).add(Interpreter.definingScriptDigest);
+  }
+
+  // Lets plain definitions replace again the waiting copies the script with the given digest
+  // defined. Called for a page a live reload rebuilt while this tab stays on another page: its
+  // copies can be stale, as the function may have changed or left the copy set, and a page that
+  // still calls one was rebuilt with it, so it is loaded afresh when visited again.
+  static releaseScriptCopies(scriptDigest) {
+    Interpreter.#releasedScripts.add(scriptDigest);
+  }
+
+  // Returns the frame-tracking wrapper. Only exported functions go on the module
+  // proxy: a local function (isExported false) is called through the returned
+  // wrapper, so a remote call to it raises UndefinedFunctionError, as the BEAM
+  // raises undef.
   static defineErlangFunction(
     moduleExName,
     functionName,
@@ -592,9 +771,8 @@ export default class Interpreter {
       jsFunction,
     );
 
-    globalThis[moduleJsName][functionArityStr] = wrapper;
-
     if (isExported) {
+      globalThis[moduleJsName][functionArityStr] = wrapper;
       globalThis[moduleJsName].__exports__.add(functionArityStr);
     }
 
@@ -633,14 +811,25 @@ export default class Interpreter {
 
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName);
 
-    globalThis[moduleJsName][functionArityStr] =
-      Interpreter.#buildFrameTrackingWrapper(
-        moduleExName,
-        functionName,
-        arity,
-        null,
-        fun,
-      );
+    const wrapper = Interpreter.#buildFrameTrackingWrapper(
+      moduleExName,
+      functionName,
+      arity,
+      null,
+      fun,
+    );
+
+    globalThis[moduleJsName][functionArityStr] = wrapper;
+
+    // Waiting code calls a manually ported function by its plain key, but a function defined here
+    // that the compiler also encodes, like an entity type's __struct__/1, is called by its waiting
+    // one.
+    Interpreter.#setWaitingVersion(
+      globalThis[moduleJsName],
+      functionName,
+      arity,
+      wrapper,
+    );
 
     if (visibility === "public") {
       globalThis[moduleJsName].__exports__.add(functionArityStr);
@@ -671,6 +860,23 @@ export default class Interpreter {
     }
 
     // otherwise treat the operator as map key access
+    return Erlang_Maps["get/2"](right, left);
+  }
+
+  // The dotOperator() waiting code makes: a module's function is called through its waiting
+  // version when it has one. The caller awaits the result.
+  // Deps: [:maps.get/2]
+  static asyncDotOperator(left, right) {
+    if (Type.isAtom(left)) {
+      const moduleProxy = Interpreter.moduleProxy(left);
+      const functionNameStr = Type.atomToString(right);
+      const asyncFunctionArityStr = `${functionNameStr}@async/0`;
+
+      return asyncFunctionArityStr in moduleProxy
+        ? moduleProxy[asyncFunctionArityStr]()
+        : moduleProxy[`${functionNameStr}/0`]();
+    }
+
     return Erlang_Maps["get/2"](right, left);
   }
 
@@ -844,6 +1050,32 @@ export default class Interpreter {
 
     // Starts with "Erlang_"
     return ":" + moduleJsName.slice(7).toLowerCase();
+  }
+
+  // Converts an integer (a BigInt) to a JS number the way the BEAM converts an integer to a
+  // float: below 2^64 with one rounding, above it by folding its 64-bit digits from the most
+  // significant one, rounding at each step, as erts big_to_double does. That can differ from
+  // Number() in the last bit. An integer too big for a double gives Infinity or -Infinity.
+  static integerToDouble(integer) {
+    const abs = integer < 0n ? -integer : integer;
+
+    if (abs < 2n ** 64n) {
+      return Number(integer);
+    }
+
+    const digits = [];
+
+    for (let rest = abs; rest > 0n; rest >>= 64n) {
+      digits.push(rest & 0xffffffffffffffffn);
+    }
+
+    let result = 0;
+
+    for (let i = digits.length - 1; i >= 0; i--) {
+      result = result * 2 ** 64 + Number(digits[i]);
+    }
+
+    return integer < 0n ? -result : result;
   }
 
   static isEqual(left, right) {
@@ -1064,9 +1296,10 @@ export default class Interpreter {
 
           const [functionName, arity] = functionArityStr.split("/");
 
+          // A waiting call names the function the way the plain call does.
           Interpreter.raiseUndefinedFunctionError(
             target.__exModule__,
-            functionName,
+            functionName.replace(/@async$/, ""),
             Number(arity),
           );
         },
@@ -1244,6 +1477,43 @@ export default class Interpreter {
     error.rederive(Type.list(error.stacktrace.map(CallStack.boxFrame)));
 
     throw error;
+  }
+
+  // The raiseCantWaitError() for the promise a callback returned to code that can't wait, see
+  // callAnonymousFunctionSync().
+  static raiseCallbackCantWaitError(promise, fun, caller, mark) {
+    const reason =
+      caller === null
+        ? "it was called from code that can't wait for it"
+        : `it was called from ${caller}, which can't wait for it`;
+
+    Interpreter.raiseCantWaitError(
+      promise,
+      Interpreter.#describeCallback(fun),
+      reason,
+      mark,
+    );
+  }
+
+  // Raises in place of carrying on a promise, which is what code that can't wait gets from a
+  // function that awaits a task. The waiter names that function, as the sentence's subject, and
+  // the reason says why the code at hand can't wait. The mark is the ActionLock.mark() taken right
+  // before the function was called.
+  static raiseCantWaitError(promise, waiter, reason, mark) {
+    // Nothing awaits the promise from here on, so its rejection would be reported as unhandled.
+    promise.catch(() => {});
+
+    // The function given up on may have stopped at Task.await/1 on the way here. The action that
+    // called it keeps the lock and its batch, and the function never resumes (see ActionLock).
+    ActionLock.abandonSuspensions(mark);
+
+    Interpreter.raiseMisuseError(
+      `${waiter} awaits a task with Task.await/1, but ${reason}. ` +
+        "Code can't wait in a template, init/2, a derived field, a callback JavaScript calls " +
+        "or a function called in a way the compiler can't follow, like apply/3 or a function " +
+        "capture passed around. Await the task in an action instead, or use a for comprehension " +
+        "in place of the callback.",
+    );
   }
 
   static raiseCaseClauseError(term) {
@@ -1727,6 +1997,26 @@ export default class Interpreter {
     }
 
     return await body(context);
+  }
+
+  // The ".name/arity" of the function definition an anonymous function was defined in, or "" for
+  // one defined outside of any function definition, which carries no name. The name is rendered
+  // the way a remote call's is, so one that isn't a valid identifier - a fun defined in a test,
+  // say - comes out quoted.
+  static #anonymousFunctionDefinition(fun) {
+    if (fun.name === null) {
+      return "";
+    }
+
+    const source = fun.name.replace(/^-/, "").replace(/-fun-\d+-$/, "");
+
+    // The arity follows the last slash - what precedes it is the name, which
+    // may hold slashes of its own when it needed quoting to be defined.
+    const slashIndex = source.lastIndexOf("/");
+    const parentName = source.slice(0, slashIndex);
+    const parentArity = source.slice(slashIndex + 1);
+
+    return `.${Interpreter.inspectAtomAs("remote_call", parentName)}/${parentArity}`;
   }
 
   static #areBitstringsEqual(bitstring1, bitstring2) {
@@ -2237,6 +2527,22 @@ export default class Interpreter {
     });
   }
 
+  // Names a callback, as the subject of a sentence.
+  static #describeCallback(fun) {
+    if (fun.capturedModule !== null) {
+      return `the function &${fun.capturedModule}.${fun.capturedFunction}/${fun.arity}`;
+    }
+
+    if (!fun.context.module) {
+      return "an anonymous function";
+    }
+
+    const moduleName = Interpreter.moduleExName(fun.context.module);
+    const definition = Interpreter.#anonymousFunctionDefinition(fun);
+
+    return `the anonymous function in ${moduleName}${definition}`;
+  }
+
   static #evaluateCatchClauses(clauses, error, context) {
     for (const clause of clauses) {
       const contextClone = Interpreter.cloneContext(context);
@@ -2375,23 +2681,7 @@ export default class Interpreter {
     // defined in, taken from the same source :erlang.fun_info/1 reports them.
     const id = `${term.uniq}.${term.uniq}`;
 
-    // A fun defined outside of any function definition carries no name, and is
-    // then shown by its defining module alone. The name of the definition it
-    // does come from is rendered the way a remote call's is, so one that isn't
-    // a valid identifier - a fun defined in a test, say - comes out quoted.
-    let definition = "";
-
-    if (term.name !== null) {
-      const source = term.name.replace(/^-/, "").replace(/-fun-\d+-$/, "");
-
-      // The arity follows the last slash - what precedes it is the name, which
-      // may hold slashes of its own when it needed quoting to be defined.
-      const slashIndex = source.lastIndexOf("/");
-      const parentName = source.slice(0, slashIndex);
-      const parentArity = source.slice(slashIndex + 1);
-
-      definition = `.${Interpreter.inspectAtomAs("remote_call", parentName)}/${parentArity}`;
-    }
+    const definition = Interpreter.#anonymousFunctionDefinition(term);
 
     return `#Function<${id}/${term.arity} in ${moduleName}${definition}>`;
   }
@@ -2943,6 +3233,38 @@ export default class Interpreter {
     return right;
   }
 
+  // The proxy of the module a named call is made on, once the call is known to be allowed.
+  static #namedFunctionModuleProxy(
+    module,
+    functionNameStr,
+    arity,
+    functionArityStr,
+    context,
+  ) {
+    const moduleProxy = Interpreter.moduleProxy(module);
+
+    if (typeof moduleProxy === "undefined") {
+      Interpreter.raiseUndefinedFunctionError(
+        module,
+        functionNameStr,
+        arity,
+        false,
+      );
+    }
+
+    // A context with no module, like a function capture's, is no module's own code, so no private
+    // function is local to it.
+    if (
+      moduleProxy.__exports__ &&
+      !moduleProxy.__exports__.has(functionArityStr) &&
+      (context.module === null || !Interpreter.isEqual(module, context.module))
+    ) {
+      Interpreter.raiseUndefinedFunctionError(module, functionNameStr, arity);
+    }
+
+    return moduleProxy;
+  }
+
   // Lockstep list walks call it in counted loops, never for...of with break,
   // which would finish the iterator.
   static #nextListItem(items) {
@@ -2996,6 +3318,30 @@ export default class Interpreter {
 
       throw error;
     }
+  }
+
+  // Registers the given function as the one waiting code calls for it, keyed
+  // "<fun>@async/<arity>", unless a script whose page may still call it defined a waiting copy for
+  // that key: a page holds only the copies its own waiting code reaches, so a page that holds the
+  // function without its copy loaded later must not take the copy away from a page loaded before,
+  // whose script is never defined again. Once a live reload released every script that defined a
+  // copy, the plain function replaces it, and a copy right after it from the same script replaces
+  // the plain function as before.
+  static #setWaitingVersion(moduleProxy, functionName, arity, fun) {
+    const key = `${functionName}@async/${arity}`;
+    const scripts = Interpreter.#copyScripts.get(moduleProxy)?.get(key);
+
+    if (scripts) {
+      for (const script of scripts) {
+        if (!Interpreter.#releasedScripts.has(script)) {
+          return;
+        }
+      }
+
+      scripts.clear();
+    }
+
+    moduleProxy[key] = fun;
   }
 
   // What the message of an UndefinedFunctionError adds for the given function,

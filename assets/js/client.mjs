@@ -237,7 +237,7 @@ export default class Client {
   // left to the browser rather than followed here, and where a server of another build's refusal
   // lands, the document it loads being that build's.
   static async fetchPage(toParam, onSuccess, onNotPage) {
-    let pageModule, queryString;
+    let claimedSubReceipts, pageModule, queryString;
 
     if (Type.isAlias(toParam)) {
       pageModule = toParam;
@@ -250,6 +250,10 @@ export default class Client {
     try {
       const pageModuleName = Interpreter.moduleExName(pageModule);
       const url = `/hologram/page/${pageModuleName}${queryString}`;
+
+      // The receipts the request claims, which the page's adds and drops are worked out from. Taken
+      // together with the payload, so that the two hold the same entries.
+      claimedSubReceipts = App.subscriptionReceiptRegistry.claim();
 
       const response = await fetch(url, {
         method: "POST",
@@ -276,11 +280,17 @@ export default class Client {
         // A redirect doesn't name the page it answers for, and a stale one is asked for again.
         payload.fetchedPage = toParam;
 
+        // The mount starts the registry from these (see Hologram.#mountPage).
+        payload.claimedSubReceipts = claimedSubReceipts;
+
         await onSuccess(payload);
       } else {
+        App.subscriptionReceiptRegistry.releaseClaim(claimedSubReceipts);
         await onNotPage();
       }
     } catch (error) {
+      App.subscriptionReceiptRegistry.releaseClaim(claimedSubReceipts);
+
       if (error instanceof HologramRuntimeError) {
         throw error;
       }
@@ -540,23 +550,17 @@ export default class Client {
         action,
         chunks = [],
         identity: replyIdentity,
+        selfEchoChannels: serializedSelfEchoChannels,
         selfEchoes: serializedSelfEchoes,
         status,
         subReceiptAdds: serializedSubReceiptAdds,
         subReceiptDrops: serializedSubReceiptDrops,
+        subReceiptDropsRefused = false,
       } = await response.json();
 
       if (status === 0) {
         $.#failCommand(action);
       }
-
-      const subReceiptAdds = Deserializer.deserialize(serializedSubReceiptAdds);
-
-      const subReceiptDrops = Deserializer.deserialize(
-        serializedSubReceiptDrops,
-      );
-
-      App.subscriptionReceiptRegistry.merge(subReceiptAdds, subReceiptDrops);
 
       const nextAction = Deserializer.deserialize(action);
       const selfEchoes = Deserializer.deserialize(serializedSelfEchoes);
@@ -580,6 +584,17 @@ export default class Client {
         }
 
         return null;
+      }
+
+      // Past the identity check, so that a reply made for another identity changes no receipts
+      // either. A reply whose page has been left changes none: the registry answers for the page
+      // mounted since, whose subscriptions the left page's command knew nothing of.
+      if (!Hologram.isPageLeft(epoch)) {
+        App.subscriptionReceiptRegistry.mergeReply(
+          Deserializer.deserialize(serializedSubReceiptAdds),
+          Deserializer.deserialize(serializedSubReceiptDrops),
+          subReceiptDropsRefused,
+        );
       }
 
       // The command ran as the user the reply's seal names, which a command that signs a user in
@@ -615,14 +630,33 @@ export default class Client {
       // may have survived a navigation (a layout's, say), and nowhere when its target is not on
       // that page, the way SSE skips a pushed action for a cid the page does not hold. The server
       // picked the targets from the subscriptions the command was sent with, so one of them can
-      // be a component only the page since left had.
-      for (const action of Type.listItems(selfEchoes)) {
+      // be a component only the page since left had, or one the page mounted since holds without
+      // the subscription. So once the page the command was sent from has been left, an echo also
+      // needs the receipt for its {channel, target}. While that page is still the one mounted, the
+      // targets are its own subscriptions, and the receipt check is skipped: a receipt another
+      // command's reply carries may still be on its way. A reply from a server of an earlier release
+      // names no channels, and its echoes get the target check alone.
+      const selfEchoChannels =
+        serializedSelfEchoChannels === undefined || !Hologram.isPageLeft(epoch)
+          ? null
+          : Type.listToArray(
+              Deserializer.deserialize(serializedSelfEchoChannels),
+            );
+
+      Type.listToArray(selfEchoes).forEach((action, index) => {
         const target = Erlang_Maps["get/2"](Type.atom("target"), action);
 
-        if (ComponentRegistry.isCidRegistered(target)) {
+        if (
+          ComponentRegistry.isCidRegistered(target) &&
+          (selfEchoChannels === null ||
+            App.subscriptionReceiptRegistry.has(
+              selfEchoChannels[index],
+              target,
+            ))
+        ) {
           Hologram.schedulePushedAction(action, chunks);
         }
-      }
+      });
 
       return null;
     } catch (error) {

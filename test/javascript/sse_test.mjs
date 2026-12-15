@@ -108,6 +108,7 @@ describe("Sse", () => {
     Sse.stabilityTimer = null;
 
     SubscriptionReceiptRegistry.entries.clear();
+    SubscriptionReceiptRegistry.releaseClaims();
 
     mockEventSource = {
       close: sinon.spy(),
@@ -154,6 +155,7 @@ describe("Sse", () => {
     ComponentRegistry.clear();
     Replica.reset();
     SubscriptionReceiptRegistry.entries.clear();
+    SubscriptionReceiptRegistry.releaseClaims();
   });
 
   describe("askForReplica()", () => {
@@ -1974,6 +1976,32 @@ describe("Sse", () => {
       assert.strictEqual(Sse.eventSource, mockEventSource);
     });
 
+    it("puts the refreshed receipts into the claim of a page request on its way", async () => {
+      const staleReceiptA = receipt(Type.atom("room_a"), "page", "stale-token");
+      SubscriptionReceiptRegistry.entries.set(encodedBindingA, staleReceiptA);
+
+      const claim = SubscriptionReceiptRegistry.claim();
+
+      stubHandshakeResponse({refreshedReceipts: Type.list([receiptA])});
+
+      await Sse.connect();
+
+      assert.deepStrictEqual(claim.get(encodedBindingA), receiptA);
+    });
+
+    // The handshake presents what the registry holds, which can include a receipt a late reply of
+    // the left page added after the request.
+    it("leaves out of the claim of a page request on its way a refreshed receipt it doesn't hold", async () => {
+      const claim = SubscriptionReceiptRegistry.claim();
+      SubscriptionReceiptRegistry.entries.set(encodedBindingA, receiptA);
+
+      stubHandshakeResponse({refreshedReceipts: Type.list([receiptA])});
+
+      await Sse.connect();
+
+      assert.isFalse(claim.has(encodedBindingA));
+    });
+
     it("triggers a full reload when every stored receipt was rejected", async () => {
       SubscriptionReceiptRegistry.entries.set(
         "key-a",
@@ -2037,6 +2065,17 @@ describe("Sse", () => {
 
         assert.isFalse(SubscriptionReceiptRegistry.entries.has(refusedKey));
         assert.isTrue(SubscriptionReceiptRegistry.entries.has(keptKey));
+      });
+
+      // A page request on its way claimed it, and the page mounts with what the request claimed.
+      it("drops a refused receipt from the claim of a page request on its way", async () => {
+        const claim = SubscriptionReceiptRegistry.claim();
+
+        stubHandshakeResponse({refreshedReceipts: Type.list()});
+
+        await Sse.connect();
+
+        assert.isFalse(claim.has(refusedKey));
       });
 
       it("keeps a receipt added while the handshake was under way", async () => {
@@ -3337,6 +3376,21 @@ describe("Sse", () => {
       );
     });
 
+    // The page the request brings mounts with what it claimed.
+    it("inserts the entries into the claim of a page request on its way", async () => {
+      stubHandshakeResponse();
+
+      await Sse.connect();
+
+      const claim = SubscriptionReceiptRegistry.claim();
+
+      Sse.eventSource.listeners.add_sub_receipts({
+        data: serializedText(Type.list([receiptA])),
+      });
+
+      assert.deepStrictEqual(claim.get(encodedBindingA), receiptA);
+    });
+
     it("is a no-op when the receipts list is empty", async () => {
       stubHandshakeResponse();
 
@@ -3376,6 +3430,24 @@ describe("Sse", () => {
 
       assert.isFalse(SubscriptionReceiptRegistry.entries.has(encodedBindingA));
       assert.isTrue(SubscriptionReceiptRegistry.entries.has(encodedBindingB));
+    });
+
+    it("purges the named entries from the claim of a page request on its way", async () => {
+      stubHandshakeResponse();
+
+      await Sse.connect();
+
+      SubscriptionReceiptRegistry.entries.set(encodedBindingA, receiptA);
+      SubscriptionReceiptRegistry.entries.set(encodedBindingB, receiptB);
+
+      const claim = SubscriptionReceiptRegistry.claim();
+
+      Sse.eventSource.listeners.drop_sub_receipts({
+        data: serializedText(Type.list([bindingA])),
+      });
+
+      assert.isFalse(claim.has(encodedBindingA));
+      assert.isTrue(claim.has(encodedBindingB));
     });
 
     it("is a no-op when the keys list is empty", async () => {
@@ -3426,6 +3498,37 @@ describe("Sse", () => {
       );
     });
 
+    it("puts the refreshed receipts into the claim of a page request on its way", async () => {
+      stubHandshakeResponse();
+
+      await Sse.connect();
+
+      SubscriptionReceiptRegistry.entries.set(encodedBindingA, staleReceiptA);
+
+      const claim = SubscriptionReceiptRegistry.claim();
+
+      Sse.eventSource.listeners.refresh_sub_receipts({
+        data: serializedText(Type.list([freshReceiptA])),
+      });
+
+      assert.deepStrictEqual(claim.get(encodedBindingA), freshReceiptA);
+    });
+
+    // The connection's bindings can hold one a late reply of the left page added after the request.
+    it("leaves out of the claim of a page request on its way a refreshed receipt it doesn't hold", async () => {
+      stubHandshakeResponse();
+
+      await Sse.connect();
+
+      const claim = SubscriptionReceiptRegistry.claim();
+
+      Sse.eventSource.listeners.refresh_sub_receipts({
+        data: serializedText(Type.list([freshReceiptA])),
+      });
+
+      assert.isFalse(claim.has(encodedBindingA));
+    });
+
     it("is a no-op when the receipts list is empty", async () => {
       stubHandshakeResponse();
 
@@ -3447,7 +3550,7 @@ describe("Sse", () => {
   });
 
   describe("reload event", () => {
-    it("hands the parsed pages, the page shown and the requested page to live reload", async () => {
+    it("hands the parsed pages, the page shown, the requested page and the loading page to live reload", async () => {
       stubHandshakeResponse();
 
       const pageModule = Type.atom("Elixir.MyApp.Page1");
@@ -3456,6 +3559,9 @@ describe("Sse", () => {
       const requestedPageModule = Type.atom("Elixir.MyApp.Page2");
 
       sinon.stub(Hologram, "requestedPageModule").returns(requestedPageModule);
+
+      const loadingPageModule = Type.atom("Elixir.MyApp.Page3");
+      sinon.stub(Hologram, "loadingPageModule").returns(loadingPageModule);
 
       const handleReloadStub = sinon.stub(LiveReload, "handleReload");
 
@@ -3468,6 +3574,7 @@ describe("Sse", () => {
         ["Elixir.MyApp.Page1"],
         pageModule,
         requestedPageModule,
+        loadingPageModule,
       );
     });
 

@@ -21,7 +21,7 @@ defmodule Hologram.Runtime.Serializer do
   data is the term in Hologram's serialization format.
 
   Returns `{:ok, json}`, or `{:error, message}` when the term holds something the format can't
-  carry: a function that is not a named function capture, or an improper list.
+  carry: a function that is not a named function capture.
 
   Values of attributes declared server_only never reach the output: every entity struct in the
   term, at any nesting depth, has them replaced with the `Hologram.Entity.ServerOnly` placeholder
@@ -43,7 +43,7 @@ defmodule Hologram.Runtime.Serializer do
   @doc """
   Serializes the given term into the JSON the client's deserializer reads, raising `ArgumentError`
   when the term holds something the format can't carry: a function that is not a named function
-  capture, or an improper list.
+  capture.
 
   Values of attributes declared server_only never reach the output, as with `serialize/1`.
 
@@ -68,9 +68,8 @@ defmodule Hologram.Runtime.Serializer do
   `serialize!/1`. `Hologram.Runtime.Deserializer.deserialize_stored/1` reads it back.
 
   Raises `ArgumentError` for a term holding what can't be read back as it was: a pid, a port, a
-  reference, a function that is not a capture of a named function of a given module, an improper
-  list, an atom or a capture with a NUL in its name, or a capture with the format's delimiter in its
-  name.
+  reference, a function that is not a capture of a named function of a given module, an atom or a
+  capture with a NUL in its name, or a capture with the format's delimiter in its name.
 
   Differs from what the client gets in that:
   - values of attributes declared server_only are kept
@@ -174,20 +173,25 @@ defmodule Hologram.Runtime.Serializer do
     serialize_string("#{prefix}#{node_str}#{@delimiter}#{segments_str}#{@delimiter}server")
   end
 
-  defp serialize_list_items([], _target), do: []
+  # Returns the items' iodata and the list's tag: "l" for a list that ends in [], "il" for an
+  # improper list, whose last tail is written as its last item. Found in the same walk, so an
+  # improper list costs no extra pass.
+  defp serialize_list_items([], _target), do: {[], "l"}
 
-  defp serialize_list_items([item], target), do: [serialize_term(item, target)]
+  defp serialize_list_items([item | rest], target) do
+    serialized_item = serialize_term(item, target)
 
-  defp serialize_list_items([item | rest], target) when is_list(rest) do
-    [serialize_term(item, target), "," | serialize_list_items(rest, target)]
-  end
+    case rest do
+      [] ->
+        {[serialized_item], "l"}
 
-  defp serialize_list_items(_improper_list, :storage) do
-    raise ArgumentError, message: "can't encode an improper list"
-  end
+      [_head | _tail] ->
+        {serialized_rest, tag} = serialize_list_items(rest, target)
+        {[serialized_item, "," | serialized_rest], tag}
 
-  defp serialize_list_items(_improper_list, :client) do
-    raise ArgumentError, message: "term contains an improper list"
+      tail ->
+        {[serialized_item, ",", serialize_term(tail, target)], "il"}
+    end
   end
 
   defp serialize_map_entry({key, value}, target) do
@@ -263,7 +267,8 @@ defmodule Hologram.Runtime.Serializer do
   end
 
   defp serialize_term(term, target) when is_list(term) do
-    [~s'{"t":"l","d":[', serialize_list_items(term, target), "]}"]
+    {serialized_items, tag} = serialize_list_items(term, target)
+    [~s'{"t":"', tag, ~s'","d":[', serialized_items, "]}"]
   end
 
   defp serialize_term(term, target) when is_map(term) do

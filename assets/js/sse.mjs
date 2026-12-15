@@ -352,7 +352,7 @@ export default class Sse {
       $.receiptsPeriod = IdentityTracker.period;
       $.reloadDeferrals = 0;
 
-      App.subscriptionReceiptRegistry.merge(refreshed, Type.list());
+      App.subscriptionReceiptRegistry.refreshStreamed(refreshed);
       $.heartbeatIntervalMs = heartbeatIntervalMs;
 
       // Still waiting after an answer: it came from a node of an older build during a deploy, or
@@ -405,7 +405,7 @@ export default class Sse {
       $.eventSource.addEventListener("add_sub_receipts", (event) => {
         // eslint-disable-next-line hologram/no-term-field-access -- not a term
         const receipts = Deserializer.deserialize(event.data);
-        App.subscriptionReceiptRegistry.merge(receipts, Type.list());
+        App.subscriptionReceiptRegistry.mergeStreamed(receipts, Type.list());
       });
 
       $.eventSource.addEventListener("broadcast", (event) => {
@@ -460,7 +460,7 @@ export default class Sse {
       $.eventSource.addEventListener("drop_sub_receipts", (event) => {
         // eslint-disable-next-line hologram/no-term-field-access -- not a term
         const keys = Deserializer.deserialize(event.data);
-        App.subscriptionReceiptRegistry.purge(keys);
+        App.subscriptionReceiptRegistry.mergeStreamed(Type.list(), keys);
       });
 
       $.eventSource.addEventListener("heartbeat", () => {
@@ -473,7 +473,7 @@ export default class Sse {
       $.eventSource.addEventListener("refresh_sub_receipts", (event) => {
         // eslint-disable-next-line hologram/no-term-field-access -- not a term
         const refreshed = Deserializer.deserialize(event.data);
-        App.subscriptionReceiptRegistry.merge(refreshed, Type.list());
+        App.subscriptionReceiptRegistry.refreshStreamed(refreshed);
       });
 
       Hologram.dataLayer?.listenToStream($.eventSource);
@@ -484,6 +484,7 @@ export default class Sse {
           JSON.parse(event.data),
           Hologram.pageModule(),
           Hologram.requestedPageModule(),
+          Hologram.loadingPageModule(),
         );
       });
 
@@ -713,12 +714,15 @@ export default class Sse {
       ),
     );
 
-    for (const [key, receipt] of presentedReceipts) {
-      if (
-        !refreshedKeys.has(key) &&
-        App.subscriptionReceiptRegistry.entries.get(key) === receipt
-      ) {
-        App.subscriptionReceiptRegistry.entries.delete(key);
+    // The claims of page requests on their way too, so that the page mounted next doesn't bring
+    // them back (see SubscriptionReceiptRegistry.claim).
+    const registry = App.subscriptionReceiptRegistry;
+
+    for (const entries of [registry.entries, ...registry.claims]) {
+      for (const [key, receipt] of presentedReceipts) {
+        if (!refreshedKeys.has(key) && entries.get(key) === receipt) {
+          entries.delete(key);
+        }
       }
     }
   }

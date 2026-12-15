@@ -36,8 +36,11 @@ const HAND_OVER_PAUSE_MS = 10;
 // of the action running now": an action that awaits is still open while another runs, so a stack
 // would hand the resuming action whichever batch started while it was away - its writes would join
 // that one, and its close would seal it. The slot is emptied where an action stops running and put
-// back when it resumes, which is the whole of carryAcrossSuspension - so a write, a close and a
-// discard all reach the batch of the action that asked for them, whatever else began meanwhile.
+// back when it resumes (see suspend and resume) - so a write, a close and a discard all reach the
+// batch of the action that asked for them, whatever else began meanwhile. That rests on the action
+// lock (see ActionLock): an action holds the slot from its start until it stops at Task.await/1 or
+// ends, and no other action runs meanwhile, even while it pauses at the other awaits of waiting
+// code.
 export default class Batches {
   // Sealed and waiting to ship, oldest first.
   static pending = [];
@@ -54,8 +57,6 @@ export default class Batches {
   // say the batch was ever there.
   static #answered = new Set();
 
-  // The batch of the action running right now, and nothing when no action is - a write outside an
-  // action has nowhere to belong.
   // The tries a batch nobody answered has had so far, which is what the next delay is computed
   // from. Back to nothing the moment any batch is answered - a server that is answering again
   // has earned the short delay, whatever it cost to reach it.
@@ -72,6 +73,8 @@ export default class Batches {
   // (see flush).
   static #retryFor = null;
 
+  // The batch of the action running right now, and nothing when no action is - a write outside an
+  // action has nowhere to belong.
   static #running = null;
 
   // Batches of another user still on their way into the store. They have left the queue, and a page
@@ -117,10 +120,6 @@ export default class Batches {
   // adopts against these (see #readQueue). One read at a time: the drain makes them all.
   static #landings = null;
 
-  // An action that awaits stops running, and another action may run to completion before it comes
-  // back - so the batch it opened is taken out of the slot here and put back in the turn it
-  // resumes, before any of its remaining code runs. Task.await/1 is the only place an action stops:
-  // every JS promise reaching Elixir is boxed as a Task, and nothing else unwraps one.
   // Batches this tab did not make, taken up as its own: the ones a previous page load left behind,
   // and the ones another tab of this browser has filed since. Into the queue, so they ship, and
   // into the overlay, so their rows are on the screen before anything is sent - which is what makes
@@ -203,32 +202,19 @@ export default class Batches {
     }
   }
 
-  static carryAcrossSuspension(promise) {
-    const batch = Batches.#running;
-
-    // Registered before the slot is emptied, so nothing that is not really a promise empties it -
-    // the action stays running and its raise still reaches its own writes. The callback cannot run
-    // before this returns, since a settled promise still calls back in a later turn.
-    const carried = promise.finally(() => {
-      Batches.#running = batch;
-    });
-
-    Batches.#running = null;
-
-    return carried;
-  }
-
   // Seals the batch the action opened, or drops it when the action wrote nothing - a sequence
   // number is spent only by a batch that will ship. Answers the sealed batch, or nothing when
-  // there was nothing to seal.
-  static close() {
-    const batch = Batches.#running;
-
+  // there was nothing to seal. The action names its own batch, so the close reaches it whatever the
+  // slot holds.
+  static close(batch = Batches.#running) {
     if (batch === null) {
       return null;
     }
 
-    Batches.#running = null;
+    if (Batches.#running === batch) {
+      Batches.#running = null;
+    }
+
     Batches.#releasedOpen.delete(batch);
 
     if (batch.writes.length === 0) {
@@ -413,12 +399,14 @@ export default class Batches {
   }
 
   // Everything the action wrote goes away, which is what a raise has to mean: an action's writes
-  // land together or not at all, and dropping the layer is the whole of putting them back.
-  static discard() {
-    const batch = Batches.#running;
-
+  // land together or not at all, and dropping the layer is the whole of putting them back. Like
+  // close, for the batch the action names.
+  static discard(batch = Batches.#running) {
     if (batch !== null) {
-      Batches.#running = null;
+      if (Batches.#running === batch) {
+        Batches.#running = null;
+      }
+
       Batches.#releasedOpen.delete(batch);
 
       Overlay.remove(batch);
@@ -1165,6 +1153,12 @@ export default class Batches {
     Overlay.reset();
   }
 
+  // Puts back the batch of an action that resumes after it stopped at Task.await/1 (see
+  // ActionLock), before any of its remaining code runs.
+  static resume(batch) {
+    Batches.#running = batch;
+  }
+
   // What an answer does to the batch it names, wherever that batch is held.
   //
   // Written once and reached two ways: by the tab that sent the batch, and by every other tab of
@@ -1226,6 +1220,12 @@ export default class Batches {
   // batch in the shared queue, which removes the case rather than detecting it.
   static resumeFrom(seq) {
     Batches.#seq = Math.max(Batches.#seq, seq);
+  }
+
+  // Takes the batch of an action that stops at Task.await/1 out of the slot, since another action
+  // may run in full before this one resumes (see ActionLock).
+  static suspend() {
+    Batches.#running = null;
   }
 
   // See open().

@@ -3,6 +3,7 @@
 import {
   assert,
   assertBoxedError,
+  buildCantWaitErrorMsg,
   contextFixture,
   defineRuntimeGlobals,
   setDataLayer,
@@ -3628,6 +3629,117 @@ describe("Renderer derived fields", () => {
       assert.strictEqual(
         fieldOf(registeredProps(), "current_user"),
         previousUser,
+      );
+    });
+  });
+
+  // Client-only, with no Elixir counterpart - nothing on the server waits. Code here calls a
+  // function that awaits a task when it returns a promise.
+  describe("code that can't wait", () => {
+    it("raises on a derived field whose function waits", () => {
+      defineComponent("MyApp.WaitingField", {
+        derived: [
+          derivedEntry("value", Type.atom("any"), [], async () =>
+            Type.integer(1),
+          ),
+        ],
+      });
+
+      assertBoxedError(
+        () => render(componentNode("MyApp.WaitingField")),
+        "Hologram.MisuseError",
+        buildCantWaitErrorMsg(
+          "derived field :value in MyApp.WaitingField",
+          "a derived field can't wait for it",
+        ),
+      );
+    });
+
+    it("raises on a __derived__/0 that waits", () => {
+      defineComponent("MyApp.WaitingDerived", {});
+
+      // The __derived__/0 of a module with a field whose function awaits is itself a function that
+      // waits, since it holds a capture of the field's function.
+      defineFunction("MyApp.WaitingDerived", "__derived__", 0, async () =>
+        Type.list(),
+      );
+
+      assertBoxedError(
+        () => render(componentNode("MyApp.WaitingDerived")),
+        "Hologram.MisuseError",
+        buildCantWaitErrorMsg(
+          "a derived field in MyApp.WaitingDerived",
+          "a derived field can't wait for it",
+        ),
+      );
+    });
+
+    it("raises on an init/2 that waits", () => {
+      defineComponent("MyApp.WaitingInit", {
+        init: async (_props, component) => component,
+      });
+
+      assertBoxedError(
+        () => render(statefulNode("MyApp.WaitingInit")),
+        "Hologram.MisuseError",
+        buildCantWaitErrorMsg(
+          "MyApp.WaitingInit.init/2",
+          "init/2 can't wait for it",
+        ),
+      );
+    });
+
+    it("raises on a template that waits", () => {
+      defineComponent("MyApp.WaitingTemplate", {
+        template: async (_vars) => Type.list(),
+      });
+
+      assertBoxedError(
+        () => render(componentNode("MyApp.WaitingTemplate")),
+        "Hologram.MisuseError",
+        buildCantWaitErrorMsg(
+          "the template of MyApp.WaitingTemplate",
+          "a template can't wait for it",
+        ),
+      );
+    });
+
+    it("raises on a template/0 that waits", () => {
+      defineComponent("MyApp.WaitingTemplateFunction", {});
+
+      // The template/0 of a template that awaits is itself a function that waits.
+      Interpreter.defineElixirFunction(
+        "MyApp.WaitingTemplateFunction",
+        "template",
+        0,
+        "public",
+        [
+          {
+            params: (_context) => [],
+            guards: [],
+            body: async (moduleContext) =>
+              Type.anonymousFunction(
+                1,
+                [
+                  {
+                    params: (_context) => [Type.variablePattern("vars")],
+                    guards: [],
+                    body: async (_context) => Type.list(),
+                  },
+                ],
+                moduleContext,
+              ),
+          },
+        ],
+      );
+
+      assertBoxedError(
+        () => render(componentNode("MyApp.WaitingTemplateFunction")),
+        "Hologram.MisuseError",
+        buildCantWaitErrorMsg(
+          "the template of MyApp.WaitingTemplateFunction",
+          "a template can't wait for it",
+        ),
       );
     });
   });

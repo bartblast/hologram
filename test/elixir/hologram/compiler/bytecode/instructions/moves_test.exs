@@ -4,10 +4,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
 
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.Instructions.Calls
   alias Hologram.Compiler.Bytecode.Instructions.Moves
-  alias Hologram.Test.BytecodeRunner
 
-  @families [Moves, BytecodeRunner.Return]
+  @families [Moves, Calls]
 
   # A fun needs a module in its context, or Interpreter.inspect/1 crashes on it.
   @context_js ~s/Interpreter.buildContext({module: Type.alias("MovesTest")})/
@@ -378,8 +378,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
       assert_runs_like_beam(source, [{:int, [1, 2]}, {:int, [1, :a]}, {:int, [:a, 2]}], tmp_dir)
     end
 
-    # A boolean result folds into a bif (#2279), so the comparisons return yes or no. Maps, funs,
-    # ports and refs are left out: the runtime can't order them yet (#1821).
+    # A boolean result folds into a bif, which calls_test.exs covers, so the comparisons return yes
+    # or no. Maps, funs, ports and refs are left out: the runtime can't order them yet (#1821).
     test "comparisons", %{tmp_dir: tmp_dir} do
       source = """
       -module(moves_test_compare).
@@ -507,7 +507,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
       assert_runs_like_beam(source, calls, tmp_dir)
     end
 
-    # The compiler emits swap only before calls (#2279).
+    # The compiler emits swap only before calls, so the apply test in calls_test.exs runs real ones.
     test "swap", %{tmp_dir: tmp_dir} do
       first = %{function([{:swap, {:x, 0}, {:x, 1}}], 2) | name: :first}
       moved = [{:swap, {:x, 0}, {:x, 1}}, {:move, {:x, 1}, {:x, 0}}]

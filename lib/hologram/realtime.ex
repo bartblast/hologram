@@ -146,7 +146,18 @@ defmodule Hologram.Realtime do
   # must invoke this BEFORE `flush_broadcasts/1` clears the broadcasts queue.
   @doc false
   @spec get_self_echoes(Server.t(), [tuple]) :: [Action.t()]
-  def get_self_echoes(%Server{broadcasts: broadcasts} = server, subscriptions) do
+  def get_self_echoes(%Server{} = server, subscriptions) do
+    server
+    |> get_self_echoes_with_channels(subscriptions)
+    |> Enum.map(fn {_channel, action} -> action end)
+  end
+
+  # Like get_self_echoes/2, but pairs each `%Action{}` with the channel of the broadcast it
+  # echoes, in the same order. A command reply sends the channels along, so that the client
+  # delivers an echo only where the tab still holds the {channel, target} subscription.
+  @doc false
+  @spec get_self_echoes_with_channels(Server.t(), [tuple]) :: [{term, Action.t()}]
+  def get_self_echoes_with_channels(%Server{broadcasts: broadcasts} = server, subscriptions) do
     own_identities = identity_channels_for(server)
 
     broadcasts
@@ -157,7 +168,9 @@ defmodule Hologram.Realtime do
     |> Enum.flat_map(fn %Broadcast{} = entry ->
       for {ch, cid} <- subscriptions,
           ch == entry.channel,
-          do: %Action{name: entry.action_name, params: Map.new(entry.params), target: cid}
+          do:
+            {entry.channel,
+             %Action{name: entry.action_name, params: Map.new(entry.params), target: cid}}
     end)
   end
 

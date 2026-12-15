@@ -1994,9 +1994,14 @@ defmodule Hologram.Migration do
     |> validate_storable_value!()
   end
 
-  defp validate_storable_value!(list) when is_list(list) do
-    Enum.each(list, &validate_storable_value!/1)
+  # Walked cell by cell rather than through Enum, which raises on an improper list, and its last
+  # tail is checked like any value.
+  defp validate_storable_value!([head | tail]) do
+    validate_storable_value!(head)
+    validate_storable_value!(tail)
   end
+
+  defp validate_storable_value!([]), do: :ok
 
   defp validate_storable_value!(tuple) when is_tuple(tuple) do
     tuple

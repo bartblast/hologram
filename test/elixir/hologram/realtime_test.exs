@@ -581,6 +581,41 @@ defmodule Hologram.RealtimeTest do
     end
   end
 
+  describe "get_self_echoes_with_channels/2" do
+    test "pairs each self-echo with its broadcast's channel, in call order" do
+      server = %Server{
+        instance_id: "originator",
+        subscriptions: [{{:room, 1}, "msgs"}, {{:room, 2}, "sidebar"}],
+        broadcasts: [
+          %Broadcast{channel: {:room, 2}, action_name: :second, params: %{}},
+          %Broadcast{channel: {:room, 1}, action_name: :first, params: %{}}
+        ]
+      }
+
+      assert get_self_echoes_with_channels(server, server.subscriptions) == [
+               {{:room, 1}, %Action{name: :first, params: %{}, target: "msgs"}},
+               {{:room, 2}, %Action{name: :second, params: %{}, target: "sidebar"}}
+             ]
+    end
+
+    test "leaves out a broadcast whose except covers the originator" do
+      server = %Server{
+        instance_id: "originator",
+        subscriptions: [{{:room, 42}, "msgs"}],
+        broadcasts: [
+          %Broadcast{
+            channel: {:room, 42},
+            action_name: :append,
+            params: %{},
+            except: [{:instance, "originator"}]
+          }
+        ]
+      }
+
+      assert get_self_echoes_with_channels(server, server.subscriptions) == []
+    end
+  end
+
   describe "identity_topic/2" do
     test "encodes the kind and the id" do
       assert identity_topic(:user, 7) == "hologram:channel:user:7"

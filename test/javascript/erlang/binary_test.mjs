@@ -3,10 +3,18 @@
 import {
   assert,
   assertBoxedError,
+  assertBoxedErrorAsync,
   assertBoxedStrictEqual,
+  assertCallbackCantWaitError,
+  asyncFunFixture,
+  waitingFunFixture,
   buildArgumentErrorMsg,
+  buildCantWaitErrorMsg,
+  callsInOrder,
+  catchAsync,
   contextFixture,
   defineRuntimeGlobals,
+  syncFunFixture,
 } from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
@@ -1755,6 +1763,17 @@ describe("Erlang_Binary", () => {
         ),
       ]);
     });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("raises when the fun waits", () => {
+      const fun = waitingFunFixture(["matched"], (_context) =>
+        Bitstring.fromText("x"),
+      );
+
+      assertCallbackCantWaitError(() =>
+        replace(Bitstring.fromText("abc"), Bitstring.fromText("b"), fun),
+      );
+    });
   });
 
   describe("replace/4", () => {
@@ -2827,6 +2846,308 @@ describe("Erlang_Binary", () => {
         binaryErrorFrame(
           "replace",
           Type.list([subject, pattern, replacement, options]),
+        ),
+      ]);
+    });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("raises when the fun waits", () => {
+      const fun = waitingFunFixture(["matched"], (_context) =>
+        Bitstring.fromText("x"),
+      );
+
+      assertCallbackCantWaitError(() =>
+        Erlang_Binary["replace/4"](
+          Bitstring.fromText("abc"),
+          Bitstring.fromText("b"),
+          fun,
+          Type.list(),
+        ),
+      );
+    });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    it("passes on the can't-wait error a callback inside the fun raises", () => {
+      const inner = waitingFunFixture(["matched"], (_context) =>
+        Bitstring.fromText("x"),
+      );
+
+      const fun = syncFunFixture(["matched"], (_context) =>
+        Interpreter.raiseCallbackCantWaitError(
+          Promise.resolve(),
+          inner,
+          null,
+          0,
+        ),
+      );
+
+      assertCallbackCantWaitError(() =>
+        Erlang_Binary["replace/4"](
+          Bitstring.fromText("abc"),
+          Bitstring.fromText("b"),
+          fun,
+          Type.list(),
+        ),
+      );
+    });
+  });
+
+  // The server has no async version, so these have no Elixir consistency
+  // tests: the sync version's tests cover the behavior the two share.
+  describe("replace@async/3", () => {
+    const replace = Erlang_Binary["replace@async/3"];
+
+    const bracket = (context) =>
+      Bitstring.fromText("[" + context.vars.matched.text + "]");
+
+    const subject = Bitstring.fromText("abcabc");
+    const pattern = Bitstring.fromText("b");
+
+    it("replaces with a binary", async () => {
+      const result = await replace(subject, pattern, Bitstring.fromText("X"));
+
+      assertBoxedStrictEqual(result, Bitstring.fromText("aXcabc"));
+    });
+
+    it("waits for a callback that returns a promise", async () => {
+      const calls = [];
+      const replacement = asyncFunFixture(["matched"], bracket, calls);
+      const result = await replace(subject, pattern, replacement);
+
+      assertBoxedStrictEqual(result, Bitstring.fromText("a[b]cabc"));
+
+      assert.deepStrictEqual(
+        calls.map(([event, matched]) => [event, matched.text]),
+        callsInOrder(["b"]),
+      );
+    });
+
+    it("raises ArgumentError if the callback raises", async () => {
+      const replacement = asyncFunFixture(["matched"], (_context) =>
+        Interpreter.raiseError("RuntimeError", "boom"),
+      );
+
+      await assertBoxedErrorAsync(
+        () => replace(subject, pattern, replacement),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error frame carries the callback for a raise before any call of it", async () => {
+      const replacement = asyncFunFixture(["matched"], bracket);
+      const caught = await catchAsync(() =>
+        replace(atomAbc, pattern, replacement),
+      );
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame("replace", Type.list([atomAbc, pattern, replacement])),
+      ]);
+    });
+
+    it("error frame carries args and error_info", async () => {
+      const replacement = asyncFunFixture(["matched"], (_context) => atomAbc);
+      const caught = await catchAsync(() =>
+        replace(subject, pattern, replacement),
+      );
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame("replace", Type.list([subject, pattern, replacement])),
+      ]);
+    });
+  });
+
+  describe("replace@async/4", () => {
+    const replace = Erlang_Binary["replace@async/4"];
+
+    const bracket = (context) =>
+      Bitstring.fromText("[" + context.vars.matched.text + "]");
+
+    const subject = Bitstring.fromText("abcabc");
+    const pattern = Bitstring.fromText("b");
+    const global = Type.list([Type.atom("global")]);
+
+    // The calls log with each match as text, since how a match keeps its
+    // bytes is not part of what it is.
+    const callTexts = (calls) =>
+      calls.map(([event, matched]) => [event, matched.text]);
+
+    it("replaces with a binary", async () => {
+      const result = await replace(
+        subject,
+        pattern,
+        Bitstring.fromText("X"),
+        global,
+      );
+
+      assertBoxedStrictEqual(result, Bitstring.fromText("aXcaXc"));
+    });
+
+    it("replaces with a callback that returns a value", async () => {
+      const replacement = syncFunFixture(["matched"], bracket);
+      const result = await replace(subject, pattern, replacement, Type.list());
+
+      assertBoxedStrictEqual(result, Bitstring.fromText("a[b]cabc"));
+    });
+
+    it("waits for each callback that returns a promise", async () => {
+      const calls = [];
+      const replacement = asyncFunFixture(["matched"], bracket, calls);
+      const result = await replace(subject, pattern, replacement, global);
+
+      assertBoxedStrictEqual(result, Bitstring.fromText("a[b]ca[b]c"));
+
+      assert.deepStrictEqual(callTexts(calls), callsInOrder(["b", "b"]));
+    });
+
+    it("passes each match to its callback in order", async () => {
+      const matches = [];
+
+      const replacement = asyncFunFixture(["matched"], (context) => {
+        matches.push(context.vars.matched.text);
+        return Bitstring.fromText(String(matches.length));
+      });
+
+      const result = await replace(
+        Bitstring.fromText("a-b-c"),
+        Type.list([Bitstring.fromText("a"), Bitstring.fromText("c")]),
+        replacement,
+        global,
+      );
+
+      assert.deepStrictEqual(matches, ["a", "c"]);
+      assertBoxedStrictEqual(result, Bitstring.fromText("1-b-2"));
+    });
+
+    it("doesn't call the callback when nothing matches", async () => {
+      const calls = [];
+      const replacement = asyncFunFixture(["matched"], bracket, calls);
+
+      const result = await replace(
+        subject,
+        Bitstring.fromText("x"),
+        replacement,
+        global,
+      );
+
+      assertBoxedStrictEqual(result, subject);
+      assert.deepStrictEqual(calls, []);
+    });
+
+    it("raises ArgumentError if the callback resolves to a non-binary", async () => {
+      const replacement = asyncFunFixture(["matched"], (_context) => atomAbc);
+
+      await assertBoxedErrorAsync(
+        () => replace(subject, pattern, replacement, global),
+        "ArgumentError",
+        buildArgumentErrorMsg(4, "invalid options"),
+      );
+    });
+
+    it("raises ArgumentError if the callback raises", async () => {
+      const replacement = asyncFunFixture(["matched"], (_context) =>
+        Interpreter.raiseError("RuntimeError", "boom"),
+      );
+
+      await assertBoxedErrorAsync(
+        () => replace(subject, pattern, replacement, global),
+        "ArgumentError",
+        buildArgumentErrorMsg(4, "invalid options"),
+      );
+    });
+
+    it("passes on the can't-wait error a callback inside the callback raises", async () => {
+      const inner = asyncFunFixture(["matched"], bracket);
+
+      const replacement = asyncFunFixture(["matched"], (_context) =>
+        Interpreter.raiseCallbackCantWaitError(
+          Promise.resolve(),
+          inner,
+          null,
+          0,
+        ),
+      );
+
+      await assertBoxedErrorAsync(
+        () => replace(subject, pattern, replacement, global),
+        "Hologram.MisuseError",
+        buildCantWaitErrorMsg(
+          "the anonymous function in MyModule",
+          "it was called from code that can't wait for it",
+        ),
+      );
+    });
+
+    it("stops calling the callback after the one that raises", async () => {
+      const calls = [];
+
+      const replacement = asyncFunFixture(
+        ["matched"],
+        (_context) => Interpreter.raiseError("RuntimeError", "boom"),
+        calls,
+      );
+
+      await catchAsync(() => replace(subject, pattern, replacement, global));
+
+      assert.deepStrictEqual(callTexts(calls), callsInOrder(["b"]));
+    });
+
+    it("raises ArgumentError without calling the callback if the options are invalid", async () => {
+      const calls = [];
+      const replacement = asyncFunFixture(["matched"], bracket, calls);
+
+      await assertBoxedErrorAsync(
+        () => replace(subject, pattern, replacement, atomAbc),
+        "ArgumentError",
+        buildArgumentErrorMsg(4, "invalid options"),
+      );
+
+      assert.deepStrictEqual(calls, []);
+    });
+
+    it("error frame carries the callback for a raise before any call of it", async () => {
+      const replacement = asyncFunFixture(["matched"], bracket);
+      const caught = await catchAsync(() =>
+        replace(subject, pattern, replacement, atomAbc),
+      );
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame(
+          "replace",
+          Type.list([subject, pattern, replacement, atomAbc]),
+          "badopt",
+        ),
+      ]);
+    });
+
+    it("error frame carries the callback for a callback that resolves to a non-binary", async () => {
+      const replacement = asyncFunFixture(["matched"], (_context) => atomAbc);
+
+      const caught = await catchAsync(() =>
+        replace(subject, pattern, replacement, global),
+      );
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame(
+          "replace",
+          Type.list([subject, pattern, replacement, global]),
+        ),
+      ]);
+    });
+
+    it("error frame carries the callback for a raising callback", async () => {
+      const replacement = asyncFunFixture(["matched"], (_context) =>
+        Interpreter.raiseError("RuntimeError", "boom"),
+      );
+
+      const caught = await catchAsync(() =>
+        replace(subject, pattern, replacement, global),
+      );
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame(
+          "replace",
+          Type.list([subject, pattern, replacement, global]),
         ),
       ]);
     });

@@ -1,0 +1,813 @@
+defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
+  use Hologram.Test.BasicCase, async: true
+  import Hologram.Test.BytecodeRunner
+
+  alias Hologram.Compiler.Bytecode
+  alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.Instructions.Calls
+  alias Hologram.Compiler.Bytecode.Instructions.Moves
+
+  @families [Moves, Calls]
+
+  defp beam_file(module, functions) do
+    %BeamFile{
+      module: module,
+      exports: MapSet.new(functions, &{&1.name, &1.arity}),
+      functions: functions
+    }
+  end
+
+  defp function(name, arity, entry, body, location \\ nil) do
+    %{name: name, arity: arity, entry: entry, fail: entry - 1, location: location, body: body}
+  end
+
+  # f/1 with the given body, and g/1, which returns its arg.
+  defp compile(body, location \\ nil) do
+    :m
+    |> beam_file([function(:f, 1, 2, body, location), function(:g, 1, 4, [:return])])
+    |> Bytecode.compile(@families)
+  end
+
+  defp assert_keys(binary, keys) do
+    used = instruction_keys(binary)
+    assert Enum.all?(keys, &(&1 in used)), "#{inspect(keys)} not all in #{inspect(used)}"
+  end
+
+  describe "encoding" do
+    test "return" do
+      assert compile([:return]) ==
+               normalize_newlines("""
+               (() => {
+               const f0 = Interpreter.defineErlangFunction("m", "f", 1, (x0) => {
+               return x0;
+               });
+               const f1 = Interpreter.defineErlangFunction("m", "g", 1, (x0) => {
+               return x0;
+               });
+               })();
+               """)
+    end
+
+    test "call to another local function" do
+      assert compile([{:call, 1, {:m, :g, 1}}, :return]) =~
+               "(x0) => {\nx0 = f1(x0);\nreturn x0;\n});\n"
+    end
+
+    test "call_last and call_only to another local function" do
+      for instruction <- [{:call_last, 1, {:m, :g, 1}, 2}, {:call_only, 1, {:m, :g, 1}}] do
+        assert compile([instruction]) =~ "(x0) => {\nreturn f1(x0);\n});\n"
+      end
+    end
+
+    test "a call of arity 0 passes no args and records x0" do
+      js =
+        :m
+        |> beam_file([
+          function(:f, 0, 2, [{:call, 0, {:m, :g, 0}}, :return]),
+          function(:g, 0, 4, [{:move, {:atom, :a}, {:x, 0}}, :return])
+        ])
+        |> Bytecode.compile(@families)
+
+      assert js =~ "\"f\", 0, () => {\nlet x0;\nx0 = f1();\nreturn x0;\n});\n"
+    end
+
+    test "a call with several args records them" do
+      js =
+        :m
+        |> beam_file([
+          function(:f, 0, 2, [{:call, 3, {:m, :g, 3}}, :return]),
+          function(:g, 3, 4, [:return])
+        ])
+        |> Bytecode.compile(@families)
+
+      assert js =~ "\"f\", 0, () => {\nlet x0, x1, x2;\nx0 = f1(x0, x1, x2);\n"
+    end
+
+    test "a self tail call jumps to the entry label" do
+      for instruction <- [{:call_only, 1, {:m, :f, 1}}, {:call_last, 1, {:m, :f, 1}, 1}] do
+        assert compile([instruction], {~c"m.erl", 5}) =~
+                 normalize_newlines("""
+                 (x0) => {
+                 let label = 2;
+                 body: for (;;) {
+                 switch (label) {
+                 case 2:
+                 {label = 2; continue body;}
+                 }
+                 }
+                 });
+                 """)
+      end
+    end
+
+    test "a tail call to a same-named function of another arity is a plain call" do
+      js =
+        :m
+        |> beam_file([
+          function(:f, 1, 2, [{:call_only, 2, {:m, :f, 2}}]),
+          function(:f, 2, 4, [:return])
+        ])
+        |> Bytecode.compile(@families)
+
+      assert js =~ "(x0) => {\nlet x1;\nreturn f1(x0, x1);\n});\n"
+    end
+
+    # erlang:is_builtin/3 holds for erts_debug:copy_shared/2, so it has no JS name.
+    test "a local call to a function the BEAM implements in C goes through the module proxy" do
+      js =
+        :erts_debug
+        |> beam_file([
+          function(:f, 2, 2, [{:call, 2, {:erts_debug, :copy_shared, 2}}, :return]),
+          function(:copy_shared, 2, 4, [:return])
+        ])
+        |> Bytecode.compile(@families)
+
+      assert js =~ ~s/\nx0 = Erlang_Erts_Debug["copy_shared\/2"](x0, x1);\n/
+    end
+
+    test "a call writes the location first when it is set" do
+      js = compile([{:call, 1, {:m, :g, 1}}, {:call_only, 1, {:m, :g, 1}}], {~c"dir/m.erl", 7})
+
+      assert js =~
+               ~s/(x0) => {\nInterpreter.setFrameLocation("dir\/m.erl", 7);\nx0 = f1(x0);\n/ <>
+                 ~s/Interpreter.setFrameLocation("dir\/m.erl", 7);\nreturn f1(x0);\n});\n/
+    end
+
+    test "a line instruction sets the location of the calls after it" do
+      body = [
+        {:line, [{:location, ~c"m.erl", 3}]},
+        {:call, 1, {:m, :g, 1}},
+        {:line, []},
+        {:call, 1, {:m, :g, 1}},
+        :return
+      ]
+
+      assert compile(body) =~
+               ~s/(x0) => {\nInterpreter.setFrameLocation("m.erl", 3);\nx0 = f1(x0);\n/ <>
+                 "x0 = f1(x0);\nreturn x0;\n});\n"
+    end
+
+    test "call_ext" do
+      assert compile([{:call_ext, 1, {:extfunc, :lists, :reverse, 1}}, :return]) =~
+               ~s/(x0) => {\nx0 = Erlang_Lists["reverse\/1"](x0);\nreturn x0;\n});\n/
+    end
+
+    test "call_ext_last and call_ext_only" do
+      for instruction <- [
+            {:call_ext_last, 1, {:extfunc, :lists, :reverse, 1}, 2},
+            {:call_ext_only, 1, {:extfunc, :lists, :reverse, 1}}
+          ] do
+        assert compile([instruction]) =~
+                 ~s/(x0) => {\nreturn Erlang_Lists["reverse\/1"](x0);\n});\n/
+      end
+    end
+
+    test "an external call to an Elixir module" do
+      assert compile([{:call_ext_only, 1, {:extfunc, :"Elixir.Enum", :reverse, 1}}]) =~
+               ~s/\nreturn Elixir_Enum["reverse\/1"](x0);\n/
+    end
+
+    test "an external call to a function whose name needs escaping, with several args" do
+      assert compile([{:call_ext, 2, {:extfunc, :erlang, :"=:=", 2}}, :return]) =~
+               ~s/(x0) => {\nlet x1;\nx0 = Erlang["=:=\/2"](x0, x1);\n/
+    end
+
+    test "an external call of arity 0 passes no args and records x0" do
+      js =
+        :m
+        |> beam_file([
+          function(:f, 0, 2, [{:call_ext, 0, {:extfunc, :erlang, :self, 0}}, :return])
+        ])
+        |> Bytecode.compile(@families)
+
+      assert js =~ ~s/"f", 0, () => {\nlet x0;\nx0 = Erlang["self\/0"]();\nreturn x0;\n});\n/
+    end
+
+    test "an external call writes the location first when it is set" do
+      body = [
+        {:call_ext, 1, {:extfunc, :lists, :reverse, 1}},
+        {:call_ext_only, 1, {:extfunc, :lists, :reverse, 1}}
+      ]
+
+      assert compile(body, {~c"m.erl", 9}) =~
+               ~s/(x0) => {\nInterpreter.setFrameLocation("m.erl", 9);\n/ <>
+                 ~s/x0 = Erlang_Lists["reverse\/1"](x0);\n/ <>
+                 ~s/Interpreter.setFrameLocation("m.erl", 9);\n/ <>
+                 ~s/return Erlang_Lists["reverse\/1"](x0);\n});\n/
+    end
+
+    test "apply" do
+      assert compile([{:apply, 1}, :return], {~c"m.erl", 4}) =~
+               ~s/(x0) => {\nlet x1, x2;\nInterpreter.setFrameLocation("m.erl", 4);\n/ <>
+                 ~s/x0 = Erlang["apply\/3"](x1, x2, Type.list([x0]));\nreturn x0;\n});\n/
+    end
+
+    test "apply_last" do
+      assert compile([{:apply_last, 1, 2}]) =~
+               ~s/(x0) => {\nlet x1, x2;\n/ <>
+                 ~s/return Erlang["apply\/3"](x1, x2, Type.list([x0]));\n});\n/
+    end
+
+    test "apply with no args" do
+      assert compile([{:apply, 0}, :return]) =~
+               ~s/\nx0 = Erlang["apply\/3"](x0, x1, Type.list([]));\n/
+    end
+
+    test "frame instructions leave no output and no blank line" do
+      body = [
+        {:allocate, 1, 1},
+        {:allocate_zero, 1, 1},
+        {:allocate_heap, 1, 2, 1},
+        {:allocate_heap_zero, 1, 2, 1},
+        {:test_heap, 2, 1},
+        {:test_heap, {:alloc, [words: 2, floats: 1]}, 1},
+        {:init_yregs, {:list, [{:y, 0}]}},
+        {:deallocate, 1},
+        :return
+      ]
+
+      assert compile(body) =~ "(x0) => {\nreturn x0;\n});\n"
+    end
+
+    test "trim moves the remaining y registers down" do
+      assert compile([{:trim, 2, 2}, :return]) =~
+               "(x0) => {\nlet y0, y1, y2, y3;\ny0 = y2; y1 = y3;\nreturn x0;\n});\n"
+    end
+
+    test "trim with nothing remaining leaves no output" do
+      assert compile([{:trim, 1, 0}, :return]) =~ "(x0) => {\nreturn x0;\n});\n"
+    end
+
+    test "bif0 writes no location" do
+      assert compile([{:bif, :node, :nofail, [], {:x, 0}}, :return], {~c"m.erl", 5}) =~
+               ~s/(x0) => {\nx0 = Erlang["node\/0"]();\nreturn x0;\n});\n/
+    end
+
+    test "bif in a body writes the location first" do
+      body = [{:bif, :element, {:f, 0}, [{:integer, 1}, {:x, 0}], {:x, 1}}, :return]
+
+      assert compile(body, {~c"m.erl", 6}) =~
+               ~s/(x0) => {\nlet x1;\nInterpreter.setFrameLocation("m.erl", 6);\n/ <>
+                 ~s/x1 = Erlang["element\/2"](c0, x0);\nreturn x0;\n});\n/
+    end
+
+    test "bif in a body without a location" do
+      assert compile([{:bif, :length, {:f, 0}, [{:x, 0}], {:x, 0}}, :return]) =~
+               ~s/(x0) => {\nx0 = Erlang["length\/1"](x0);\nreturn x0;\n});\n/
+    end
+
+    test "bif with a fail label jumps there on a boxed error only" do
+      body = [
+        {:bif, :length, {:f, 3}, [{:x, 0}], {:x, 1}},
+        :return,
+        {:label, 3},
+        {:move, {:atom, :short}, {:x, 0}},
+        :return
+      ]
+
+      assert compile(body, {~c"m.erl", 7}) =~
+               ~s/case 2:\ntry { x1 = Erlang["length\/1"](x0); } catch (error) { / <>
+                 "if (!(error instanceof HologramBoxedError)) throw error; " <>
+                 "{label = 3; continue body;} }\nreturn x0;\ncase 3:\n"
+    end
+
+    test "gc_bif in a body writes the location first" do
+      body = [{:gc_bif, :+, {:f, 0}, 2, [{:x, 0}, {:integer, 1}], {:x, 0}}, :return]
+
+      assert compile(body, {~c"m.erl", 8}) =~
+               ~s/(x0) => {\nInterpreter.setFrameLocation("m.erl", 8);\n/ <>
+                 ~s/x0 = Erlang["+\/2"](x0, c0);\nreturn x0;\n});\n/
+    end
+
+    test "gc_bif with a fail label" do
+      body = [
+        {:gc_bif, :length, {:f, 3}, 1, [{:x, 0}], {:x, 0}},
+        :return,
+        {:label, 3},
+        :return
+      ]
+
+      assert compile(body) =~
+               ~s/case 2:\ntry { x0 = Erlang["length\/1"](x0); } catch (error) { / <>
+                 "if (!(error instanceof HologramBoxedError)) throw error; " <>
+                 "{label = 3; continue body;} }\n"
+    end
+
+    test "bif with a fail label at the func_info label raises FunctionClauseError" do
+      body = [{:bif, :length, {:f, 1}, [{:x, 0}], {:x, 0}}, :return]
+
+      assert compile(body) =~
+               ~s/try { x0 = Erlang["length\/1"](x0); } catch (error) { / <>
+                 "if (!(error instanceof HologramBoxedError)) throw error; " <>
+                 ~s/return Interpreter.raiseFunctionClauseError("m", "f", 1, [x0]); }\n/
+    end
+
+    test "bif whose name needs escaping" do
+      body = [{:bif, :"=:=", {:f, 0}, [{:x, 0}, {:atom, :a}], {:x, 0}}, :return]
+      assert compile(body) =~ ~s/\nx0 = Erlang["=:=\/2"](x0, c0);\n/
+    end
+
+    test "bif raise isn't compiled yet" do
+      body = [{:bif, :raise, {:f, 0}, [{:x, 1}, {:x, 0}], {:x, 0}}]
+
+      assert_raise Hologram.CompileError,
+                   "the bytecode compiler can't compile the bif raise instruction yet, in :m.f/1",
+                   fn -> compile(body) end
+    end
+
+    test "fmove from an fr register to an x register boxes the number" do
+      body = [{:fmove, {:fr, 0}, {:x, 0}}, :return]
+      assert compile(body) =~ ~s/(x0) => {\nlet fr0;\nx0 = Type.float(fr0);\nreturn x0;\n/
+    end
+
+    test "fmove from an fr register to a y register" do
+      assert compile([{:fmove, {:fr, 1}, {:y, 0}}, :return]) =~
+               ~s/\nlet y0, fr1;\ny0 = Type.float(fr1);\n/
+    end
+
+    test "fmove from an fr register to an fr register" do
+      assert compile([{:fmove, {:fr, 0}, {:fr, 1}}, :return]) =~
+               ~s/\nlet fr0, fr1;\nfr1 = fr0;\n/
+    end
+
+    test "fmove of a float literal" do
+      assert compile([{:fmove, {:float, 1.5}, {:fr, 0}}, :return]) =~ ~s/\nfr0 = 1.5;\n/
+    end
+
+    test "fmove of a -0.0 literal keeps the sign" do
+      assert compile([{:fmove, {:float, -0.0}, {:fr, 0}}, :return]) =~ ~s/\nfr0 = -0.0;\n/
+    end
+
+    test "fmove from a register to an fr register unboxes the float" do
+      assert compile([{:fmove, {:x, 0}, {:fr, 0}}, :return]) =~
+               ~s/\nfr0 = Type.floatToNumber(x0);\n/
+    end
+
+    test "fconv converts a float or an integer and raises badarith otherwise" do
+      body = [{:fconv, {:x, 0}, {:fr, 0}}, :return]
+
+      assert compile(body, {~c"m.erl", 9}) =~
+               ~s/const c0 = Type.atom("badarith");\n/ <>
+                 ~s/const f0 = Interpreter.defineErlangFunction("m", "f", 1, (x0) => {\n/ <>
+                 ~s/let fr0;\n/ <>
+                 ~s/fr0 = Type.isFloat(x0) ? Type.floatToNumber(x0) : / <>
+                 ~s/Type.isInteger(x0) ? Interpreter.integerToDouble(Type.integerToBigInt(x0)) / <>
+                 ~s/: NaN;\n/ <>
+                 ~s/if (!Number.isFinite(fr0)) {\n/ <>
+                 ~s/Interpreter.setFrameLocation("m.erl", 9);\n/ <>
+                 ~s/Erlang["error\/1"](c0);\n}\nreturn x0;\n/
+    end
+
+    test "fconv of a constant" do
+      assert compile([{:fconv, {:integer, 3}, {:fr, 0}}, :return]) =~
+               ~s/\nfr0 = Type.isFloat(c0) ? Type.floatToNumber(c0) : / <>
+                 ~s/Type.isInteger(c0) ? Interpreter.integerToDouble(Type.integerToBigInt(c0)) / <>
+                 ~s/: NaN;\nif (!Number.isFinite(fr0)) {\nErlang["error\/1"](c1);\n}\n/
+    end
+
+    test "fadd, fsub, fmul and fdiv raise badarith on a non-finite result" do
+      for {name, op} <- [fadd: "+", fsub: "-", fmul: "*", fdiv: "/"] do
+        body = [{:bif, name, {:f, 0}, [{:fr, 0}, {:fr, 1}], {:fr, 2}}, :return]
+
+        assert compile(body, {~c"m.erl", 10}) =~
+                 ~s/\nlet fr0, fr1, fr2;\nfr2 = fr0 #{op} fr1;\n/ <>
+                   ~s/if (!Number.isFinite(fr2)) {\n/ <>
+                   ~s/Interpreter.setFrameLocation("m.erl", 10);\n/ <>
+                   ~s/Erlang["error\/1"](c0);\n}\nreturn x0;\n/
+      end
+    end
+
+    test "fnegate needs no badarith check" do
+      body = [{:bif, :fnegate, {:f, 0}, [{:fr, 0}], {:fr, 1}}, :return]
+
+      assert compile(body, {~c"m.erl", 11}) =~
+               ~s/(x0) => {\nlet fr0, fr1;\nfr1 = -fr0;\nreturn x0;\n/
+    end
+  end
+
+  describe "running" do
+    @moduletag :tmp_dir
+
+    test "non-tail and tail local calls with y registers", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_local).
+      -export([a/1, z/0]).
+      a(X) -> b(X), c(X).
+      b(X) -> X.
+      c(X) -> X.
+      z() -> w().
+      w() -> y.
+      """
+
+      assert_keys(compile_erlang(source), [:allocate, :call, :call_last, :call_only])
+
+      assert_runs_like_beam(source, [{:a, [:p]}, {:a, [5]}, {:z, []}], tmp_dir)
+    end
+
+    test "trim", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_trim).
+      -export([tr/3, t0/2]).
+      tr(X, Y, Z) -> s(X), s(Z), s(Y), s(Z), Y.
+      t0(X, Y) -> s(X), s(Y), ok.
+      s(X) -> X.
+      """
+
+      binary = compile_erlang(source)
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+
+      # tr keeps Y in y1 and Z in y0, then drops Z, so the return value is Y only when trim
+      # moves y1 down to y0.
+      assert {:trim, 1, 1} in bodies.tr
+      assert {:trim, 1, 0} in bodies.t0
+
+      assert_runs_like_beam(source, [{:tr, [:x, :y, :z]}, {:t0, [:x, :y]}], tmp_dir)
+    end
+
+    test "a self tail loop", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_loop).
+      -export([s/1]).
+      s(a) -> s(b); s(b) -> s(c); s(c) -> done.
+      """
+
+      assert_keys(compile_erlang(source), [:select_val, :call_only])
+
+      assert_runs_like_beam(source, [{:s, [:a]}, {:s, [:b]}, {:s, [:c]}, {:s, [:d]}], tmp_dir)
+    end
+
+    test "external calls to hand-written functions", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_ext).
+      -export([r/1, m/2, a/1, x/2, own/1, id/1]).
+      r(L) -> lists:reverse(L).
+      m(X, L) -> R = lists:member(X, L), s(R), R.
+      a(X) -> atom_to_list(X).
+      x(X, L) -> s(X), lists:reverse(L).
+      own(X) -> calls_test_ext:id(X).
+      id(X) -> X.
+      s(X) -> X.
+      """
+
+      assert_keys(compile_erlang(source), [:call_ext, :call_ext_last, :call_ext_only])
+
+      calls = [
+        {:r, [[1, 2, 3]]},
+        {:m, [2, [1, 2]]},
+        {:m, [3, [1, 2]]},
+        {:a, [:abc]},
+        {:x, [:p, [:a, :b]]},
+        {:own, [:q]}
+      ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "apply", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_apply).
+      -export([ap3/3, ap1/3, ap2/2, id/1, b/1]).
+      ap3(M, F, A) -> apply(M, F, A).
+      ap1(M, F, X) -> M:F(X).
+      ap2(F, X) -> b(calls_test_apply:F(X)).
+      id(X) -> X.
+      b(X) -> X.
+      """
+
+      binary = compile_erlang(source)
+      assert_keys(binary, [:apply, :apply_last, :swap, :call_ext_only])
+
+      calls = [
+        {:ap3, [:calls_test_apply, :id, [:a]]},
+        {:ap3, [:lists, :reverse, [[1, 2]]]},
+        {:ap1, [:calls_test_apply, :id, 5]},
+        {:ap1, [:erlang, :atom_to_list, :abc]},
+        {:ap2, [:id, :c]}
+      ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "apply with a module or function that isn't an atom", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_apply_badarg).
+      -export([ap1/3, id/1]).
+      ap1(M, F, X) -> M:F(X).
+      id(X) -> X.
+      """
+
+      binary = compile_erlang(source)
+      calls = [{:ap1, [1, :id, :a]}, {:ap1, [:calls_test_apply_badarg, "id", :a]}]
+
+      assert run_js(binary, calls, tmp_dir) == run_beam(binary, calls)
+    end
+
+    test "apply of a local or missing function", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_apply_undef).
+      -export([ap1/3, b/0]).
+      ap1(M, F, X) -> M:F(X).
+      b() -> l(a).
+      l(X) -> X.
+      """
+
+      binary = compile_erlang(source)
+
+      calls = [
+        {:ap1, [:calls_test_apply_undef, :l, :a]},
+        {:ap1, [:calls_test_apply_undef, :m, :a]}
+      ]
+
+      assert run_beam(binary, calls) == [{:error, :error, :undef}, {:error, :error, :undef}]
+
+      assert [
+               {:error, :error,
+                %UndefinedFunctionError{module: :calls_test_apply_undef, function: :l, arity: 1}},
+               {:error, :error,
+                %UndefinedFunctionError{module: :calls_test_apply_undef, function: :m, arity: 1}}
+             ] = run_js(binary, calls, tmp_dir)
+    end
+
+    test "a remote call to an unexported function", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_hidden).
+      -export([own/1, other/1, b/0]).
+      own(X) -> calls_test_hidden:h(X).
+      other(X) -> calls_test_other:h(X).
+      b() -> h(a).
+      h(X) -> X.
+      """
+
+      # The runner loads one module, so the other module's local function is defined here.
+      setup_js =
+        ~s/Interpreter.defineErlangFunction("calls_test_other", "h", 1, (x0) => x0, false);/
+
+      binary = compile_erlang(source)
+      calls = [{:own, [:a]}, {:other, [:a]}, {:b, []}]
+
+      assert run_beam(binary, calls) == [
+               {:error, :error, :undef},
+               {:error, :error, :undef},
+               {:ok, :a}
+             ]
+
+      assert [
+               {:error, :error,
+                %UndefinedFunctionError{module: :calls_test_hidden, function: :h, arity: 1}},
+               {:error, :error,
+                %UndefinedFunctionError{module: :calls_test_other, function: :h, arity: 1}},
+               {:ok, :a}
+             ] = run_js(binary, calls, tmp_dir, setup_js: setup_js)
+    end
+
+    test "arithmetic and comparisons in bodies", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_bif).
+      -export([add/2, dec/1, neg/1, mul/2, dv/2, rm/2, eqx/2, el/1, ts/1, len/1]).
+      add(X, Y) -> X + Y.
+      dec(X) -> X - 1.
+      neg(X) -> -X.
+      mul(X, Y) -> X * Y.
+      dv(X, Y) -> X div Y.
+      rm(X, Y) -> X rem Y.
+      eqx(X, Y) -> X =:= Y.
+      el(T) -> element(1, T).
+      ts(T) -> tuple_size(T).
+      len(L) -> length(L).
+      """
+
+      assert_keys(compile_erlang(source), [
+        {:gc_bif, :+},
+        {:gc_bif, :-},
+        {:gc_bif, :*},
+        {:gc_bif, :div},
+        {:gc_bif, :rem},
+        {:bif, :"=:="},
+        {:bif, :element},
+        {:bif, :tuple_size},
+        {:gc_bif, :length}
+      ])
+
+      calls = [
+        {:add, [1, 2]},
+        {:add, [1, 2.5]},
+        {:add, [Integer.pow(2, 70), 1]},
+        {:dec, [0]},
+        {:neg, [3]},
+        {:mul, [6, 7]},
+        {:dv, [7, 2]},
+        {:dv, [-7, 2]},
+        {:rm, [-7, 2]},
+        {:eqx, [1, 1]},
+        {:eqx, [1, 1.0]},
+        {:el, [{:a, :b}]},
+        {:ts, [{:a, :b, :c}]},
+        {:len, [[1, 2, 3]]}
+      ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    # The BEAM gives nonode@nohost here.
+    test "bif0", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_bif0).
+      -export([n/0]).
+      n() -> node().
+      """
+
+      binary = compile_erlang(source)
+      assert_keys(binary, [{:bif, :node}])
+
+      assert run_js(binary, [{:n, []}], tmp_dir) == [{:ok, :hologram_client}]
+    end
+
+    test "guard bifs with fail labels", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_guard_bif).
+      -export([g/1, e/1]).
+      g(X) when length(X) > 2 -> long; g(_) -> short.
+      e(X) when element(1, X) =:= a -> yes; e(_) -> no.
+      """
+
+      binary = compile_erlang(source)
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+
+      assert Enum.any?(
+               bodies.g,
+               &match?({:gc_bif, :length, {:f, label}, _, _, _} when label > 0, &1)
+             )
+
+      assert Enum.any?(bodies.e, &match?({:bif, :element, {:f, label}, _, _} when label > 0, &1))
+
+      calls = [
+        {:g, [[1, 2, 3]]},
+        {:g, [[1]]},
+        {:g, [[1, 2, 3 | :t]]},
+        {:g, [:a]},
+        {:e, [{:a, 1}]},
+        {:e, [{:b, 1}]},
+        {:e, [{}]},
+        {:e, [:a]}
+      ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "a long self tail loop keeps the JS stack flat", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_count).
+      -export([count/1]).
+      count(0) -> done; count(N) -> count(N - 1).
+      """
+
+      assert_runs_like_beam(source, [{:count, [1_000_000]}], tmp_dir)
+    end
+
+    test "a bif in a body that raises", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_bif_error).
+      -export([add/2, len/1]).
+      add(X, Y) -> X + Y.
+      len(L) -> length(L).
+      """
+
+      binary = compile_erlang(source)
+      calls = [{:add, [1, :a]}, {:len, [:a]}]
+
+      assert run_beam(binary, calls) == [{:error, :error, :badarith}, {:error, :error, :badarg}]
+      assert run_js(binary, calls, tmp_dir) == run_beam(binary, calls)
+    end
+
+    test "an error that isn't boxed escapes a guard bif", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_guard_escape).
+      -export([p/1]).
+      p(X) when node(X) =:= a -> yes; p(_) -> no.
+      """
+
+      binary = compile_erlang(source)
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+      assert Enum.any?(bodies.p, &match?({:bif, :node, {:f, label}, [_], _} when label > 0, &1))
+
+      setup_js = ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "node", 1);/
+
+      assert_raise RuntimeError, ~r/is not yet ported/, fn ->
+        run_js(binary, [{:p, [:a]}], tmp_dir, setup_js: setup_js)
+      end
+    end
+
+    test "a call to a function that isn't ported yet fails the run", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_not_ported).
+      -export([h/1]).
+      h(X) -> erlang:md5(X).
+      """
+
+      setup_js = ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "md5", 1);/
+
+      assert_raise RuntimeError, ~r/is not yet ported/, fn ->
+        run_js(compile_erlang(source), [{:h, ["a"]}], tmp_dir, setup_js: setup_js)
+      end
+    end
+
+    test "fconv and fdiv", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_fdiv).
+      -export([d/2]).
+      d(X, Y) -> X / Y.
+      """
+
+      assert_keys(compile_erlang(source), [:fconv, {:bif, :fdiv}])
+
+      calls = [
+        {:d, [7, 2]},
+        {:d, [7.5, 2.5]},
+        {:d, [7, 2.0]},
+        {:d, [7.0, 2]},
+        {:d, [-1, 3]},
+        {:d, [Integer.pow(2, 1000), 3]},
+        {:d, [Integer.pow(2, 120) + Integer.pow(2, 67) + 1, 1]},
+        {:d, [Integer.pow(2, 200) + Integer.pow(2, 147) + 1, 1]},
+        {:d, [-(Integer.pow(2, 120) + Integer.pow(2, 67) + 1), 1]}
+      ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "float ops that raise badarith", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_float_error).
+      -export([d/2, h/1]).
+      d(X, Y) -> X / Y.
+      h(X) -> 1.5 * X + 2.0.
+      """
+
+      binary = compile_erlang(source)
+
+      calls = [
+        {:d, [:a, 1]},
+        {:d, [1, :a]},
+        {:d, [1, 0]},
+        {:d, [1.0, 0.0]},
+        {:d, [Integer.pow(2, 1100), 1]},
+        {:d, [1.0e300, 1.0e-300]},
+        {:h, [1.5e308]}
+      ]
+
+      assert run_beam(binary, calls) == List.duplicate({:error, :error, :badarith}, 7)
+      assert run_js(binary, calls, tmp_dir) == run_beam(binary, calls)
+    end
+
+    test "fmove between registers and fr registers", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_fmove).
+      -export([dfl/2, fl3/1]).
+      dfl(X, Y) when is_float(X), is_float(Y) -> X / Y.
+      fl3(X) when is_float(X) -> Y = X * 2.0, b(Y), Y - 1.0.
+      b(Y) -> Y.
+      """
+
+      binary = compile_erlang(source)
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+
+      assert {:fmove, {:x, 0}, {:fr, 0}} in bodies.dfl
+      assert {:fmove, {:fr, 0}, {:y, 0}} in bodies.fl3
+      assert {:fmove, {:y, 0}, {:fr, 0}} in bodies.fl3
+
+      calls = [{:dfl, [7.0, 2.0]}, {:dfl, [1, 2.0]}, {:fl3, [1.5]}, {:fl3, [2]}]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "float literals, fmul and fadd", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_fmul).
+      -export([h/1]).
+      h(X) -> 1.5 * X + 2.0.
+      """
+
+      binary = compile_erlang(source)
+      assert_keys(binary, [{:bif, :fmul}, {:bif, :fadd}])
+
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+      assert {:fmove, {:float, 1.5}, {:fr, 1}} in bodies.h
+
+      assert_runs_like_beam(source, [{:h, [2]}, {:h, [-0.5]}, {:h, [1.0e300]}], tmp_dir)
+    end
+
+    test "fsub and fnegate keep the sign of zero", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_fsub).
+      -export([n/2]).
+      n(X, Y) -> -(X - Y * 1.0).
+      """
+
+      assert_keys(compile_erlang(source), [{:bif, :fsub}, {:bif, :fnegate}])
+
+      calls = [{:n, [5, 3]}, {:n, [0.0, 0.0]}, {:n, [-0.0, 0.0]}, {:n, [1, 1.0]}]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+  end
+end

@@ -241,10 +241,12 @@ defmodule Hologram.RouterTest do
       assert Jason.decode!(conn.resp_body) == %{
                "action" => [4, "anil"],
                "chunks" => [],
+               "selfEchoChannels" => [4, %{"t" => "l", "d" => []}],
                "selfEchoes" => [4, %{"t" => "l", "d" => []}],
                "status" => 1,
                "subReceiptAdds" => [4, %{"t" => "l", "d" => []}],
-               "subReceiptDrops" => [4, %{"t" => "l", "d" => []}]
+               "subReceiptDrops" => [4, %{"t" => "l", "d" => []}],
+               "subReceiptDropsRefused" => false
              }
     end
   end
@@ -567,6 +569,21 @@ defmodule Hologram.RouterTest do
       conn =
         :get
         |> Plug.Test.conn("/my-unmatched-request-path")
+        |> call([])
+
+      assert conn.halted == false
+      assert conn.resp_body == nil
+      assert conn.state == :unset
+      assert conn.status == nil
+    end
+
+    test "leaves a request path with an empty segment to the app's own routes" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module1, :dummy_module_1_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-router-module1//123/xyz")
+        |> Plug.Test.init_test_session(%{})
         |> call([])
 
       assert conn.halted == false

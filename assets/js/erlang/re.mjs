@@ -49,7 +49,7 @@ const Erlang_Re = {
         unicodeOption: false,
       };
 
-      for (const option of options.data) {
+      for (const option of Type.listItems(options)) {
         if (ERTS.regex.parseCompileOption(option, acc) === "invalid") {
           return null;
         }
@@ -88,8 +88,7 @@ const Erlang_Re = {
           ]);
         }
 
-        Bitstring.maybeSetBytesFromText(pattern);
-        patternBytes = pattern.bytes;
+        patternBytes = Bitstring.toBytes(pattern);
       } else {
         patternText = ERTS.regex.charDataToText(pattern);
 
@@ -134,8 +133,7 @@ const Erlang_Re = {
         throw error;
       }
 
-      Bitstring.maybeSetBytesFromText(binary);
-      result = ERTS.regex.compileBytes(binary.bytes, engineOpts);
+      result = ERTS.regex.compileBytes(Bitstring.toBytes(binary), engineOpts);
     }
 
     if (result.error) {
@@ -177,12 +175,12 @@ const Erlang_Re = {
     const hasMagicPrefix = (binary, magic) => {
       if (!Type.isBinary(binary)) return false;
 
-      Bitstring.maybeSetBytesFromText(binary);
+      const bytes = Bitstring.toBytes(binary);
 
-      if (binary.bytes.length < magic.length) return false;
+      if (bytes.length < magic.length) return false;
 
       return [...magic].every(
-        (char, index) => binary.bytes[index] === char.charCodeAt(0),
+        (char, index) => bytes[index] === char.charCodeAt(0),
       );
     };
 
@@ -190,7 +188,8 @@ const Erlang_Re = {
       raiseNotExported();
     }
 
-    const [_tag, header, source, options, code] = exportedPattern.data;
+    const [_tag, header, source, options, code] =
+      Type.tupleToArray(exportedPattern);
 
     // The header and code blobs carry PCRE2-native serialization the client
     // can't execute - the pattern is recompiled from source and options
@@ -198,7 +197,7 @@ const Erlang_Re = {
     // bytes ("re-PCRE2" and "S2RP") and the header size.
     if (
       !hasMagicPrefix(header, "re-PCRE2") ||
-      header.bytes.length < 14 ||
+      Bitstring.toBytes(header).length < 14 ||
       !hasMagicPrefix(code, "S2RP")
     ) {
       raiseNotExported();
@@ -207,8 +206,9 @@ const Erlang_Re = {
     if (!Type.isProperList(options)) raiseNotExported();
 
     const compileOptions = Type.list(
-      options.data.filter(
-        (option) => !(Type.isAtom(option) && option.value === "export"),
+      Array.from(Type.listItems(options)).filter(
+        (option) =>
+          !(Type.isAtom(option) && Type.atomToString(option) === "export"),
       ),
     );
 
@@ -228,7 +228,10 @@ const Erlang_Re = {
 
       ERTS.regexPatternRegistry.put(ref, imported.entry);
 
-      return Type.tuple([...imported.pattern.data.slice(0, 4), ref]);
+      return Type.tuple([
+        ...Type.tupleToArray(imported.pattern).slice(0, 4),
+        ref,
+      ]);
     }
 
     let result;
@@ -241,11 +244,13 @@ const Erlang_Re = {
 
     // A compile error tuple can only come from a tampered source, since the
     // exported source has already compiled successfully
-    if (!Interpreter.isStrictlyEqual(result.data[0], Type.atom("ok"))) {
+    if (
+      !Interpreter.isStrictlyEqual(Type.tupleGet(result, 0), Type.atom("ok"))
+    ) {
       raiseNotExported();
     }
 
-    const pattern = result.data[1];
+    const pattern = Type.tupleGet(result, 1);
 
     ERTS.regexPatternRegistry.putImport(key, {
       entry: ERTS.regexPatternRegistry.lookupByTerm(pattern),
@@ -353,8 +358,13 @@ const Erlang_Re = {
       unicode: compiled.opts.unicode === true,
     });
 
-    const isBoundedInteger = (term) =>
-      Type.isInteger(term) && term.value >= 0n && term.value <= MAX_INT32;
+    const isBoundedInteger = (term) => {
+      if (!Type.isInteger(term)) return false;
+
+      const value = Type.integerToBigInt(term);
+
+      return value >= 0n && value <= MAX_INT32;
+    };
 
     // Validates the capture option and returns the capture kind, targets
     // and type.
@@ -364,46 +374,52 @@ const Erlang_Re = {
       let captureType = "index";
 
       if (captureOption !== null) {
-        if (captureOption.data.length === 3) {
-          const typeTerm = captureOption.data[2];
+        if (Type.tupleSize(captureOption) === 3) {
+          const typeTerm = Type.tupleGet(captureOption, 2);
 
           if (
             !Type.isAtom(typeTerm) ||
-            !CAPTURE_TYPE_ATOMS.has(typeTerm.value)
+            !CAPTURE_TYPE_ATOMS.has(Type.atomToString(typeTerm))
           ) {
             raiseArgumentError();
           }
 
-          captureType = typeTerm.value;
+          captureType = Type.atomToString(typeTerm);
         }
 
-        const valueSpec = captureOption.data[1];
+        const valueSpec = Type.tupleGet(captureOption, 1);
 
-        if (Type.isAtom(valueSpec) && CAPTURE_KIND_ATOMS.has(valueSpec.value)) {
-          captureKind = valueSpec.value;
+        if (
+          Type.isAtom(valueSpec) &&
+          CAPTURE_KIND_ATOMS.has(Type.atomToString(valueSpec))
+        ) {
+          captureKind = Type.atomToString(valueSpec);
         } else if (Type.isProperList(valueSpec)) {
           captureKind = "explicit";
 
-          captureTargets = valueSpec.data.map((element) => {
+          captureTargets = Array.from(Type.listItems(valueSpec), (element) => {
             if (Type.isInteger(element)) {
-              if (element.value < 0n || element.value > MAX_INT32) {
+              const number = Type.integerToBigInt(element);
+
+              if (number < 0n || number > MAX_INT32) {
                 raiseArgumentError();
               }
 
-              return {number: Number(element.value)};
+              return {number: Type.integerToNumber(element)};
             }
 
-            if (Type.isAtom(element)) return {name: element.value};
+            if (Type.isAtom(element)) {
+              return {name: Type.atomToString(element)};
+            }
 
             if (Type.isBitstring(element)) {
               if (!Type.isBinary(element)) raiseArgumentError();
 
-              Bitstring.maybeSetBytesFromText(element);
-
               // An invalid UTF-8 name can't match any group name, which makes
               // it an unset capture rather than an error
-              const decoded = ERTS.regex.decodeUtf8(element.bytes);
+              const decoded = ERTS.regex.decodeUtf8(Bitstring.toBytes(element));
 
+              // eslint-disable-next-line hologram/no-term-field-access -- not a term
               return {name: decoded.error ? null : decoded.text};
             }
 
@@ -458,24 +474,31 @@ const Erlang_Re = {
       let optionsValid = Type.isProperList(options);
 
       if (optionsValid) {
-        for (const option of options.data) {
-          if (Type.isAtom(option) && option.value === "global") {
+        for (const option of Type.listItems(options)) {
+          const atomName = Type.isAtom(option)
+            ? Type.atomToString(option)
+            : null;
+
+          if (atomName === "global") {
             isGlobal = true;
             continue;
           }
 
-          if (
-            Type.isAtom(option) &&
-            Object.hasOwn(RUN_FLAG_KEYS, option.value)
-          ) {
-            runFlags[RUN_FLAG_KEYS[option.value]] = true;
+          if (atomName !== null && Object.hasOwn(RUN_FLAG_KEYS, atomName)) {
+            runFlags[RUN_FLAG_KEYS[atomName]] = true;
             continue;
           }
 
+          const tupleSize = Type.isTuple(option)
+            ? Type.tupleSize(option)
+            : null;
+
           const isCapture =
-            Type.isTuple(option) &&
-            (option.data.length === 2 || option.data.length === 3) &&
-            Interpreter.isStrictlyEqual(option.data[0], Type.atom("capture"));
+            (tupleSize === 2 || tupleSize === 3) &&
+            Interpreter.isStrictlyEqual(
+              Type.tupleGet(option, 0),
+              Type.atom("capture"),
+            );
 
           // The last capture option wins
           if (isCapture) {
@@ -484,43 +507,48 @@ const Erlang_Re = {
           }
 
           const isOffset =
-            Type.isTuple(option) &&
-            option.data.length === 2 &&
-            Interpreter.isStrictlyEqual(option.data[0], Type.atom("offset"));
+            tupleSize === 2 &&
+            Interpreter.isStrictlyEqual(
+              Type.tupleGet(option, 0),
+              Type.atom("offset"),
+            );
 
           if (isOffset) {
-            if (!isBoundedInteger(option.data[1])) {
+            const value = Type.tupleGet(option, 1);
+
+            if (!isBoundedInteger(value)) {
               optionsValid = false;
               break;
             }
 
             // The last offset option wins
-            offsetOption = Number(option.data[1].value);
+            offsetOption = Type.integerToNumber(value);
             continue;
           }
 
+          const limitTag = tupleSize === 2 ? Type.tupleGet(option, 0) : null;
+
           const isLimit =
-            Type.isTuple(option) &&
-            option.data.length === 2 &&
-            Type.isAtom(option.data[0]) &&
-            Object.hasOwn(LIMIT_TUPLE_KEYS, option.data[0].value);
+            limitTag !== null &&
+            Type.isAtom(limitTag) &&
+            Object.hasOwn(LIMIT_TUPLE_KEYS, Type.atomToString(limitTag));
 
           if (isLimit) {
-            if (!isBoundedInteger(option.data[1])) {
+            const value = Type.tupleGet(option, 1);
+
+            if (!isBoundedInteger(value)) {
               optionsValid = false;
               break;
             }
 
             // The last limit option of each kind wins
-            limitOptions[LIMIT_TUPLE_KEYS[option.data[0].value]] = Number(
-              option.data[1].value,
-            );
+            limitOptions[LIMIT_TUPLE_KEYS[Type.atomToString(limitTag)]] =
+              Type.integerToNumber(value);
 
             continue;
           }
 
-          const isRunOnly =
-            Type.isAtom(option) && RUN_ONLY_ATOMS.has(option.value);
+          const isRunOnly = atomName !== null && RUN_ONLY_ATOMS.has(atomName);
 
           if (isRunOnly) {
             notImplementedOption ??= option;
@@ -667,8 +695,14 @@ const Erlang_Re = {
             // like a sub-binary. The binary built from an iolist subject
             // lives only for this run, so its captures get their own copy.
             const bytes = Type.isBinary(subject)
-              ? subjectBinary.bytes.subarray(capture.start, capture.end)
-              : subjectBinary.bytes.slice(capture.start, capture.end);
+              ? Bitstring.toBytes(subjectBinary).subarray(
+                  capture.start,
+                  capture.end,
+                )
+              : Bitstring.toBytes(subjectBinary).slice(
+                  capture.start,
+                  capture.end,
+                );
 
             return Bitstring.fromBytes(bytes);
           }
@@ -838,10 +872,8 @@ const Erlang_Re = {
       }
 
       if (patternBinary !== null) {
-        Bitstring.maybeSetBytesFromText(patternBinary);
-
         const result = ERTS.regex.compileBytes(
-          patternBinary.bytes,
+          Bitstring.toBytes(patternBinary),
           acc.engineOpts,
         );
 
@@ -962,8 +994,9 @@ const Erlang_Re = {
       } else {
         // Only a binary subject keeps its text, as an iolist subject usually
         // builds a new binary each run
-        Bitstring.maybeSetBytesFromText(subjectBinary);
-        subjectText = ERTS.regex.textFromLatin1Bytes(subjectBinary.bytes);
+        subjectText = ERTS.regex.textFromLatin1Bytes(
+          Bitstring.toBytes(subjectBinary),
+        );
       }
     }
 

@@ -378,6 +378,22 @@ describe("Deserializer", () => {
         });
       });
 
+      describe("list, improper", () => {
+        const term = Type.improperList([
+          Type.integer(1),
+          Type.integer(2),
+          Type.integer(3),
+        ]);
+
+        it("top-level", () => {
+          testTopLevelDeserialization(term);
+        });
+
+        it("nested", () => {
+          testNestedDeserialization(term);
+        });
+      });
+
       describe("map", () => {
         const term = Type.map([
           [Type.atom("x"), Type.integer(1)],
@@ -790,6 +806,19 @@ describe("Deserializer", () => {
         assert.deepStrictEqual(
           deserialize(serialized),
           Type.pid("nonode@nohost", [0, 11, 222], "server"),
+        );
+      });
+
+      it("improper list", () => {
+        const serialized = '[4,{"t":"il","d":["i1","i2","i3"]}]';
+
+        assert.deepStrictEqual(
+          deserialize(serialized),
+          Type.improperList([
+            Type.integer(1),
+            Type.integer(2),
+            Type.integer(3),
+          ]),
         );
       });
 
