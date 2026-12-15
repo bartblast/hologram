@@ -880,6 +880,20 @@ describe("Erlang_Sets", () => {
       assert.deepStrictEqual(result, emptySet);
     });
 
+    it("keeps the first set's element when the second set is smaller", () => {
+      const set1 = from_list_2(
+        Type.list([Type.float(0.0), Type.atom("a")]),
+        opts,
+      );
+
+      const set2 = from_list_2(Type.list([Type.float(-0.0)]), opts);
+
+      const result = intersection_2(set1, set2);
+      const expected = from_list_2(Type.list([Type.float(0.0)]), opts);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
     it("raises FunctionClauseError if the first argument is not a set", () => {
       assertBoxedError(
         () => intersection_2(atomAbc, set123),
