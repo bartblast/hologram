@@ -410,6 +410,7 @@ export default class Interpreter {
         file: ERTS.moduleMetadata[definingModule]?.file ?? null,
         line: null,
         errorInfo: null,
+        hidden: false,
       };
 
       CallStack.push(frame);
@@ -1644,6 +1645,33 @@ export default class Interpreter {
     Erlang["error/1"](errorStruct);
   }
 
+  // Raises a throw or an exit from throw/1 or exit/1, whose kind is also the
+  // function's name. The BEAM shows no frame of theirs, so the trace starts at
+  // their caller, kept even when it reached them through a tail call to apply.
+  static raiseFromCaller(kind, value) {
+    CallStack.revealCaller(kind);
+
+    const error = new HologramBoxedError(value, Type.atom(kind));
+    const frames = error.stacktrace;
+
+    let callerIndex = 0;
+
+    while (
+      callerIndex < frames.length &&
+      frames[callerIndex].module === "erlang" &&
+      frames[callerIndex].function === kind
+    ) {
+      ++callerIndex;
+    }
+
+    if (callerIndex > 0) {
+      error.stacktrace = frames.slice(callerIndex);
+      error.rederive(Interpreter.boxStacktrace(error));
+    }
+
+    throw error;
+  }
+
   // Raises the reason attributed to the caller: the port function's own
   // dispatch frame is dropped from the trace, mirroring the BIFs that the
   // BEAM reports without a frame of their own (e.g. maps:get/3).
@@ -1885,6 +1913,22 @@ export default class Interpreter {
     if (frame) {
       frame.file = file;
       frame.line = line;
+    }
+  }
+
+  // Like setFrameLocation(), before a tail call that the BEAM makes without
+  // keeping the caller's frame, so the frame is also hidden from traces until
+  // the function returns. The location is written only when given.
+  static markTailCall(file, line) {
+    const frame = CallStack.peek();
+
+    if (frame) {
+      if (line !== undefined) {
+        frame.file = file;
+        frame.line = line;
+      }
+
+      frame.hidden = true;
     }
   }
 
@@ -2549,6 +2593,7 @@ export default class Interpreter {
           file,
           line: null,
           errorInfo: null,
+          hidden: false,
         });
       }
 

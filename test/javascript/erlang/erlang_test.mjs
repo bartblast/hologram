@@ -105,6 +105,48 @@ function buildCallerFrame() {
   };
 }
 
+// A frame of the caller of a port, hidden as a tail call to it hides it.
+function buildFrame(module, functionName, hidden = false) {
+  return {
+    module,
+    function: functionName,
+    arityOrArgs: 1,
+    file: null,
+    line: null,
+    errorInfo: null,
+    hidden,
+  };
+}
+
+// The port wrapped the way a bundle registers it, so it pushes a frame of its
+// own while frame tracking is on.
+function wrapPort(functionName, arity) {
+  return Interpreter.defineErlangFunction(
+    "erlang",
+    functionName,
+    arity,
+    Erlang[`${functionName}/${arity}`],
+    false,
+  );
+}
+
+// Runs the function from an empty call stack with frame tracking on, and
+// returns what it raised.
+function raiseWithFrames(fun) {
+  globalThis.Hologram.config.stacktraces = true;
+
+  try {
+    fun();
+  } catch (error) {
+    return error;
+  } finally {
+    globalThis.Hologram.config.stacktraces = false;
+    CallStack.reset();
+  }
+
+  assert.fail("nothing was raised");
+}
+
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/erlang_test.exs
 // Always update both together.
@@ -2004,6 +2046,66 @@ describe("Erlang", () => {
         Erlang["apply/2"](fun, Type.list([Type.integer(1)])),
       );
     });
+
+    // Frame tests are client-only: the trace is the BEAM's own on the server.
+    describe("frames", () => {
+      afterEach(() => {
+        globalThis.Hologram.config.stacktraces = false;
+        CallStack.reset();
+      });
+
+      it("shows no frame of its own while the fun runs", () => {
+        let framesDuringCall;
+
+        const fun = syncFunFixture(["a"], (_context) => {
+          framesDuringCall = CallStack.snapshot();
+          return Type.atom("ok");
+        });
+
+        const callerFrame = buildFrame("my_module", "my_fun");
+        CallStack.push(callerFrame);
+        globalThis.Hologram.config.stacktraces = true;
+
+        wrapPort("apply", 2)(fun, Type.list([Type.integer(1)]));
+
+        assert.notInclude(
+          framesDuringCall.map((frame) => frame.function),
+          "apply",
+        );
+
+        assert.equal(framesDuringCall.at(-1), callerFrame);
+      });
+
+      it("keeps the caller a tail call hid when the first argument is not a function", () => {
+        const callerFrame = buildFrame("my_module", "my_fun", true);
+
+        const error = raiseWithFrames(() => {
+          CallStack.push(callerFrame);
+          wrapPort("apply", 2)(Type.atom("not_a_function"), Type.list());
+        });
+
+        assert.isFalse(callerFrame.hidden);
+        assert.equal(error.stacktrace.at(-1).function, "my_fun");
+      });
+
+      it("keeps the caller a tail call hid when the second argument is not a proper list", () => {
+        const callerFrame = buildFrame("my_module", "my_fun", true);
+        const fun = syncFunFixture(["a"], (_context) => Type.atom("ok"));
+
+        const error = raiseWithFrames(() => {
+          CallStack.push(callerFrame);
+          wrapPort("apply", 2)(
+            fun,
+            Type.improperList([Type.integer(1), Type.integer(2)]),
+          );
+        });
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => frame.function),
+          ["apply", "my_fun"],
+        );
+      });
+    });
   });
 
   // The server has no async version, so these have no Elixir consistency
@@ -2053,6 +2155,41 @@ describe("Erlang", () => {
         "BadArityError",
         buildBadArityErrorMsg(fun, Type.listToArray(oneArg)),
       );
+    });
+
+    it("shows no frame of its own while the fun runs", async () => {
+      let framesDuringCall;
+
+      const fun = syncFunFixture(["a", "b"], (_context) => {
+        framesDuringCall = CallStack.snapshot();
+        return Type.atom("ok");
+      });
+
+      const callerFrame = buildFrame("my_module", "my_fun");
+      CallStack.push(callerFrame);
+      globalThis.Hologram.config.stacktraces = true;
+
+      try {
+        Interpreter.defineAsyncErlangFunction(
+          "erlang",
+          "apply",
+          2,
+          Erlang["apply@async/2"],
+        );
+
+        await globalThis.Erlang["apply@async/2"](fun, args);
+      } finally {
+        globalThis.Erlang["apply@async/2"] = apply;
+        globalThis.Hologram.config.stacktraces = false;
+        CallStack.reset();
+      }
+
+      assert.notInclude(
+        framesDuringCall.map((frame) => frame.function),
+        "apply",
+      );
+
+      assert.equal(framesDuringCall.at(-1), callerFrame);
     });
   });
 
@@ -2227,6 +2364,61 @@ describe("Erlang", () => {
           Type.list([Type.atom("m"), Type.atom("f"), Type.atom("bad")]),
         ),
       ]);
+    });
+
+    // Frame tests are client-only: the trace is the BEAM's own on the server.
+    describe("frames", () => {
+      afterEach(() => {
+        globalThis.Hologram.config.stacktraces = false;
+        CallStack.reset();
+      });
+
+      it("shows no frame of its own while the function runs", () => {
+        let framesDuringCall;
+
+        Interpreter.defineErlangFunction(
+          "apply_frames_probe",
+          "snap",
+          0,
+          () => {
+            framesDuringCall = CallStack.snapshot();
+            return Type.atom("ok");
+          },
+        );
+
+        const callerFrame = buildFrame("my_module", "my_fun");
+        CallStack.push(callerFrame);
+        globalThis.Hologram.config.stacktraces = true;
+
+        wrapPort("apply", 3)(
+          Type.atom("apply_frames_probe"),
+          Type.atom("snap"),
+          Type.list(),
+        );
+
+        assert.deepStrictEqual(
+          framesDuringCall.map((frame) => frame.function),
+          ["snap", "my_fun"],
+        );
+      });
+
+      it("keeps the caller a tail call hid when an argument is invalid", () => {
+        const callerFrame = buildFrame("my_module", "my_fun", true);
+
+        const error = raiseWithFrames(() => {
+          CallStack.push(callerFrame);
+          wrapPort("apply", 3)(
+            Type.integer(1),
+            Type.atom("my_fun"),
+            Type.list(),
+          );
+        });
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => frame.function),
+          ["apply", "my_fun"],
+        );
+      });
     });
   });
 
@@ -6601,6 +6793,23 @@ describe("Erlang", () => {
         },
       ]);
     });
+
+    it("keeps a caller that reached it through a tail call to apply", () => {
+      const callerFrame = buildFrame("my_module", "my_fun", true);
+
+      const error = raiseWithFrames(() => {
+        CallStack.push(buildFrame("my_module", "my_outer_fun"));
+        CallStack.push(callerFrame);
+        CallStack.push(buildFrame("erlang", "apply", true));
+
+        wrapPort("error", 3)(Type.atom("my_reason"), noArgs, emptyOptions);
+      });
+
+      assert.deepStrictEqual(
+        error.stacktrace.map((frame) => frame.function),
+        ["my_fun", "my_outer_fun"],
+      );
+    });
   });
 
   describe("exit/1", () => {
@@ -6621,6 +6830,32 @@ describe("Erlang", () => {
       assert.deepStrictEqual(error.kind, Type.atom("exit"));
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(error.value, reason);
+    });
+
+    it("leaves out its own frame", () => {
+      const callerFrame = buildFrame("my_module", "my_fun");
+
+      const error = raiseWithFrames(() => {
+        CallStack.push(callerFrame);
+        wrapPort("exit", 1)(Type.atom("my_reason"));
+      });
+
+      assert.deepStrictEqual(error.stacktrace, [callerFrame]);
+    });
+
+    it("keeps a caller that reached it through a tail call to apply", () => {
+      const callerFrame = buildFrame("my_module", "my_fun", true);
+      const outerFrame = buildFrame("my_module", "my_outer_fun");
+
+      const error = raiseWithFrames(() => {
+        CallStack.push(outerFrame);
+        CallStack.push(callerFrame);
+        CallStack.push(buildFrame("erlang", "apply", true));
+
+        wrapPort("exit", 1)(Type.atom("my_reason"));
+      });
+
+      assert.deepStrictEqual(error.stacktrace, [callerFrame, outerFrame]);
     });
   });
 
@@ -12297,6 +12532,32 @@ describe("Erlang", () => {
       assert.deepStrictEqual(error.kind, Type.atom("throw"));
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(error.value, value);
+    });
+
+    it("leaves out its own frame", () => {
+      const callerFrame = buildFrame("my_module", "my_fun");
+
+      const error = raiseWithFrames(() => {
+        CallStack.push(callerFrame);
+        wrapPort("throw", 1)(Type.atom("my_value"));
+      });
+
+      assert.deepStrictEqual(error.stacktrace, [callerFrame]);
+    });
+
+    it("keeps a caller that reached it through a tail call to apply", () => {
+      const callerFrame = buildFrame("my_module", "my_fun", true);
+      const outerFrame = buildFrame("my_module", "my_outer_fun");
+
+      const error = raiseWithFrames(() => {
+        CallStack.push(outerFrame);
+        CallStack.push(callerFrame);
+        CallStack.push(buildFrame("erlang", "apply", true));
+
+        wrapPort("throw", 1)(Type.atom("my_value"));
+      });
+
+      assert.deepStrictEqual(error.stacktrace, [callerFrame, outerFrame]);
     });
   });
 

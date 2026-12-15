@@ -355,6 +355,7 @@ describe("Interpreter", () => {
             file: null,
             line: 11,
             errorInfo: null,
+            hidden: false,
           },
         ]);
 
@@ -1831,6 +1832,7 @@ describe("Interpreter", () => {
           file: null,
           line: null,
           errorInfo: null,
+          hidden: false,
         },
       ]);
 
@@ -4966,6 +4968,7 @@ describe("Interpreter", () => {
             file: null,
             line: null,
             errorInfo: null,
+            hidden: false,
           },
         ]);
 
@@ -5350,6 +5353,9 @@ describe("Interpreter", () => {
         errorInfo: null,
       };
 
+      // The frame as the wrapper pushes it, still live on the call stack.
+      const myFunGLiveFrame = {...myFunGFrame, hidden: false};
+
       beforeEach(() => {
         CallStack.reset();
         globalThis.Hologram.config = {stacktraces: true};
@@ -5375,7 +5381,7 @@ describe("Interpreter", () => {
 
         globalThis.Elixir_Aaa_Bbb["my_fun_g/0"]();
 
-        assert.deepStrictEqual(framesDuringCall, [myFunGFrame]);
+        assert.deepStrictEqual(framesDuringCall, [myFunGLiveFrame]);
       });
 
       it("pops the frame when the function returns", () => {
@@ -5488,11 +5494,11 @@ describe("Interpreter", () => {
 
         const resultPromise = globalThis.Elixir_Aaa_Bbb["my_fun_g/0"]();
 
-        assert.deepStrictEqual(CallStack.snapshot(), [myFunGFrame]);
+        assert.deepStrictEqual(CallStack.snapshot(), [myFunGLiveFrame]);
 
         await resultPromise;
 
-        assert.deepStrictEqual(framesAfterAwait, [myFunGFrame]);
+        assert.deepStrictEqual(framesAfterAwait, [myFunGLiveFrame]);
         assert.deepStrictEqual(CallStack.snapshot(), []);
       });
 
@@ -5840,6 +5846,7 @@ describe("Interpreter", () => {
             file: "lib/aaa/bbb.ex",
             line: 12,
             errorInfo: null,
+            hidden: false,
           },
         ]);
 
@@ -5969,6 +5976,7 @@ describe("Interpreter", () => {
             file: null,
             line: null,
             errorInfo: null,
+            hidden: false,
           },
         ]);
 
@@ -5999,6 +6007,7 @@ describe("Interpreter", () => {
             file: null,
             line: null,
             errorInfo: null,
+            hidden: false,
           },
         ]);
 
@@ -6204,6 +6213,7 @@ describe("Interpreter", () => {
             file: null,
             line: null,
             errorInfo: null,
+            hidden: false,
           },
         ]);
 
@@ -8293,6 +8303,62 @@ describe("Interpreter", () => {
   //
   // left and right args are not stored in temporary variables but used directly in matchOperator() call,
   // to make the test as close as possible to real behaviour in which the matchOperator() call is encoded as a whole.
+  describe("markTailCall()", () => {
+    const buildFrame = () => ({
+      module: "my_module",
+      function: "my_fun",
+      arityOrArgs: 1,
+      file: null,
+      line: null,
+      errorInfo: null,
+      hidden: false,
+    });
+
+    beforeEach(() => {
+      CallStack.reset();
+    });
+
+    afterEach(() => {
+      CallStack.reset();
+    });
+
+    it("records the location of the tail call and hides the frame", () => {
+      const frame = buildFrame();
+      CallStack.push(frame);
+
+      Interpreter.markTailCall("my_module.erl", 22);
+
+      assert.deepStrictEqual(frame, {
+        ...buildFrame(),
+        file: "my_module.erl",
+        line: 22,
+        hidden: true,
+      });
+
+      assert.deepStrictEqual(CallStack.snapshot(), []);
+    });
+
+    it("only hides the frame when no location is given", () => {
+      const frame = {...buildFrame(), file: "my_module.erl", line: 7};
+      CallStack.push(frame);
+
+      Interpreter.markTailCall();
+
+      assert.deepStrictEqual(frame, {
+        ...buildFrame(),
+        file: "my_module.erl",
+        line: 7,
+        hidden: true,
+      });
+    });
+
+    it("does nothing when no frame is being tracked", () => {
+      Interpreter.markTailCall("my_module.erl", 22);
+
+      assert.deepStrictEqual(CallStack.snapshot(), []);
+    });
+  });
+
   describe("matchOperator()", () => {
     const varsWithEmptyMatchedValues = {a: Type.integer(9), __matched__: {}};
 
@@ -13246,6 +13312,81 @@ describe("Interpreter", () => {
       assert.equal(
         boxedErrorMessage(caught),
         "(BadMapError) expected a map, got:\n\n    :b\n",
+      );
+    });
+  });
+
+  describe("raiseFromCaller()", () => {
+    const buildFrame = (module, functionName, hidden = false) => ({
+      module,
+      function: functionName,
+      arityOrArgs: 1,
+      file: null,
+      line: null,
+      errorInfo: null,
+      hidden,
+    });
+
+    const raise = (kind, value) => {
+      try {
+        Interpreter.raiseFromCaller(kind, value);
+      } catch (error) {
+        return error;
+      }
+
+      assert.fail("nothing was raised");
+    };
+
+    beforeEach(() => {
+      CallStack.reset();
+    });
+
+    afterEach(() => {
+      CallStack.reset();
+    });
+
+    it("raises the value with the given kind", () => {
+      for (const kind of ["exit", "throw"]) {
+        const error = raise(kind, Type.atom("my_value"));
+
+        assert.instanceOf(error, HologramBoxedError);
+        assert.deepStrictEqual(error.kind, Type.atom(kind));
+        assert.deepStrictEqual(error.value, Type.atom("my_value"));
+      }
+    });
+
+    it("leaves out the function's own frames", () => {
+      const callerFrame = buildFrame("my_module", "my_fun");
+
+      CallStack.push(callerFrame);
+      CallStack.push(buildFrame("erlang", "exit"));
+
+      const error = raise("exit", Type.atom("my_reason"));
+
+      assert.deepStrictEqual(error.stacktrace, [callerFrame]);
+      assert.include(error.message, "my_module.my_fun/1");
+      assert.notInclude(error.message, "erlang.exit/1");
+    });
+
+    it("keeps a caller that reached it through a tail call to apply", () => {
+      const outerFrame = buildFrame("my_module", "my_outer_fun");
+      const callerFrame = buildFrame("my_module", "my_fun", true);
+
+      CallStack.push(outerFrame);
+      CallStack.push(callerFrame);
+      CallStack.push(buildFrame("erlang", "apply", true));
+      CallStack.push(buildFrame("erlang", "throw"));
+
+      const error = raise("throw", Type.atom("my_value"));
+
+      assert.deepStrictEqual(error.stacktrace, [callerFrame, outerFrame]);
+      assert.isFalse(callerFrame.hidden);
+    });
+
+    it("raises with an empty trace when no frame is being tracked", () => {
+      assert.deepStrictEqual(
+        raise("exit", Type.atom("my_reason")).stacktrace,
+        [],
       );
     });
   });

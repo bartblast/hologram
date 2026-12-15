@@ -326,13 +326,19 @@ const Erlang = {
 
   // Start apply/2
   "apply/2": (fun, args) => {
+    // The BEAM shows no frame of apply's own once it has called the fun, but
+    // keeps the caller's when apply fails, even after a tail call.
     if (!Type.isAnonymousFunction(fun)) {
+      ERTS.callStack.revealCaller("apply");
       Interpreter.raiseBadFunctionError(fun);
     }
 
     if (!Type.isProperList(args)) {
+      ERTS.callStack.revealCaller("apply");
       Interpreter.raiseBifError("badarg", "erlang", "apply", [fun, args]);
     }
+
+    ERTS.callStack.hideErlangFrame("apply");
 
     return Interpreter.callAnonymousFunctionSync(fun, Type.listToArray(args));
   },
@@ -342,12 +348,16 @@ const Erlang = {
   // Start async apply/2
   "apply@async/2": async (fun, args) => {
     if (!Type.isAnonymousFunction(fun)) {
+      ERTS.callStack.revealCaller("apply");
       Interpreter.raiseBadFunctionError(fun);
     }
 
     if (!Type.isProperList(args)) {
+      ERTS.callStack.revealCaller("apply");
       Interpreter.raiseBifError("badarg", "erlang", "apply", [fun, args]);
     }
+
+    ERTS.callStack.hideErlangFrame("apply");
 
     return await Interpreter.asyncCallAnonymousFunction(
       fun,
@@ -360,13 +370,19 @@ const Erlang = {
   // See: https://github.com/bartblast/hologram/blob/4e832c722af7b0c1a0cca1c8c08287b999ecae78/lib/hologram/compiler/encoder.ex#L559
   // Start apply/3
   "apply/3": (module, fun, args) => {
+    // The BEAM shows no frame of apply's own once it has called the function,
+    // but keeps the caller's when apply fails, even after a tail call.
     if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
+      ERTS.callStack.revealCaller("apply");
+
       Interpreter.raiseBifError("badarg", "erlang", "apply", [
         module,
         fun,
         args,
       ]);
     }
+
+    ERTS.callStack.hideErlangFrame("apply");
 
     const context = Interpreter.buildContext({module: Type.nil()});
 
@@ -1785,6 +1801,10 @@ const Erlang = {
       }
     }
 
+    // A caller that reached error through a tail call to apply is kept, as on
+    // the BEAM.
+    ERTS.callStack.revealCaller("error");
+
     const error = new HologramBoxedError(reason);
 
     // The constructor snapshot still contains the dispatch frames of
@@ -1833,7 +1853,7 @@ const Erlang = {
 
   // Start exit/1
   "exit/1": (reason) => {
-    throw new HologramBoxedError(reason, Type.atom("exit"));
+    Interpreter.raiseFromCaller("exit", reason);
   },
   // End exit/1
   // Deps: []
@@ -3343,7 +3363,7 @@ const Erlang = {
 
   // Start throw/1
   "throw/1": (value) => {
-    throw new HologramBoxedError(value, Type.atom("throw"));
+    Interpreter.raiseFromCaller("throw", value);
   },
   // End throw/1
   // Deps: []

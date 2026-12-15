@@ -83,9 +83,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
       ),
       do: Context.jump(context, entry)
 
-  def encode({:call_only, _arity, mfa}, context) do
+  def encode({:call_only, _arity, {module, name, arity} = mfa}, context) do
     {target, new_context} = local_target(context, mfa)
-    {[Context.location_js(context), "return ", target, ";"], new_context}
+    {[tail_call_js(context, module, name, arity), "return ", target, ";"], new_context}
   end
 
   def encode({:call_ext, _arity, {:extfunc, module, name, arity}}, context) do
@@ -102,8 +102,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   def encode({:call_ext_only, _arity, {:extfunc, module, name, arity}}, context) do
     {args, new_context} = args(context, arity)
 
-    {[Context.location_js(context), "return ", external_target(module, name, arity, args), ";"],
-     new_context}
+    {[
+       tail_call_js(context, module, name, arity),
+       "return ",
+       external_target(module, name, arity, args),
+       ";"
+     ], new_context}
   end
 
   # The hand-written apply/3 gives the BEAM's badarg and undef errors and checks exports.
@@ -113,9 +117,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     {[Context.location_js(context), x0, " = ", target, ";"], new_context}
   end
 
+  # The BEAM drops the caller's frame whatever apply calls, a BIF included.
   def encode({:apply_last, arity, _dealloc}, context) do
     {target, new_context} = apply_target(context, arity)
-    {[Context.location_js(context), "return ", target, ";"], new_context}
+    {[Context.tail_call_js(context), "return ", target, ";"], new_context}
   end
 
   def encode({:bif, name, _fail, [left, right], dst}, context)
@@ -230,6 +235,16 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
        Context.location_js(context),
        ~s/Erlang["error\/1"](#{reason});\n}/
      ], new_context}
+  end
+
+  # The BEAM drops the caller's frame on a tail call, but keeps it for a BIF, which runs without a
+  # frame of its own, apart from apply/2,3, which call their target as a tail call would.
+  defp tail_call_js(context, module, name, arity) do
+    if :erlang.is_builtin(module, name, arity) and {module, name} != {:erlang, :apply} do
+      Context.location_js(context)
+    else
+      Context.tail_call_js(context)
+    end
   end
 
   defp bif_target(name, args) do

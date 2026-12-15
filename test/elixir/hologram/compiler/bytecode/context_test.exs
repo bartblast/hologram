@@ -205,6 +205,21 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
     end
   end
 
+  describe "tail_call_js/1" do
+    test "with no location", %{context: context} do
+      assert tail_call_js(%{context | location: nil}) == "Interpreter.markTailCall();\n"
+    end
+
+    test "with a location", %{context: context} do
+      assert tail_call_js(context) == ~s/Interpreter.markTailCall("m.erl", 3);\n/
+    end
+
+    test "with a module without a source file", %{context: context} do
+      assert tail_call_js(%{context | location: {[], 3}}) ==
+               ~s/Interpreter.markTailCall("m\\"n.erl", 3);\n/
+    end
+  end
+
   test "set_catch/2", %{context: context} do
     assert set_catch(context, "throw error;").catch == "throw error;"
   end

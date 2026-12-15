@@ -238,6 +238,19 @@ defmodule Hologram.Compiler.Bytecode.Context do
   end
 
   @doc """
+  Returns the statement that sets the frame's file and line before a tail call and hides the
+  frame from stacktraces, since the BEAM drops the caller's frame on a tail call. With no line
+  known, it only hides the frame.
+  """
+  @spec tail_call_js(t) :: String.t()
+  def tail_call_js(%Context{location: nil}), do: "Interpreter.markTailCall();\n"
+
+  def tail_call_js(%Context{location: location} = context) do
+    {file_js, line_js} = encode_location(context, location)
+    "Interpreter.markTailCall(#{file_js}, #{line_js});\n"
+  end
+
+  @doc """
   Sets the JS of the function's catch block. It must rethrow, or set label (and registers) and
   continue body.
   """

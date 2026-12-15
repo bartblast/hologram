@@ -7,8 +7,11 @@ import Type from "../type.mjs";
 // across awaits - so the interpreter maintains its own stack, pushing a frame when it dispatches a
 // function and popping it in a finally block so raises unwind the stack correctly.
 //
-// Frames are cheap plain objects {module, function, arityOrArgs, file, line, errorInfo}, converted
-// to boxed Erlang terms only when a trace is captured or formatted, never on the hot path.
+// Frames are cheap plain objects {module, function, arityOrArgs, file, line, errorInfo, hidden},
+// converted to boxed Erlang terms only when a trace is captured or formatted, never on the hot path.
+// A hidden frame stays on the stack until its function returns but is left out of every trace, as
+// the BEAM shows no frame for it: a function that made a tail call, or apply/2,3 once it has called
+// its target.
 //
 // Actions execute sequentially, so a single global stack is sufficient. When the BEAM process model
 // moves to web workers, this becomes per-process state.
@@ -70,6 +73,16 @@ export default class CallStack {
     ]);
   }
 
+  // Hides the innermost frame when it is erlang:<functionName>'s own, which the
+  // BEAM never shows, like the frame of apply/2,3 once it has called its target.
+  static hideErlangFrame(functionName) {
+    const frame = $.peek();
+
+    if (frame !== undefined && $.#isErlangFrame(frame, functionName)) {
+      frame.hidden = true;
+    }
+  }
+
   // Returns the innermost frame without removing it, or undefined when the stack is empty.
   static peek() {
     return $.#frames.at(-1);
@@ -85,17 +98,42 @@ export default class CallStack {
     $.#frames.push(frame);
   }
 
+  // Unhides the frame that called erlang:<functionName> when it is hidden,
+  // looking past the innermost frames of that function and the hidden
+  // erlang:apply frames below them. A tail call hid it, but the BEAM keeps it,
+  // at the line of the call, when it reached exit/1, throw/1 or error/1,2,3
+  // through apply, or when apply itself fails.
+  static revealCaller(functionName) {
+    let index = $.#frames.length - 1;
+
+    while (index >= 0 && $.#isErlangFrame($.#frames[index], functionName)) {
+      --index;
+    }
+
+    while (
+      index >= 0 &&
+      $.#frames[index].hidden &&
+      $.#isErlangFrame($.#frames[index], "apply")
+    ) {
+      --index;
+    }
+
+    if (index >= 0) {
+      $.#frames[index].hidden = false;
+    }
+  }
+
   // Clears the stack.
   static reset() {
     $.#frames = [];
   }
 
-  // Returns the current frames, innermost first, matching Erlang stacktrace order. The array is a
-  // copy, so later pushes and pops leave it untouched. Frames are shared by reference rather than
-  // cloned - once a function's body starts executing its frame is no longer mutated (the dispatch
-  // fills in the line between push and body execution, when a clause matches).
+  // Returns the current frames that aren't hidden, innermost first, matching Erlang stacktrace
+  // order. The array is a copy, so later pushes and pops leave it untouched. Frames are shared by
+  // reference rather than cloned, so a later change to a live frame's file or line shows in the
+  // copy, while a later change to whether it is hidden doesn't.
   static snapshot() {
-    return $.#frames.slice().reverse();
+    return $.#frames.filter((frame) => !frame.hidden).reverse();
   }
 
   // Reads the innermost entry of a boxed Erlang stacktrace, returning the identity that raised,
@@ -124,6 +162,10 @@ export default class CallStack {
       function: functionName,
       module,
     };
+  }
+
+  static #isErlangFrame(frame, functionName) {
+    return frame.module === "erlang" && frame.function === functionName;
   }
 
   // Returns the map of the first {:error_info, map} entry in a location list, or null when there
