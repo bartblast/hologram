@@ -1,3 +1,4 @@
+/* eslint-disable hologram/no-term-field-access -- Snabbdom vnodes and DOM nodes, not terms */
 "use strict";
 
 import {
