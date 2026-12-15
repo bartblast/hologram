@@ -5,6 +5,19 @@ import HologramInterpreterError from "./errors/interpreter_error.mjs";
 import Interpreter from "./interpreter.mjs";
 import Type from "./type.mjs";
 
+// The BEAM's match context: a bitstring being matched and the position of the next bit to read.
+// It is mutable and lives only in registers and in the args of local calls that resume the match,
+// never in user code. Compiled code reads offset and bitCount directly, so the fields are public.
+class MatchContext {
+  constructor(bitstring) {
+    // The source term, returned as is by a tail taken from position 0.
+    this.bitstring = bitstring;
+    this.bytes = Bitstring.toBytes(bitstring);
+    this.bitCount = Bitstring.calculateBitCount(bitstring);
+    this.offset = 0;
+  }
+}
+
 export default class Bitstring {
   // Lazy for the same reason ERTS.INIT_PID is: bitstring and erts import one another, so reading
   // ERTS here at class-initializer time reads it before it exists whenever a bundle's import
@@ -694,6 +707,12 @@ export default class Bitstring {
     return bitstring.text === "" || bitstring.bytes?.length === 0;
   }
 
+  // Whether the term is a match context, which byte_size/1 and bit_size/1 measure from its
+  // position.
+  static isMatchContext(term) {
+    return term instanceof MatchContext;
+  }
+
   // See: String.printable?/2
   // https://github.com/elixir-lang/elixir/blob/6bfb95ab884f11475de6da3f99c6528938e025a8/lib/elixir/lib/string.ex#L322
   static isPrintableCodePoint(codePoint) {
@@ -791,6 +810,79 @@ export default class Bitstring {
     return bitstring.leftoverBitCount;
   }
 
+  // Reads the next bitCount bits of a match context as a bitstring term and moves past them.
+  static matchBitstring(context, bitCount) {
+    const offset = context.offset;
+    context.offset = offset + bitCount;
+
+    return $.takeChunk(context.bitstring, offset, bitCount);
+  }
+
+  // The remaining bits of a match context, as an integer term.
+  static matchContextBitSize(context) {
+    return Type.integer(context.bitCount - context.offset);
+  }
+
+  // The remaining bits of a match context divided by 8 rounded up, as an integer term.
+  static matchContextByteSize(context) {
+    return Type.integer(Math.ceil((context.bitCount - context.offset) / 8));
+  }
+
+  // Reads the next bitCount bits (at most 31) of a match context as an unsigned big-endian
+  // number, moves past them and returns whether they equal the value, a JS number.
+  static matchEquals(context, bitCount, value) {
+    const offset = context.offset;
+    context.offset = offset + bitCount;
+
+    return $.#readUnsignedBits(context.bytes, offset, bitCount) === value;
+  }
+
+  // Reads the next bitCount bits of a match context as an integer term and moves past them.
+  // Little-endian reads whose size isn't a multiple of 8 take the slow path, which follows the
+  // BEAM's rules for the leftover bits.
+  static matchInteger(context, bitCount, isSigned, isLittle) {
+    const offset = context.offset;
+    context.offset = offset + bitCount;
+
+    if (bitCount > 32 || (isLittle && bitCount % 8 !== 0)) {
+      return $.toInteger(
+        $.takeChunk(context.bitstring, offset, bitCount),
+        isSigned ? "signed" : "unsigned",
+        isLittle ? "little" : "big",
+      );
+    }
+
+    let value;
+
+    if (isLittle) {
+      value = 0;
+
+      for (let i = bitCount - 8; i >= 0; i -= 8) {
+        value = value * 256 + $.#readUnsignedBits(context.bytes, offset + i, 8);
+      }
+    } else {
+      value = $.#readUnsignedBits(context.bytes, offset, bitCount);
+    }
+
+    if (isSigned && bitCount > 0 && value >= 2 ** (bitCount - 1)) {
+      value -= 2 ** bitCount;
+    }
+
+    return Type.integer(value);
+  }
+
+  // The bits of a match context from its position to the end, leaving the position as is. From
+  // position 0 that is the source bitstring itself.
+  static matchTail(context) {
+    const offset = context.offset;
+
+    if (offset === 0) {
+      return context.bitstring;
+    }
+
+    return $.takeChunk(context.bitstring, offset, context.bitCount - offset);
+  }
+
   static maybeResolveHex(bitstring) {
     if (bitstring.hex === null) {
       $.maybeSetBytesFromText(bitstring);
@@ -867,6 +959,20 @@ export default class Bitstring {
     const text = $.#serializableText(bitstring);
 
     return text === null ? $.#serializeAsHex(bitstring) : `s${text}`;
+  }
+
+  // Starts a binary match: the same match context with its position kept for a match context, a
+  // new one at position 0 for a bitstring, null for any other term.
+  static startMatch(term) {
+    if (term instanceof MatchContext) {
+      return term;
+    }
+
+    if (Type.isBitstring(term)) {
+      return new MatchContext(term);
+    }
+
+    return null;
   }
 
   static takeChunk(bitstring, chunkOffset, chunkSize) {
@@ -1873,6 +1979,25 @@ export default class Bitstring {
     }
 
     dataView.setUint16(0, bits, isLittleEndian);
+  }
+
+  // Reads bitCount bits (at most 32) from the bit offset as an unsigned big-endian number. The
+  // bits can span 5 bytes, past what JS bitwise operators hold, so it multiplies and divides
+  // instead, exact below 2^53.
+  static #readUnsignedBits(bytes, offset, bitCount) {
+    const endOffset = offset + bitCount;
+    const startByteIndex = Math.floor(offset / 8);
+    const endByteIndex = Math.ceil(endOffset / 8);
+
+    let value = 0;
+
+    for (let i = startByteIndex; i < endByteIndex; i++) {
+      value = value * 256 + bytes[i];
+    }
+
+    value = Math.floor(value / 2 ** (endByteIndex * 8 - endOffset));
+
+    return value % 2 ** bitCount;
   }
 
   static #roundHalfToEven(value) {
