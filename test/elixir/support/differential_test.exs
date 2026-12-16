@@ -192,6 +192,13 @@ defmodule Hologram.Test.DifferentialTest do
     assert compare({:error, :error, {:undef, :missing_a, :h, 0}, []}, literal) == :same
   end
 
+  test "undef errors naming functions called nil in different modules are different" do
+    beam = {:error, :error, :undef, [{:missing_a, nil, [], []}]}
+    js = {:error, :error, %UndefinedFunctionError{module: :missing_b, function: nil, arity: 0}}
+
+    assert {:different, _beam, _js} = compare(beam, js)
+  end
+
   test "an undef error naming a function matches one that names none" do
     beam = {:error, :error, :undef, [{:missing_a, :h, [1], []}]}
 

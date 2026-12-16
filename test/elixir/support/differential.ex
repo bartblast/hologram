@@ -138,9 +138,9 @@ defmodule Hologram.Test.Differential do
   defp reason(%FunctionClauseError{module: module, function: function, args: args}),
     do: {:function_clause, module, function, args}
 
+  # The atom nil is a valid module or function name, so only an arity tells a named function apart.
   defp reason(%UndefinedFunctionError{module: module, function: function, arity: arity})
-       when is_atom(module) and not is_nil(module) and is_atom(function) and
-              not is_nil(function) and is_integer(arity),
+       when is_atom(module) and is_atom(function) and is_integer(arity),
        do: {:undef, module, function, arity}
 
   defp reason(%UndefinedFunctionError{}), do: :undef
