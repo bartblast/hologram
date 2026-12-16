@@ -4982,6 +4982,37 @@ describe("Erlang", () => {
         assert.strictEqual(result.node, "nonode@nohost");
         assert.deepStrictEqual(result.segments, [5, 0]);
       });
+
+      it("decodes a V4_PORT_EXT id over 2^53 exactly", async () => {
+        // ID = 2^53 + 1 = 0x0020000000000001, Creation = 0
+        const binary = Bitstring.fromBytes([
+          131, 120, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,
+          111, 115, 116, 0, 32, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+        ]);
+
+        const result = await binary_to_term(binary);
+
+        assert.deepStrictEqual(result.segments, [9007199254740993n, 0]);
+      });
+
+      it("decodes V4_PORT_EXT ids either side of 2^53 into different ports", async () => {
+        // IDs 2^53 = 0x0020000000000000 and 2^53 + 1, Creation = 0
+        const binary1 = Bitstring.fromBytes([
+          131, 120, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,
+          111, 115, 116, 0, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ]);
+
+        const binary2 = Bitstring.fromBytes([
+          131, 120, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,
+          111, 115, 116, 0, 32, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+        ]);
+
+        const result1 = await binary_to_term(binary1);
+        const result2 = await binary_to_term(binary2);
+
+        assert.isFalse(Interpreter.isStrictlyEqual(result1, result2));
+      });
+
       it("decodes the same V4_PORT_EXT twice into equal ports", async () => {
         const binary = Bitstring.fromBytes([
           131, 120, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,

@@ -1339,8 +1339,13 @@ const Erlang = {
       currentOffset = nodeResult.newOffset;
 
       // Read ID (8 bytes), Creation (4 bytes). The id is a Number, as every
-      // other identifier number is; port ids never get past 2^53 in practice.
-      const id = Number(dataView.getBigUint64(currentOffset));
+      // other identifier number is, and a BigInt only when a Number can't
+      // hold it exactly, so each id has one form.
+      const bigId = dataView.getBigUint64(currentOffset);
+
+      const id =
+        bigId <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(bigId) : bigId;
+
       currentOffset += 8;
 
       const creation = dataView.getUint32(currentOffset);

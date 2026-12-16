@@ -461,6 +461,12 @@ describe("Deserializer", () => {
           });
         });
 
+        it("with an id over 2^53", () => {
+          const term = Type.port("my_node@my_host", [9007199254740993n, 3]);
+
+          testTopLevelDeserialization(term, "client");
+        });
+
         it("of the client node, client destination", () => {
           const term = Type.port(NodeTable.CLIENT_NODE, [11, 0]);
 

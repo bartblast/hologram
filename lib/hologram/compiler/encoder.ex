@@ -48,6 +48,9 @@ defmodule Hologram.Compiler.Encoder do
   # it, and the place that needs one is deep inside that code.
   @literal_sets_key {__MODULE__, :literal_sets}
 
+  # Number.MAX_SAFE_INTEGER, the largest integer a JavaScript Number holds exactly.
+  @max_safe_integer 9_007_199_254_740_991
+
   # Looked up at every call site in waiting code, so they're maps built once at compile time.
   @async_ported_erlang_mfas Map.new(CallGraph.async_ported_erlang_mfas(), &{&1, true})
   @manually_ported_elixir_mfas Map.new(CallGraph.manually_ported_elixir_mfas(), &{&1, true})
@@ -1362,11 +1365,18 @@ defmodule Hologram.Compiler.Encoder do
   defp encode_identifier(type, value, fields, context) do
     encoded_node = encode_as_string(node(value), true)
 
-    integer_encoder = fn integer, _context -> to_string(integer) end
-    encoded_fields = encode_as_array(fields, context, integer_encoder)
+    encoded_fields = encode_as_array(fields, context, &encode_identifier_field/2)
 
     "Type.#{type}(#{encoded_node}, #{encoded_fields})"
   end
+
+  # A Number, or a BigInt literal when a Number can't hold it exactly (a port id over 2^53), the
+  # same form the client's binary_to_term/1 decoder and deserializer give it.
+  defp encode_identifier_field(integer, _context) when integer > @max_safe_integer do
+    "#{integer}n"
+  end
+
+  defp encode_identifier_field(integer, _context), do: to_string(integer)
 
   # One constant per literal set, named after the set's number, in the order of the numbers. A
   # set builds its literals on its first lookup, so declaring one costs nothing until it is used.

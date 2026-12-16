@@ -6364,6 +6364,20 @@ defmodule Hologram.Compiler.EncoderTest do
       assert encode_term!(port("0.11")) == ~s/Type.port("nonode@nohost", [11, 0])/
     end
 
+    test "port with an id a JavaScript Number holds exactly" do
+      port =
+        :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 9_007_199_254_740_991::64, 7::32>>)
+
+      assert encode_term!(port) == ~s/Type.port("a@host", [9007199254740991, 7])/
+    end
+
+    test "port with an id over 2^53" do
+      port =
+        :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 9_007_199_254_740_993::64, 7::32>>)
+
+      assert encode_term!(port) == ~s/Type.port("a@host", [9007199254740993n, 7])/
+    end
+
     test "reference" do
       assert encode_term!(ref("0.1.2.3")) == ~s/Type.reference("nonode@nohost", 0, [3, 2, 1])/
     end

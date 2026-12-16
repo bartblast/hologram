@@ -68,8 +68,16 @@ export default class Deserializer {
 
     return Type[identifierType](
       parts[0],
-      parts[1].split(",").map((segment) => parseInt(segment)),
+      parts[1].split(",").map((segment) => $.#parseIdentifierField(segment)),
     );
+  }
+
+  // A Number, or a BigInt when a Number can't hold it exactly (a port id over 2^53), the same form
+  // the binary_to_term/1 decoder and the encoder give it.
+  static #parseIdentifierField(segment) {
+    const number = Number(segment);
+
+    return Number.isSafeInteger(number) ? number : BigInt(segment);
   }
 
   // Walks a parsed JSON value bottom-up: the items of a collection are read before the collection
