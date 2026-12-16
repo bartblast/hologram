@@ -80,6 +80,8 @@ const mapB1 = Type.map([[atomB, integer1]]);
 
 const mapWithFloatKey = Type.map([[float1, atomX]]);
 const mapWithIntegerKey = Type.map([[integer1, atomX]]);
+const mapWithNegativeZeroKey = Type.map([[Type.float(-0.0), integer1]]);
+const mapWithPositiveZeroKey = Type.map([[Type.float(0.0), integer1]]);
 
 const nestedListWithFloat = Type.list([listWithFloat]);
 const nestedListWithInteger = Type.list([listWithInteger]);
@@ -97,12 +99,55 @@ const tupleWithInteger = Type.tuple([integer1]);
 function buildCallerFrame() {
   return {
     module: "MyModule",
+    moduleIsAtom: false,
     function: "my_fun",
     arityOrArgs: 2,
     file: "lib/my_module.ex",
     line: 11,
     errorInfo: null,
   };
+}
+
+// A frame of the caller of a port, hidden as a tail call to it hides it.
+function buildFrame(module, functionName, hidden = false) {
+  return {
+    module,
+    function: functionName,
+    arityOrArgs: 1,
+    file: null,
+    line: null,
+    errorInfo: null,
+    hidden,
+  };
+}
+
+// The port wrapped the way a bundle registers it, so it pushes a frame of its
+// own while frame tracking is on.
+function wrapPort(functionName, arity) {
+  return Interpreter.defineErlangFunction(
+    "erlang",
+    functionName,
+    arity,
+    Erlang[`${functionName}/${arity}`],
+    false,
+  );
+}
+
+// Runs the function from an empty call stack with frame tracking on, and
+// returns what it raised.
+function raiseWithFrames(fun) {
+  globalThis.Hologram.config.stacktraces = true;
+
+  try {
+    fun();
+  } catch (error) {
+    return error;
+  } finally {
+    globalThis.Hologram.config.stacktraces = false;
+    CallStack.reset();
+  }
+
+  assert.fail("nothing was raised");
 }
 
 // IMPORTANT!
@@ -941,29 +986,51 @@ describe("Erlang", () => {
       assertBoxedFalse(testedFun(tuple3, tuple2));
     });
 
-    it("throws a not yet implemented error when the left argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: %{a: 1, b: 2}";
+    it("map == map", () => {
+      assertBoxedFalse(testedFun(mapA1B2, mapA1B2));
+    });
+
+    it("map < map", () => {
+      assertBoxedTrue(testedFun(mapA1, mapB1));
+    });
+
+    it("map > map", () => {
+      assertBoxedFalse(testedFun(mapB1, mapA1));
+    });
+
+    it("integer < map (always)", () => {
+      assertBoxedTrue(testedFun(integer1, mapA1));
+    });
+
+    it("atom < function (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+
+      assertBoxedTrue(testedFun(atomA, fun1));
+    });
+
+    it("reference < function (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
+
+      assertBoxedTrue(testedFun(reference, fun1));
+    });
+
+    it("throws a not yet implemented error when comparing two different functions", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+      const expectedMessage = `Comparing two functions isn't supported yet, got: ${Interpreter.inspect(
+        fun1,
+      )} and ${Interpreter.inspect(fun2)}`;
 
       assert.throw(
-        () => testedFun(mapA1B2, integer1),
+        () => testedFun(fun1, fun2),
         HologramInterpreterError,
         expectedMessage,
       );
     });
 
-    it("throws a not yet implemented error when the right argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: %{a: 1, b: 2}";
-
-      assert.throw(
-        () => testedFun(integer1, mapA1B2),
-        HologramInterpreterError,
-        expectedMessage,
-      );
-    });
-
-    // TODO: reference, function, port, map, bitstring
+    // TODO: port, bitstring
   });
 
   describe("=/=/2", () => {
@@ -1321,23 +1388,60 @@ describe("Erlang", () => {
       assertBoxedFalse(testedFun(tuple3, tuple2));
     });
 
-    it("throws a not yet implemented error when the left argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: %{a: 1, b: 2}";
+    it("map == map", () => {
+      assertBoxedTrue(testedFun(mapA1B2, mapA1B2));
+    });
 
-      assert.throw(
-        () => testedFun(mapA1B2, integer1),
-        HologramInterpreterError,
-        expectedMessage,
+    it("map < map", () => {
+      assertBoxedTrue(testedFun(mapA1, mapB1));
+    });
+
+    it("map > map", () => {
+      assertBoxedFalse(testedFun(mapB1, mapA1));
+    });
+
+    it("integer < map (always)", () => {
+      assertBoxedTrue(testedFun(integer1, mapA1));
+    });
+
+    it("map with a -0.0 key =< map with a 0.0 key", () => {
+      assertBoxedTrue(
+        testedFun(mapWithNegativeZeroKey, mapWithPositiveZeroKey),
       );
     });
 
-    it("throws a not yet implemented error when the right argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: %{a: 1, b: 2}";
+    it("equal tuples holding a map with keys that can't be ordered", () => {
+      const map = Type.map([
+        [Type.anonymousFunction(0, [], contextFixture()), integer1],
+        [Type.anonymousFunction(0, [], contextFixture()), integer2],
+      ]);
+
+      assertBoxedTrue(testedFun(Type.tuple([map]), Type.tuple([map])));
+    });
+
+    it("atom =< function (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+
+      assertBoxedTrue(testedFun(atomA, fun1));
+    });
+
+    it("reference =< function (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
+
+      assertBoxedTrue(testedFun(reference, fun1));
+    });
+
+    it("throws a not yet implemented error when comparing two different functions", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+      const expectedMessage = `Comparing two functions isn't supported yet, got: ${Interpreter.inspect(
+        fun1,
+      )} and ${Interpreter.inspect(fun2)}`;
 
       assert.throw(
-        () => testedFun(integer1, mapA1B2),
+        () => testedFun(fun1, fun2),
         HologramInterpreterError,
         expectedMessage,
       );
@@ -1347,7 +1451,7 @@ describe("Erlang", () => {
       assertBoxedTrue(testedFun(listWithInteger, listWithFloat));
     });
 
-    // TODO: reference, function, port, map, bitstring
+    // TODO: port, bitstring
   });
 
   describe("==/2", () => {
@@ -1607,29 +1711,51 @@ describe("Erlang", () => {
       assertBoxedTrue(testedFun(tuple3, tuple2));
     });
 
-    it("throws a not yet implemented error when the left argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: %{a: 1, b: 2}";
+    it("map == map", () => {
+      assertBoxedFalse(testedFun(mapA1B2, mapA1B2));
+    });
+
+    it("map < map", () => {
+      assertBoxedFalse(testedFun(mapA1, mapB1));
+    });
+
+    it("map > map", () => {
+      assertBoxedTrue(testedFun(mapB1, mapA1));
+    });
+
+    it("integer < map (always)", () => {
+      assertBoxedFalse(testedFun(integer1, mapA1));
+    });
+
+    it("function > atom (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+
+      assertBoxedTrue(testedFun(fun1, atomA));
+    });
+
+    it("function > reference (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
+
+      assertBoxedTrue(testedFun(fun1, reference));
+    });
+
+    it("throws a not yet implemented error when comparing two different functions", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+      const expectedMessage = `Comparing two functions isn't supported yet, got: ${Interpreter.inspect(
+        fun1,
+      )} and ${Interpreter.inspect(fun2)}`;
 
       assert.throw(
-        () => testedFun(mapA1B2, integer1),
+        () => testedFun(fun1, fun2),
         HologramInterpreterError,
         expectedMessage,
       );
     });
 
-    it("throws a not yet implemented error when the right argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: %{a: 1, b: 2}";
-
-      assert.throw(
-        () => testedFun(integer1, mapA1B2),
-        HologramInterpreterError,
-        expectedMessage,
-      );
-    });
-
-    // TODO: reference, function, port, map, bitstring
+    // TODO: port, bitstring
   });
 
   describe(">=/2", () => {
@@ -1743,23 +1869,60 @@ describe("Erlang", () => {
       assertBoxedTrue(testedFun(tuple3, tuple2));
     });
 
-    it("throws a not yet implemented error when the left argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: %{a: 1, b: 2}";
+    it("map == map", () => {
+      assertBoxedTrue(testedFun(mapA1B2, mapA1B2));
+    });
 
-      assert.throw(
-        () => testedFun(mapA1B2, integer1),
-        HologramInterpreterError,
-        expectedMessage,
+    it("map < map", () => {
+      assertBoxedFalse(testedFun(mapA1, mapB1));
+    });
+
+    it("map > map", () => {
+      assertBoxedTrue(testedFun(mapB1, mapA1));
+    });
+
+    it("integer < map (always)", () => {
+      assertBoxedFalse(testedFun(integer1, mapA1));
+    });
+
+    it("map with a -0.0 key >= map with a 0.0 key", () => {
+      assertBoxedFalse(
+        testedFun(mapWithNegativeZeroKey, mapWithPositiveZeroKey),
       );
     });
 
-    it("throws a not yet implemented error when the right argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: %{a: 1, b: 2}";
+    it("equal tuples holding a map with keys that can't be ordered", () => {
+      const map = Type.map([
+        [Type.anonymousFunction(0, [], contextFixture()), integer1],
+        [Type.anonymousFunction(0, [], contextFixture()), integer2],
+      ]);
+
+      assertBoxedTrue(testedFun(Type.tuple([map]), Type.tuple([map])));
+    });
+
+    it("function >= atom (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+
+      assertBoxedTrue(testedFun(fun1, atomA));
+    });
+
+    it("function >= reference (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
+
+      assertBoxedTrue(testedFun(fun1, reference));
+    });
+
+    it("throws a not yet implemented error when comparing two different functions", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+      const expectedMessage = `Comparing two functions isn't supported yet, got: ${Interpreter.inspect(
+        fun1,
+      )} and ${Interpreter.inspect(fun2)}`;
 
       assert.throw(
-        () => testedFun(integer1, mapA1B2),
+        () => testedFun(fun1, fun2),
         HologramInterpreterError,
         expectedMessage,
       );
@@ -1769,7 +1932,7 @@ describe("Erlang", () => {
       assertBoxedTrue(testedFun(listWithInteger, listWithFloat));
     });
 
-    // TODO: reference, function, port, map, bitstring
+    // TODO: port, bitstring
   });
 
   describe("abs/1", () => {
@@ -2004,6 +2167,81 @@ describe("Erlang", () => {
         Erlang["apply/2"](fun, Type.list([Type.integer(1)])),
       );
     });
+
+    // Frame tests are client-only: the trace is the BEAM's own on the server.
+    describe("frames", () => {
+      afterEach(() => {
+        globalThis.Hologram.config.stacktraces = false;
+        CallStack.reset();
+      });
+
+      it("shows no frame of its own while the fun runs", () => {
+        let framesDuringCall;
+
+        const fun = syncFunFixture(["a"], (_context) => {
+          framesDuringCall = CallStack.snapshot();
+          return Type.atom("ok");
+        });
+
+        const callerFrame = buildFrame("my_module", "my_fun");
+        CallStack.push(callerFrame);
+        globalThis.Hologram.config.stacktraces = true;
+
+        wrapPort("apply", 2)(fun, Type.list([Type.integer(1)]));
+
+        assert.notInclude(
+          framesDuringCall.map((frame) => frame.function),
+          "apply",
+        );
+
+        assert.equal(framesDuringCall.at(-1), callerFrame);
+      });
+
+      it("keeps the caller a tail call hid when the first argument is not a function", () => {
+        const callerFrame = buildFrame("my_module", "my_fun", true);
+
+        const error = raiseWithFrames(() => {
+          CallStack.push(callerFrame);
+          wrapPort("apply", 2)(Type.atom("not_a_function"), Type.list());
+        });
+
+        assert.isFalse(callerFrame.hidden);
+        assert.equal(error.stacktrace.at(-1).function, "my_fun");
+      });
+
+      it("keeps the caller a tail call hid when the second argument is not a proper list", () => {
+        const callerFrame = buildFrame("my_module", "my_fun", true);
+        const fun = syncFunFixture(["a"], (_context) => Type.atom("ok"));
+
+        const error = raiseWithFrames(() => {
+          CallStack.push(callerFrame);
+          wrapPort("apply", 2)(
+            fun,
+            Type.improperList([Type.integer(1), Type.integer(2)]),
+          );
+        });
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => frame.function),
+          ["apply", "my_fun"],
+        );
+      });
+
+      it("keeps the caller a tail call hid when the fun's arity doesn't match", () => {
+        const callerFrame = buildFrame("my_module", "my_fun", true);
+        const fun = syncFunFixture(["a", "b"], (_context) => Type.atom("ok"));
+
+        const error = raiseWithFrames(() => {
+          CallStack.push(callerFrame);
+          wrapPort("apply", 2)(fun, Type.list([Type.integer(1)]));
+        });
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => frame.function),
+          ["my_fun"],
+        );
+      });
+    });
   });
 
   // The server has no async version, so these have no Elixir consistency
@@ -2052,6 +2290,76 @@ describe("Erlang", () => {
         () => apply(fun, oneArg),
         "BadArityError",
         buildBadArityErrorMsg(fun, Type.listToArray(oneArg)),
+      );
+    });
+
+    it("shows no frame of its own while the fun runs", async () => {
+      let framesDuringCall;
+
+      const fun = syncFunFixture(["a", "b"], (_context) => {
+        framesDuringCall = CallStack.snapshot();
+        return Type.atom("ok");
+      });
+
+      const callerFrame = buildFrame("my_module", "my_fun");
+      CallStack.push(callerFrame);
+      globalThis.Hologram.config.stacktraces = true;
+
+      try {
+        Interpreter.defineAsyncErlangFunction(
+          "erlang",
+          "apply",
+          2,
+          Erlang["apply@async/2"],
+        );
+
+        await globalThis.Erlang["apply@async/2"](fun, args);
+      } finally {
+        globalThis.Erlang["apply@async/2"] = apply;
+        globalThis.Hologram.config.stacktraces = false;
+        CallStack.reset();
+      }
+
+      assert.notInclude(
+        framesDuringCall.map((frame) => frame.function),
+        "apply",
+      );
+
+      assert.equal(framesDuringCall.at(-1), callerFrame);
+    });
+
+    it("keeps the caller a tail call hid when the fun's arity doesn't match", async () => {
+      const callerFrame = buildFrame("my_module", "my_fun", true);
+      const fun = asyncFunFixture(["a", "b"], body);
+
+      CallStack.push(callerFrame);
+      globalThis.Hologram.config.stacktraces = true;
+
+      let error;
+
+      try {
+        Interpreter.defineAsyncErlangFunction(
+          "erlang",
+          "apply",
+          2,
+          Erlang["apply@async/2"],
+        );
+
+        await globalThis.Erlang["apply@async/2"](
+          fun,
+          Type.list([Type.integer(1)]),
+        );
+      } catch (caught) {
+        error = caught;
+      } finally {
+        globalThis.Erlang["apply@async/2"] = apply;
+        globalThis.Hologram.config.stacktraces = false;
+        CallStack.reset();
+      }
+
+      assert.deepStrictEqual(
+        error.stacktrace.map((frame) => frame.function),
+        ["my_fun"],
       );
     });
   });
@@ -2227,6 +2535,117 @@ describe("Erlang", () => {
           Type.list([Type.atom("m"), Type.atom("f"), Type.atom("bad")]),
         ),
       ]);
+    });
+
+    // Frame tests are client-only: the trace is the BEAM's own on the server.
+    describe("frames", () => {
+      afterEach(() => {
+        globalThis.Hologram.config.stacktraces = false;
+        CallStack.reset();
+      });
+
+      it("shows no frame of its own while the function runs", () => {
+        let framesDuringCall;
+
+        Interpreter.defineErlangFunction(
+          "apply_frames_probe",
+          "snap",
+          0,
+          () => {
+            framesDuringCall = CallStack.snapshot();
+            return Type.atom("ok");
+          },
+        );
+
+        const callerFrame = buildFrame("my_module", "my_fun");
+        CallStack.push(callerFrame);
+        globalThis.Hologram.config.stacktraces = true;
+
+        wrapPort("apply", 3)(
+          Type.atom("apply_frames_probe"),
+          Type.atom("snap"),
+          Type.list(),
+        );
+
+        assert.deepStrictEqual(
+          framesDuringCall.map((frame) => frame.function),
+          ["snap", "my_fun"],
+        );
+      });
+
+      it("keeps the caller a tail call hid when an argument is invalid", () => {
+        const callerFrame = buildFrame("my_module", "my_fun", true);
+
+        const error = raiseWithFrames(() => {
+          CallStack.push(callerFrame);
+          wrapPort("apply", 3)(
+            Type.integer(1),
+            Type.atom("my_fun"),
+            Type.list(),
+          );
+        });
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => frame.function),
+          ["apply", "my_fun"],
+        );
+      });
+
+      it("keeps the caller a tail call hid when it calls exit/1, throw/1 or error/1,2,3", () => {
+        const reason = Type.atom("my_reason");
+
+        const calls = [
+          ["exit", [reason]],
+          ["throw", [reason]],
+          ["error", [reason]],
+          ["error", [reason, Type.atom("none")]],
+          ["error", [reason, Type.atom("none"), Type.list()]],
+        ];
+
+        for (const [name, args] of calls) {
+          CallStack.reset();
+
+          const callerFrame = buildFrame("my_module", "my_fun", true);
+
+          const error = raiseWithFrames(() => {
+            CallStack.push(callerFrame);
+
+            wrapPort("apply", 3)(
+              Type.atom("erlang"),
+              Type.atom(name),
+              Type.list(args),
+            );
+          });
+
+          assert.isFalse(callerFrame.hidden);
+          assert.equal(error.stacktrace.at(-1).function, "my_fun");
+        }
+      });
+
+      it("leaves the caller a tail call hid hidden when it calls another function", () => {
+        const calls = [
+          ["atom_to_list", [Type.integer(1)]],
+          ["error", [1, 2, 3, 4].map(Type.integer)],
+        ];
+
+        for (const [name, args] of calls) {
+          CallStack.reset();
+
+          const callerFrame = buildFrame("my_module", "my_fun", true);
+
+          raiseWithFrames(() => {
+            CallStack.push(callerFrame);
+
+            wrapPort("apply", 3)(
+              Type.atom("erlang"),
+              Type.atom(name),
+              Type.list(args),
+            );
+          });
+
+          assert.isTrue(callerFrame.hidden);
+        }
+      });
     });
   });
 
@@ -4055,6 +4474,52 @@ describe("Erlang", () => {
             Type.integer(2),
             Type.integer(3),
             Type.integer(4),
+          ]),
+        );
+      });
+
+      it("decodes LIST_EXT with proper list tail (LIST_EXT)", async () => {
+        // LIST_EXT (108) [1 | tail] with tail = LIST_EXT [2]
+        const binary = Bitstring.fromBytes([
+          131, 108, 0, 0, 0, 1, 97, 1, 108, 0, 0, 0, 1, 97, 2, 106,
+        ]);
+
+        const result = await binary_to_term(binary);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.list([Type.integer(1), Type.integer(2)]),
+        );
+      });
+
+      it("decodes LIST_EXT with proper list tail (STRING_EXT)", async () => {
+        // LIST_EXT (108) [1 | tail] with tail = STRING_EXT [2, 3]
+        const binary = Bitstring.fromBytes([
+          131, 108, 0, 0, 0, 1, 97, 1, 107, 0, 2, 2, 3,
+        ]);
+
+        const result = await binary_to_term(binary);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.list([Type.integer(1), Type.integer(2), Type.integer(3)]),
+        );
+      });
+
+      it("decodes LIST_EXT with improper list tail", async () => {
+        // LIST_EXT (108) [1 | tail] with tail = LIST_EXT [2 | 3]
+        const binary = Bitstring.fromBytes([
+          131, 108, 0, 0, 0, 1, 97, 1, 108, 0, 0, 0, 1, 97, 2, 97, 3,
+        ]);
+
+        const result = await binary_to_term(binary);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.improperList([
+            Type.integer(1),
+            Type.integer(2),
+            Type.integer(3),
           ]),
         );
       });
@@ -6593,6 +7058,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         {
           module: null,
+          moduleIsAtom: false,
           function: null,
           arityOrArgs: null,
           file: null,
@@ -6600,6 +7066,33 @@ describe("Erlang", () => {
           errorInfo: null,
         },
       ]);
+    });
+
+    it("leaves a caller that a tail call hid out of the trace", () => {
+      const callerFrame = buildFrame("my_module", "my_fun", true);
+
+      const error = raiseWithFrames(() => {
+        CallStack.push(buildFrame("my_module", "my_outer_fun"));
+        CallStack.push(callerFrame);
+
+        wrapPort("error", 3)(Type.atom("my_reason"), noArgs, emptyOptions);
+      });
+
+      assert.deepStrictEqual(
+        error.stacktrace.map((frame) => frame.function),
+        ["my_outer_fun"],
+      );
+
+      assert.isTrue(callerFrame.hidden);
+    });
+
+    it("copies whether the caller's module is named by its atom text", () => {
+      const caught = raiseWithFrames(() => {
+        CallStack.push({...buildCallerFrame(), moduleIsAtom: true});
+        error(Type.atom("my_reason"), noArgs, emptyOptions);
+      });
+
+      assert.isTrue(caught.stacktrace[0].moduleIsAtom);
     });
   });
 
@@ -6621,6 +7114,32 @@ describe("Erlang", () => {
       assert.deepStrictEqual(error.kind, Type.atom("exit"));
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(error.value, reason);
+    });
+
+    it("leaves out its own frame", () => {
+      const callerFrame = buildFrame("my_module", "my_fun");
+
+      const error = raiseWithFrames(() => {
+        CallStack.push(callerFrame);
+        wrapPort("exit", 1)(Type.atom("my_reason"));
+      });
+
+      assert.deepStrictEqual(error.stacktrace, [callerFrame]);
+    });
+
+    it("leaves a caller that a tail call hid out of the trace", () => {
+      const callerFrame = buildFrame("my_module", "my_fun", true);
+      const outerFrame = buildFrame("my_module", "my_outer_fun");
+
+      const error = raiseWithFrames(() => {
+        CallStack.push(outerFrame);
+        CallStack.push(callerFrame);
+
+        wrapPort("exit", 1)(Type.atom("my_reason"));
+      });
+
+      assert.deepStrictEqual(error.stacktrace, [outerFrame]);
+      assert.isTrue(callerFrame.hidden);
     });
   });
 
@@ -11197,6 +11716,62 @@ describe("Erlang", () => {
     });
   });
 
+  describe("max/2", () => {
+    const testedFun = Erlang["max/2"];
+
+    it("returns the first term when it is larger", () => {
+      assert.equal(testedFun(integer2, integer1), integer2);
+    });
+
+    it("returns the second term when it is larger", () => {
+      assert.equal(testedFun(integer1, integer2), integer2);
+    });
+
+    it("returns the first term when the terms are equal", () => {
+      assert.equal(testedFun(integer1, float1), integer1);
+    });
+
+    it("returns the larger term of different types", () => {
+      assert.equal(testedFun(atomA, integer1), atomA);
+    });
+
+    it("returns the larger map", () => {
+      assert.equal(testedFun(mapA1, mapB1), mapB1);
+    });
+
+    it("returns the first map when the maps are equal", () => {
+      assert.equal(testedFun(mapA1, mapA1Float), mapA1);
+    });
+  });
+
+  describe("min/2", () => {
+    const testedFun = Erlang["min/2"];
+
+    it("returns the first term when it is smaller", () => {
+      assert.equal(testedFun(integer1, integer2), integer1);
+    });
+
+    it("returns the second term when it is smaller", () => {
+      assert.equal(testedFun(integer2, integer1), integer1);
+    });
+
+    it("returns the first term when the terms are equal", () => {
+      assert.equal(testedFun(integer1, float1), integer1);
+    });
+
+    it("returns the smaller term of different types", () => {
+      assert.equal(testedFun(atomA, integer1), integer1);
+    });
+
+    it("returns the smaller map", () => {
+      assert.equal(testedFun(mapB1, mapA1), mapA1);
+    });
+
+    it("returns the first map when the maps are equal", () => {
+      assert.equal(testedFun(mapA1, mapA1Float), mapA1);
+    });
+  });
+
   describe("monotonic_time/0", () => {
     const monotonic_time = Erlang["monotonic_time/0"];
 
@@ -11496,6 +12071,60 @@ describe("Erlang", () => {
       }
 
       assert.equal(caught.stacktrace, stacktrace);
+    });
+
+    it("renders the message of a throw with the given stacktrace", () => {
+      const stacktrace = Type.list([
+        Type.tuple([
+          Type.atom("my_mod"),
+          Type.atom("my_fun"),
+          Type.integer(2),
+          Type.list([
+            Type.tuple([Type.atom("file"), Type.charlist("my_file.ex")]),
+            Type.tuple([Type.atom("line"), Type.integer(7)]),
+          ]),
+        ]),
+      ]);
+
+      let caught;
+
+      try {
+        raise(Type.atom("throw"), Type.atom("my_reason"), stacktrace);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.include(caught.message, "my_file.ex:7:");
+    });
+
+    it("derives an error's struct against the given stacktrace", () => {
+      const map = Type.map([[Type.atom("a"), Type.integer(1)]]);
+
+      const stacktrace = Type.list([
+        Type.tuple([
+          Type.atom("maps"),
+          Type.atom("get"),
+          Type.list([Type.atom("b"), map]),
+          Type.list(),
+        ]),
+      ]);
+
+      let caught;
+
+      try {
+        raise(
+          Type.atom("error"),
+          Type.tuple([Type.atom("badkey"), Type.atom("b")]),
+          stacktrace,
+        );
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(
+        Type.mapGet(caught.struct, Type.atom("term")),
+        map,
+      );
     });
 
     it("preserves a stacktrace entry with args in place of arity", () => {
@@ -12305,6 +12934,32 @@ describe("Erlang", () => {
       assert.deepStrictEqual(error.kind, Type.atom("throw"));
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(error.value, value);
+    });
+
+    it("leaves out its own frame", () => {
+      const callerFrame = buildFrame("my_module", "my_fun");
+
+      const error = raiseWithFrames(() => {
+        CallStack.push(callerFrame);
+        wrapPort("throw", 1)(Type.atom("my_value"));
+      });
+
+      assert.deepStrictEqual(error.stacktrace, [callerFrame]);
+    });
+
+    it("leaves a caller that a tail call hid out of the trace", () => {
+      const callerFrame = buildFrame("my_module", "my_fun", true);
+      const outerFrame = buildFrame("my_module", "my_outer_fun");
+
+      const error = raiseWithFrames(() => {
+        CallStack.push(outerFrame);
+        CallStack.push(callerFrame);
+
+        wrapPort("throw", 1)(Type.atom("my_value"));
+      });
+
+      assert.deepStrictEqual(error.stacktrace, [outerFrame]);
+      assert.isTrue(callerFrame.hidden);
     });
   });
 

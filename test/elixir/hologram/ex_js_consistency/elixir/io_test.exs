@@ -52,6 +52,16 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
       assert output == "%{a: 1, b: 2}\n"
     end
 
+    test "outputs inspected term to the :stderr device" do
+      output =
+        capture_io(:stderr, fn ->
+          # credo:disable-for-next-line Credo.Check.Warning.IoInspect
+          assert IO.inspect(:stderr, 123, []) == 123
+        end)
+
+      assert output == "123\n"
+    end
+
     # The attempted function clauses come from the clause heads the runtime script
     # registers at bundle load, which unit tests don't run, so the JavaScript twin
     # asserts the message without them.

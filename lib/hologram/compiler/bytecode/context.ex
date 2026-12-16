@@ -10,7 +10,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # functions and the constants are module-wide; the other fields belong to the current function.
   # functions maps each compiled function to its JS name. constants maps each interned term to its
   # JS name and encoding, and constant_order lists the terms newest first. location is the
-  # {file, line} of the last line instruction, or nil. registers holds the registers the function
+  # {file, line} of the last line instruction, or nil, and head_location the line of the function
+  # head (its func_info), or nil. registers holds the registers the function
   # uses, locals the other function-local JS variables, labels the labels a jump can target,
   # jumps? whether the function jumps to one of them and catch the JS of the function's catch
   # block, or nil.
@@ -23,6 +24,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
           fail: pos_integer | nil,
           function: atom | nil,
           functions: %{{atom, arity} => String.t()},
+          head_location: BeamFile.location() | nil,
           jumps?: boolean,
           labels: MapSet.t(pos_integer),
           locals: MapSet.t(String.t()),
@@ -43,6 +45,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
             fail: nil,
             function: nil,
             functions: %{},
+            head_location: nil,
             jumps?: false,
             labels: nil,
             locals: nil,
@@ -90,6 +93,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
         entry: function.entry,
         fail: function.fail,
         function: function.name,
+        head_location: function.location,
         jumps?: false,
         labels: labels,
         locals: MapSet.new(),
@@ -181,8 +185,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
   @doc """
   Returns a statement that jumps to the given label and never falls through.
 
-  A jump to the func_info label raises the function's FunctionClauseError with the argument
-  registers. A jump to any other label marks the function as one that jumps, so the layout gives
+  A jump to the func_info label raises function_clause with the argument registers and the
+  location of the function head, as the BEAM does. A jump to any other label marks the function as one that jumps, so the layout gives
   it the loop that jumps continue. Raises `ArgumentError` for label 0 and for a label outside the
   function: a family handles `{:f, 0}` itself.
   """
@@ -191,10 +195,16 @@ defmodule Hologram.Compiler.Bytecode.Context do
     # The x registers hold the arguments at every jump to the func_info label.
     args = Enum.map_join(0..(context.arity - 1)//1, ", ", &"x#{&1}")
 
+    {file_js, line_js} =
+      case context.head_location do
+        nil -> {"null", "null"}
+        location -> encode_location(context, location)
+      end
+
     js =
-      "return Interpreter.raiseFunctionClauseError(" <>
-        "#{encode_module(context.module)}, #{encode_name(context.function)}, " <>
-        "#{context.arity}, [#{args}]);"
+      "return Interpreter.raiseFunctionClause(" <>
+        "#{encode_name(context.module)}, #{encode_name(context.function)}, " <>
+        "[#{args}], #{file_js}, #{line_js});"
 
     {js, context}
   end
@@ -222,13 +232,22 @@ defmodule Hologram.Compiler.Bytecode.Context do
   @spec location_js(t) :: iodata
   def location_js(%Context{location: nil}), do: []
 
-  def location_js(%Context{location: {file, line}}) do
-    file_js =
-      file
-      |> List.to_string()
-      |> Encoder.encode_as_string()
+  def location_js(%Context{location: location} = context) do
+    {file_js, line_js} = encode_location(context, location)
+    "Interpreter.setFrameLocation(#{file_js}, #{line_js});\n"
+  end
 
-    "Interpreter.setFrameLocation(#{file_js}, #{line});\n"
+  @doc """
+  Returns the statement that sets the frame's file and line before a tail call and hides the
+  frame from stacktraces, since the BEAM drops the caller's frame on a tail call. With no line
+  known, it only hides the frame.
+  """
+  @spec tail_call_js(t) :: String.t()
+  def tail_call_js(%Context{location: nil}), do: "Interpreter.markTailCall();\n"
+
+  def tail_call_js(%Context{location: location} = context) do
+    {file_js, line_js} = encode_location(context, location)
+    "Interpreter.markTailCall(#{file_js}, #{line_js});\n"
   end
 
   @doc """
@@ -238,12 +257,11 @@ defmodule Hologram.Compiler.Bytecode.Context do
   @spec set_catch(t, String.t()) :: t
   def set_catch(context, js), do: %{context | catch: js}
 
-  # The runtime names an Elixir module's frames without the Elixir prefix, as the encoder does.
-  defp encode_module(module) do
-    case Atom.to_string(module) do
-      "Elixir." <> name -> Encoder.encode_as_string(name)
-      name -> Encoder.encode_as_string(name)
-    end
+  # A module compiled without a source file has the file [], which the BEAM names
+  # "<module>.erl" in its stacktraces.
+  defp encode_location(%Context{module: module}, {file, line}) do
+    file_text = if file == [], do: "#{module}.erl", else: List.to_string(file)
+    {Encoder.encode_as_string(file_text), Integer.to_string(line)}
   end
 
   defp encode_name(name) do

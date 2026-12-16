@@ -11,10 +11,13 @@
 // (node, segments, arity, ...) are too generic to report as field accesses.
 const BANNED_FIELDS = new Set([
   "bytes",
+  "cellHead",
+  "cellTail",
   "data",
   "fieldValues",
   "hex",
   "isProper",
+  "itemCount",
   "leftoverBitCount",
   "recordDefinition",
   "text",
