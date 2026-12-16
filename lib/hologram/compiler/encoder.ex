@@ -186,12 +186,13 @@ defmodule Hologram.Compiler.Encoder do
     sets_context = %{clause_context | literal_sets?: true}
 
     module_name_js = encode_as_string(module_name, true)
+    function_name_js = encode_as_string(Atom.to_string(function), true)
 
     try do
       clauses_js = encode_as_array(clauses, sets_context)
 
       function_js =
-        ~s/Interpreter.defineElixirFunction(#{module_name_js}, "#{function}", #{arity}, "#{visibility}", #{clauses_js});/
+        ~s/Interpreter.defineElixirFunction(#{module_name_js}, #{function_name_js}, #{arity}, "#{visibility}", #{clauses_js});/
 
       plain_js = declare_literal_sets(function_js, clause_context)
 
@@ -204,7 +205,7 @@ defmodule Hologram.Compiler.Encoder do
           declare_literal_sets(
             function_js <>
               "\n" <>
-              ~s/Interpreter.defineElixirFunctionCopy(#{module_name_js}, "#{function}", #{arity}, "#{visibility}", #{copy_clauses_js});/,
+              ~s/Interpreter.defineElixirFunctionCopy(#{module_name_js}, #{function_name_js}, #{arity}, "#{visibility}", #{copy_clauses_js});/,
             clause_context
           )
         end
@@ -247,7 +248,7 @@ defmodule Hologram.Compiler.Encoder do
     with_literal_sets(%{context | async?: false}, fn sets_context ->
       heads_js = encode_as_array(clauses, sets_context, &encode_clause_head/2)
 
-      ~s/Interpreter.defineFunctionClauseHeads(#{encode_as_string(module_name, true)}, "#{function}", #{arity}, "#{visibility}", #{heads_js});/
+      ~s/Interpreter.defineFunctionClauseHeads(#{encode_as_string(module_name, true)}, #{encode_as_string(Atom.to_string(function), true)}, #{arity}, "#{visibility}", #{heads_js});/
     end)
   end
 
@@ -273,7 +274,7 @@ defmodule Hologram.Compiler.Encoder do
       js_code ->
         normalized_js_code = StringUtils.normalize_newlines(js_code)
 
-        ~s/Interpreter.defineAsyncErlangFunction(#{encode_as_string(module, true)}, "#{function}", #{arity}, #{normalized_js_code});/
+        ~s/Interpreter.defineAsyncErlangFunction(#{encode_as_string(module, true)}, #{encode_as_string(Atom.to_string(function), true)}, #{arity}, #{normalized_js_code});/
     end
   end
 
@@ -298,9 +299,9 @@ defmodule Hologram.Compiler.Encoder do
     if js_code do
       normalized_js_code = StringUtils.normalize_newlines(js_code)
 
-      ~s/Interpreter.defineErlangFunction(#{encode_as_string(module, true)}, "#{function}", #{arity}, #{normalized_js_code});/
+      ~s/Interpreter.defineErlangFunction(#{encode_as_string(module, true)}, #{encode_as_string(Atom.to_string(function), true)}, #{arity}, #{normalized_js_code});/
     else
-      ~s/Interpreter.defineNotImplementedErlangFunction(#{encode_as_string(module, true)}, "#{function}", #{arity});/
+      ~s/Interpreter.defineNotImplementedErlangFunction(#{encode_as_string(module, true)}, #{encode_as_string(Atom.to_string(function), true)}, #{arity});/
     end
   end
 
@@ -1458,15 +1459,19 @@ defmodule Hologram.Compiler.Encoder do
       class = encode_as_class_name(module.value)
       args_js = Enum.map_join(args, ", ", &encode_ir(&1, context))
 
+      function_name = Atom.to_string(function)
+      key_js = encode_as_string(function_name <> "/#{arity}", true)
+
       cond do
         MapSet.member?(context.async_mfas, mfa) ->
-          "(await #{class}[\"#{function}/#{arity}\"](#{args_js}))"
+          "(await #{class}[#{key_js}](#{args_js}))"
 
         context.async? and waiting_version?(mfa) ->
-          "(await #{class}[\"#{function}@async/#{arity}\"](#{args_js}))"
+          async_key_js = encode_as_string(function_name <> "@async/#{arity}", true)
+          "(await #{class}[#{async_key_js}](#{args_js}))"
 
         true ->
-          "#{class}[\"#{function}/#{arity}\"](#{args_js})"
+          "#{class}[#{key_js}](#{args_js})"
       end
     end
   end
