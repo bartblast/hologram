@@ -449,7 +449,13 @@ jobs:
           sudo -u postgres psql -c "ALTER SYSTEM SET log_checkpoints = on;"
           sudo -u postgres psql -c "ALTER SYSTEM SET log_connections = on;"
           sudo -u postgres psql -c "ALTER SYSTEM SET log_disconnections = on;"
+
+          # Turn off JIT. Queries on freshly created tables, which have no row counts yet,
+          # cost more than the JIT threshold, and the first JIT compile in a job loads LLVM
+          # from a cold disk, which took over 5 seconds and timed out a test's request.
+          sudo -u postgres psql -c "ALTER SYSTEM SET jit = off;"
           sudo -u postgres psql -c "SELECT pg_reload_conf();"
+          sudo -u postgres psql -c "SHOW jit;"
 
       # Step: Sample the runner, so a stalled query can be told apart from a stalled
       # machine - the st column is CPU stolen by the hypervisor, r is the run queue. The
@@ -1105,6 +1111,9 @@ jobs:
       # Step: Start the runner image's preinstalled Postgres server, aligned with the
       # zero-config test defaults (localhost:5432, postgres/postgres) - the feature app
       # declares entities, which activates the Hologram database.
+      # JIT is turned off: queries on freshly created tables, which have no row counts yet,
+      # cost more than the JIT threshold, and the first JIT compile in a job loads LLVM
+      # from a cold disk, which took over 5 seconds and timed out a test's page request.
       # Then turn on the server's stall logging and start sampling the machine and the
       # server's sessions, for the "Collect Postgres diagnostics" step below.
       - name: Start Postgres
@@ -1112,6 +1121,9 @@ jobs:
           bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" prepare
           sudo systemctl start postgresql.service
           sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
+          sudo -u postgres psql -c "ALTER SYSTEM SET jit = off;"
+          sudo -u postgres psql -c "SELECT pg_reload_conf();"
+          sudo -u postgres psql -c "SHOW jit;"
           bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" start
 
       # Step: Execute this partition's share of the feature tests app Elixir tests.
@@ -1265,6 +1277,9 @@ jobs:
       # Step: Start the runner image's preinstalled Postgres server, aligned with the
       # zero-config test defaults (localhost:5432, postgres/postgres) - the feature app
       # declares entities, which activates the Hologram database.
+      # JIT is turned off: queries on freshly created tables, which have no row counts yet,
+      # cost more than the JIT threshold, and the first JIT compile in a job loads LLVM
+      # from a cold disk, which took over 5 seconds and timed out a test's page request.
       # Then turn on the server's stall logging and start sampling the machine and the
       # server's sessions, for the "Collect Postgres diagnostics" step below.
       - name: Start Postgres
@@ -1272,6 +1287,9 @@ jobs:
           bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" prepare
           sudo systemctl start postgresql.service
           sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
+          sudo -u postgres psql -c "ALTER SYSTEM SET jit = off;"
+          sudo -u postgres psql -c "SELECT pg_reload_conf();"
+          sudo -u postgres psql -c "SHOW jit;"
           bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" start
 
       # Step: Execute the feature tests that touch the SSE stream, over HTTP/2. The rest of
@@ -1465,6 +1483,9 @@ jobs:
       # Step: Start the runner image's preinstalled Postgres server, aligned with the
       # zero-config test defaults (localhost:5432, postgres/postgres) - the cluster app
       # declares entities, which activates the Hologram database on every node it boots.
+      # JIT is turned off: queries on freshly created tables, which have no row counts yet,
+      # cost more than the JIT threshold, and the first JIT compile in a job loads LLVM
+      # from a cold disk, which took over 5 seconds and timed out a test's page request.
       # Then turn on the server's stall logging and start sampling the machine and the
       # server's sessions, for the "Collect Postgres diagnostics" step below.
       - name: Start Postgres
@@ -1472,6 +1493,9 @@ jobs:
           bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" prepare
           sudo systemctl start postgresql.service
           sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
+          sudo -u postgres psql -c "ALTER SYSTEM SET jit = off;"
+          sudo -u postgres psql -c "SELECT pg_reload_conf();"
+          sudo -u postgres psql -c "SHOW jit;"
           bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" start
 
       # Step: Execute cluster tests app Elixir tests.
@@ -2153,6 +2177,9 @@ jobs:
       # Step: Start the runner image's preinstalled Postgres server, aligned with the
       # zero-config test defaults (localhost:5432, postgres/postgres) - the sync app
       # declares entities, which activates the Hologram database.
+      # JIT is turned off: queries on freshly created tables, which have no row counts yet,
+      # cost more than the JIT threshold, and the first JIT compile in a job loads LLVM
+      # from a cold disk, which took over 5 seconds and timed out a test's page request.
       # Then turn on the server's stall logging and start sampling the machine and the
       # server's sessions, for the "Collect Postgres diagnostics" step below.
       - name: Start Postgres
@@ -2160,6 +2187,9 @@ jobs:
           bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" prepare
           sudo systemctl start postgresql.service
           sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
+          sudo -u postgres psql -c "ALTER SYSTEM SET jit = off;"
+          sudo -u postgres psql -c "SELECT pg_reload_conf();"
+          sudo -u postgres psql -c "SHOW jit;"
           bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" start
 
       # Step: Execute sync tests app Elixir tests.
