@@ -926,13 +926,13 @@ export default class Interpreter {
         return Interpreter.#inspectFloat(term, opts);
 
       case "pid":
-        return `#PID<${term.segments.join(".")}>`;
+        return Interpreter.#inspectPid(term, opts);
 
       case "reference":
         return Interpreter.#inspectReference(term, opts);
 
       case "port":
-        return `#Port<${term.segments.join(".")}>`;
+        return Interpreter.#inspectPort(term, opts);
 
       default:
         return Interpreter.#inspectUnboxed(term);
@@ -1181,13 +1181,17 @@ export default class Interpreter {
             return target[functionArityStr];
           }
 
-          const [functionName, arity] = functionArityStr.split("/");
+          // The arity separator is the last slash - operator function names such as
+          // "..//" contain slashes of their own.
+          const separatorIndex = functionArityStr.lastIndexOf("/");
+          const functionName = functionArityStr.slice(0, separatorIndex);
+          const arity = Number(functionArityStr.slice(separatorIndex + 1));
 
           // A waiting call names the function the way the plain call does.
           Interpreter.raiseUndefinedFunctionError(
             target.__exModule__,
             functionName.replace(/@async$/, ""),
-            Number(arity),
+            arity,
           );
         },
       };
@@ -1979,9 +1983,8 @@ export default class Interpreter {
 
   static #areIdentifiersEqual(identifier1, identifier2) {
     return (
-      $.#areIntegerArraysEqual(identifier1.segments, identifier2.segments) &&
-      identifier1.origin === identifier2.origin &&
-      identifier1.node === identifier2.node
+      identifier1.node === identifier2.node &&
+      $.#areIntegerArraysEqual(identifier1.segments, identifier2.segments)
     );
   }
 
@@ -2360,7 +2363,6 @@ export default class Interpreter {
   }
 
   // Compares two arrays of the same length from the last item to the first.
-  // Items compare by value, since a decoded port can hold a BigInt id.
   static #compareIntegerArraysFromLast(array1, array2) {
     for (let i = array1.length - 1; i >= 0; --i) {
       const itemOrder = Interpreter.#compareNumberValues(array1[i], array2[i]);
@@ -2571,35 +2573,30 @@ export default class Interpreter {
     return isNegativeZero1 ? -1 : 1;
   }
 
-  // Segments compare from the last to the first, then the node name and the
-  // origin decide, so pids compare as 0 only when all of them match.
+  // As on the BEAM: the serial, then the id, then the node name, then the
+  // creation. Segments hold [id, serial, creation].
   static #comparePids(pid1, pid2) {
+    const [id1, serial1, creation1] = pid1.segments;
+    const [id2, serial2, creation2] = pid2.segments;
+
     return (
-      Interpreter.#compareIntegerArraysFromLast(pid1.segments, pid2.segments) ||
-      StringOrder.compare(
-        Interpreter.#nodeName(pid1),
-        Interpreter.#nodeName(pid2),
-      ) ||
-      StringOrder.compare(pid1.origin, pid2.origin)
+      Interpreter.#compareNumberValues(serial1, serial2) ||
+      Interpreter.#compareNumberValues(id1, id2) ||
+      StringOrder.compare(pid1.node, pid2.node) ||
+      Interpreter.#compareNumberValues(creation1, creation2)
     );
   }
 
-  // The node name decides first, then the segments from the last to the first:
-  // a decoded port holds [id, creation], which gives the BEAM's creation, id
-  // order, and a port the server sent holds the printed [0, id], which gives id
-  // order. The origin decides last, so ports compare as 0 only when all of
-  // them match.
+  // As on the BEAM: the node name, then the creation, then the id. Segments
+  // hold [id, creation].
   static #comparePorts(port1, port2) {
+    const [id1, creation1] = port1.segments;
+    const [id2, creation2] = port2.segments;
+
     return (
-      StringOrder.compare(
-        Interpreter.#nodeName(port1),
-        Interpreter.#nodeName(port2),
-      ) ||
-      Interpreter.#compareIntegerArraysFromLast(
-        port1.segments,
-        port2.segments,
-      ) ||
-      StringOrder.compare(port1.origin, port2.origin)
+      StringOrder.compare(port1.node, port2.node) ||
+      Interpreter.#compareNumberValues(creation1, creation2) ||
+      Interpreter.#compareNumberValues(id1, id2)
     );
   }
 
@@ -2607,10 +2604,7 @@ export default class Interpreter {
   // the most significant (the last) to the least. A missing word counts as 0,
   // so [5] and [5, 0, 0] are the same id.
   static #compareReferences(ref1, ref2) {
-    const nodeOrder = StringOrder.compare(
-      Interpreter.#nodeName(ref1),
-      Interpreter.#nodeName(ref2),
-    );
+    const nodeOrder = StringOrder.compare(ref1.node, ref2.node);
 
     if (nodeOrder !== 0) {
       return nodeOrder;
@@ -3047,6 +3041,28 @@ export default class Interpreter {
     return "%{" + itemsStr + "}";
   }
 
+  static #inspectPid(term, _opts) {
+    const [id, serial, creation] = term.segments;
+
+    const localIncarnationId = NodeTable.getLocalIncarnationId(
+      term.node,
+      creation,
+    );
+
+    return `#PID<${localIncarnationId}.${id}.${serial}>`;
+  }
+
+  static #inspectPort(term, _opts) {
+    const [id, creation] = term.segments;
+
+    const localIncarnationId = NodeTable.getLocalIncarnationId(
+      term.node,
+      creation,
+    );
+
+    return `#Port<${localIncarnationId}.${id}>`;
+  }
+
   // Deps: [:maps.get/2]
   static #inspectRange(term, opts) {
     const first = Erlang_Maps["get/2"](Type.atom("first"), term);
@@ -3440,14 +3456,6 @@ export default class Interpreter {
     }
 
     return moduleProxy;
-  }
-
-  // A decoded pid, port or reference holds its node as a boxed atom, any
-  // other one as a string.
-  static #nodeName(identifier) {
-    const node = identifier.node;
-
-    return typeof node === "string" ? node : node.value;
   }
 
   // Takes the [key, order, value] entries of keys that only one map has, all

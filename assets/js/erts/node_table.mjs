@@ -15,9 +15,11 @@ export default class NodeTable {
   // Made public to make tests easier
   static sequence = 0;
 
-  // Returns 0 for client node, auto-incremented ID for server nodes.
+  // Returns 0 for the client node with creation 0, which every identifier the browser makes has,
+  // and an auto-incremented ID for any other node and creation, so a decoded identifier of the
+  // client node with another creation doesn't print as the browser's own.
   static getLocalIncarnationId(node, creation) {
-    if (node === $.CLIENT_NODE) {
+    if (node === $.CLIENT_NODE && creation === 0) {
       return 0;
     }
 

@@ -18974,14 +18974,14 @@ describe("Renderer", () => {
     });
 
     it("PID", () => {
-      const term = Type.pid("my_node", [0, 11, 222], "server");
+      const term = Type.pid("my_node", [0, 11, 222]);
       const result = toText(term);
 
       assert.equal(result, dummyStringCharsProtocolResult);
     });
 
     it("port", () => {
-      const term = Type.port("my_node", [0, 11], "server");
+      const term = Type.port("my_node", [0, 11]);
       const result = toText(term);
 
       assert.equal(result, dummyStringCharsProtocolResult);

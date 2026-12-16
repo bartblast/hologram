@@ -12,9 +12,19 @@ describe("NodeTable", () => {
   });
 
   describe("getLocalIncarnationId()", () => {
-    it("returns 0 for client node", () => {
-      const result = NodeTable.getLocalIncarnationId("hologram_client", 1);
+    it("returns 0 for client node with creation 0", () => {
+      const result = NodeTable.getLocalIncarnationId("hologram_client", 0);
       assert.equal(result, 0);
+    });
+
+    it("returns an auto-incremented ID for client node with another creation", () => {
+      const result = NodeTable.getLocalIncarnationId("hologram_client", 7);
+
+      assert.equal(result, 1);
+      assert.deepStrictEqual(NodeTable.getNodeAndCreation(1), {
+        node: "hologram_client",
+        creation: 7,
+      });
     });
 
     it("returns auto-incremented ID for server nodes", () => {

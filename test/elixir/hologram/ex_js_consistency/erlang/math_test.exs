@@ -50,6 +50,12 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
       assert :math.ceil(0) == 0.0
     end
 
+    test "converts an integer of 2^64 or more the way the BEAM does" do
+      n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
+
+      assert :math.ceil(n) === 1.329_227_995_784_916_2e36
+    end
+
     test "raises ArgumentError if the argument is not a number" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a number"),
@@ -253,6 +259,12 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
       assert :math.floor(0) == 0.0
     end
 
+    test "converts an integer of 2^64 or more the way the BEAM does" do
+      n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
+
+      assert :math.floor(n) === 1.329_227_995_784_916_2e36
+    end
+
     test "raises ArgumentError if the argument is not a number" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a number"),
@@ -325,6 +337,17 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
       expected = 36.7368005696771
 
       assert result == expected
+    end
+
+    test "converts an integer of 2^64 or more the way the BEAM does" do
+      # Rounding at each 64-bit digit, as Erlang/OTP did before 29.1,
+      # gives the neighbouring float, 1.622592768292146e32.
+      number = 162_259_276_829_214_606_385_075_164_545_025
+
+      result = :math.log(number)
+      expected = :math.log(1.622_592_768_292_146_2e32)
+
+      assert result === expected
     end
 
     test "negative float" do
@@ -450,6 +473,12 @@ defmodule Hologram.ExJsConsistency.Erlang.MathTest do
 
     test "returns zero if the result underflows" do
       assert :math.pow(1.0e-300, 300) == 0.0
+    end
+
+    test "converts an integer base of 2^64 or more the way the BEAM does" do
+      n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
+
+      assert :math.pow(n, 1) === 1.329_227_995_784_916_2e36
     end
 
     test "raises ArgumentError if the first argument is not a number" do

@@ -70,6 +70,9 @@ jobs:
       # - Underlying older constraints, superseded by the floors above: multi-letter uppercase
       #   sigils (~HOLO) were introduced in Elixir 1.15.0, Elixir 1.15+ requires Erlang/OTP 24+,
       #   and cowlib 2.14+ requires OTP 23+.
+      # - Elixir is pinned to its exact latest patch release. Erlang/OTP is written as the
+      #   major.minor of its latest minor release, and setup-beam installs that minor's latest
+      #   patch package, so CI can run a newer OTP patch release than .tool-versions.
       # - Hologram builds without Node.js. Only the JavaScript tests and the apps that import npm
       #   packages still use it, so we pin the latest LTS only, matching .tool-versions for
       #   dev/prod/CI parity. Floor rationale: the Web Crypto API requires Node 19+, and a few JS
@@ -81,20 +84,20 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            elixir: "1.19.5"
+            elixir: "1.19.7"
             otp: "28.5"
             node: "24.13.0"
           - os: ubuntu-latest
-            elixir: "1.20.0"
+            elixir: "1.20.5"
             otp: "28.5"
             node: "24.13.0"
           - os: ubuntu-latest
-            elixir: "1.20.0"
-            otp: "29.0"
+            elixir: "1.20.5"
+            otp: "29.2"
             node: "24.13.0"
           - os: windows-2022
-            elixir: "1.20.0"
-            otp: "29.0"
+            elixir: "1.20.5"
+            otp: "29.2"
             node: "24.13.0"
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
@@ -213,33 +216,33 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            elixir: "1.19.5"
+            elixir: "1.19.7"
             otp: "28.5"
             part: kept compile state
             filter: "--only kept_compile_state"
           - os: ubuntu-latest
-            elixir: "1.19.5"
+            elixir: "1.19.7"
             otp: "28.5"
             part: other tests
             filter: "--exclude kept_compile_state"
           - os: ubuntu-latest
-            elixir: "1.20.0"
+            elixir: "1.20.5"
             otp: "28.5"
             part: all tests
             filter: ""
           - os: ubuntu-latest
-            elixir: "1.20.0"
-            otp: "29.0"
+            elixir: "1.20.5"
+            otp: "29.2"
             part: all tests
             filter: ""
           - os: windows-2022
-            elixir: "1.20.0"
-            otp: "29.0"
+            elixir: "1.20.5"
+            otp: "29.2"
             part: kept compile state
             filter: "--only kept_compile_state"
           - os: windows-2022
-            elixir: "1.20.0"
-            otp: "29.0"
+            elixir: "1.20.5"
+            otp: "29.2"
             part: other tests
             filter: "--exclude kept_compile_state"
     steps:
@@ -326,48 +329,48 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            elixir: "1.19.5"
+            elixir: "1.19.7"
             otp: "28.5"
             partition: 1
             partitions: 2
           - os: ubuntu-latest
-            elixir: "1.19.5"
+            elixir: "1.19.7"
             otp: "28.5"
             partition: 2
             partitions: 2
           - os: ubuntu-latest
-            elixir: "1.20.0"
+            elixir: "1.20.5"
             otp: "28.5"
             partition: 1
             partitions: 2
           - os: ubuntu-latest
-            elixir: "1.20.0"
+            elixir: "1.20.5"
             otp: "28.5"
             partition: 2
             partitions: 2
           - os: ubuntu-latest
-            elixir: "1.20.0"
-            otp: "29.0"
+            elixir: "1.20.5"
+            otp: "29.2"
             partition: 1
             partitions: 2
           - os: ubuntu-latest
-            elixir: "1.20.0"
-            otp: "29.0"
+            elixir: "1.20.5"
+            otp: "29.2"
             partition: 2
             partitions: 2
           - os: windows-2022
-            elixir: "1.20.0"
-            otp: "29.0"
+            elixir: "1.20.5"
+            otp: "29.2"
             partition: 1
             partitions: 3
           - os: windows-2022
-            elixir: "1.20.0"
-            otp: "29.0"
+            elixir: "1.20.5"
+            otp: "29.2"
             partition: 2
             partitions: 3
           - os: windows-2022
-            elixir: "1.20.0"
-            otp: "29.0"
+            elixir: "1.20.5"
+            otp: "29.2"
             partition: 3
             partitions: 3
     env:
@@ -752,9 +755,9 @@ jobs:
       # that tier share the deps and build caches.
       matrix:
         elixir:
-          - "1.20.0"
+          - "1.20.5"
         otp:
-          - "29.0"
+          - "29.2"
         node:
           # Must match .tool-versions for dev/prod/CI parity.
           - "24.13.0"
@@ -930,10 +933,10 @@ jobs:
       matrix:
         elixir:
           # Run feature tests on latest pinned stable Elixir version only
-          - "1.20.0"
+          - "1.20.5"
         otp:
           # Run feature tests on latest pinned stable OTP version only
-          - "29.0"
+          - "29.2"
         node:
           # Run feature tests on latest LTS version only.
           # Must match .tool-versions for dev/prod/CI parity.
@@ -1194,10 +1197,10 @@ jobs:
       matrix:
         elixir:
           # Run feature tests on latest pinned stable Elixir version only
-          - "1.20.0"
+          - "1.20.5"
         otp:
           # Run feature tests on latest pinned stable OTP version only
-          - "29.0"
+          - "29.2"
         node:
           # Run feature tests on latest LTS version only.
           # Must match .tool-versions for dev/prod/CI parity.
@@ -1358,10 +1361,10 @@ jobs:
       matrix:
         elixir:
           # Run cluster tests on latest pinned stable Elixir version only
-          - "1.20.0"
+          - "1.20.5"
         otp:
           # Run cluster tests on latest pinned stable OTP version only
-          - "29.0"
+          - "29.2"
     env:
       IS_HIGHEST_MATRIX_COMBINATION: "true"
     steps:
@@ -1561,10 +1564,10 @@ jobs:
       matrix:
         elixir:
           # Run cowboy tests on latest pinned stable Elixir version only
-          - "1.20.0"
+          - "1.20.5"
         otp:
           # Run cowboy tests on latest pinned stable OTP version only
-          - "29.0"
+          - "29.2"
     env:
       IS_HIGHEST_MATRIX_COMBINATION: "true"
     steps:
@@ -1744,10 +1747,10 @@ jobs:
       matrix:
         elixir:
           # Run ecosystem tests on latest pinned stable Elixir version only
-          - "1.20.0"
+          - "1.20.5"
         otp:
           # Run ecosystem tests on latest pinned stable OTP version only
-          - "29.0"
+          - "29.2"
     env:
       IS_HIGHEST_MATRIX_COMBINATION: "true"
     steps:
@@ -1907,10 +1910,10 @@ jobs:
       matrix:
         elixir:
           # Run minimal tests on latest pinned stable Elixir version only
-          - "1.20.0"
+          - "1.20.5"
         otp:
           # Run minimal tests on latest pinned stable OTP version only
-          - "29.0"
+          - "29.2"
     env:
       IS_HIGHEST_MATRIX_COMBINATION: "true"
     steps:
@@ -2052,10 +2055,10 @@ jobs:
       matrix:
         elixir:
           # Run sync tests on latest pinned stable Elixir version only
-          - "1.20.0"
+          - "1.20.5"
         otp:
           # Run sync tests on latest pinned stable OTP version only
-          - "29.0"
+          - "29.2"
     env:
       IS_HIGHEST_MATRIX_COMBINATION: "true"
     steps:
@@ -2246,10 +2249,10 @@ jobs:
       matrix:
         elixir:
           # Run umbrella tests on latest pinned stable Elixir version only
-          - "1.20.0"
+          - "1.20.5"
         otp:
           # Run umbrella tests on latest pinned stable OTP version only
-          - "29.0"
+          - "29.2"
         node:
           # Run umbrella tests on latest LTS version only.
           # Must match .tool-versions for dev/prod/CI parity.

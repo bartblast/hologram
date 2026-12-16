@@ -108,17 +108,23 @@ const Erlang_Uri_String = {
       return binary.text;
     };
 
+    const hasSecondFragmentSeparator = (text) => {
+      const index = text.indexOf("#");
+      return index !== -1 && text.includes("#", index + 1);
+    };
+
     const isError = (value) => Type.isTuple(value);
 
-    const invalidUriError = (payloadChar = 58) =>
-      Type.tuple([
-        Type.atom("error"),
-        Type.atom("invalid_uri"),
-        // OTP uses charlist(":") as the invalid_uri payload; ?: = 58
-        Type.list([Type.integer(payloadChar)]),
-      ]);
+    // OTP's payload is what the parser stopped at: a charlist with the
+    // offending character, or a binary for an unclosed IPv6 host (empty)
+    // or a port longer than 5 characters (its digits).
+    const invalidUriError = (payload) =>
+      Type.tuple([Type.atom("error"), Type.atom("invalid_uri"), payload]);
 
-    // Parses the authority portion (//userinfo@host:port), including IPv6 [host] and empty ports.
+    const invalidUriCharError = (char) =>
+      invalidUriError(Type.list([Type.integer(char.codePointAt(0))]));
+
+    // Parses the authority portion (//userinfo@host:port).
     const parseAuthority = (state) => {
       if (!state.remaining.startsWith("//")) return state;
 
@@ -137,46 +143,16 @@ const Erlang_Uri_String = {
         ? withoutSlashes.slice(atIndex + 1)
         : withoutSlashes;
 
-      // Check for multiple @ symbols in the authority portion (before /, ?, or #).
-      const authorityEndIndex = afterUserinfo.search(/[/?#]/);
+      const result = parseHost(state.uri, userinfo, afterUserinfo);
 
-      // Extract the authority portion (everything before /, ?, or #).
-      const authorityPortion =
-        authorityEndIndex === -1
-          ? afterUserinfo
-          : afterUserinfo.slice(0, authorityEndIndex);
+      // When anything after userinfo is invalid, OTP parses the whole authority
+      // as a host instead and reports where that fails.
+      const isInvalid =
+        isError(result) || hasSecondFragmentSeparator(result.remaining);
 
-      // If there's a @ in the authority portion after userinfo, it's invalid.
-      // OTP payload differs depending on presence of scheme:
-      // - With scheme (e.g., http://a@b@c/path) -> ':'
-      // - Bare authority (e.g., //a@b@c/path)   -> '@'
-      if (authorityPortion.includes("@")) {
-        const payloadChar = state.uri.scheme ? 58 /* ':' */ : 64; /* '@' */
-        return invalidUriError(payloadChar);
-      }
-
-      const hasBracketHost = afterUserinfo.startsWith("[");
-
-      const closeBracketIndex = hasBracketHost
-        ? afterUserinfo.indexOf("]")
-        : -1;
-
-      if (hasBracketHost && closeBracketIndex === -1) {
-        return invalidUriError();
-      }
-
-      if (hasBracketHost) {
-        const host = afterUserinfo.slice(1, closeBracketIndex);
-        const afterHost = afterUserinfo.slice(closeBracketIndex + 1);
-
-        return parsePort(state.uri, userinfo, host, afterHost);
-      }
-
-      const endMatch = afterUserinfo.match(/^([^:/?#]*)(.*)/s);
-      const host = endMatch[1];
-      const afterHost = endMatch[2];
-
-      return parsePort(state.uri, userinfo, host, afterHost);
+      return hasUserinfo && isInvalid
+        ? parseHost(state.uri, undefined, withoutSlashes)
+        : result;
     };
 
     const parseFragmentPart = (state) => {
@@ -184,11 +160,62 @@ const Erlang_Uri_String = {
 
       const fragment = state.remaining.slice(1);
 
-      if (fragment.includes("#")) {
-        return invalidUriError();
+      if (hasSecondFragmentSeparator(state.remaining)) {
+        return invalidUriCharError("#");
       }
 
       return {uri: {...state.uri, fragment}, remaining: ""};
+    };
+
+    // Parses host and port, including IPv6 [host] and empty ports.
+    const parseHost = (uri, userinfo, text) => {
+      if (text.startsWith("[")) {
+        // OTP reads IPv6 characters (hex digits, ':' and '.') up to the closing
+        // bracket and stops at the first other character.
+        const hostLength = text.slice(1).search(/[^0-9a-fA-F:.]/);
+
+        if (hostLength === -1) {
+          return invalidUriError(Type.bitstring(""));
+        }
+
+        const closeBracketIndex = hostLength + 1;
+        const afterIpv6Chars = text.slice(closeBracketIndex);
+
+        if (!afterIpv6Chars.startsWith("]")) {
+          return invalidUriCharError(afterIpv6Chars);
+        }
+
+        // OTP keeps hex digits after the closing bracket as part of the host,
+        // so "[::1]a" gives the host "::1]a".
+        const hexSuffix = text
+          .slice(closeBracketIndex + 1)
+          .match(/^[0-9a-fA-F]*/)[0];
+
+        const host =
+          hexSuffix === ""
+            ? text.slice(1, closeBracketIndex)
+            : text.slice(1, closeBracketIndex + 1 + hexSuffix.length);
+
+        const afterHost = text.slice(closeBracketIndex + 1 + hexSuffix.length);
+
+        // Only a port or the end of the authority can follow the host.
+        if (afterHost !== "" && !/^[:/?#]/.test(afterHost)) {
+          return invalidUriCharError(afterHost);
+        }
+
+        return parsePort(uri, userinfo, host, afterHost);
+      }
+
+      const endMatch = text.match(/^([^:/?#]*)(.*)/s);
+      const host = endMatch[1];
+      const afterHost = endMatch[2];
+
+      // An @ can't be part of a host.
+      if (host.includes("@")) {
+        return invalidUriCharError("@");
+      }
+
+      return parsePort(uri, userinfo, host, afterHost);
     };
 
     // Path is always present in Erlang's uri_map result.
@@ -222,8 +249,13 @@ const Erlang_Uri_String = {
         portRemainder.startsWith("?") ||
         portRemainder.startsWith("#");
 
-      if (portStr === "" && !isDelimiterStart) {
-        return invalidUriError();
+      if (!isDelimiterStart) {
+        return invalidUriCharError(portRemainder);
+      }
+
+      // OTP checks the port length only after the rest of the URI parses.
+      if (portStr.length > 5 && !hasSecondFragmentSeparator(portRemainder)) {
+        return invalidUriError(Type.bitstring(portStr));
       }
 
       if (portStr === "") {
@@ -233,10 +265,6 @@ const Erlang_Uri_String = {
             : {...uri, host, port: null, userinfo};
 
         return {uri: newUri, remaining: portRemainder};
-      }
-
-      if (!isDelimiterStart) {
-        return invalidUriError();
       }
 
       const port = parseInt(portStr, 10);

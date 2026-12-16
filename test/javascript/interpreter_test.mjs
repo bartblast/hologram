@@ -2322,7 +2322,7 @@ describe("Interpreter", () => {
 
       it("port > function", () => {
         const result = Interpreter.compareTerms(
-          Type.port("my_node@my_host", [0, 11]),
+          Type.port("my_node@my_host", [11, 0]),
           Type.anonymousFunction(0, [], contextFixture()),
         );
 
@@ -2340,8 +2340,8 @@ describe("Interpreter", () => {
 
       it("port < pid", () => {
         const result = Interpreter.compareTerms(
-          Type.port("my_node@my_host", [0, 11]),
-          Type.pid("my_node@my_host", [0, 11, 0]),
+          Type.port("my_node@my_host", [11, 0]),
+          Type.pid("my_node@my_host", [11, 0, 0]),
         );
 
         assert.equal(result, -1);
@@ -3131,134 +3131,125 @@ describe("Interpreter", () => {
     describe("pid type", () => {
       it("pid == pid", () => {
         const result = Interpreter.compareTerms(
-          Type.pid("my_node@my_host", [1, 11, 111]),
-          Type.pid("my_node@my_host", [1, 11, 111]),
+          Type.pid("a@host", [11, 222, 1]),
+          Type.pid("a@host", [11, 222, 1]),
         );
 
         assert.equal(result, 0);
       });
 
-      it("pid < pid, difference in first segment", () => {
+      it("pid < pid, only the serial differs", () => {
         const result = Interpreter.compareTerms(
-          Type.pid("my_node@my_host", [0, 11, 111]),
-          Type.pid("my_node@my_host", [1, 11, 111]),
+          Type.pid("a@host", [11, 1, 1]),
+          Type.pid("a@host", [11, 2, 1]),
         );
 
         assert.equal(result, -1);
       });
 
-      it("pid < pid, difference in second segment", () => {
+      it("pid > pid, only the serial differs", () => {
         const result = Interpreter.compareTerms(
-          Type.pid("my_node@my_host", [1, 10, 111]),
-          Type.pid("my_node@my_host", [1, 11, 111]),
-        );
-
-        assert.equal(result, -1);
-      });
-
-      it("pid < pid, difference in third segment", () => {
-        const result = Interpreter.compareTerms(
-          Type.pid("my_node@my_host", [1, 11, 110]),
-          Type.pid("my_node@my_host", [1, 11, 111]),
-        );
-
-        assert.equal(result, -1);
-      });
-
-      it("pid > pid, difference in first segment", () => {
-        const result = Interpreter.compareTerms(
-          Type.pid("my_node@my_host", [1, 11, 111]),
-          Type.pid("my_node@my_host", [0, 11, 111]),
+          Type.pid("a@host", [11, 2, 1]),
+          Type.pid("a@host", [11, 1, 1]),
         );
 
         assert.equal(result, 1);
       });
 
-      it("pid > pid, difference in second segment", () => {
+      it("pid < pid, only the id differs", () => {
         const result = Interpreter.compareTerms(
-          Type.pid("my_node@my_host", [1, 11, 111]),
-          Type.pid("my_node@my_host", [1, 10, 111]),
+          Type.pid("a@host", [1, 5, 1]),
+          Type.pid("a@host", [2, 5, 1]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("pid > pid, only the id differs", () => {
+        const result = Interpreter.compareTerms(
+          Type.pid("a@host", [2, 5, 1]),
+          Type.pid("a@host", [1, 5, 1]),
         );
 
         assert.equal(result, 1);
       });
 
-      it("pid > pid, difference in third segment", () => {
+      it("pid < pid, only the node differs", () => {
         const result = Interpreter.compareTerms(
-          Type.pid("my_node@my_host", [1, 11, 111]),
-          Type.pid("my_node@my_host", [1, 11, 110]),
+          Type.pid("a@host", [11, 5, 1]),
+          Type.pid("b@host", [11, 5, 1]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("pid > pid, only the node differs", () => {
+        const result = Interpreter.compareTerms(
+          Type.pid("b@host", [11, 5, 1]),
+          Type.pid("a@host", [11, 5, 1]),
         );
 
         assert.equal(result, 1);
       });
 
-      it("the third segment is compared first in turn", () => {
+      it("pid < pid, only the creation differs", () => {
         const result = Interpreter.compareTerms(
-          Type.pid("my_node@my_host", [1, 11, 110]),
-          Type.pid("my_node@my_host", [0, 10, 111]),
+          Type.pid("a@host", [11, 5, 1]),
+          Type.pid("a@host", [11, 5, 2]),
         );
 
         assert.equal(result, -1);
       });
 
-      it("the second segment is compared second in turn", () => {
+      it("pid > pid, only the creation differs", () => {
         const result = Interpreter.compareTerms(
-          Type.pid("my_node@my_host", [1, 10, 111]),
-          Type.pid("my_node@my_host", [0, 11, 111]),
+          Type.pid("a@host", [11, 5, 2]),
+          Type.pid("a@host", [11, 5, 1]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("the serial decides before the id", () => {
+        const result = Interpreter.compareTerms(
+          Type.pid("a@host", [2, 1, 1]),
+          Type.pid("a@host", [1, 2, 1]),
         );
 
         assert.equal(result, -1);
       });
 
-      it("the first segment is compared third in turn", () => {
+      it("the id decides before the node", () => {
         const result = Interpreter.compareTerms(
-          Type.pid("my_node@my_host", [0, 11, 111]),
-          Type.pid("my_node@my_host", [1, 11, 111]),
+          Type.pid("b@host", [1, 5, 1]),
+          Type.pid("a@host", [2, 5, 1]),
         );
 
         assert.equal(result, -1);
       });
 
-      it("node decides when the segments are equal", () => {
+      it("the node decides before the creation", () => {
         const result = Interpreter.compareTerms(
-          Type.pid("aaa@my_host", [0, 11, 0]),
-          Type.pid("bbb@my_host", [0, 11, 0]),
+          Type.pid("a@host", [11, 5, 2]),
+          Type.pid("b@host", [11, 5, 1]),
         );
 
         assert.equal(result, -1);
       });
 
-      it("segments decide over the node", () => {
+      it("the id decides before the creation", () => {
         const result = Interpreter.compareTerms(
-          Type.pid("bbb@my_host", [0, 10, 0]),
-          Type.pid("aaa@my_host", [0, 11, 0]),
+          Type.pid("a@host", [0, 5, 9]),
+          Type.pid("a@host", [1, 5, 1]),
         );
 
         assert.equal(result, -1);
       });
 
-      it("origin decides when the segments and node are equal", () => {
+      it("PIDs of different nodes with the same id and serial order by node", () => {
         const result = Interpreter.compareTerms(
-          Type.pid("my_node@my_host", [0, 11, 0], "client"),
-          Type.pid("my_node@my_host", [0, 11, 0], "server"),
-        );
-
-        assert.equal(result, -1);
-      });
-
-      it("boxed atom node", () => {
-        const result = Interpreter.compareTerms(
-          Type.pid(Type.atom("my_node@my_host"), [0, 11, 0]),
-          Type.pid("my_node@my_host", [0, 11, 0]),
-        );
-
-        assert.equal(result, 0);
-      });
-
-      it("boxed atom node decides", () => {
-        const result = Interpreter.compareTerms(
-          Type.pid(Type.atom("aaa@my_host"), [0, 11, 0]),
-          Type.pid("bbb@my_host", [0, 11, 0]),
+          Type.pid("a@host", [11, 222, 0]),
+          Type.pid("b@host", [11, 222, 0]),
         );
 
         assert.equal(result, -1);
@@ -3268,89 +3259,80 @@ describe("Interpreter", () => {
     describe("port type", () => {
       it("port == port", () => {
         const result = Interpreter.compareTerms(
-          Type.port("my_node@my_host", [0, 11]),
-          Type.port("my_node@my_host", [0, 11]),
+          Type.port("a@host", [11, 1]),
+          Type.port("a@host", [11, 1]),
         );
 
         assert.equal(result, 0);
       });
 
-      it("node decides", () => {
+      it("port < port, only the node differs", () => {
         const result = Interpreter.compareTerms(
-          Type.port("aaa@my_host", [0, 12]),
-          Type.port("bbb@my_host", [0, 11]),
+          Type.port("a@host", [5, 1]),
+          Type.port("b@host", [5, 1]),
         );
 
         assert.equal(result, -1);
       });
 
-      it("node decides, reversed", () => {
+      it("port > port, only the node differs", () => {
         const result = Interpreter.compareTerms(
-          Type.port("bbb@my_host", [0, 11]),
-          Type.port("aaa@my_host", [0, 12]),
+          Type.port("b@host", [5, 1]),
+          Type.port("a@host", [5, 1]),
         );
 
         assert.equal(result, 1);
       });
 
-      it("last segment decides over the first", () => {
+      it("port < port, only the creation differs", () => {
         const result = Interpreter.compareTerms(
-          Type.port("my_node@my_host", [1, 11]),
-          Type.port("my_node@my_host", [0, 12]),
+          Type.port("a@host", [5, 1]),
+          Type.port("a@host", [5, 2]),
         );
 
         assert.equal(result, -1);
       });
 
-      it("first segment decides when the last ones are equal", () => {
+      it("port > port, only the creation differs", () => {
         const result = Interpreter.compareTerms(
-          Type.port("my_node@my_host", [1, 11]),
-          Type.port("my_node@my_host", [0, 11]),
+          Type.port("a@host", [5, 2]),
+          Type.port("a@host", [5, 1]),
         );
 
         assert.equal(result, 1);
       });
 
-      it("BigInt id == number id", () => {
+      it("port < port, only the id differs", () => {
         const result = Interpreter.compareTerms(
-          Type.port("my_node@my_host", [5n, 1]),
-          Type.port("my_node@my_host", [5, 1]),
-        );
-
-        assert.equal(result, 0);
-      });
-
-      it("BigInt id < number id", () => {
-        const result = Interpreter.compareTerms(
-          Type.port("my_node@my_host", [5n, 1]),
-          Type.port("my_node@my_host", [6, 1]),
+          Type.port("a@host", [1, 1]),
+          Type.port("a@host", [2, 1]),
         );
 
         assert.equal(result, -1);
       });
 
-      it("origin decides", () => {
+      it("port > port, only the id differs", () => {
         const result = Interpreter.compareTerms(
-          Type.port("my_node@my_host", [0, 11], "client"),
-          Type.port("my_node@my_host", [0, 11], "server"),
+          Type.port("a@host", [2, 1]),
+          Type.port("a@host", [1, 1]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("the node decides before the creation", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("a@host", [5, 2]),
+          Type.port("b@host", [5, 1]),
         );
 
         assert.equal(result, -1);
       });
 
-      it("boxed atom node", () => {
+      it("the creation decides before the id", () => {
         const result = Interpreter.compareTerms(
-          Type.port(Type.atom("my_node@my_host"), [0, 11]),
-          Type.port("my_node@my_host", [0, 11]),
-        );
-
-        assert.equal(result, 0);
-      });
-
-      it("boxed atom node decides", () => {
-        const result = Interpreter.compareTerms(
-          Type.port(Type.atom("aaa@my_host"), [0, 12]),
-          Type.port("bbb@my_host", [0, 11]),
+          Type.port("a@host", [1, 1]),
+          Type.port("a@host", [0, 9]),
         );
 
         assert.equal(result, -1);
@@ -3437,24 +3419,6 @@ describe("Interpreter", () => {
         );
 
         assert.equal(result, 1);
-      });
-
-      it("boxed atom node", () => {
-        const result = Interpreter.compareTerms(
-          Type.reference(Type.atom("my_node@my_host"), 1, [3, 2, 1]),
-          Type.reference("my_node@my_host", 1, [3, 2, 1]),
-        );
-
-        assert.equal(result, 0);
-      });
-
-      it("boxed atom node decides", () => {
-        const result = Interpreter.compareTerms(
-          Type.reference(Type.atom("aaa@my_host"), 2, [4, 4, 4]),
-          Type.reference("bbb@my_host", 1, [3, 3, 3]),
-        );
-
-        assert.equal(result, -1);
       });
     });
 
@@ -6617,6 +6581,22 @@ describe("Interpreter", () => {
         buildUndefinedFunctionErrorMsg(Type.alias("Aaa.Bbb"), "my_fun_x", 5),
       );
     });
+
+    it("raises UndefinedFunctionError naming an undefined function with a slash in its name", () => {
+      assertBoxedError(
+        () => globalThis.Elixir_Aaa_Bbb["..///3"],
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(Type.alias("Aaa.Bbb"), "..//", 3),
+      );
+    });
+
+    it("raises UndefinedFunctionError naming an undefined function with a slash in its name when its async key is read", () => {
+      assertBoxedError(
+        () => globalThis.Elixir_Aaa_Bbb["..//@async/3"],
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(Type.alias("Aaa.Bbb"), "..//", 3),
+      );
+    });
   });
 
   describe("defineElixirFunctionCopy()", () => {
@@ -7725,29 +7705,53 @@ describe("Interpreter", () => {
       });
     });
 
-    it("PID", () => {
-      const term = Type.pid("my_node@my_host", [0, 11, 222], "client");
-      const result = Interpreter.inspect(term);
+    describe("PID", () => {
+      it("client node", () => {
+        const term = Type.pid(NodeTable.CLIENT_NODE, [11, 222, 0]);
+        const result = Interpreter.inspect(term);
 
-      assert.equal(result, "#PID<0.11.222>");
+        assert.equal(result, "#PID<0.11.222>");
+      });
+
+      it("server node", () => {
+        NodeTable.reset();
+
+        const term = Type.pid("my_node@my_host", [11, 222, 3]);
+        const result = Interpreter.inspect(term);
+
+        assert.equal(result, "#PID<1.11.222>");
+      });
     });
 
-    it("port", () => {
-      const term = Type.port("my_node", [0, 11], "server");
-      const result = Interpreter.inspect(term);
+    describe("port", () => {
+      it("client node", () => {
+        const term = Type.port(NodeTable.CLIENT_NODE, [11, 0]);
+        const result = Interpreter.inspect(term);
 
-      assert.equal(result, "#Port<0.11>");
+        assert.equal(result, "#Port<0.11>");
+      });
+
+      it("server node", () => {
+        NodeTable.reset();
+
+        const term = Type.port("my_node@my_host", [11, 3]);
+        const result = Interpreter.inspect(term);
+
+        assert.equal(result, "#Port<1.11>");
+      });
     });
 
     describe("reference", () => {
       it("client node", () => {
-        const term = Type.reference(NodeTable.CLIENT_NODE, 4, [3, 2, 1]);
+        const term = Type.reference(NodeTable.CLIENT_NODE, 0, [3, 2, 1]);
         const result = Interpreter.inspect(term);
 
         assert.equal(result, "#Reference<0.1.2.3>");
       });
 
       it("server node", () => {
+        NodeTable.reset();
+
         const term = Type.reference("my_node@my_host", 7, [6, 5, 4]);
         const result = Interpreter.inspect(term);
 
@@ -8518,30 +8522,37 @@ describe("Interpreter", () => {
 
     describe("PIDs", () => {
       it("equal", () => {
-        const pid1 = Type.pid("my_node", [0, 11, 222], "server");
-        const pid2 = Type.pid("my_node", [0, 11, 222], "server");
+        const pid1 = Type.pid("my_node", [11, 222, 3]);
+        const pid2 = Type.pid("my_node", [11, 222, 3]);
 
         assert.isTrue(isStrictlyEqual(pid1, pid2));
       });
 
       describe("not equal", () => {
         it("different node", () => {
-          const pid1 = Type.pid("my_node_1", [0, 11, 222], "server");
-          const pid2 = Type.pid("my_node_2", [0, 11, 222], "server");
+          const pid1 = Type.pid("my_node_1", [11, 222, 3]);
+          const pid2 = Type.pid("my_node_2", [11, 222, 3]);
 
           assert.isFalse(isStrictlyEqual(pid1, pid2));
         });
 
-        it("different segments", () => {
-          const pid1 = Type.pid("my_node", [0, 11, 222], "server");
-          const pid2 = Type.pid("my_node", [0, 11, 333], "server");
+        it("different id", () => {
+          const pid1 = Type.pid("my_node", [11, 222, 3]);
+          const pid2 = Type.pid("my_node", [12, 222, 3]);
 
           assert.isFalse(isStrictlyEqual(pid1, pid2));
         });
 
-        it("different origin", () => {
-          const pid1 = Type.pid("my_node", [0, 11, 222], "server");
-          const pid2 = Type.pid("my_node", [0, 11, 222], "client");
+        it("different serial", () => {
+          const pid1 = Type.pid("my_node", [11, 222, 3]);
+          const pid2 = Type.pid("my_node", [11, 333, 3]);
+
+          assert.isFalse(isStrictlyEqual(pid1, pid2));
+        });
+
+        it("different creation", () => {
+          const pid1 = Type.pid("my_node", [11, 222, 3]);
+          const pid2 = Type.pid("my_node", [11, 222, 4]);
 
           assert.isFalse(isStrictlyEqual(pid1, pid2));
         });
@@ -8550,30 +8561,30 @@ describe("Interpreter", () => {
 
     describe("ports", () => {
       it("equal", () => {
-        const port1 = Type.port("my_node", [0, 11], "server");
-        const port2 = Type.port("my_node", [0, 11], "server");
+        const port1 = Type.port("my_node", [11, 3]);
+        const port2 = Type.port("my_node", [11, 3]);
 
         assert.isTrue(isStrictlyEqual(port1, port2));
       });
 
       describe("not equal", () => {
         it("different node", () => {
-          const port1 = Type.port("my_node_1", [0, 11], "server");
-          const port2 = Type.port("my_node_2", [0, 11], "server");
+          const port1 = Type.port("my_node_1", [11, 3]);
+          const port2 = Type.port("my_node_2", [11, 3]);
 
           assert.isFalse(isStrictlyEqual(port1, port2));
         });
 
-        it("different segments", () => {
-          const port1 = Type.port("my_node", [0, 11], "server");
-          const port2 = Type.port("my_node", [0, 22], "server");
+        it("different id", () => {
+          const port1 = Type.port("my_node", [11, 3]);
+          const port2 = Type.port("my_node", [22, 3]);
 
           assert.isFalse(isStrictlyEqual(port1, port2));
         });
 
-        it("different origin", () => {
-          const port1 = Type.port("my_node", [0, 11], "server");
-          const port2 = Type.port("my_node", [0, 11], "client");
+        it("different creation", () => {
+          const port1 = Type.port("my_node", [11, 3]);
+          const port2 = Type.port("my_node", [11, 4]);
 
           assert.isFalse(isStrictlyEqual(port1, port2));
         });
