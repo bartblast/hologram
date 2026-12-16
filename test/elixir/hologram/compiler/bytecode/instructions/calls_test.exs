@@ -556,13 +556,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       ]
 
       assert run_beam(binary, calls) == [{:error, :error, :undef}, {:error, :error, :undef}]
-
-      assert [
-               {:error, :error,
-                %UndefinedFunctionError{module: :calls_test_apply_undef, function: :l, arity: 1}},
-               {:error, :error,
-                %UndefinedFunctionError{module: :calls_test_apply_undef, function: :m, arity: 1}}
-             ] = run_js(binary, calls, tmp_dir)
+      assert run_js(binary, calls, tmp_dir) == run_beam(binary, calls)
     end
 
     test "a remote call to an unexported function", %{tmp_dir: tmp_dir} do
@@ -588,13 +582,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                {:ok, :a}
              ]
 
-      assert [
-               {:error, :error,
-                %UndefinedFunctionError{module: :calls_test_hidden, function: :h, arity: 1}},
-               {:error, :error,
-                %UndefinedFunctionError{module: :calls_test_other, function: :h, arity: 1}},
-               {:ok, :a}
-             ] = run_js(binary, calls, tmp_dir, setup_js: setup_js)
+      assert run_js(binary, calls, tmp_dir, setup_js: setup_js) == run_beam(binary, calls)
     end
 
     test "arithmetic and comparisons in bodies", %{tmp_dir: tmp_dir} do
@@ -929,8 +917,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       )
     end
 
-    # The raising frame of undef differs from the BEAM's (#2433), so only the frames of the test
-    # module are compared.
     test "stacktraces leave out a caller whose tail call through apply raised undef", %{
       tmp_dir: tmp_dir
     } do
@@ -946,8 +932,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                   end,
               {ok, R}
           catch
-              error:_:St ->
-                  [{F1, A, L} || {calls_test_tail_undef, F1, A, [_, {line, L}]} <- St]
+              error:undef:St ->
+                  [{M1, F1, A, line(Loc)} || {M1, F1, A, Loc} <- St, lists:member(M1, [M, calls_test_tail_undef])]
           end.
       apl(M, F, X) ->
           id(X),
@@ -957,6 +943,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
           erlang:apply(M, F, A).
       id(X) ->
           X.
+      line([{line, L} | _]) -> L;
+      line([_ | T]) -> line(T);
+      line([]) -> none.
       """
 
       assert_keys(compile_erlang(source), [:apply_last, :call_ext_only])
@@ -971,6 +960,60 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       """
 
       calls = for kind <- [:apply_last, :erlang_apply], do: {:t, [kind, :lists, :nofun]}
+
+      assert_runs_like_beam(source, calls, tmp_dir, setup_js: setup_js)
+    end
+
+    test "stacktraces leave out a caller whose tail call raised undef", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_direct_undef).
+      -export([t/2]).
+      t(Kind, M) ->
+          try
+              R =
+                  case Kind of
+                      direct -> wm();
+                      apply -> wma(M)
+                  end,
+              {ok, R}
+          catch
+              error:undef:St ->
+                  [{M1, F1, A, line(Loc)} || {M1, F1, A, Loc} <- St, lists:member(M1, [nomod, calls_test_direct_undef])]
+          end.
+      wm() ->
+          R = mid(),
+          {R}.
+      wma(M) ->
+          R = mida(M),
+          {R}.
+      mid() ->
+          nomod:g(a).
+      mida(M) ->
+          apply(M, g, [a]).
+      line([{line, L} | _]) -> L;
+      line([_ | T]) -> line(T);
+      line([]) -> none.
+      """
+
+      binary = compile_erlang(source)
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+
+      assert {:call_ext_only, 1, {:extfunc, :nomod, :g, 1}} in bodies.mid
+      assert {:apply_last, 1, 0} in bodies.mida
+
+      # The client has no nomod module, and a call to a module it doesn't have at all isn't undef
+      # yet, so the test gives it an empty one.
+      setup_js = """
+      globalThis.Hologram.config.stacktraces = true;
+      Interpreter.maybeInitModuleProxy("nomod", "Erlang_Nomod", "erlang");
+
+      for (const key of ["apply/3", "error/1", "error/3"]) {
+        const [name, arity] = key.split("/");
+        Interpreter.defineErlangFunction("erlang", name, Number(arity), Erlang[key]);
+      }
+      """
+
+      calls = for kind <- [:direct, :apply], do: {:t, [kind, :nomod]}
 
       assert_runs_like_beam(source, calls, tmp_dir, setup_js: setup_js)
     end

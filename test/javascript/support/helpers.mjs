@@ -4,6 +4,7 @@ import {assert} from "../../../assets/node_modules/chai/index.js";
 
 import Batches from "../../../assets/js/batches.mjs";
 import Bitstring from "../../../assets/js/bitstring.mjs";
+import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import ComponentRegistry from "../../../assets/js/component_registry.mjs";
 import Config from "../../../assets/js/config.mjs";
 import DataLayer from "../../../assets/js/data_layer.mjs";
@@ -627,6 +628,31 @@ function defineElixirExceptionModule() {
         return Type.errorStruct("ArgumentError", message ?? "argument error");
       }
 
+      if (Type.isAtom(reason) && Type.atomToString(reason) === "undef") {
+        // Mirrors ErlangError.normalize(:undef, stacktrace), which reads the
+        // missing function from the raising frame.
+        const topFrame = CallStack.unboxTopFrame(stacktrace);
+        let [module, fun, arity] = [Type.nil(), Type.nil(), Type.nil()];
+
+        if (topFrame !== null) {
+          module = topFrame.module;
+          fun = topFrame.function;
+
+          arity = Type.isList(topFrame.arityOrArgs)
+            ? Type.integer(Type.listLength(topFrame.arityOrArgs))
+            : topFrame.arityOrArgs;
+        }
+
+        return Type.struct("UndefinedFunctionError", [
+          [Type.atom("__exception__"), Type.boolean(true)],
+          [Type.atom("arity"), arity],
+          [Type.atom("function"), fun],
+          [Type.atom("message"), Type.nil()],
+          [Type.atom("module"), module],
+          [Type.atom("reason"), Type.nil()],
+        ]);
+      }
+
       if (Type.isAtom(reason) && Type.atomToString(reason) === "badarith") {
         return Type.errorStruct(
           "ArithmeticError",
@@ -1140,7 +1166,9 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Elixir_UndefinedFunctionError", {
     // Mirrors UndefinedFunctionError.message/1: an eager message passes
     // through, otherwise the text names the missing function and states why
-    // the call couldn't be made.
+    // the call couldn't be made. With no stated reason, it asks whether the
+    // module exports module_info/0 to tell a missing function from a missing
+    // module (the :"undefined local" reason and a nil module aren't mirrored).
     "message/1": (struct) => {
       const message = Type.mapGet(struct, Type.atom("message"));
 
@@ -1149,15 +1177,31 @@ export function defineRuntimeGlobals() {
       }
 
       const module = Type.mapGet(struct, Type.atom("module"));
-      const functionName = Type.atomToString(
-        Type.mapGet(struct, Type.atom("function")),
-      );
-      const arity = Type.integerToNumber(
-        Type.mapGet(struct, Type.atom("arity")),
-      );
-      const reason = Type.mapGet(struct, Type.atom("reason"));
+      const functionTerm = Type.mapGet(struct, Type.atom("function"));
+      const arityTerm = Type.mapGet(struct, Type.atom("arity"));
+      let reason = Type.mapGet(struct, Type.atom("reason"));
+
+      if (Type.isNil(reason)) {
+        if (Type.isNil(functionTerm) || Type.isNil(arityTerm)) {
+          return Type.bitstring("undefined function");
+        }
+
+        const isExported = Erlang["function_exported/3"](
+          module,
+          Type.atom("module_info"),
+          Type.integer(0),
+        );
+
+        reason = Type.atom(
+          Type.isTrue(isExported)
+            ? "function not exported"
+            : "module could not be loaded",
+        );
+      }
 
       const moduleName = Interpreter.inspect(module);
+      const functionName = Type.atomToString(functionTerm);
+      const arity = Type.integerToNumber(arityTerm);
       const mfa = `${moduleName}.${functionName}/${arity}`;
 
       if (Type.atomToString(reason) !== "module could not be loaded") {

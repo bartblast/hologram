@@ -294,6 +294,37 @@ describe("HologramBoxedError", () => {
             [Type.atom("term"), Type.integer(1)],
           ]),
         },
+        {
+          name: "undef",
+          raise: () =>
+            Interpreter.raiseUndefinedFunctionError(
+              Type.alias("Aaa.Bbb"),
+              "my_fun",
+              [Type.integer(1), Type.integer(2)],
+            ),
+          struct: Type.struct("UndefinedFunctionError", [
+            [Type.atom("__exception__"), Type.boolean(true)],
+            [Type.atom("arity"), Type.integer(2)],
+            [Type.atom("function"), Type.atom("my_fun")],
+            [Type.atom("message"), Type.nil()],
+            [Type.atom("module"), Type.alias("Aaa.Bbb")],
+            [Type.atom("reason"), Type.nil()],
+          ]),
+        },
+        {
+          name: "undef without a raising frame",
+          raise: () => {
+            throw new HologramBoxedError(Type.atom("undef"));
+          },
+          struct: Type.struct("UndefinedFunctionError", [
+            [Type.atom("__exception__"), Type.boolean(true)],
+            [Type.atom("arity"), Type.nil()],
+            [Type.atom("function"), Type.nil()],
+            [Type.atom("message"), Type.nil()],
+            [Type.atom("module"), Type.nil()],
+            [Type.atom("reason"), Type.nil()],
+          ]),
+        },
       ];
 
       for (const {name, raise, struct} of cases) {
