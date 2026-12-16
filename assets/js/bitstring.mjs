@@ -958,6 +958,45 @@ export default class Bitstring {
     return Number(bitCount);
   }
 
+  // Whether the next bitCount bits of a match context equal the first bitCount bits of the binary
+  // term string, moving past them only when they do. False when fewer than bitCount bits are
+  // left. The leftover bitCount % 8 bits are compared against the top bits of the string's next
+  // byte.
+  static matchString(context, bitCount, string) {
+    const offset = context.offset;
+
+    if (context.bitCount - offset < bitCount) {
+      return false;
+    }
+
+    const bytes = $.toBytes(string);
+    const byteCount = Math.floor(bitCount / 8);
+
+    for (let i = 0; i < byteCount; i++) {
+      if ($.#readUnsignedBits(context.bytes, offset + i * 8, 8) !== bytes[i]) {
+        return false;
+      }
+    }
+
+    const leftoverBitCount = bitCount % 8;
+
+    if (
+      leftoverBitCount > 0 &&
+      $.#readUnsignedBits(
+        context.bytes,
+        offset + byteCount * 8,
+        leftoverBitCount,
+      ) !==
+        bytes[byteCount] >> (8 - leftoverBitCount)
+    ) {
+      return false;
+    }
+
+    context.offset = offset + bitCount;
+
+    return true;
+  }
+
   // The bits of a match context from its position to the end, leaving the position as is. From
   // position 0 that is the source bitstring itself.
   static matchTail(context) {

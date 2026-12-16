@@ -23,6 +23,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
       :bs_get_tail,
       :bs_init_writable,
       :bs_match,
+      {:test, :bs_match_string},
       :bs_set_position,
       {:test, :bs_skip_bits2},
       {:test, :bs_start_match3},
@@ -208,6 +209,20 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
 
     {"{const n = Bitstring.matchSize(#{match_context}, #{size}, #{unit}); " <>
        "if (n < 0) #{jump} #{match_context}.offset += n;}", new_context}
+  end
+
+  # The string is a binary constant padded with zero bits when the bit count isn't a multiple of 8.
+  # A match that fails leaves the position.
+  def encode(
+        {:test, :bs_match_string, {:f, label}, [match_context, bits, {:string, string}]},
+        context
+      )
+      when label != 0 and is_integer(bits) do
+    {match_context, match_context_context} = Context.operand(context, match_context)
+    {string, string_context} = Context.constant(match_context_context, string)
+    {jump, new_context} = Context.jump(string_context, label)
+
+    {"if (!Bitstring.matchString(#{match_context}, #{bits}, #{string})) #{jump}", new_context}
   end
 
   # byte_size and bit_size are the only BIFs that can take a match context, and they give its

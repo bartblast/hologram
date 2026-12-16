@@ -557,6 +557,34 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
       end
     end
 
+    test "bs_match_string interns the string" do
+      body = [
+        {:test, :bs_match_string, {:f, 3},
+         [{:tr, {:x, 1}, :any}, 19, {:string, <<0x61, 0x62, 0xA0>>}]}
+      ]
+
+      js = compile(body, 2)
+
+      assert js =~ ~s/\nconst c0 = Bitstring.fromHex("6162a0", 0);\n/
+      assert js =~ "\nif (!Bitstring.matchString(x1, 19, c0)) {label = 3; continue body;}\n"
+    end
+
+    test "bs_match_string failing to the func_info label" do
+      body = [{:test, :bs_match_string, {:f, 1}, [{:x, 1}, 16, {:string, "ab"}]}]
+
+      assert compile(body, 2) =~
+               "\nif (!Bitstring.matchString(x1, 16, c0)) " <>
+                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0, x1], null, null);\n/
+    end
+
+    test "bs_match_string without a fail label raises CompileError" do
+      instruction = {:test, :bs_match_string, {:f, 0}, [{:x, 1}, 16, {:string, "ab"}]}
+
+      assert_raise Hologram.CompileError,
+                   "the bytecode compiler can't compile #{inspect(instruction)}, in :m.f/2",
+                   fn -> compile([instruction], 2) end
+    end
+
     test "byte_size and bit_size give a match context's remaining size" do
       for {name, method} <- [byte_size: "matchContextByteSize", bit_size: "matchContextBitSize"] do
         js =
@@ -1154,6 +1182,58 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
         ],
         tmp_dir
       )
+    end
+
+    test "string matches", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(binaries_test_match_string).
+      -export([ms2/1, b/1, u/1, v/1, w/1, g/1, wg/1]).
+      ms2(<<"0123456789abcdefgh", R/bits>>) -> R;
+      ms2(_) -> no.
+      b(<<"0123456789abcdefgh", 5:3, R/bits>>) -> R;
+      b(_) -> no.
+      u(<<_:3, "0123456789abcdefgh", R/bits>>) -> R;
+      u(_) -> no.
+      v(<<"0123456789abcdefgh", R/bits>>) -> R.
+      w(B) -> try v(B) catch error:function_clause:St -> [{_, _, Args, _} | _] = St, Args end.
+      g([<<"0123456789abcdefgh", R/bits>> | _]) -> R.
+      wg(B) -> try g(B) catch error:function_clause:St -> [{_, _, Args, _} | _] = St, Args end.
+      """
+
+      binary = compile_erlang(source)
+      assert_keys(binary, [{:test, :bs_match_string}])
+
+      string = "0123456789abcdefgh"
+      last_differs = "0123456789abcdefgx"
+
+      calls = [
+        {:ms2, [<<string::binary, 1, 2::3>>]},
+        {:ms2, [string]},
+        {:ms2, [<<"1", string::binary>>]},
+        {:ms2, [<<last_differs::binary, 1>>]},
+        {:ms2, ["0123456789abcdefg"]},
+        {:ms2, [:a]},
+        {:b, [<<string::binary, 5::3, 7::5>>]},
+        {:b, [<<string::binary, 5::3>>]},
+        {:b, [<<string::binary, 4::3, 7::5>>]},
+        {:b, [<<last_differs::binary, 5::3>>]},
+        {:b, [<<string::binary, 5::2>>]},
+        {:b, [:a]},
+        {:u, [<<6::3, string::binary, 9::4>>]},
+        {:u, [<<0::3, string::binary>>]},
+        {:u, [<<0::3, last_differs::binary, 9::4>>]},
+        {:u, [<<0::3, "0123456789abcdefg", 1::7>>]},
+        {:u, [:a]},
+        {:v, [<<string::binary, 1::2>>]},
+        {:w, [<<last_differs::binary, 1::2>>]},
+        {:w, [<<"0123456789abcdefg">>]},
+        {:w, [:a]},
+        {:g, [[<<string::binary, 3>>]]},
+        {:wg, [[<<last_differs::binary, 3>>, :a]]},
+        {:wg, [[<<string::binary, 1::1>>, :a]]}
+      ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
     end
 
     # erlc 29 emits no size all for bs_get_binary2 or bs_skip_bits2, so the code is written by

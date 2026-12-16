@@ -7780,6 +7780,100 @@ describe("Bitstring", () => {
     });
   });
 
+  describe("matchString()", () => {
+    // "ab" followed by 101 in the top bits of a third byte, 19 bits in all.
+    const string = Bitstring.fromBytes([0x61, 0x62, 0xa0]);
+
+    it("aligned match", () => {
+      const context = Bitstring.startMatch(Type.bitstring("abc"));
+
+      assert.isTrue(Bitstring.matchString(context, 16, Type.bitstring("ab")));
+      assert.strictEqual(context.offset, 16);
+    });
+
+    it("unaligned match", () => {
+      // 3 zero bits, then "ab" and 101, then 2 more bits.
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x0c, 0x2c, 0x55]),
+      );
+
+      context.offset = 3;
+
+      assert.isTrue(Bitstring.matchString(context, 19, string));
+      assert.strictEqual(context.offset, 22);
+    });
+
+    it("text string", () => {
+      const context = Bitstring.startMatch(Bitstring.fromBytes([0x61, 0x62]));
+
+      assert.isTrue(Bitstring.matchString(context, 16, Type.bitstring("ab")));
+      assert.strictEqual(context.offset, 16);
+    });
+
+    it("mismatch in the first byte", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x60, 0x62, 0xa0]),
+      );
+
+      assert.isFalse(Bitstring.matchString(context, 19, string));
+      assert.strictEqual(context.offset, 0);
+    });
+
+    it("mismatch in the last whole byte", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x61, 0x63, 0xa0]),
+      );
+
+      assert.isFalse(Bitstring.matchString(context, 19, string));
+      assert.strictEqual(context.offset, 0);
+    });
+
+    it("mismatch in the leftover bits only", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x61, 0x62, 0xc0]),
+      );
+
+      assert.isFalse(Bitstring.matchString(context, 19, string));
+      assert.strictEqual(context.offset, 0);
+    });
+
+    it("ignores the bits after the leftover bits", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x61, 0x62, 0xbf]),
+      );
+
+      assert.isTrue(Bitstring.matchString(context, 19, string));
+      assert.strictEqual(context.offset, 19);
+    });
+
+    it("too few bits left", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x61, 0x62, 0xa0], 2),
+      );
+
+      assert.isFalse(Bitstring.matchString(context, 19, string));
+      assert.strictEqual(context.offset, 0);
+    });
+
+    it("0 bits", () => {
+      const context = Bitstring.startMatch(Bitstring.fromBytes([0x61]));
+      context.offset = 8;
+
+      assert.isTrue(Bitstring.matchString(context, 0, Type.bitstring("")));
+      assert.strictEqual(context.offset, 8);
+    });
+
+    it("mismatch from a non-zero offset leaves the offset", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x0c, 0x2c, 0x5d]),
+      );
+      context.offset = 3;
+
+      assert.isFalse(Bitstring.matchString(context, 19, string));
+      assert.strictEqual(context.offset, 3);
+    });
+  });
+
   describe("matchTail()", () => {
     const bitstring = Bitstring.fromBytes([0xa5, 0x3c], 4);
 
