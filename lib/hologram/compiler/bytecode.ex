@@ -27,7 +27,8 @@ defmodule Hologram.Compiler.Bytecode do
     4. never fall through after a jump or a return,
     5. write the current location (`context.location`) onto the function's frame with
        `Interpreter.setFrameLocation(file, line)` before a call or a raise, since frames are
-       registered without a file or line,
+       registered without a file or line, or with `Interpreter.markTailCall(file, line)` before
+       a tail call the BEAM drops the caller's frame on,
     6. never change a term in place: each constant is one JS object shared by every call, so
        neither compiled code nor the runtime functions it calls may mutate a term they get.
        The one exception is `set_tuple_element`, which changes the fresh tuple

@@ -256,17 +256,10 @@ const Erlang = {
 
   // Start =</2
   "=</2": (left, right) => {
-    Interpreter.assertStructuralComparisonSupportedType(left);
-    Interpreter.assertStructuralComparisonSupportedType(right);
-
-    const result =
-      Type.isTrue(Erlang["==/2"](left, right)) ||
-      Type.isTrue(Erlang["</2"](left, right));
-
-    return Type.boolean(result);
+    return Type.boolean(Interpreter.compareTerms(left, right) <= 0);
   },
   // End =</2
-  // Deps: [:erlang.</2, :erlang.==/2]
+  // Deps: []
 
   // Start ==/2
   "==/2": (left, right) => {
@@ -284,17 +277,10 @@ const Erlang = {
 
   // Start >=/2
   ">=/2": (left, right) => {
-    Interpreter.assertStructuralComparisonSupportedType(left);
-    Interpreter.assertStructuralComparisonSupportedType(right);
-
-    const result =
-      Type.isTrue(Erlang["==/2"](left, right)) ||
-      Type.isTrue(Erlang[">/2"](left, right));
-
-    return Type.boolean(result);
+    return Type.boolean(Interpreter.compareTerms(left, right) >= 0);
   },
   // End >=/2
-  // Deps: [:erlang.==/2, :erlang.>/2]
+  // Deps: []
 
   // Start abs/1
   "abs/1": (number) => {
@@ -326,15 +312,29 @@ const Erlang = {
 
   // Start apply/2
   "apply/2": (fun, args) => {
+    // The BEAM shows no frame of apply's own once it has called the fun, but
+    // keeps the caller's when apply fails, even after a tail call.
     if (!Type.isAnonymousFunction(fun)) {
+      ERTS.callStack.revealApplyCaller();
       Interpreter.raiseBadFunctionError(fun);
     }
 
     if (!Type.isProperList(args)) {
+      ERTS.callStack.revealApplyCaller();
       Interpreter.raiseBifError("badarg", "erlang", "apply", [fun, args]);
     }
 
-    return Interpreter.callAnonymousFunctionSync(fun, Type.listToArray(args));
+    const argsArray = Type.listToArray(args);
+
+    if (argsArray.length !== fun.arity) {
+      ERTS.callStack.revealApplyCaller();
+      ERTS.callStack.hideErlangFrame("apply");
+      Interpreter.raiseBadArityError(fun, argsArray);
+    }
+
+    ERTS.callStack.hideErlangFrame("apply");
+
+    return Interpreter.callAnonymousFunctionSync(fun, argsArray);
   },
   // End apply/2
   // Deps: []
@@ -342,17 +342,26 @@ const Erlang = {
   // Start async apply/2
   "apply@async/2": async (fun, args) => {
     if (!Type.isAnonymousFunction(fun)) {
+      ERTS.callStack.revealApplyCaller();
       Interpreter.raiseBadFunctionError(fun);
     }
 
     if (!Type.isProperList(args)) {
+      ERTS.callStack.revealApplyCaller();
       Interpreter.raiseBifError("badarg", "erlang", "apply", [fun, args]);
     }
 
-    return await Interpreter.asyncCallAnonymousFunction(
-      fun,
-      Type.listToArray(args),
-    );
+    const argsArray = Type.listToArray(args);
+
+    if (argsArray.length !== fun.arity) {
+      ERTS.callStack.revealApplyCaller();
+      ERTS.callStack.hideErlangFrame("apply");
+      Interpreter.raiseBadArityError(fun, argsArray);
+    }
+
+    ERTS.callStack.hideErlangFrame("apply");
+
+    return await Interpreter.asyncCallAnonymousFunction(fun, argsArray);
   },
   // End async apply/2
 
@@ -360,13 +369,33 @@ const Erlang = {
   // See: https://github.com/bartblast/hologram/blob/4e832c722af7b0c1a0cca1c8c08287b999ecae78/lib/hologram/compiler/encoder.ex#L559
   // Start apply/3
   "apply/3": (module, fun, args) => {
+    // The BEAM shows no frame of apply's own once it has called the function,
+    // but keeps the caller's when apply fails, even after a tail call.
     if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
+      ERTS.callStack.revealApplyCaller();
+
       Interpreter.raiseBifError("badarg", "erlang", "apply", [
         module,
         fun,
         args,
       ]);
     }
+
+    // The BEAM also keeps the caller when apply/3 calls exit/1, throw/1 or
+    // error/1,2,3 (apply/2 calling them as funs doesn't).
+    if (Type.atomToString(module) === "erlang") {
+      const name = Type.atomToString(fun);
+      const arity = Type.listLength(args);
+
+      if (
+        ((name === "exit" || name === "throw") && arity === 1) ||
+        (name === "error" && arity >= 1 && arity <= 3)
+      ) {
+        ERTS.callStack.revealApplyCaller();
+      }
+    }
+
+    ERTS.callStack.hideErlangFrame("apply");
 
     const context = Interpreter.buildContext({module: Type.nil()});
 
@@ -1809,6 +1838,7 @@ const Erlang = {
     // rescue this error and keep executing.
     const raisingFrame = {
       module: callerFrame?.module ?? null,
+      moduleIsAtom: callerFrame?.moduleIsAtom ?? false,
       function: callerFrame?.function ?? null,
       // A list (proper or improper) replaces the caller's arity, any other
       // term (including :none) keeps it, mirroring the BEAM.
@@ -1833,7 +1863,7 @@ const Erlang = {
 
   // Start exit/1
   "exit/1": (reason) => {
-    throw new HologramBoxedError(reason, Type.atom("exit"));
+    Interpreter.raiseFromCaller("exit", reason);
   },
   // End exit/1
   // Deps: []
@@ -3011,7 +3041,6 @@ const Erlang = {
   // End map_size/1
   // Deps: []
 
-  // TODO: test
   // Start max/2
   "max/2": (term1, term2) => {
     switch (Interpreter.compareTerms(term1, term2)) {
@@ -3028,7 +3057,6 @@ const Erlang = {
   // End max/2
   // Deps: []
 
-  // TODO: test
   // Start min/2
   "min/2": (term1, term2) => {
     switch (Interpreter.compareTerms(term1, term2)) {
@@ -3167,8 +3195,11 @@ const Erlang = {
     const error = new HologramBoxedError(reason, kind);
 
     // The given boxed trace replaces the construction-time snapshot verbatim,
-    // matching the BEAM - this is what makes reraise preserve traces.
+    // matching the BEAM - this is what makes reraise preserve traces. The
+    // struct and message re-derive against it, since they may read its top
+    // frame and the message shows it.
     error.stacktrace = stacktrace;
+    error.rederive(stacktrace);
 
     throw error;
   },
@@ -3369,7 +3400,7 @@ const Erlang = {
 
   // Start throw/1
   "throw/1": (value) => {
-    throw new HologramBoxedError(value, Type.atom("throw"));
+    Interpreter.raiseFromCaller("throw", value);
   },
   // End throw/1
   // Deps: []

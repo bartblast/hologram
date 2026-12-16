@@ -23,6 +23,18 @@ const myModuleFrame = {
   errorInfo: null,
 };
 
+function buildFrame(module, functionName, hidden = false) {
+  return {
+    module,
+    function: functionName,
+    arityOrArgs: 1,
+    file: null,
+    line: null,
+    errorInfo: null,
+    hidden,
+  };
+}
+
 describe("CallStack", () => {
   beforeEach(() => {
     CallStack.reset();
@@ -43,6 +55,48 @@ describe("CallStack", () => {
             Type.tuple([Type.atom("line"), Type.integer(11)]),
           ]),
         ]),
+      );
+    });
+
+    it("converts a frame naming an Elixir module by its full atom text", () => {
+      const frame = {
+        ...myModuleFrame,
+        module: "Elixir.MyModule",
+        moduleIsAtom: true,
+      };
+
+      const result = CallStack.boxFrame(frame);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([
+          Type.alias("MyModule"),
+          Type.atom("my_fun"),
+          Type.integer(1),
+          Type.list([
+            Type.tuple([Type.atom("file"), Type.charlist("lib/my_module.ex")]),
+            Type.tuple([Type.atom("line"), Type.integer(11)]),
+          ]),
+        ]),
+      );
+    });
+
+    it("converts a frame naming a capitalized Erlang module by its full atom text", () => {
+      const frame = {...myModuleFrame, module: "MyModule", moduleIsAtom: true};
+
+      const result = CallStack.boxFrame(frame);
+
+      assert.deepStrictEqual(Type.tupleGet(result, 0), Type.atom("MyModule"));
+    });
+
+    it("converts a frame naming an Elixir module named Elixir.MyModule without its prefix", () => {
+      const frame = {...myModuleFrame, module: "Elixir.MyModule"};
+
+      const result = CallStack.boxFrame(frame);
+
+      assert.deepStrictEqual(
+        Type.tupleGet(result, 0),
+        Type.alias("Elixir.MyModule"),
       );
     });
 
@@ -136,6 +190,43 @@ describe("CallStack", () => {
     });
   });
 
+  describe("hideErlangFrame()", () => {
+    it("hides the innermost frame when it is the named erlang function's", () => {
+      const applyFrame = buildFrame("erlang", "apply");
+
+      CallStack.push(myModuleFrame);
+      CallStack.push(applyFrame);
+      CallStack.hideErlangFrame("apply");
+
+      assert.isTrue(applyFrame.hidden);
+      assert.deepStrictEqual(CallStack.snapshot(), [myModuleFrame]);
+    });
+
+    it("leaves the innermost frame of another function visible", () => {
+      const frame = buildFrame("erlang", "exit");
+
+      CallStack.push(frame);
+      CallStack.hideErlangFrame("apply");
+
+      assert.isFalse(frame.hidden);
+    });
+
+    it("leaves a frame of another module visible", () => {
+      const frame = buildFrame("my_module", "apply");
+
+      CallStack.push(frame);
+      CallStack.hideErlangFrame("apply");
+
+      assert.isFalse(frame.hidden);
+    });
+
+    it("does nothing when the stack is empty", () => {
+      CallStack.hideErlangFrame("apply");
+
+      assert.deepStrictEqual(CallStack.snapshot(), []);
+    });
+  });
+
   describe("peek()", () => {
     it("returns the innermost frame", () => {
       CallStack.push(myModuleFrame);
@@ -192,6 +283,54 @@ describe("CallStack", () => {
     });
   });
 
+  describe("revealApplyCaller()", () => {
+    it("unhides the hidden frame below the erlang:apply frames", () => {
+      const callerFrame = buildFrame("my_module", "my_fun", true);
+
+      CallStack.push(callerFrame);
+      CallStack.push(buildFrame("erlang", "apply", true));
+      CallStack.push(buildFrame("erlang", "apply"));
+      CallStack.revealApplyCaller();
+
+      assert.isFalse(callerFrame.hidden);
+    });
+
+    it("unhides the hidden frame on top when apply has no frame of its own", () => {
+      const callerFrame = buildFrame("my_module", "my_fun", true);
+
+      CallStack.push(callerFrame);
+      CallStack.revealApplyCaller();
+
+      assert.isFalse(callerFrame.hidden);
+    });
+
+    it("leaves the frames below the caller alone", () => {
+      const outerFrame = buildFrame("my_module", "my_outer_fun", true);
+
+      CallStack.push(outerFrame);
+      CallStack.push(buildFrame("my_module", "my_fun"));
+      CallStack.push(buildFrame("erlang", "apply"));
+      CallStack.revealApplyCaller();
+
+      assert.isTrue(outerFrame.hidden);
+    });
+
+    it("does nothing when the stack holds only erlang:apply frames", () => {
+      const frame = buildFrame("erlang", "apply");
+
+      CallStack.push(frame);
+      CallStack.revealApplyCaller();
+
+      assert.deepStrictEqual(CallStack.snapshot(), [frame]);
+    });
+
+    it("does nothing when the stack is empty", () => {
+      CallStack.revealApplyCaller();
+
+      assert.deepStrictEqual(CallStack.snapshot(), []);
+    });
+  });
+
   describe("reset()", () => {
     it("clears the stack", () => {
       CallStack.push(myModuleFrame);
@@ -227,6 +366,16 @@ describe("CallStack", () => {
       CallStack.push(enumFrame);
 
       assert.deepStrictEqual(snapshot, [myModuleFrame]);
+    });
+
+    it("leaves out hidden frames", () => {
+      const hiddenFrame = buildFrame("my_module", "my_fun", true);
+
+      CallStack.push(myModuleFrame);
+      CallStack.push(hiddenFrame);
+      CallStack.push(enumFrame);
+
+      assert.deepStrictEqual(CallStack.snapshot(), [enumFrame, myModuleFrame]);
     });
 
     it("returns a copy that a later pop doesn't affect", () => {

@@ -147,15 +147,106 @@ defmodule Hologram.Test.BytecodeRunnerTest do
   test "a raised error comes back as its kind and value", %{tmp_dir: tmp_dir} do
     families = [Ending, Instructions.Calls]
 
-    assert [{:error, :error, error}] =
-             run_js(ending_beam_file(:clause_fail), [{:f, [7]}], tmp_dir, families: families)
+    assert run_js(ending_beam_file(:clause_fail), [{:f, [7]}], tmp_dir, families: families) == [
+             {:error, :error, :function_clause}
+           ]
+  end
 
-    assert %FunctionClauseError{
-             module: :bytecode_runner_test_ending,
-             function: :f,
-             arity: 1,
-             args: [7]
-           } = error
+  test "assert_runs_like_beam/4 matches errors by kind and reason", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(bytecode_runner_test_raise).
+    -export([e/1, t/1]).
+    e(X) -> erlang:error({wrapped, X}).
+    t(X) -> throw(X).
+    """
+
+    assert_runs_like_beam(source, [{:e, [1]}, {:t, [[2]]}], tmp_dir)
+  end
+
+  test "assert_runs_like_beam/4 fails on errors of another reason", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(bytecode_runner_test_reason).
+    -export([e/1]).
+    e(X) -> erlang:error(X).
+    """
+
+    # Swaps the reason on JS only.
+    setup_js = """
+    Interpreter.defineErlangFunction("bytecode_runner_test_reason", "e", 1, (x0) => Erlang["error/1"](Type.atom("other")));
+    """
+
+    assert_raise ExUnit.AssertionError, ~r/gave \{\{:error, :error, :other\}, nil\} on JS/, fn ->
+      assert_runs_like_beam(source, [{:e, [:mine]}], tmp_dir, setup_js: setup_js)
+    end
+  end
+
+  describe "assert_runs_like_beam/4 with a BEAM error" do
+    @errors_source """
+    -module(bytecode_runner_test_errors).
+    -export([fail/1, fail_with_cause/1]).
+    fail(Reason) -> erlang:error(Reason).
+    fail_with_cause(Cause) -> erlang:error(badarg, [Cause], [{error_info, \#{cause => Cause}}]).
+    """
+
+    test "passes for the same badarg", %{tmp_dir: tmp_dir} do
+      assert_runs_like_beam(@errors_source, [{:fail, [:badarg]}], tmp_dir)
+    end
+
+    test "passes for the same custom reason", %{tmp_dir: tmp_dir} do
+      assert_runs_like_beam(@errors_source, [{:fail, [{:my_reason, [1, 2.0]}]}], tmp_dir)
+    end
+
+    test "passes for the same error_info", %{tmp_dir: tmp_dir} do
+      assert_runs_like_beam(@errors_source, [{:fail_with_cause, [:my_cause]}], tmp_dir)
+    end
+
+    test "fails for a different reason on JS", %{tmp_dir: tmp_dir} do
+      setup_js = """
+      Interpreter.defineErlangFunction("bytecode_runner_test_errors", "fail", 1, (x0) => {
+        throw new HologramBoxedError(Type.atom("other_reason"));
+      });
+      """
+
+      assert_raise ExUnit.AssertionError, ~r/other_reason/, fn ->
+        assert_runs_like_beam(@errors_source, [{:fail, [:badarg]}], tmp_dir, setup_js: setup_js)
+      end
+    end
+
+    test "decodes a native record in the error_info on JS", %{tmp_dir: tmp_dir} do
+      definition_js =
+        ~s/Type.nativeRecordDefinition(Type.atom("m"), Type.atom("r"), false, [Type.atom("a")])/
+
+      setup_js = """
+      Interpreter.defineErlangFunction("bytecode_runner_test_errors", "fail", 1, (x0) =>
+        Interpreter.raiseBitstringConstructionError(
+          1,
+          "integer",
+          "type",
+          Type.nativeRecord(#{definition_js}, [Type.integer(1)]),
+        ),
+      );
+      """
+
+      assert_raise ExUnit.AssertionError,
+                   ~r/cause: \{1, :integer, :type, (\{:js_term, :native_record, ")?#m:r\{a = 1\}/,
+                   fn ->
+                     assert_runs_like_beam(@errors_source, [{:fail, [:badarg]}], tmp_dir,
+                       setup_js: setup_js
+                     )
+                   end
+    end
+
+    test "fails for a different error_info on JS", %{tmp_dir: tmp_dir} do
+      setup_js = """
+      Interpreter.defineErlangFunction("bytecode_runner_test_errors", "fail", 1, (x0) =>
+        Interpreter.raiseBitstringConstructionError(1, "integer", "type", x0),
+      );
+      """
+
+      assert_raise ExUnit.AssertionError, ~r/format_bs_fail/, fn ->
+        assert_runs_like_beam(@errors_source, [{:fail, [:badarg]}], tmp_dir, setup_js: setup_js)
+      end
+    end
   end
 
   if String.to_integer(System.otp_release()) >= 29 do

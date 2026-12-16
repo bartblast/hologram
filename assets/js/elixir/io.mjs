@@ -28,7 +28,7 @@ const Elixir_IO = {
 
     if (
       Type.isPid(device) ||
-      (device.value !== "stdio" && device.value !== "stderr")
+      !["stdio", "stderr"].includes(Type.atomToString(device))
     ) {
       const inspectedDevice = Interpreter.inspect(device);
 

@@ -11,6 +11,7 @@ import {
 } from "./support/helpers.mjs";
 
 import App from "../../assets/js/app.mjs";
+import Bitstring from "../../assets/js/bitstring.mjs";
 import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Config from "../../assets/js/config.mjs";
@@ -3465,7 +3466,7 @@ describe("Client", () => {
         encodedSubscriptionReceiptKey(Type.atom("room_b"), "page"),
       );
 
-      assert.equal(stored.data[2].text, "token-b");
+      assert.equal(Bitstring.toText(Type.tupleGet(stored, 2)), "token-b");
     });
 
     describe("the receipts of a reply whose page has been left", () => {
