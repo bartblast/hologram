@@ -67,6 +67,136 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     end
   end
 
+  describe "map_next/3" do
+    setup do
+      [map: %{1 => :a, 2 => :b, 3 => :c}]
+    end
+
+    test "error frame carries args and error_info" do
+      map = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erts_internal.map_next(0, map, :iterator)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erts_internal, :map_next, [0, :a, :iterator],
+                [error_info: %{module: :erl_erts_errors}]}
+    end
+
+    test "path 0 in iterator mode returns every entry", %{map: map} do
+      assert :erts_internal.map_next(0, map, :iterator) == {1, :a, {2, :b, {3, :c, :none}}}
+    end
+
+    test "a path in the middle returns every entry", %{map: map} do
+      assert :erts_internal.map_next(2, map, :iterator) == {1, :a, {2, :b, {3, :c, :none}}}
+    end
+
+    test "a path equal to the map size returns every entry", %{map: map} do
+      assert :erts_internal.map_next(3, map, :iterator) == {1, :a, {2, :b, {3, :c, :none}}}
+    end
+
+    test "path 0 in list mode with an empty acc", %{map: map} do
+      assert :erts_internal.map_next(0, map, []) == [{1, :a}, {2, :b}, {3, :c}]
+    end
+
+    test "list mode with an improper acc", %{map: map} do
+      assert :erts_internal.map_next(0, map, [:x | :y]) == [{1, :a}, {2, :b}, {3, :c}, :x | :y]
+    end
+
+    test "list mode with a nonempty acc", %{map: map} do
+      assert :erts_internal.map_next(0, map, [:z]) == [{1, :a}, {2, :b}, {3, :c}, :z]
+    end
+
+    test "empty map, path 0 in iterator mode" do
+      assert :erts_internal.map_next(0, %{}, :iterator) == :none
+    end
+
+    test "empty map, path 0 in list mode returns the acc" do
+      assert :erts_internal.map_next(0, %{}, [:z]) == [:z]
+    end
+
+    test "key path in order, with a duplicate", %{map: map} do
+      assert :erts_internal.map_next([3, 1, 3], map, :iterator) ==
+               {3, :c, {1, :a, {3, :c, :none}}}
+    end
+
+    test "empty key path", %{map: map} do
+      assert :erts_internal.map_next([], map, :iterator) == :none
+    end
+
+    test "key path over a map of more than 32 keys" do
+      keys = Enum.to_list(1..40)
+      map = Map.new(keys, &{&1, &1})
+      expected = List.foldr(keys, :none, &{&1, &1, &2})
+
+      assert :erts_internal.map_next(keys, map, :iterator) == expected
+    end
+
+    test "raises ArgumentError if the map is not a map" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_internal, :map_next, [0, :foo, :iterator]}
+    end
+
+    test "raises ArgumentError if the acc is neither iterator nor a list", %{map: map} do
+      assert_error ArgumentError, "argument error", {:erts_internal, :map_next, [0, map, %{}]}
+    end
+
+    test "raises ArgumentError if the acc is an atom other than iterator", %{map: map} do
+      assert_error ArgumentError, "argument error", {:erts_internal, :map_next, [0, map, :foo]}
+    end
+
+    test "raises ArgumentError if the path is negative", %{map: map} do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_internal, :map_next, [-1, map, :iterator]}
+    end
+
+    test "raises ArgumentError if the path is greater than the map size", %{map: map} do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_internal, :map_next, [4, map, :iterator]}
+    end
+
+    test "raises ArgumentError if the path is 1 for an empty map" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_internal, :map_next, [1, %{}, :iterator]}
+    end
+
+    test "raises ArgumentError if the path is a float", %{map: map} do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_internal, :map_next, [1.0, map, :iterator]}
+    end
+
+    test "raises ArgumentError if the path is an atom", %{map: map} do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_internal, :map_next, [:a, map, :iterator]}
+    end
+
+    test "raises ArgumentError if the key path is an improper list", %{map: map} do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_internal, :map_next, [[1 | 2], map, :iterator]}
+    end
+
+    test "raises ArgumentError if a key in the path is not in the map", %{map: map} do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_internal, :map_next, [[1, 4], map, :iterator]}
+    end
+
+    test "raises ArgumentError if a key path is given in list mode", %{map: map} do
+      assert_error ArgumentError, "argument error", {:erts_internal, :map_next, [[1], map, []]}
+    end
+  end
+
   describe "perf_counter_unit/0" do
     test "returns nanoseconds" do
       assert :erts_internal.perf_counter_unit() == 1_000_000_000

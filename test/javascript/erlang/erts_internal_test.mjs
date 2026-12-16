@@ -1,6 +1,10 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {
+  assert,
+  assertBoxedError,
+  defineRuntimeGlobals,
+} from "../support/helpers.mjs";
 
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import Type from "../../../assets/js/type.mjs";
@@ -112,6 +116,244 @@ describe("Erlang_Erts_Internal", () => {
       const result = cmpTerm(Type.charlist("a"), Type.bitstring("a"));
 
       assert.deepStrictEqual(result, Type.integer(-1));
+    });
+  });
+
+  describe("map_next/3", () => {
+    const mapNext = Erlang_Erts_Internal["map_next/3"];
+
+    const atomA = Type.atom("a");
+    const atomB = Type.atom("b");
+    const atomC = Type.atom("c");
+    const iterator = Type.atom("iterator");
+    const none = Type.atom("none");
+
+    const integer1 = Type.integer(1);
+    const integer2 = Type.integer(2);
+    const integer3 = Type.integer(3);
+
+    const map = Type.map([
+      [integer1, atomA],
+      [integer2, atomB],
+      [integer3, atomC],
+    ]);
+
+    const chain = Type.tuple([
+      integer1,
+      atomA,
+      Type.tuple([integer2, atomB, Type.tuple([integer3, atomC, none])]),
+    ]);
+
+    const entryTuples = [
+      Type.tuple([integer1, atomA]),
+      Type.tuple([integer2, atomB]),
+      Type.tuple([integer3, atomC]),
+    ];
+
+    const buildBigMap = () =>
+      Type.map(
+        Array.from({length: 40}, (_, index) => [
+          Type.integer(index + 1),
+          Type.integer(index + 1),
+        ]),
+      );
+
+    const buildBigChain = () =>
+      Array.from({length: 40}, (_, index) =>
+        Type.integer(index + 1),
+      ).reduceRight(
+        (next, integer) => Type.tuple([integer, integer, next]),
+        none,
+      );
+
+    const assertArgumentError = (path, mapArg, acc) =>
+      assertBoxedError(
+        () => mapNext(path, mapArg, acc),
+        "ArgumentError",
+        "argument error",
+      );
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        mapNext(Type.integer(0), atomA, iterator);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {
+          module: "erts_internal",
+          function: "map_next",
+          arityOrArgs: Type.list([Type.integer(0), atomA, iterator]),
+          file: null,
+          line: null,
+          errorInfo: Type.map([
+            [Type.atom("module"), Type.atom("erl_erts_errors")],
+          ]),
+        },
+      ]);
+    });
+
+    it("path 0 in iterator mode returns every entry", () => {
+      const result = mapNext(Type.integer(0), map, iterator);
+
+      assert.deepStrictEqual(result, chain);
+    });
+
+    it("a path in the middle returns every entry", () => {
+      const result = mapNext(integer2, map, iterator);
+
+      assert.deepStrictEqual(result, chain);
+    });
+
+    it("a path equal to the map size returns every entry", () => {
+      const result = mapNext(integer3, map, iterator);
+
+      assert.deepStrictEqual(result, chain);
+    });
+
+    it("path 0 in list mode with an empty acc", () => {
+      const result = mapNext(Type.integer(0), map, Type.list());
+
+      assert.deepStrictEqual(result, Type.list(entryTuples));
+    });
+
+    it("list mode with an improper acc", () => {
+      const acc = Type.improperList([Type.atom("x"), Type.atom("y")]);
+      const result = mapNext(Type.integer(0), map, acc);
+
+      const expected = Type.improperList([
+        ...entryTuples,
+        Type.atom("x"),
+        Type.atom("y"),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("list mode with a nonempty acc", () => {
+      const result = mapNext(Type.integer(0), map, Type.list([Type.atom("z")]));
+
+      assert.deepStrictEqual(
+        result,
+        Type.list([...entryTuples, Type.atom("z")]),
+      );
+    });
+
+    it("empty map, path 0 in iterator mode", () => {
+      const result = mapNext(Type.integer(0), Type.map(), iterator);
+
+      assert.deepStrictEqual(result, none);
+    });
+
+    it("empty map, path 0 in list mode returns the acc", () => {
+      const acc = Type.list([Type.atom("z")]);
+      const result = mapNext(Type.integer(0), Type.map(), acc);
+
+      assert.deepStrictEqual(result, acc);
+    });
+
+    it("key path in order, with a duplicate", () => {
+      const path = Type.list([integer3, integer1, integer3]);
+      const result = mapNext(path, map, iterator);
+
+      const expected = Type.tuple([
+        integer3,
+        atomC,
+        Type.tuple([integer1, atomA, Type.tuple([integer3, atomC, none])]),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("empty key path", () => {
+      const result = mapNext(Type.list(), map, iterator);
+
+      assert.deepStrictEqual(result, none);
+    });
+
+    it("key path over a map of more than 32 keys", () => {
+      const path = Type.list(
+        Array.from({length: 40}, (_, index) => Type.integer(index + 1)),
+      );
+
+      const result = mapNext(path, buildBigMap(), iterator);
+
+      assert.deepStrictEqual(result, buildBigChain());
+    });
+
+    // JS-only: on the BEAM, maps of more than 32 keys use other integer paths and return continuations.
+    it("integer path over a map of more than 32 keys in iterator mode", () => {
+      const result = mapNext(Type.integer(0), buildBigMap(), iterator);
+
+      assert.deepStrictEqual(result, buildBigChain());
+    });
+
+    // JS-only: on the BEAM, maps of more than 32 keys use other integer paths and return continuations.
+    it("integer path over a map of more than 32 keys in list mode", () => {
+      const result = mapNext(Type.integer(0), buildBigMap(), Type.list());
+
+      const expected = Type.list(
+        Array.from({length: 40}, (_, index) =>
+          Type.tuple([Type.integer(index + 1), Type.integer(index + 1)]),
+        ),
+      );
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("raises ArgumentError if the map is not a map", () => {
+      assertArgumentError(Type.integer(0), Type.atom("foo"), iterator);
+    });
+
+    it("raises ArgumentError if the acc is neither iterator nor a list", () => {
+      assertArgumentError(Type.integer(0), map, Type.map());
+    });
+
+    it("raises ArgumentError if the acc is an atom other than iterator", () => {
+      assertArgumentError(Type.integer(0), map, Type.atom("foo"));
+    });
+
+    it("raises ArgumentError if the path is negative", () => {
+      assertArgumentError(Type.integer(-1), map, iterator);
+    });
+
+    it("raises ArgumentError if the path is greater than the map size", () => {
+      assertArgumentError(Type.integer(4), map, iterator);
+    });
+
+    it("raises ArgumentError if the path is 1 for an empty map", () => {
+      assertArgumentError(integer1, Type.map(), iterator);
+    });
+
+    it("raises ArgumentError if the path is a float", () => {
+      assertArgumentError(Type.float(1.0), map, iterator);
+    });
+
+    it("raises ArgumentError if the path is an atom", () => {
+      assertArgumentError(atomA, map, iterator);
+    });
+
+    it("raises ArgumentError if the key path is an improper list", () => {
+      assertArgumentError(
+        Type.improperList([integer1, integer2]),
+        map,
+        iterator,
+      );
+    });
+
+    it("raises ArgumentError if a key in the path is not in the map", () => {
+      assertArgumentError(
+        Type.list([integer1, Type.integer(4)]),
+        map,
+        iterator,
+      );
+    });
+
+    it("raises ArgumentError if a key path is given in list mode", () => {
+      assertArgumentError(Type.list([integer1]), map, Type.list());
     });
   });
 
