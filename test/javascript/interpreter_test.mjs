@@ -8809,6 +8809,15 @@ describe("Interpreter", () => {
           assert.isFalse(Interpreter.isStrictlyEqual(left, right));
         });
 
+        it("decoded binary starting with a byte order mark and the text without it", () => {
+          const left = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 97]);
+          Bitstring.maybeSetTextFromBytes(left);
+
+          const right = Type.bitstring("a");
+
+          assert.isFalse(Interpreter.isStrictlyEqual(left, right));
+        });
+
         it("leftover bits count is different", () => {
           const left = Bitstring.fromBytes([97, 98, 99], 2);
           const right = Bitstring.fromBytes([97, 98, 99], 3);

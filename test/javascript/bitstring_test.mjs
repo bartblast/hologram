@@ -944,6 +944,16 @@ describe("Bitstring", () => {
         assert.equal(result, 0);
       });
 
+      it("tells a decoded binary starting with a byte order mark from the text without it", () => {
+        const bitstring1 = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 97]);
+        Bitstring.toText(bitstring1);
+
+        const bitstring2 = Type.bitstring("a");
+        const result = Bitstring.compare(bitstring1, bitstring2);
+
+        assert.equal(result, 1);
+      });
+
       it("handles Unicode text comparison", () => {
         const bitstring1 = Type.bitstring("全"); // Unicode character
         const bitstring2 = Type.bitstring("息"); // Different Unicode character
@@ -1256,8 +1266,6 @@ describe("Bitstring", () => {
     });
 
     it("keeps the byte order mark of a bitstring whose text was decoded from its bytes", () => {
-      // The decoder drops a leading byte order mark from the text, e.g. when the bitstring
-      // was decoded once as a map key
       const bs1 = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 97]);
       Bitstring.maybeSetTextFromBytes(bs1);
 
@@ -1266,7 +1274,7 @@ describe("Bitstring", () => {
       const result = Bitstring.concat([bs1, bs2]);
 
       assert.deepStrictEqual(
-        result.bytes,
+        Bitstring.toBytes(result),
         new Uint8Array([0xef, 0xbb, 0xbf, 97, 98]),
       );
     });
@@ -7103,6 +7111,13 @@ describe("Bitstring", () => {
 
         assert.isFalse(Bitstring.isEmpty(bitstring));
       });
+
+      it("decoded byte order mark", () => {
+        const bitstring = Bitstring.fromBytes([0xef, 0xbb, 0xbf]);
+        Bitstring.toText(bitstring);
+
+        assert.isFalse(Bitstring.isEmpty(bitstring));
+      });
     });
   });
 
@@ -7993,6 +8008,12 @@ describe("Bitstring", () => {
 
       Bitstring.maybeSetTextFromBytes(bitstring);
       assert.equal(bitstring.text, "abc");
+    });
+
+    it("keeps a leading byte order mark", () => {
+      const bitstring = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 97]);
+
+      assert.equal(Bitstring.toText(bitstring), "\uFEFFa");
     });
 
     it("sets text to false for invalid UTF-8 bytes", () => {

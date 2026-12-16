@@ -3178,6 +3178,20 @@ describe("Erlang_Binary", () => {
       );
     });
 
+    it("splits on a decoded byte order mark", () => {
+      const subject = Bitstring.fromBytes([97, 0xef, 0xbb, 0xbf, 98]);
+
+      const pattern = Bitstring.fromBytes([0xef, 0xbb, 0xbf]);
+      Bitstring.maybeSetTextFromBytes(pattern);
+
+      const result = split(subject, pattern);
+
+      assert.deepStrictEqual(
+        result,
+        Type.list([Bitstring.fromText("a"), Bitstring.fromText("b")]),
+      );
+    });
+
     it("error frame carries args and error_info", () => {
       const subject = Type.bitstring("abc");
 

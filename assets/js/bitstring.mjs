@@ -280,14 +280,8 @@ export default class Bitstring {
 
     // Fast path: if all bitstrings hold decoded text join them
     // (text is false once the bytes failed to decode, so only a string takes it)
-    // A bitstring whose bytes start with a byte order mark its text lacks is left out, since the
-    // decoder drops the mark from the text it takes from the bytes.
     // Notice: this also covers the case when an empty array is given (an empty bitstring is returned)
-    if (
-      bitstrings.every(
-        (bs) => typeof bs.text === "string" && !$.#textLacksByteOrderMark(bs),
-      )
-    ) {
+    if (bitstrings.every((bs) => typeof bs.text === "string")) {
       const text = bitstrings.map((bs) => bs.text).join("");
       return $.fromText(text);
     }
@@ -730,9 +724,11 @@ export default class Bitstring {
   }
 
   // A bitstring with no bits has empty bytes whatever part it was taken from, so this never needs
-  // the bit count.
+  // the bit count. The text is read only when there are no bytes.
   static isEmpty(bitstring) {
-    return bitstring.text === "" || bitstring.bytes?.length === 0;
+    return bitstring.bytes !== null
+      ? bitstring.bytes.length === 0
+      : bitstring.text === "";
   }
 
   // Whether the term is a match context, which byte_size/1 and bit_size/1 measure from its
@@ -1145,8 +1141,7 @@ export default class Bitstring {
   // Splits a binary into runs, in order: a string for each maximal run of valid UTF-8 characters
   // and a Uint8Array for each maximal run of bytes where no valid sequence starts. Invalid bytes are
   // skipped one at a time, the way the BEAM's String functions walk a binary. The text is built
-  // from code points rather than with the shared decoder, which strips a leading byte order mark
-  // that a run after an invalid byte may start with.
+  // from code points.
   //
   // swallowPrefixes is an optional Set of lowercase hex strings of 1-3 bytes. At an invalid
   // position, a prefix from the set followed by at least one more byte goes into the byte run
@@ -1911,36 +1906,6 @@ export default class Bitstring {
     };
   }
 
-  // Whether the bitstring starts with a byte order mark, in its text or in its bytes. The text of a
-  // bitstring built from bytes has already lost the mark, so the bytes are checked as well. Only
-  // called on a bitstring whose text is a string, so its bytes are null or aligned (see the comment
-  // above the class).
-  static #bytesStartWithByteOrderMark(bitstring) {
-    const bytes = bitstring.bytes;
-
-    return (
-      bytes !== null &&
-      bytes.length >= 3 &&
-      bytes[0] === 0xef &&
-      bytes[1] === 0xbb &&
-      bytes[2] === 0xbf
-    );
-  }
-
-  static #textLacksByteOrderMark(bitstring) {
-    return (
-      !bitstring.text.startsWith("\uFEFF") &&
-      $.#bytesStartWithByteOrderMark(bitstring)
-    );
-  }
-
-  static #hasByteOrderMark(bitstring) {
-    return (
-      bitstring.text.startsWith("\uFEFF") ||
-      $.#bytesStartWithByteOrderMark(bitstring)
-    );
-  }
-
   // Returns the value of the hex digit at the index: 0-9 by their code, a-f and A-F by their code
   // with the lowercase bit set.
   static #hexDigitValue(hex, index) {
@@ -2059,16 +2024,15 @@ export default class Bitstring {
 
   // The text a bitstring is written as, or null when it is written as hex.
   //
-  // A leading byte order mark is the one sequence the decoder drops from the text, so a bitstring
-  // starting with one is written as hex, where nothing is dropped. It is checked first, since the
-  // text taken from the bytes below would have lost the mark.
+  // A bitstring starting with a byte order mark is written as hex, which keeps the encoded form
+  // such bitstrings have always had.
   //
   // A string holding a lone surrogate, half of a pair, is not valid text in any encoding: JSON
   // escapes it and the server refuses it. Its bytes are valid, since the encoder writes U+FFFD for
   // the surrogate, so the text is taken from the bytes again, which also makes the bitstring equal
   // to one built from those bytes.
   static #serializableText(bitstring) {
-    if (!$.isText(bitstring) || $.#hasByteOrderMark(bitstring)) {
+    if (!$.isText(bitstring) || bitstring.text.startsWith("\uFEFF")) {
       return null;
     }
 
