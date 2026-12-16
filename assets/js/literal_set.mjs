@@ -5,9 +5,10 @@ import Interpreter from "./interpreter.mjs";
 import Type from "./type.mjs";
 
 // A fixed set of literal terms that answers membership the way strict equality would, one literal
-// at a time. Atoms, integers and floats are looked up by their value and binaries by their text,
-// so a lookup takes the same time whatever the size of the set. Terms of any other type are
-// compared one by one.
+// at a time. Atoms are looked up as themselves, since each atom is one shared object, integers
+// and floats by their value and binaries by their text, so a lookup takes the same time whatever
+// the size of the set. Negative zero gets a float key of its own, since a JS Set treats it as 0
+// while 0.0 and -0.0 are different terms. Terms of any other type are compared one by one.
 //
 // The literals come from the given function, which runs once, on the first lookup.
 export default class LiteralSet {
@@ -34,13 +35,13 @@ export default class LiteralSet {
 
     switch (Type.typeOf(term)) {
       case "atom":
-        return this.#atoms.has(Type.atomToString(term));
+        return this.#atoms.has(term);
 
       case "bitstring":
         return this.#hasBitstring(term);
 
       case "float":
-        return this.#floats.has(Type.floatToNumber(term));
+        return this.#floats.has($.#floatKey(Type.floatToNumber(term)));
 
       case "integer":
         return this.#integers.has(Type.integerToBigInt(term));
@@ -50,6 +51,11 @@ export default class LiteralSet {
           Interpreter.isStrictlyEqual(literal, term),
         );
     }
+  }
+
+  // The key a float is kept under in the set: a string for -0, which no number can clash with.
+  static #floatKey(value) {
+    return Object.is(value, -0) ? "-0" : value;
   }
 
   // Whether two bitstrings that both hold bytes are made of the same bits.
@@ -98,7 +104,7 @@ export default class LiteralSet {
     for (const literal of this.#build()) {
       switch (Type.typeOf(literal)) {
         case "atom":
-          this.#atoms.add(Type.atomToString(literal));
+          this.#atoms.add(literal);
           break;
 
         case "bitstring": {
@@ -114,7 +120,7 @@ export default class LiteralSet {
         }
 
         case "float":
-          this.#floats.add(Type.floatToNumber(literal));
+          this.#floats.add($.#floatKey(Type.floatToNumber(literal)));
           break;
 
         case "integer":

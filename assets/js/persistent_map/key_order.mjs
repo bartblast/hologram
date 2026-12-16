@@ -30,12 +30,12 @@ export default class KeyOrder {
   // Returns -1, 0 or 1.
   static compare(term1, term2) {
     if (Type.isAtom(term1) && Type.isAtom(term2)) {
-      const name1 = Type.atomToString(term1);
-      const name2 = Type.atomToString(term2);
+      if (term1 === term2) return 0;
 
-      if (name1 === name2) return 0;
-
-      return AtomOrder.number(name1) < AtomOrder.number(name2) ? -1 : 1;
+      return AtomOrder.number(Type.atomToString(term1)) <
+        AtomOrder.number(Type.atomToString(term2))
+        ? -1
+        : 1;
     }
 
     return KeyOrder.compareNested(term1, term2);
@@ -56,6 +56,8 @@ export default class KeyOrder {
         return KeyOrder.#compareFuns(term1, term2);
 
       case "atom":
+        if (term1 === term2) return 0;
+
         return StringOrder.compare(
           Type.atomToString(term1),
           Type.atomToString(term2),
@@ -125,25 +127,61 @@ export default class KeyOrder {
     return Object.is(value1, -0) ? -1 : 1;
   }
 
-  // A capture is the same key as another capture of the same function. Any
-  // other fun is the same key only as itself.
+  // A capture is the same key as another capture of the same function, and a
+  // compiled fun as another compiled fun with the same module, index, oldUniq,
+  // arity and env. Any other fun is the same key only as itself. Captures come
+  // first, then compiled funs, then other funs. That isn't the BEAM's order, it
+  // only has to agree with which funs are the same key.
   static #compareFuns(fun1, fun2) {
-    const isCapture1 = fun1.capturedModule !== null;
-    const isCapture2 = fun2.capturedModule !== null;
+    const kindRank1 = KeyOrder.#funKindRank(fun1);
+    const kindRank2 = KeyOrder.#funKindRank(fun2);
 
-    if (isCapture1 !== isCapture2) {
-      return isCapture1 ? -1 : 1;
+    if (kindRank1 !== kindRank2) {
+      return kindRank1 < kindRank2 ? -1 : 1;
     }
 
-    if (!isCapture1) {
-      return KeyOrder.#compareValues(fun1.uniq, fun2.uniq);
+    switch (kindRank1) {
+      case 0:
+        return (
+          StringOrder.compare(fun1.capturedModule, fun2.capturedModule) ||
+          StringOrder.compare(fun1.capturedFunction, fun2.capturedFunction) ||
+          KeyOrder.#compareValues(fun1.arity, fun2.arity)
+        );
+
+      case 1:
+        return KeyOrder.#compareCompiledFuns(fun1, fun2);
+
+      default:
+        return KeyOrder.#compareValues(fun1.uniq, fun2.uniq);
+    }
+  }
+
+  // Compares by module name, index, oldUniq, arity, env length, then the env
+  // items, as Interpreter compares compiled funs for equality.
+  static #compareCompiledFuns(fun1, fun2) {
+    const order =
+      StringOrder.compare(
+        Type.atomToString(fun1.context.module),
+        Type.atomToString(fun2.context.module),
+      ) ||
+      KeyOrder.#compareValues(fun1.index, fun2.index) ||
+      KeyOrder.#compareValues(fun1.oldUniq, fun2.oldUniq) ||
+      KeyOrder.#compareValues(fun1.arity, fun2.arity) ||
+      KeyOrder.#compareValues(fun1.env.length, fun2.env.length);
+
+    if (order !== 0) {
+      return order;
     }
 
-    return (
-      StringOrder.compare(fun1.capturedModule, fun2.capturedModule) ||
-      StringOrder.compare(fun1.capturedFunction, fun2.capturedFunction) ||
-      KeyOrder.#compareValues(fun1.arity, fun2.arity)
-    );
+    return KeyOrder.#compareTermArrays(fun1.env, fun2.env);
+  }
+
+  // 0 for a capture, 1 for a compiled fun and 2 for any other fun.
+  static #funKindRank(fun) {
+    if (fun.capturedModule !== null) return 0;
+    if (fun.lambda !== null) return 1;
+
+    return 2;
   }
 
   // Lists compare element by element. When the shared elements are equal,
@@ -195,35 +233,31 @@ export default class KeyOrder {
   }
 
   // Maps compare by size, then by their keys in ascending order, then by the
-  // values in that key order. The sort breaks key ties by value, to keep the
-  // result independent of the stored entry order should a map hold two keys
-  // that key order calls equal. It sorts copies, as the entries array may be
-  // the map's own storage.
+  // values in that key order. A map never holds two keys that key order calls
+  // equal, as it is keyed by KeyOrder itself, so sorting by key alone gives one
+  // order whatever the map's iteration order.
   static #compareMaps(map1, map2) {
-    const entries1 = Type.mapEntries(map1).slice();
-    const entries2 = Type.mapEntries(map2).slice();
+    const entries1 = Type.mapEntries(map1);
+    const entries2 = Type.mapEntries(map2);
 
     if (entries1.length !== entries2.length) {
       return entries1.length < entries2.length ? -1 : 1;
     }
 
-    const byKeyThenValue = ([key1, value1], [key2, value2]) =>
-      KeyOrder.compareNested(key1, key2) ||
-      KeyOrder.compareNested(value1, value2);
+    const byKey = ([key1], [key2]) => KeyOrder.compareNested(key1, key2);
+    const sorted1 = entries1.toSorted(byKey);
+    const sorted2 = entries2.toSorted(byKey);
 
-    entries1.sort(byKeyThenValue);
-    entries2.sort(byKeyThenValue);
-
-    for (let i = 0; i < entries1.length; ++i) {
-      const keyOrder = KeyOrder.compareNested(entries1[i][0], entries2[i][0]);
+    for (let i = 0; i < sorted1.length; ++i) {
+      const keyOrder = KeyOrder.compareNested(sorted1[i][0], sorted2[i][0]);
 
       if (keyOrder !== 0) {
         return keyOrder;
       }
     }
 
-    for (let i = 0; i < entries1.length; ++i) {
-      const valueOrder = KeyOrder.compareNested(entries1[i][1], entries2[i][1]);
+    for (let i = 0; i < sorted1.length; ++i) {
+      const valueOrder = KeyOrder.compareNested(sorted1[i][1], sorted2[i][1]);
 
       if (valueOrder !== 0) {
         return valueOrder;

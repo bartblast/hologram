@@ -21,6 +21,7 @@ import {
   syncFunFixture,
 } from "../support/helpers.mjs";
 
+import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang_Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
 import Erlang_Sets from "../../../assets/js/erlang/sets.mjs";
@@ -880,18 +881,33 @@ describe("Erlang_Sets", () => {
       assert.deepStrictEqual(result, emptySet);
     });
 
-    it("keeps the first set's element when the second set is smaller", () => {
+    it("keeps 0.0 and -0.0 apart", () => {
       const set1 = from_list_2(
-        Type.list([Type.float(0.0), Type.atom("a")]),
+        Type.list([Type.float(0.0), Type.integer(1)]),
         opts,
       );
 
-      const set2 = from_list_2(Type.list([Type.float(-0.0)]), opts);
+      const set2 = from_list_2(
+        Type.list([Type.float(-0.0), Type.integer(7)]),
+        opts,
+      );
 
       const result = intersection_2(set1, set2);
-      const expected = from_list_2(Type.list([Type.float(0.0)]), opts);
 
-      assert.deepStrictEqual(result, expected);
+      assert.deepStrictEqual(result, emptySet);
+    });
+
+    it("keeps the first set's element when the second set is smaller", () => {
+      const text = Type.bitstring("hi");
+      const bytes = Bitstring.fromBytes(new Uint8Array([104, 105]));
+
+      const set1 = from_list_2(Type.list([text, Type.atom("a")]), opts);
+      const set2 = from_list_2(Type.list([bytes]), opts);
+
+      const result = intersection_2(set1, set2);
+
+      assert.equal(Type.mapSize(result), 1);
+      assert.strictEqual(Type.mapKeys(result)[0], text);
     });
 
     it("raises FunctionClauseError if the first argument is not a set", () => {

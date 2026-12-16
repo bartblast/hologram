@@ -334,8 +334,9 @@ function compareValues(left, right, attributeType) {
   }
 
   // Compared with the ordering operators alone, never with ===, so that a BigInt and a Number
-  // compare by their value: a float attribute takes an integer bound beside a float one, so the
-  // two spellings reach here as different kinds of JavaScript number, and 0n === 0 is false.
+  // compare by their value: a float attribute takes an integer bound beside a float one, so an
+  // integer past 2^53 reaches here as a BigInt beside a float's Number, and 2n ** 53n === 2 ** 53
+  // is false.
   const leftValue = Type.numberValue(left);
   const rightValue = Type.numberValue(right);
 

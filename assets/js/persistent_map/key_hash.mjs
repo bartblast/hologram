@@ -68,20 +68,41 @@ export default class KeyHash {
     return KeyHash.#mix(state, KeyHash.#floatView.getInt32(4));
   }
 
-  // A capture is the same key as another capture of the same function. Any
-  // other fun is the same key only as itself.
+  // A capture is the same key as another capture of the same function, and a
+  // compiled fun as another compiled fun with the same module, index, oldUniq,
+  // arity and env. Any other fun is the same key only as itself. A tag word
+  // tells the three kinds apart: 0 plain, 1 capture, 2 compiled.
   static #feedFun(state, fun) {
-    if (fun.capturedModule === null) {
-      state = KeyHash.#mix(state, 0);
+    if (fun.capturedModule !== null) {
+      state = KeyHash.#mix(state, 1);
+      state = KeyHash.#feedString(state, fun.capturedModule);
+      state = KeyHash.#feedString(state, fun.capturedFunction);
 
-      return KeyHash.#mix(state, fun.uniq | 0);
+      return KeyHash.#mix(state, fun.arity);
     }
 
-    state = KeyHash.#mix(state, 1);
-    state = KeyHash.#feedString(state, fun.capturedModule);
-    state = KeyHash.#feedString(state, fun.capturedFunction);
+    if (fun.lambda !== null) {
+      return KeyHash.#feedCompiledFun(state, fun);
+    }
 
-    return KeyHash.#mix(state, fun.arity);
+    state = KeyHash.#mix(state, 0);
+
+    return KeyHash.#mix(state, fun.uniq | 0);
+  }
+
+  static #feedCompiledFun(state, fun) {
+    state = KeyHash.#mix(state, 2);
+    state = KeyHash.#feedString(state, Type.atomToString(fun.context.module));
+    state = KeyHash.#mix(state, fun.index | 0);
+    state = KeyHash.#mix(state, fun.oldUniq | 0);
+    state = KeyHash.#mix(state, fun.arity);
+    state = KeyHash.#mix(state, fun.env.length);
+
+    for (let i = 0; i < fun.env.length; ++i) {
+      state = KeyHash.#feedTerm(state, fun.env[i]);
+    }
+
+    return state;
   }
 
   // A value in the signed 32-bit range feeds one word. A larger one feeds its

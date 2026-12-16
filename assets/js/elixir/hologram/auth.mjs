@@ -1965,12 +1965,14 @@ function rowAfterChange(entityType, entity, changes) {
 
   const valid = new Map([...changes].filter(([name]) => !invalid.has(name)));
 
-  // Always a new map, even with no valid value: afterChanges keys the change by it, so the stored
-  // entity must not be the one marked.
-  const boxed = Type.mapMerge(
+  const merged = Type.mapMerge(
     entity,
     Type.map([...valid].map(([name, value]) => [Type.atom(name), value])),
   );
+
+  // Always a new map, even with no valid value or none that changes the entity: afterChanges keys
+  // the change by it, so the stored entity must not be the one marked.
+  const boxed = merged === entity ? Type.cloneMap(entity) : merged;
   const {attributes, serverOnly} = Model.entry(entityType);
 
   const change = {
