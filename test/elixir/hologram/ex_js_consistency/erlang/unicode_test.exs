@@ -709,6 +709,10 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeTest do
       assert :unicode.characters_to_nfc_list([229]) == [229]
     end
 
+    test "keeps a surrogate code point" do
+      assert :unicode.characters_to_nfc_list(["a", 0xD800]) == [97, 55_296]
+    end
+
     test "normalizes nested chardata" do
       input = [<<"abc..a">>, 0x030A, [?a], 0x0308, "o", 0x0308]
 

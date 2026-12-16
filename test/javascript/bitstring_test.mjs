@@ -1752,19 +1752,549 @@ describe("Bitstring", () => {
       assert.deepStrictEqual(result, Bitstring.fromBytes([255, 254, 97]));
     });
 
-    it("raises ArgumentError naming the segment position if a float segment's integer value is too big for a float", () => {
-      const big = 1n << 1100n;
+    describe("segments the BEAM can't build", () => {
+      const seg = (value, modifiers) => Type.bitstringSegment(value, modifiers);
 
-      const segments = [
-        Type.bitstringSegment(Type.integer(1), {type: "integer"}),
-        Type.bitstringSegment(Type.integer(big), {type: "float"}),
-      ];
+      const assertConstructionError = (
+        segments,
+        segmentType,
+        detail,
+        errorName = "ArgumentError",
+        index = 1,
+      ) => {
+        assertBoxedError(
+          () => Bitstring.fromSegments(segments),
+          errorName,
+          `construction of binary failed: segment ${index} of type '${segmentType}': ${detail}`,
+        );
+      };
 
-      assertBoxedError(
-        () => Bitstring.fromSegments(segments),
-        "ArgumentError",
-        `construction of binary failed: segment 2 of type 'float': the value ${big} is outside the range expressible as a float`,
-      );
+      describe("binary type", () => {
+        it("bitstring value whose bit count isn't divisible by 8", () => {
+          assertConstructionError(
+            [seg(Type.bitstring([1, 0, 1]), {type: "binary"})],
+            "binary",
+            "the size of the value <<5::size(3)>> is not a multiple of the unit for the segment",
+          );
+        });
+
+        it("bitstring value not a multiple of unit 16", () => {
+          assertConstructionError(
+            [seg(Type.bitstring("abc"), {type: "binary", unit: 16n})],
+            "binary",
+            `the size of the value "abc" is not a multiple of the unit for the segment`,
+          );
+        });
+
+        it("bitstring value shorter than the size", () => {
+          assertConstructionError(
+            [
+              seg(Type.bitstring("abc"), {
+                type: "binary",
+                size: Type.integer(4),
+              }),
+            ],
+            "binary",
+            `the value "abc" is shorter than the size of the segment`,
+          );
+        });
+
+        it("float value", () => {
+          assertConstructionError(
+            [seg(Type.float(123.45), {type: "binary"})],
+            "binary",
+            "expected a binary but got: 123.45",
+          );
+        });
+
+        it("integer value", () => {
+          assertConstructionError(
+            [seg(Type.integer(170), {type: "binary"})],
+            "binary",
+            "expected a binary but got: 170",
+          );
+        });
+
+        it("atom value", () => {
+          assertConstructionError(
+            [seg(Type.atom("a"), {type: "binary"})],
+            "binary",
+            "expected a binary but got: :a",
+          );
+        });
+      });
+
+      describe("bitstring type", () => {
+        it("bitstring value shorter than the size", () => {
+          assertConstructionError(
+            [
+              seg(Type.bitstring("abc"), {
+                type: "bitstring",
+                size: Type.integer(32),
+              }),
+            ],
+            "binary",
+            `the value "abc" is shorter than the size of the segment`,
+          );
+        });
+
+        it("float value", () => {
+          assertConstructionError(
+            [seg(Type.float(123.45), {type: "bitstring"})],
+            "binary",
+            "expected a binary but got: 123.45",
+          );
+        });
+
+        it("integer value", () => {
+          assertConstructionError(
+            [seg(Type.integer(170), {type: "bitstring"})],
+            "binary",
+            "expected a binary but got: 170",
+          );
+        });
+
+        it("atom value", () => {
+          assertConstructionError(
+            [seg(Type.atom("a"), {type: "bitstring"})],
+            "binary",
+            "expected a binary but got: :a",
+          );
+        });
+      });
+
+      describe("float type", () => {
+        it("bitstring value", () => {
+          assertConstructionError(
+            [seg(Type.bitstring([1, 0, 1]), {type: "float"})],
+            "float",
+            "expected a float or an integer but got: <<5::size(3)>>",
+          );
+        });
+
+        it("runtime string value consisting of a single ASCII character", () => {
+          assertConstructionError(
+            [seg(Type.bitstring("a"), {type: "float"})],
+            "float",
+            `expected a float or an integer but got: "a"`,
+          );
+        });
+
+        it("runtime string value consisting of multiple ASCII characters", () => {
+          assertConstructionError(
+            [seg(Type.bitstring("abc"), {type: "float"})],
+            "float",
+            `expected a float or an integer but got: "abc"`,
+          );
+        });
+
+        it("atom value", () => {
+          assertConstructionError(
+            [seg(Type.atom("a"), {type: "float"})],
+            "float",
+            "expected a float or an integer but got: :a",
+          );
+        });
+
+        it("list value", () => {
+          assertConstructionError(
+            [seg(Type.list([Type.integer(1)]), {type: "float"})],
+            "float",
+            "expected a float or an integer but got: [1]",
+          );
+        });
+
+        it("tuple value", () => {
+          assertConstructionError(
+            [seg(Type.tuple([Type.integer(1)]), {type: "float"})],
+            "float",
+            "expected a float or an integer but got: {1}",
+          );
+        });
+
+        it("float value with size 24", () => {
+          assertConstructionError(
+            [
+              seg(Type.float(123.45), {
+                type: "float",
+                size: Type.integer(24),
+              }),
+            ],
+            "float",
+            "expected one of the supported sizes 16, 32, or 64 but got: 24",
+          );
+        });
+
+        it("float value with size 8", () => {
+          assertConstructionError(
+            [seg(Type.float(1.5), {type: "float", size: Type.integer(8)})],
+            "float",
+            "expected one of the supported sizes 16, 32, or 64 but got: 8",
+          );
+        });
+
+        it("integer value with size 8", () => {
+          assertConstructionError(
+            [seg(Type.integer(1), {type: "float", size: Type.integer(8)})],
+            "float",
+            "expected one of the supported sizes 16, 32, or 64 but got: 8",
+          );
+        });
+
+        it("float value with size 0", () => {
+          assertConstructionError(
+            [seg(Type.float(1.5), {type: "float", size: Type.integer(0)})],
+            "float",
+            "expected one of the supported sizes 16, 32, or 64 but got: 0",
+          );
+        });
+
+        it("integer value with size 0", () => {
+          assertConstructionError(
+            [seg(Type.integer(1), {type: "float", size: Type.integer(0)})],
+            "float",
+            "expected one of the supported sizes 16, 32, or 64 but got: 0",
+          );
+        });
+
+        it("positive integer value too big for a float", () => {
+          const big = 1n << 1100n;
+
+          assertConstructionError(
+            [seg(Type.integer(big), {type: "float"})],
+            "float",
+            `the value ${big} is outside the range expressible as a float`,
+          );
+        });
+
+        it("negative integer value too big for a float", () => {
+          const big = -(1n << 1100n);
+
+          assertConstructionError(
+            [seg(Type.integer(big), {type: "float"})],
+            "float",
+            `the value ${big} is outside the range expressible as a float`,
+          );
+        });
+
+        it("integer value too big for a float in a later segment", () => {
+          const big = 1n << 1100n;
+
+          assertConstructionError(
+            [
+              seg(Type.integer(1), {type: "integer"}),
+              seg(Type.integer(big), {type: "float"}),
+            ],
+            "float",
+            `the value ${big} is outside the range expressible as a float`,
+            "ArgumentError",
+            2,
+          );
+        });
+      });
+
+      describe("integer type", () => {
+        it("bitstring value", () => {
+          assertConstructionError(
+            [seg(Type.bitstring([1, 0, 1]), {type: "integer"})],
+            "integer",
+            "expected an integer but got: <<5::size(3)>>",
+          );
+        });
+
+        it("bitstring value with signedness", () => {
+          assertConstructionError(
+            [
+              seg(Type.bitstring([1, 0, 1, 0]), {
+                type: "integer",
+                signedness: "signed",
+              }),
+            ],
+            "integer",
+            "expected an integer but got: <<10::size(4)>>",
+          );
+        });
+
+        it("float value", () => {
+          assertConstructionError(
+            [seg(Type.float(1.5), {type: "integer"})],
+            "integer",
+            "expected an integer but got: 1.5",
+          );
+        });
+
+        it("float value with a size", () => {
+          assertConstructionError(
+            [
+              seg(Type.float(123.45), {
+                type: "integer",
+                size: Type.integer(7),
+              }),
+            ],
+            "integer",
+            "expected an integer but got: 123.45",
+          );
+        });
+
+        it("float value with a size and a unit", () => {
+          assertConstructionError(
+            [
+              seg(Type.float(123.45), {
+                type: "integer",
+                size: Type.integer(7),
+                unit: 2n,
+              }),
+            ],
+            "integer",
+            "expected an integer but got: 123.45",
+          );
+        });
+
+        it("runtime string value consisting of a single ASCII character", () => {
+          assertConstructionError(
+            [seg(Type.bitstring("a"), {type: "integer"})],
+            "integer",
+            `expected an integer but got: "a"`,
+          );
+        });
+
+        it("runtime string value consisting of multiple ASCII characters", () => {
+          assertConstructionError(
+            [seg(Type.bitstring("abc"), {type: "integer"})],
+            "integer",
+            `expected an integer but got: "abc"`,
+          );
+        });
+
+        it("atom value", () => {
+          assertConstructionError(
+            [seg(Type.atom("a"), {type: "integer"})],
+            "integer",
+            "expected an integer but got: :a",
+          );
+        });
+
+        it("list value", () => {
+          assertConstructionError(
+            [
+              seg(Type.list([Type.integer(1), Type.integer(2)]), {
+                type: "integer",
+              }),
+            ],
+            "integer",
+            "expected an integer but got: [1, 2]",
+          );
+        });
+
+        it("tuple value", () => {
+          assertConstructionError(
+            [
+              seg(Type.tuple([Type.integer(1), Type.integer(2)]), {
+                type: "integer",
+              }),
+            ],
+            "integer",
+            "expected an integer but got: {1, 2}",
+          );
+        });
+      });
+
+      describe("utf types", () => {
+        it("utf8 with runtime bitstring value", () => {
+          assertConstructionError(
+            [seg(Type.bitstring("a"), {type: "utf8"})],
+            "utf8",
+            `expected a non-negative integer encodable as utf8 but got: "a"`,
+          );
+        });
+
+        it("utf8 with runtime string value", () => {
+          assertConstructionError(
+            [seg(Type.bitstring("abc"), {type: "utf8"})],
+            "utf8",
+            `expected a non-negative integer encodable as utf8 but got: "abc"`,
+          );
+        });
+
+        it("utf8 with float value", () => {
+          assertConstructionError(
+            [seg(Type.float(123.45), {type: "utf8"})],
+            "utf8",
+            "expected a non-negative integer encodable as utf8 but got: 123.45",
+          );
+        });
+
+        it("utf8 with atom value", () => {
+          assertConstructionError(
+            [seg(Type.atom("a"), {type: "utf8"})],
+            "utf8",
+            "expected a non-negative integer encodable as utf8 but got: :a",
+          );
+        });
+
+        it("utf8 with integer above the last code point", () => {
+          assertConstructionError(
+            [seg(Type.integer(1114113), {type: "utf8"})],
+            "utf8",
+            "expected a non-negative integer encodable as utf8 but got: 1114113",
+          );
+        });
+
+        it("utf8 with negative integer", () => {
+          assertConstructionError(
+            [seg(Type.integer(-1), {type: "utf8"})],
+            "utf8",
+            "expected a non-negative integer encodable as utf8 but got: -1",
+          );
+        });
+
+        it("utf8 with surrogate", () => {
+          assertConstructionError(
+            [seg(Type.integer(0xd800), {type: "utf8"})],
+            "utf8",
+            "expected a non-negative integer encodable as utf8 but got: 55296",
+          );
+        });
+
+        it("utf16 with runtime bitstring value", () => {
+          assertConstructionError(
+            [seg(Type.bitstring("a"), {type: "utf16"})],
+            "utf16",
+            `expected a non-negative integer encodable as utf16 but got: "a"`,
+          );
+        });
+
+        it("utf16 with runtime string value", () => {
+          assertConstructionError(
+            [seg(Type.bitstring("abc"), {type: "utf16"})],
+            "utf16",
+            `expected a non-negative integer encodable as utf16 but got: "abc"`,
+          );
+        });
+
+        it("utf16 with integer above the last code point", () => {
+          assertConstructionError(
+            [seg(Type.integer(1114113), {type: "utf16"})],
+            "utf16",
+            "expected a non-negative integer encodable as utf16 but got: 1114113",
+          );
+        });
+
+        it("utf32 with runtime string value", () => {
+          assertConstructionError(
+            [seg(Type.bitstring("abc"), {type: "utf32"})],
+            "utf32",
+            `expected a non-negative integer encodable as utf32 but got: "abc"`,
+          );
+        });
+      });
+
+      describe("size", () => {
+        it("negative size", () => {
+          assertConstructionError(
+            [seg(Type.integer(1), {type: "integer", size: Type.integer(-8)})],
+            "integer",
+            "expected a non-negative integer as size but got: -8",
+          );
+        });
+
+        it("negative size on binary", () => {
+          assertConstructionError(
+            [
+              seg(Type.bitstring("abc"), {
+                type: "binary",
+                size: Type.integer(-8),
+              }),
+            ],
+            "binary",
+            "expected a non-negative integer as size but got: -8",
+          );
+        });
+
+        it("unit 1 size too large", () => {
+          assertConstructionError(
+            [
+              seg(Type.integer(1), {
+                type: "integer",
+                size: Type.integer(1n << 59n),
+              }),
+            ],
+            "integer",
+            "the size 576460752303423488 is too large",
+            "SystemLimitError",
+          );
+        });
+
+        it("unit 8 size too large", () => {
+          assertConstructionError(
+            [
+              seg(Type.bitstring("abc"), {
+                type: "binary",
+                size: Type.integer(1n << 52n),
+              }),
+            ],
+            "binary",
+            "the size 4503599627370496 is too large",
+            "SystemLimitError",
+          );
+        });
+
+        it("size too large wins over the value", () => {
+          assertConstructionError(
+            [
+              seg(Type.atom("a"), {
+                type: "float",
+                size: Type.integer(1n << 59n),
+              }),
+            ],
+            "float",
+            "the size 576460752303423488 is too large",
+            "SystemLimitError",
+          );
+        });
+
+        it("size too large in a later segment", () => {
+          assertConstructionError(
+            [
+              seg(Type.integer(1), {type: "integer"}),
+              seg(Type.integer(1), {
+                type: "integer",
+                size: Type.integer(1n << 59n),
+              }),
+            ],
+            "integer",
+            "the size 576460752303423488 is too large",
+            "SystemLimitError",
+            2,
+          );
+        });
+      });
+
+      it("names the position of a failing later segment", () => {
+        assertConstructionError(
+          [
+            seg(Type.integer(1), {type: "integer"}),
+            seg(Type.bitstring("abc"), {type: "float"}),
+          ],
+          "float",
+          `expected a float or an integer but got: "abc"`,
+          "ArgumentError",
+          2,
+        );
+      });
+
+      // Client-only: the BEAM runs some checks over all segments first, so for these segments it
+      // names segment 2.
+      it("raises for the first failing segment", () => {
+        assertConstructionError(
+          [
+            seg(Type.float(1.5), {type: "integer"}),
+            seg(Type.atom("y"), {type: "binary"}),
+          ],
+          "integer",
+          "expected an integer but got: 1.5",
+        );
+      });
     });
   });
 
@@ -2146,36 +2676,6 @@ describe("Bitstring", () => {
             assert.deepStrictEqual(result, expected);
           });
         });
-
-        describe("too big for a float", () => {
-          it("positive", () => {
-            const big = 1n << 1100n;
-
-            const segment = Type.bitstringSegment(Type.integer(big), {
-              type: "float",
-            });
-
-            assertBoxedError(
-              () => Bitstring.fromSegmentWithFloatValue(segment, 1),
-              "ArgumentError",
-              `construction of binary failed: segment 1 of type 'float': the value ${big} is outside the range expressible as a float`,
-            );
-          });
-
-          it("negative", () => {
-            const big = -(1n << 1100n);
-
-            const segment = Type.bitstringSegment(Type.integer(big), {
-              type: "float",
-            });
-
-            assertBoxedError(
-              () => Bitstring.fromSegmentWithFloatValue(segment, 1),
-              "ArgumentError",
-              `construction of binary failed: segment 1 of type 'float': the value ${big} is outside the range expressible as a float`,
-            );
-          });
-        });
       });
     });
 
@@ -2499,7 +2999,7 @@ describe("Bitstring", () => {
             size: Type.integer(32),
           });
 
-          const result = Bitstring.fromSegmentWithFloatValue(segment, 1);
+          const result = Bitstring.fromSegmentWithFloatValue(segment);
 
           const expected = {
             type: "bitstring",
@@ -2833,7 +3333,7 @@ describe("Bitstring", () => {
           size: Type.integer(16),
         });
 
-        const result = Bitstring.fromSegmentWithFloatValue(segment, 1);
+        const result = Bitstring.fromSegmentWithFloatValue(segment);
 
         const expected = {
           type: "bitstring",
@@ -2851,7 +3351,7 @@ describe("Bitstring", () => {
           size: Type.integer(16),
         });
 
-        const result = Bitstring.fromSegmentWithFloatValue(segment, 1);
+        const result = Bitstring.fromSegmentWithFloatValue(segment);
 
         const expected = {
           type: "bitstring",
@@ -2869,7 +3369,7 @@ describe("Bitstring", () => {
           size: Type.integer(16),
         });
 
-        const result = Bitstring.fromSegmentWithFloatValue(segment, 1);
+        const result = Bitstring.fromSegmentWithFloatValue(segment);
 
         const expected = {
           type: "bitstring",
@@ -2888,7 +3388,7 @@ describe("Bitstring", () => {
           size: Type.integer(16),
         });
 
-        const result = Bitstring.fromSegmentWithFloatValue(segment, 1);
+        const result = Bitstring.fromSegmentWithFloatValue(segment);
 
         const expected = {
           type: "bitstring",

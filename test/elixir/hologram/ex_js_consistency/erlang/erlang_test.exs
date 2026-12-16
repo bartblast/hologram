@@ -6960,6 +6960,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :list_to_pid, [[60, 255, 46]]}
     end
 
+    test "a list that contains a surrogate" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a pid"),
+                   {:erlang, :list_to_pid, [[60, 0xD800, 46]]}
+    end
+
     test "error frame carries args and error_info" do
       arg = wrap_term(:abc)
 
@@ -7019,6 +7025,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    build_argument_error_msg(1, "not a textual representation of a reference"),
                    # 36 = $, 82 = R
                    {:erlang, :list_to_ref, [[36, 255, 82]]}
+    end
+
+    test "a list that contains a surrogate" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a reference"),
+                   # 36 = $, 82 = R
+                   {:erlang, :list_to_ref, [[36, 0xD800, 82]]}
     end
   end
 

@@ -23,6 +23,18 @@ defmodule Hologram.ExJsConsistency.BitstringTest do
     <<wrap_term(value)::binary>>
   end
 
+  defp build_from_value_with_binary_type_and_size_modifier(value, size) do
+    <<wrap_term(value)::binary-size(size)>>
+  end
+
+  defp build_from_value_with_binary_type_and_unit_16_modifier(value) do
+    <<wrap_term(value)::binary-unit(16)>>
+  end
+
+  defp build_from_value_with_bitstring_type_and_size_modifier(value, size) do
+    <<wrap_term(value)::bitstring-size(size)>>
+  end
+
   defp build_from_value_with_bitstring_type_modifier(value) do
     <<wrap_term(value)::bitstring>>
   end
@@ -213,6 +225,24 @@ defmodule Hologram.ExJsConsistency.BitstringTest do
                    fn -> build_from_value_with_binary_type_modifier(170) end
     end
 
+    test "with atom value" do
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 1 of type 'binary': expected a binary but got: :a",
+                   fn -> build_from_value_with_binary_type_modifier(:a) end
+    end
+
+    test "with bitstring value not a multiple of unit 16" do
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 1 of type 'binary': the size of the value \"abc\" is not a multiple of the unit for the segment",
+                   fn -> build_from_value_with_binary_type_and_unit_16_modifier("abc") end
+    end
+
+    test "with bitstring value shorter than the size" do
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 1 of type 'binary': the value \"abc\" is shorter than the size of the segment",
+                   fn -> build_from_value_with_binary_type_and_size_modifier("abc", 4) end
+    end
+
     test "with string value" do
       # See the defaults test for string value.
       assert <<"全息图"::binary>> == <<"全息图">>
@@ -257,6 +287,18 @@ defmodule Hologram.ExJsConsistency.BitstringTest do
                    fn -> build_from_value_with_bitstring_type_modifier(170) end
     end
 
+    test "with atom value" do
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 1 of type 'binary': expected a binary but got: :a",
+                   fn -> build_from_value_with_bitstring_type_modifier(:a) end
+    end
+
+    test "with bitstring value shorter than the size" do
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 1 of type 'binary': the value \"abc\" is shorter than the size of the segment",
+                   fn -> build_from_value_with_bitstring_type_and_size_modifier("abc", 32) end
+    end
+
     test "with string value" do
       # See the defaults test for string value.
       assert <<"全息图"::bitstring>> == <<"全息图">>
@@ -279,6 +321,54 @@ defmodule Hologram.ExJsConsistency.BitstringTest do
       assert_error ArgumentError,
                    "construction of binary failed: segment 1 of type 'float': expected one of the supported sizes 16, 32, or 64 but got: 24",
                    fn -> build_from_value_with_float_type_and_size_modifier(123.45, 24) end
+    end
+
+    test "with float value when size is 8" do
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 1 of type 'float': expected one of the supported sizes 16, 32, or 64 but got: 8",
+                   fn -> build_from_value_with_float_type_and_size_modifier(1.5, 8) end
+    end
+
+    test "with integer value when size is 8" do
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 1 of type 'float': expected one of the supported sizes 16, 32, or 64 but got: 8",
+                   fn -> build_from_value_with_float_type_and_size_modifier(1, 8) end
+    end
+
+    test "with float value when size is 0" do
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 1 of type 'float': expected one of the supported sizes 16, 32, or 64 but got: 0",
+                   fn -> build_from_value_with_float_type_and_size_modifier(1.5, 0) end
+    end
+
+    test "with integer value when size is 0" do
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 1 of type 'float': expected one of the supported sizes 16, 32, or 64 but got: 0",
+                   fn -> build_from_value_with_float_type_and_size_modifier(1, 0) end
+    end
+
+    test "with atom value" do
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 1 of type 'float': expected a float or an integer but got: :a",
+                   fn -> build_from_value_with_float_type_modifier(:a) end
+    end
+
+    test "with list value" do
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 1 of type 'float': expected a float or an integer but got: [1]",
+                   fn -> build_from_value_with_float_type_modifier([1]) end
+    end
+
+    test "with tuple value" do
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 1 of type 'float': expected a float or an integer but got: {1}",
+                   fn -> build_from_value_with_float_type_modifier({1}) end
+    end
+
+    test "with string value in a later segment" do
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 2 of type 'float': expected a float or an integer but got: \"abc\"",
+                   fn -> <<1, wrap_term("abc")::float>> end
     end
 
     test "with integer value" do
@@ -388,6 +478,12 @@ defmodule Hologram.ExJsConsistency.BitstringTest do
                    fn -> build_from_value_with_integer_type_modifier(123.45) end
     end
 
+    test "with atom value" do
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 1 of type 'integer': expected an integer but got: :a",
+                   fn -> build_from_value_with_integer_type_modifier(:a) end
+    end
+
     test "with integer value" do
       # See the defaults test for integer value.
       assert <<170::integer>> == <<170>>
@@ -488,6 +584,53 @@ defmodule Hologram.ExJsConsistency.BitstringTest do
                    fn ->
                      build_from_value_with_size_modifier("abc", 7)
                    end
+    end
+
+    test "with negative size" do
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 1 of type 'integer': expected a non-negative integer as size but got: -8",
+                   fn -> build_from_value_with_size_modifier(1, -8) end
+    end
+
+    test "with negative size on binary" do
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 1 of type 'binary': expected a non-negative integer as size but got: -8",
+                   fn -> build_from_value_with_binary_type_and_size_modifier("abc", -8) end
+    end
+
+    # The BEAM raises system_limit at these sizes before allocating anything, so they can run
+    # here. Sizes just below them make it try to allocate the binary and crash the VM.
+    test "with unit 1 size too large" do
+      assert_error SystemLimitError,
+                   "construction of binary failed: segment 1 of type 'integer': the size 576460752303423488 is too large",
+                   fn -> build_from_value_with_size_modifier(1, Integer.pow(2, 59)) end
+    end
+
+    test "with unit 8 size too large" do
+      assert_error SystemLimitError,
+                   "construction of binary failed: segment 1 of type 'binary': the size 4503599627370496 is too large",
+                   fn ->
+                     build_from_value_with_binary_type_and_size_modifier(
+                       "abc",
+                       Integer.pow(2, 52)
+                     )
+                   end
+    end
+
+    test "with size too large and a value of the wrong type" do
+      assert_error SystemLimitError,
+                   "construction of binary failed: segment 1 of type 'float': the size 576460752303423488 is too large",
+                   fn ->
+                     build_from_value_with_float_type_and_size_modifier(:a, Integer.pow(2, 59))
+                   end
+    end
+
+    test "with size too large in a later segment" do
+      size = wrap_term(Integer.pow(2, 59))
+
+      assert_error SystemLimitError,
+                   "construction of binary failed: segment 2 of type 'integer': the size 576460752303423488 is too large",
+                   fn -> <<1, wrap_term(1)::size(size)>> end
     end
   end
 
@@ -626,6 +769,24 @@ defmodule Hologram.ExJsConsistency.BitstringTest do
       assert_error ArgumentError,
                    "construction of binary failed: segment 1 of type 'utf8': expected a non-negative integer encodable as utf8 but got: 1114113",
                    fn -> build_from_value_with_utf8_type_modifier(1_114_113) end
+    end
+
+    test "with negative integer value" do
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 1 of type 'utf8': expected a non-negative integer encodable as utf8 but got: -1",
+                   fn -> build_from_value_with_utf8_type_modifier(-1) end
+    end
+
+    test "with surrogate integer value" do
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 1 of type 'utf8': expected a non-negative integer encodable as utf8 but got: 55296",
+                   fn -> build_from_value_with_utf8_type_modifier(0xD800) end
+    end
+
+    test "with atom value" do
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 1 of type 'utf8': expected a non-negative integer encodable as utf8 but got: :a",
+                   fn -> build_from_value_with_utf8_type_modifier(:a) end
     end
 
     test "with literal string value" do

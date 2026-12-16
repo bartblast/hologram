@@ -429,18 +429,21 @@ export default class Bitstring {
     return $.fromBytes(bytes);
   }
 
+  // Like the BEAM, raises for the first segment it can't build, naming its 1-based position.
   static fromSegments(segments) {
     const bitstrings = segments.map((segment, index) => {
+      $.validateSegment(segment, index + 1);
+
       switch (segment.value.type) {
         case "bitstring":
           return $.fromSegmentWithBitstringValue(segment);
 
         case "float":
-          return $.fromSegmentWithFloatValue(segment, index + 1);
+          return $.fromSegmentWithFloatValue(segment);
 
         case "integer":
           return segment.type === "float"
-            ? $.fromSegmentWithFloatValue(segment, index + 1)
+            ? $.fromSegmentWithFloatValue(segment)
             : $.fromSegmentWithIntegerValue(segment);
 
         case "string":
@@ -460,27 +463,13 @@ export default class Bitstring {
     return $.takeChunk(segment.value, 0, $.calculateSegmentBitCount(segment));
   }
 
-  // The index is the segment's 1-based position in the bitstring, which the error names.
-  static fromSegmentWithFloatValue(segment, index) {
-    let value;
-
-    if (segment.value.type === "float") {
-      value = segment.value.value;
-    } else {
-      // integer
-      value = Number(segment.value.value);
-
-      // Like the BEAM, raise only for an integer too big for a double. An integer that fits a
-      // double but not a narrower segment gives infinity's bytes, the same as a float does.
-      if (!Number.isFinite(value)) {
-        Interpreter.raiseBitstringConstructionError(
-          index,
-          "float",
-          "no_float",
-          segment.value,
-        );
-      }
-    }
+  // Expects a segment that findSegmentFailure() accepts. An integer value too big for a double
+  // fails there, so every value reaching this converts to a finite number.
+  static fromSegmentWithFloatValue(segment) {
+    const value =
+      segment.value.type === "float"
+        ? segment.value.value
+        : Number(segment.value.value);
 
     const isLittleEndian = $.#isLittleEndian(segment);
 
