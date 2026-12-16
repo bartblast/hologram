@@ -5855,6 +5855,142 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("createNativeRecord()", () => {
+    const createNativeRecord = Interpreter.createNativeRecord;
+
+    const entry = Interpreter.defineNativeRecord(
+      "create_native_record_test",
+      "point",
+      true,
+      [Type.atom("x"), Type.atom("y")],
+      [Type.integer(0), undefined],
+    );
+
+    Interpreter.defineNativeRecord(
+      "create_native_record_test",
+      "hidden",
+      false,
+      [Type.atom("x")],
+      [undefined],
+    );
+
+    const create = (name, external, fieldNames, values) =>
+      createNativeRecord(
+        "create_native_record_test",
+        name,
+        external,
+        fieldNames,
+        values,
+      );
+
+    it("sets the given fields in declaration order", () => {
+      const result = create(
+        "point",
+        false,
+        ["y", "x"],
+        [Type.integer(2), Type.integer(1)],
+      );
+
+      assert.deepStrictEqual(Type.nativeRecordValues(result), [
+        Type.integer(1),
+        Type.integer(2),
+      ]);
+    });
+
+    it("uses the default of a field not given", () => {
+      const result = create("point", false, ["y"], [Type.integer(2)]);
+
+      assert.deepStrictEqual(Type.nativeRecordValues(result), [
+        Type.integer(0),
+        Type.integer(2),
+      ]);
+    });
+
+    it("shares the entry's definition", () => {
+      const result = create("point", false, ["y"], [Type.integer(2)]);
+
+      assert.strictEqual(
+        Type.nativeRecordDefinitionOf(result),
+        entry.definition,
+      );
+    });
+
+    it("doesn't change the entry's defaults", () => {
+      create("point", false, ["x", "y"], [Type.integer(1), Type.integer(2)]);
+
+      assert.deepStrictEqual(entry.defaults, [Type.integer(0), undefined]);
+    });
+
+    it("local create of an unexported record", () => {
+      const result = create("hidden", false, ["x"], [Type.integer(1)]);
+      assert.deepStrictEqual(Type.nativeRecordValues(result), [
+        Type.integer(1),
+      ]);
+    });
+
+    it("external create of an exported record", () => {
+      const result = create("point", true, ["y"], [Type.integer(2)]);
+      assert.strictEqual(
+        Type.nativeRecordDefinitionOf(result),
+        entry.definition,
+      );
+    });
+
+    it("external create of an unexported record raises badrecord", () => {
+      assertBoxedError(
+        () => create("hidden", true, ["x"], [Type.integer(1)]),
+        "ErlangError",
+        "Erlang error: {:badrecord, {:create_native_record_test, :hidden}}",
+      );
+    });
+
+    it("external create of a record not registered raises badrecord", () => {
+      assertBoxedError(
+        () => create("absent", true, ["x"], [Type.integer(1)]),
+        "ErlangError",
+        "Erlang error: {:badrecord, {:create_native_record_test, :absent}}",
+      );
+    });
+
+    it("external create checks the export before the fields", () => {
+      assertBoxedError(
+        () => create("hidden", true, ["z"], [Type.integer(1)]),
+        "ErlangError",
+        "Erlang error: {:badrecord, {:create_native_record_test, :hidden}}",
+      );
+    });
+
+    it("field the definition lacks raises badfield", () => {
+      assertBoxedError(
+        () =>
+          create(
+            "point",
+            false,
+            ["y", "z"],
+            [Type.integer(2), Type.integer(3)],
+          ),
+        "ErlangError",
+        "Erlang error: {:badfield, {{:create_native_record_test, :point}, :z}}",
+      );
+    });
+
+    it("field with neither a given value nor a default raises novalue", () => {
+      assertBoxedError(
+        () => create("point", false, ["x"], [Type.integer(1)]),
+        "ErlangError",
+        "Erlang error: {:novalue, {{:create_native_record_test, :point}, :y}}",
+      );
+    });
+
+    it("badfield wins over novalue", () => {
+      assertBoxedError(
+        () => create("point", false, ["z"], [Type.integer(1)]),
+        "ErlangError",
+        "Erlang error: {:badfield, {{:create_native_record_test, :point}, :z}}",
+      );
+    });
+  });
+
   describe("defineAsyncErlangFunction()", () => {
     beforeEach(() => {
       Interpreter.defineErlangFunction("aaa_bbb", "my_fun_a", 1, () =>
@@ -17130,6 +17266,69 @@ describe("Interpreter", () => {
       );
 
       assert.deepStrictEqual(result, Type.atom("thrown"));
+    });
+  });
+
+  describe("updateNativeRecord()", () => {
+    const updateNativeRecord = Interpreter.updateNativeRecord;
+
+    it("sets the given fields and keeps the others", () => {
+      const result = updateNativeRecord(
+        nativeRecordFixture(),
+        ["y"],
+        [Type.integer(9)],
+      );
+
+      assert.deepStrictEqual(Type.nativeRecordValues(result), [
+        Type.integer(1),
+        Type.integer(9),
+      ]);
+    });
+
+    it("keeps the record's definition", () => {
+      const record = nativeRecordFixture(undefined, {isExported: false});
+      const result = updateNativeRecord(record, ["x"], [Type.integer(9)]);
+
+      assert.strictEqual(
+        Type.nativeRecordDefinitionOf(result),
+        Type.nativeRecordDefinitionOf(record),
+      );
+    });
+
+    it("leaves the record's values unchanged", () => {
+      const record = nativeRecordFixture();
+      updateNativeRecord(record, ["x"], [Type.integer(9)]);
+
+      assert.deepStrictEqual(Type.nativeRecordValues(record), [
+        Type.integer(1),
+        Type.integer(2),
+      ]);
+    });
+
+    it("non-record raises badrecord", () => {
+      assertBoxedError(
+        () =>
+          updateNativeRecord(
+            Type.tuple([Type.atom("point"), Type.integer(1)]),
+            ["x"],
+            [Type.integer(9)],
+          ),
+        "ErlangError",
+        "Erlang error: {:badrecord, {:point, 1}}",
+      );
+    });
+
+    it("field the record lacks raises badfield with the record's module and name", () => {
+      assertBoxedError(
+        () =>
+          updateNativeRecord(
+            nativeRecordFixture(),
+            ["x", "z"],
+            [Type.integer(9), Type.integer(9)],
+          ),
+        "ErlangError",
+        "Erlang error: {:badfield, {{:nr, :point}, :z}}",
+      );
     });
   });
 

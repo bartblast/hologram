@@ -2713,6 +2713,52 @@ describe("Type", () => {
     });
   });
 
+  describe("nativeRecordDefinitionFieldIndex()", () => {
+    const definition = Type.nativeRecordDefinitionOf(nativeRecordFixture());
+
+    it("returns the index of each field in declaration order", () => {
+      assert.strictEqual(
+        Type.nativeRecordDefinitionFieldIndex(definition, "x"),
+        0,
+      );
+
+      assert.strictEqual(
+        Type.nativeRecordDefinitionFieldIndex(definition, "y"),
+        1,
+      );
+    });
+
+    it("returns undefined for a field the definition doesn't have", () => {
+      assert.isUndefined(
+        Type.nativeRecordDefinitionFieldIndex(definition, "z"),
+      );
+    });
+  });
+
+  it("nativeRecordDefinitionFieldNames()", () => {
+    const definition = Type.nativeRecordDefinitionOf(nativeRecordFixture());
+
+    assert.deepStrictEqual(Type.nativeRecordDefinitionFieldNames(definition), [
+      Type.atom("x"),
+      Type.atom("y"),
+    ]);
+  });
+
+  describe("nativeRecordDefinitionIsExported()", () => {
+    it("exported", () => {
+      const definition = Type.nativeRecordDefinitionOf(nativeRecordFixture());
+      assert.isTrue(Type.nativeRecordDefinitionIsExported(definition));
+    });
+
+    it("not exported", () => {
+      const definition = Type.nativeRecordDefinitionOf(
+        nativeRecordFixture(undefined, {isExported: false}),
+      );
+
+      assert.isFalse(Type.nativeRecordDefinitionIsExported(definition));
+    });
+  });
+
   it("nativeRecordFieldNames()", () => {
     assert.deepStrictEqual(Type.nativeRecordFieldNames(nativeRecordFixture()), [
       Type.atom("x"),

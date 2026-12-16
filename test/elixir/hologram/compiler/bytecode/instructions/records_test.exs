@@ -138,10 +138,52 @@ defmodule Hologram.Compiler.Bytecode.Instructions.RecordsTest do
       assert js =~ "\nif (!Type.isNativeRecord(x0)) " <> raise_js
       assert js =~ "\nif (v0 === undefined) " <> raise_js
     end
+
+    test "put_record local create raises from the function's frame" do
+      body = [
+        {:put_record, {:f, 0}, {:atom, :point}, nil, {:x, 0},
+         {:list, [atom: :x, integer: 1, atom: :y, x: 0]}}
+      ]
+
+      assert compile(body, {~c"m.erl", 5}) =~
+               ~s/\nInterpreter.setFrameLocation("m.erl", 5);\n/ <>
+                 ~s/x0 = Interpreter.createNativeRecord("m", "point", false, ["x", "y"], [c0, x0]);\n/
+    end
+
+    test "put_record external create" do
+      assert compile([
+               {:put_record, {:f, 0}, {:literal, {:other, :pt}}, nil, {:x, 1},
+                {:list, [atom: :a, x: 0]}}
+             ]) =~
+               ~s/\nx1 = Interpreter.createNativeRecord("other", "pt", true, ["a"], [x0]);\n/
+    end
+
+    test "put_record local update raises from the function's frame" do
+      body = [
+        {:put_record, {:f, 0}, {:atom, :point}, {:tr, {:x, 0}, :any}, {:x, 0},
+         {:list, [atom: :x, x: 1, atom: :y, x: 0]}}
+      ]
+
+      assert compile(body, {~c"m.erl", 5}) =~
+               ~s/\nInterpreter.setFrameLocation("m.erl", 5);\n/ <>
+                 ~s/x0 = Interpreter.updateNativeRecord(x0, ["x", "y"], [x1, x0]);\n/
+    end
+
+    test "put_record anonymous update" do
+      assert compile([
+               {:put_record, {:f, 0}, {:atom, :_}, {:x, 0}, {:x, 1}, {:list, [atom: :x, x: 2]}}
+             ]) =~ ~s/\nx1 = Interpreter.updateNativeRecord(x0, ["x"], [x2]);\n/
+    end
+
+    test "put_record external update" do
+      assert compile([
+               {:put_record, {:f, 0}, {:literal, {:other, :pt}}, {:x, 0}, {:x, 0},
+                {:list, [atom: :a, x: 1]}}
+             ]) =~ ~s/\nx0 = Interpreter.updateNativeRecord(x0, ["a"], [x1]);\n/
+    end
   end
 
-  # OTP 28 has no native records. Records reach the functions as args, since a module that builds
-  # one doesn't compile yet: no family claims put_record.
+  # OTP 28 has no native records.
   if String.to_integer(System.otp_release()) >= 29 do
     defp bodies(binary), do: Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
 
@@ -155,6 +197,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.RecordsTest do
       -module(records_test_other).
       -export_record([pt]).
       -record #pt{a}.
+      -record #hidden{a}.
       """
 
       test "local match", %{tmp_dir: tmp_dir} do
@@ -308,6 +351,101 @@ defmodule Hologram.Compiler.Bytecode.Instructions.RecordsTest do
           {:remote, [own_pt]},
           {:remote, [exported_pt_without_a]},
           {:remote, [%{a: 1}]}
+        ]
+
+        assert_runs_like_beam(source, calls, tmp_dir,
+          other_modules: [compile_erlang(@other_source)]
+        )
+      end
+
+      test "local create", %{tmp_dir: tmp_dir} do
+        source = """
+        -module(records_test_create).
+        -export([default/1, given/2]).
+        -record #point{x = 0, y}.
+        default(Y) -> #point{y = Y}.
+        given(X, Y) -> #point{x = X, y = Y}.
+        """
+
+        bodies = bodies(compile_erlang(source))
+
+        for fun <- [:default, :given] do
+          assert bodies
+                 |> Map.fetch!(fun)
+                 |> Enum.any?(&match?({:put_record, {:f, 0}, {:atom, :point}, nil, _, _}, &1))
+        end
+
+        assert_runs_like_beam(source, [{:default, [2]}, {:given, [1, 2]}], tmp_dir)
+      end
+
+      test "external create", %{tmp_dir: tmp_dir} do
+        source = """
+        -module(records_test_create_external).
+        -export([exported/1, unexported/1, not_loaded/1, novalue/0, badfield/1]).
+        exported(A) -> #records_test_other:pt{a = A}.
+        unexported(A) -> #records_test_other:hidden{a = A}.
+        not_loaded(A) -> #records_test_not_loaded:pt{a = A}.
+        novalue() -> #records_test_other:pt{}.
+        badfield(B) -> #records_test_other:pt{b = B}.
+        """
+
+        assert Enum.any?(
+                 bodies(compile_erlang(source)).exported,
+                 &match?({:put_record, {:f, 0}, {:literal, _id}, nil, _dst, _fields}, &1)
+               )
+
+        calls = [
+          {:exported, [1]},
+          {:unexported, [1]},
+          {:not_loaded, [1]},
+          {:novalue, []},
+          {:badfield, [1]}
+        ]
+
+        assert_runs_like_beam(source, calls, tmp_dir,
+          other_modules: [compile_erlang(@other_source)]
+        )
+      end
+
+      test "updates", %{tmp_dir: tmp_dir} do
+        source = """
+        -module(records_test_update).
+        -export([local/2, anon/2, remote/2]).
+        -record #point{x, y}.
+        local(T, X) -> T#point{x = X}.
+        anon(T, X) -> T#_{x = X}.
+        remote(T, A) -> T#records_test_other:pt{a = A}.
+        """
+
+        bodies = bodies(compile_erlang(source))
+
+        for fun <- [:local, :anon, :remote] do
+          assert bodies
+                 |> Map.fetch!(fun)
+                 |> Enum.any?(&match?({:put_record, {:f, 0}, _id, {:x, 0}, {:x, 0}, _fields}, &1))
+        end
+
+        own = record(:records_test_update, :point, false, x: 1, y: 2)
+        own_pt = record(:records_test_update, :pt, false, x: 1)
+        other_point = record(:records_test_other, :point, false, x: 1, y: 2)
+        exported_pt = record(:records_test_other, :pt, true, a: 1)
+        unexported_pt = record(:records_test_other, :pt, false, a: 1)
+        exported_without_x = record(:records_test_other, :pt, true, a: 1)
+
+        calls = [
+          {:local, [own, 9]},
+          {:local, [own_pt, 9]},
+          {:local, [other_point, 9]},
+          {:local, [{:point, 1, 2}, 9]},
+          {:anon, [own, 9]},
+          {:anon, [own_pt, 9]},
+          {:anon, [unexported_pt, 9]},
+          {:anon, [exported_without_x, 9]},
+          {:anon, [%{x: 1}, 9]},
+          {:remote, [exported_pt, 9]},
+          {:remote, [unexported_pt, 9]},
+          {:remote, [own_pt, 9]},
+          {:remote, [{:pt, 1}, 9]}
         ]
 
         assert_runs_like_beam(source, calls, tmp_dir,

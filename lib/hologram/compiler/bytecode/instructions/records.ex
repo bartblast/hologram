@@ -19,7 +19,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Records do
       {:test, :is_record},
       {:test, :is_record_accessible},
       {:test, :get_record_field},
-      :get_record_elements
+      :get_record_elements,
+      :put_record
     ]
   end
 
@@ -114,11 +115,47 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Records do
      new_context}
   end
 
+  # Creates (no source) or updates a record. erlc emits it with fail 0 only, as it rejects record
+  # creation and update in guards. Both forms can raise, so they set the location first. The values
+  # are read before the destination is written, since the destination may be the source register.
+  def encode({:put_record, {:f, 0}, id, src, dst, {:list, fields_values}}, context) do
+    {fields, values} =
+      fields_values
+      |> Enum.chunk_every(2)
+      |> Enum.map(fn [{:atom, field}, value] -> {string(field), value} end)
+      |> Enum.unzip()
+
+    {value_operands, values_context} =
+      Enum.map_reduce(values, context, &Context.operand(&2, &1))
+
+    {call, call_context} = put_record_call(id, src, values_context)
+    {dst, new_context} = Context.operand(call_context, dst)
+    args = "[#{Enum.join(fields, ", ")}], [#{Enum.join(value_operands, ", ")}]"
+
+    {[Context.location_js(context), "#{dst} = #{call}#{args});"], new_context}
+  end
+
   # The module and name args of a field read: an external id checks both, a local one only the
   # name, the anonymous one neither.
   defp record_id({:literal, {module, name}}), do: {string(module), string(name)}
   defp record_id({:atom, :_}), do: {"null", "null"}
   defp record_id({:atom, name}), do: {"null", string(name)}
+
+  # The call a put_record compiles to, up to its field names and values: a create without a source
+  # (a local one in the current module, an external one checking the export), an update with one.
+  defp put_record_call({:atom, name}, nil, context) do
+    {"Interpreter.createNativeRecord(#{string(context.module)}, #{string(name)}, false, ",
+     context}
+  end
+
+  defp put_record_call({:literal, {module, name}}, nil, context) do
+    {"Interpreter.createNativeRecord(#{string(module)}, #{string(name)}, true, ", context}
+  end
+
+  defp put_record_call(_id, src, context) do
+    {src, new_context} = Context.operand(context, src)
+    {"Interpreter.updateNativeRecord(#{src}, ", new_context}
+  end
 
   defp string(atom) do
     atom
