@@ -18,9 +18,7 @@ const Elixir_URI = {
       ]);
     }
 
-    // Ensure bytes are available from the bitstring
-    Bitstring.maybeSetBytesFromText(string);
-    const bytes = string.bytes;
+    const bytes = Bitstring.toBytes(string);
 
     // Check if predicate is &URI.char_unreserved?/1
     const isCharUnreservedPredicate =

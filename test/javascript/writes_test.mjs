@@ -332,6 +332,7 @@ describe("Writes", () => {
       const response = await globalThis.fetch();
 
       response.json = sinon.spy();
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       response.text = sinon.spy();
 
       assert.deepStrictEqual(await Writes.send(batch), {
@@ -343,6 +344,7 @@ describe("Writes", () => {
       });
 
       sinon.assert.notCalled(response.json);
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       sinon.assert.notCalled(response.text);
     });
 

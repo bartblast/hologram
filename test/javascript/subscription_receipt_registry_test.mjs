@@ -6,6 +6,7 @@ import {
   encodedSubscriptionReceiptKey,
 } from "./support/helpers.mjs";
 
+import Bitstring from "../../assets/js/bitstring.mjs";
 import SubscriptionReceiptRegistry from "../../assets/js/subscription_receipt_registry.mjs";
 import Type from "../../assets/js/type.mjs";
 
@@ -291,7 +292,7 @@ describe("SubscriptionReceiptRegistry", () => {
         encodedSubscriptionReceiptKey(Type.atom("room_a"), "page"),
       );
 
-      assert.equal(stored.data[2].text, "token-a");
+      assert.equal(Bitstring.toText(Type.tupleGet(stored, 2)), "token-a");
     });
 
     it("removes entries listed in drops", () => {
@@ -330,7 +331,7 @@ describe("SubscriptionReceiptRegistry", () => {
         encodedSubscriptionReceiptKey(Type.atom("room_b"), "comp_1"),
       );
 
-      assert.equal(surviving.data[2].text, "token-b");
+      assert.equal(Bitstring.toText(Type.tupleGet(surviving, 2)), "token-b");
     });
 
     it("overwrites an existing entry when the same key is added again", () => {
@@ -348,7 +349,7 @@ describe("SubscriptionReceiptRegistry", () => {
         encodedSubscriptionReceiptKey(Type.atom("room_a"), "page"),
       );
 
-      assert.equal(stored.data[2].text, "new-token");
+      assert.equal(Bitstring.toText(Type.tupleGet(stored, 2)), "new-token");
     });
 
     it("is a no-op when dropping a key that is not present", () => {
