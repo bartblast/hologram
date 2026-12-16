@@ -125,6 +125,10 @@ defmodule Hologram.Runtime.SerializerTest do
       assert serialize!(-2.5) == ~s'[4,"f-2.5"]'
     end
 
+    test "float, negative zero" do
+      assert serialize!(-0.0) == ~s'[4,"f-0.0"]'
+    end
+
     test "function capture, Elixir module" do
       assert serialize!(&Calendar.ISO.parse_date/2) ==
                ~s'[4,"cCalendar.ISO#{@delimiter}parse_date#{@delimiter}2"]'
@@ -200,13 +204,23 @@ defmodule Hologram.Runtime.SerializerTest do
     end
 
     test "pid" do
-      assert serialize!(pid("0.11.222")) ==
-               ~s'[4,"pnonode@nohost#{@delimiter}0,11,222#{@delimiter}server"]'
+      assert serialize!(pid("0.11.222")) == ~s'[4,"pnonode@nohost#{@delimiter}11,222,0"]'
+    end
+
+    test "pid of another node" do
+      pid = :erlang.binary_to_term(<<131, 88, 119, 6, "a@host", 11::32, 222::32, 3::32>>)
+
+      assert serialize!(pid) == ~s'[4,"pa@host#{@delimiter}11,222,3"]'
     end
 
     test "port" do
-      assert serialize!(port("0.11")) ==
-               ~s'[4,"ononode@nohost#{@delimiter}0,11#{@delimiter}server"]'
+      assert serialize!(port("0.11")) == ~s'[4,"ononode@nohost#{@delimiter}11,0"]'
+    end
+
+    test "port of another node" do
+      port = :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 11::64, 3::32>>)
+
+      assert serialize!(port) == ~s'[4,"oa@host#{@delimiter}11,3"]'
     end
 
     test "reference" do
@@ -314,6 +328,15 @@ defmodule Hologram.Runtime.SerializerTest do
       json = serialize!(term)
 
       assert Deserializer.deserialize(json) == term
+    end
+
+    test "reads back a PID and a port of another node as the same ones" do
+      pid = :erlang.binary_to_term(<<131, 88, 119, 6, "a@host", 11::32, 222::32, 3::32>>)
+      port = :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 11::64, 3::32>>)
+
+      json = serialize!({pid, port})
+
+      assert Deserializer.deserialize(json) == {pid, port}
     end
 
     test "anonymous function" do

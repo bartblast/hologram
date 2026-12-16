@@ -10,6 +10,7 @@ import {
 
 import Elixir_IO from "../../../assets/js/elixir/io.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
+import NodeTable from "../../../assets/js/erts/node_table.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -139,12 +140,14 @@ describe("Elixir_IO", () => {
       const opts = Type.keywordList();
 
       it("raises HologramInterpreterError if the given device is a PID", () => {
-        const device = Type.pid("my_node@my_host", [0, 11, 222], "client");
+        NodeTable.reset();
+
+        const device = Type.pid("my_node@my_host", [11, 222, 3]);
 
         assert.throw(
           () => inspect(device, term, opts),
           HologramInterpreterError,
-          `device #PID<0.11.222> was attempted to be used on the client side (only :stdio and :stderr devices are available)"`,
+          `device #PID<1.11.222> was attempted to be used on the client side (only :stdio and :stderr devices are available)"`,
         );
       });
 
