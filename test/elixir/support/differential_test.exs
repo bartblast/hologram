@@ -199,6 +199,23 @@ defmodule Hologram.Test.DifferentialTest do
   Interpreter.defineErlangFunction("lists", "reverse", 1, (list) => Type.atom("planted"));
   """
 
+  defp await_loop_worker(0), do: flunk("no BEAM call worker runs loop/1")
+
+  defp await_loop_worker(tries) do
+    worker =
+      Enum.find(Process.list(), fn pid ->
+        Process.info(pid, :current_function) ==
+          {:current_function, {:differential_test_run, :loop, 1}}
+      end)
+
+    if worker do
+      worker
+    else
+      Process.sleep(10)
+      await_loop_worker(tries - 1)
+    end
+  end
+
   defp run_binary, do: compile_erlang(@run_source, [:debug_info])
 
   defp handcrafted_function(name, body),
@@ -416,6 +433,17 @@ defmodule Hologram.Test.DifferentialTest do
 
     assert run.skipped_calls == %{beam_limit: 1}
     assert run.passed == 0
+  end
+
+  test "a BEAM call worker dies with the module run's process", %{tmp_dir: tmp_dir} do
+    binary = run_binary()
+    caller = spawn(fn -> run_module(binary, tmp_dir, only: [{:loop, 1}], calls: 1) end)
+    worker = await_loop_worker(50)
+
+    Process.exit(caller, :kill)
+    worker_monitor = Process.monitor(worker)
+
+    assert_receive {:DOWN, ^worker_monitor, :process, ^worker, :killed}, 500
   end
 
   test "a module run drops a BEAM call past the time limit", %{tmp_dir: tmp_dir} do

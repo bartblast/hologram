@@ -625,6 +625,28 @@ defmodule Hologram.Test.Differential do
         ]
       )
 
+    guard = guard_worker(parent, pid)
+
+    try do
+      await_beam_call(pid, monitor, ref)
+    after
+      Process.exit(guard, :kill)
+    end
+  end
+
+  # Kills the worker when the caller exits before the time limit, like a test killed at its
+  # timeout, since the worker isn't linked to it.
+  defp guard_worker(caller, worker) do
+    spawn(fn ->
+      caller_monitor = Process.monitor(caller)
+
+      receive do
+        {:DOWN, ^caller_monitor, :process, ^caller, _reason} -> Process.exit(worker, :kill)
+      end
+    end)
+  end
+
+  defp await_beam_call(pid, monitor, ref) do
     receive do
       {^ref, result} ->
         Process.demonitor(monitor, [:flush])
