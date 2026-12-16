@@ -7671,7 +7671,7 @@ describe("Bitstring", () => {
 
     it("extra bits not all the sign bit, signed", () => {
       const context = Bitstring.startMatch(
-        Bitstring.fromBytes(new Uint8Array(byteCount + 1).fill(0xc0, 0, 1)),
+        Bitstring.fromBytes(new Uint8Array(byteCount + 1).fill(0x40, 0, 1)),
       );
 
       const result = Bitstring.matchIntegerChecked(
