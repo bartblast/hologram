@@ -4,7 +4,6 @@ import Bitstring from "./bitstring.mjs";
 import ERTS from "./erts.mjs";
 import HologramInterpreterError from "./errors/interpreter_error.mjs";
 import Interpreter from "./interpreter.mjs";
-import Serializer from "./serializer.mjs";
 
 // The import cycle type -> persistent_map -> key_order/key_hash -> type is safe because no
 // top-level code in persistent_map/ calls Type. Keep it that way: no module this file imports,
@@ -435,8 +434,7 @@ export default class Type {
   static improperList(data) {
     if (data.length < 2) {
       throw new HologramInterpreterError(
-        "improper list must have at least 2 items, received " +
-          Serializer.serialize(data, "client"),
+        "improper list must have at least 2 items, received " + data.length,
       );
     }
 
@@ -701,15 +699,14 @@ export default class Type {
   static isCompiledPattern(term) {
     if (!Type.isTuple(term)) return false;
 
-    const data = term.data;
-    if (data.length !== 2) return false;
+    if (Type.tupleSize(term) !== 2) return false;
 
-    const algo = data[0];
+    const algo = Type.tupleGet(term, 0);
 
     return (
       Type.isAtom(algo) &&
       (algo.value === "bm" || algo.value === "ac") &&
-      Type.isReference(data[1])
+      Type.isReference(Type.tupleGet(term, 1))
     );
   }
 
@@ -756,8 +753,8 @@ export default class Type {
 
       if (
         !Type.isTuple(item) ||
-        item.data.length !== 2 ||
-        !Type.isAtom(item.data[0])
+        Type.tupleSize(item) !== 2 ||
+        !Type.isAtom(Type.tupleGet(item, 0))
       ) {
         return false;
       }
@@ -819,9 +816,10 @@ export default class Type {
   static isRecordTuple(term, tag, arity) {
     return (
       Type.isTuple(term) &&
-      term.data.length === arity &&
-      term.data[0]?.type === "atom" &&
-      term.data[0].value === tag
+      Type.tupleSize(term) === arity &&
+      arity > 0 &&
+      Type.isAtom(Type.tupleGet(term, 0)) &&
+      Type.atomToString(Type.tupleGet(term, 0)) === tag
     );
   }
 
@@ -854,7 +852,7 @@ export default class Type {
   }
 
   static isTuple(term) {
-    return term.type === "tuple";
+    return Array.isArray(term);
   }
 
   static isVariablePattern(term) {
@@ -1192,30 +1190,31 @@ export default class Type {
     ]);
   }
 
+  // A tuple is the array of its elements itself, not a copy.
   static tuple(data = []) {
-    return {type: "tuple", data: data};
+    return data;
   }
 
   // Returns the element at a 0-based index, unlike element/2. Out of range is the caller's bug.
   static tupleGet(tuple, index) {
-    return tuple.data[index];
+    return tuple[index];
   }
 
   // Sets the element at a 0-based index by changing the tuple itself. Only for compiled
   // set_tuple_element, which the validator allows only on the fresh result of setelement/3.
   static tupleSetInPlace(tuple, index, value) {
-    tuple.data[index] = value;
+    tuple[index] = value;
   }
 
   // Returns the number of elements.
   static tupleSize(tuple) {
-    return tuple.data.length;
+    return tuple.length;
   }
 
   // Returns the elements as an array.
-  // The array may be the tuple's own storage, so callers must not mutate it.
+  // The array is the tuple itself, so callers must never mutate it.
   static tupleToArray(tuple) {
-    return tuple.data;
+    return tuple;
   }
 
   // Returns the term's type name, e.g. "atom" or "tuple", for switch statements that dispatch
@@ -1224,6 +1223,10 @@ export default class Type {
   static typeOf(value) {
     if (Type.isInteger(value)) {
       return "integer";
+    }
+
+    if (Array.isArray(value)) {
+      return "tuple";
     }
 
     const type = value?.type;
@@ -1277,8 +1280,8 @@ export default class Type {
   // An improper list's items end with its tail, so it is labelled apart from the proper list
   // holding the same items: [1, 2 | 3] and [1, 2, 3] are two keys.
   static #encodeEnumTypeMapKey(term) {
-    if (term.type === "tuple") {
-      const itemsStr = term.data
+    if (Type.isTuple(term)) {
+      const itemsStr = Type.tupleToArray(term)
         .map((item) => Type.encodeMapKey(item))
         .join(",");
 

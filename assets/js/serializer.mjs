@@ -18,6 +18,8 @@ Unreleased: integers are JavaScript numbers and BigInts, so a plain JavaScript s
 is written with the "i" prefix instead of as a raw JSON number, and a plain BigInt past 2^53 with
 the "i" prefix instead of "n" (client) or being refused (server). A reference keeps its creation
 and id words as raw JSON numbers.
+Unreleased: a tuple is a plain JavaScript array, so a plain JavaScript array is written as a tuple
+({"t":"t","d":[...]}), also inside a fun or plain object sent to the client.
 */
 
 export default class Serializer {
@@ -33,8 +35,17 @@ export default class Serializer {
     // Objects whose number children are written as raw JSON numbers, not integer terms.
     const rawHolders = new WeakSet();
 
+    // Objects the replacer builds, whose array children are written as raw JSON arrays. A tuple is
+    // a plain array, so without this a payload's own "d" array would be wrapped as a tuple again,
+    // without end. The check is on the holder, so a term's array is still wrapped wherever it sits.
+    const payloads = new WeakSet();
+
     const serialized = JSON.stringify(term, function (key, value) {
       if (typeof value === "number" && rawHolders.has(this)) {
+        return value;
+      }
+
+      if (Array.isArray(value) && payloads.has(this)) {
         return value;
       }
 
@@ -58,27 +69,49 @@ export default class Serializer {
           return `i${Type.integerToBigInt(value)}`;
 
         // listToArray gives an improper list's last tail as the last item.
-        case "list":
-          return Type.isImproperList(value)
+        case "list": {
+          const payload = Type.isImproperList(value)
             ? {t: "il", d: Type.listToArray(value)}
             : {t: "l", d: Type.listToArray(value)};
 
-        case "map":
-          return {t: "m", d: Type.mapEntries(value)};
+          payloads.add(payload);
+
+          return payload;
+        }
+
+        // The entries array holds the [key, value] pairs, written raw.
+        case "map": {
+          const entries = Type.mapEntries(value);
+          const payload = {t: "m", d: entries};
+
+          payloads.add(payload);
+          payloads.add(entries);
+
+          return payload;
+        }
 
         // Pairs keep the declaration order, which is part of a record's identity. They're new
         // arrays, so the definition's and the record's own arrays stay untouched.
         case "native_record": {
           const fieldNames = Type.nativeRecordFieldNames(value);
           const values = Type.nativeRecordValues(value);
+          const pairs = fieldNames.map((fieldName, index) => [
+            fieldName,
+            values[index],
+          ]);
 
-          return {
+          const payload = {
             t: "nr",
             m: Type.nativeRecordModule(value),
             n: Type.nativeRecordName(value),
             e: Type.boolean(Type.nativeRecordIsExported(value)),
-            d: fieldNames.map((fieldName, index) => [fieldName, values[index]]),
+            d: pairs,
           };
+
+          payloads.add(payload);
+          payloads.add(pairs);
+
+          return payload;
         }
 
         case "pid":
@@ -100,12 +133,18 @@ export default class Serializer {
 
           rawHolders.add(payload);
           rawHolders.add(idWords);
+          payloads.add(payload);
 
           return payload;
         }
 
-        case "tuple":
-          return {t: "t", d: Type.tupleToArray(value)};
+        case "tuple": {
+          const payload = {t: "t", d: Type.tupleToArray(value)};
+
+          payloads.add(payload);
+
+          return payload;
+        }
       }
 
       const valueType = typeof value;
