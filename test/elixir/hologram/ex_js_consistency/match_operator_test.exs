@@ -88,6 +88,51 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
       assert result == <<1.0::float, 2.0::float>>
     end
 
+    test "float segment with a literal value that doesn't fit 32 bits" do
+      right = wrap_term(<<1.1::float-size(32)>>)
+
+      assert_error MatchError, build_match_error_msg(right), fn ->
+        <<1.1::float-size(32)>> = right
+      end
+    end
+
+    test "float segment with a literal value that doesn't fit 16 bits" do
+      right = wrap_term(<<1.1::float-size(16)>>)
+
+      assert_error MatchError, build_match_error_msg(right), fn ->
+        <<1.1::float-size(16)>> = right
+      end
+    end
+
+    test "literal negative zero float segment against positive zero" do
+      right = wrap_term(<<0::16>>)
+
+      assert_error MatchError, build_match_error_msg(right), fn ->
+        <<-0.0::float-size(16)>> = right
+      end
+    end
+
+    test "literal integer float segment" do
+      result = <<1::float>> = wrap_term(<<1.0::float>>)
+
+      assert result == <<1.0::float>>
+    end
+
+    test "literal negative integer float segment" do
+      result = <<-1::float>> = wrap_term(<<-1.0::float>>)
+
+      assert result == <<-1.0::float>>
+    end
+
+    test "pinned integer float segment" do
+      x = wrap_term(0)
+      right = wrap_term(<<0.0::float>>)
+
+      assert_error MatchError, build_match_error_msg(right), fn ->
+        <<^x::float>> = right
+      end
+    end
+
     test "multiple literal integer segments" do
       result = <<1::integer, 2::integer>> = <<1::integer, 2::integer>>
 

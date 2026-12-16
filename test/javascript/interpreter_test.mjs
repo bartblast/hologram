@@ -8652,6 +8652,144 @@ describe("Interpreter", () => {
         assertBoxedStrictEqual(result, expected);
       });
 
+      // <<1.1::float-size(32)>> = <<1.1::float-size(32)>>
+      it("float segment with a literal value that doesn't fit 32 bits", () => {
+        const myBitstring = Type.bitstring([
+          Type.bitstringSegment(Type.float(1.1), {
+            type: "float",
+            size: Type.integer(32),
+          }),
+        ]);
+
+        assertBoxedError(
+          () =>
+            Interpreter.matchOperator(
+              myBitstring,
+              Type.bitstringPattern([
+                Type.bitstringSegment(Type.float(1.1), {
+                  type: "float",
+                  size: Type.integer(32),
+                }),
+              ]),
+              context,
+            ),
+          "MatchError",
+          buildMatchErrorMsg(myBitstring),
+        );
+      });
+
+      // <<1.1::float-size(16)>> = <<1.1::float-size(16)>>
+      it("float segment with a literal value that doesn't fit 16 bits", () => {
+        const myBitstring = Type.bitstring([
+          Type.bitstringSegment(Type.float(1.1), {
+            type: "float",
+            size: Type.integer(16),
+          }),
+        ]);
+
+        assertBoxedError(
+          () =>
+            Interpreter.matchOperator(
+              myBitstring,
+              Type.bitstringPattern([
+                Type.bitstringSegment(Type.float(1.1), {
+                  type: "float",
+                  size: Type.integer(16),
+                }),
+              ]),
+              context,
+            ),
+          "MatchError",
+          buildMatchErrorMsg(myBitstring),
+        );
+      });
+
+      // <<-0.0::float-size(16)>> = <<0::16>>
+      it("literal negative zero float segment against positive zero", () => {
+        const myBitstring = Type.bitstring([
+          Type.bitstringSegment(Type.integer(0), {
+            type: "integer",
+            size: Type.integer(16),
+          }),
+        ]);
+
+        assertBoxedError(
+          () =>
+            Interpreter.matchOperator(
+              myBitstring,
+              Type.bitstringPattern([
+                Type.bitstringSegment(Type.float(-0.0), {
+                  type: "float",
+                  size: Type.integer(16),
+                }),
+              ]),
+              context,
+            ),
+          "MatchError",
+          buildMatchErrorMsg(myBitstring),
+        );
+      });
+
+      // <<1::float>> = <<1.0::float>>
+      // (the compiler turns the integer literal into a float)
+      it("literal integer float segment", () => {
+        const result = Interpreter.matchOperator(
+          Type.bitstring([
+            Type.bitstringSegment(Type.float(1.0), {type: "float"}),
+          ]),
+          Type.bitstringPattern([
+            Type.bitstringSegment(Type.float(1.0), {type: "float"}),
+          ]),
+          context,
+        );
+
+        const expected = Type.bitstring([
+          Type.bitstringSegment(Type.float(1.0), {type: "float"}),
+        ]);
+
+        assertBoxedStrictEqual(result, expected);
+      });
+
+      // <<-1::float>> = <<-1.0::float>>
+      // (the compiler turns the integer literal into a float)
+      it("literal negative integer float segment", () => {
+        const result = Interpreter.matchOperator(
+          Type.bitstring([
+            Type.bitstringSegment(Type.float(-1.0), {type: "float"}),
+          ]),
+          Type.bitstringPattern([
+            Type.bitstringSegment(Type.float(-1.0), {type: "float"}),
+          ]),
+          context,
+        );
+
+        const expected = Type.bitstring([
+          Type.bitstringSegment(Type.float(-1.0), {type: "float"}),
+        ]);
+
+        assertBoxedStrictEqual(result, expected);
+      });
+
+      // x = 0; <<^x::float>> = <<0.0::float>>
+      it("pinned integer float segment", () => {
+        const myBitstring = Type.bitstring([
+          Type.bitstringSegment(Type.float(0.0), {type: "float"}),
+        ]);
+
+        assertBoxedError(
+          () =>
+            Interpreter.matchOperator(
+              myBitstring,
+              Type.bitstringPattern([
+                Type.bitstringSegment(Type.integer(0), {type: "float"}),
+              ]),
+              context,
+            ),
+          "MatchError",
+          buildMatchErrorMsg(myBitstring),
+        );
+      });
+
       it("multiple literal integer segments", () => {
         const result = Interpreter.matchOperator(
           Type.bitstring([

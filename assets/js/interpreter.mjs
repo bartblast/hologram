@@ -3174,6 +3174,20 @@ export default class Interpreter {
       } else if (segment.value.type === "match_placeholder") {
         // Match placeholder in bitstring patterns just consumes the chunk without binding
         // This is equivalent to _ in Elixir bitstring patterns
+      } else if (segmentType === "float") {
+        // The BEAM decodes the chunk and compares the float with =:=, so a
+        // literal that doesn't fit the segment's size never matches, and -0.0
+        // doesn't match 0.0. The compiler turns integer literals into floats,
+        // so an integer here is a pinned one, which never matches a float.
+        if (segment.value.type !== "float") {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
+
+        const decodedChunk = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        if (!Object.is(decodedChunk.value, segment.value.value)) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
       } else {
         const segmentBitstring = Bitstring.fromSegments([segment]);
 
