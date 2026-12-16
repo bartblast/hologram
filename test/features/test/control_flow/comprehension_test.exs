@@ -202,9 +202,7 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionTest do
       |> assert_text(css("#result"), "90")
     end
 
-    feature "a reduce comprehension skips an element that doesn't match its pattern", %{
-      session: session
-    } do
+    feature "skips an element that doesn't match its pattern", %{session: session} do
       session
       |> visit(ComprehensionPage)
       |> click(button("Reducer with non-matching bitstring element"))
