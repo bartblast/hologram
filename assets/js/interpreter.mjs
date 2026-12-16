@@ -3180,12 +3180,18 @@ export default class Interpreter {
         const decodedChunk =
           decodedFloat ?? Bitstring.decodeSegmentChunk(segment, chunk);
 
-        Interpreter.matchOperator(
+        // A variable already bound in this pattern fails the match when the
+        // chunk gives it a different value.
+        const result = Interpreter.matchOperator(
           decodedChunk,
           segment.value,
           context,
           raiseMatchError,
         );
+
+        if (result === false) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
       } else if (segment.value.type === "match_placeholder") {
         // Match placeholder in bitstring patterns just consumes the chunk without binding
         // This is equivalent to _ in Elixir bitstring patterns
