@@ -9384,6 +9384,74 @@ describe("Bitstring", () => {
           `the value "abc" is shorter than the size of the segment`,
         );
       });
+      it("multi-byte text value as long as the size", () => {
+        const segment = Type.bitstringSegment(Type.bitstring("ąb"), {
+          type: "binary",
+          size: Type.integer(3),
+        });
+
+        assert.isTrue(Bitstring.validateSegment(segment, 1));
+      });
+      it("multi-byte text value shorter than the size", () => {
+        const segment = Type.bitstringSegment(Type.bitstring("ąb"), {
+          type: "binary",
+          size: Type.integer(4),
+        });
+
+        assertConstructionError(
+          segment,
+          "binary",
+          `the value "ąb" is shorter than the size of the segment`,
+        );
+      });
+
+      describe("doesn't encode text it doesn't need to measure", () => {
+        const calculateTextByteCount = Bitstring.calculateTextByteCount;
+
+        beforeEach(() => {
+          Bitstring.calculateTextByteCount = () => {
+            throw new Error("text was encoded");
+          };
+        });
+
+        afterEach(() => {
+          Bitstring.calculateTextByteCount = calculateTextByteCount;
+        });
+
+        it("text value with no size", () => {
+          const segment = Type.bitstringSegment(Type.bitstring("abc"), {
+            type: "binary",
+          });
+
+          assert.isTrue(Bitstring.validateSegment(segment, 1));
+        });
+
+        it("string literal value with no size", () => {
+          const segment = Type.bitstringSegment(Type.string("abc"), {
+            type: "binary",
+          });
+
+          assert.isTrue(Bitstring.validateSegment(segment, 1));
+        });
+
+        it("text value with unit 1 and no size", () => {
+          const segment = Type.bitstringSegment(Type.bitstring("abc"), {
+            type: "binary",
+            unit: 1n,
+          });
+
+          assert.isTrue(Bitstring.validateSegment(segment, 1));
+        });
+
+        it("text value with at least as many code units as the size", () => {
+          const segment = Type.bitstringSegment(Type.bitstring("abc"), {
+            type: "binary",
+            size: Type.integer(3),
+          });
+
+          assert.isTrue(Bitstring.validateSegment(segment, 1));
+        });
+      });
     });
 
     describe("bitstring segments", () => {

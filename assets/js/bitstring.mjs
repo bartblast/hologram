@@ -1138,6 +1138,12 @@ export default class Bitstring {
     return true;
   }
 
+  static #calculateSegmentValueBitCount(value) {
+    return value.type === "string"
+      ? 8 * $.calculateTextByteCount(value.value)
+      : $.calculateBitCount(value);
+  }
+
   static #appendBitstringAtByteBoundary(resultBytes, byteOffset, bitstring) {
     const bytes = bitstring.bytes;
     const leftoverBitCount = bitstring.leftoverBitCount;
@@ -1270,21 +1276,33 @@ export default class Bitstring {
       return $.#segmentFailure(segmentType, "type", value);
     }
 
-    const valueBitCount =
-      value.type === "string"
-        ? 8 * $.calculateTextByteCount(value.value)
-        : $.calculateBitCount(value);
-
     const unit = $.resolveSegmentUnit(segment);
 
+    // A text-backed value is whole bytes, so its bit count is a multiple of any
+    // unit that divides 8. Checking that without encoding the text keeps large
+    // text values from being encoded just to be measured.
+    const text = $.#segmentValueText(value);
+
     if (segment.size === null) {
-      return valueBitCount % unit === 0
+      if (unit === 1 || (text !== null && 8 % unit === 0)) {
+        return null;
+      }
+
+      return $.#calculateSegmentValueBitCount(value) % unit === 0
         ? null
         : $.#segmentFailure(segmentType, "unit", value);
     }
 
+    const segmentBitCount = Number(segment.size.value) * unit;
+
+    // Each UTF-16 code unit takes at least one byte in UTF-8, so text with
+    // enough code units is long enough without being encoded.
+    if (text !== null && 8 * text.length >= segmentBitCount) {
+      return null;
+    }
+
     // A value longer than the segment is fine, the segment takes its leading bits.
-    return valueBitCount < Number(segment.size.value) * unit
+    return $.#calculateSegmentValueBitCount(value) < segmentBitCount
       ? $.#segmentFailure(segmentType, "short", value)
       : null;
   }
@@ -1610,6 +1628,15 @@ export default class Bitstring {
     }
 
     return {reason, segmentType, tag, value};
+  }
+
+  // The text of a text-backed segment value: a string literal or a bitstring held as text.
+  static #segmentValueText(value) {
+    if (value.type === "string") {
+      return value.value;
+    }
+
+    return value.bytes === null ? value.text : null;
   }
 
   static #setFloat16(dataView, value, isLittleEndian) {
