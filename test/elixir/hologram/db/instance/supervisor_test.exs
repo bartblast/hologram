@@ -265,8 +265,10 @@ defmodule Hologram.DB.Instance.SupervisorTest do
       instance = start_unit!(scratch, Instance.new(scratch_opts[:database]))
       row = write(instance, "x")
 
-      # Every connection of the pool opened, and the dispatcher's round checked the limit.
-      wait_until(fn -> within(instance, &session_count/0) == 8 end)
+      # Every connection of the pool finished opening, its read of the server's run included, and the
+      # dispatcher's round checked the limit. The ready count dips while a connection is checked out,
+      # so it's polled until all of them are ready at once.
+      wait_until(fn -> ready_connection_count(instance) == pool_size() end, 10_000)
       wait_until(fn -> read_seq(instance, row) end)
 
       dispatcher = GenServer.whereis(instance.dispatcher)
@@ -364,6 +366,13 @@ defmodule Hologram.DB.Instance.SupervisorTest do
     connection = start_supervised!({Postgrex, opts}, id: :pool_connection)
 
     Postgrex.query!(connection, "SELECT 1", [])
+  end
+
+  # The connections of the unit's pool that are ready, their after_connect done, and not checked out.
+  defp ready_connection_count(instance) do
+    [%{ready_conn_count: count}] = DBConnection.get_connection_metrics(instance.pool)
+
+    count
   end
 
   defp read_seq(instance, row) do
