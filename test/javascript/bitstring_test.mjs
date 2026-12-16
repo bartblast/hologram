@@ -1652,6 +1652,17 @@ describe("Bitstring", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("creates a bitstring from a single integer-valued float segment", () => {
+      const segments = [
+        Type.bitstringSegment(Type.integer(123), {type: "float"}),
+      ];
+
+      const result = Bitstring.fromSegments(segments);
+      const expected = Bitstring.fromBytes([64, 94, 192, 0, 0, 0, 0, 0]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
     it("creates a bitstring from a single string-valued segment", () => {
       const segments = [
         Type.bitstringSegment(Type.string("Hologram"), {type: "binary"}),
@@ -1692,6 +1703,21 @@ describe("Bitstring", () => {
       const result = Bitstring.fromSegments(segments);
 
       assert.deepStrictEqual(result, Bitstring.fromBytes([255, 254, 97]));
+    });
+
+    it("raises ArgumentError naming the segment position if a float segment's integer value is too big for a float", () => {
+      const big = 1n << 1100n;
+
+      const segments = [
+        Type.bitstringSegment(Type.integer(1), {type: "integer"}),
+        Type.bitstringSegment(Type.integer(big), {type: "float"}),
+      ];
+
+      assertBoxedError(
+        () => Bitstring.fromSegments(segments),
+        "ArgumentError",
+        `construction of binary failed: segment 2 of type 'float': the value ${big} is outside the range expressible as a float`,
+      );
     });
   });
 
@@ -2073,6 +2099,36 @@ describe("Bitstring", () => {
             assert.deepStrictEqual(result, expected);
           });
         });
+
+        describe("too big for a float", () => {
+          it("positive", () => {
+            const big = 1n << 1100n;
+
+            const segment = Type.bitstringSegment(Type.integer(big), {
+              type: "float",
+            });
+
+            assertBoxedError(
+              () => Bitstring.fromSegmentWithFloatValue(segment, 1),
+              "ArgumentError",
+              `construction of binary failed: segment 1 of type 'float': the value ${big} is outside the range expressible as a float`,
+            );
+          });
+
+          it("negative", () => {
+            const big = -(1n << 1100n);
+
+            const segment = Type.bitstringSegment(Type.integer(big), {
+              type: "float",
+            });
+
+            assertBoxedError(
+              () => Bitstring.fromSegmentWithFloatValue(segment, 1),
+              "ArgumentError",
+              `construction of binary failed: segment 1 of type 'float': the value ${big} is outside the range expressible as a float`,
+            );
+          });
+        });
       });
     });
 
@@ -2386,6 +2442,27 @@ describe("Bitstring", () => {
 
             assert.deepStrictEqual(result, expected);
           });
+        });
+
+        // Boundary check, passes without the overflow fix: the integer fits a double, so the
+        // segment gets infinity's bytes, like a float too big for 32 bits does.
+        it("too big for 32 bits but not for a float", () => {
+          const segment = Type.bitstringSegment(Type.integer(1n << 200n), {
+            type: "float",
+            size: Type.integer(32),
+          });
+
+          const result = Bitstring.fromSegmentWithFloatValue(segment, 1);
+
+          const expected = {
+            type: "bitstring",
+            text: null,
+            bytes: new Uint8Array([127, 128, 0, 0]),
+            leftoverBitCount: 0,
+            hex: null,
+          };
+
+          assert.deepStrictEqual(result, expected);
         });
       });
     });

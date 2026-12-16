@@ -314,6 +314,37 @@ defmodule Hologram.ExJsConsistency.BitstringTest do
       assert to_bit_list(<<1_234_567_890_123_456_789::float>>) == bits
     end
 
+    test "with positive integer value too big for a float" do
+      big = Integer.pow(2, 1100)
+
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 1 of type 'float': the value #{big} is outside the range expressible as a float",
+                   fn -> build_from_value_with_float_type_modifier(big) end
+    end
+
+    test "with negative integer value too big for a float" do
+      big = -Integer.pow(2, 1100)
+
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 1 of type 'float': the value #{big} is outside the range expressible as a float",
+                   fn -> build_from_value_with_float_type_modifier(big) end
+    end
+
+    test "with integer value too big for a float in a later segment" do
+      big = Integer.pow(2, 1100)
+
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 2 of type 'float': the value #{big} is outside the range expressible as a float",
+                   fn -> <<1, wrap_term(big)::float>> end
+    end
+
+    # Boundary check, passes without the overflow fix: the integer fits a double, so the
+    # segment gets infinity's bytes, like a float too big for 32 bits does.
+    test "with integer value too big for 32 bits but not for a float" do
+      assert build_from_value_with_float_type_and_size_modifier(Integer.pow(2, 200), 32) ==
+               <<127, 128, 0, 0>>
+    end
+
     test "with string value consisting of a single ASCI character" do
       assert_error ArgumentError,
                    "construction of binary failed: segment 1 of type 'float': expected a float or an integer but got: \"a\"",
