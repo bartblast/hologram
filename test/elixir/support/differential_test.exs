@@ -207,13 +207,17 @@ defmodule Hologram.Test.DifferentialTest do
 
     beam_file = %BeamFile{
       module: module,
-      exports: MapSet.new([{:f, 1}, {:g, 1}, {:h, 1}, {:j, 1}, {:k, 1}, {:module_info, 0}]),
+      exports:
+        MapSet.new([{:f, 1}, {:g, 1}, {:h, 1}, {:j, 1}, {:k, 1}, {:q, 1}, {:module_info, 0}]),
       functions: [
         handcrafted_function(:f, [:made_up, :return]),
         handcrafted_function(:g, [{:call_only, 1, {module, :f, 1}}]),
         handcrafted_function(:h, [{:call_only, 1, {module, :g, 1}}]),
         handcrafted_function(:j, [{:call_ext_only, 1, {:extfunc, module, :f, 1}}]),
         handcrafted_function(:k, [:return]),
+        # A private function, which an external call can't reach.
+        handcrafted_function(:p, [:made_up, :return]),
+        handcrafted_function(:q, [{:call_ext_only, 1, {:extfunc, module, :p, 1}}]),
         %{handcrafted_function(:module_info, [:return]) | arity: 0}
       ]
     }
@@ -224,13 +228,14 @@ defmodule Hologram.Test.DifferentialTest do
              {:f, 1} => {:cant_compile, message},
              {:g, 1} => {:calls, {:f, 1}},
              {:h, 1} => {:calls, {:g, 1}},
-             {:j, 1} => {:calls, {:f, 1}}
+             {:j, 1} => {:calls, {:f, 1}},
+             {:p, 1} => {:cant_compile, _message}
            } = skipped
 
-    assert map_size(skipped) == 4
+    assert map_size(skipped) == 5
     assert message =~ "made_up"
-    assert Enum.map(kept.functions, & &1.name) == [:k]
-    assert kept.exports == MapSet.new([{:k, 1}])
+    assert Enum.map(kept.functions, & &1.name) == [:k, :q]
+    assert kept.exports == MapSet.new([{:k, 1}, {:q, 1}])
   end
 
   test "compilable/2 skips C functions and keeps their callers" do

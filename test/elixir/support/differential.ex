@@ -219,7 +219,9 @@ defmodule Hologram.Test.Differential do
           do: {{function.name, function.arity}, reason}
 
     own = MapSet.new(others, &{&1.name, &1.arity})
-    deps = Map.new(others, &{{&1.name, &1.arity}, local_refs(&1.body, module, own)})
+    # An external call reaches only an exported function, since the BEAM raises undef otherwise.
+    targets = {own, MapSet.intersection(own, beam_file.exports)}
+    deps = Map.new(others, &{{&1.name, &1.arity}, local_refs(&1.body, module, targets)})
     skipped = close_skipped(cant_compile, deps)
 
     kept = Enum.reject(others, &Map.has_key?(skipped, {&1.name, &1.arity}))
@@ -491,28 +493,29 @@ defmodule Hologram.Test.Differential do
   # The local functions an instruction refers to, as a {module, name, arity} tuple anywhere in it:
   # local calls, and later local funs. External calls are {:extfunc, module, name, arity}, and
   # count when they call the module's own function, since they reach it through the module global.
-  defp local_refs(term, module, own) do
+  defp local_refs(term, module, targets) do
     term
-    |> collect_local_refs(module, own, [])
+    |> collect_local_refs(module, targets, [])
     |> Enum.reverse()
     |> Enum.uniq()
   end
 
-  defp collect_local_refs({module, name, arity}, module, own, acc)
+  defp collect_local_refs({module, name, arity}, module, {own, _exported}, acc)
        when is_atom(name) and is_integer(arity) do
     if MapSet.member?(own, {name, arity}), do: [{name, arity} | acc], else: acc
   end
 
-  defp collect_local_refs({:extfunc, module, name, arity}, module, own, acc),
-    do: collect_local_refs({module, name, arity}, module, own, acc)
+  defp collect_local_refs({:extfunc, module, name, arity}, module, {_own, exported}, acc) do
+    if MapSet.member?(exported, {name, arity}), do: [{name, arity} | acc], else: acc
+  end
 
-  defp collect_local_refs(term, module, own, acc) when is_tuple(term),
-    do: collect_local_refs(Tuple.to_list(term), module, own, acc)
+  defp collect_local_refs(term, module, targets, acc) when is_tuple(term),
+    do: collect_local_refs(Tuple.to_list(term), module, targets, acc)
 
-  defp collect_local_refs([head | tail], module, own, acc),
-    do: collect_local_refs(tail, module, own, collect_local_refs(head, module, own, acc))
+  defp collect_local_refs([head | tail], module, targets, acc),
+    do: collect_local_refs(tail, module, targets, collect_local_refs(head, module, targets, acc))
 
-  defp collect_local_refs(_term, _module, _own, acc), do: acc
+  defp collect_local_refs(_term, _module, _targets, acc), do: acc
 
   # Skips every function that refers to a skipped one, until no more get skipped.
   defp close_skipped(skipped, deps) do
