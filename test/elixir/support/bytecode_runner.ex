@@ -59,7 +59,7 @@ defmodule Hologram.Test.BytecodeRunner do
       |> String.to_charlist()
       |> :merl.quote()
 
-    case :compile.forms(forms, [:binary | options]) do
+    case :compile.noenv_forms(forms, [:binary | options]) do
       {:ok, _module, binary} -> binary
       {:ok, _module, binary, _warnings} -> binary
     end
