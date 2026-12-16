@@ -59,6 +59,9 @@ export default class Bitstring {
 
   static #encoder = new TextEncoder("utf-8");
 
+  // The BEAM's integers hold magnitudes below 2^4194240.
+  static #MAX_INTEGER_BIT_COUNT = 4194240;
+
   // The smallest code point a UTF-8 sequence of each byte count may encode; a smaller one is an
   // overlong encoding.
   static #utf8MinCodePoints = [null, 0, 0x80, 0x800, 0x10000];
@@ -881,6 +884,31 @@ export default class Bitstring {
     );
   }
 
+  // Reads the next bitCount bits of a match context as a float term and moves past them. 0 bits
+  // give 0.0 and leave the position. Any size but 0, 16, 32 or 64 bits, or an infinity or NaN,
+  // gives null and leaves the position, as the BEAM's float match fails on them. The caller has
+  // already checked that the bits are there.
+  static matchFloat(context, bitCount, isLittle) {
+    if (bitCount === 0) {
+      return Type.float(0);
+    }
+
+    if (bitCount !== 16 && bitCount !== 32 && bitCount !== 64) {
+      return null;
+    }
+
+    const chunk = $.takeChunk(context.bitstring, context.offset, bitCount);
+    const value = $.#decodeFloat($.toBytes(chunk), isLittle);
+
+    if (!Number.isFinite(value)) {
+      return null;
+    }
+
+    context.offset += bitCount;
+
+    return Type.float(value);
+  }
+
   // Reads the next bitCount bits of a match context as an integer term and moves past them.
   // Little-endian reads whose size isn't a multiple of 8 take the slow path, which follows the
   // BEAM's rules for the leftover bits.
@@ -915,6 +943,109 @@ export default class Bitstring {
     }
 
     return Type.integer(value);
+  }
+
+  // Like matchInteger, but returns null and leaves the position when the value is too big for the
+  // BEAM, whose integers hold magnitudes below 2^4194240. Only a read of more bits than that can
+  // give such a value. For one, the value fits only when every bit past the low 4194240 is the
+  // fill bit (0, or the sign bit when signed), so those bits are checked first and only the low
+  // ones are read: no BigInt past the limit is built, which also keeps reads past V8's 2^30-bit
+  // BigInt limit from throwing. Big-endian puts the extra bits first, little-endian last.
+  static matchIntegerChecked(context, bitCount, isSigned, isLittle) {
+    const maxBitCount = $.#MAX_INTEGER_BIT_COUNT;
+
+    if (bitCount <= maxBitCount) {
+      return $.matchInteger(context, bitCount, isSigned, isLittle);
+    }
+
+    const offset = context.offset;
+    const extraBitCount = bitCount - maxBitCount;
+    const extraStart = isLittle ? offset + maxBitCount : offset;
+    const lowStart = isLittle ? offset : offset + extraBitCount;
+
+    const extraBitOffset = context.bytesBitOffset + extraStart;
+
+    const fill = isSigned
+      ? $.#readUnsignedBits(context.bytes, extraBitOffset, 1)
+      : 0;
+
+    if (!$.#bitsAllEqual(context.bytes, extraBitOffset, extraBitCount, fill)) {
+      return null;
+    }
+
+    context.offset = lowStart;
+    const low = Type.integerToBigInt(
+      $.matchInteger(context, maxBitCount, false, isLittle),
+    );
+
+    // All fill bits set make the value low - 2^4194240, which is too big when low is 0.
+    if (fill === 1 && low === 0n) {
+      context.offset = offset;
+      return null;
+    }
+
+    context.offset = offset + bitCount;
+
+    return Type.integer(fill === 1 ? low - (1n << BigInt(maxBitCount)) : low);
+  }
+
+  // The bit count of a variable-size match segment, size times unit, as a JS number, or -1 when
+  // the size isn't a non-negative integer term or the segment needs more bits than are left.
+  // BigInt keeps a huge size like 2^70 exact until it is known to fit.
+  static matchSize(context, size, unit) {
+    if (!Type.isInteger(size)) {
+      return -1;
+    }
+
+    const bitCount = Type.integerToBigInt(size) * BigInt(unit);
+
+    if (bitCount < 0n || bitCount > BigInt(context.bitCount - context.offset)) {
+      return -1;
+    }
+
+    return Number(bitCount);
+  }
+
+  // Whether the next bitCount bits of a match context equal the first bitCount bits of the binary
+  // term string, moving past them only when they do. False when fewer than bitCount bits are
+  // left. The leftover bitCount % 8 bits are compared against the top bits of the string's next
+  // byte.
+  static matchString(context, bitCount, string) {
+    const offset = context.offset;
+
+    if (context.bitCount - offset < bitCount) {
+      return false;
+    }
+
+    const bytes = $.toBytes(string);
+    const byteCount = Math.floor(bitCount / 8);
+    const bitOffset = context.bytesBitOffset + offset;
+
+    for (let i = 0; i < byteCount; i++) {
+      if (
+        $.#readUnsignedBits(context.bytes, bitOffset + i * 8, 8) !== bytes[i]
+      ) {
+        return false;
+      }
+    }
+
+    const leftoverBitCount = bitCount % 8;
+
+    if (
+      leftoverBitCount > 0 &&
+      $.#readUnsignedBits(
+        context.bytes,
+        bitOffset + byteCount * 8,
+        leftoverBitCount,
+      ) !==
+        bytes[byteCount] >> (8 - leftoverBitCount)
+    ) {
+      return false;
+    }
+
+    context.offset = offset + bitCount;
+
+    return true;
   }
 
   // The bits of a match context from its position to the end, leaving the position as is. From
@@ -1082,30 +1213,9 @@ export default class Bitstring {
   }
 
   static toFloat(bitstring, endianness) {
-    const bytes = $.toBytes(bitstring);
-    const byteCount = bytes.length;
-    const isLittleEndian = endianness === "little";
-
-    let result;
-
-    if (byteCount === 8) {
-      // 64-bit float
-      const buffer = new ArrayBuffer(8);
-      const view = new Uint8Array(buffer);
-      view.set(bytes);
-      result = new DataView(buffer).getFloat64(0, isLittleEndian);
-    } else if (byteCount === 4) {
-      // 32-bit float
-      const buffer = new ArrayBuffer(4);
-      const view = new Uint8Array(buffer);
-      view.set(bytes);
-      result = new DataView(buffer).getFloat32(0, isLittleEndian);
-    } else {
-      // 16-bit float - needs manual conversion as JavaScript doesn't natively support Float16
-      result = $.#decodeFloat16(bytes, isLittleEndian);
-    }
-
-    return Type.float(result);
+    return Type.float(
+      $.#decodeFloat($.toBytes(bitstring), endianness === "little"),
+    );
   }
 
   static toInteger(bitstring, signedness, endianness) {
@@ -1396,6 +1506,20 @@ export default class Bitstring {
     }
   }
 
+  // Whether all bitCount bits from the offset equal the bit, 0 or 1, read 32 at a time.
+  static #bitsAllEqual(bytes, offset, bitCount, bit) {
+    for (let i = 0; i < bitCount; i += 32) {
+      const width = Math.min(32, bitCount - i);
+      const expected = bit === 1 ? 2 ** width - 1 : 0;
+
+      if ($.#readUnsignedBits(bytes, offset + i, width) !== expected) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
   static #buildCodeUnits(codeUnits, byteCountPerUnit, isLittleEndian) {
     const bytes = new Uint8Array(codeUnits.length * byteCountPerUnit);
     const dataView = new DataView(bytes.buffer);
@@ -1472,6 +1596,33 @@ export default class Bitstring {
       unit,
       endianness: little ? "little" : "big",
     });
+  }
+
+  // The first byteCount bytes as an unsigned BigInt, through one hex string, so the work stays
+  // linear in the byte count where shifting byte by byte would be quadratic.
+  // Leading zero bytes are skipped first, so an all-zero or mostly-zero input allocates no digits
+  // for them.
+  static #bytesToBigInt(bytes, byteCount, isLittleEndian) {
+    // Position i in most-significant-first order.
+    const byteAt = (i) => bytes[isLittleEndian ? byteCount - 1 - i : i];
+
+    let start = 0;
+
+    while (start < byteCount && byteAt(start) === 0) {
+      start++;
+    }
+
+    if (start === byteCount) {
+      return 0n;
+    }
+
+    const digits = new Array(byteCount - start);
+
+    for (let i = start; i < byteCount; i++) {
+      digits[i - start] = byteAt(i).toString(16).padStart(2, "0");
+    }
+
+    return BigInt("0x" + digits.join(""));
   }
 
   static #checkBuildAppendSegment([, index, unit, , value]) {
@@ -1661,6 +1812,26 @@ export default class Bitstring {
     };
   }
 
+  // Decodes 8, 4 or 2 bytes as a float, a JS number.
+  static #decodeFloat(bytes, isLittleEndian) {
+    const byteCount = bytes.length;
+
+    if (byteCount === 8) {
+      const buffer = new ArrayBuffer(8);
+      new Uint8Array(buffer).set(bytes);
+      return new DataView(buffer).getFloat64(0, isLittleEndian);
+    }
+
+    if (byteCount === 4) {
+      const buffer = new ArrayBuffer(4);
+      new Uint8Array(buffer).set(bytes);
+      return new DataView(buffer).getFloat32(0, isLittleEndian);
+    }
+
+    // JavaScript has no native 16-bit float, so it is decoded by hand.
+    return $.#decodeFloat16(bytes, isLittleEndian);
+  }
+
   static #decodeFloat16(bytes, isLittleEndian) {
     const byte1 = isLittleEndian ? bytes[1] : bytes[0];
     const byte2 = isLittleEndian ? bytes[0] : bytes[1];
@@ -1670,6 +1841,10 @@ export default class Bitstring {
     const fraction = ((byte1 & 0x03) << 8) | byte2;
 
     // Handle special cases
+    if (exponent === 31) {
+      return fraction === 0 ? sign * Infinity : NaN;
+    }
+
     if (exponent === 0) {
       if (fraction === 0) {
         return sign * 0; // Signed zero
@@ -2070,21 +2245,8 @@ export default class Bitstring {
     const byteCount = bytes.length;
     const leftoverBitCount = bitstring.leftoverBitCount;
 
-    let result = 0n;
-
-    // Little endian: LSB first
-    // Big endian: MSB first
-
     // Process complete bytes first
-    if (isLittleEndian) {
-      for (let i = 0; i < byteCount - 1; i++) {
-        result |= BigInt(bytes[i]) << BigInt(i * 8);
-      }
-    } else {
-      for (let i = 0; i < byteCount - 1; i++) {
-        result = (result << 8n) | BigInt(bytes[i]);
-      }
-    }
+    let result = $.#bytesToBigInt(bytes, byteCount - 1, isLittleEndian);
 
     // Handle the last byte with leftover bits
     const lastByte = bytes[byteCount - 1];
@@ -2158,17 +2320,7 @@ export default class Bitstring {
         break;
 
       default:
-        result = 0n;
-
-        if (isLittleEndian) {
-          for (let i = 0; i < byteCount; i++) {
-            result |= BigInt(bytes[i]) << BigInt(i * 8);
-          }
-        } else {
-          for (let i = 0; i < byteCount; i++) {
-            result = (result << 8n) | BigInt(bytes[i]);
-          }
-        }
+        result = $.#bytesToBigInt(bytes, byteCount, isLittleEndian);
 
         if (isSigned) {
           const bitCount = $.calculateBitCount(bitstring);
