@@ -96,7 +96,7 @@ describe("Erlang_Math", () => {
     it("converts an integer of 2^64 or more the way the BEAM does", () => {
       const n = Type.integer((1n << 120n) + (1n << 67n) + 1n);
 
-      assert.deepStrictEqual(testedFun(n), Type.float(1.329227995784916e36));
+      assert.deepStrictEqual(testedFun(n), Type.float(1.3292279957849162e36));
     });
 
     it("raises ArgumentError if the argument is not a number", () => {
@@ -347,7 +347,7 @@ describe("Erlang_Math", () => {
     it("converts an integer of 2^64 or more the way the BEAM does", () => {
       const n = Type.integer((1n << 120n) + (1n << 67n) + 1n);
 
-      assert.deepStrictEqual(testedFun(n), Type.float(1.329227995784916e36));
+      assert.deepStrictEqual(testedFun(n), Type.float(1.3292279957849162e36));
     });
 
     it("raises ArgumentError if the argument is not a number", () => {
@@ -432,12 +432,12 @@ describe("Erlang_Math", () => {
     });
 
     it("converts an integer of 2^64 or more the way the BEAM does", () => {
-      // The BEAM converts this integer to 1.622592768292146e32,
-      // while Number() rounds it to the neighbouring float.
+      // Rounding at each 64-bit digit, as Erlang/OTP did before 29.1,
+      // gives the neighbouring float, 1.622592768292146e32.
       const number = Type.integer(162259276829214606385075164545025n);
 
       const result = log(number);
-      const expected = log(Type.float(1.622592768292146e32));
+      const expected = log(Type.float(1.6225927682921462e32));
 
       assert.deepStrictEqual(result, expected);
     });
@@ -622,7 +622,7 @@ describe("Erlang_Math", () => {
 
       assert.deepStrictEqual(
         testedFun(n, Type.integer(1)),
-        Type.float(1.329227995784916e36),
+        Type.float(1.3292279957849162e36),
       );
     });
 

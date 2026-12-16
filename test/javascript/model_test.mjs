@@ -1887,7 +1887,7 @@ describe("Model", () => {
     it("reads an integer of 2^64 or more the way the BEAM converts it to a float", () => {
       const integer = (1n << 120n) + (1n << 67n) + 1n;
 
-      assert.equal(Model.widenedTo(integer, "float"), 1.329227995784916e36);
+      assert.equal(Model.widenedTo(integer, "float"), 1.3292279957849162e36);
     });
   });
 

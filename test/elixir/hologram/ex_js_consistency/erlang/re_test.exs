@@ -1402,6 +1402,59 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert :re.run("a", "a", [{:match_limit, 0}, {:match_limit, 100}]) == {:match, [{0, 1}]}
     end
 
+    test "reports an exceeded match limit with report_errors" do
+      assert :re.run("a", "a", [{:match_limit, 0}, :report_errors]) == {:error, :match_limit}
+    end
+
+    test "reports an exceeded recursion limit with report_errors" do
+      assert :re.run("a", "a", [{:match_limit_recursion, 0}, :report_errors]) ==
+               {:error, :match_limit_recursion}
+    end
+
+    test "reports the match limit when both limits are exceeded with report_errors" do
+      assert :re.run("a", "a", [{:match_limit_recursion, 0}, {:match_limit, 0}, :report_errors]) ==
+               {:error, :match_limit}
+    end
+
+    test "reports a limit set by a verb with report_errors" do
+      assert :re.run("aaaaaaaaaab", "(*LIMIT_MATCH=5)(a+)+$", [:report_errors]) ==
+               {:error, :match_limit}
+    end
+
+    test "reports an exceeded limit with report_errors and capture none" do
+      assert :re.run("a", "a", [:report_errors, {:capture, :none}, {:match_limit, 0}]) ==
+               {:error, :match_limit}
+    end
+
+    test "reports a limit exceeded after the first match of a global run with report_errors" do
+      assert :re.run("x aaaaaaaaaaaaaaaaaaaac", "x|(a+)+$", [
+               :global,
+               :report_errors,
+               {:match_limit, 50}
+             ]) == {:error, :match_limit}
+    end
+
+    test "keeps the matches before an exceeded limit of a global run without report_errors" do
+      assert :re.run("x aaaaaaaaaaaaaaaaaaaac", "x|(a+)+$", [:global, {:match_limit, 50}]) ==
+               {:match, [[{0, 1}]]}
+    end
+
+    test "returns nomatch on runaway recursion with report_errors" do
+      assert :re.run("a", "a?(?R)", [:report_errors]) == :nomatch
+    end
+
+    test "matches with report_errors" do
+      assert :re.run("abc", "b", [:report_errors]) == {:match, [{1, 1}]}
+    end
+
+    test "returns nomatch without a match with report_errors" do
+      assert :re.run("abc", "x", [:report_errors]) == :nomatch
+    end
+
+    test "returns nomatch without a match in a global run with report_errors" do
+      assert :re.run("abc", "x", [:global, :report_errors]) == :nomatch
+    end
+
     test "raises ArgumentError on non-iodata subject" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not an iodata term"),
