@@ -963,19 +963,6 @@ export default class Interpreter {
     );
   }
 
-  static inspectModuleJsName(moduleJsName) {
-    if (moduleJsName.startsWith("Elixir_")) {
-      return moduleJsName.slice(7).replaceAll("_", ".");
-    }
-
-    if (moduleJsName === "Erlang") {
-      return ":erlang";
-    }
-
-    // Starts with "Erlang_"
-    return ":" + moduleJsName.slice(7).toLowerCase();
-  }
-
   static isEqual(left, right) {
     if (Type.isNumber(left)) {
       return Type.isNumber(right) && left.value == right.value;
@@ -1224,20 +1211,34 @@ export default class Interpreter {
   }
 
   // Based on: Hologram.Compiler.Encoder.encode_as_class_name/1
+  // Gives every module a distinct name that is a valid JS identifier, the same one the server
+  // computes.
   static moduleJsName(alias) {
-    const aliasStr = Type.isAtom(alias) ? alias.value : alias;
+    const name = Type.isAtom(alias) ? alias.value : alias;
 
-    if (aliasStr === "erlang") {
+    if (name === "erlang") {
       return "Erlang";
     }
 
-    let segments = aliasStr.split(/[._]/);
+    if (name.startsWith("Elixir.")) {
+      const rest = name.slice(7);
 
-    if (segments[0] !== "Elixir") {
-      segments.unshift("Erlang");
+      if (/^[A-Z][A-Za-z0-9]*(\.[A-Z][A-Za-z0-9]*)*$/.test(rest)) {
+        return "Elixir_" + rest.replaceAll(".", "_");
+      }
+
+      return "Elixir$" + Interpreter.#escapeModuleName(rest);
     }
 
-    return segments.map((segment) => Utils.capitalize(segment)).join("_");
+    if (/^[a-z][a-z0-9]*(_[a-z0-9]+)*$/.test(name)) {
+      const segments = name
+        .split("_")
+        .map((segment) => segment[0].toUpperCase() + segment.slice(1));
+
+      return "Erlang_" + segments.join("_");
+    }
+
+    return "Erlang$" + Interpreter.#escapeModuleName(name);
   }
 
   static moduleProxy(alias) {
@@ -2644,6 +2645,20 @@ export default class Interpreter {
     delete comprehensionContext.vars.__matched__;
 
     return comprehensionContext;
+  }
+
+  // Keeps ASCII letters, digits and underscores, and writes every other code
+  // point as its lowercase hex number between two dollar signs.
+  static #escapeModuleName(name) {
+    let result = "";
+
+    for (const char of name) {
+      result += /^[A-Za-z0-9_]$/.test(char)
+        ? char
+        : "$" + char.codePointAt(0).toString(16) + "$";
+    }
+
+    return result;
   }
 
   // SYNC/ASYNC PAIR: When modifying this function, also update #asyncEvaluateCatchClauses().

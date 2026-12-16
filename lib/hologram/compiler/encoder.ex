@@ -63,29 +63,45 @@ defmodule Hologram.Compiler.Encoder do
 
       iex> encode_as_class_name(:erlang)
       "Erlang"
-      
+
       iex> encode_as_class_name(:aaa_bbb)
-      "Erlang_Aaa_Bbb"      
+      "Erlang_Aaa_Bbb"
+
+      iex> encode_as_class_name(:"my-mod")
+      "Erlang$my$2d$mod"
   """
+  # Gives every module a distinct name that is a valid JS identifier, the same one the client
+  # computes. Interpreter.moduleJsName() in assets/js/interpreter.mjs must stay in step with it.
   @spec encode_as_class_name(module | atom) :: String.t()
   def encode_as_class_name(alias_atom)
 
   def encode_as_class_name(:erlang), do: "Erlang"
 
   def encode_as_class_name(alias_atom) do
-    module_segments =
-      alias_atom
-      |> to_string()
-      |> String.split([".", "_"])
+    name = Atom.to_string(alias_atom)
 
-    class_segments =
-      if hd(module_segments) == "Elixir" do
-        module_segments
-      else
-        ["Erlang" | module_segments]
-      end
+    case name do
+      "Elixir." <> rest ->
+        segments = String.split(rest, ".")
 
-    Enum.map_join(class_segments, "_", &:string.titlecase/1)
+        if Enum.all?(segments, &simple_elixir_segment?/1) do
+          "Elixir_" <> Enum.join(segments, "_")
+        else
+          "Elixir$" <> escape_module_name(rest)
+        end
+
+      <<first, _rest::binary>> when first in ?a..?z ->
+        segments = String.split(name, "_")
+
+        if Enum.all?(segments, &simple_erlang_segment?/1) do
+          "Erlang_" <> Enum.map_join(segments, "_", &capitalize_ascii/1)
+        else
+          "Erlang$" <> escape_module_name(name)
+        end
+
+      _name ->
+        "Erlang$" <> escape_module_name(name)
+    end
   end
 
   @doc """
@@ -995,6 +1011,11 @@ defmodule Hologram.Compiler.Encoder do
     |> Enum.map(&IntegerUtils.parse!/1)
   end
 
+  defp capitalize_ascii(<<first, rest::binary>>) when first in ?a..?z,
+    do: <<first - 32, rest::binary>>
+
+  defp capitalize_ascii(segment), do: segment
+
   # The operands on the left side of a blamed and/or chain, each paired with its IR, in front of
   # the given ones. The walk follows the blame tree and takes the IR along with it, so it stops
   # where the blame tree does: a leaf can stand for a whole chain of the same operator, which the
@@ -1565,6 +1586,18 @@ defmodule Hologram.Compiler.Encoder do
     escape_matches(str, index + 1, rest, [escaped, run | acc])
   end
 
+  # Keeps ASCII letters, digits and underscores, and writes every other code point as its
+  # lowercase hex number between two dollar signs.
+  defp escape_module_name(name) do
+    for <<code_point::utf8 <- name>>, into: "" do
+      if code_point in ?a..?z or code_point in ?A..?Z or code_point in ?0..?9 or code_point == ?_ do
+        <<code_point>>
+      else
+        "$" <> (code_point |> Integer.to_string(16) |> String.downcase()) <> "$"
+      end
+    end
+  end
+
   # Copies the stretches between the chars that have to be escaped rather than rebuilding the
   # text character by character: one native scan, and each stretch is a sub-binary that is never
   # copied until the result is assembled. Linear in the length of the text, where growing the
@@ -1743,6 +1776,22 @@ defmodule Hologram.Compiler.Encoder do
 
   defp short_circuit_operator(:andalso), do: " && "
   defp short_circuit_operator(:orelse), do: " || "
+
+  # A segment of [A-Z][A-Za-z0-9]*.
+  defp simple_elixir_segment?(<<first, rest::binary>>) when first in ?A..?Z do
+    for(<<char <- rest>>, do: char in ?a..?z or char in ?A..?Z or char in ?0..?9)
+    |> Enum.all?()
+  end
+
+  defp simple_elixir_segment?(_segment), do: false
+
+  # A segment of [a-z0-9]+.
+  defp simple_erlang_segment?(""), do: false
+
+  defp simple_erlang_segment?(segment) do
+    for(<<char <- segment>>, do: char in ?a..?z or char in ?0..?9)
+    |> Enum.all?()
+  end
 
   # Whether waiting code calls the given function through its waiting version, keyed
   # "<fun>@async/<arity>": every Elixir function but the manually ported ones has one (its waiting

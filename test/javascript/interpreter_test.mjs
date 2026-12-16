@@ -7418,23 +7418,6 @@ describe("Interpreter", () => {
     });
   });
 
-  describe("inspectModuleJsName()", () => {
-    it("inspects Elixir module name", () => {
-      const result = Interpreter.inspectModuleJsName("Elixir_Aaa_Bbb_Ccc");
-      assert.deepStrictEqual(result, "Aaa.Bbb.Ccc");
-    });
-
-    it("inspects 'Erlang' module name", () => {
-      const result = Interpreter.inspectModuleJsName("Erlang");
-      assert.deepStrictEqual(result, ":erlang");
-    });
-
-    it("inspects Erlang standard lib module name", () => {
-      const result = Interpreter.inspectModuleJsName("Erlang_Uri_String");
-      assert.deepStrictEqual(result, ":uri_string");
-    });
-  });
-
   describe("isEqual()", () => {
     // non-number == non-number
     it("returns true for a boxed non-number equal to another boxed non-number", () => {
@@ -12679,6 +12662,25 @@ describe("Interpreter", () => {
 
         assert.equal(result, "Erlang_Aaa_Bbb");
       });
+
+      it("name with a char that isn't valid in a JS identifier", () => {
+        const alias = Type.atom("my-mod");
+        const result = Interpreter.moduleJsName(alias);
+
+        assert.equal(result, "Erlang$my$2d$mod");
+      });
+
+      it("Elixir names with an underscore and with a dot", () => {
+        assert.equal(
+          Interpreter.moduleJsName(Type.atom("Elixir.Aaa.Bbb_Ccc")),
+          "Elixir$Aaa$2e$Bbb_Ccc",
+        );
+
+        assert.equal(
+          Interpreter.moduleJsName(Type.atom("Elixir.Aaa.Bbb.Ccc")),
+          "Elixir_Aaa_Bbb_Ccc",
+        );
+      });
     });
 
     describe("JS string argument", () => {
@@ -12705,6 +12707,69 @@ describe("Interpreter", () => {
       it("multiple-segment Erlang module alias", () => {
         const result = Interpreter.moduleJsName("aaa_bbb");
         assert.equal(result, "Erlang_Aaa_Bbb");
+      });
+
+      it("Erlang module alias with a segment starting with a digit", () => {
+        const result = Interpreter.moduleJsName("aaa1_2bb");
+        assert.equal(result, "Erlang_Aaa1_2bb");
+      });
+
+      it("name with a char that isn't valid in a JS identifier", () => {
+        assert.equal(Interpreter.moduleJsName("my-mod"), "Erlang$my$2d$mod");
+      });
+
+      it("Erlang names with an underscore and with a dot", () => {
+        assert.equal(Interpreter.moduleJsName("a_b"), "Erlang_A_B");
+        assert.equal(Interpreter.moduleJsName("a.b"), "Erlang$a$2e$b");
+      });
+
+      it("Elixir names with an underscore and with a dot", () => {
+        assert.equal(
+          Interpreter.moduleJsName("Elixir.Aaa.Bbb_Ccc"),
+          "Elixir$Aaa$2e$Bbb_Ccc",
+        );
+        assert.equal(
+          Interpreter.moduleJsName("Elixir.Aaa.Bbb.Ccc"),
+          "Elixir_Aaa_Bbb_Ccc",
+        );
+      });
+
+      it("Erlang name with an uppercase letter", () => {
+        assert.equal(Interpreter.moduleJsName("Aaa"), "Erlang$Aaa");
+      });
+
+      it("Erlang names with an empty segment between underscores", () => {
+        assert.equal(Interpreter.moduleJsName("a__b"), "Erlang$a__b");
+        assert.equal(Interpreter.moduleJsName("_a"), "Erlang$_a");
+        assert.equal(Interpreter.moduleJsName("a_"), "Erlang$a_");
+      });
+
+      it("Erlang name shaped like an Elixir name", () => {
+        assert.equal(
+          Interpreter.moduleJsName("Elixir_Aaa"),
+          "Erlang$Elixir_Aaa",
+        );
+      });
+
+      it("Elixir name with a lowercase segment", () => {
+        assert.equal(Interpreter.moduleJsName("Elixir.aaa"), "Elixir$aaa");
+      });
+
+      it("non-ASCII names", () => {
+        assert.equal(Interpreter.moduleJsName("ßx"), "Erlang$$df$x");
+        assert.equal(Interpreter.moduleJsName("ǆx"), "Erlang$$1c6$x");
+      });
+
+      it("name with a code point outside the Basic Multilingual Plane", () => {
+        assert.equal(Interpreter.moduleJsName("a😀"), "Erlang$a$1f600$");
+      });
+
+      it("name with a trailing newline", () => {
+        assert.equal(Interpreter.moduleJsName("aaa\n"), "Erlang$aaa$a$");
+      });
+
+      it("empty name", () => {
+        assert.equal(Interpreter.moduleJsName(""), "Erlang$");
       });
     });
   });

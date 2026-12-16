@@ -1256,7 +1256,7 @@ defmodule Hologram.Compiler.EncoderTest do
 
       expected =
         normalize_newlines("""
-        Erlang_["my_fun/2"](Type.integer(1n), ((context) => {
+        Erlang_Nil["my_fun/2"](Type.integer(1n), ((context) => {
         Interpreter.matchOperator(Type.integer(2n), Type.variablePattern("x"), context);
         Interpreter.updateVarsToMatchedValues(context);
         return Erlang["+/2"](context.vars.x, Type.integer(3n));
@@ -6221,6 +6221,59 @@ defmodule Hologram.Compiler.EncoderTest do
 
     test "multiple-segment Erlang module alias" do
       assert encode_as_class_name(:aaa_bbb) == "Erlang_Aaa_Bbb"
+    end
+
+    test "Erlang module alias with a segment starting with a digit" do
+      assert encode_as_class_name(:aaa1_2bb) == "Erlang_Aaa1_2bb"
+    end
+
+    test "name with a char that isn't valid in a JS identifier" do
+      assert encode_as_class_name(:"my-mod") == "Erlang$my$2d$mod"
+    end
+
+    test "Erlang names with an underscore and with a dot" do
+      assert encode_as_class_name(:a_b) == "Erlang_A_B"
+      assert encode_as_class_name(:"a.b") == "Erlang$a$2e$b"
+    end
+
+    test "Elixir names with an underscore and with a dot" do
+      assert encode_as_class_name(Aaa.Bbb_Ccc) == "Elixir$Aaa$2e$Bbb_Ccc"
+      assert encode_as_class_name(Aaa.Bbb.Ccc) == "Elixir_Aaa_Bbb_Ccc"
+    end
+
+    test "Erlang name with an uppercase letter" do
+      assert encode_as_class_name(:Aaa) == "Erlang$Aaa"
+    end
+
+    test "Erlang names with an empty segment between underscores" do
+      assert encode_as_class_name(:a__b) == "Erlang$a__b"
+      assert encode_as_class_name(:_a) == "Erlang$_a"
+      assert encode_as_class_name(:a_) == "Erlang$a_"
+    end
+
+    test "Erlang name shaped like an Elixir name" do
+      assert encode_as_class_name(:Elixir_Aaa) == "Erlang$Elixir_Aaa"
+    end
+
+    test "Elixir name with a lowercase segment" do
+      assert encode_as_class_name(:"Elixir.aaa") == "Elixir$aaa"
+    end
+
+    test "non-ASCII names" do
+      assert encode_as_class_name(:ßx) == "Erlang$$df$x"
+      assert encode_as_class_name(:"ǆx") == "Erlang$$1c6$x"
+    end
+
+    test "name with a code point outside the Basic Multilingual Plane" do
+      assert encode_as_class_name(:"a😀") == "Erlang$a$1f600$"
+    end
+
+    test "name with a trailing newline" do
+      assert encode_as_class_name(:"aaa\n") == "Erlang$aaa$a$"
+    end
+
+    test "empty name" do
+      assert encode_as_class_name(:"") == "Erlang$"
     end
   end
 

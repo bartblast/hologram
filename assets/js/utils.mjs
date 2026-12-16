@@ -13,10 +13,6 @@ export default class Utils {
   static #uuidv7LastMs = -1;
   static #uuidv7Counter = 0;
 
-  static capitalize(str) {
-    return str.charAt(0).toUpperCase() + str.slice(1);
-  }
-
   static chunkArray(array, chunkSize) {
     const result = [];
 
