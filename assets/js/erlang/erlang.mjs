@@ -1,6 +1,7 @@
 "use strict";
 
 import Bitstring from "../bitstring.mjs";
+import Erlang_Erts_Internal from "../erlang/erts_internal.mjs";
 import Erlang_Maps from "../erlang/maps.mjs";
 import Erlang_Os from "../erlang/os.mjs";
 import ERTS from "../erts.mjs";
@@ -670,52 +671,19 @@ const Erlang = {
 
   // Start binary_to_integer/2
   "binary_to_integer/2": (binary, base) => {
-    const raiseBadarg = () => {
+    const result = Erlang_Erts_Internal["binary_to_integer/2"](binary, base);
+
+    if (Type.isAtom(result)) {
       Interpreter.raiseBifError("badarg", "erlang", "binary_to_integer", [
         binary,
         base,
       ]);
-    };
-
-    if (!Type.isBinary(binary)) {
-      raiseBadarg();
     }
 
-    if (
-      !Type.isInteger(base) ||
-      Type.integerToBigInt(base) < 2n ||
-      Type.integerToBigInt(base) > 36n
-    ) {
-      raiseBadarg();
-    }
-
-    const text = Bitstring.toText(binary);
-    const baseNum = Type.integerToNumber(base);
-
-    let validPattern;
-
-    // Validate the text representation based on the base
-    if (baseNum <= 10) {
-      const maxDigit = String(baseNum - 1);
-      validPattern = new RegExp(`^[+-]?[0-${maxDigit}]+$`);
-    } else {
-      const maxLetter = String.fromCharCode(65 + baseNum - 11); // A=10, B=11, etc.
-      validPattern = new RegExp(`^[+-]?[0-9A-${maxLetter}]+$`, "i");
-    }
-
-    if (!validPattern.test(text)) {
-      raiseBadarg();
-    }
-
-    // For base 10, use BigInt directly to avoid precision loss
-    // For other bases, use parseInt which handles the base conversion
-    const result =
-      baseNum === 10 ? BigInt(text) : BigInt(parseInt(text, baseNum));
-
-    return Type.integer(result);
+    return result;
   },
   // End binary_to_integer/2
-  // Deps: []
+  // Deps: [:erts_internal.binary_to_integer/2]
 
   // Start binary_to_list/1
   "binary_to_list/1": (binary) => {

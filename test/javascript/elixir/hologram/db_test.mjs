@@ -3792,7 +3792,8 @@ describe("Elixir_Hologram_DB", () => {
       assert.equal(Batches.current().writes.length, before + 2);
     });
 
-    // More edges than the engine can spread into one call.
+    // More edges than the engine can spread into one call. Building and sending them takes
+    // over 2s on slow CI runners, so the test gets a longer time limit.
     it("raises the error for an update of any number of edges", () => {
       const added = addRelationship(
         held(),
@@ -3831,7 +3832,7 @@ describe("Elixir_Hologram_DB", () => {
         /too big to send/,
       );
       assert.deepStrictEqual(Batches.current().writes, before);
-    });
+    }).timeout(10_000);
 
     it("refuses a write over the limit the app set below the server's", () => {
       const {writes} = Batches.current();

@@ -24,7 +24,11 @@ const NO_MATCH = Symbol("NO_MATCH");
 // modules name erl_erts_errors, kernel modules name erl_kernel_errors, and the rest are stdlib
 // modules naming erl_stdlib_errors. Only the modules that depart from the stdlib default are
 // listed - a raise site whose module names a different formatter states it at the site.
-const BIF_FORMAT_MODULES = {erlang: "erl_erts_errors", os: "erl_kernel_errors"};
+const BIF_FORMAT_MODULES = {
+  erlang: "erl_erts_errors",
+  erts_internal: "erl_erts_errors",
+  os: "erl_kernel_errors",
+};
 
 // Atoms whose names match render without asking Elixir how to - see #inspectAtomAs().
 // ALIAS_REGEX mirrors Macro's valid_alias?/1: "Elixir" followed by dot-separated segments,
@@ -560,6 +564,12 @@ export default class Interpreter {
   // Implements structural comparison, see: https://hexdocs.pm/elixir/main/Kernel.html#module-structural-comparison
   static compareTerms(term1, term2) {
     return Interpreter.#compare(term1, term2, false);
+  }
+
+  // Implements exact term order, where an integer and a float that are equal in value still differ
+  // (an integer comes first), like :erts_internal.cmp_term/2 and map key order.
+  static compareTermsExactly(term1, term2) {
+    return Interpreter.#compare(term1, term2, true);
   }
 
   // SYNC/ASYNC PAIR: When modifying this function, also update asyncComprehension().

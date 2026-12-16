@@ -3669,16 +3669,19 @@ describe("Erlang", () => {
     });
 
     it("error frame carries args and error_info", () => {
+      // The same binary goes into the expected frame, since parsing caches
+      // its bytes on it.
+      const binary = Type.bitstring("abc");
       let caught;
 
       try {
-        Erlang["binary_to_integer/1"](Type.bitstring("abc"));
+        Erlang["binary_to_integer/1"](binary);
       } catch (e) {
         caught = e;
       }
 
       assert.deepStrictEqual(caught.stacktrace, [
-        ertsErrorFrame("binary_to_integer", Type.list([Type.bitstring("abc")])),
+        ertsErrorFrame("binary_to_integer", Type.list([binary])),
       ]);
     });
   });
@@ -3727,6 +3730,30 @@ describe("Erlang", () => {
         const binary = Type.bitstring("ZZ");
         const result = binary_to_integer(binary, integer36);
         const expected = Type.integer(1295);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("big integer in base 16", () => {
+        const binary = Type.bitstring("ffffffffffffffffff");
+        const result = binary_to_integer(binary, Type.integer(16));
+        const expected = Type.integer(4722366482869645213695n);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("big integer in base 36", () => {
+        const binary = Type.bitstring("zzzzzzzzzzzzzzzz");
+        const result = binary_to_integer(binary, integer36);
+        const expected = Type.integer(7958661109946400884391935n);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("big negative integer in base 2", () => {
+        const binary = Type.bitstring("-" + "1".repeat(70));
+        const result = binary_to_integer(binary, Type.integer(2));
+        const expected = Type.integer(-1180591620717411303423n);
 
         assert.deepStrictEqual(result, expected);
       });
@@ -3848,6 +3875,17 @@ describe("Erlang", () => {
       it("raises ArgumentError if binary contains characters outside of the alphabet", () => {
         assertBoxedError(
           () => binary_to_integer(Type.bitstring("123"), Type.integer(2)),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            1,
+            "not a textual representation of an integer",
+          ),
+        );
+      });
+
+      it("raises ArgumentError if binary is not valid UTF-8", () => {
+        assertBoxedError(
+          () => binary_to_integer(Bitstring.fromBytes([255]), integer36),
           "ArgumentError",
           buildArgumentErrorMsg(
             1,
