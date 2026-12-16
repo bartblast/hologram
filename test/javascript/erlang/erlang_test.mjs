@@ -1093,6 +1093,10 @@ describe("Erlang", () => {
       assertBoxedFalse(testedFun(float1, float1));
     });
 
+    it("negative zero float == positive zero float", () => {
+      assertBoxedTrue(testedFun(Type.float(-0.0), Type.float(0.0)));
+    });
+
     it("float == integer", () => {
       assertBoxedTrue(testedFun(float1, integer1));
     });
@@ -1213,6 +1217,10 @@ describe("Erlang", () => {
 
     it("float == float", () => {
       assertBoxedTrue(testedFun(float1, float1));
+    });
+
+    it("negative zero float == positive zero float", () => {
+      assertBoxedFalse(testedFun(Type.float(-0.0), Type.float(0.0)));
     });
 
     it("float == integer", () => {
@@ -1512,6 +1520,10 @@ describe("Erlang", () => {
 
     it("float == float", () => {
       assertBoxedTrue(testedFun(float1, float1));
+    });
+
+    it("negative zero float == positive zero float", () => {
+      assertBoxedTrue(testedFun(Type.float(-0.0), Type.float(0.0)));
     });
 
     it("float == integer", () => {
