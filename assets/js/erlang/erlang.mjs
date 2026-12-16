@@ -2699,7 +2699,7 @@ const Erlang = {
 
   // Start is_record/3
   "is_record/3": (term, moduleOrTag, nameOrSize) => {
-    // The BEAM takes only a small integer (61-bit on 64-bit hosts) as the size.
+    // The BEAM takes only a small integer (60-bit on 64-bit hosts) as the size.
     const size = Type.isInteger(nameOrSize)
       ? Type.integerToBigInt(nameOrSize)
       : null;
